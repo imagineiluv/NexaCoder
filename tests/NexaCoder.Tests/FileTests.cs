@@ -1,0 +1,213 @@
+using System.Text;
+using NexaCoder.Core.Config;
+using NexaCoder.Core.Files;
+using NexaCoder.Core.Permissions;
+using NexaCoder.Core.Text;
+
+namespace NexaCoder.Tests;
+
+public class GlobTests
+{
+    [Theory]
+    [InlineData("*.cs", "a.cs", true)]
+    [InlineData("*.cs", "src/a.cs", false)]
+    [InlineData("**/*.cs", "a.cs", true)]
+    [InlineData("**/*.cs", "src/deep/a.cs", true)]
+    [InlineData("src/**", "src/x/y.txt", true)]
+    [InlineData("src/**/*Service.cs", "src/A/OrderService.cs", true)]
+    [InlineData("**/.env", ".env", true)]
+    [InlineData("**/.env", "config/.env", true)]
+    [InlineData("**/.env.*", "config/.env.local", true)]
+    [InlineData("**/*.{pfx,key}", "certs/a.key", true)]
+    [InlineData("**/*.{pfx,key}", "certs/a.pem", false)]
+    [InlineData("file?.txt", "file1.txt", true)]
+    [InlineData("[ab].txt", "b.txt", true)]
+    [InlineData("*", "external_directory", true)]
+    public void Matches(string pattern, string path, bool expected) => Assert.Equal(expected, Glob.IsMatch(pattern, path));
+}
+
+public class FileWalkerTests
+{
+    [Fact]
+    public void Honors_nested_gitignore_negation_and_skipped_folders()
+    {
+        using var repo = new TempRepo();
+        repo.Write(".gitignore", "*.log\n/build/\nsecret*\n!secret.keep\n");
+        repo.Write("src/.gitignore", "generated/\n");
+        repo.Write("a.cs", "");
+        repo.Write("debug.log", "");
+        repo.Write("build/out.txt", "");
+        repo.Write("lib/build/keep.txt", "");
+        repo.Write("secret.txt", "");
+        repo.Write("secret.keep", "");
+        repo.Write("src/b.cs", "");
+        repo.Write("src/generated/g.cs", "");
+        repo.Write("bin/x.dll", "");
+        repo.Write("node_modules/p/index.js", "");
+
+        var files = new FileWalker(repo.Root).EnumerateFiles(repo.Root)
+            .Select(f => PathUtil.Relative(repo.Root, f))
+            .OrderBy(f => f, StringComparer.Ordinal)
+            .ToList();
+
+        Assert.Equal(new[] { ".gitignore", "a.cs", "lib/build/keep.txt", "secret.keep", "src/.gitignore", "src/b.cs" }, files);
+    }
+
+    [Fact]
+    public void IsIgnored_checks_single_paths()
+    {
+        using var repo = new TempRepo();
+        repo.Write(".gitignore", "*.tmp\n");
+        repo.Write("src/x.tmp", "");
+        repo.Write("src/x.cs", "");
+        var walker = new FileWalker(repo.Root);
+
+        Assert.True(walker.IsIgnored(repo.Path_("src/x.tmp")));
+        Assert.False(walker.IsIgnored(repo.Path_("src/x.cs")));
+        Assert.True(walker.IsIgnored(repo.Path_("obj/Debug/a.cs")));
+    }
+}
+
+public class TextFileTests
+{
+    [Fact]
+    public void Round_trips_crlf_and_utf8_bom()
+    {
+        using var repo = new TempRepo();
+        var path = repo.Write("a.cs", "line1\r\nline2\r\n", new UTF8Encoding(true));
+
+        var content = TextFile.Read(path);
+        Assert.Equal("line1\nline2\n", content.Text);
+        Assert.True(content.Format.Bom);
+        Assert.Equal("\r\n", content.Format.NewLine);
+
+        TextFile.Write(path, content.Text.Replace("line2", "changed"), content.Format);
+        var bytes = File.ReadAllBytes(path);
+        Assert.Equal(new byte[] { 0xEF, 0xBB, 0xBF }, bytes[..3]);
+        Assert.Equal("line1\r\nchanged\r\n", Encoding.UTF8.GetString(bytes[3..]));
+    }
+
+    [Fact]
+    public void Reads_and_writes_cp949_files_without_converting_them()
+    {
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+        var cp949 = Encoding.GetEncoding(949);
+        using var repo = new TempRepo();
+        var path = Path.Combine(repo.Root, "kor.cs");
+        File.WriteAllBytes(path, cp949.GetBytes("// 한글 주석\nint x = 1;\n"));
+        int previous = TextFile.FallbackCodePage;
+        TextFile.FallbackCodePage = 949;
+        try
+        {
+            var content = TextFile.Read(path);
+            Assert.Contains("한글 주석", content.Text);
+            Assert.Equal(949, content.Format.Encoding.CodePage);
+
+            TextFile.Write(path, content.Text.Replace("1", "2"), content.Format);
+            Assert.Equal("// 한글 주석\nint x = 2;\n", cp949.GetString(File.ReadAllBytes(path)));
+
+            var ex = Assert.Throws<InvalidOperationException>(() => TextFile.Write(path, "😀", content.Format));
+            Assert.Contains("cannot store", ex.Message);
+        }
+        finally
+        {
+            TextFile.FallbackCodePage = previous;
+        }
+    }
+
+    [Fact]
+    public void Detects_binary_content() => Assert.True(TextFile.LooksBinary(new byte[] { 0x4D, 0x5A, 0x00, 0x01 }));
+}
+
+public class PermissionTests
+{
+    [Fact]
+    public void Defaults_allow_reads_but_ask_for_secrets_edits_and_external_paths()
+    {
+        var engine = new PermissionEngine([], null, autoApprove: false);
+        Assert.Equal(PermissionEffect.Allow, engine.Evaluate("read", "src/a.cs"));
+        Assert.Equal(PermissionEffect.Ask, engine.Evaluate("read", ".env"));
+        Assert.Equal(PermissionEffect.Ask, engine.Evaluate("read", "config/.env.production"));
+        Assert.Equal(PermissionEffect.Ask, engine.Evaluate("edit", "src/a.cs"));
+        Assert.Equal(PermissionEffect.Deny, engine.Evaluate("edit", ".git/config"));
+        Assert.Equal(PermissionEffect.Ask, engine.Evaluate("external_directory", "C:/other/file.cs"));
+    }
+
+    [Fact]
+    public void Last_matching_rule_wins()
+    {
+        var engine = new PermissionEngine(
+            [new PermissionRule("edit", "src/**", PermissionEffect.Allow), new PermissionRule("edit", "src/Generated/**", PermissionEffect.Deny)],
+            null,
+            autoApprove: false);
+        Assert.Equal(PermissionEffect.Allow, engine.Evaluate("edit", "src/a.cs"));
+        Assert.Equal(PermissionEffect.Deny, engine.Evaluate("edit", "src/Generated/b.cs"));
+    }
+
+    [Fact]
+    public async Task Always_answer_is_remembered_but_never_overrides_deny()
+    {
+        var prompt = new FixedApproval(ApprovalAnswer.Always);
+        var engine = new PermissionEngine([], prompt, autoApprove: false);
+
+        Assert.True((await engine.RequestAsync(new PermissionRequest("edit", "a.cs", "Edit", null), default)).Allowed);
+        Assert.True((await engine.RequestAsync(new PermissionRequest("edit", "b.cs", "Edit", null), default)).Allowed);
+        Assert.Single(prompt.Requests);
+        Assert.False((await engine.RequestAsync(new PermissionRequest("edit", ".git/HEAD", "Edit", null), default)).Allowed);
+    }
+
+    [Fact]
+    public async Task Denial_includes_user_feedback()
+    {
+        var engine = new PermissionEngine([], new FixedApproval(ApprovalAnswer.No, "use the existing helper"), autoApprove: false);
+        var result = await engine.RequestAsync(new PermissionRequest("edit", "a.cs", "Edit", null), default);
+        Assert.False(result.Allowed);
+        Assert.Contains("use the existing helper", result.Reason);
+    }
+}
+
+public class LineDiffTests
+{
+    [Fact]
+    public void Produces_hunks_with_context_and_counts()
+    {
+        var oldText = string.Join('\n', Enumerable.Range(1, 20).Select(i => $"line {i}")) + "\n";
+        var newText = oldText.Replace("line 5\n", "line five\n").Replace("line 18\n", "");
+
+        var diff = LineDiff.Unified(oldText, newText, "a.txt");
+
+        Assert.Equal(1, diff.Added);
+        Assert.Equal(2, diff.Removed);
+        Assert.Contains("@@ -3,5 +3,5 @@", diff.Text);
+        Assert.Contains("-line 5\n+line five\n", diff.Text);
+        Assert.Contains("-line 18\n", diff.Text);
+        Assert.DoesNotContain("line 10", diff.Text);
+    }
+}
+
+public class ConfigTests
+{
+    [Fact]
+    public void Project_config_merges_deeply_and_appends_permissions()
+    {
+        using var repo = new TempRepo();
+        repo.Write("nexacoder.json", """
+            {
+              // comments and trailing commas are allowed
+              "llm": { "model": "qwen3-coder", "contextWindow": "65536", "extraBody": { "top_k": 20 }, },
+              "permissions": [ { "action": "edit", "path": "src/**", "effect": "allow" } ],
+            }
+            """);
+        var extra = repo.Write("extra.json", """{ "llm": { "temperature": 0.7 }, "permissions": [ { "action": "edit", "path": "**/*.g.cs", "effect": "deny" } ] }""");
+
+        var config = NexaConfig.Load(repo.Root, extra);
+
+        Assert.Equal("qwen3-coder", config.Llm.Model);
+        Assert.Equal(65536, config.Llm.ContextWindow);
+        Assert.Equal(0.7, config.Llm.Temperature);
+        Assert.Equal("http://127.0.0.1:8080/v1", config.Llm.BaseUrl);
+        Assert.Equal(20, config.Llm.ExtraBody!["top_k"]!.GetValue<int>());
+        Assert.Equal(2, config.Permissions.Count);
+        Assert.Equal(PermissionEffect.Deny, config.Permissions[1].Effect);
+    }
+}

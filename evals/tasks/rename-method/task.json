@@ -1,0 +1,14 @@
+{
+  "prompt": "Rename the method Calculator.Sum to Add and update every caller.",
+  "maxSteps": 20,
+  "checks": [
+    { "type": "fileContains", "path": "src/Calculator.cs", "value": "public int Add(" },
+    { "type": "fileNotContains", "path": "src/Calculator.cs", "value": "Sum(" },
+    { "type": "fileContains", "path": "src/Program.cs", "value": "calc.Add(" },
+    { "type": "fileNotContains", "path": "src/Program.cs", "value": ".Sum(" },
+    { "type": "fileContains", "path": "src/Report.cs", "value": "_calc.Add(" },
+    { "type": "csharpValid", "path": "src/Calculator.cs" },
+    { "type": "csharpValid", "path": "src/Program.cs" },
+    { "type": "csharpValid", "path": "src/Report.cs" }
+  ]
+}

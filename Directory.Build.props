@@ -1,0 +1,13 @@
+<Project>
+  <PropertyGroup>
+    <!-- net8.0 builds with SDK 8 and later; the CLI rolls forward to newer runtimes (see NexaCoder.Cli.csproj). -->
+    <TargetFramework>net8.0</TargetFramework>
+    <LangVersion>12</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Deterministic>true</Deterministic>
+    <Version>0.1.0</Version>
+    <!-- Keep Roslyn's localized resource folders out of the output; diagnostics go to the model in English. -->
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+  </PropertyGroup>
+</Project>

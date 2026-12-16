@@ -1,0 +1,139 @@
+using System.Text.Json.Nodes;
+using NexaCoder.Core.Llm;
+using NexaCoder.Core.Tools;
+
+namespace NexaCoder.Core.Agent;
+
+public interface IAgentObserver : IStreamObserver
+{
+    void OnStepStart(int step);
+    void OnToolCall(ToolCall call, string summary);
+    void OnToolResult(ToolCall call, ToolResult result);
+    void OnNotice(string message);
+    void OnUsage(TokenUsage usage);
+}
+
+public class NullAgentObserver : IAgentObserver
+{
+    public static readonly NullAgentObserver Instance = new();
+    public virtual void OnTextDelta(string text) { }
+    public virtual void OnReasoningDelta(string text) { }
+    public virtual void OnStepStart(int step) { }
+    public virtual void OnToolCall(ToolCall call, string summary) { }
+    public virtual void OnToolResult(ToolCall call, ToolResult result) { }
+    public virtual void OnNotice(string message) { }
+    public virtual void OnUsage(TokenUsage usage) { }
+}
+
+public enum AgentStopReason
+{
+    Completed,
+    MaxSteps,
+    DoomLoop,
+    Cancelled,
+    Error,
+}
+
+public sealed record AgentRunResult(string FinalText, int Steps, AgentStopReason Reason);
+
+public sealed class AgentSession
+{
+    public AgentSession(string? id = null) => Id = id ?? NewId();
+
+    public string Id { get; }
+    public List<ChatMessage> History { get; } = new();
+    public AgentMode Mode { get; set; } = AgentMode.Build;
+
+    public TokenUsage? LastUsage { get; private set; }
+    public long TotalPromptTokens { get; private set; }
+    public long TotalCompletionTokens { get; private set; }
+
+    /// <summary>Actual/estimated prompt token ratio, learned from server usage reports.</summary>
+    public double EstimateScale { get; set; } = 1.0;
+
+    public void AddUsage(TokenUsage usage)
+    {
+        LastUsage = usage;
+        TotalPromptTokens += usage.PromptTokens;
+        TotalCompletionTokens += usage.CompletionTokens;
+    }
+
+    public static string NewId() => DateTime.Now.ToString("yyyyMMdd-HHmmss") + "-" + ToolCallIds.New()[..4];
+}
+
+/// <summary>Writes every message to .nexacoder/sessions/&lt;id&gt;.jsonl for debugging model behavior.</summary>
+public sealed class TranscriptLog
+{
+    readonly string _path;
+    readonly object _gate = new();
+
+    public TranscriptLog(string path)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        _path = path;
+    }
+
+    public string FilePath => _path;
+
+    public void Write(ChatMessage m)
+    {
+        var o = new JsonObject
+        {
+            ["time"] = DateTimeOffset.Now.ToString("O"),
+            ["role"] = m.Role,
+            ["content"] = m.Content,
+        };
+        if (m.Reasoning is not null) o["reasoning"] = m.Reasoning;
+        if (m.RawContent is not null) o["raw"] = m.RawContent;
+        if (m.ToolCallId is not null) o["tool_call_id"] = m.ToolCallId;
+        if (m.ToolCalls is { Count: > 0 })
+        {
+            var calls = new JsonArray();
+            foreach (var c in m.ToolCalls) calls.Add(new JsonObject { ["id"] = c.Id, ["name"] = c.Name, ["arguments"] = c.Arguments });
+            o["tool_calls"] = calls;
+            if (m.TextToolCalls) o["text_tool_calls"] = true;
+        }
+
+        try
+        {
+            lock (_gate) File.AppendAllText(_path, o.ToJsonString() + "\n");
+        }
+        catch (IOException)
+        {
+            // Logging must never break the agent.
+        }
+    }
+}
+
+public static class TokenEstimator
+{
+    /// <summary>Rough count: ~4 ASCII characters per token, one token per other character (e.g. Hangul).</summary>
+    public static int Estimate(string? text)
+    {
+        if (string.IsNullOrEmpty(text)) return 0;
+        int ascii = 0, other = 0;
+        foreach (var c in text)
+        {
+            if (c < 128) ascii++;
+            else other++;
+        }
+
+        return ascii / 4 + other + 1;
+    }
+
+    public static int Estimate(ChatMessage m)
+    {
+        int n = 4 + Estimate(m.RawContent ?? m.Content);
+        if (m.ToolCalls is not null)
+        {
+            foreach (var c in m.ToolCalls) n += 8 + Estimate(c.Name) + Estimate(c.Arguments);
+        }
+
+        return n;
+    }
+
+    public static int Estimate(IEnumerable<ChatMessage> messages) => messages.Sum(Estimate);
+
+    public static int Estimate(IReadOnlyList<ToolDefinition> tools) =>
+        tools.Sum(t => 10 + Estimate(t.Name) + Estimate(t.Description) + Estimate(t.Parameters.ToJsonString()));
+}

@@ -1,0 +1,120 @@
+using System.Text;
+using System.Text.Json.Nodes;
+using NexaCoder.Core.Config;
+using NexaCoder.Core.Files;
+using NexaCoder.Core.Llm;
+using NexaCoder.Core.Permissions;
+using NexaCoder.Core.Tools;
+
+namespace NexaCoder.Tests;
+
+/// <summary>A temporary repository folder, deleted on dispose.</summary>
+internal sealed class TempRepo : IDisposable
+{
+    public TempRepo()
+    {
+        Root = PathUtil.Normalize(Path.Combine(Path.GetTempPath(), "nexacoder-tests", Guid.NewGuid().ToString("N")[..12]));
+        Directory.CreateDirectory(Root);
+    }
+
+    public string Root { get; }
+
+    public string Path_(string relative) => Path.Combine(Root, relative.Replace('/', Path.DirectorySeparatorChar));
+
+    public string Write(string relative, string content, Encoding? encoding = null)
+    {
+        var full = Path_(relative);
+        Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+        File.WriteAllText(full, content, encoding ?? new UTF8Encoding(false));
+        return full;
+    }
+
+    public string Read(string relative) => File.ReadAllText(Path_(relative));
+
+    public ToolContext Context(bool autoApprove = true, IApprovalPrompt? prompt = null, NexaConfig? config = null, IEnumerable<PermissionRule>? rules = null)
+    {
+        config ??= new NexaConfig();
+        return new ToolContext
+        {
+            Root = Root,
+            Config = config,
+            Permissions = new PermissionEngine(rules ?? config.Permissions, prompt, autoApprove),
+            Tracker = new FileTracker(),
+            Backups = new BackupStore(Path.Combine(Root, ".nexacoder", "backups", "test")),
+            Walker = new FileWalker(Root),
+        };
+    }
+
+    public void Dispose()
+    {
+        try
+        {
+            Directory.Delete(Root, recursive: true);
+        }
+        catch (IOException)
+        {
+        }
+    }
+}
+
+internal static class ToolTestExtensions
+{
+    public static Task<ToolResult> Run(this ITool tool, ToolContext context, object args) =>
+        tool.ExecuteAsync(new ToolArgs(JsonNode.Parse(System.Text.Json.JsonSerializer.Serialize(args))!.AsObject()), context, CancellationToken.None);
+}
+
+/// <summary>Replays canned responses and records the requests it received.</summary>
+internal sealed class ScriptedLlm : ILlmClient
+{
+    readonly Queue<Func<ChatRequest, ChatResponse>> _responses = new();
+
+    public List<ChatRequest> Requests { get; } = new();
+
+    public ScriptedLlm Then(ChatResponse response)
+    {
+        _responses.Enqueue(_ => response);
+        return this;
+    }
+
+    public ScriptedLlm ThenCall(string name, object args, string content = "") => Then(new ChatResponse
+    {
+        Content = content,
+        ToolCalls = [new ToolCall(ToolCallIds.New(), name, System.Text.Json.JsonSerializer.Serialize(args))],
+    });
+
+    public ScriptedLlm ThenAnswer(string text) => Then(new ChatResponse { Content = text });
+
+    public Task<ChatResponse> CompleteAsync(ChatRequest request, IStreamObserver? observer, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        Requests.Add(new ChatRequest { Messages = request.Messages.ToList(), Tools = request.Tools });
+        if (_responses.Count == 0) throw new InvalidOperationException("No scripted response left.");
+        var response = _responses.Dequeue()(request);
+        if (response.Content.Length > 0) observer?.OnTextDelta(response.Content);
+        return Task.FromResult(response);
+    }
+}
+
+/// <summary>Serves a fixed HTTP response (SSE or JSON) and captures the request body.</summary>
+internal sealed class FakeHttpHandler(string body, string mediaType = "text/event-stream", System.Net.HttpStatusCode status = System.Net.HttpStatusCode.OK)
+    : HttpMessageHandler
+{
+    public string? LastRequestBody { get; private set; }
+
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        LastRequestBody = request.Content is null ? null : await request.Content.ReadAsStringAsync(cancellationToken);
+        return new HttpResponseMessage(status) { Content = new StringContent(body, Encoding.UTF8, mediaType) };
+    }
+}
+
+internal sealed class FixedApproval(ApprovalAnswer answer, string? feedback = null) : IApprovalPrompt
+{
+    public List<PermissionRequest> Requests { get; } = new();
+
+    public Task<ApprovalDecision> AskAsync(PermissionRequest request, CancellationToken cancellationToken)
+    {
+        Requests.Add(request);
+        return Task.FromResult(new ApprovalDecision(answer, feedback));
+    }
+}

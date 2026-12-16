@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>nexacoder</AssemblyName>
+    <RootNamespace>NexaCoder.Cli</RootNamespace>
+    <!-- Built for net8.0 but runs on any newer installed runtime (9, 10, ...). -->
+    <RollForward>Major</RollForward>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\NexaCoder.Core\NexaCoder.Core.csproj" />
+    <ProjectReference Include="..\NexaCoder.Tools\NexaCoder.Tools.csproj" />
+    <InternalsVisibleTo Include="NexaCoder.Tests" />
+  </ItemGroup>
+</Project>

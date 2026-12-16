@@ -1,0 +1,544 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+namespace NexaCoder.Core.Llm;
+
+/// <summary>
+/// Streaming client for OpenAI-compatible /v1/chat/completions servers
+/// (llama.cpp llama-server, Ollama, LM Studio, vLLM).
+/// </summary>
+public sealed class OpenAiChatClient : ILlmClient, IDisposable
+{
+    readonly HttpClient _http;
+    readonly LlmOptions _options;
+
+    public OpenAiChatClient(LlmOptions options, HttpMessageHandler? handler = null)
+    {
+        _options = options;
+        _http = new HttpClient(handler ?? CreateHandler(options), disposeHandler: true)
+        {
+            // Generation can take minutes; idle time is limited per read instead (IdleTimeoutSeconds).
+            Timeout = Timeout.InfiniteTimeSpan,
+        };
+    }
+
+    public LlmOptions Options => _options;
+
+    public void Dispose() => _http.Dispose();
+
+    public async Task<IReadOnlyList<string>> ListModelsAsync(CancellationToken cancellationToken)
+    {
+        using var req = new HttpRequestMessage(HttpMethod.Get, Endpoint("models"));
+        AddAuth(req);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(30));
+        try
+        {
+            using var resp = await _http.SendAsync(req, timeout.Token);
+            var body = await resp.Content.ReadAsStringAsync(timeout.Token);
+            if (!resp.IsSuccessStatusCode) throw new LlmException($"HTTP {(int)resp.StatusCode}: {Shorten(body, 400)}", (int)resp.StatusCode);
+            var ids = new List<string>();
+            if (JsonNode.Parse(body)?["data"] is JsonArray data)
+            {
+                foreach (var m in data)
+                {
+                    if (m?["id"] is JsonValue v && v.TryGetValue<string>(out var id)) ids.Add(id);
+                }
+            }
+
+            return ids;
+        }
+        catch (HttpRequestException ex)
+        {
+            throw new LlmException($"Cannot reach {_options.BaseUrl}: {ex.Message}", null, ex);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new LlmException($"{_options.BaseUrl}/models did not answer within 30s.");
+        }
+    }
+
+    public async Task<ChatResponse> CompleteAsync(ChatRequest request, IStreamObserver? observer, CancellationToken cancellationToken)
+    {
+        observer ??= NullStreamObserver.Instance;
+        var body = BuildRequestBody(request, stream: true);
+        using var req = new HttpRequestMessage(HttpMethod.Post, Endpoint("chat/completions"))
+        {
+            Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json"),
+        };
+        AddAuth(req);
+        req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
+
+        var idleSpan = TimeSpan.FromSeconds(Math.Max(5, _options.IdleTimeoutSeconds));
+        using var idle = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        idle.CancelAfter(idleSpan);
+        try
+        {
+            using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, idle.Token);
+            if (!resp.IsSuccessStatusCode)
+            {
+                var error = await resp.Content.ReadAsStringAsync(idle.Token);
+                throw new LlmException($"HTTP {(int)resp.StatusCode}: {ExtractError(error)}", (int)resp.StatusCode);
+            }
+
+            var acc = new ResponseAccumulator(observer);
+            await using var stream = await resp.Content.ReadAsStreamAsync(idle.Token);
+            if (resp.Content.Headers.ContentType?.MediaType == "application/json")
+            {
+                // The server ignored "stream": true.
+                using var reader = new StreamReader(stream, Encoding.UTF8);
+                var json = await reader.ReadToEndAsync(idle.Token);
+                Dispatch(json, acc);
+            }
+            else
+            {
+                await ReadEventStreamAsync(stream, acc, idle, idleSpan);
+            }
+
+            return acc.Build(request.Tools);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new LlmException($"The LLM server sent nothing for {idleSpan.TotalSeconds:0}s (llm.idleTimeoutSeconds).");
+        }
+        catch (HttpRequestException ex)
+        {
+            throw new LlmException($"Cannot reach the LLM server at {_options.BaseUrl}: {ex.Message}", null, ex);
+        }
+        catch (IOException ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new LlmException($"Connection to the LLM server was interrupted: {ex.Message}", null, ex);
+        }
+    }
+
+    static async Task ReadEventStreamAsync(Stream stream, ResponseAccumulator acc, CancellationTokenSource idle, TimeSpan idleSpan)
+    {
+        using var reader = new StreamReader(stream, Encoding.UTF8);
+        while (true)
+        {
+            var line = await reader.ReadLineAsync(idle.Token);
+            if (line is null) return;
+            idle.CancelAfter(idleSpan);
+            if (line.Length == 0 || line[0] == ':') continue;
+
+            if (line.StartsWith("data:", StringComparison.Ordinal))
+            {
+                var payload = line.AsSpan(5).Trim().ToString();
+                if (payload == "[DONE]") return;
+                if (payload.Length > 0) Dispatch(payload, acc);
+                continue;
+            }
+
+            // Some servers write a bare JSON error line instead of an SSE event.
+            if (line[0] == '{') Dispatch(line, acc);
+        }
+    }
+
+    static void Dispatch(string json, ResponseAccumulator acc)
+    {
+        JsonNode? node;
+        try
+        {
+            node = JsonNode.Parse(json);
+        }
+        catch (JsonException)
+        {
+            return; // tolerate keep-alive noise
+        }
+
+        if (node is null) return;
+        if (node["error"] is { } error)
+        {
+            var message = error is JsonObject eo ? eo["message"]?.ToString() ?? eo.ToJsonString() : error.ToString();
+            throw new LlmException("LLM server error: " + message);
+        }
+
+        acc.AddChunk(node);
+    }
+
+    internal JsonObject BuildRequestBody(ChatRequest request, bool stream)
+    {
+        bool textMode = _options.IsTextToolMode;
+        var body = new JsonObject
+        {
+            ["model"] = _options.Model,
+            ["messages"] = SerializeMessages(request.Messages, textMode, _options.SendReasoning),
+            ["stream"] = stream,
+        };
+        if (stream && _options.StreamUsage) body["stream_options"] = new JsonObject { ["include_usage"] = true };
+        int maxTokens = request.MaxTokens ?? _options.MaxOutputTokens;
+        if (maxTokens > 0) body["max_tokens"] = maxTokens;
+        if (_options.Temperature is double t) body["temperature"] = t;
+
+        if (!textMode && request.Tools.Count > 0)
+        {
+            var tools = new JsonArray();
+            foreach (var tool in request.Tools)
+            {
+                tools.Add(new JsonObject
+                {
+                    ["type"] = "function",
+                    ["function"] = new JsonObject
+                    {
+                        ["name"] = tool.Name,
+                        ["description"] = tool.Description,
+                        ["parameters"] = tool.Parameters.DeepClone(),
+                    },
+                });
+            }
+
+            body["tools"] = tools;
+            if (_options.ParallelToolCalls is bool p) body["parallel_tool_calls"] = p;
+        }
+
+        if (_options.ExtraBody is not null)
+        {
+            foreach (var (key, value) in _options.ExtraBody) body[key] = value?.DeepClone();
+        }
+
+        return body;
+    }
+
+    /// <summary>
+    /// Converts history to the wire format. Tool calls that the model wrote as text are sent back as text,
+    /// and their results as a user message, because such servers often reject tool roles.
+    /// Consecutive user messages are merged: many chat templates require strict alternation.
+    /// </summary>
+    internal static JsonArray SerializeMessages(IReadOnlyList<ChatMessage> messages, bool textMode, bool sendReasoning)
+    {
+        var list = new List<JsonObject>(messages.Count);
+        for (int i = 0; i < messages.Count; i++)
+        {
+            var m = messages[i];
+            switch (m.Role)
+            {
+                case Roles.Assistant:
+                {
+                    bool asText = textMode || m.TextToolCalls;
+                    var a = new JsonObject { ["role"] = Roles.Assistant };
+                    if (asText || m.ToolCalls is not { Count: > 0 })
+                    {
+                        a["content"] = m.RawContent ?? m.Content ?? "";
+                    }
+                    else
+                    {
+                        a["content"] = m.Content ?? "";
+                        var calls = new JsonArray();
+                        foreach (var tc in m.ToolCalls)
+                        {
+                            calls.Add(new JsonObject
+                            {
+                                ["id"] = tc.Id,
+                                ["type"] = "function",
+                                ["function"] = new JsonObject { ["name"] = tc.Name, ["arguments"] = tc.Arguments },
+                            });
+                        }
+
+                        a["tool_calls"] = calls;
+                    }
+
+                    if (sendReasoning && !string.IsNullOrEmpty(m.Reasoning)) a["reasoning_content"] = m.Reasoning;
+                    list.Add(a);
+
+                    if (asText && m.ToolCalls is { Count: > 0 })
+                    {
+                        var sb = new StringBuilder();
+                        while (i + 1 < messages.Count && messages[i + 1].Role == Roles.Tool)
+                        {
+                            var t = messages[++i];
+                            sb.Append("<tool_response name=\"").Append(t.ToolName).Append("\">\n")
+                              .Append(t.Content).Append("\n</tool_response>\n");
+                        }
+
+                        if (sb.Length > 0) list.Add(new JsonObject { ["role"] = Roles.User, ["content"] = sb.ToString().TrimEnd() });
+                    }
+
+                    break;
+                }
+
+                case Roles.Tool:
+                    list.Add(new JsonObject
+                    {
+                        ["role"] = Roles.Tool,
+                        ["tool_call_id"] = m.ToolCallId,
+                        ["content"] = m.Content ?? "",
+                    });
+                    break;
+
+                default:
+                    list.Add(new JsonObject { ["role"] = m.Role, ["content"] = m.Content ?? "" });
+                    break;
+            }
+        }
+
+        var merged = new JsonArray();
+        JsonObject? previous = null;
+        foreach (var item in list)
+        {
+            if (previous is not null && IsPlainUser(previous) && IsPlainUser(item))
+            {
+                previous["content"] = previous["content"]!.GetValue<string>() + "\n\n" + item["content"]!.GetValue<string>();
+                continue;
+            }
+
+            merged.Add(item);
+            previous = item;
+        }
+
+        return merged;
+    }
+
+    static bool IsPlainUser(JsonObject o) => (string?)o["role"] == Roles.User;
+
+    Uri Endpoint(string path) => new(_options.BaseUrl.TrimEnd('/') + "/" + path);
+
+    void AddAuth(HttpRequestMessage req)
+    {
+        if (!string.IsNullOrEmpty(_options.ApiKey)) req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _options.ApiKey);
+    }
+
+    static HttpMessageHandler CreateHandler(LlmOptions options)
+    {
+        var handler = new SocketsHttpHandler
+        {
+            ConnectTimeout = TimeSpan.FromSeconds(15),
+            PooledConnectionIdleTimeout = TimeSpan.FromMinutes(2),
+        };
+        var proxy = options.Proxy?.Trim();
+        if (string.IsNullOrEmpty(proxy) || proxy.Equals("none", StringComparison.OrdinalIgnoreCase))
+        {
+            handler.UseProxy = false;
+        }
+        else if (!proxy.Equals("system", StringComparison.OrdinalIgnoreCase))
+        {
+            handler.Proxy = new WebProxy(proxy);
+            handler.UseProxy = true;
+        }
+
+        return handler;
+    }
+
+    static string ExtractError(string body)
+    {
+        try
+        {
+            var node = JsonNode.Parse(body);
+            var message = node?["error"] is JsonObject eo ? eo["message"]?.ToString() : node?["error"]?.ToString();
+            if (!string.IsNullOrEmpty(message)) return Shorten(message, 600);
+        }
+        catch (JsonException)
+        {
+        }
+
+        return Shorten(body, 600);
+    }
+
+    static string Shorten(string s, int max) => s.Length <= max ? s : s[..max] + "...";
+
+    sealed class ToolCallBuilder
+    {
+        public string? Id;
+        public string? Name;
+        public readonly StringBuilder Arguments = new();
+    }
+
+    sealed class ResponseAccumulator(IStreamObserver observer)
+    {
+        readonly ThinkFilter _think = new();
+        readonly StringBuilder _content = new();
+        readonly StringBuilder _reasoning = new();
+        readonly SortedDictionary<int, ToolCallBuilder> _calls = new();
+        string? _finishReason;
+        TokenUsage? _usage;
+
+        public void AddChunk(JsonNode chunk)
+        {
+            if (chunk["usage"] is JsonObject usage) _usage = ParseUsage(usage) ?? _usage;
+            if (chunk["choices"] is not JsonArray choices || choices.Count == 0) return;
+            var choice = choices[0];
+            if (choice is null) return;
+            var delta = choice["delta"] ?? choice["message"];
+            if (delta is not null) AddDelta(delta);
+            if (choice["finish_reason"] is JsonValue fr && fr.TryGetValue<string>(out var reason)) _finishReason = reason;
+        }
+
+        void AddDelta(JsonNode delta)
+        {
+            var reasoning = Str(delta["reasoning_content"]) ?? Str(delta["reasoning"]);
+            if (!string.IsNullOrEmpty(reasoning))
+            {
+                _reasoning.Append(reasoning);
+                observer.OnReasoningDelta(reasoning);
+            }
+
+            var content = Str(delta["content"]);
+            if (!string.IsNullOrEmpty(content)) Emit(_think.Push(content));
+
+            if (delta["tool_calls"] is JsonArray toolCalls)
+            {
+                for (int i = 0; i < toolCalls.Count; i++)
+                {
+                    if (toolCalls[i] is JsonObject tc) AddToolCallDelta(tc, i);
+                }
+            }
+        }
+
+        void AddToolCallDelta(JsonObject tc, int position)
+        {
+            var id = Str(tc["id"]);
+            var fn = tc["function"];
+            var name = Str(fn?["name"]);
+
+            int index;
+            if (tc["index"] is JsonValue iv && iv.TryGetValue<int>(out var explicitIndex))
+            {
+                index = explicitIndex;
+            }
+            else if (_calls.Count == 0)
+            {
+                index = position;
+            }
+            else
+            {
+                // No index: a new id or a new name starts a new call, otherwise this continues the last one.
+                var last = _calls[_calls.Keys.Max()];
+                bool startsNew = (!string.IsNullOrEmpty(id) && id != last.Id)
+                    || (!string.IsNullOrEmpty(name) && last.Name is not null && last.Arguments.Length > 0);
+                index = startsNew ? _calls.Keys.Max() + 1 : _calls.Keys.Max();
+            }
+
+            if (!_calls.TryGetValue(index, out var builder))
+            {
+                builder = new ToolCallBuilder();
+                _calls[index] = builder;
+            }
+
+            if (!string.IsNullOrEmpty(id)) builder.Id = id;
+            if (!string.IsNullOrEmpty(name))
+            {
+                if (builder.Name is null) builder.Name = name;
+                else if (builder.Name != name) builder.Name += name;
+            }
+
+            var args = fn?["arguments"];
+            if (args is JsonValue av && av.TryGetValue<string>(out var text)) builder.Arguments.Append(text);
+            else if (args is JsonObject ao) builder.Arguments.Append(ao.ToJsonString());
+        }
+
+        void Emit((string Visible, string Reasoning) part)
+        {
+            if (part.Reasoning.Length > 0)
+            {
+                _reasoning.Append(part.Reasoning);
+                observer.OnReasoningDelta(part.Reasoning);
+            }
+
+            if (part.Visible.Length > 0)
+            {
+                _content.Append(part.Visible);
+                Show(part.Visible);
+            }
+        }
+
+        // Tool calls written as text are parsed when the response ends; the user should not watch the markup stream by.
+        static readonly string[] ToolMarkers = ["<tool_call>", "<function="];
+        bool _muted;
+        string _held = "";
+
+        void Show(string text)
+        {
+            if (_muted) return;
+            var s = _held + text;
+            _held = "";
+            int cut = -1;
+            foreach (var marker in ToolMarkers)
+            {
+                int i = s.IndexOf(marker, StringComparison.Ordinal);
+                if (i >= 0 && (cut < 0 || i < cut)) cut = i;
+            }
+
+            if (cut >= 0)
+            {
+                _muted = true;
+                if (cut > 0) observer.OnTextDelta(s[..cut]);
+                return;
+            }
+
+            // Hold back a trailing "<tool_c" until the next chunk shows whether it is a marker.
+            int keep = 0;
+            foreach (var marker in ToolMarkers)
+            {
+                for (int len = Math.Min(marker.Length - 1, s.Length); len > keep; len--)
+                {
+                    if (s.EndsWith(marker[..len], StringComparison.Ordinal))
+                    {
+                        keep = len;
+                        break;
+                    }
+                }
+            }
+
+            _held = s[(s.Length - keep)..];
+            if (s.Length > keep) observer.OnTextDelta(s[..(s.Length - keep)]);
+        }
+
+        public ChatResponse Build(IReadOnlyList<ToolDefinition> tools)
+        {
+            Emit(_think.Flush());
+            if (!_muted && _held.Length > 0) observer.OnTextDelta(_held);
+            _held = "";
+            var (visible, extraReasoning) = ThinkFilter.SplitUnopened(_content.ToString());
+            var reasoning = _reasoning.ToString() + extraReasoning;
+            var content = visible.Trim();
+            string? raw = null;
+
+            var calls = new List<ToolCall>();
+            var seen = new HashSet<string>();
+            foreach (var b in _calls.Values)
+            {
+                if (string.IsNullOrEmpty(b.Name)) continue;
+                var id = string.IsNullOrEmpty(b.Id) || !seen.Add(b.Id) ? ToolCallIds.New() : b.Id;
+                var args = b.Arguments.Length == 0 ? "{}" : b.Arguments.ToString();
+                calls.Add(new ToolCall(id, b.Name, args));
+            }
+
+            bool fromText = false;
+            if (calls.Count == 0 && tools.Count > 0)
+            {
+                var (rest, parsed) = TextToolCallParser.Parse(content, tools.Select(t => t.Name).ToList());
+                if (parsed.Count > 0)
+                {
+                    raw = content;
+                    content = rest;
+                    calls = parsed;
+                    fromText = true;
+                }
+            }
+
+            return new ChatResponse
+            {
+                Content = content,
+                RawContent = raw,
+                Reasoning = reasoning.Length > 0 ? reasoning.Trim() : null,
+                ToolCalls = calls,
+                ToolCallsFromText = fromText,
+                FinishReason = _finishReason,
+                Usage = _usage,
+            };
+        }
+
+        static TokenUsage? ParseUsage(JsonObject usage)
+        {
+            int prompt = Int(usage["prompt_tokens"]);
+            int completion = Int(usage["completion_tokens"]);
+            return prompt == 0 && completion == 0 ? null : new TokenUsage(prompt, completion);
+        }
+
+        static int Int(JsonNode? n) => n is JsonValue v && v.TryGetValue<int>(out var i) ? i : 0;
+    }
+
+    static string? Str(JsonNode? node) => node is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
+}

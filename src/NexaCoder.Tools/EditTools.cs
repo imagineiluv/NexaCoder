@@ -1,0 +1,191 @@
+using System.Text;
+using System.Text.Json.Nodes;
+using NexaCoder.Core.Files;
+using NexaCoder.Core.Tools;
+using NexaCoder.Tools.CSharp;
+using NexaCoder.Tools.Editing;
+
+namespace NexaCoder.Tools;
+
+public sealed class EditTool : ITool
+{
+    public string Name => "edit";
+
+    public string Description =>
+        "Replace text in a file. old_string must match the file (copy it from read output without the line-number prefix) " +
+        "and be unique unless replace_all is true. Read the file first. To create a file use write.";
+
+    public bool IsReadOnly => false;
+
+    public JsonObject Parameters { get; } = Schema.Object(
+        ("path", Schema.String("File to edit."), true),
+        ("old_string", Schema.String("Exact text to replace, with enough surrounding lines to be unique."), true),
+        ("new_string", Schema.String("Replacement text."), true),
+        ("replace_all", Schema.Boolean("Replace every occurrence of old_string."), false));
+
+    public string Summarize(ToolArgs args) => $"edit {args.GetString("path")}";
+
+    public async Task<ToolResult> ExecuteAsync(ToolArgs args, ToolContext context, CancellationToken cancellationToken)
+    {
+        var full = context.ResolvePath(args.RequireString("path"));
+        var display = context.Display(full);
+        var oldText = FileWriter.Normalize(args.GetString("old_string") ?? "");
+        var newText = FileWriter.Normalize(args.GetString("new_string") ?? throw new ToolArgException("Missing required parameter 'new_string'."));
+
+        if (oldText.Length == 0)
+        {
+            if (File.Exists(full)) return ToolResult.Error("old_string is empty. Give the exact text to replace, or use write to replace the whole file.");
+            return await FileWriter.CreateAsync(context, full, newText, cancellationToken);
+        }
+
+        if (!File.Exists(full)) return ToolResult.Error($"{display} does not exist. Use write to create it.{ToolHelpers.SuggestSimilar(full, context)}");
+        if (oldText == newText) return ToolResult.Error("old_string and new_string are identical.");
+        if (context.Tracker.CheckBeforeWrite(full, display) is { } stale) return ToolResult.Error(stale);
+
+        var file = TextFile.Read(full);
+        var match = EditMatcher.Find(file.Text, oldText, newText, args.GetBool("replace_all"));
+        if (match.Error is not null) return ToolResult.Error(match.Error);
+
+        var updated = EditMatcher.Apply(file.Text, match);
+        var detail = match.Strategy == "exact" ? null : $"matched by {match.Strategy}";
+        if (match.Spans.Count > 1) detail = (detail is null ? "" : detail + ", ") + $"{match.Spans.Count} occurrences";
+        return await FileWriter.ApplyChangeAsync(context, full, file, updated, detail, cancellationToken);
+    }
+}
+
+public sealed class WriteTool : ITool
+{
+    public string Name => "write";
+
+    public string Description =>
+        "Create a file, or replace the whole content of an existing file (read it first). " +
+        "Prefer edit or replace_symbol for changes to existing files.";
+
+    public bool IsReadOnly => false;
+
+    public JsonObject Parameters { get; } = Schema.Object(
+        ("path", Schema.String("File to write."), true),
+        ("content", Schema.String("Complete file content."), true));
+
+    public string Summarize(ToolArgs args) => $"write {args.GetString("path")}";
+
+    public async Task<ToolResult> ExecuteAsync(ToolArgs args, ToolContext context, CancellationToken cancellationToken)
+    {
+        var full = context.ResolvePath(args.RequireString("path"));
+        var display = context.Display(full);
+        var content = FileWriter.Normalize(args.GetString("content") ?? throw new ToolArgException("Missing required parameter 'content'."));
+        if (Directory.Exists(full)) return ToolResult.Error($"{display} is a directory.");
+        if (!File.Exists(full)) return await FileWriter.CreateAsync(context, full, content, cancellationToken);
+
+        if (context.Tracker.CheckBeforeWrite(full, display) is { } stale) return ToolResult.Error(stale);
+        var original = TextFile.Read(full);
+        if (original.Text.EndsWith('\n') && !content.EndsWith('\n')) content += "\n";
+        return await FileWriter.ApplyChangeAsync(context, full, original, content, "whole file", cancellationToken);
+    }
+}
+
+public sealed class ReplaceSymbolTool : ITool
+{
+    public string Name => "replace_symbol";
+
+    public string Description =>
+        "Replace a whole C# declaration (method, property, constructor, class...) with new code. " +
+        "symbol is \"Type.Member\" or \"Member\"; pass line to pick one overload. new_code is the complete declaration " +
+        "including attributes. The existing /// doc comment is kept unless new_code starts with ///.";
+
+    public bool IsReadOnly => false;
+
+    public JsonObject Parameters { get; } = Schema.Object(
+        ("path", Schema.String("C# file."), true),
+        ("symbol", Schema.String("Declaration to replace, e.g. \"OrderService.Submit\"."), true),
+        ("new_code", Schema.String("The complete new declaration."), true),
+        ("line", Schema.Integer("A line inside the declaration, to choose between overloads."), false));
+
+    public string Summarize(ToolArgs args) => $"replace_symbol {args.GetString("path")} [{args.GetString("symbol")}]";
+
+    public async Task<ToolResult> ExecuteAsync(ToolArgs args, ToolContext context, CancellationToken cancellationToken)
+    {
+        var full = context.ResolvePath(args.RequireString("path"));
+        var display = context.Display(full);
+        if (!SyntaxChecker.IsCSharp(full)) return ToolResult.Error("replace_symbol only works on C# files; use edit.");
+        if (!File.Exists(full)) return ToolResult.Error($"{display} does not exist.{ToolHelpers.SuggestSimilar(full, context)}");
+        if (context.Tracker.CheckBeforeWrite(full, display) is { } stale) return ToolResult.Error(stale);
+
+        var symbol = args.RequireString("symbol");
+        var newCode = FileWriter.Normalize(args.RequireString("new_code")).Trim('\n');
+        var file = TextFile.Read(full);
+        var text = file.Text;
+        var symbols = CSharpStructure.Collect(CSharpStructure.Parse(text));
+        var matches = CSharpStructure.FindSymbols(symbols, symbol);
+
+        if (args.GetInt("line") is int line)
+        {
+            var containing = matches.Where(m => m.StartLine <= line && line <= m.EndLine).OrderBy(m => m.EndLine - m.StartLine).ToList();
+            if (containing.Count > 0) matches = [containing[0]];
+        }
+
+        if (matches.Count == 0) return ToolResult.Error($"No declaration named '{symbol}' in {display}. Declared: {CSharpStructure.Brief(symbols)}");
+        if (matches.Count > 1)
+        {
+            var list = new StringBuilder($"'{symbol}' matches {matches.Count} declarations in {display}:\n");
+            foreach (var m in matches) list.Append($"  line {m.StartLine}: {m.Signature}\n");
+            list.Append("Pass line=<a line number above> to choose one.");
+            return ToolResult.Error(list.ToString());
+        }
+
+        var target = matches[0];
+        int spanStart = target.Node.SpanStart;
+        if (newCode.TrimStart().StartsWith("///", StringComparison.Ordinal) && CSharpStructure.DocCommentStart(target.Node) is int docStart)
+        {
+            spanStart = docStart;
+        }
+
+        int lineStart = spanStart == 0 ? 0 : text.LastIndexOf('\n', spanStart - 1) + 1;
+        bool startsLine = string.IsNullOrWhiteSpace(text[lineStart..spanStart]);
+        if (!startsLine) lineStart = spanStart;
+        var indent = startsLine ? text[lineStart..spanStart] : "";
+
+        int spanEnd = target.Node.Span.End;
+        int lineEnd = text.IndexOf('\n', spanEnd);
+        if (lineEnd < 0) lineEnd = text.Length;
+        if (!string.IsNullOrWhiteSpace(text[spanEnd..lineEnd])) lineEnd = spanEnd;
+
+        var replacement = Reindent(newCode, indent, indentFirstLine: startsLine);
+        var updated = text[..lineStart] + replacement + text[lineEnd..];
+        return await FileWriter.ApplyChangeAsync(context, full, file, updated, $"replaced {target.Kind} {target.QualifiedName}", cancellationToken);
+    }
+
+    /// <summary>Removes the code's own common indentation and applies the declaration's indentation.</summary>
+    static string Reindent(string code, string indent, bool indentFirstLine)
+    {
+        var lines = code.Split('\n');
+        int common = lines.Where(l => l.Trim().Length > 0).Select(l => l.Length - l.TrimStart().Length).DefaultIfEmpty(0).Min();
+        for (int i = 0; i < lines.Length; i++)
+        {
+            if (lines[i].Trim().Length == 0)
+            {
+                lines[i] = "";
+                continue;
+            }
+
+            var stripped = lines[i].Length >= common ? lines[i][common..] : lines[i].TrimStart();
+            lines[i] = (i == 0 && !indentFirstLine ? "" : indent) + stripped;
+        }
+
+        return string.Join('\n', lines);
+    }
+}
+
+public static class StandardTools
+{
+    /// <summary>The default tool set. Order is fixed so the tool list (and the prompt cache) never changes.</summary>
+    public static ToolRegistry Create() => new ToolRegistry()
+        .Add(new ReadTool())
+        .Add(new GlobTool())
+        .Add(new GrepTool())
+        .Add(new OutlineTool())
+        .Add(new FindSymbolTool(new SymbolIndex()))
+        .Add(new EditTool())
+        .Add(new ReplaceSymbolTool())
+        .Add(new WriteTool());
+}

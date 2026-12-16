@@ -1,0 +1,9 @@
+{
+  "prompt": "src/OrderService.cs does not compile. Fix the syntax errors without changing what the code does.",
+  "maxSteps": 15,
+  "checks": [
+    { "type": "csharpValid", "path": "src/OrderService.cs" },
+    { "type": "fileContains", "path": "src/OrderService.cs", "value": "total += line.Price * line.Quantity;" },
+    { "type": "fileContains", "path": "src/OrderService.cs", "value": "public decimal Total(" }
+  ]
+}

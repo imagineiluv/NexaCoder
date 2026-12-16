@@ -1,0 +1,222 @@
+using System.Globalization;
+using System.Text.Json.Nodes;
+using NexaCoder.Core.Config;
+using NexaCoder.Core.Files;
+using NexaCoder.Core.Llm;
+using NexaCoder.Core.Permissions;
+
+namespace NexaCoder.Core.Tools;
+
+public enum AgentMode
+{
+    /// <summary>All tools.</summary>
+    Build,
+
+    /// <summary>Read-only tools; the agent produces a plan.</summary>
+    Plan,
+}
+
+public interface ITool
+{
+    string Name { get; }
+    string Description { get; }
+    JsonObject Parameters { get; }
+    bool IsReadOnly { get; }
+
+    /// <summary>Short label for the UI, e.g. "read src/A.cs:10+40".</summary>
+    string Summarize(ToolArgs args);
+
+    Task<ToolResult> ExecuteAsync(ToolArgs args, ToolContext context, CancellationToken cancellationToken);
+}
+
+public sealed record ToolResult(string Output, bool IsError = false)
+{
+    public static ToolResult Ok(string output) => new(output);
+    public static ToolResult Error(string message) => new("ERROR: " + message, true);
+}
+
+public sealed class ToolArgException(string message) : Exception(message);
+
+/// <summary>Lenient argument access: local models often send numbers and booleans as strings.</summary>
+public sealed class ToolArgs(JsonObject raw)
+{
+    public JsonObject Raw { get; } = raw;
+
+    public string? GetString(string name)
+    {
+        var node = Raw[name];
+        return node switch
+        {
+            null => null,
+            JsonValue v when v.TryGetValue<string>(out var s) => s,
+            JsonValue v => v.ToJsonString(),
+            _ => node.ToJsonString(),
+        };
+    }
+
+    public string RequireString(string name)
+    {
+        var value = GetString(name);
+        if (string.IsNullOrEmpty(value)) throw new ToolArgException($"Missing required parameter '{name}'.");
+        return value;
+    }
+
+    public int? GetInt(string name)
+    {
+        var node = Raw[name];
+        if (node is JsonValue v)
+        {
+            if (v.TryGetValue<int>(out var i)) return i;
+            if (v.TryGetValue<double>(out var d)) return (int)d;
+            if (v.TryGetValue<string>(out var s) && int.TryParse(s.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var p)) return p;
+        }
+
+        return null;
+    }
+
+    public bool GetBool(string name, bool defaultValue = false)
+    {
+        var node = Raw[name];
+        if (node is JsonValue v)
+        {
+            if (v.TryGetValue<bool>(out var b)) return b;
+            if (v.TryGetValue<int>(out var i)) return i != 0;
+            if (v.TryGetValue<string>(out var s))
+            {
+                s = s.Trim();
+                if (s.Equals("true", StringComparison.OrdinalIgnoreCase) || s == "1") return true;
+                if (s.Equals("false", StringComparison.OrdinalIgnoreCase) || s == "0") return false;
+            }
+        }
+
+        return defaultValue;
+    }
+}
+
+/// <summary>Small JSON-schema builders for tool parameters.</summary>
+public static class Schema
+{
+    public static JsonObject Object(params (string Name, JsonObject Schema, bool Required)[] properties)
+    {
+        var props = new JsonObject();
+        var required = new JsonArray();
+        foreach (var (name, schema, isRequired) in properties)
+        {
+            props[name] = schema;
+            if (isRequired) required.Add(name);
+        }
+
+        return new JsonObject { ["type"] = "object", ["properties"] = props, ["required"] = required };
+    }
+
+    public static JsonObject String(string description) => new() { ["type"] = "string", ["description"] = description };
+    public static JsonObject Integer(string description) => new() { ["type"] = "integer", ["description"] = description };
+    public static JsonObject Boolean(string description) => new() { ["type"] = "boolean", ["description"] = description };
+
+    public static JsonObject Enum(string description, params string[] values)
+    {
+        var array = new JsonArray();
+        foreach (var v in values) array.Add(v);
+        return new JsonObject { ["type"] = "string", ["enum"] = array, ["description"] = description };
+    }
+
+    public static IReadOnlyList<string> Required(JsonObject schema) =>
+        schema["required"] is JsonArray a ? a.Select(n => n?.ToString() ?? "").Where(s => s.Length > 0).ToList() : [];
+}
+
+/// <summary>Everything a tool needs: repository root, limits, permissions and file state.</summary>
+public sealed class ToolContext
+{
+    public required string Root { get; init; }
+    public required NexaConfig Config { get; init; }
+    public required PermissionEngine Permissions { get; init; }
+    public required FileTracker Tracker { get; init; }
+    public required BackupStore Backups { get; init; }
+    public required FileWalker Walker { get; init; }
+
+    public ToolLimits Limits => Config.Limits;
+
+    /// <summary>
+    /// Resolves a model-supplied path against the repository root. On Windows a leading "/" means the
+    /// repository root, because models often write repository paths that way.
+    /// </summary>
+    public string ResolvePath(string? input)
+    {
+        var p = (input ?? "").Trim().Trim('"', '\'', '`');
+        if (p.Length == 0 || p == "." || p == "./") return Root;
+        if (p.StartsWith("~/", StringComparison.Ordinal) || p.StartsWith("~\\", StringComparison.Ordinal))
+        {
+            p = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), p[2..]);
+        }
+        else if (OperatingSystem.IsWindows() && (p[0] == '/' || p[0] == '\\') && !(p.Length > 1 && (p[1] == '/' || p[1] == '\\')))
+        {
+            p = p.TrimStart('/', '\\');
+        }
+        else if (!OperatingSystem.IsWindows() && p[0] == '/' && !PathUtil.IsUnder(Root, p))
+        {
+            var candidate = Path.Combine(Root, p.TrimStart('/'));
+            if (File.Exists(candidate) || Directory.Exists(candidate)) p = candidate;
+        }
+
+        return PathUtil.Normalize(Path.IsPathRooted(p) ? p : Path.Combine(Root, p));
+    }
+
+    public bool IsInsideRoot(string fullPath) => PathUtil.IsUnder(Root, fullPath);
+
+    /// <summary>Repository-relative path with '/' separators, or the full path for files outside the repository.</summary>
+    public string Display(string fullPath) =>
+        IsInsideRoot(fullPath) ? PathUtil.Relative(Root, fullPath) : PathUtil.ToSlash(fullPath);
+
+    /// <summary>Checks external-directory and action permissions. Returns an error message, or null when allowed.</summary>
+    public async Task<string?> AuthorizeAsync(string action, string fullPath, string title, string? preview, CancellationToken cancellationToken)
+    {
+        if (!IsInsideRoot(fullPath))
+        {
+            var external = await Permissions.RequestAsync(
+                new PermissionRequest("external_directory", PathUtil.ToSlash(fullPath), $"Access outside the repository: {fullPath}", null),
+                cancellationToken);
+            if (!external.Allowed) return external.Reason;
+        }
+
+        var result = await Permissions.RequestAsync(new PermissionRequest(action, Display(fullPath), title, preview), cancellationToken);
+        return result.Allowed ? null : result.Reason;
+    }
+}
+
+public sealed class ToolRegistry
+{
+    static readonly Dictionary<string, string> Aliases = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["read_file"] = "read", ["view"] = "read", ["cat"] = "read", ["open"] = "read",
+        ["ls"] = "read", ["list_dir"] = "read", ["list_directory"] = "read", ["list_files"] = "glob",
+        ["find_files"] = "glob", ["search"] = "grep", ["search_files"] = "grep", ["grep_search"] = "grep",
+        ["write_file"] = "write", ["create_file"] = "write",
+        ["edit_file"] = "edit", ["str_replace"] = "edit", ["replace"] = "edit", ["replace_in_file"] = "edit",
+        ["file_outline"] = "outline", ["symbols"] = "outline", ["find_definition"] = "find_symbol",
+    };
+
+    readonly List<ITool> _tools = new();
+
+    public IReadOnlyList<ITool> All => _tools;
+
+    public ToolRegistry Add(ITool tool)
+    {
+        _tools.Add(tool);
+        return this;
+    }
+
+    public ITool? Find(string name)
+    {
+        var n = name.Trim();
+        if (n.StartsWith("functions.", StringComparison.OrdinalIgnoreCase)) n = n["functions.".Length..];
+        var tool = _tools.FirstOrDefault(t => t.Name.Equals(n, StringComparison.OrdinalIgnoreCase));
+        if (tool is null && Aliases.TryGetValue(n, out var alias)) tool = _tools.FirstOrDefault(t => t.Name == alias);
+        return tool;
+    }
+
+    public IReadOnlyList<ITool> ForMode(AgentMode mode) =>
+        mode == AgentMode.Plan ? _tools.Where(t => t.IsReadOnly).ToList() : _tools;
+
+    public IReadOnlyList<ToolDefinition> Definitions(AgentMode mode) =>
+        ForMode(mode).Select(t => new ToolDefinition(t.Name, t.Description, t.Parameters)).ToList();
+}

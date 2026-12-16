@@ -1,0 +1,211 @@
+using System.Text.Json.Nodes;
+using NexaCoder.Cli;
+using NexaCoder.Core.Agent;
+using NexaCoder.Core.Config;
+using NexaCoder.Core.Llm;
+using NexaCoder.Core.Tools;
+using NexaCoder.Tools;
+
+namespace NexaCoder.Tests;
+
+public class AgentTests
+{
+    sealed class Notices : NullAgentObserver
+    {
+        public List<string> Messages { get; } = new();
+        public List<ToolResult> Results { get; } = new();
+        public override void OnNotice(string message) => Messages.Add(message);
+        public override void OnToolResult(ToolCall call, ToolResult result) => Results.Add(result);
+    }
+
+    static CodingAgent CreateAgent(TempRepo repo, ILlmClient llm, NexaConfig? config = null)
+    {
+        config ??= new NexaConfig();
+        var ctx = repo.Context(config: config);
+        var prompt = new SystemPromptBuilder(repo.Root, config, ProjectScanner.BuildContext(repo.Root, ctx.Walker));
+        return new CodingAgent(llm, StandardTools.Create(), ctx, prompt);
+    }
+
+    [Fact]
+    public async Task Runs_tools_until_the_model_answers()
+    {
+        using var repo = new TempRepo();
+        repo.Write("src/Calc.cs", "class Calc { int Add(int a, int b) => a + b; }\n");
+        var llm = new ScriptedLlm()
+            .ThenCall("find_symbol", new { name = "Add" })
+            .ThenCall("read", new { path = "src/Calc.cs" })
+            .ThenCall("edit", new { path = "src/Calc.cs", old_string = "int Add(", new_string = "public int Add(" })
+            .ThenAnswer("Made Add public.");
+        var agent = CreateAgent(repo, llm);
+        var observer = new Notices();
+
+        var result = await agent.RunAsync("make Add public", observer, CancellationToken.None);
+
+        Assert.Equal(AgentStopReason.Completed, result.Reason);
+        Assert.Equal(4, result.Steps);
+        Assert.Equal("Made Add public.", result.FinalText);
+        Assert.Contains("public int Add(", repo.Read("src/Calc.cs"));
+        Assert.All(observer.Results, r => Assert.False(r.IsError, r.Output));
+
+        // Every request starts with the same system prompt (stable prefix for the server's cache).
+        var systems = llm.Requests.Select(r => r.Messages[0].Content).Distinct().ToList();
+        Assert.Single(systems);
+        Assert.Contains("src/Calc.cs", llm.Requests[1].Messages.Last().Content);
+    }
+
+    [Fact]
+    public async Task Bad_arguments_and_unknown_tools_become_corrective_errors()
+    {
+        using var repo = new TempRepo();
+        var llm = new ScriptedLlm()
+            .Then(new ChatResponse { ToolCalls = [new ToolCall("1", "read", "{not json")] })
+            .Then(new ChatResponse { ToolCalls = [new ToolCall("2", "read", "{}")] })
+            .Then(new ChatResponse { ToolCalls = [new ToolCall("3", "delete_everything", "{}")] })
+            .Then(new ChatResponse { ToolCalls = [new ToolCall("4", "read_file", "\"{\\\"path\\\": \\\"missing.txt\\\"}\"")] })
+            .ThenAnswer("done");
+        var agent = CreateAgent(repo, llm);
+
+        var result = await agent.RunAsync("go", NullAgentObserver.Instance, CancellationToken.None);
+
+        Assert.Equal(AgentStopReason.Completed, result.Reason);
+        var toolMessages = agent.Session.History.Where(m => m.Role == Roles.Tool).Select(m => m.Content!).ToList();
+        Assert.Contains("not valid JSON", toolMessages[0]);
+        Assert.Contains("Missing required parameter(s) for read: path", toolMessages[1]);
+        Assert.Contains("Unknown tool 'delete_everything'", toolMessages[2]);
+        Assert.Contains("missing.txt does not exist", toolMessages[3]); // alias + double-encoded JSON handled
+    }
+
+    [Fact]
+    public async Task Repeated_identical_calls_are_blocked_then_the_run_stops()
+    {
+        using var repo = new TempRepo();
+        repo.Write("a.txt", "x");
+        var llm = new ScriptedLlm();
+        for (int i = 0; i < 10; i++) llm.ThenCall("read", new { path = "a.txt" });
+        var agent = CreateAgent(repo, llm);
+        var observer = new Notices();
+
+        var result = await agent.RunAsync("loop", observer, CancellationToken.None);
+
+        Assert.Equal(AgentStopReason.DoomLoop, result.Reason);
+        Assert.Equal(5, result.Steps);
+        Assert.Contains(observer.Messages, m => m.Contains("Blocked a repeated read"));
+    }
+
+    [Fact]
+    public async Task Plan_mode_offers_only_read_only_tools()
+    {
+        using var repo = new TempRepo();
+        var llm = new ScriptedLlm()
+            .ThenCall("edit", new { path = "a.txt", old_string = "", new_string = "x" })
+            .ThenAnswer("plan");
+        var agent = CreateAgent(repo, llm);
+        agent.Session.Mode = AgentMode.Plan;
+
+        await agent.RunAsync("plan it", NullAgentObserver.Instance, CancellationToken.None);
+
+        Assert.DoesNotContain(llm.Requests[0].Tools, t => t.Name is "edit" or "write" or "replace_symbol");
+        Assert.Contains("# Mode: PLAN", llm.Requests[0].Messages[0].Content);
+        Assert.False(File.Exists(repo.Path_("a.txt")));
+        Assert.Contains("disabled in plan mode", agent.Session.History.Single(m => m.Role == Roles.Tool).Content);
+    }
+
+    [Fact]
+    public async Task Cancellation_leaves_every_tool_call_answered()
+    {
+        using var repo = new TempRepo();
+        repo.Write("a.txt", "x");
+        using var cts = new CancellationTokenSource();
+        var llm = new ScriptedLlm().Then(new ChatResponse
+        {
+            ToolCalls = [new ToolCall("1", "read", "{\"path\":\"a.txt\"}"), new ToolCall("2", "read", "{\"path\":\"a.txt\"}")],
+        });
+        var agent = CreateAgent(repo, llm);
+        var observer = new CancelOnFirstResult(cts);
+
+        var result = await agent.RunAsync("go", observer, cts.Token);
+
+        Assert.Equal(AgentStopReason.Cancelled, result.Reason);
+        var tools = agent.Session.History.Where(m => m.Role == Roles.Tool).ToList();
+        Assert.Equal(2, tools.Count);
+        Assert.Contains("cancelled", tools[1].Content);
+    }
+
+    sealed class CancelOnFirstResult(CancellationTokenSource cts) : NullAgentObserver
+    {
+        public override void OnToolResult(ToolCall call, ToolResult result) => cts.Cancel();
+    }
+
+    [Fact]
+    public async Task Context_overflow_error_prunes_and_retries()
+    {
+        using var repo = new TempRepo();
+        repo.Write("big.txt", string.Join('\n', Enumerable.Range(1, 300).Select(i => new string('x', 30) + i)));
+        var config = new NexaConfig();
+        config.Llm.ContextWindow = 1_000_000; // the estimate never triggers pruning; the server error does
+        var llm = new OverflowOnceLlm();
+        var agent = CreateAgent(repo, llm, config);
+        agent.Session.History.Add(ChatMessage.User("earlier"));
+        agent.Session.History.Add(ChatMessage.Assistant("", [new ToolCall("x", "read", "{}")]));
+        agent.Session.History.Add(ChatMessage.Tool("x", "read", new string('y', 50_000)));
+        agent.Session.History.Add(ChatMessage.Assistant("ok"));
+
+        var result = await agent.RunAsync("next", NullAgentObserver.Instance, CancellationToken.None);
+
+        Assert.Equal(AgentStopReason.Completed, result.Reason);
+        Assert.Equal(2, llm.Calls);
+    }
+
+    sealed class OverflowOnceLlm : ILlmClient
+    {
+        public int Calls;
+
+        public Task<ChatResponse> CompleteAsync(ChatRequest request, IStreamObserver? observer, CancellationToken cancellationToken)
+        {
+            if (Calls++ == 0) throw new LlmException("context size exceeded", 400);
+            Assert.DoesNotContain(request.Messages, m => m.Content?.Length > 40_000);
+            return Task.FromResult(new ChatResponse { Content = "fine" });
+        }
+    }
+
+    [Fact]
+    public void Pruner_replaces_old_tool_output_and_keeps_recent_messages()
+    {
+        var config = new NexaConfig();
+        config.Llm.ContextWindow = 10_000;
+        config.Llm.MaxOutputTokens = 1_000;
+        var session = new AgentSession();
+        session.History.Add(ChatMessage.User("task"));
+        for (int i = 0; i < 6; i++)
+        {
+            session.History.Add(ChatMessage.Assistant("", [new ToolCall($"c{i}", "read", "{}")]));
+            session.History.Add(ChatMessage.Tool($"c{i}", "read", new string('a', 8_000)));
+        }
+
+        int freed = ContextPruner.MaybePrune(session, config, fixedTokens: 500, NullAgentObserver.Instance);
+
+        Assert.True(freed > 0);
+        Assert.Equal(ContextPruner.PrunedMarker, session.History[2].Content);
+        Assert.Equal(8_000, session.History[^1].Content!.Length);
+        Assert.Equal(13, session.History.Count);
+    }
+
+    [Fact]
+    public void Eval_checks_report_failures()
+    {
+        using var repo = new TempRepo();
+        repo.Write("a.cs", "class A { }");
+        var checks = JsonNode.Parse("""
+            [
+              { "type": "fileContains", "path": "a.cs", "value": "class A" },
+              { "type": "fileContains", "path": "a.cs", "value": "class B" },
+              { "type": "csharpValid", "path": "a.cs" },
+              { "type": "responseContains", "value": "done" }
+            ]
+            """)!.AsArray();
+
+        var failures = EvalRunner.Check(checks, repo.Root, "All done.");
+
+        Assert.Equal(new[] { "a.cs does not contain \"class B\"" }, failures);
+    }
+}

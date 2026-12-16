@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- No package dependencies: LLM client, agent loop, permissions, file handling. -->
+  <ItemGroup>
+    <InternalsVisibleTo Include="NexaCoder.Tests" />
+  </ItemGroup>
+</Project>

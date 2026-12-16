@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="..\NexaCoder.Core\NexaCoder.Core.csproj" />
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" />
+    <InternalsVisibleTo Include="NexaCoder.Tests" />
+  </ItemGroup>
+</Project>

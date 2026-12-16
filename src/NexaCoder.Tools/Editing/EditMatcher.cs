@@ -1,0 +1,255 @@
+using System.Text;
+using System.Text.RegularExpressions;
+
+namespace NexaCoder.Tools.Editing;
+
+public sealed class EditMatch
+{
+    public List<(int Start, int Length)> Spans { get; } = new();
+    public string Replacement { get; set; } = "";
+    public string Strategy { get; set; } = "";
+
+    /// <summary>Spans cover whole lines (fuzzy strategies); an empty replacement then removes the line break too.</summary>
+    public bool LineBased { get; set; }
+
+    public string? Error { get; set; }
+}
+
+/// <summary>
+/// Locates old_string in a file. Small models rarely reproduce text byte-for-byte, so after an exact search it
+/// tries progressively looser strategies: line-number prefixes removed, per-line whitespace differences
+/// ignored, over-escaped text decoded. A match is only used when it is unique (or replace_all is set);
+/// when nothing matches, the error shows the most similar region of the file.
+/// All text is expected with "\n" line endings.
+/// </summary>
+public static class EditMatcher
+{
+    static readonly Regex LineNumberPrefix = new(@"^\s*\d+(?:\| ?|: |\t|→)", RegexOptions.CultureInvariant);
+    static readonly Regex Spaces = new(@"\s+", RegexOptions.CultureInvariant);
+
+    public static EditMatch Find(string content, string oldText, string newText, bool replaceAll)
+    {
+        var match = TryExact(content, oldText, newText, "exact");
+        if (match is not null) return Finish(match, content, replaceAll);
+
+        if (HasLineNumbers(oldText))
+        {
+            var o = StripLineNumbers(oldText);
+            var n = HasLineNumbers(newText) ? StripLineNumbers(newText) : newText;
+            match = TryExact(content, o, n, "line-numbers-removed")
+                ?? TryLines(content, o, n, TrimLine, "line-numbers-removed, trimmed");
+            if (match is not null) return Finish(match, content, replaceAll);
+        }
+
+        match = TryLines(content, oldText, newText, TrimLine, "trimmed lines")
+            ?? TryLines(content, oldText, newText, CollapseSpaces, "whitespace-normalized")
+            ?? TryLines(content, oldText, newText, RemoveSpaces, "whitespace-ignored");
+        if (match is not null) return Finish(match, content, replaceAll);
+
+        if (LooksOverEscaped(oldText, content))
+        {
+            var o = Unescape(oldText);
+            var n = Unescape(newText);
+            match = TryExact(content, o, n, "unescaped") ?? TryLines(content, o, n, TrimLine, "unescaped, trimmed");
+            if (match is not null) return Finish(match, content, replaceAll);
+        }
+
+        return new EditMatch { Error = NotFoundMessage(content, oldText) };
+    }
+
+    public static string Apply(string content, EditMatch match)
+    {
+        var sb = new StringBuilder(content);
+        foreach (var (start, length) in match.Spans.OrderByDescending(s => s.Start))
+        {
+            int len = length;
+            if (match.LineBased && match.Replacement.Length == 0 && start + len < sb.Length && sb[start + len] == '\n') len++;
+            sb.Remove(start, len).Insert(start, match.Replacement);
+        }
+
+        return sb.ToString();
+    }
+
+    static EditMatch Finish(EditMatch match, string content, bool replaceAll)
+    {
+        if (match.Spans.Count > 1 && !replaceAll)
+        {
+            var lines = match.Spans.Take(10).Select(s => LineNumberAt(content, s.Start));
+            match.Error = $"old_string matches {match.Spans.Count} places (lines {string.Join(", ", lines)}). " +
+                          "Include more surrounding lines to make it unique, or set replace_all=true to change every occurrence.";
+        }
+
+        return match;
+    }
+
+    static EditMatch? TryExact(string content, string oldText, string newText, string strategy)
+    {
+        if (oldText.Length == 0) return null;
+        var match = new EditMatch { Strategy = strategy, Replacement = newText };
+        int index = 0;
+        while ((index = content.IndexOf(oldText, index, StringComparison.Ordinal)) >= 0)
+        {
+            match.Spans.Add((index, oldText.Length));
+            index += oldText.Length;
+        }
+
+        return match.Spans.Count > 0 ? match : null;
+    }
+
+    static EditMatch? TryLines(string content, string oldText, string newText, Func<string, string> normalize, string strategy)
+    {
+        var oldLines = TrimBlankEdges(oldText.Split('\n'));
+        if (oldLines.Length == 0 || oldLines.All(l => normalize(l).Length == 0)) return null;
+
+        var lines = content.Split('\n');
+        var starts = new int[lines.Length];
+        for (int i = 0, pos = 0; i < lines.Length; i++)
+        {
+            starts[i] = pos;
+            pos += lines[i].Length + 1;
+        }
+
+        var target = oldLines.Select(normalize).ToArray();
+        var normalized = new string?[lines.Length];
+        string Norm(int i) => normalized[i] ??= normalize(lines[i]);
+
+        var match = new EditMatch { Strategy = strategy, LineBased = true };
+        int firstLine = -1;
+        for (int i = 0; i + target.Length <= lines.Length; i++)
+        {
+            bool ok = true;
+            for (int k = 0; k < target.Length && ok; k++) ok = Norm(i + k) == target[k];
+            if (!ok) continue;
+            int last = i + target.Length - 1;
+            match.Spans.Add((starts[i], starts[last] + lines[last].Length - starts[i]));
+            if (firstLine < 0) firstLine = i;
+            i = last;
+        }
+
+        if (match.Spans.Count == 0) return null;
+
+        var replacementLines = TrimBlankEdges(newText.Split('\n'));
+        match.Replacement = Reindent(
+            string.Join('\n', replacementLines),
+            LeadingWhitespace(oldLines),
+            LeadingWhitespace(lines[firstLine..(firstLine + oldLines.Length)]));
+        return match;
+    }
+
+    /// <summary>Shifts replacement lines from the indentation the model used to the indentation in the file.</summary>
+    static string Reindent(string text, string modelIndent, string fileIndent)
+    {
+        if (modelIndent == fileIndent || text.Length == 0) return text;
+        var lines = text.Split('\n');
+        for (int i = 0; i < lines.Length; i++)
+        {
+            var line = lines[i];
+            if (line.Trim().Length == 0) continue;
+            lines[i] = line.StartsWith(modelIndent, StringComparison.Ordinal)
+                ? fileIndent + line[modelIndent.Length..]
+                : fileIndent + line.TrimStart();
+        }
+
+        return string.Join('\n', lines);
+    }
+
+    static string LeadingWhitespace(IEnumerable<string> lines)
+    {
+        var first = lines.FirstOrDefault(l => l.Trim().Length > 0) ?? "";
+        return first[..(first.Length - first.TrimStart().Length)];
+    }
+
+    static string[] TrimBlankEdges(string[] lines)
+    {
+        int start = 0, end = lines.Length;
+        while (start < end && lines[start].Trim().Length == 0) start++;
+        while (end > start && lines[end - 1].Trim().Length == 0) end--;
+        return lines[start..end];
+    }
+
+    static string TrimLine(string line) => line.Trim();
+
+    static string CollapseSpaces(string line) => Spaces.Replace(line, " ").Trim();
+
+    static string RemoveSpaces(string line) => Spaces.Replace(line, "");
+
+    static bool HasLineNumbers(string text)
+    {
+        var lines = text.Split('\n').Where(l => l.Trim().Length > 0).ToList();
+        return lines.Count > 0 && lines.All(l => LineNumberPrefix.IsMatch(l));
+    }
+
+    static string StripLineNumbers(string text) =>
+        string.Join('\n', text.Split('\n').Select(l => LineNumberPrefix.Replace(l, "", 1)));
+
+    static bool LooksOverEscaped(string oldText, string content) =>
+        (oldText.Contains("\\n") && !content.Contains("\\n"))
+        || (oldText.Contains("\\t") && !content.Contains("\\t"))
+        || (oldText.Contains("\\\"") && !content.Contains("\\\""));
+
+    static string Unescape(string s) => s.Replace("\\n", "\n").Replace("\\t", "\t").Replace("\\\"", "\"");
+
+    static int LineNumberAt(string content, int index)
+    {
+        int line = 1;
+        for (int i = 0; i < index && i < content.Length; i++)
+        {
+            if (content[i] == '\n') line++;
+        }
+
+        return line;
+    }
+
+    static string NotFoundMessage(string content, string oldText)
+    {
+        var oldLines = oldText.Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0).ToArray();
+        if (oldLines.Length == 0) return "old_string is empty or only whitespace.";
+
+        var lines = content.Split('\n');
+        int best = -1;
+        double bestScore = 0;
+        var anchor = Bigrams(oldLines[0]);
+        for (int i = 0; i < lines.Length; i++)
+        {
+            var trimmed = lines[i].Trim();
+            if (trimmed.Length == 0) continue;
+            double score = Dice(anchor, Bigrams(trimmed));
+            if (score > bestScore)
+            {
+                bestScore = score;
+                best = i;
+            }
+        }
+
+        var sb = new StringBuilder("old_string was not found in the file, even ignoring whitespace differences.");
+        if (best >= 0 && bestScore >= 0.5)
+        {
+            int from = Math.Max(0, best - 2);
+            int to = Math.Min(lines.Length - 1, best + oldLines.Length + 1);
+            sb.Append($" The most similar text starts at line {best + 1}:\n");
+            for (int i = from; i <= to; i++)
+            {
+                var line = lines[i].Length > 200 ? lines[i][..200] + "..." : lines[i];
+                sb.Append($"{i + 1,5}| {line}\n");
+            }
+        }
+
+        sb.Append("Read the file again and copy old_string exactly as it appears, without the line-number prefix.");
+        return sb.ToString();
+    }
+
+    static HashSet<int> Bigrams(string s)
+    {
+        if (s.Length > 300) s = s[..300];
+        var set = new HashSet<int>();
+        for (int i = 0; i + 1 < s.Length; i++) set.Add((s[i] << 16) | s[i + 1]);
+        return set;
+    }
+
+    static double Dice(HashSet<int> a, HashSet<int> b)
+    {
+        if (a.Count == 0 || b.Count == 0) return 0;
+        int common = a.Count(b.Contains);
+        return 2.0 * common / (a.Count + b.Count);
+    }
+}

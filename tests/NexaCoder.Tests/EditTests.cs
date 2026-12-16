@@ -1,0 +1,295 @@
+using NexaCoder.Core.Config;
+using NexaCoder.Core.Permissions;
+using NexaCoder.Tools;
+using NexaCoder.Tools.Editing;
+
+namespace NexaCoder.Tests;
+
+public class EditMatcherTests
+{
+    const string Code = """
+        class A
+        {
+            void M()
+            {
+                int x = 1;
+                Log(x);
+            }
+
+            void N()
+            {
+                Log(2);
+            }
+        }
+
+        """;
+
+    [Fact]
+    public void Exact_unique_match()
+    {
+        var m = EditMatcher.Find(Code, "int x = 1;", "int x = 2;", false);
+        Assert.Null(m.Error);
+        Assert.Equal("exact", m.Strategy);
+        Assert.Contains("int x = 2;", EditMatcher.Apply(Code, m));
+    }
+
+    [Fact]
+    public void Multiple_matches_require_more_context_or_replace_all()
+    {
+        var m = EditMatcher.Find(Code, "Log(", "Trace(", false);
+        Assert.NotNull(m.Error);
+        Assert.Contains("2 places (lines 6, 11)", m.Error);
+
+        var all = EditMatcher.Find(Code, "Log(", "Trace(", true);
+        Assert.Null(all.Error);
+        Assert.DoesNotContain("Log(", EditMatcher.Apply(Code, all));
+    }
+
+    [Fact]
+    public void Strips_line_numbers_copied_from_read_output()
+    {
+        var m = EditMatcher.Find(Code, "    5|         int x = 1;\n    6|         Log(x);", "        int y = 1;\n        Log(y);", false);
+        Assert.Null(m.Error);
+        Assert.StartsWith("line-numbers-removed", m.Strategy);
+        Assert.Contains("        int y = 1;\n        Log(y);", EditMatcher.Apply(Code, m));
+    }
+
+    [Fact]
+    public void Ignores_indentation_differences_and_reindents_replacement()
+    {
+        // The model dropped the file's indentation.
+        var m = EditMatcher.Find(Code, "void N()\n{\n    Log(2);\n}", "void N()\n{\n    Log(3);\n}", false);
+        Assert.Null(m.Error);
+        Assert.Equal("trimmed lines", m.Strategy);
+        var result = EditMatcher.Apply(Code, m);
+        Assert.Contains("    void N()\n    {\n        Log(3);\n    }", result);
+    }
+
+    [Fact]
+    public void Collapses_inner_whitespace_differences()
+    {
+        var m = EditMatcher.Find(Code, "int  x =  1;", "int x = 5;", false);
+        Assert.Null(m.Error);
+        Assert.Contains("        int x = 5;", EditMatcher.Apply(Code, m));
+    }
+
+    [Fact]
+    public void Decodes_over_escaped_text()
+    {
+        var m = EditMatcher.Find(Code, "int x = 1;\\n        Log(x);", "int x = 1;\\n        Log(x + 1);", false);
+        Assert.Null(m.Error);
+        Assert.Contains("Log(x + 1);", EditMatcher.Apply(Code, m));
+    }
+
+    [Fact]
+    public void Not_found_shows_the_most_similar_lines()
+    {
+        var m = EditMatcher.Find(Code, "int x = 100;", "int x = 2;", false);
+        Assert.NotNull(m.Error);
+        Assert.Contains("most similar text starts at line 5", m.Error);
+        Assert.Contains("    5|         int x = 1;", m.Error);
+    }
+
+    [Fact]
+    public void Deleting_lines_with_a_fuzzy_match_removes_the_line_breaks()
+    {
+        var m = EditMatcher.Find(Code, "\tLog(x);", "", false);
+        Assert.Null(m.Error);
+        Assert.True(m.LineBased);
+        var result = EditMatcher.Apply(Code, m);
+        Assert.Contains("int x = 1;\n    }", result);
+    }
+}
+
+public class FileToolTests
+{
+    [Fact]
+    public async Task Read_shows_numbered_lines_and_paging_hint()
+    {
+        using var repo = new TempRepo();
+        repo.Write("big.txt", string.Join('\n', Enumerable.Range(1, 500).Select(i => $"row {i}")) + "\n");
+        var ctx = repo.Context();
+
+        var result = await new ReadTool().Run(ctx, new { path = "big.txt", offset = 10, limit = 3 });
+
+        Assert.False(result.IsError);
+        Assert.Contains("big.txt (lines 10-12 of 500)", result.Output);
+        Assert.Contains("   11| row 11", result.Output);
+        Assert.Contains("offset=13", result.Output);
+    }
+
+    [Fact]
+    public async Task Read_suggests_the_right_path_and_lists_directories()
+    {
+        using var repo = new TempRepo();
+        repo.Write("src/deep/Program.cs", "class P {}");
+        var ctx = repo.Context();
+
+        var missing = await new ReadTool().Run(ctx, new { path = "Program.cs" });
+        Assert.True(missing.IsError);
+        Assert.Contains("Did you mean: src/deep/Program.cs", missing.Output);
+
+        var listing = await new ReadTool().Run(ctx, new { path = "src" });
+        Assert.Contains("deep/", listing.Output);
+    }
+
+    [Fact]
+    public async Task Edit_requires_a_read_first_and_detects_external_changes()
+    {
+        using var repo = new TempRepo();
+        repo.Write("a.txt", "hello\n");
+        var ctx = repo.Context();
+        var edit = new EditTool();
+
+        var blocked = await edit.Run(ctx, new { path = "a.txt", old_string = "hello", new_string = "bye" });
+        Assert.True(blocked.IsError);
+        Assert.Contains("Read a.txt before modifying it", blocked.Output);
+
+        await new ReadTool().Run(ctx, new { path = "a.txt" });
+        File.WriteAllText(repo.Path_("a.txt"), "hello world\n");
+        File.SetLastWriteTimeUtc(repo.Path_("a.txt"), DateTime.UtcNow.AddMinutes(1));
+        var stale = await edit.Run(ctx, new { path = "a.txt", old_string = "hello", new_string = "bye" });
+        Assert.Contains("changed on disk", stale.Output);
+    }
+
+    [Fact]
+    public async Task Edit_preserves_crlf_reports_snippet_and_can_be_undone()
+    {
+        using var repo = new TempRepo();
+        repo.Write("a.cs", "class A\r\n{\r\n    int x = 1;\r\n}\r\n");
+        var ctx = repo.Context();
+        await new ReadTool().Run(ctx, new { path = "a.cs" });
+
+        var result = await new EditTool().Run(ctx, new { path = "a.cs", old_string = "int x = 1;", new_string = "int x = 2;\nint y = 3;" });
+
+        Assert.False(result.IsError, result.Output);
+        Assert.Contains("Edited a.cs (+2 -1 lines)", result.Output);
+        Assert.Contains("    4| int y = 3;", result.Output);
+        Assert.Equal("class A\r\n{\r\n    int x = 2;\r\nint y = 3;\r\n}\r\n", repo.Read("a.cs"));
+
+        Assert.NotNull(ctx.Backups.Undo());
+        Assert.Equal("class A\r\n{\r\n    int x = 1;\r\n}\r\n", repo.Read("a.cs"));
+    }
+
+    [Fact]
+    public async Task Edit_reports_only_new_syntax_errors()
+    {
+        using var repo = new TempRepo();
+        repo.Write("a.cs", "class A { void M() { int x = 1 } }\n"); // already broken: missing ;
+        var ctx = repo.Context();
+        await new ReadTool().Run(ctx, new { path = "a.cs" });
+
+        var ok = await new EditTool().Run(ctx, new { path = "a.cs", old_string = "void M()", new_string = "void Run()" });
+        Assert.DoesNotContain("WARNING", ok.Output);
+
+        var bad = await new EditTool().Run(ctx, new { path = "a.cs", old_string = "void Run()", new_string = "void Run(" });
+        Assert.Contains("WARNING", bad.Output);
+        Assert.Contains("CS1026", bad.Output);
+    }
+
+    [Fact]
+    public async Task Reject_mode_keeps_the_file_unchanged()
+    {
+        using var repo = new TempRepo();
+        repo.Write("a.cs", "class A { }\n");
+        var config = new NexaConfig();
+        config.Agent.SyntaxCheck = "reject";
+        var ctx = repo.Context(config: config);
+        await new ReadTool().Run(ctx, new { path = "a.cs" });
+
+        var result = await new EditTool().Run(ctx, new { path = "a.cs", old_string = "class A { }", new_string = "class A {" });
+
+        Assert.True(result.IsError);
+        Assert.Equal("class A { }\n", repo.Read("a.cs"));
+    }
+
+    [Fact]
+    public async Task Denied_edit_passes_feedback_to_the_model()
+    {
+        using var repo = new TempRepo();
+        repo.Write("a.txt", "one\n");
+        var prompt = new FixedApproval(ApprovalAnswer.No, "keep it as is");
+        var ctx = repo.Context(autoApprove: false, prompt: prompt);
+        await new ReadTool().Run(ctx, new { path = "a.txt" });
+
+        var result = await new EditTool().Run(ctx, new { path = "a.txt", old_string = "one", new_string = "two" });
+
+        Assert.True(result.IsError);
+        Assert.Contains("keep it as is", result.Output);
+        Assert.Contains("-one", Assert.Single(prompt.Requests).Preview);
+        Assert.Equal("one\n", repo.Read("a.txt"));
+    }
+
+    [Fact]
+    public async Task Paths_outside_the_repository_need_approval()
+    {
+        using var repo = new TempRepo();
+        using var other = new TempRepo();
+        var outside = other.Write("x.txt", "secret");
+        var prompt = new FixedApproval(ApprovalAnswer.No);
+        var ctx = repo.Context(autoApprove: false, prompt: prompt);
+
+        var result = await new ReadTool().Run(ctx, new { path = outside });
+
+        Assert.True(result.IsError);
+        Assert.Equal("external_directory", Assert.Single(prompt.Requests).Action);
+    }
+
+    [Fact]
+    public async Task Write_creates_new_files_and_overwrites_read_ones()
+    {
+        using var repo = new TempRepo();
+        var ctx = repo.Context();
+        var write = new WriteTool();
+
+        var created = await write.Run(ctx, new { path = "src/New.cs", content = "class New { }\n" });
+        Assert.Contains("Created src/New.cs", created.Output);
+
+        var overwrite = await write.Run(ctx, new { path = "src/New.cs", content = "class New { int x; }\n" });
+        Assert.False(overwrite.IsError, overwrite.Output);
+        Assert.Equal("class New { int x; }\n", repo.Read("src/New.cs"));
+    }
+
+    [Fact]
+    public async Task Grep_finds_matches_respects_gitignore_and_skips_protected_files()
+    {
+        using var repo = new TempRepo();
+        repo.Write(".gitignore", "ignored/\n");
+        repo.Write("src/a.cs", "var token = Get();\n");
+        repo.Write("ignored/b.cs", "var token = 1;\n");
+        repo.Write(".env", "token=abc\n");
+        var ctx = repo.Context();
+
+        var result = await new GrepTool().Run(ctx, new { pattern = "token" });
+
+        Assert.Contains("src/a.cs:1: var token = Get();", result.Output);
+        Assert.DoesNotContain("ignored/", result.Output);
+        Assert.DoesNotContain("abc", result.Output);
+        Assert.Contains("1 protected files were not searched", result.Output);
+    }
+
+    [Fact]
+    public async Task Grep_falls_back_to_literal_search_for_invalid_regex()
+    {
+        using var repo = new TempRepo();
+        repo.Write("a.cs", "Call(x\n");
+        var result = await new GrepTool().Run(repo.Context(), new { pattern = "Call(", include = "*.cs" });
+        Assert.Contains("searched as plain text", result.Output);
+        Assert.Contains("a.cs:1:", result.Output);
+    }
+
+    [Fact]
+    public async Task Glob_matches_names_at_any_depth()
+    {
+        using var repo = new TempRepo();
+        repo.Write("a/b/X.csproj", "");
+        repo.Write("Y.csproj", "");
+        repo.Write("obj/Z.csproj", "");
+
+        var result = await new GlobTool().Run(repo.Context(), new { pattern = "*.csproj" });
+
+        Assert.Contains("a/b/X.csproj", result.Output);
+        Assert.Contains("Y.csproj", result.Output);
+        Assert.DoesNotContain("Z.csproj", result.Output);
+    }
+}

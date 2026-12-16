@@ -1,0 +1,91 @@
+namespace NexaCoder.Cli;
+
+internal sealed class CliOptions
+{
+    static readonly HashSet<string> Commands = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "chat", "run", "ping", "toolcheck", "eval", "init", "help", "version",
+    };
+
+    public string Command { get; private set; } = "chat";
+    public List<string> Arguments { get; } = new();
+    public string? Root { get; private set; }
+    public string? ConfigPath { get; private set; }
+    public string? Model { get; private set; }
+    public string? BaseUrl { get; private set; }
+    public bool Plan { get; private set; }
+    public bool Yes { get; private set; }
+    public int? MaxSteps { get; private set; }
+    public string? Filter { get; private set; }
+
+    public string Prompt => string.Join(' ', Arguments).Trim();
+
+    public static CliOptions Parse(string[] args)
+    {
+        var o = new CliOptions();
+        bool commandSet = false;
+        for (int i = 0; i < args.Length; i++)
+        {
+            var a = args[i];
+            string Next() => i + 1 < args.Length ? args[++i] : throw new ArgumentException($"{a} needs a value.");
+            switch (a)
+            {
+                case "--root" or "-C": o.Root = Next(); break;
+                case "--config": o.ConfigPath = Next(); break;
+                case "--model" or "-m": o.Model = Next(); break;
+                case "--base-url": o.BaseUrl = Next(); break;
+                case "--plan": o.Plan = true; break;
+                case "--yes" or "-y": o.Yes = true; break;
+                case "--max-steps": o.MaxSteps = int.TryParse(Next(), out var n) && n > 0 ? n : throw new ArgumentException("--max-steps needs a positive number."); break;
+                case "--filter": o.Filter = Next(); break;
+                case "--help" or "-h" or "/?": o.Command = "help"; commandSet = true; break;
+                case "--version": o.Command = "version"; commandSet = true; break;
+                case "--":
+                    o.Arguments.AddRange(args[(i + 1)..]);
+                    i = args.Length;
+                    break;
+                default:
+                    if (a.StartsWith("--", StringComparison.Ordinal)) throw new ArgumentException($"Unknown option {a}. Run 'nexacoder help'.");
+                    if (!commandSet && o.Arguments.Count == 0 && Commands.Contains(a))
+                    {
+                        o.Command = a.ToLowerInvariant();
+                        commandSet = true;
+                    }
+                    else
+                    {
+                        o.Arguments.Add(a);
+                    }
+
+                    break;
+            }
+        }
+
+        return o;
+    }
+
+    public const string Usage = """
+        NexaCoder - a coding agent for local LLM servers (OpenAI-compatible /v1/chat/completions)
+
+        Usage:
+          nexacoder [options] [first message]   interactive session in the current directory
+          nexacoder run [options] "<task>"      run one task and exit (exit code 0 when it completes)
+          nexacoder ping                        check the server: list models, send a short request
+          nexacoder toolcheck                   check whether the model makes tool calls correctly
+          nexacoder eval [tasks-dir]            run the evaluation tasks (default: evals/tasks)
+          nexacoder init                        write a nexacoder.json template in the repository
+          nexacoder help | version
+
+        Options:
+          -C, --root <dir>       repository root (default: current directory)
+              --config <file>    extra config file (after ~/.nexacoder/config.json and ./nexacoder.json)
+          -m, --model <name>     model name sent to the server
+              --base-url <url>   server URL including /v1, e.g. http://127.0.0.1:8080/v1
+              --plan             start in plan mode (read-only tools)
+          -y, --yes              approve every edit without asking (deny rules still apply)
+              --max-steps <n>    tool-loop step limit
+              --filter <text>    eval: only tasks whose name contains <text>
+
+        In a session: /help /plan /build /undo /clear /status /exit
+        Environment: NEXACODER_BASE_URL, NEXACODER_MODEL, NEXACODER_API_KEY, NEXACODER_CONTEXT_WINDOW
+        """;
+}

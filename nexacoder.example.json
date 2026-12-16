@@ -1,0 +1,56 @@
+{
+  // Copy to <repository>/nexacoder.json (per repository) or ~/.nexacoder/config.json (per user).
+  // Files merge in that order: ~/.nexacoder/config.json, ./nexacoder.json, --config <file>, then NEXACODER_* variables.
+  // Comments and trailing commas are allowed. Every value below is optional; the defaults are shown.
+  "llm": {
+    // OpenAI-compatible endpoint including /v1.
+    //   llama.cpp llama-server: http://127.0.0.1:8080/v1
+    //   Ollama:                 http://127.0.0.1:11434/v1
+    //   LM Studio:              http://127.0.0.1:1234/v1
+    //   vLLM:                   http://127.0.0.1:8000/v1
+    "baseUrl": "http://127.0.0.1:8080/v1",
+    "apiKey": null,                 // sent as "Authorization: Bearer ..." when set (or NEXACODER_API_KEY)
+    "model": "local",               // Ollama / LM Studio / vLLM need the exact served model name
+    "contextWindow": 32768,         // must match the server (llama-server -c, OLLAMA_CONTEXT_LENGTH, --max-model-len)
+    "maxOutputTokens": 4096,
+    "temperature": 0.2,             // null = server default
+    "toolMode": "native",           // "native" (tools field) or "text" (<tool_call> blocks in the prompt)
+    "streamUsage": true,            // request token usage in the stream (stream_options.include_usage)
+    "parallelToolCalls": null,      // true/false sends parallel_tool_calls; null leaves it out
+    "proxy": "none",                // "none", "system" or a proxy URL such as "http://proxy.local:3128"
+    "idleTimeoutSeconds": 300,      // give up when the server sends nothing for this long
+    "sendReasoning": false,         // send earlier reasoning back as reasoning_content
+    "extraBody": {                  // merged into every request body, for server-specific options
+      // "top_k": 20,
+      // "top_p": 0.8,
+      // "repeat_penalty": 1.05
+    }
+  },
+  "agent": {
+    "maxSteps": 40,                 // model calls per task before stopping
+    "syntaxCheck": "warn",          // after C# edits: "warn" (report new errors), "reject" (refuse the edit) or "off"
+    "showReasoning": false,         // print the model's thinking (otherwise only "(thinking...)")
+    "doomLoopThreshold": 3,         // block a tool call repeated this many times in a row
+    "pruneThreshold": 0.8,          // shrink old tool output when the prompt passes this share of the context
+    "fallbackCodePage": null        // code page for files that are not UTF-8 (default: the system ANSI code page, e.g. 949)
+  },
+  "limits": {
+    "readMaxLines": 300,
+    "readMaxBytes": 12000,
+    "lineMaxChars": 500,
+    "grepMaxResults": 50,
+    "globMaxResults": 50,
+    "findSymbolMaxResults": 30,
+    "toolOutputMaxChars": 16000,
+    "maxFileBytes": 2000000
+  },
+  // Skip every approval prompt (deny rules still apply). Same as --yes.
+  "autoApprove": false,
+  // Added after the built-in rules; the last matching rule wins. Actions: read, edit, external_directory.
+  // Built-in: read allow; read .env / *.pem / *.key / *.pfx / *.p12 ask; edit ask; edit .git/** deny; external_directory ask.
+  "permissions": [
+    // { "action": "edit", "path": "src/**", "effect": "allow" },
+    // { "action": "edit", "path": "**/*.Designer.cs", "effect": "deny" },
+    // { "action": "read", "path": "secrets/**", "effect": "deny" }
+  ]
+}
