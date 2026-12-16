@@ -1,0 +1,371 @@
+﻿using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
+using NexaCoder.Core.Files;
+using NexaCoder.Core.Llm;
+using NexaCoder.Core.Text;
+using NexaCoder.Core.Tools;
+
+namespace NexaCoder.Core.Agent
+{
+    /// <summary>A file that /undo or /redo would put back.</summary>
+    public sealed class FileRestore
+    {
+        public FileRestore(string target, string? source, bool changedSince)
+        {
+            Target = target;
+            Source = source;
+            ChangedSince = changedSince;
+        }
+
+        public string Target { get; }
+
+        /// <summary>The copy to put back, or null to delete the file (it did not exist then).</summary>
+        public string? Source { get; }
+
+        /// <summary>Someone changed the file after NexaCoder last wrote it (or after the undo): those changes would be lost.</summary>
+        public bool ChangedSince { get; }
+    }
+
+    /// <summary>What /undo or /redo would do; shown to the user before it happens.</summary>
+    public sealed class UndoPlan
+    {
+        public UndoPlan(bool isRedo, int turn, string? request, IReadOnlyList<FileRestore> files, bool rewindsConversation, IReadOnlyList<string> commands)
+        {
+            IsRedo = isRedo;
+            Turn = turn;
+            Request = request;
+            Files = files;
+            RewindsConversation = rewindsConversation;
+            Commands = commands;
+        }
+
+        public bool IsRedo { get; }
+
+        /// <summary>The request (turn) concerned; 0 for changes from a session saved before turns were numbered.</summary>
+        public int Turn { get; }
+
+        /// <summary>The user's request in that turn, when it is still known.</summary>
+        public string? Request { get; }
+
+        public IReadOnlyList<FileRestore> Files { get; }
+
+        /// <summary>True when the turn's messages are taken out of (or put back into) the conversation.</summary>
+        public bool RewindsConversation { get; }
+
+        /// <summary>Commands the turn ran with run_command: their effects are not undone.</summary>
+        public IReadOnlyList<string> Commands { get; }
+
+        public bool HasConflicts => Files.Any(f => f.ChangedSince);
+    }
+
+    public sealed class UndoOutcome
+    {
+        public UndoOutcome(IReadOnlyList<string> changed, IReadOnlyList<string> failed)
+        {
+            Changed = changed;
+            Failed = failed;
+        }
+
+        /// <summary>Files restored or deleted.</summary>
+        public IReadOnlyList<string> Changed { get; }
+
+        /// <summary>"path: reason" for files that could not be put back; they stay undoable.</summary>
+        public IReadOnlyList<string> Failed { get; }
+    }
+
+    /// <summary>A file changed in this session, compared with before NexaCoder first changed it.</summary>
+    public sealed class ChangedFile
+    {
+        public ChangedFile(string target, string? original, IReadOnlyList<int> turns)
+        {
+            Target = target;
+            Original = original;
+            Turns = turns;
+        }
+
+        public string Target { get; }
+
+        /// <summary>The copy from before the first change, or null when NexaCoder created the file.</summary>
+        public string? Original { get; }
+
+        public IReadOnlyList<int> Turns { get; }
+
+        public bool Exists => File.Exists(Target);
+
+        public DiffResult Diff(string display, int maxLines = 400)
+        {
+            var before = Original is null ? "" : TextFile.Read(Original).Text;
+            var now = Exists ? TextFile.Read(Target).Text : "";
+            return LineDiff.Unified(before, now, display, context: 3, maxLines: maxLines);
+        }
+    }
+
+    /// <summary>
+    /// Takes back a whole request at a time: the files it changed (from the copies <see cref="BackupStore"/> made)
+    /// and, when it was not summarized away, its messages, so the model does not remember changes that are gone.
+    /// /redo puts both back. Effects of run_command are not tracked and are only reported.
+    /// </summary>
+    public sealed class UndoManager
+    {
+        sealed class UndoneTurn
+        {
+            public int Turn;
+            public string? Request;
+            public IReadOnlyList<string> Commands = Array.Empty<string>();
+            public IReadOnlyList<FileChange> Changes = Array.Empty<FileChange>();
+
+            /// <summary>Each file as it was before the undo (Copy null: it did not exist), and its hash after the undo.</summary>
+            public readonly List<(string Target, string? Copy, string? HashAfterUndo)> Files = new();
+
+            public List<ChatMessage>? Messages;
+            public int MessagesAt;
+            public ChatMessage? Note;
+            public int HistoryCountAfter;
+        }
+
+        readonly AgentSession _session;
+        readonly ToolContext _context;
+        readonly Action<ChatMessage> _append;
+        readonly Stack<UndoneTurn> _redo = new();
+        readonly Dictionary<int, string?> _undoneRequests = new();
+
+        public UndoManager(AgentSession session, ToolContext context, Action<ChatMessage>? append = null)
+        {
+            _session = session;
+            _context = context;
+            _append = append ?? session.History.Add;
+        }
+
+        public bool CanRedo => _redo.Count > 0;
+
+        /// <summary>A new request makes the undone ones impossible to put back.</summary>
+        public void ClearRedo() => _redo.Clear();
+
+        /// <summary>The newest request that can be undone, or null when there is none.</summary>
+        public UndoPlan? PlanUndo()
+        {
+            var history = _session.History;
+            int turn = -1;
+            foreach (var c in _context.Backups.Changes) turn = Math.Max(turn, c.Turn);
+            foreach (var m in history)
+            {
+                if (m.Role == Roles.User && m.Kind == MessageKind.Normal && m.Turn > 0) turn = Math.Max(turn, m.Turn);
+            }
+
+            if (turn < 0) return null;
+
+            var files = new List<FileRestore>();
+            foreach (var group in _context.Backups.Changes.Where(c => c.Turn == turn).GroupBy(c => c.Target, PathUtil.Comparer))
+            {
+                var first = group.First();
+                var last = group.Last();
+                bool changed = last.AfterHash is not null && BackupStore.Differs(first.Target, last.AfterHash);
+                files.Add(new FileRestore(first.Target, first.Backup, changed));
+            }
+
+            bool rewinds = CanRewind(turn);
+            if (files.Count == 0 && !rewinds) return null;
+
+            return new UndoPlan(false, turn, RequestOf(turn), files, rewinds, Commands(turn));
+        }
+
+        public UndoOutcome Undo(UndoPlan plan)
+        {
+            if (plan.IsRedo) throw new ArgumentException("This is a redo plan.", nameof(plan));
+            var backups = _context.Backups;
+            var record = new UndoneTurn { Turn = plan.Turn, Request = plan.Request, Commands = plan.Commands };
+            _undoneRequests[plan.Turn] = plan.Request;
+            var changed = new List<string>();
+            var failed = new List<string>();
+            var failedTargets = new HashSet<string>(PathUtil.Comparer);
+
+            foreach (var file in plan.Files)
+            {
+                try
+                {
+                    var copy = File.Exists(file.Target) ? backups.Copy(file.Target, "redo_" + Path.GetFileName(file.Target)) : null;
+                    Apply(file.Target, file.Source);
+                    record.Files.Add((file.Target, copy, BackupStore.Hash(file.Target)));
+                    changed.Add(file.Target);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    failed.Add($"{_context.Display(file.Target)}: {ex.Message}");
+                    failedTargets.Add(file.Target);
+                }
+
+                backups.Touched(file.Target);
+                _context.Tracker.Forget(file.Target);
+            }
+
+            // Files that could not be put back stay undoable.
+            var removed = backups.RemoveTurn(plan.Turn);
+            backups.Restore(removed.Where(c => failedTargets.Contains(c.Target)));
+            record.Changes = removed.Where(c => !failedTargets.Contains(c.Target)).ToList();
+
+            var history = _session.History;
+            int start = plan.RewindsConversation ? history.FindIndex(m => m.Turn == plan.Turn) : -1;
+            if (start >= 0)
+            {
+                // Notes queued for the next request (Turn above this one) stay.
+                record.Messages = new List<ChatMessage>();
+                record.MessagesAt = start;
+                for (int i = start; i < history.Count;)
+                {
+                    if (history[i].Turn > plan.Turn)
+                    {
+                        i++;
+                        continue;
+                    }
+
+                    record.Messages.Add(history[i]);
+                    history.RemoveAt(i);
+                }
+
+                _session.CurrentRequest = history.LastOrDefault(m => m.Role == Roles.User && m.Kind == MessageKind.Normal)?.Content;
+            }
+            else if (changed.Count > 0)
+            {
+                record.Note = Note("The user undid the file changes of an earlier request: " + Describe(plan.Files.Where(f => changed.Contains(f.Target))) +
+                                   ". Read files again before editing them.");
+            }
+
+            record.HistoryCountAfter = history.Count;
+            _redo.Push(record);
+            return new UndoOutcome(changed, failed);
+        }
+
+        /// <summary>The request undone most recently, or null when there is nothing to redo.</summary>
+        public UndoPlan? PlanRedo()
+        {
+            if (_redo.Count == 0) return null;
+            var r = _redo.Peek();
+            var files = r.Files.Select(f => new FileRestore(f.Target, f.Copy, BackupStore.Differs(f.Target, f.HashAfterUndo))).ToList();
+            bool rewinds = r.Messages is not null && _session.History.Count == r.HistoryCountAfter;
+            return new UndoPlan(true, r.Turn, r.Request, files, rewinds, r.Commands);
+        }
+
+        public UndoOutcome Redo(UndoPlan plan)
+        {
+            if (!plan.IsRedo) throw new ArgumentException("This is an undo plan.", nameof(plan));
+            var r = _redo.Pop();
+            var changed = new List<string>();
+            var failed = new List<string>();
+            foreach (var (target, copy, _) in r.Files)
+            {
+                try
+                {
+                    Apply(target, copy);
+                    changed.Add(target);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    failed.Add($"{_context.Display(target)}: {ex.Message}");
+                }
+
+                _context.Backups.Touched(target);
+                _context.Tracker.Forget(target);
+            }
+
+            _context.Backups.Restore(r.Changes);
+
+            var history = _session.History;
+            bool untouched = history.Count == r.HistoryCountAfter;
+            if (r.Note is not null && untouched && history.Count > 0 && ReferenceEquals(history[history.Count - 1], r.Note))
+            {
+                history.RemoveAt(history.Count - 1);
+            }
+            else if (r.Messages is not null && untouched)
+            {
+                history.InsertRange(Math.Min(r.MessagesAt, history.Count), r.Messages);
+                _session.CurrentRequest = r.Request ?? _session.CurrentRequest;
+            }
+            else if (changed.Count > 0)
+            {
+                Note("The user re-applied file changes that had been undone: " + string.Join(", ", changed.Select(_context.Display)) +
+                     ". Read files again before editing them.");
+            }
+
+            return new UndoOutcome(changed, failed);
+        }
+
+        /// <summary>The user's request in a turn, when it is still known.</summary>
+        public string? RequestOf(int turn)
+        {
+            if (turn <= 0) return null;
+            var inHistory = _session.History.FirstOrDefault(m => m.Turn == turn && m.Role == Roles.User && m.Kind == MessageKind.Normal)?.Content;
+            if (inHistory is not null) return inHistory;
+            if (_undoneRequests.TryGetValue(turn, out var undone)) return undone; // partly undone: its messages are gone
+            return turn == _session.Turns ? _session.CurrentRequest : null;
+        }
+
+        /// <summary>Files changed by the requests that can still be undone, in the order they were first changed.</summary>
+        public IReadOnlyList<ChangedFile> ChangedFiles() =>
+            _context.Backups.Changes
+                .GroupBy(c => c.Target, PathUtil.Comparer)
+                .Select(g => new ChangedFile(g.First().Target, g.First().Backup, g.Select(c => c.Turn).Distinct().ToList()))
+                .ToList();
+
+        bool CanRewind(int turn)
+        {
+            if (turn <= 0) return false;
+            var history = _session.History;
+            if (!history.Any(m => m.Turn == turn)) return false;
+            return !history.Any(m => m.Kind == MessageKind.Summary && m.Turn >= turn);
+        }
+
+        IReadOnlyList<string> Commands(int turn)
+        {
+            var commands = new List<string>();
+            foreach (var m in _session.History)
+            {
+                if (m.Turn != turn || m.ToolCalls is null) continue;
+                foreach (var call in m.ToolCalls)
+                {
+                    if (ToolRegistry.CanonicalName(call.Name) != "run_command") continue;
+                    string command;
+                    try
+                    {
+                        command = CodingAgent.ParseArguments(call.Arguments)["command"]?.ToString() ?? call.Arguments;
+                    }
+                    catch (JsonException)
+                    {
+                        command = call.Arguments;
+                    }
+
+                    commands.Add(command.Trim());
+                }
+            }
+
+            return commands;
+        }
+
+        ChatMessage Note(string text)
+        {
+            var note = ChatMessage.User("[note] " + text, MessageKind.Note);
+            note.Turn = _session.Turns + 1;
+            _append(note);
+            return note;
+        }
+
+        string Describe(IEnumerable<FileRestore> files) =>
+            string.Join(", ", files.Select(f => f.Source is null
+                ? $"deleted {_context.Display(f.Target)} (you had created it)"
+                : $"restored {_context.Display(f.Target)}"));
+
+        static void Apply(string target, string? source)
+        {
+            if (source is null)
+            {
+                if (File.Exists(target)) File.Delete(target);
+                return;
+            }
+
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            File.Copy(source, target, overwrite: true);
+        }
+    }
+}

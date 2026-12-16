@@ -2,6 +2,7 @@
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
+using NexaCoder.Core.Agent;
 using NexaCoder.Core.Config;
 using NexaCoder.Core.Permissions;
 using NexaCoder.Tools;
@@ -170,7 +171,8 @@ namespace NexaCoder.Tests
             Assert.Contains("    4| int y = 3;", result.Output);
             Assert.Equal("class A\r\n{\r\n    int x = 2;\r\nint y = 3;\r\n}\r\n", repo.Read("a.cs"));
 
-            Assert.NotNull(ctx.Backups.Undo());
+            var undo = new UndoManager(new AgentSession(), ctx);
+            undo.Undo(undo.PlanUndo()!);
             Assert.Equal("class A\r\n{\r\n    int x = 1;\r\n}\r\n", repo.Read("a.cs"));
         }
 

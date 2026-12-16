@@ -17,7 +17,7 @@ namespace NexaCoder.Core.Agent
     public sealed record SessionInfo(string Id, string Title, DateTimeOffset Created, DateTimeOffset Updated, int Messages, int Summaries, AgentMode Mode, string? Model);
 
     /// <summary>A session read back from disk, with its undo entries.</summary>
-    public sealed record SavedSession(AgentSession Session, IReadOnlyList<(string Target, string? Backup)> Undo, DateTimeOffset Updated, string? Model, int Repairs);
+    public sealed record SavedSession(AgentSession Session, IReadOnlyList<FileChange> Undo, DateTimeOffset Updated, string? Model, int Repairs);
 
     /// <summary>
     /// Saves sessions to .nexacoder/sessions/&lt;id&gt;.json so they can be continued later (nexacoder -c). The file holds
@@ -56,9 +56,11 @@ namespace NexaCoder.Core.Agent
             var undo = new JsonArray();
             if (backups is not null)
             {
-                foreach (var (target, backup) in backups.Entries)
+                foreach (var c in backups.Changes)
                 {
-                    undo.Add(new JsonObject { ["path"] = Store(target), ["backup"] = backup is null ? null : Store(backup) });
+                    var entry = new JsonObject { ["turn"] = c.Turn, ["path"] = Store(c.Target), ["backup"] = c.Backup is null ? null : Store(c.Backup) };
+                    if (c.AfterHash is not null) entry["afterHash"] = c.AfterHash;
+                    undo.Add(entry);
                 }
             }
 
@@ -73,6 +75,7 @@ namespace NexaCoder.Core.Agent
                 ["model"] = model,
                 ["currentRequest"] = session.CurrentRequest,
                 ["summaries"] = session.Summaries,
+                ["turns"] = session.Turns,
                 ["promptTokens"] = session.TotalPromptTokens,
                 ["completionTokens"] = session.TotalCompletionTokens,
                 ["estimateScale"] = session.EstimateScale,
@@ -102,6 +105,7 @@ namespace NexaCoder.Core.Agent
                     Mode = Enum.TryParse<AgentMode>((string?)o["mode"], ignoreCase: true, out var mode) ? mode : AgentMode.Build,
                     CurrentRequest = (string?)o["currentRequest"],
                     Summaries = (int?)o["summaries"] ?? 0,
+                    Turns = (int?)o["turns"] ?? 0,
                     EstimateScale = (double?)o["estimateScale"] ?? 1.0,
                 };
                 session.RestoreTotals((long?)o["promptTokens"] ?? 0, (long?)o["completionTokens"] ?? 0);
@@ -114,13 +118,14 @@ namespace NexaCoder.Core.Agent
                 }
 
                 int repairs = Repair(session.History);
-                var undo = new List<(string, string?)>();
+                var undo = new List<FileChange>();
                 if (o["undo"] is JsonArray entries)
                 {
                     foreach (var node in entries)
                     {
                         if (node is not JsonObject e || (string?)e["path"] is not { Length: > 0 } target) continue;
-                        undo.Add((Resolve(target), (string?)e["backup"] is { Length: > 0 } backup ? Resolve(backup) : null));
+                        undo.Add(new FileChange(
+                            (int?)e["turn"] ?? 0, Resolve(target), (string?)e["backup"] is { Length: > 0 } backup ? Resolve(backup) : null, (string?)e["afterHash"]));
                     }
                 }
 
@@ -248,6 +253,7 @@ namespace NexaCoder.Core.Agent
         {
             var o = new JsonObject { ["role"] = m.Role, ["content"] = m.Content };
             if (m.Kind != MessageKind.Normal) o["kind"] = m.Kind.ToString().ToLowerInvariant();
+            if (m.Turn != 0) o["turn"] = m.Turn;
             if (m.RawContent is not null) o["raw"] = m.RawContent;
             if (m.Reasoning is not null) o["reasoning"] = m.Reasoning;
             if (m.ToolCallId is not null) o["toolCallId"] = m.ToolCallId;
@@ -288,6 +294,7 @@ namespace NexaCoder.Core.Agent
                 Pruned = (bool?)o["pruned"] ?? false,
                 ToolCalls = calls is { Count: > 0 } ? calls : null,
                 TextToolCalls = (bool?)o["textToolCalls"] ?? false,
+                Turn = (int?)o["turn"] ?? 0,
             };
         }
 

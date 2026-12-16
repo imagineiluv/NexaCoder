@@ -1,0 +1,272 @@
+﻿using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using NexaCoder.Core.Agent;
+using NexaCoder.Core.Config;
+using NexaCoder.Core.Llm;
+using NexaCoder.Core.Tools;
+using NexaCoder.Tools;
+using Xunit;
+
+namespace NexaCoder.Tests
+{
+    public class UndoTests
+    {
+        static NexaConfig Config()
+        {
+            var config = new NexaConfig();
+            config.Build.Verify = "off";
+            return config;
+        }
+
+        static (CodingAgent Agent, ToolContext Context) Create(TempRepo repo, ILlmClient llm, AgentSession? session = null, SessionStore? store = null)
+        {
+            var config = Config();
+            var context = repo.Context(config: config);
+            var tools = new ToolRegistry().Add(new ReadTool()).Add(new EditTool()).Add(new WriteTool());
+            return (new CodingAgent(llm, tools, context, new SystemPromptBuilder(repo.Root, config, ""), session, store: store), context);
+        }
+
+        static Task Run(CodingAgent agent, string input) => agent.RunAsync(input, NullAgentObserver.Instance, CancellationToken.None);
+
+        static ScriptedLlm EditScript() => new ScriptedLlm()
+            .ThenAnswer("Hello.")
+            .ThenCall("read", new { path = "A.cs" })
+            .ThenCall("edit", new { path = "A.cs", old_string = "x = 1", new_string = "x = 2" })
+            .ThenCall("edit", new { path = "A.cs", old_string = "x = 2", new_string = "x = 3" })
+            .ThenCall("write", new { path = "B.cs", content = "class B { }\n" })
+            .ThenAnswer("Changed A and added B.");
+
+        [Fact]
+        public async Task Undo_takes_back_a_whole_request_and_redo_puts_it_back()
+        {
+            using var repo = new TempRepo();
+            repo.Write("A.cs", "class A { int x = 1; }\n");
+            var (agent, context) = Create(repo, EditScript());
+            await Run(agent, "Hi");
+            await Run(agent, "Change x and add B");
+            var history = agent.Session.History.ToList();
+            Assert.Equal("class A { int x = 3; }\n", repo.Read("A.cs"));
+            Assert.Equal(new[] { 1, 1, 2 }, history.Take(3).Select(m => m.Turn));
+            Assert.All(history.Skip(2), m => Assert.Equal(2, m.Turn));
+
+            var plan = agent.Undo.PlanUndo()!;
+            Assert.Equal(2, plan.Turn);
+            Assert.Equal("Change x and add B", plan.Request);
+            Assert.True(plan.RewindsConversation);
+            Assert.False(plan.HasConflicts);
+            Assert.Equal(new[] { "A.cs", "B.cs" }, plan.Files.Select(f => Path.GetFileName(f.Target)));
+            Assert.Null(plan.Files[1].Source);
+
+            var outcome = agent.Undo.Undo(plan);
+            Assert.Equal(2, outcome.Changed.Count);
+            Assert.Empty(outcome.Failed);
+            Assert.Equal("class A { int x = 1; }\n", repo.Read("A.cs"));
+            Assert.False(File.Exists(repo.Path_("B.cs")));
+            Assert.Equal(new[] { "Hi", "Hello." }, agent.Session.History.Select(m => m.Content));
+            Assert.Equal("Hi", agent.Session.CurrentRequest);
+            Assert.Equal(0, context.Backups.Count);
+            Assert.False(context.Tracker.HasRead(repo.Path_("A.cs")));
+
+            var redo = agent.Undo.PlanRedo()!;
+            Assert.True(redo.RewindsConversation);
+            Assert.False(redo.HasConflicts);
+            agent.Undo.Redo(redo);
+            Assert.Equal("class A { int x = 3; }\n", repo.Read("A.cs"));
+            Assert.Contains("class B", repo.Read("B.cs"));
+            Assert.Equal(history, agent.Session.History);
+            Assert.Equal(3, context.Backups.Count);
+            Assert.Null(agent.Undo.PlanRedo());
+
+            // The redone request can be undone again, then the question before it.
+            agent.Undo.Undo(agent.Undo.PlanUndo()!);
+            Assert.Equal("class A { int x = 1; }\n", repo.Read("A.cs"));
+            var question = agent.Undo.PlanUndo()!;
+            Assert.Equal(1, question.Turn);
+            Assert.Empty(question.Files);
+            agent.Undo.Undo(question);
+            Assert.Empty(agent.Session.History);
+            Assert.Null(agent.Undo.PlanUndo());
+        }
+
+        [Fact]
+        public async Task A_new_request_ends_redo_and_gets_a_new_number()
+        {
+            using var repo = new TempRepo();
+            repo.Write("A.cs", "class A { int x = 1; }\n");
+            var (agent, _) = Create(repo, EditScript().ThenAnswer("Fine."));
+            await Run(agent, "Hi");
+            await Run(agent, "Change x and add B");
+            agent.Undo.Undo(agent.Undo.PlanUndo()!);
+
+            await Run(agent, "Thanks");
+
+            Assert.Null(agent.Undo.PlanRedo());
+            Assert.Equal(3, agent.Session.Turns);
+            Assert.Equal(3, agent.Session.History[agent.Session.History.Count - 1].Turn);
+        }
+
+        [Fact]
+        public async Task Undo_warns_about_files_changed_after_the_agent_wrote_them()
+        {
+            using var repo = new TempRepo();
+            repo.Write("A.cs", "class A { int x = 1; }\n");
+            var llm = new ScriptedLlm()
+                .ThenCall("read", new { path = "A.cs" })
+                .ThenCall("edit", new { path = "A.cs", old_string = "x = 1", new_string = "x = 2" })
+                .ThenAnswer("Done.");
+            var (agent, _) = Create(repo, llm);
+            await Run(agent, "Change x");
+
+            repo.Write("A.cs", "class A { int x = 2; } // mine\n");
+            var plan = agent.Undo.PlanUndo()!;
+            Assert.True(plan.HasConflicts);
+            Assert.True(plan.Files[0].ChangedSince);
+
+            agent.Undo.Undo(plan);
+            Assert.Equal("class A { int x = 1; }\n", repo.Read("A.cs"));
+
+            // Redo puts back exactly what was there before the undo, the user's edit included.
+            var redo = agent.Undo.PlanRedo()!;
+            Assert.False(redo.HasConflicts);
+            agent.Undo.Redo(redo);
+            Assert.Equal("class A { int x = 2; } // mine\n", repo.Read("A.cs"));
+
+            agent.Undo.Undo(agent.Undo.PlanUndo()!);
+            repo.Write("A.cs", "changed after the undo\n");
+            Assert.True(agent.Undo.PlanRedo()!.HasConflicts);
+        }
+
+        [Fact]
+        public void A_summarized_request_keeps_its_conversation_and_the_model_is_told()
+        {
+            using var repo = new TempRepo();
+            var file = repo.Write("a.txt", "before\n");
+            var session = new AgentSession { Turns = 2, CurrentRequest = "Change a.txt" };
+            session.History.Add(new ChatMessage { Role = Roles.User, Content = Compactor.SummaryHeader + "\n- changed a.txt", Kind = MessageKind.Summary, Turn = 2 });
+            session.History.Add(ChatMessage.Assistant("Summary noted."));
+            session.History[1].Turn = 2;
+            var context = repo.Context(config: Config());
+            context.Backups.CurrentTurn = 2;
+            context.Backups.Save(file);
+            File.WriteAllText(file, "after\n");
+            context.Backups.Written(file);
+            var undo = new UndoManager(session, context);
+
+            var plan = undo.PlanUndo()!;
+            Assert.Equal(2, plan.Turn);
+            Assert.Equal("Change a.txt", plan.Request);
+            Assert.False(plan.RewindsConversation);
+
+            undo.Undo(plan);
+            Assert.Equal("before\n", File.ReadAllText(file));
+            var note = session.History[2];
+            Assert.Equal(MessageKind.Note, note.Kind);
+            Assert.Equal(3, note.Turn);
+            Assert.Contains("restored a.txt", note.Content);
+
+            // Redo removes the note again instead of adding a second one.
+            undo.Redo(undo.PlanRedo()!);
+            Assert.Equal("after\n", File.ReadAllText(file));
+            Assert.Equal(2, session.History.Count);
+        }
+
+        [Fact]
+        public void Commands_the_request_ran_are_reported()
+        {
+            using var repo = new TempRepo();
+            var session = new AgentSession { Turns = 1 };
+            var call = new ToolCall("c1", "bash", "{\"command\":\"dotnet format\"}");
+            session.History.Add(ChatMessage.User("Format the code"));
+            session.History.Add(ChatMessage.Assistant("", new[] { call }));
+            session.History.Add(ChatMessage.Tool("c1", "bash", "done"));
+            session.History.Add(ChatMessage.Assistant("Formatted."));
+            foreach (var m in session.History) m.Turn = 1;
+            var undo = new UndoManager(session, repo.Context(config: Config()));
+
+            var plan = undo.PlanUndo()!;
+
+            Assert.Empty(plan.Files);
+            Assert.Equal(new[] { "dotnet format" }, plan.Commands);
+            Assert.True(plan.RewindsConversation);
+        }
+
+        [Fact]
+        public async Task A_file_that_cannot_be_put_back_stays_undoable()
+        {
+            using var repo = new TempRepo();
+            repo.Write("A.cs", "class A { int x = 1; }\n");
+            var (agent, context) = Create(repo, EditScript());
+            await Run(agent, "Hi");
+            await Run(agent, "Change x and add B");
+
+            UndoOutcome outcome;
+            using (new FileStream(repo.Path_("A.cs"), FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                outcome = agent.Undo.Undo(agent.Undo.PlanUndo()!);
+            }
+
+            Assert.Equal("B.cs", Path.GetFileName(Assert.Single(outcome.Changed)));
+            Assert.StartsWith("A.cs:", Assert.Single(outcome.Failed));
+            Assert.Equal("A.cs", Path.GetFileName(Assert.Single(context.Backups.Changes.Select(c => c.Target).Distinct())));
+
+            var retry = agent.Undo.PlanUndo()!;
+            Assert.Equal(2, retry.Turn);
+            Assert.Equal("Change x and add B", retry.Request);
+            Assert.False(retry.RewindsConversation);
+            agent.Undo.Undo(retry);
+            Assert.Equal("class A { int x = 1; }\n", repo.Read("A.cs"));
+        }
+
+        [Fact]
+        public async Task Changes_can_be_undone_after_the_session_is_continued()
+        {
+            using var repo = new TempRepo();
+            repo.Write("A.cs", "class A { int x = 1; }\n");
+            var store = new SessionStore(repo.Root, repo.Path_(".nexacoder/sessions"));
+            var (agent, context) = Create(repo, EditScript(), store: store);
+            await Run(agent, "Hi");
+            await Run(agent, "Change x and add B");
+
+            // As AppHost does for nexacoder -c: load the session and its undo entries into a new process.
+            var saved = store.Load(agent.Session.Id);
+            var (resumed, context2) = Create(repo, new ScriptedLlm(), saved.Session);
+            context2.Backups.Restore(saved.Undo);
+
+            var plan = resumed.Undo.PlanUndo()!;
+            Assert.Equal(2, plan.Turn);
+            Assert.True(plan.RewindsConversation);
+            Assert.False(plan.HasConflicts);
+            resumed.Undo.Undo(plan);
+
+            Assert.Equal("class A { int x = 1; }\n", repo.Read("A.cs"));
+            Assert.False(File.Exists(repo.Path_("B.cs")));
+            Assert.Equal(2, resumed.Session.History.Count);
+
+            var files = new UndoManager(agent.Session, context).ChangedFiles();
+            Assert.Equal(2, files.Count);
+            Assert.Null(files[1].Original);
+        }
+
+        [Fact]
+        public async Task Changed_files_compare_with_the_content_before_the_first_change()
+        {
+            using var repo = new TempRepo();
+            repo.Write("A.cs", "class A { int x = 1; }\n");
+            var (agent, _) = Create(repo, EditScript());
+            await Run(agent, "Hi");
+            await Run(agent, "Change x and add B");
+
+            var files = agent.Undo.ChangedFiles();
+
+            Assert.Equal(new[] { "A.cs", "B.cs" }, files.Select(f => Path.GetFileName(f.Target)));
+            var a = files[0].Diff("A.cs");
+            Assert.Equal((1, 1), (a.Added, a.Removed));
+            Assert.Contains("-class A { int x = 1; }", a.Text);
+            Assert.Contains("+class A { int x = 3; }", a.Text);
+            Assert.Equal(new[] { 2 }, files[0].Turns);
+            Assert.Equal(1, files[1].Diff("B.cs").Added);
+        }
+    }
+}

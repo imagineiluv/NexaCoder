@@ -43,8 +43,11 @@ namespace NexaCoder.Tests
             session.History.Add(ChatMessage.Assistant("Done."));
 
             var file = repo.Write("src/A.cs", "class A {}");
-            var backups = new BackupStore(repo.Path_(".nexacoder/backups/" + session.Id));
+            session.Turns = 3;
+            session.History[1].Turn = 3;
+            var backups = new BackupStore(repo.Path_(".nexacoder/backups/" + session.Id)) { CurrentTurn = 3 };
             backups.Save(file);
+            backups.Written(file);
             backups.Save(repo.Path_("src/New.cs"));
 
             store.Save(session, backups, "qwen3-coder");
@@ -71,7 +74,13 @@ namespace NexaCoder.Tests
             Assert.True(loaded.History[3].Pruned);
             Assert.Equal("read", loaded.History[3].ToolName);
 
-            Assert.Equal(backups.Entries, saved.Undo);
+            Assert.Equal(3, loaded.Turns);
+            Assert.Equal(new[] { 0, 3, 0, 0, 0, 0 }, loaded.History.Select(m => m.Turn));
+            Assert.Equal(
+                backups.Changes.Select(c => (c.Turn, c.Target, c.Backup, c.AfterHash)),
+                saved.Undo.Select(c => (c.Turn, c.Target, c.Backup, c.AfterHash)));
+            Assert.NotNull(saved.Undo[0].AfterHash);
+            Assert.Null(saved.Undo[1].Backup);
         }
 
         [Fact]
@@ -134,14 +143,14 @@ namespace NexaCoder.Tests
             first.Save(file);
 
             var second = new BackupStore(folder);
-            second.Restore(first.Entries);
+            second.Restore(first.Changes);
             File.WriteAllText(file, "two");
             second.Save(file);
 
             Assert.Equal(new[] { "0001_a.txt", "0002_a.txt", "0003_a.txt" }, Directory.GetFiles(folder).Select(Path.GetFileName).OrderBy(n => n));
             Assert.Equal(3, second.Count);
-            Assert.Equal(file, second.Undo());
-            Assert.Equal("two", File.ReadAllText(file));
+            Assert.All(second.Changes, c => Assert.True(File.Exists(c.Backup)));
+            Assert.Equal(new[] { "one", "one", "two" }, second.Changes.Select(c => File.ReadAllText(c.Backup!)));
         }
 
         [Fact]

@@ -230,11 +230,23 @@ namespace NexaCoder.Core.Tools
 
         public ITool? Find(string name)
         {
-            var n = name.Trim();
-            if (n.StartsWith("functions.", StringComparison.OrdinalIgnoreCase)) n = n.Substring("functions.".Length);
+            var n = Strip(name);
             var tool = _tools.FirstOrDefault(t => t.Name.Equals(n, StringComparison.OrdinalIgnoreCase));
             if (tool is null && Aliases.TryGetValue(n, out var alias)) tool = _tools.FirstOrDefault(t => t.Name == alias);
             return tool;
+        }
+
+        /// <summary>The standard tool name for a name the model used, e.g. "bash" becomes "run_command".</summary>
+        public static string CanonicalName(string name)
+        {
+            var n = Strip(name);
+            return Aliases.TryGetValue(n, out var alias) ? alias : n.ToLowerInvariant();
+        }
+
+        static string Strip(string name)
+        {
+            var n = name.Trim();
+            return n.StartsWith("functions.", StringComparison.OrdinalIgnoreCase) ? n.Substring("functions.".Length) : n;
         }
 
         public IReadOnlyList<ITool> ForMode(AgentMode mode) =>

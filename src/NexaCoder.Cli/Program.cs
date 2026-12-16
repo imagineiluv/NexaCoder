@@ -332,19 +332,16 @@ namespace NexaCoder.Cli
                     ui.WriteLine("Build mode: edits allowed (with approval).", ConsoleColor.Yellow);
                     break;
                 case "/undo":
-                    var restored = app.Context.Backups.Undo();
-                    if (restored is null)
-                    {
-                        ui.WriteLine("Nothing to undo.", ConsoleColor.Yellow);
-                    }
-                    else
-                    {
-                        var display = app.Context.Display(restored);
-                        ui.WriteLine($"Restored {display}.", ConsoleColor.Yellow);
-                        app.Agent.AddNote($"The user undid your last change to {display}. Read it again before editing it.");
-                        app.Agent.Checkpoint(ui);
-                    }
-
+                    RunUndo(app, ui, redo: false);
+                    break;
+                case "/redo":
+                    RunUndo(app, ui, redo: true);
+                    break;
+                case "/changes":
+                    PrintChanges(app, ui);
+                    break;
+                case "/diff":
+                    PrintChangeDiffs(app, ui, argument);
                     break;
                 case "/compact":
                     try
@@ -409,7 +406,7 @@ namespace NexaCoder.Cli
                     ui.WriteLine(
                         $"session {session.Id}, mode {session.Mode}, {session.History.Count} messages, ~{estimated:N0} tokens of history " +
                         $"(context {app.Config.Llm.ContextWindow:N0}), last prompt {session.LastUsage?.PromptTokens.ToString("N0") ?? "?"} tokens, " +
-                        $"{session.Summaries} summar{(session.Summaries == 1 ? "y" : "ies")}, {app.Context.Backups.Count} undoable changes, " +
+                        $"{session.Summaries} summar{(session.Summaries == 1 ? "y" : "ies")}, {Count(app.Agent.Undo.ChangedFiles().Count, "changed file")}, " +
                         $"automatic check: {app.Config.Build.Verify}, compaction: {app.Config.Agent.Compaction}.\n" +
                         $"Saved: {app.Store.PathFor(session.Id)}\nLog:   {app.Log.FilePath}",
                         ConsoleColor.DarkGray);
@@ -418,7 +415,10 @@ namespace NexaCoder.Cli
                     ui.WriteLine(
                         "/plan          read-only mode: investigate and propose a plan\n" +
                         "/build         allow edits again\n" +
-                        "/undo          restore the file changed most recently (repeatable)\n" +
+                        "/undo          take back the last request: its file changes and its messages (repeatable)\n" +
+                        "/redo          put back what /undo took back\n" +
+                        "/changes       files changed in this session\n" +
+                        "/diff [file]   show those changes\n" +
                         "/compact       summarize the conversation so far, to free context\n" +
                         "/new           start a new session (the current one stays saved; /clear does the same)\n" +
                         "/sessions      list the saved sessions of this repository\n" +
@@ -433,6 +433,133 @@ namespace NexaCoder.Cli
             }
 
             return CommandOutcome.Stay;
+        }
+
+        static void RunUndo(AppHost app, ConsoleUi ui, bool redo)
+        {
+            var undo = app.Agent.Undo;
+            var plan = redo ? undo.PlanRedo() : undo.PlanUndo();
+            if (plan is null)
+            {
+                ui.WriteLine(redo ? "Nothing to redo." : "Nothing to undo.", ConsoleColor.Yellow);
+                return;
+            }
+
+            var what = plan.Turn > 0 ? $"request #{plan.Turn}" : "the changes of an earlier version of this session";
+            var request = plan.Request is null ? "" : ": " + OneLine(plan.Request, 70);
+            ui.WriteLine($"{(redo ? "Redo" : "Undo")} {what}{request}", ConsoleColor.Yellow);
+            foreach (var file in plan.Files)
+            {
+                var display = app.Context.Display(file.Target);
+                var action = file.Source is null ? "delete " : redo ? "re-apply" : "restore";
+                var note = file.Source is null && !redo ? "  (NexaCoder created it)" : "";
+                ui.WriteLine($"  {action} {display}{note}", null);
+                if (file.ChangedSince)
+                {
+                    ui.WriteLine(
+                        redo ? "           changed after the undo: those changes will be lost"
+                             : "           changed after NexaCoder wrote it: those changes will be lost",
+                        ConsoleColor.Red);
+                }
+            }
+
+            if (plan.Files.Count == 0) ui.WriteLine("  (no file changes)", ConsoleColor.DarkGray);
+            if (plan.Commands.Count > 0)
+            {
+                ui.WriteLine("  Not undone: what these commands did: " + string.Join("; ", plan.Commands.Select(c => OneLine(c, 60))), ConsoleColor.DarkGray);
+            }
+
+            if (plan.RewindsConversation)
+            {
+                ui.WriteLine(redo ? "  The request and its answer return to the conversation." : "  The request and its answer leave the conversation.", ConsoleColor.DarkGray);
+            }
+            else if (!redo && plan.Turn > 0)
+            {
+                ui.WriteLine("  The conversation keeps it (it was summarized); the model is told the files were restored.", ConsoleColor.DarkGray);
+            }
+
+            if (plan.HasConflicts && !ui.Confirm(redo ? "Redo anyway?" : "Undo anyway?"))
+            {
+                ui.WriteLine("Nothing changed.", ConsoleColor.Yellow);
+                return;
+            }
+
+            var outcome = redo ? undo.Redo(plan) : undo.Undo(plan);
+            foreach (var failure in outcome.Failed) ui.WriteLine("  could not put back " + failure, ConsoleColor.Red);
+            var done = outcome.Changed.Count == 0 ? "Done" : $"{(redo ? "Re-applied" : "Restored")} {Count(outcome.Changed.Count, "file")}";
+            ui.WriteLine(done + (redo ? "." : ". /redo puts it back."), ConsoleColor.Yellow);
+            app.Agent.Checkpoint(ui);
+        }
+
+        static void PrintChanges(AppHost app, ConsoleUi ui)
+        {
+            var files = app.Agent.Undo.ChangedFiles();
+            if (files.Count == 0)
+            {
+                ui.WriteLine("No changed files that /undo can take back in this session.", ConsoleColor.Yellow);
+                return;
+            }
+
+            ui.WriteLine("Files changed in this session, compared with before NexaCoder changed them:", ConsoleColor.DarkGray);
+            var turns = new SortedSet<int>();
+            foreach (var file in files)
+            {
+                var display = app.Context.Display(file.Target);
+                string stat;
+                try
+                {
+                    var diff = file.Diff(display, maxLines: 0);
+                    stat = !file.Exists ? "D  deleted"
+                        : file.Original is null ? $"A  +{diff.Added}"
+                        : diff.Added + diff.Removed == 0 ? "   unchanged again"
+                        : $"M  +{diff.Added} -{diff.Removed}";
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    stat = "?  " + ex.Message;
+                }
+
+                ui.WriteLine($"  {stat,-18} {display}  ({string.Join(", ", file.Turns.Select(t => t > 0 ? "#" + t : "earlier"))})", null);
+                foreach (var t in file.Turns) turns.Add(t);
+            }
+
+            foreach (var t in turns)
+            {
+                if (app.Agent.Undo.RequestOf(t) is { } text) ui.WriteLine($"  #{t}: {OneLine(text, 90)}", ConsoleColor.DarkGray);
+            }
+
+            ui.WriteLine("/diff [file] shows the changes. /undo takes back the newest request.", ConsoleColor.DarkGray);
+        }
+
+        static void PrintChangeDiffs(AppHost app, ConsoleUi ui, string filter)
+        {
+            var files = app.Agent.Undo.ChangedFiles();
+            if (filter.Length > 0)
+            {
+                var wanted = filter.Replace('\\', '/');
+                files = files.Where(f => app.Context.Display(f.Target).Replace('\\', '/').IndexOf(wanted, StringComparison.OrdinalIgnoreCase) >= 0).ToList();
+            }
+
+            if (files.Count == 0)
+            {
+                ui.WriteLine(filter.Length > 0 ? $"No changed file matches '{filter}'. /changes lists them." : "No changed files in this session.", ConsoleColor.Yellow);
+                return;
+            }
+
+            foreach (var file in files)
+            {
+                var display = app.Context.Display(file.Target);
+                try
+                {
+                    var diff = file.Diff(display);
+                    if (diff.Added + diff.Removed == 0) ui.WriteLine($"{display}: unchanged again", ConsoleColor.DarkGray);
+                    else ui.PrintDiff(diff.Text);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    ui.WriteLine($"{display}: {ex.Message}", ConsoleColor.Red);
+                }
+            }
         }
 
         static void PrintTurnFooter(ConsoleUi ui, AppHost app, AgentRunResult result, bool showSession = false)

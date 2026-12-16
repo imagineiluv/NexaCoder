@@ -48,9 +48,13 @@ namespace NexaCoder.Core.Agent
             _log = log;
             _store = store;
             Session = session ?? new AgentSession();
+            Undo = new UndoManager(Session, context, Append);
         }
 
         public AgentSession Session { get; }
+
+        /// <summary>Takes back whole requests (files and conversation); /redo puts them back.</summary>
+        public UndoManager Undo { get; }
 
         public ToolRegistry Tools => _tools;
 
@@ -60,6 +64,9 @@ namespace NexaCoder.Core.Agent
 
         public async Task<AgentRunResult> RunAsync(string input, IAgentObserver observer, CancellationToken cancellationToken)
         {
+            Session.Turns++;
+            _context.Backups.CurrentTurn = Session.Turns;
+            Undo.ClearRedo();
             Session.CurrentRequest = input;
             if (string.IsNullOrWhiteSpace(Session.Title)) Session.Title = TitleFrom(input);
             try
@@ -501,12 +508,18 @@ namespace NexaCoder.Core.Agent
 
         void Append(ChatMessage message)
         {
+            if (message.Turn == 0) message.Turn = Session.Turns;
             Session.History.Add(message);
             _log?.Write(message);
         }
 
         /// <summary>Adds a note the model will see with the next user message (e.g. after /undo).</summary>
-        public void AddNote(string note) => Append(ChatMessage.User("[note] " + note, MessageKind.Note));
+        public void AddNote(string note)
+        {
+            var message = ChatMessage.User("[note] " + note, MessageKind.Note);
+            message.Turn = Session.Turns + 1; // sent with the next request, and kept when the last one is undone
+            Append(message);
+        }
 
         /// <summary>Adds a note with the next user message only, so it is not saved when no turn follows (e.g. on resume).</summary>
         public void AddNoteForNextTurn(string note) => _pendingNotes.Add(note);

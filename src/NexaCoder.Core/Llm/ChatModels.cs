@@ -60,6 +60,12 @@ namespace NexaCoder.Core.Llm
 
         public MessageKind Kind { get; init; }
 
+        /// <summary>
+        /// The request (turn of the session) the message belongs to, so /undo can remove a whole turn. A summary has
+        /// the newest turn it covers. 0: unknown (sessions saved before turns were numbered).
+        /// </summary>
+        public int Turn { get; set; }
+
         public static ChatMessage System(string content) => new() { Role = Roles.System, Content = content };
 
         public static ChatMessage User(string content, MessageKind kind = MessageKind.Normal) => new() { Role = Roles.User, Content = content, Kind = kind };

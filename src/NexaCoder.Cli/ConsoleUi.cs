@@ -114,6 +114,19 @@ namespace NexaCoder.Cli
             }
         }
 
+        /// <summary>Asks a yes/no question; anything but y or yes (or no input at all) is no.</summary>
+        public bool Confirm(string question)
+        {
+            lock (_gate)
+            {
+                EnsureNewLine();
+                Write(question + " [y/N]: ", ConsoleColor.Yellow);
+                var answer = Console.ReadLine();
+                _atLineStart = true;
+                return answer is not null && answer.Trim().ToLowerInvariant() is "y" or "yes";
+            }
+        }
+
         public void PrintDiff(string diff)
         {
             foreach (var line in diff.TrimEnd('\n').Split('\n'))

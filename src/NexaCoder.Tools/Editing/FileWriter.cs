@@ -41,6 +41,7 @@ namespace NexaCoder.Tools.Editing
 
             context.Backups.Save(fullPath);
             TextFile.Write(fullPath, updated, original.Format);
+            context.Backups.Written(fullPath);
             context.Tracker.Record(fullPath);
 
             var sb = new StringBuilder($"Edited {display} (+{diff.Added} -{diff.Removed} lines");
@@ -75,6 +76,7 @@ namespace NexaCoder.Tools.Editing
 
             context.Backups.Save(fullPath);
             TextFile.Write(fullPath, content, TextFileFormat.Utf8(TextFile.NewLineForNewFile(fullPath)));
+            context.Backups.Written(fullPath);
             context.Tracker.Record(fullPath);
 
             var sb = new StringBuilder($"Created {display} ({lines.Count} lines).");

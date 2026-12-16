@@ -127,6 +127,7 @@ namespace NexaCoder.Core.Agent
             }
 
             var message = ChatMessage.User(text.ToString(), MessageKind.Summary);
+            message.Turn = part.Max(m => m.Turn); // /undo cannot take back the conversation of a turn that was summarized
             history.RemoveRange(0, split);
             history.Insert(0, message);
             session.Summaries++;

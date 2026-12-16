@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
 
 namespace NexaCoder.Core.Files
 {
@@ -16,6 +17,9 @@ namespace NexaCoder.Core.Files
             var info = new FileInfo(fullPath);
             if (info.Exists) _seen[fullPath] = (info.LastWriteTimeUtc, info.Length);
         }
+
+        /// <summary>Requires a new read before the next edit (after /undo or /redo changed the file).</summary>
+        public void Forget(string fullPath) => _seen.TryRemove(fullPath, out _);
 
         public bool HasRead(string fullPath) => _seen.ContainsKey(fullPath);
 
@@ -34,14 +38,37 @@ namespace NexaCoder.Core.Files
         }
     }
 
+    /// <summary>One change the agent made to a file.</summary>
+    public sealed class FileChange
+    {
+        public FileChange(int turn, string target, string? backup, string? afterHash = null)
+        {
+            Turn = turn;
+            Target = target;
+            Backup = backup;
+            AfterHash = afterHash;
+        }
+
+        /// <summary>The request (turn of the session) in which the change was made.</summary>
+        public int Turn { get; }
+
+        public string Target { get; }
+
+        /// <summary>A copy of the file from before the change, or null when the agent created the file.</summary>
+        public string? Backup { get; }
+
+        /// <summary>The hash of what the agent wrote, to notice later changes by someone else (null when unknown).</summary>
+        public string? AfterHash { get; set; }
+    }
+
     /// <summary>
-    /// Copies files before they are modified so changes can be undone (most recent first), and keeps a journal of
+    /// Copies files before the agent changes them, so each request can be undone as a whole, and keeps a journal of
     /// every change so the agent can tell which files changed since a given point (for example since the last build).
     /// </summary>
     public sealed class BackupStore
     {
         readonly string _directory;
-        readonly Stack<(string Target, string? Backup)> _entries = new();
+        readonly List<FileChange> _changes = new();
         readonly List<(int Version, string Path)> _journal = new();
         int _sequence;
 
@@ -49,7 +76,7 @@ namespace NexaCoder.Core.Files
         {
             _directory = directory;
 
-            // A resumed session uses the same folder: never overwrite the copies its undo entries point to.
+            // A resumed session uses the same folder: never overwrite the copies its changes point to.
             if (Directory.Exists(directory))
             {
                 foreach (var file in Directory.EnumerateFiles(directory))
@@ -61,26 +88,15 @@ namespace NexaCoder.Core.Files
             }
         }
 
-        public int Count => _entries.Count;
+        /// <summary>The turn that changes are recorded under; the agent sets it when a request starts.</summary>
+        public int CurrentTurn { get; set; }
 
-        /// <summary>The undo entries, oldest first: the file changed and the copy made before (null when it was created).</summary>
-        public IReadOnlyList<(string Target, string? Backup)> Entries => _entries.Reverse().ToList();
+        /// <summary>Changes that can be undone, oldest first.</summary>
+        public IReadOnlyList<FileChange> Changes => _changes;
 
-        /// <summary>Restores undo entries saved with a session (oldest first). Entries whose copy is gone are skipped.</summary>
-        public int Restore(IEnumerable<(string Target, string? Backup)> entries)
-        {
-            int restored = 0;
-            foreach (var entry in entries)
-            {
-                if (entry.Backup is not null && !File.Exists(entry.Backup)) continue;
-                _entries.Push(entry);
-                restored++;
-            }
+        public int Count => _changes.Count;
 
-            return restored;
-        }
-
-        /// <summary>Increases with every change and every undo.</summary>
+        /// <summary>Increases with every change, including undo and redo.</summary>
         public int Version { get; private set; }
 
         /// <summary>Files changed (or restored by undo) after the given version, without duplicates.</summary>
@@ -96,36 +112,88 @@ namespace NexaCoder.Core.Files
             return result;
         }
 
+        /// <summary>Call before the agent writes a file: keeps a copy of the current content.</summary>
         public void Save(string fullPath)
         {
             string? backup = null;
-            if (File.Exists(fullPath))
-            {
-                Directory.CreateDirectory(_directory);
-                backup = Path.Combine(_directory, $"{++_sequence:D4}_{Path.GetFileName(fullPath)}");
-                File.Copy(fullPath, backup, overwrite: true);
-            }
-
-            _entries.Push((fullPath, backup));
-            _journal.Add((++Version, fullPath));
+            if (File.Exists(fullPath)) backup = Copy(fullPath, Path.GetFileName(fullPath));
+            _changes.Add(new FileChange(CurrentTurn, fullPath, backup));
+            Touched(fullPath);
         }
 
-        /// <summary>Restores the most recently changed file (or deletes it if the agent created it).</summary>
-        public string? Undo()
+        /// <summary>Call after the agent wrote a file: remembers what it wrote.</summary>
+        public void Written(string fullPath)
         {
-            if (_entries.Count == 0) return null;
-            var entry = _entries.Pop();
-            if (entry.Backup is null)
+            for (int i = _changes.Count - 1; i >= 0; i--)
             {
-                if (File.Exists(entry.Target)) File.Delete(entry.Target);
+                if (!PathUtil.Comparer.Equals(_changes[i].Target, fullPath)) continue;
+                _changes[i].AfterHash = Hash(fullPath);
+                return;
             }
-            else
+        }
+
+        /// <summary>Records that a file changed without a new undo entry (undo and redo themselves).</summary>
+        public void Touched(string fullPath) => _journal.Add((++Version, fullPath));
+
+        /// <summary>Copies a file into the backup folder and returns the copy's path.</summary>
+        public string Copy(string fullPath, string name)
+        {
+            Directory.CreateDirectory(_directory);
+            var copy = Path.Combine(_directory, $"{++_sequence:D4}_{name}");
+            File.Copy(fullPath, copy, overwrite: true);
+            return copy;
+        }
+
+        /// <summary>Removes and returns the changes made in a turn, oldest first.</summary>
+        public IReadOnlyList<FileChange> RemoveTurn(int turn)
+        {
+            var removed = _changes.Where(c => c.Turn == turn).ToList();
+            _changes.RemoveAll(c => c.Turn == turn);
+            return removed;
+        }
+
+        /// <summary>Adds changes back (redo, or a resumed session). Changes whose copy is gone are skipped.</summary>
+        public int Restore(IEnumerable<FileChange> changes)
+        {
+            int restored = 0;
+            foreach (var change in changes)
             {
-                File.Copy(entry.Backup, entry.Target, overwrite: true);
+                if (change.Backup is not null && !File.Exists(change.Backup)) continue;
+                _changes.Add(change);
+                restored++;
             }
 
-            _journal.Add((++Version, entry.Target));
-            return entry.Target;
+            // Stable: within a turn, the first change of a file holds its content from before the turn.
+            var ordered = _changes.OrderBy(c => c.Turn).ToList();
+            _changes.Clear();
+            _changes.AddRange(ordered);
+            return restored;
+        }
+
+        /// <summary>What <see cref="Hash"/> returns for a file that exists but cannot be read (locked by another program).</summary>
+        public const string Unreadable = "unreadable";
+
+        /// <summary>SHA-256 of the file's bytes, null when it does not exist, or <see cref="Unreadable"/>.</summary>
+        public static string? Hash(string fullPath)
+        {
+            if (!File.Exists(fullPath)) return null;
+            try
+            {
+                using var sha = SHA256.Create();
+                using var stream = File.OpenRead(fullPath);
+                return BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "");
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return Unreadable;
+            }
+        }
+
+        /// <summary>True when the file is known to differ from the given hash; false when it matches or cannot be read.</summary>
+        public static bool Differs(string fullPath, string? expected)
+        {
+            var now = Hash(fullPath);
+            return now != Unreadable && expected != Unreadable && now != expected;
         }
     }
 

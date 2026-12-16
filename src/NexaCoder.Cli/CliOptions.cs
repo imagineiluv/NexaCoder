@@ -103,7 +103,7 @@ Options:
       --filter <text>    eval: only tasks whose name contains <text>; check --test: only matching tests
       --test             check: run the tests instead of only building
 
-In a session: /help /plan /build /undo /compact /new /sessions /resume /status /exit
+In a session: /help /plan /build /undo /redo /changes /diff /compact /new /sessions /resume /status /exit
 Environment: NEXACODER_BASE_URL, NEXACODER_MODEL, NEXACODER_API_KEY, NEXACODER_CONTEXT_WINDOW";
     }
 }

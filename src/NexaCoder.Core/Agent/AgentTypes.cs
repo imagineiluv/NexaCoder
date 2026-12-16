@@ -62,6 +62,9 @@ namespace NexaCoder.Core.Agent
         /// <summary>How often the history was summarized.</summary>
         public int Summaries { get; set; }
 
+        /// <summary>The number of the newest request (turn); numbers are not reused after /undo.</summary>
+        public int Turns { get; set; }
+
         public TokenUsage? LastUsage { get; private set; }
         public long TotalPromptTokens { get; private set; }
         public long TotalCompletionTokens { get; private set; }
