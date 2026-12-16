@@ -1,0 +1,28 @@
+root = true
+
+[*]
+indent_style = space
+indent_size = 4
+insert_final_newline = true
+trim_trailing_whitespace = true
+
+[*.cs]
+# UTF-8 with a BOM, so Visual Studio on Korean Windows never reads Korean comments as code page 949.
+charset = utf-8-bom
+end_of_line = lf
+
+# C# 9 on .NET Framework 4.8 (see Directory.Build.props): keep the IDE from suggesting what does not compile there.
+csharp_style_namespace_declarations = block_scoped:warning
+csharp_style_prefer_primary_constructors = false
+dotnet_style_prefer_collection_expression = never
+# ^1 and a..b need System.Index and System.Range, which .NET Framework does not have.
+csharp_style_prefer_index_operator = false
+csharp_style_prefer_range_operator = false
+csharp_style_prefer_utf8_string_literals = false
+csharp_style_implicit_object_creation_when_type_is_apparent = true
+
+[*.{csproj,props,targets,json}]
+indent_size = 2
+
+[*.{sln,ps1}]
+end_of_line = crlf

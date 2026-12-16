@@ -1,27 +1,31 @@
-namespace NexaCoder.Core.Files;
+﻿using System;
+using System.IO;
 
-public static class PathUtil
+namespace NexaCoder.Core.Files
 {
-    public static readonly StringComparison Comparison =
-        OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-
-    public static readonly StringComparer Comparer =
-        OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
-
-    /// <summary>Full path without a trailing separator (except for a drive or filesystem root).</summary>
-    public static string Normalize(string path)
+    public static class PathUtil
     {
-        var full = Path.GetFullPath(path);
-        var root = Path.GetPathRoot(full) ?? "";
-        if (full.Length > root.Length) full = full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-        return full;
+        public static readonly StringComparison Comparison =
+            Compat.IsWindows ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+
+        public static readonly StringComparer Comparer =
+            Compat.IsWindows ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+
+        /// <summary>Full path without a trailing separator (except for a drive or filesystem root).</summary>
+        public static string Normalize(string path)
+        {
+            var full = Path.GetFullPath(path);
+            var root = Path.GetPathRoot(full) ?? "";
+            if (full.Length > root.Length) full = full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            return full;
+        }
+
+        public static bool IsUnder(string root, string fullPath) =>
+            fullPath.Equals(root, Comparison)
+            || fullPath.StartsWith(root.EndsWith(Path.DirectorySeparatorChar) ? root : root + Path.DirectorySeparatorChar, Comparison);
+
+        public static string ToSlash(string path) => path.Replace('\\', '/');
+
+        public static string Relative(string root, string fullPath) => ToSlash(Compat.GetRelativePath(root, fullPath));
     }
-
-    public static bool IsUnder(string root, string fullPath) =>
-        fullPath.Equals(root, Comparison)
-        || fullPath.StartsWith(root.EndsWith(Path.DirectorySeparatorChar) ? root : root + Path.DirectorySeparatorChar, Comparison);
-
-    public static string ToSlash(string path) => path.Replace('\\', '/');
-
-    public static string Relative(string root, string fullPath) => ToSlash(Path.GetRelativePath(root, fullPath));
 }

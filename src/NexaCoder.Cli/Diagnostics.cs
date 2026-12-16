@@ -1,181 +1,188 @@
+﻿using System;
+using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
+using System.Linq;
 using System.Text.Json.Nodes;
+using System.Threading;
+using System.Threading.Tasks;
 using NexaCoder.Core.Agent;
 using NexaCoder.Core.Llm;
 using NexaCoder.Core.Tools;
 
-namespace NexaCoder.Cli;
-
-/// <summary>'ping' and 'toolcheck': verify a local server before trusting it with an agent session.</summary>
-internal static class Diagnostics
+namespace NexaCoder.Cli
 {
-    public static async Task<int> PingAsync(CliOptions options)
+    /// <summary>'ping' and 'toolcheck': verify a local server before trusting it with an agent session.</summary>
+    internal static class Diagnostics
     {
-        var root = AppHost.ResolveRoot(options);
-        var config = AppHost.LoadConfig(options, root);
-        using var client = new OpenAiChatClient(config.Llm);
-        Console.WriteLine($"Server: {config.Llm.BaseUrl}");
-        Console.WriteLine($"Model:  {config.Llm.Model}");
-
-        try
+        public static async Task<int> PingAsync(CliOptions options)
         {
-            var models = await client.ListModelsAsync(CancellationToken.None);
-            Console.WriteLine($"GET /models: {models.Count} model(s): {string.Join(", ", models.Take(10))}");
-            if (models.Count > 0 && !models.Contains(config.Llm.Model))
+            var root = AppHost.ResolveRoot(options);
+            var config = AppHost.LoadConfig(options, root);
+            using var client = new OpenAiChatClient(config.Llm);
+            Console.WriteLine($"Server: {config.Llm.BaseUrl}");
+            Console.WriteLine($"Model:  {config.Llm.Model}");
+
+            try
             {
-                Console.WriteLine($"  note: '{config.Llm.Model}' is not in the list. Ollama and LM Studio need the exact name; llama.cpp ignores it.");
+                var models = await client.ListModelsAsync(CancellationToken.None);
+                Console.WriteLine($"GET /models: {models.Count} model(s): {string.Join(", ", models.Take(10))}");
+                if (models.Count > 0 && !models.Contains(config.Llm.Model))
+                {
+                    Console.WriteLine($"  note: '{config.Llm.Model}' is not in the list. Ollama and LM Studio need the exact name; llama.cpp ignores it.");
+                }
+            }
+            catch (LlmException ex)
+            {
+                Console.WriteLine($"GET /models failed: {ex.Message}");
+            }
+
+            var sw = Stopwatch.StartNew();
+            try
+            {
+                var response = await client.CompleteAsync(
+                    new ChatRequest { Messages = new ChatMessage[] { ChatMessage.User("Reply with the single word OK.") }, MaxTokens = 512 },
+                    null,
+                    CancellationToken.None);
+                sw.Stop();
+                Console.WriteLine($"Chat: \"{Shorten(response.Content, 80)}\" in {sw.Elapsed.TotalSeconds:0.0}s" +
+                                  (response.Reasoning is null ? "" : " (with reasoning)") +
+                                  (response.Usage is { } u ? $", {u.PromptTokens} prompt + {u.CompletionTokens} output tokens, {u.CompletionTokens / Math.Max(0.1, sw.Elapsed.TotalSeconds):0.0} tok/s" : ", no usage reported"));
+                return 0;
+            }
+            catch (LlmException ex)
+            {
+                Console.WriteLine($"Chat failed: {ex.Message}");
+                return 1;
             }
         }
-        catch (LlmException ex)
+
+        public static async Task<int> ToolCheckAsync(CliOptions options)
         {
-            Console.WriteLine($"GET /models failed: {ex.Message}");
+            var root = AppHost.ResolveRoot(options);
+            var config = AppHost.LoadConfig(options, root);
+            var readTool = new ToolDefinition(
+                "read",
+                "Read a text file and return its lines.",
+                Schema.Object(("path", Schema.String("File path relative to the repository root."), true)));
+            var tools = new[] { readTool };
+            const string task = "Use the read tool to open README.md, then tell me the title on its first line.";
+            const string fakeFile = "    1| # Hello NexaCoder\n    2| A sample file.";
+            const string system = "You are a coding agent. Use the available tools to inspect files instead of guessing.";
+
+            Console.WriteLine($"Server: {config.Llm.BaseUrl}  model: {config.Llm.Model}  toolMode: {config.Llm.ToolMode}");
+
+            var native = await TryModeAsync(config.Llm, "native", system, tools, task, fakeFile);
+            var text = native == ToolSupport.Native
+                ? ToolSupport.Skipped
+                : await TryModeAsync(config.Llm, "text", system + "\n\n" + SystemPromptBuilder.TextToolInstructions(tools), tools, task, fakeFile);
+
+            Console.WriteLine();
+            switch (native, text)
+            {
+                case (ToolSupport.Native, _):
+                    Console.WriteLine("Result: native tool calling works. Keep \"toolMode\": \"native\".");
+                    return 0;
+                case (ToolSupport.TextInNative, _):
+                    Console.WriteLine("Result: the model writes tool calls as text; NexaCoder parses them, so \"native\" still works.");
+                    Console.WriteLine("  For cleaner results: llama.cpp needs --jinja (and a template with tool support); check the model's chat template.");
+                    return 0;
+                case (_, ToolSupport.Native or ToolSupport.TextInNative):
+                    Console.WriteLine("Result: use \"toolMode\": \"text\" in nexacoder.json (the server does not handle the tools field).");
+                    return 0;
+                default:
+                    Console.WriteLine("Result: no usable tool calls. Try a model trained for tool use (e.g. Qwen2.5/3-Coder, Qwen3, gpt-oss),");
+                    Console.WriteLine("  start llama.cpp with --jinja, and avoid strong KV-cache quantization (q4_0).");
+                    return 1;
+            }
         }
 
-        var sw = Stopwatch.StartNew();
-        try
+        enum ToolSupport
         {
-            var response = await client.CompleteAsync(
-                new ChatRequest { Messages = [ChatMessage.User("Reply with the single word OK.")], MaxTokens = 512 },
-                null,
-                CancellationToken.None);
-            sw.Stop();
-            Console.WriteLine($"Chat: \"{Shorten(response.Content, 80)}\" in {sw.Elapsed.TotalSeconds:0.0}s" +
-                              (response.Reasoning is null ? "" : " (with reasoning)") +
-                              (response.Usage is { } u ? $", {u.PromptTokens} prompt + {u.CompletionTokens} output tokens, {u.CompletionTokens / Math.Max(0.1, sw.Elapsed.TotalSeconds):0.0} tok/s" : ", no usage reported"));
-            return 0;
-        }
-        catch (LlmException ex)
-        {
-            Console.WriteLine($"Chat failed: {ex.Message}");
-            return 1;
-        }
-    }
-
-    public static async Task<int> ToolCheckAsync(CliOptions options)
-    {
-        var root = AppHost.ResolveRoot(options);
-        var config = AppHost.LoadConfig(options, root);
-        var readTool = new ToolDefinition(
-            "read",
-            "Read a text file and return its lines.",
-            Schema.Object(("path", Schema.String("File path relative to the repository root."), true)));
-        var tools = new[] { readTool };
-        const string task = "Use the read tool to open README.md, then tell me the title on its first line.";
-        const string fakeFile = "    1| # Hello NexaCoder\n    2| A sample file.";
-        const string system = "You are a coding agent. Use the available tools to inspect files instead of guessing.";
-
-        Console.WriteLine($"Server: {config.Llm.BaseUrl}  model: {config.Llm.Model}  toolMode: {config.Llm.ToolMode}");
-
-        var native = await TryModeAsync(config.Llm, "native", system, tools, task, fakeFile);
-        var text = native == ToolSupport.Native
-            ? ToolSupport.Skipped
-            : await TryModeAsync(config.Llm, "text", system + "\n\n" + SystemPromptBuilder.TextToolInstructions(tools), tools, task, fakeFile);
-
-        Console.WriteLine();
-        switch (native, text)
-        {
-            case (ToolSupport.Native, _):
-                Console.WriteLine("Result: native tool calling works. Keep \"toolMode\": \"native\".");
-                return 0;
-            case (ToolSupport.TextInNative, _):
-                Console.WriteLine("Result: the model writes tool calls as text; NexaCoder parses them, so \"native\" still works.");
-                Console.WriteLine("  For cleaner results: llama.cpp needs --jinja (and a template with tool support); check the model's chat template.");
-                return 0;
-            case (_, ToolSupport.Native or ToolSupport.TextInNative):
-                Console.WriteLine("Result: use \"toolMode\": \"text\" in nexacoder.json (the server does not handle the tools field).");
-                return 0;
-            default:
-                Console.WriteLine("Result: no usable tool calls. Try a model trained for tool use (e.g. Qwen2.5/3-Coder, Qwen3, gpt-oss),");
-                Console.WriteLine("  start llama.cpp with --jinja, and avoid strong KV-cache quantization (q4_0).");
-                return 1;
-        }
-    }
-
-    enum ToolSupport
-    {
-        None,
-        Native,
-        TextInNative,
-        Failed,
-        Skipped,
-    }
-
-    static async Task<ToolSupport> TryModeAsync(LlmOptions baseOptions, string mode, string system, ToolDefinition[] tools, string task, string fakeFile)
-    {
-        var options = Clone(baseOptions);
-        options.ToolMode = mode;
-        using var client = new OpenAiChatClient(options);
-        Console.Write($"[{mode}] request with one tool... ");
-        var messages = new List<ChatMessage> { ChatMessage.System(system), ChatMessage.User(task) };
-        ChatResponse first;
-        var sw = Stopwatch.StartNew();
-        try
-        {
-            first = await client.CompleteAsync(new ChatRequest { Messages = messages, Tools = tools }, null, CancellationToken.None);
-        }
-        catch (LlmException ex)
-        {
-            Console.WriteLine($"failed: {ex.Message}");
-            return ToolSupport.Failed;
+            None,
+            Native,
+            TextInNative,
+            Failed,
+            Skipped,
         }
 
-        if (first.ToolCalls.Count == 0)
+        static async Task<ToolSupport> TryModeAsync(LlmOptions baseOptions, string mode, string system, ToolDefinition[] tools, string task, string fakeFile)
         {
-            Console.WriteLine($"no tool call ({sw.Elapsed.TotalSeconds:0.0}s). Reply: \"{Shorten(first.Content, 120)}\"");
-            return ToolSupport.None;
+            var options = Clone(baseOptions);
+            options.ToolMode = mode;
+            using var client = new OpenAiChatClient(options);
+            Console.Write($"[{mode}] request with one tool... ");
+            var messages = new List<ChatMessage> { ChatMessage.System(system), ChatMessage.User(task) };
+            ChatResponse first;
+            var sw = Stopwatch.StartNew();
+            try
+            {
+                first = await client.CompleteAsync(new ChatRequest { Messages = messages, Tools = tools }, null, CancellationToken.None);
+            }
+            catch (LlmException ex)
+            {
+                Console.WriteLine($"failed: {ex.Message}");
+                return ToolSupport.Failed;
+            }
+
+            if (first.ToolCalls.Count == 0)
+            {
+                Console.WriteLine($"no tool call ({sw.Elapsed.TotalSeconds:0.0}s). Reply: \"{Shorten(first.Content, 120)}\"");
+                return ToolSupport.None;
+            }
+
+            var call = first.ToolCalls[0];
+            string? path = null;
+            try
+            {
+                path = CodingAgent.ParseArguments(call.Arguments)["path"]?.ToString();
+            }
+            catch (System.Text.Json.JsonException)
+            {
+            }
+
+            var kind = first.ToolCallsFromText ? "as text (parsed)" : "native";
+            Console.WriteLine($"{call.Name}({call.Arguments}) {kind}, {sw.Elapsed.TotalSeconds:0.0}s" + (path is null ? "  [arguments not valid JSON or no path]" : ""));
+
+            Console.Write($"[{mode}] sending the tool result back... ");
+            messages.Add(ChatMessage.Assistant(first.Content, first.ToolCalls, first.Reasoning, first.ToolCallsFromText, first.RawContent));
+            messages.Add(ChatMessage.Tool(call.Id, call.Name, fakeFile));
+            try
+            {
+                var second = await client.CompleteAsync(new ChatRequest { Messages = messages, Tools = tools }, null, CancellationToken.None);
+                bool ok = second.Content.Contains("Hello NexaCoder", StringComparison.OrdinalIgnoreCase);
+                Console.WriteLine(ok ? "answer uses the result." : $"unexpected answer: \"{Shorten(second.Content, 120)}\"");
+            }
+            catch (LlmException ex)
+            {
+                Console.WriteLine($"failed: {ex.Message}");
+                return ToolSupport.Failed;
+            }
+
+            return first.ToolCallsFromText ? ToolSupport.TextInNative : ToolSupport.Native;
         }
 
-        var call = first.ToolCalls[0];
-        string? path = null;
-        try
+        static LlmOptions Clone(LlmOptions o) => new()
         {
-            path = CodingAgent.ParseArguments(call.Arguments)["path"]?.ToString();
-        }
-        catch (System.Text.Json.JsonException)
+            BaseUrl = o.BaseUrl,
+            ApiKey = o.ApiKey,
+            Model = o.Model,
+            ContextWindow = o.ContextWindow,
+            MaxOutputTokens = o.MaxOutputTokens,
+            Temperature = o.Temperature,
+            ToolMode = o.ToolMode,
+            StreamUsage = o.StreamUsage,
+            ParallelToolCalls = o.ParallelToolCalls,
+            Proxy = o.Proxy,
+            IdleTimeoutSeconds = o.IdleTimeoutSeconds,
+            SendReasoning = o.SendReasoning,
+            ExtraBody = o.ExtraBody?.DeepClone() as JsonObject,
+        };
+
+        static string Shorten(string s, int max)
         {
+            s = s.Replace('\n', ' ').Trim();
+            return s.Length <= max ? s : s.Substring(0, max) + "...";
         }
-
-        var kind = first.ToolCallsFromText ? "as text (parsed)" : "native";
-        Console.WriteLine($"{call.Name}({call.Arguments}) {kind}, {sw.Elapsed.TotalSeconds:0.0}s" + (path is null ? "  [arguments not valid JSON or no path]" : ""));
-
-        Console.Write($"[{mode}] sending the tool result back... ");
-        messages.Add(ChatMessage.Assistant(first.Content, first.ToolCalls, first.Reasoning, first.ToolCallsFromText, first.RawContent));
-        messages.Add(ChatMessage.Tool(call.Id, call.Name, fakeFile));
-        try
-        {
-            var second = await client.CompleteAsync(new ChatRequest { Messages = messages, Tools = tools }, null, CancellationToken.None);
-            bool ok = second.Content.Contains("Hello NexaCoder", StringComparison.OrdinalIgnoreCase);
-            Console.WriteLine(ok ? "answer uses the result." : $"unexpected answer: \"{Shorten(second.Content, 120)}\"");
-        }
-        catch (LlmException ex)
-        {
-            Console.WriteLine($"failed: {ex.Message}");
-            return ToolSupport.Failed;
-        }
-
-        return first.ToolCallsFromText ? ToolSupport.TextInNative : ToolSupport.Native;
-    }
-
-    static LlmOptions Clone(LlmOptions o) => new()
-    {
-        BaseUrl = o.BaseUrl,
-        ApiKey = o.ApiKey,
-        Model = o.Model,
-        ContextWindow = o.ContextWindow,
-        MaxOutputTokens = o.MaxOutputTokens,
-        Temperature = o.Temperature,
-        ToolMode = o.ToolMode,
-        StreamUsage = o.StreamUsage,
-        ParallelToolCalls = o.ParallelToolCalls,
-        Proxy = o.Proxy,
-        IdleTimeoutSeconds = o.IdleTimeoutSeconds,
-        SendReasoning = o.SendReasoning,
-        ExtraBody = o.ExtraBody?.DeepClone() as JsonObject,
-    };
-
-    static string Shorten(string s, int max)
-    {
-        s = s.Replace('\n', ' ').Trim();
-        return s.Length <= max ? s : s[..max] + "...";
     }
 }

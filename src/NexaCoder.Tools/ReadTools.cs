@@ -1,470 +1,482 @@
+﻿using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
 using System.Text;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
 using NexaCoder.Core.Files;
 using NexaCoder.Core.Permissions;
 using NexaCoder.Core.Tools;
 using NexaCoder.Tools.CSharp;
 
-namespace NexaCoder.Tools;
-
-public sealed class ReadTool : ITool
+namespace NexaCoder.Tools
 {
-    public string Name => "read";
-
-    public string Description =>
-        "Read a text file with line numbers, or list a directory. For large files use offset/limit, " +
-        "or symbol to read one C# type or member (e.g. \"OrderService.Submit\").";
-
-    public bool IsReadOnly => true;
-
-    public JsonObject Parameters { get; } = Schema.Object(
-        ("path", Schema.String("File or directory path, relative to the repository root."), true),
-        ("offset", Schema.Integer("First line to read (1-based)."), false),
-        ("limit", Schema.Integer("Maximum number of lines to read."), false),
-        ("symbol", Schema.String("C# type or member to read instead of a line range."), false));
-
-    public string Summarize(ToolArgs args)
+    public sealed class ReadTool : ITool
     {
-        var path = args.GetString("path");
-        if (args.GetString("symbol") is { Length: > 0 } symbol) return $"read {path} [{symbol}]";
-        var offset = args.GetInt("offset");
-        var limit = args.GetInt("limit");
-        return offset is null && limit is null ? $"read {path}" : $"read {path}:{offset ?? 1}+{limit?.ToString() ?? "..."}";
-    }
+        public string Name => "read";
 
-    public async Task<ToolResult> ExecuteAsync(ToolArgs args, ToolContext context, CancellationToken cancellationToken)
-    {
-        var full = context.ResolvePath(args.RequireString("path"));
-        var display = context.Display(full);
+        public string Description =>
+            "Read a text file with line numbers, or list a directory. For large files use offset/limit, " +
+            "or symbol to read one C# type or member (e.g. \"OrderService.Submit\").";
 
-        if (Directory.Exists(full))
+        public bool IsReadOnly => true;
+
+        public JsonObject Parameters { get; } = Schema.Object(
+            ("path", Schema.String("File or directory path, relative to the repository root."), true),
+            ("offset", Schema.Integer("First line to read (1-based)."), false),
+            ("limit", Schema.Integer("Maximum number of lines to read."), false),
+            ("symbol", Schema.String("C# type or member to read instead of a line range."), false));
+
+        public string Summarize(ToolArgs args)
         {
-            var deniedDir = await context.AuthorizeAsync("read", full, $"List {display}", null, cancellationToken);
-            return deniedDir is not null ? ToolResult.Error(deniedDir) : ToolResult.Ok(ListDirectory(full, context));
+            var path = args.GetString("path");
+            if (args.GetString("symbol") is { Length: > 0 } symbol) return $"read {path} [{symbol}]";
+            var offset = args.GetInt("offset");
+            var limit = args.GetInt("limit");
+            return offset is null && limit is null ? $"read {path}" : $"read {path}:{offset ?? 1}+{limit?.ToString() ?? "..."}";
         }
 
-        if (!File.Exists(full)) return ToolResult.Error($"{display} does not exist.{ToolHelpers.SuggestSimilar(full, context)}");
-
-        var denied = await context.AuthorizeAsync("read", full, $"Read {display}", null, cancellationToken);
-        if (denied is not null) return ToolResult.Error(denied);
-
-        var info = new FileInfo(full);
-        if (info.Length > context.Limits.MaxFileBytes)
+        public async Task<ToolResult> ExecuteAsync(ToolArgs args, ToolContext context, CancellationToken cancellationToken)
         {
-            return ToolResult.Error($"{display} is too large ({info.Length:N0} bytes). Use grep to find the lines you need, then read with offset/limit.");
-        }
+            var full = context.ResolvePath(args.RequireString("path"));
+            var display = context.Display(full);
 
-        var bytes = await File.ReadAllBytesAsync(full, cancellationToken);
-        if (TextFile.LooksBinary(bytes)) return ToolResult.Error($"{display} is a binary file.");
-        var text = TextFile.Decode(bytes).Text;
-        context.Tracker.Record(full);
-
-        var lines = TextFile.SplitLines(text);
-        if (lines.Count == 0) return ToolResult.Ok($"{display} is empty.");
-
-        int maxLines = Math.Max(1, context.Limits.ReadMaxLines);
-        int start;
-        int count;
-        string note = "";
-        var symbol = args.GetString("symbol");
-        if (!string.IsNullOrWhiteSpace(symbol))
-        {
-            if (!SyntaxChecker.IsCSharp(full)) return ToolResult.Error("symbol only works for C# files; use offset and limit.");
-            var symbols = CSharpStructure.Collect(CSharpStructure.Parse(text));
-            var matches = CSharpStructure.FindSymbols(symbols, symbol);
-            if (matches.Count == 0)
+            if (Directory.Exists(full))
             {
-                return ToolResult.Error($"No declaration named '{symbol}' in {display}. Declared: {CSharpStructure.Brief(symbols)}");
+                var deniedDir = await context.AuthorizeAsync("read", full, $"List {display}", null, cancellationToken);
+                return deniedDir is not null ? ToolResult.Error(deniedDir) : ToolResult.Ok(ListDirectory(full, context));
             }
 
-            var target = matches[0];
-            start = CSharpStructure.ExtendedStartLine(target.Node);
-            count = target.EndLine - start + 1;
-            maxLines *= 2;
-            if (matches.Count > 1) note = $" [{matches.Count} matches; others start at line {string.Join(", ", matches.Skip(1).Select(m => m.StartLine))}]";
-        }
-        else
-        {
-            start = Math.Max(1, args.GetInt("offset") ?? 1);
-            count = args.GetInt("limit") is int l && l > 0 ? l : maxLines;
-        }
+            if (!File.Exists(full)) return ToolResult.Error($"{display} does not exist.{ToolHelpers.SuggestSimilar(full, context)}");
 
-        count = Math.Min(count, maxLines);
-        if (start > lines.Count) return ToolResult.Error($"offset {start} is past the end of {display} ({lines.Count} lines).");
+            var denied = await context.AuthorizeAsync("read", full, $"Read {display}", null, cancellationToken);
+            if (denied is not null) return ToolResult.Error(denied);
 
-        var body = new StringBuilder();
-        int end = start - 1;
-        int chars = 0;
-        for (int i = start; i <= lines.Count && i < start + count; i++)
-        {
-            var line = lines[i - 1];
-            if (line.Length > context.Limits.LineMaxChars) line = line[..context.Limits.LineMaxChars] + " ...(line truncated)";
-            var formatted = $"{i,5}| {line}\n";
-            if (chars + formatted.Length > context.Limits.ReadMaxBytes && i > start) break;
-            body.Append(formatted);
-            chars += formatted.Length;
-            end = i;
-        }
-
-        var sb = new StringBuilder($"{display} (lines {start}-{end} of {lines.Count}){note}\n");
-        sb.Append(body);
-        if (end < lines.Count && string.IsNullOrWhiteSpace(symbol))
-        {
-            sb.Append($"... {lines.Count - end} more lines. Continue with offset={end + 1}");
-            sb.Append(SyntaxChecker.IsCSharp(full) && start == 1 ? ", or use outline to see the structure." : ".");
-        }
-
-        return ToolResult.Ok(sb.ToString().TrimEnd());
-    }
-
-    static string ListDirectory(string directory, ToolContext context)
-    {
-        var sb = new StringBuilder($"{context.Display(directory)}/\n");
-        int shown = 0;
-        string[] dirs;
-        string[] files;
-        try
-        {
-            dirs = Directory.GetDirectories(directory);
-            files = Directory.GetFiles(directory);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            return $"Cannot list {context.Display(directory)}: {ex.Message}";
-        }
-
-        Array.Sort(dirs, StringComparer.OrdinalIgnoreCase);
-        Array.Sort(files, StringComparer.OrdinalIgnoreCase);
-        foreach (var d in dirs)
-        {
-            var name = Path.GetFileName(d);
-            if (name is ".git" or ".nexacoder") continue;
-            if (shown++ >= 200) break;
-            bool skipped = FileWalker.AlwaysSkippedDirectories.Contains(name) || context.Walker.IsIgnored(d);
-            sb.Append("  ").Append(name).Append('/').Append(skipped ? "  (ignored)" : "").Append('\n');
-        }
-
-        foreach (var f in files)
-        {
-            if (shown++ >= 200)
+            var info = new FileInfo(full);
+            if (info.Length > context.Limits.MaxFileBytes)
             {
-                sb.Append($"  ... ({dirs.Length + files.Length} entries in total)\n");
-                break;
+                return ToolResult.Error($"{display} is too large ({info.Length:N0} bytes). Use grep to find the lines you need, then read with offset/limit.");
             }
 
-            long size = new FileInfo(f).Length;
-            sb.Append("  ").Append(Path.GetFileName(f)).Append($"  ({ToolHelpers.FormatSize(size)})\n");
-        }
-
-        return sb.ToString().TrimEnd();
-    }
-}
-
-public sealed class GlobTool : ITool
-{
-    public string Name => "glob";
-
-    public string Description =>
-        "Find files by name pattern, newest first; respects .gitignore. A pattern without '/' matches file names " +
-        "at any depth (e.g. \"*.csproj\"); use \"src/**/*Service.cs\" to match paths.";
-
-    public bool IsReadOnly => true;
-
-    public JsonObject Parameters { get; } = Schema.Object(
-        ("pattern", Schema.String("Glob pattern."), true),
-        ("path", Schema.String("Directory to search (default: repository root)."), false));
-
-    public string Summarize(ToolArgs args) => $"glob {args.GetString("pattern")}" + (args.GetString("path") is { Length: > 0 } p ? $" in {p}" : "");
-
-    public async Task<ToolResult> ExecuteAsync(ToolArgs args, ToolContext context, CancellationToken cancellationToken)
-    {
-        var pattern = args.RequireString("pattern").Replace('\\', '/').Trim();
-        if (pattern.StartsWith("./", StringComparison.Ordinal)) pattern = pattern[2..];
-        pattern = pattern.TrimStart('/');
-        var baseDir = context.ResolvePath(args.GetString("path"));
-        if (!Directory.Exists(baseDir)) return ToolResult.Error($"{context.Display(baseDir)} is not a directory.");
-        var denied = await context.AuthorizeAsync("read", baseDir, $"Search {context.Display(baseDir)}", null, cancellationToken);
-        if (denied is not null) return ToolResult.Error(denied);
-
-        bool nameOnly = !pattern.Contains('/');
-        var regex = Glob.ToRegex(pattern);
-        var found = new List<(string Path, DateTime Time)>();
-        foreach (var file in context.Walker.EnumerateFiles(baseDir))
-        {
             cancellationToken.ThrowIfCancellationRequested();
-            var candidate = nameOnly ? Path.GetFileName(file) : PathUtil.Relative(baseDir, file);
-            if (regex.IsMatch(candidate)) found.Add((file, File.GetLastWriteTimeUtc(file)));
-        }
+            var bytes = File.ReadAllBytes(full);
+            if (TextFile.LooksBinary(bytes)) return ToolResult.Error($"{display} is a binary file.");
+            var text = TextFile.Decode(bytes).Text;
+            context.Tracker.Record(full);
 
-        if (found.Count == 0) return ToolResult.Ok($"No files match '{pattern}'.");
-        int max = Math.Max(1, context.Limits.GlobMaxResults);
-        var sb = new StringBuilder();
-        foreach (var (path, _) in found.OrderByDescending(f => f.Time).Take(max)) sb.Append(context.Display(path)).Append('\n');
-        if (found.Count > max) sb.Append($"... showing {max} of {found.Count} files; narrow the pattern or path.");
-        return ToolResult.Ok(sb.ToString().TrimEnd());
-    }
-}
+            var lines = TextFile.SplitLines(text);
+            if (lines.Count == 0) return ToolResult.Ok($"{display} is empty.");
 
-public sealed class GrepTool : ITool
-{
-    public string Name => "grep";
-
-    public string Description =>
-        "Search file contents with a .NET regular expression; respects .gitignore. Returns path:line: text. " +
-        "Use include to filter file names (e.g. \"*.cs\").";
-
-    public bool IsReadOnly => true;
-
-    public JsonObject Parameters { get; } = Schema.Object(
-        ("pattern", Schema.String("Regular expression to search for."), true),
-        ("path", Schema.String("File or directory to search (default: repository root)."), false),
-        ("include", Schema.String("Glob for file names or paths to search, e.g. \"*.cs\" or \"src/**/*.ts\"."), false),
-        ("ignore_case", Schema.Boolean("Case-insensitive search."), false));
-
-    public string Summarize(ToolArgs args)
-    {
-        var s = $"grep \"{args.GetString("pattern")}\"";
-        if (args.GetString("include") is { Length: > 0 } inc) s += $" ({inc})";
-        if (args.GetString("path") is { Length: > 0 } p) s += $" in {p}";
-        return s;
-    }
-
-    public async Task<ToolResult> ExecuteAsync(ToolArgs args, ToolContext context, CancellationToken cancellationToken)
-    {
-        var pattern = args.RequireString("pattern");
-        var options = RegexOptions.CultureInvariant | (args.GetBool("ignore_case") ? RegexOptions.IgnoreCase : RegexOptions.None);
-        Regex regex;
-        string note = "";
-        try
-        {
-            regex = new Regex(pattern, options, TimeSpan.FromSeconds(1));
-        }
-        catch (ArgumentException)
-        {
-            regex = new Regex(Regex.Escape(pattern), options, TimeSpan.FromSeconds(1));
-            note = "(the pattern is not a valid regex, so it was searched as plain text)\n";
-        }
-
-        var target = context.ResolvePath(args.GetString("path"));
-        var denied = await context.AuthorizeAsync("read", target, $"Search {context.Display(target)}", null, cancellationToken);
-        if (denied is not null) return ToolResult.Error(denied);
-
-        List<string> files;
-        if (File.Exists(target))
-        {
-            files = [target];
-        }
-        else if (Directory.Exists(target))
-        {
-            var include = args.GetString("include")?.Replace('\\', '/').Trim();
-            Regex? includeRegex = string.IsNullOrEmpty(include) ? null : Glob.ToRegex(include.TrimStart('/'));
-            bool includeNameOnly = include is not null && !include.Contains('/');
-            files = context.Walker.EnumerateFiles(target)
-                .Where(f => includeRegex is null || includeRegex.IsMatch(includeNameOnly ? Path.GetFileName(f) : PathUtil.Relative(target, f)))
-                .ToList();
-        }
-        else
-        {
-            return ToolResult.Error($"{context.Display(target)} does not exist.");
-        }
-
-        int max = Math.Max(1, context.Limits.GrepMaxResults);
-        var results = new ConcurrentBag<(string File, int Line, string Text)>();
-        int total = 0;
-        int skippedByPermission = 0;
-        Parallel.ForEach(files, new ParallelOptions { CancellationToken = cancellationToken }, (file, state) =>
-        {
-            if (Volatile.Read(ref total) > max * 20)
+            int maxLines = Math.Max(1, context.Limits.ReadMaxLines);
+            int start;
+            int count;
+            string note = "";
+            var symbol = args.GetString("symbol");
+            if (symbol is not null && symbol.Trim().Length > 0)
             {
-                state.Stop();
-                return;
+                if (!SyntaxChecker.IsCSharp(full)) return ToolResult.Error("symbol only works for C# files; use offset and limit.");
+                var symbols = CSharpStructure.Collect(CSharpStructure.Parse(text));
+                var matches = CSharpStructure.FindSymbols(symbols, symbol);
+                if (matches.Count == 0)
+                {
+                    return ToolResult.Error($"No declaration named '{symbol}' in {display}. Declared: {CSharpStructure.Brief(symbols)}");
+                }
+
+                var target = matches[0];
+                start = CSharpStructure.ExtendedStartLine(target.Node);
+                count = target.EndLine - start + 1;
+                maxLines *= 2;
+                if (matches.Count > 1) note = $" [{matches.Count} matches; others start at line {string.Join(", ", matches.Skip(1).Select(m => m.StartLine))}]";
+            }
+            else
+            {
+                start = Math.Max(1, args.GetInt("offset") ?? 1);
+                count = args.GetInt("limit") is int l && l > 0 ? l : maxLines;
             }
 
-            // Files the user must approve for reading (.env, keys) are not searched silently.
-            if (context.IsInsideRoot(file) && context.Permissions.Evaluate("read", context.Display(file)) != PermissionEffect.Allow)
+            count = Math.Min(count, maxLines);
+            if (start > lines.Count) return ToolResult.Error($"offset {start} is past the end of {display} ({lines.Count} lines).");
+
+            var body = new StringBuilder();
+            int end = start - 1;
+            int chars = 0;
+            for (int i = start; i <= lines.Count && i < start + count; i++)
             {
-                Interlocked.Increment(ref skippedByPermission);
-                return;
+                var line = lines[i - 1];
+                if (line.Length > context.Limits.LineMaxChars) line = line.Substring(0, context.Limits.LineMaxChars) + " ...(line truncated)";
+                var formatted = $"{i,5}| {line}\n";
+                if (chars + formatted.Length > context.Limits.ReadMaxBytes && i > start) break;
+                body.Append(formatted);
+                chars += formatted.Length;
+                end = i;
             }
 
+            var sb = new StringBuilder($"{display} (lines {start}-{end} of {lines.Count}){note}\n");
+            sb.Append(body);
+            if (end < lines.Count && string.IsNullOrWhiteSpace(symbol))
+            {
+                sb.Append($"... {lines.Count - end} more lines. Continue with offset={end + 1}");
+                sb.Append(SyntaxChecker.IsCSharp(full) && start == 1 ? ", or use outline to see the structure." : ".");
+            }
+
+            return ToolResult.Ok(sb.ToString().TrimEnd());
+        }
+
+        static string ListDirectory(string directory, ToolContext context)
+        {
+            var sb = new StringBuilder($"{context.Display(directory)}/\n");
+            int shown = 0;
+            string[] dirs;
+            string[] files;
             try
             {
-                var info = new FileInfo(file);
-                if (info.Length > context.Limits.MaxFileBytes) return;
-                var bytes = File.ReadAllBytes(file);
-                if (TextFile.LooksBinary(bytes)) return;
-                var lines = TextFile.SplitLines(TextFile.Decode(bytes).Text);
-                for (int i = 0; i < lines.Count; i++)
+                dirs = Directory.GetDirectories(directory);
+                files = Directory.GetFiles(directory);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return $"Cannot list {context.Display(directory)}: {ex.Message}";
+            }
+
+            Array.Sort(dirs, StringComparer.OrdinalIgnoreCase);
+            Array.Sort(files, StringComparer.OrdinalIgnoreCase);
+            foreach (var d in dirs)
+            {
+                var name = Path.GetFileName(d);
+                if (name is ".git" or ".nexacoder") continue;
+                if (shown++ >= 200) break;
+                bool skipped = FileWalker.AlwaysSkippedDirectories.Contains(name) || context.Walker.IsIgnored(d);
+                sb.Append("  ").Append(name).Append('/').Append(skipped ? "  (ignored)" : "").Append('\n');
+            }
+
+            foreach (var f in files)
+            {
+                if (shown++ >= 200)
                 {
-                    if (!regex.IsMatch(lines[i])) continue;
-                    Interlocked.Increment(ref total);
-                    results.Add((file, i + 1, lines[i]));
+                    sb.Append($"  ... ({dirs.Length + files.Length} entries in total)\n");
+                    break;
+                }
+
+                long size = new FileInfo(f).Length;
+                sb.Append("  ").Append(Path.GetFileName(f)).Append($"  ({ToolHelpers.FormatSize(size)})\n");
+            }
+
+            return sb.ToString().TrimEnd();
+        }
+    }
+
+    public sealed class GlobTool : ITool
+    {
+        public string Name => "glob";
+
+        public string Description =>
+            "Find files by name pattern, newest first; respects .gitignore. A pattern without '/' matches file names " +
+            "at any depth (e.g. \"*.csproj\"); use \"src/**/*Service.cs\" to match paths.";
+
+        public bool IsReadOnly => true;
+
+        public JsonObject Parameters { get; } = Schema.Object(
+            ("pattern", Schema.String("Glob pattern."), true),
+            ("path", Schema.String("Directory to search (default: repository root)."), false));
+
+        public string Summarize(ToolArgs args) => $"glob {args.GetString("pattern")}" + (args.GetString("path") is { Length: > 0 } p ? $" in {p}" : "");
+
+        public async Task<ToolResult> ExecuteAsync(ToolArgs args, ToolContext context, CancellationToken cancellationToken)
+        {
+            var pattern = args.RequireString("pattern").Replace('\\', '/').Trim();
+            if (pattern.StartsWith("./", StringComparison.Ordinal)) pattern = pattern.Substring(2);
+            pattern = pattern.TrimStart('/');
+            var baseDir = context.ResolvePath(args.GetString("path"));
+            if (!Directory.Exists(baseDir)) return ToolResult.Error($"{context.Display(baseDir)} is not a directory.");
+            var denied = await context.AuthorizeAsync("read", baseDir, $"Search {context.Display(baseDir)}", null, cancellationToken);
+            if (denied is not null) return ToolResult.Error(denied);
+
+            bool nameOnly = !pattern.Contains('/');
+            var regex = Glob.ToRegex(pattern);
+            var found = new List<(string Path, DateTime Time)>();
+            foreach (var file in context.Walker.EnumerateFiles(baseDir))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var candidate = nameOnly ? Path.GetFileName(file) : PathUtil.Relative(baseDir, file);
+                if (regex.IsMatch(candidate)) found.Add((file, File.GetLastWriteTimeUtc(file)));
+            }
+
+            if (found.Count == 0) return ToolResult.Ok($"No files match '{pattern}'.");
+            int max = Math.Max(1, context.Limits.GlobMaxResults);
+            var sb = new StringBuilder();
+            foreach (var (path, _) in found.OrderByDescending(f => f.Time).Take(max)) sb.Append(context.Display(path)).Append('\n');
+            if (found.Count > max) sb.Append($"... showing {max} of {found.Count} files; narrow the pattern or path.");
+            return ToolResult.Ok(sb.ToString().TrimEnd());
+        }
+    }
+
+    public sealed class GrepTool : ITool
+    {
+        public string Name => "grep";
+
+        public string Description =>
+            "Search file contents with a .NET regular expression; respects .gitignore. Returns path:line: text. " +
+            "Use include to filter file names (e.g. \"*.cs\").";
+
+        public bool IsReadOnly => true;
+
+        public JsonObject Parameters { get; } = Schema.Object(
+            ("pattern", Schema.String("Regular expression to search for."), true),
+            ("path", Schema.String("File or directory to search (default: repository root)."), false),
+            ("include", Schema.String("Glob for file names or paths to search, e.g. \"*.cs\" or \"src/**/*.ts\"."), false),
+            ("ignore_case", Schema.Boolean("Case-insensitive search."), false));
+
+        public string Summarize(ToolArgs args)
+        {
+            var s = $"grep \"{args.GetString("pattern")}\"";
+            if (args.GetString("include") is { Length: > 0 } inc) s += $" ({inc})";
+            if (args.GetString("path") is { Length: > 0 } p) s += $" in {p}";
+            return s;
+        }
+
+        public async Task<ToolResult> ExecuteAsync(ToolArgs args, ToolContext context, CancellationToken cancellationToken)
+        {
+            var pattern = args.RequireString("pattern");
+            var options = RegexOptions.CultureInvariant | (args.GetBool("ignore_case") ? RegexOptions.IgnoreCase : RegexOptions.None);
+            Regex regex;
+            string note = "";
+            try
+            {
+                regex = new Regex(pattern, options, TimeSpan.FromSeconds(1));
+            }
+            catch (ArgumentException)
+            {
+                regex = new Regex(Regex.Escape(pattern), options, TimeSpan.FromSeconds(1));
+                note = "(the pattern is not a valid regex, so it was searched as plain text)\n";
+            }
+
+            var target = context.ResolvePath(args.GetString("path"));
+            var denied = await context.AuthorizeAsync("read", target, $"Search {context.Display(target)}", null, cancellationToken);
+            if (denied is not null) return ToolResult.Error(denied);
+
+            List<string> files;
+            if (File.Exists(target))
+            {
+                files = new List<string> { target };
+            }
+            else if (Directory.Exists(target))
+            {
+                var include = args.GetString("include")?.Replace('\\', '/').Trim();
+                Regex? includeRegex = include is null || include.Length == 0 ? null : Glob.ToRegex(include.TrimStart('/'));
+                bool includeNameOnly = include is not null && !include.Contains('/');
+                files = context.Walker.EnumerateFiles(target)
+                    .Where(f => includeRegex is null || includeRegex.IsMatch(includeNameOnly ? Path.GetFileName(f) : PathUtil.Relative(target, f)))
+                    .ToList();
+            }
+            else
+            {
+                return ToolResult.Error($"{context.Display(target)} does not exist.");
+            }
+
+            int max = Math.Max(1, context.Limits.GrepMaxResults);
+            var results = new ConcurrentBag<(string File, int Line, string Text)>();
+            int total = 0;
+            int skippedByPermission = 0;
+            Parallel.ForEach(files, new ParallelOptions { CancellationToken = cancellationToken }, (file, state) =>
+            {
+                if (Volatile.Read(ref total) > max * 20)
+                {
+                    state.Stop();
+                    return;
+                }
+
+                // Files the user must approve for reading (.env, keys) are not searched silently.
+                if (context.IsInsideRoot(file) && context.Permissions.Evaluate("read", context.Display(file)) != PermissionEffect.Allow)
+                {
+                    Interlocked.Increment(ref skippedByPermission);
+                    return;
+                }
+
+                try
+                {
+                    var info = new FileInfo(file);
+                    if (info.Length > context.Limits.MaxFileBytes) return;
+                    var bytes = File.ReadAllBytes(file);
+                    if (TextFile.LooksBinary(bytes)) return;
+                    var lines = TextFile.SplitLines(TextFile.Decode(bytes).Text);
+                    for (int i = 0; i < lines.Count; i++)
+                    {
+                        if (!regex.IsMatch(lines[i])) continue;
+                        Interlocked.Increment(ref total);
+                        results.Add((file, i + 1, lines[i]));
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or RegexMatchTimeoutException)
+                {
+                }
+            });
+
+            if (results.IsEmpty) return ToolResult.Ok(note + $"No matches for '{pattern}'." + (skippedByPermission > 0 ? $" ({skippedByPermission} protected files not searched)" : ""));
+
+            var sb = new StringBuilder(note);
+            foreach (var r in results.OrderBy(r => context.Display(r.File), StringComparer.OrdinalIgnoreCase).ThenBy(r => r.Line).Take(max))
+            {
+                var text = r.Text.Trim();
+                if (text.Length > 200) text = text.Substring(0, 200) + "...";
+                sb.Append(context.Display(r.File)).Append(':').Append(r.Line).Append(": ").Append(text).Append('\n');
+            }
+
+            if (total > max) sb.Append($"... showing {max} of {total}{(total > max * 20 ? "+" : "")} matches; narrow with path or include.");
+            if (skippedByPermission > 0) sb.Append($"\n({skippedByPermission} protected files were not searched)");
+            return ToolResult.Ok(sb.ToString().TrimEnd());
+        }
+    }
+
+    public sealed class OutlineTool : ITool
+    {
+        public string Name => "outline";
+
+        public string Description =>
+            "List the types and members of a C# file with their line ranges, or the C# types in each file of a directory. " +
+            "Use it before reading a large file.";
+
+        public bool IsReadOnly => true;
+
+        public JsonObject Parameters { get; } = Schema.Object(
+            ("path", Schema.String("C# file or directory."), true));
+
+        public string Summarize(ToolArgs args) => $"outline {args.GetString("path")}";
+
+        public async Task<ToolResult> ExecuteAsync(ToolArgs args, ToolContext context, CancellationToken cancellationToken)
+        {
+            var full = context.ResolvePath(args.RequireString("path"));
+            var display = context.Display(full);
+            var denied = await context.AuthorizeAsync("read", full, $"Outline {display}", null, cancellationToken);
+            if (denied is not null) return ToolResult.Error(denied);
+
+            if (Directory.Exists(full)) return ToolResult.Ok(OutlineDirectory(full, context, cancellationToken));
+            if (!File.Exists(full)) return ToolResult.Error($"{display} does not exist.{ToolHelpers.SuggestSimilar(full, context)}");
+            if (!SyntaxChecker.IsCSharp(full)) return ToolResult.Error("outline supports C# (.cs) files. Use read or grep for other files.");
+
+            var text = TextFile.Read(full).Text;
+            var symbols = CSharpStructure.Collect(CSharpStructure.Parse(text));
+            var sb = new StringBuilder($"{display} ({TextFile.SplitLines(text).Count} lines)\n");
+            int shown = 0;
+            foreach (var s in symbols)
+            {
+                if (shown++ >= 400)
+                {
+                    sb.Append("... (outline truncated)\n");
+                    break;
+                }
+
+                var range = s.StartLine == s.EndLine ? $"{s.StartLine}" : $"{s.StartLine}-{s.EndLine}";
+                sb.Append(new string(' ', s.Depth * 2)).Append(s.Signature).Append("  [").Append(range).Append("]\n");
+            }
+
+            if (symbols.Count == 0) sb.Append("(no type or member declarations; top-level statements only)");
+            return ToolResult.Ok(sb.ToString().TrimEnd());
+        }
+
+        static string OutlineDirectory(string directory, ToolContext context, CancellationToken cancellationToken)
+        {
+            var files = context.Walker.EnumerateFiles(directory).Where(SyntaxChecker.IsCSharp).ToList();
+            if (files.Count == 0) return $"No C# files under {context.Display(directory)}.";
+            var sb = new StringBuilder();
+            foreach (var file in files.Take(60))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                try
+                {
+                    var symbols = CSharpStructure.Collect(CSharpStructure.Parse(TextFile.Read(file).Text));
+                    var types = symbols.Where(s => s.IsType).Select(s =>
+                    {
+                        int members = symbols.Count(m => m.Container.EndsWith(s.Name, StringComparison.Ordinal) && !m.IsType && m.Depth == s.Depth + 1);
+                        return $"{s.Kind} {s.Name}" + (members > 0 ? $" ({members} members)" : "");
+                    });
+                    sb.Append(context.Display(file)).Append(": ").Append(string.Join(", ", types)).Append('\n');
+                }
+                catch (IOException)
+                {
                 }
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or RegexMatchTimeoutException)
-            {
-            }
-        });
 
-        if (results.IsEmpty) return ToolResult.Ok(note + $"No matches for '{pattern}'." + (skippedByPermission > 0 ? $" ({skippedByPermission} protected files not searched)" : ""));
-
-        var sb = new StringBuilder(note);
-        foreach (var r in results.OrderBy(r => context.Display(r.File), StringComparer.OrdinalIgnoreCase).ThenBy(r => r.Line).Take(max))
-        {
-            var text = r.Text.Trim();
-            if (text.Length > 200) text = text[..200] + "...";
-            sb.Append(context.Display(r.File)).Append(':').Append(r.Line).Append(": ").Append(text).Append('\n');
+            if (files.Count > 60) sb.Append($"... {files.Count - 60} more C# files; outline a subdirectory.");
+            return sb.ToString().TrimEnd();
         }
-
-        if (total > max) sb.Append($"... showing {max} of {total}{(total > max * 20 ? "+" : "")} matches; narrow with path or include.");
-        if (skippedByPermission > 0) sb.Append($"\n({skippedByPermission} protected files were not searched)");
-        return ToolResult.Ok(sb.ToString().TrimEnd());
     }
-}
 
-public sealed class OutlineTool : ITool
-{
-    public string Name => "outline";
-
-    public string Description =>
-        "List the types and members of a C# file with their line ranges, or the C# types in each file of a directory. " +
-        "Use it before reading a large file.";
-
-    public bool IsReadOnly => true;
-
-    public JsonObject Parameters { get; } = Schema.Object(
-        ("path", Schema.String("C# file or directory."), true));
-
-    public string Summarize(ToolArgs args) => $"outline {args.GetString("path")}";
-
-    public async Task<ToolResult> ExecuteAsync(ToolArgs args, ToolContext context, CancellationToken cancellationToken)
+    public sealed class FindSymbolTool : ITool
     {
-        var full = context.ResolvePath(args.RequireString("path"));
-        var display = context.Display(full);
-        var denied = await context.AuthorizeAsync("read", full, $"Outline {display}", null, cancellationToken);
-        if (denied is not null) return ToolResult.Error(denied);
+        readonly SymbolIndex _index;
 
-        if (Directory.Exists(full)) return ToolResult.Ok(OutlineDirectory(full, context, cancellationToken));
-        if (!File.Exists(full)) return ToolResult.Error($"{display} does not exist.{ToolHelpers.SuggestSimilar(full, context)}");
-        if (!SyntaxChecker.IsCSharp(full)) return ToolResult.Error("outline supports C# (.cs) files. Use read or grep for other files.");
+        public FindSymbolTool(SymbolIndex index) => _index = index;
 
-        var text = TextFile.Read(full).Text;
-        var symbols = CSharpStructure.Collect(CSharpStructure.Parse(text));
-        var sb = new StringBuilder($"{display} ({TextFile.SplitLines(text).Count} lines)\n");
-        int shown = 0;
-        foreach (var s in symbols)
+        public string Name => "find_symbol";
+
+        public string Description =>
+            "Find C# declarations by name across the repository, e.g. \"OrderService\", \"OrderService.Submit\" or \"Submit\". " +
+            "Returns file:line, kind and signature.";
+
+        public bool IsReadOnly => true;
+
+        public JsonObject Parameters { get; } = Schema.Object(
+            ("name", Schema.String("Symbol name, optionally qualified with its type."), true),
+            ("kind", Schema.Enum("Filter by kind.", "any", "type", "method", "property", "field", "ctor", "event"), false),
+            ("path", Schema.String("Directory to limit the search to."), false));
+
+        public string Summarize(ToolArgs args) => $"find_symbol {args.GetString("name")}" + (args.GetString("kind") is { Length: > 0 } k && k != "any" ? $" ({k})" : "");
+
+        public async Task<ToolResult> ExecuteAsync(ToolArgs args, ToolContext context, CancellationToken cancellationToken)
         {
-            if (shown++ >= 400)
+            var name = args.RequireString("name");
+            var scope = context.ResolvePath(args.GetString("path"));
+            if (!Directory.Exists(scope)) return ToolResult.Error($"{context.Display(scope)} is not a directory.");
+            var denied = await context.AuthorizeAsync("read", scope, $"Search {context.Display(scope)}", null, cancellationToken);
+            if (denied is not null) return ToolResult.Error(denied);
+
+            var files = context.Walker.EnumerateFiles(scope).Where(SyntaxChecker.IsCSharp).Take(50_000).ToList();
+            _index.Refresh(files, context.Limits.MaxFileBytes, cancellationToken);
+            var hits = _index.Search(files, name, args.GetString("kind"), Math.Max(1, context.Limits.FindSymbolMaxResults));
+            if (hits.Count == 0) return ToolResult.Ok($"No C# declarations match '{name}' in {files.Count} files. Try a shorter name or grep.");
+
+            var sb = new StringBuilder();
+            foreach (var h in hits)
             {
-                sb.Append("... (outline truncated)\n");
-                break;
+                var e = h.Entry;
+                sb.Append(context.Display(h.File)).Append(':').Append(e.Line);
+                if (e.EndLine != e.Line) sb.Append('-').Append(e.EndLine);
+                sb.Append("  ").Append(e.Kind).Append("  ").Append(e.Signature);
+                if (e.Container.Length > 0) sb.Append("   (in ").Append(e.Container).Append(')');
+                sb.Append('\n');
             }
 
-            var range = s.StartLine == s.EndLine ? $"{s.StartLine}" : $"{s.StartLine}-{s.EndLine}";
-            sb.Append(new string(' ', s.Depth * 2)).Append(s.Signature).Append("  [").Append(range).Append("]\n");
+            return ToolResult.Ok(sb.ToString().TrimEnd());
         }
-
-        if (symbols.Count == 0) sb.Append("(no type or member declarations; top-level statements only)");
-        return ToolResult.Ok(sb.ToString().TrimEnd());
     }
 
-    static string OutlineDirectory(string directory, ToolContext context, CancellationToken cancellationToken)
+    internal static class ToolHelpers
     {
-        var files = context.Walker.EnumerateFiles(directory).Where(SyntaxChecker.IsCSharp).ToList();
-        if (files.Count == 0) return $"No C# files under {context.Display(directory)}.";
-        var sb = new StringBuilder();
-        foreach (var file in files.Take(60))
+        /// <summary>"Did you mean" for wrong paths: files with the same name elsewhere in the repository.</summary>
+        public static string SuggestSimilar(string missingPath, ToolContext context)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            try
+            var name = Path.GetFileName(missingPath);
+            if (string.IsNullOrEmpty(name)) return "";
+            var matches = new List<string>();
+            int scanned = 0;
+            foreach (var file in context.Walker.EnumerateFiles(context.Root))
             {
-                var symbols = CSharpStructure.Collect(CSharpStructure.Parse(TextFile.Read(file).Text));
-                var types = symbols.Where(s => s.IsType).Select(s =>
-                {
-                    int members = symbols.Count(m => m.Container.EndsWith(s.Name, StringComparison.Ordinal) && !m.IsType && m.Depth == s.Depth + 1);
-                    return $"{s.Kind} {s.Name}" + (members > 0 ? $" ({members} members)" : "");
-                });
-                sb.Append(context.Display(file)).Append(": ").AppendJoin(", ", types).Append('\n');
+                if (++scanned > 50_000 || matches.Count >= 5) break;
+                if (string.Equals(Path.GetFileName(file), name, StringComparison.OrdinalIgnoreCase)) matches.Add(context.Display(file));
             }
-            catch (IOException)
-            {
-            }
+
+            return matches.Count == 0 ? "" : " Did you mean: " + string.Join(", ", matches) + "?";
         }
 
-        if (files.Count > 60) sb.Append($"... {files.Count - 60} more C# files; outline a subdirectory.");
-        return sb.ToString().TrimEnd();
-    }
-}
-
-public sealed class FindSymbolTool(SymbolIndex index) : ITool
-{
-    public string Name => "find_symbol";
-
-    public string Description =>
-        "Find C# declarations by name across the repository, e.g. \"OrderService\", \"OrderService.Submit\" or \"Submit\". " +
-        "Returns file:line, kind and signature.";
-
-    public bool IsReadOnly => true;
-
-    public JsonObject Parameters { get; } = Schema.Object(
-        ("name", Schema.String("Symbol name, optionally qualified with its type."), true),
-        ("kind", Schema.Enum("Filter by kind.", "any", "type", "method", "property", "field", "ctor", "event"), false),
-        ("path", Schema.String("Directory to limit the search to."), false));
-
-    public string Summarize(ToolArgs args) => $"find_symbol {args.GetString("name")}" + (args.GetString("kind") is { Length: > 0 } k && k != "any" ? $" ({k})" : "");
-
-    public async Task<ToolResult> ExecuteAsync(ToolArgs args, ToolContext context, CancellationToken cancellationToken)
-    {
-        var name = args.RequireString("name");
-        var scope = context.ResolvePath(args.GetString("path"));
-        if (!Directory.Exists(scope)) return ToolResult.Error($"{context.Display(scope)} is not a directory.");
-        var denied = await context.AuthorizeAsync("read", scope, $"Search {context.Display(scope)}", null, cancellationToken);
-        if (denied is not null) return ToolResult.Error(denied);
-
-        var files = context.Walker.EnumerateFiles(scope).Where(SyntaxChecker.IsCSharp).Take(50_000).ToList();
-        index.Refresh(files, context.Limits.MaxFileBytes, cancellationToken);
-        var hits = index.Search(files, name, args.GetString("kind"), Math.Max(1, context.Limits.FindSymbolMaxResults));
-        if (hits.Count == 0) return ToolResult.Ok($"No C# declarations match '{name}' in {files.Count} files. Try a shorter name or grep.");
-
-        var sb = new StringBuilder();
-        foreach (var h in hits)
+        public static string FormatSize(long bytes) => bytes switch
         {
-            var e = h.Entry;
-            sb.Append(context.Display(h.File)).Append(':').Append(e.Line);
-            if (e.EndLine != e.Line) sb.Append('-').Append(e.EndLine);
-            sb.Append("  ").Append(e.Kind).Append("  ").Append(e.Signature);
-            if (e.Container.Length > 0) sb.Append("   (in ").Append(e.Container).Append(')');
-            sb.Append('\n');
-        }
-
-        return ToolResult.Ok(sb.ToString().TrimEnd());
+            < 1024 => $"{bytes} B",
+            < 1024 * 1024 => $"{bytes / 1024.0:0.#} KB",
+            _ => $"{bytes / (1024.0 * 1024):0.#} MB",
+        };
     }
-}
-
-internal static class ToolHelpers
-{
-    /// <summary>"Did you mean" for wrong paths: files with the same name elsewhere in the repository.</summary>
-    public static string SuggestSimilar(string missingPath, ToolContext context)
-    {
-        var name = Path.GetFileName(missingPath);
-        if (string.IsNullOrEmpty(name)) return "";
-        var matches = new List<string>();
-        int scanned = 0;
-        foreach (var file in context.Walker.EnumerateFiles(context.Root))
-        {
-            if (++scanned > 50_000 || matches.Count >= 5) break;
-            if (string.Equals(Path.GetFileName(file), name, StringComparison.OrdinalIgnoreCase)) matches.Add(context.Display(file));
-        }
-
-        return matches.Count == 0 ? "" : " Did you mean: " + string.Join(", ", matches) + "?";
-    }
-
-    public static string FormatSize(long bytes) => bytes switch
-    {
-        < 1024 => $"{bytes} B",
-        < 1024 * 1024 => $"{bytes / 1024.0:0.#} KB",
-        _ => $"{bytes / (1024.0 * 1024):0.#} MB",
-    };
 }

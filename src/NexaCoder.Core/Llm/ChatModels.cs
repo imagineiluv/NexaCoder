@@ -1,134 +1,145 @@
+﻿using System;
+using System.Collections.Generic;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
 
-namespace NexaCoder.Core.Llm;
-
-public static class Roles
+namespace NexaCoder.Core.Llm
 {
-    public const string System = "system";
-    public const string User = "user";
-    public const string Assistant = "assistant";
-    public const string Tool = "tool";
-}
+    public static class Roles
+    {
+        public const string System = "system";
+        public const string User = "user";
+        public const string Assistant = "assistant";
+        public const string Tool = "tool";
+    }
 
-public sealed record ToolCall(string Id, string Name, string Arguments);
+    public sealed record ToolCall(string Id, string Name, string Arguments);
 
-public sealed record ToolDefinition(string Name, string Description, JsonObject Parameters);
+    public sealed record ToolDefinition(string Name, string Description, JsonObject Parameters);
 
-public sealed record TokenUsage(int PromptTokens, int CompletionTokens)
-{
-    public int Total => PromptTokens + CompletionTokens;
-}
+    public sealed record TokenUsage(int PromptTokens, int CompletionTokens)
+    {
+        public int Total => PromptTokens + CompletionTokens;
+    }
 
-public sealed class ChatMessage
-{
-    public required string Role { get; init; }
-    public string? Content { get; set; }
+    public sealed class ChatMessage
+    {
+        public string Role { get; init; } = Roles.User;
+        public string? Content { get; set; }
 
-    /// <summary>The text exactly as the model wrote it, when tool calls were parsed out of it.</summary>
-    public string? RawContent { get; init; }
+        /// <summary>The text exactly as the model wrote it, when tool calls were parsed out of it.</summary>
+        public string? RawContent { get; init; }
 
-    public string? Reasoning { get; set; }
-    public IReadOnlyList<ToolCall>? ToolCalls { get; init; }
-    public string? ToolCallId { get; init; }
-    public string? ToolName { get; init; }
+        public string? Reasoning { get; set; }
+        public IReadOnlyList<ToolCall>? ToolCalls { get; init; }
+        public string? ToolCallId { get; init; }
+        public string? ToolName { get; init; }
 
-    /// <summary>True when the tool calls came from plain text instead of the native tool_calls field.</summary>
-    public bool TextToolCalls { get; init; }
+        /// <summary>True when the tool calls came from plain text instead of the native tool_calls field.</summary>
+        public bool TextToolCalls { get; init; }
 
-    /// <summary>Set when old tool output was replaced to save context.</summary>
-    public bool Pruned { get; set; }
+        /// <summary>Set when old tool output was replaced to save context.</summary>
+        public bool Pruned { get; set; }
 
-    public static ChatMessage System(string content) => new() { Role = Roles.System, Content = content };
+        public static ChatMessage System(string content) => new() { Role = Roles.System, Content = content };
 
-    public static ChatMessage User(string content) => new() { Role = Roles.User, Content = content };
+        public static ChatMessage User(string content) => new() { Role = Roles.User, Content = content };
 
-    public static ChatMessage Assistant(
-        string? content,
-        IReadOnlyList<ToolCall>? toolCalls = null,
-        string? reasoning = null,
-        bool textToolCalls = false,
-        string? rawContent = null) => new()
+        public static ChatMessage Assistant(
+            string? content,
+            IReadOnlyList<ToolCall>? toolCalls = null,
+            string? reasoning = null,
+            bool textToolCalls = false,
+            string? rawContent = null) => new()
+            {
+                Role = Roles.Assistant,
+                Content = content,
+                ToolCalls = toolCalls is { Count: > 0 } ? toolCalls : null,
+                Reasoning = reasoning,
+                TextToolCalls = textToolCalls,
+                RawContent = rawContent,
+            };
+
+        public static ChatMessage Tool(string toolCallId, string toolName, string content) => new()
         {
-            Role = Roles.Assistant,
+            Role = Roles.Tool,
+            ToolCallId = toolCallId,
+            ToolName = toolName,
             Content = content,
-            ToolCalls = toolCalls is { Count: > 0 } ? toolCalls : null,
-            Reasoning = reasoning,
-            TextToolCalls = textToolCalls,
-            RawContent = rawContent,
         };
+    }
 
-    public static ChatMessage Tool(string toolCallId, string toolName, string content) => new()
+    public sealed class ChatRequest
     {
-        Role = Roles.Tool,
-        ToolCallId = toolCallId,
-        ToolName = toolName,
-        Content = content,
-    };
-}
+        public IReadOnlyList<ChatMessage> Messages { get; init; } = Array.Empty<ChatMessage>();
+        public IReadOnlyList<ToolDefinition> Tools { get; init; } = Array.Empty<ToolDefinition>();
+        public int? MaxTokens { get; init; }
+    }
 
-public sealed class ChatRequest
-{
-    public required IReadOnlyList<ChatMessage> Messages { get; init; }
-    public IReadOnlyList<ToolDefinition> Tools { get; init; } = Array.Empty<ToolDefinition>();
-    public int? MaxTokens { get; init; }
-}
-
-public sealed class ChatResponse
-{
-    public string Content { get; init; } = "";
-    public string? RawContent { get; init; }
-    public string? Reasoning { get; init; }
-    public IReadOnlyList<ToolCall> ToolCalls { get; init; } = Array.Empty<ToolCall>();
-    public bool ToolCallsFromText { get; init; }
-    public string? FinishReason { get; init; }
-    public TokenUsage? Usage { get; init; }
-}
-
-public interface IStreamObserver
-{
-    void OnTextDelta(string text);
-    void OnReasoningDelta(string text);
-}
-
-public sealed class NullStreamObserver : IStreamObserver
-{
-    public static readonly NullStreamObserver Instance = new();
-    public void OnTextDelta(string text) { }
-    public void OnReasoningDelta(string text) { }
-}
-
-public interface ILlmClient
-{
-    Task<ChatResponse> CompleteAsync(ChatRequest request, IStreamObserver? observer, CancellationToken cancellationToken);
-}
-
-public sealed class LlmException : Exception
-{
-    static readonly Regex OverflowPattern = new(
-        @"context|too long|exceed|n_ctx|maximum.*tokens|token limit",
-        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-
-    public LlmException(string message, int? statusCode = null, Exception? inner = null)
-        : base(message, inner) => StatusCode = statusCode;
-
-    public int? StatusCode { get; }
-
-    /// <summary>Connection failures, timeouts, 5xx and 429 are worth retrying.</summary>
-    public bool IsTransient => StatusCode is null or >= 500 or 429;
-
-    public bool IsContextOverflow => StatusCode is 400 or 413 && OverflowPattern.IsMatch(Message);
-}
-
-public static class ToolCallIds
-{
-    const string Chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-
-    /// <summary>9 alphanumeric characters: the strictest format chat templates ask for (Mistral).</summary>
-    public static string New()
+    public sealed class ChatResponse
     {
-        Span<char> id = stackalloc char[9];
-        for (int i = 0; i < id.Length; i++) id[i] = Chars[Random.Shared.Next(Chars.Length)];
-        return new string(id);
+        public string Content { get; init; } = "";
+        public string? RawContent { get; init; }
+        public string? Reasoning { get; init; }
+        public IReadOnlyList<ToolCall> ToolCalls { get; init; } = Array.Empty<ToolCall>();
+        public bool ToolCallsFromText { get; init; }
+        public string? FinishReason { get; init; }
+        public TokenUsage? Usage { get; init; }
+    }
+
+    public interface IStreamObserver
+    {
+        void OnTextDelta(string text);
+        void OnReasoningDelta(string text);
+    }
+
+    public sealed class NullStreamObserver : IStreamObserver
+    {
+        public static readonly NullStreamObserver Instance = new();
+        public void OnTextDelta(string text) { }
+        public void OnReasoningDelta(string text) { }
+    }
+
+    public interface ILlmClient
+    {
+        Task<ChatResponse> CompleteAsync(ChatRequest request, IStreamObserver? observer, CancellationToken cancellationToken);
+    }
+
+    public sealed class LlmException : Exception
+    {
+        static readonly Regex OverflowPattern = new(
+            @"context|too long|exceed|n_ctx|maximum.*tokens|token limit",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+        public LlmException(string message, int? statusCode = null, Exception? inner = null)
+            : base(message, inner) => StatusCode = statusCode;
+
+        public int? StatusCode { get; }
+
+        /// <summary>Connection failures, timeouts, 5xx and 429 are worth retrying.</summary>
+        public bool IsTransient => StatusCode is null or >= 500 or 429;
+
+        public bool IsContextOverflow => StatusCode is 400 or 413 && OverflowPattern.IsMatch(Message);
+    }
+
+    public static class ToolCallIds
+    {
+        const string Chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+
+        /// <summary>9 alphanumeric characters: the strictest format chat templates ask for (Mistral).</summary>
+        static readonly Random Random = new();
+
+        public static string New()
+        {
+            var id = new char[9];
+            lock (Random)
+            {
+                for (int i = 0; i < id.Length; i++) id[i] = Chars[Random.Next(Chars.Length)];
+            }
+
+            return new string(id);
+        }
     }
 }

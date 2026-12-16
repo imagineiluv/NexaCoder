@@ -1,13 +1,25 @@
 <Project>
   <PropertyGroup>
-    <!-- net8.0 builds with SDK 8 and later; the CLI rolls forward to newer runtimes (see NexaCoder.Cli.csproj). -->
-    <TargetFramework>net8.0</TargetFramework>
-    <LangVersion>12</LangVersion>
+    <!--
+      .NET Framework 4.8 + C# 9: the solution builds and can be edited in Visual Studio 2019 (16.8 or later),
+      Visual Studio 2022 and later, and with the dotnet CLI (SDK 5.0 or later).
+      .NET Framework 4.8 is part of Windows 10 (1903+) and Windows 11, so running NexaCoder needs no install.
+      Do not use C# 10+ syntax (file-scoped namespaces, raw strings, collection expressions, primary constructors):
+      build.ps1 -Vs2019Check compiles with the VS 2019 compiler to catch it.
+    -->
+    <TargetFramework>net48</TargetFramework>
+    <LangVersion>9.0</LangVersion>
     <Nullable>enable</Nullable>
-    <ImplicitUsings>enable</ImplicitUsings>
     <Deterministic>true</Deterministic>
     <Version>0.1.0</Version>
     <!-- Keep Roslyn's localized resource folders out of the output; diagnostics go to the model in English. -->
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <!-- Its generator needs a newer compiler than VS 2019 has, and NexaCoder does not use it. -->
+    <DisableSystemTextJsonSourceGenerator>true</DisableSystemTextJsonSourceGenerator>
   </PropertyGroup>
+
+  <!-- dotnet build -p:Vs2019Compiler=true compiles with the C# compiler of Visual Studio 2019 16.11 (Roslyn 3.11). -->
+  <ItemGroup Condition="'$(Vs2019Compiler)' == 'true'">
+    <PackageReference Include="Microsoft.Net.Compilers.Toolset" Version="3.11.0" PrivateAssets="all" />
+  </ItemGroup>
 </Project>

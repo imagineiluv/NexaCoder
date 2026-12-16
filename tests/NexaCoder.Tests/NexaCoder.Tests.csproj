@@ -4,16 +4,15 @@
     <IsTestProject>true</IsTestProject>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="Microsoft.NET.Test.Sdk" />
-    <PackageReference Include="xunit" />
-    <PackageReference Include="xunit.runner.visualstudio" PrivateAssets="all" IncludeAssets="runtime; build; native; contentfiles; analyzers; buildtransitive" />
+    <!-- Versions that also run in the Visual Studio 2019 Test Explorer. -->
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="16.11.0" />
+    <PackageReference Include="xunit" Version="2.4.2" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="2.4.5" PrivateAssets="all" IncludeAssets="runtime; build; native; contentfiles; analyzers; buildtransitive" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\NexaCoder.Core\NexaCoder.Core.csproj" />
     <ProjectReference Include="..\..\src\NexaCoder.Tools\NexaCoder.Tools.csproj" />
     <ProjectReference Include="..\..\src\NexaCoder.Cli\NexaCoder.Cli.csproj" />
-  </ItemGroup>
-  <ItemGroup>
-    <Using Include="Xunit" />
+    <Reference Include="System.Net.Http" />
   </ItemGroup>
 </Project>

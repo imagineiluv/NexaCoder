@@ -1,103 +1,110 @@
+﻿using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using NexaCoder.Core.Files;
 
-namespace NexaCoder.Tools.CSharp;
-
-/// <summary>In-memory index of C# declarations per file, refreshed when a file's timestamp or size changes.</summary>
-public sealed class SymbolIndex
+namespace NexaCoder.Tools.CSharp
 {
-    public sealed record Entry(string Kind, string Name, string Container, string Signature, int Line, int EndLine)
+    /// <summary>In-memory index of C# declarations per file, refreshed when a file's timestamp or size changes.</summary>
+    public sealed class SymbolIndex
     {
-        public bool IsType => Kind is "class" or "struct" or "interface" or "record" or "record struct" or "enum" or "delegate" or "extension";
-    }
-
-    public sealed record Hit(string File, Entry Entry, int Score);
-
-    readonly ConcurrentDictionary<string, (DateTime WriteTime, long Length, Entry[] Entries)> _files = new(PathUtil.Comparer);
-
-    public int FileCount => _files.Count;
-
-    public void Refresh(IReadOnlyList<string> files, long maxFileBytes, CancellationToken cancellationToken)
-    {
-        Parallel.ForEach(files, new ParallelOptions { CancellationToken = cancellationToken }, file =>
+        public sealed record Entry(string Kind, string Name, string Container, string Signature, int Line, int EndLine)
         {
-            FileInfo info;
-            try
-            {
-                info = new FileInfo(file);
-                if (!info.Exists || info.Length > maxFileBytes) return;
-            }
-            catch (IOException)
-            {
-                return;
-            }
-
-            if (_files.TryGetValue(file, out var cached) && cached.WriteTime == info.LastWriteTimeUtc && cached.Length == info.Length) return;
-
-            try
-            {
-                var text = TextFile.Read(file).Text;
-                var entries = CSharpStructure.Collect(CSharpStructure.Parse(text))
-                    .Where(s => s.Kind != "namespace")
-                    .Select(s => new Entry(s.Kind, s.Name, s.Container, s.Signature, s.StartLine, s.EndLine))
-                    .ToArray();
-                _files[file] = (info.LastWriteTimeUtc, info.Length, entries);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-            }
-        });
-    }
-
-    public List<Hit> Search(IEnumerable<string> files, string query, string? kind, int max)
-    {
-        var (container, name) = CSharpStructure.SplitQuery(query);
-        if (name.Length == 0) return new List<Hit>();
-
-        var hits = new List<Hit>();
-        foreach (var file in files)
-        {
-            if (!_files.TryGetValue(file, out var data)) continue;
-            foreach (var e in data.Entries)
-            {
-                if (!KindMatches(e, kind)) continue;
-                if (container is not null && !ContainerMatches(e.Container, container)) continue;
-                int score = Score(e.Name, name);
-                if (score > 0) hits.Add(new Hit(file, e, score));
-            }
+            public bool IsType => Kind is "class" or "struct" or "interface" or "record" or "record struct" or "enum" or "delegate" or "extension";
         }
 
-        return hits
-            .OrderByDescending(h => h.Score)
-            .ThenByDescending(h => h.Entry.IsType)
-            .ThenBy(h => h.File, StringComparer.OrdinalIgnoreCase)
-            .ThenBy(h => h.Entry.Line)
-            .Take(max)
-            .ToList();
+        public sealed record Hit(string File, Entry Entry, int Score);
+
+        readonly ConcurrentDictionary<string, (DateTime WriteTime, long Length, Entry[] Entries)> _files = new(PathUtil.Comparer);
+
+        public int FileCount => _files.Count;
+
+        public void Refresh(IReadOnlyList<string> files, long maxFileBytes, CancellationToken cancellationToken)
+        {
+            Parallel.ForEach(files, new ParallelOptions { CancellationToken = cancellationToken }, file =>
+            {
+                FileInfo info;
+                try
+                {
+                    info = new FileInfo(file);
+                    if (!info.Exists || info.Length > maxFileBytes) return;
+                }
+                catch (IOException)
+                {
+                    return;
+                }
+
+                if (_files.TryGetValue(file, out var cached) && cached.WriteTime == info.LastWriteTimeUtc && cached.Length == info.Length) return;
+
+                try
+                {
+                    var text = TextFile.Read(file).Text;
+                    var entries = CSharpStructure.Collect(CSharpStructure.Parse(text))
+                        .Where(s => s.Kind != "namespace")
+                        .Select(s => new Entry(s.Kind, s.Name, s.Container, s.Signature, s.StartLine, s.EndLine))
+                        .ToArray();
+                    _files[file] = (info.LastWriteTimeUtc, info.Length, entries);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                }
+            });
+        }
+
+        public List<Hit> Search(IEnumerable<string> files, string query, string? kind, int max)
+        {
+            var (container, name) = CSharpStructure.SplitQuery(query);
+            if (name.Length == 0) return new List<Hit>();
+
+            var hits = new List<Hit>();
+            foreach (var file in files)
+            {
+                if (!_files.TryGetValue(file, out var data)) continue;
+                foreach (var e in data.Entries)
+                {
+                    if (!KindMatches(e, kind)) continue;
+                    if (container is not null && !ContainerMatches(e.Container, container)) continue;
+                    int score = Score(e.Name, name);
+                    if (score > 0) hits.Add(new Hit(file, e, score));
+                }
+            }
+
+            return hits
+                .OrderByDescending(h => h.Score)
+                .ThenByDescending(h => h.Entry.IsType)
+                .ThenBy(h => h.File, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(h => h.Entry.Line)
+                .Take(max)
+                .ToList();
+        }
+
+        static int Score(string candidate, string query)
+        {
+            if (candidate == query) return 100;
+            if (candidate.Equals(query, StringComparison.OrdinalIgnoreCase)) return 90;
+            if (candidate.StartsWith(query, StringComparison.OrdinalIgnoreCase)) return 60;
+            if (candidate.Contains(query, StringComparison.OrdinalIgnoreCase)) return 40;
+            return 0;
+        }
+
+        static bool ContainerMatches(string actual, string wanted) =>
+            actual.Equals(wanted, StringComparison.OrdinalIgnoreCase)
+            || actual.EndsWith("." + wanted, StringComparison.OrdinalIgnoreCase);
+
+        static bool KindMatches(Entry e, string? kind) => (kind ?? "any").ToLowerInvariant() switch
+        {
+            "" or "any" or "all" => true,
+            "type" or "class" => e.IsType,
+            "method" or "function" => e.Kind is "method" or "operator",
+            "property" => e.Kind is "property" or "indexer",
+            "field" => e.Kind is "field" or "const",
+            "ctor" or "constructor" => e.Kind == "ctor",
+            "event" => e.Kind == "event",
+            _ => true,
+        };
     }
-
-    static int Score(string candidate, string query)
-    {
-        if (candidate == query) return 100;
-        if (candidate.Equals(query, StringComparison.OrdinalIgnoreCase)) return 90;
-        if (candidate.StartsWith(query, StringComparison.OrdinalIgnoreCase)) return 60;
-        if (candidate.Contains(query, StringComparison.OrdinalIgnoreCase)) return 40;
-        return 0;
-    }
-
-    static bool ContainerMatches(string actual, string wanted) =>
-        actual.Equals(wanted, StringComparison.OrdinalIgnoreCase)
-        || actual.EndsWith("." + wanted, StringComparison.OrdinalIgnoreCase);
-
-    static bool KindMatches(Entry e, string? kind) => (kind ?? "any").ToLowerInvariant() switch
-    {
-        "" or "any" or "all" => true,
-        "type" or "class" => e.IsType,
-        "method" or "function" => e.Kind is "method" or "operator",
-        "property" => e.Kind is "property" or "indexer",
-        "field" => e.Kind is "field" or "const",
-        "ctor" or "constructor" => e.Kind == "ctor",
-        "event" => e.Kind == "event",
-        _ => true,
-    };
 }

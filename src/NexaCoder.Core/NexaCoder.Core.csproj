@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <!-- No package dependencies: LLM client, agent loop, permissions, file handling. -->
+  <!-- LLM client, agent loop, permissions, file handling. -->
   <ItemGroup>
-    <InternalsVisibleTo Include="NexaCoder.Tests" />
+    <PackageReference Include="System.Text.Json" Version="10.0.16" />
+    <Reference Include="System.Net.Http" />
   </ItemGroup>
 </Project>

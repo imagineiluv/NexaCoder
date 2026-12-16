@@ -1,122 +1,126 @@
+﻿using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 
-namespace NexaCoder.Core.Llm;
-
-/// <summary>
-/// Recovers tool calls that a model wrote as text instead of using the native tool_calls field:
-/// Hermes/Qwen &lt;tool_call&gt;{json}&lt;/tool_call&gt;, Qwen3-Coder &lt;function=name&gt;&lt;parameter=x&gt;,
-/// and a bare or fenced {"name":..,"arguments":..} object. Only names of known tools are accepted.
-/// </summary>
-public static class TextToolCallParser
+namespace NexaCoder.Core.Llm
 {
-    const RegexOptions Options = RegexOptions.Singleline | RegexOptions.CultureInvariant;
-
-    static readonly Regex ToolCallBlock = new(@"<tool_call>\s*(?<body>.*?)\s*(?:</tool_call>|$)", Options);
-    static readonly Regex FunctionBlock = new(@"<function=(?<name>[^>\s]+)>(?<body>.*?)(?:</function>|$)", Options);
-    static readonly Regex ParameterBlock = new(@"<parameter=(?<name>[^>\s]+)>(?<value>.*?)</parameter>", Options);
-    static readonly Regex JsonFence = new(@"```(?:json)?\s*(?<body>[\[{].*?[\]}])\s*```", Options);
-
-    static readonly JsonDocumentOptions Lenient = new() { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip };
-
-    public static (string Content, List<ToolCall> Calls) Parse(string content, IReadOnlyCollection<string> toolNames)
+    /// <summary>
+    /// Recovers tool calls that a model wrote as text instead of using the native tool_calls field:
+    /// Hermes/Qwen &lt;tool_call&gt;{json}&lt;/tool_call&gt;, Qwen3-Coder &lt;function=name&gt;&lt;parameter=x&gt;,
+    /// and a bare or fenced {"name":..,"arguments":..} object. Only names of known tools are accepted.
+    /// </summary>
+    public static class TextToolCallParser
     {
-        var calls = new List<ToolCall>();
-        if (string.IsNullOrWhiteSpace(content) || toolNames.Count == 0) return (content ?? "", calls);
-        var names = new HashSet<string>(toolNames, StringComparer.OrdinalIgnoreCase);
+        const RegexOptions Options = RegexOptions.Singleline | RegexOptions.CultureInvariant;
 
-        string rest = ToolCallBlock.Replace(content, m => TryParseBody(m.Groups["body"].Value, names, calls) ? "" : m.Value);
-        rest = FunctionBlock.Replace(rest, m => TryParseFunction(m, names, calls) ? "" : m.Value);
+        static readonly Regex ToolCallBlock = new(@"<tool_call>\s*(?<body>.*?)\s*(?:</tool_call>|$)", Options);
+        static readonly Regex FunctionBlock = new(@"<function=(?<name>[^>\s]+)>(?<body>.*?)(?:</function>|$)", Options);
+        static readonly Regex ParameterBlock = new(@"<parameter=(?<name>[^>\s]+)>(?<value>.*?)</parameter>", Options);
+        static readonly Regex JsonFence = new(@"```(?:json)?\s*(?<body>[\[{].*?[\]}])\s*```", Options);
 
-        if (calls.Count == 0)
+        static readonly JsonDocumentOptions Lenient = new() { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip };
+
+        public static (string Content, List<ToolCall> Calls) Parse(string content, IReadOnlyCollection<string> toolNames)
         {
-            rest = JsonFence.Replace(rest, m => TryParseJson(m.Groups["body"].Value, names, calls) ? "" : m.Value);
-        }
+            var calls = new List<ToolCall>();
+            if (string.IsNullOrWhiteSpace(content) || toolNames.Count == 0) return (content ?? "", calls);
+            var names = new HashSet<string>(toolNames, StringComparer.OrdinalIgnoreCase);
 
-        if (calls.Count == 0)
-        {
-            var trimmed = content.Trim();
-            if (trimmed.StartsWith('{') && trimmed.EndsWith('}') && TryParseJson(trimmed, names, calls)) rest = "";
-        }
+            string rest = ToolCallBlock.Replace(content, m => TryParseBody(m.Groups["body"].Value, names, calls) ? "" : m.Value);
+            rest = FunctionBlock.Replace(rest, m => TryParseFunction(m, names, calls) ? "" : m.Value);
 
-        return (rest.Trim(), calls);
-    }
-
-    static bool TryParseBody(string body, HashSet<string> names, List<ToolCall> calls)
-    {
-        var trimmed = body.Trim();
-        if (trimmed.StartsWith("<function=", StringComparison.Ordinal))
-        {
-            bool any = false;
-            foreach (Match m in FunctionBlock.Matches(trimmed)) any |= TryParseFunction(m, names, calls);
-            return any;
-        }
-
-        return TryParseJson(trimmed, names, calls);
-    }
-
-    static bool TryParseFunction(Match m, HashSet<string> names, List<ToolCall> calls)
-    {
-        var name = m.Groups["name"].Value.Trim();
-        if (!names.Contains(name)) return false;
-        var args = new JsonObject();
-        foreach (Match p in ParameterBlock.Matches(m.Groups["body"].Value))
-        {
-            args[p.Groups["name"].Value] = TrimOneNewline(p.Groups["value"].Value);
-        }
-
-        calls.Add(new ToolCall(ToolCallIds.New(), name, args.ToJsonString()));
-        return true;
-    }
-
-    static bool TryParseJson(string json, HashSet<string> names, List<ToolCall> calls)
-    {
-        JsonNode? node;
-        try
-        {
-            node = JsonNode.Parse(json, documentOptions: Lenient);
-        }
-        catch (JsonException)
-        {
-            return false;
-        }
-
-        if (node is JsonArray array)
-        {
-            bool any = false;
-            foreach (var item in array)
+            if (calls.Count == 0)
             {
-                if (item is JsonObject o) any |= TryAdd(o, names, calls);
+                rest = JsonFence.Replace(rest, m => TryParseJson(m.Groups["body"].Value, names, calls) ? "" : m.Value);
             }
 
-            return any;
+            if (calls.Count == 0)
+            {
+                var trimmed = content.Trim();
+                if (trimmed.StartsWith('{') && trimmed.EndsWith('}') && TryParseJson(trimmed, names, calls)) rest = "";
+            }
+
+            return (rest.Trim(), calls);
         }
 
-        return node is JsonObject obj && TryAdd(obj, names, calls);
-    }
-
-    static bool TryAdd(JsonObject obj, HashSet<string> names, List<ToolCall> calls)
-    {
-        var fn = obj["function"] as JsonObject;
-        var nameNode = obj["name"] ?? fn?["name"];
-        if (nameNode is not JsonValue nv || !nv.TryGetValue<string>(out var name) || !names.Contains(name)) return false;
-
-        var argsNode = obj["arguments"] ?? obj["parameters"] ?? fn?["arguments"] ?? fn?["parameters"];
-        string args = argsNode switch
+        static bool TryParseBody(string body, HashSet<string> names, List<ToolCall> calls)
         {
-            null => "{}",
-            JsonValue sv when sv.TryGetValue<string>(out var s) => s,
-            _ => argsNode.ToJsonString(),
-        };
-        calls.Add(new ToolCall(ToolCallIds.New(), name, args));
-        return true;
-    }
+            var trimmed = body.Trim();
+            if (trimmed.StartsWith("<function=", StringComparison.Ordinal))
+            {
+                bool any = false;
+                foreach (Match m in FunctionBlock.Matches(trimmed)) any |= TryParseFunction(m, names, calls);
+                return any;
+            }
 
-    static string TrimOneNewline(string s)
-    {
-        if (s.StartsWith('\n')) s = s[1..];
-        if (s.EndsWith('\n')) s = s[..^1];
-        return s;
+            return TryParseJson(trimmed, names, calls);
+        }
+
+        static bool TryParseFunction(Match m, HashSet<string> names, List<ToolCall> calls)
+        {
+            var name = m.Groups["name"].Value.Trim();
+            if (!names.Contains(name)) return false;
+            var args = new JsonObject();
+            foreach (Match p in ParameterBlock.Matches(m.Groups["body"].Value))
+            {
+                args[p.Groups["name"].Value] = TrimOneNewline(p.Groups["value"].Value);
+            }
+
+            calls.Add(new ToolCall(ToolCallIds.New(), name, args.ToJsonString()));
+            return true;
+        }
+
+        static bool TryParseJson(string json, HashSet<string> names, List<ToolCall> calls)
+        {
+            JsonNode? node;
+            try
+            {
+                node = JsonNode.Parse(json, documentOptions: Lenient);
+            }
+            catch (JsonException)
+            {
+                return false;
+            }
+
+            if (node is JsonArray array)
+            {
+                bool any = false;
+                foreach (var item in array)
+                {
+                    if (item is JsonObject o) any |= TryAdd(o, names, calls);
+                }
+
+                return any;
+            }
+
+            return node is JsonObject obj && TryAdd(obj, names, calls);
+        }
+
+        static bool TryAdd(JsonObject obj, HashSet<string> names, List<ToolCall> calls)
+        {
+            var fn = obj["function"] as JsonObject;
+            var nameNode = obj["name"] ?? fn?["name"];
+            if (nameNode is not JsonValue nv || !nv.TryGetValue<string>(out var name) || !names.Contains(name)) return false;
+
+            var argsNode = obj["arguments"] ?? obj["parameters"] ?? fn?["arguments"] ?? fn?["parameters"];
+            string args = argsNode switch
+            {
+                null => "{}",
+                JsonValue sv when sv.TryGetValue<string>(out var s) => s,
+                _ => argsNode.ToJsonString(),
+            };
+            calls.Add(new ToolCall(ToolCallIds.New(), name, args));
+            return true;
+        }
+
+        static string TrimOneNewline(string s)
+        {
+            if (s.StartsWith('\n')) s = s.Substring(1);
+            if (s.EndsWith('\n')) s = s.Substring(0, s.Length - 1);
+            return s;
+        }
     }
 }
