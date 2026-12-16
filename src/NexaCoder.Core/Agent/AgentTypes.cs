@@ -36,6 +36,9 @@ namespace NexaCoder.Core.Agent
         DoomLoop,
         Cancelled,
         Error,
+
+        /// <summary>The automatic build or test check still failed after build.maxFixAttempts rounds.</summary>
+        CheckFailed,
     }
 
     public sealed record AgentRunResult(string FinalText, int Steps, AgentStopReason Reason);

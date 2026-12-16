@@ -8,7 +8,7 @@ namespace NexaCoder.Cli
     {
         static readonly HashSet<string> Commands = new(StringComparer.OrdinalIgnoreCase)
         {
-            "chat", "run", "ping", "toolcheck", "eval", "init", "help", "version",
+            "chat", "run", "ping", "toolcheck", "eval", "check", "init", "help", "version",
         };
 
         public string Command { get; private set; } = "chat";
@@ -18,6 +18,7 @@ namespace NexaCoder.Cli
         public string? Model { get; private set; }
         public string? BaseUrl { get; private set; }
         public bool Plan { get; private set; }
+        public bool Test { get; private set; }
         public bool Yes { get; private set; }
         public int? MaxSteps { get; private set; }
         public string? Filter { get; private set; }
@@ -39,6 +40,7 @@ namespace NexaCoder.Cli
                     case "--model" or "-m": o.Model = Next(); break;
                     case "--base-url": o.BaseUrl = Next(); break;
                     case "--plan": o.Plan = true; break;
+                    case "--test": o.Test = true; break;
                     case "--yes" or "-y": o.Yes = true; break;
                     case "--max-steps": o.MaxSteps = int.TryParse(Next(), out var n) && n > 0 ? n : throw new ArgumentException("--max-steps needs a positive number."); break;
                     case "--filter": o.Filter = Next(); break;
@@ -75,6 +77,7 @@ Usage:
   nexacoder ping                        check the server: list models, send a short request
   nexacoder toolcheck                   check whether the model makes tool calls correctly
   nexacoder eval [tasks-dir]            run the evaluation tasks (default: evals/tasks)
+  nexacoder check [project] [--test]    show how the build/test tools build this repository and run them once
   nexacoder init                        write a nexacoder.json template in the repository
   nexacoder help | version
 
@@ -84,9 +87,10 @@ Options:
   -m, --model <name>     model name sent to the server
       --base-url <url>   server URL including /v1, e.g. http://127.0.0.1:8080/v1
       --plan             start in plan mode (read-only tools)
-  -y, --yes              approve every edit without asking (deny rules still apply)
+  -y, --yes              approve every edit and command without asking (deny rules still apply)
       --max-steps <n>    tool-loop step limit
-      --filter <text>    eval: only tasks whose name contains <text>
+      --filter <text>    eval: only tasks whose name contains <text>; check --test: only matching tests
+      --test             check: run the tests instead of only building
 
 In a session: /help /plan /build /undo /clear /status /exit
 Environment: NEXACODER_BASE_URL, NEXACODER_MODEL, NEXACODER_API_KEY, NEXACODER_CONTEXT_WINDOW";

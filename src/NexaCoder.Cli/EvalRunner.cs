@@ -47,6 +47,7 @@ namespace NexaCoder.Cli
 
                 var taskConfig = JsonSerializer.Deserialize<NexaConfig>(JsonSerializer.Serialize(config, NexaConfig.JsonOptions), NexaConfig.JsonOptions)!;
                 if (task["maxSteps"] is JsonValue ms && ms.TryGetValue<int>(out var maxSteps)) taskConfig.Agent.MaxSteps = maxSteps;
+                if (task["verify"] is JsonValue verify && verify.TryGetValue<string>(out var verifyMode)) taskConfig.Build.Verify = verifyMode;
 
                 Console.WriteLine($"== {name}");
                 using var app = AppHost.Create(work, taskConfig, prompt: null);

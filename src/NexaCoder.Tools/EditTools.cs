@@ -193,6 +193,9 @@ namespace NexaCoder.Tools
             .Add(new FindSymbolTool(new SymbolIndex()))
             .Add(new EditTool())
             .Add(new ReplaceSymbolTool())
-            .Add(new WriteTool());
+            .Add(new WriteTool())
+            .Add(new BuildTool())
+            .Add(new TestTool())
+            .Add(new RunCommandTool());
     }
 }

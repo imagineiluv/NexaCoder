@@ -34,6 +34,7 @@ namespace NexaCoder.Core.Config
         public LlmOptions Llm { get; set; } = new();
         public AgentOptions Agent { get; set; } = new();
         public ToolLimits Limits { get; set; } = new();
+        public BuildOptions Build { get; set; } = new();
 
         /// <summary>Added after the built-in defaults; the last matching rule wins.</summary>
         public List<PermissionRule> Permissions { get; set; } = new();
@@ -143,6 +144,45 @@ namespace NexaCoder.Core.Config
 
         /// <summary>Code page for files that are not valid UTF-8 (default: the system ANSI code page, e.g. 949).</summary>
         public int? FallbackCodePage { get; set; }
+    }
+
+    /// <summary>How the build, test and run_command tools run, and what is checked automatically.</summary>
+    public sealed class BuildOptions
+    {
+        /// <summary>Solution or project to build and test. Default: the only .sln in the repository, else the only project.</summary>
+        public string? Target { get; set; }
+
+        /// <summary>"auto" (dotnet when every project is SDK-style and a .NET SDK is installed, else MSBuild), "dotnet" or "msbuild".</summary>
+        public string Tool { get; set; } = "auto";
+
+        /// <summary>MSBuild.exe. Default: found with vswhere, then in the usual Visual Studio folders, then on PATH.</summary>
+        public string? MsBuildPath { get; set; }
+
+        /// <summary>vstest.console.exe, used for tests when building with MSBuild. Default: next to Visual Studio.</summary>
+        public string? VsTestPath { get; set; }
+
+        /// <summary>Build configuration such as "Debug" or "Release". Default: the project's default (Debug).</summary>
+        public string? Configuration { get; set; }
+
+        /// <summary>A custom build command run with cmd.exe in the repository root. Replaces the automatic one.</summary>
+        public string? BuildCommand { get; set; }
+
+        /// <summary>A custom test command run with cmd.exe in the repository root. Replaces the automatic one.</summary>
+        public string? TestCommand { get; set; }
+
+        /// <summary>Time limit for one build or test run.</summary>
+        public int TimeoutSeconds { get; set; } = 900;
+
+        /// <summary>Default time limit for run_command (the model may ask for up to TimeoutSeconds).</summary>
+        public int CommandTimeoutSeconds { get; set; } = 120;
+
+        /// <summary>
+        /// Checked automatically when the agent finishes a turn in which it changed code: "build", "test" or "off".
+        /// Failures are sent back to the agent to fix, up to MaxFixAttempts times per turn.
+        /// </summary>
+        public string Verify { get; set; } = "build";
+
+        public int MaxFixAttempts { get; set; } = 3;
     }
 
     public sealed class ToolLimits

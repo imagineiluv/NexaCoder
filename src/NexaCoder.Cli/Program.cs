@@ -39,6 +39,7 @@ namespace NexaCoder.Cli
                     "ping" => await Diagnostics.PingAsync(options),
                     "toolcheck" => await Diagnostics.ToolCheckAsync(options),
                     "eval" => await EvalRunner.RunAsync(options),
+                    "check" => await CheckCommand.RunAsync(options),
                     "run" => await RunOnceAsync(options),
                     _ => await ChatAsync(options),
                 };
@@ -247,7 +248,7 @@ namespace NexaCoder.Cli
                     ui.WriteLine(
                         $"mode {session.Mode}, {session.History.Count} messages, ~{estimated:N0} tokens of history " +
                         $"(context {app.Config.Llm.ContextWindow:N0}), last prompt {session.LastUsage?.PromptTokens.ToString("N0") ?? "?"} tokens, " +
-                        $"{app.Context.Backups.Count} undoable changes. Log: {app.Log.FilePath}",
+                        $"{app.Context.Backups.Count} undoable changes, automatic check: {app.Config.Build.Verify}. Log: {app.Log.FilePath}",
                         ConsoleColor.DarkGray);
                     break;
                 case "/help":
@@ -273,7 +274,8 @@ namespace NexaCoder.Cli
             var usage = app.Agent.Session.LastUsage;
             var parts = new List<string> { $"{result.Steps} step{(result.Steps == 1 ? "" : "s")}" };
             if (usage is not null) parts.Add($"prompt {usage.PromptTokens:N0} / {app.Config.Llm.ContextWindow:N0} tokens");
-            if (result.Reason != AgentStopReason.Completed) parts.Add(result.Reason.ToString().ToLowerInvariant());
+            if (result.Reason == AgentStopReason.CheckFailed) parts.Add("automatic check failed");
+            else if (result.Reason != AgentStopReason.Completed) parts.Add(result.Reason.ToString().ToLowerInvariant());
             ui.WriteLine("[" + string.Join(" | ", parts) + "]", ConsoleColor.DarkGray);
         }
 
@@ -296,10 +298,20 @@ namespace NexaCoder.Cli
     // warn | reject | off: what to do when an edit introduces C# syntax errors
     ""syntaxCheck"": ""warn""
   },
+  ""build"": {
+    // Solution or project for the build/test tools (default: the only .sln). Try it with: nexacoder check
+    ""target"": null,
+    // auto | dotnet | msbuild (MSBuild.exe and vstest.console.exe from Visual Studio, found with vswhere)
+    ""tool"": ""auto"",
+    // build | test | off: checked automatically when the agent finishes after changing code
+    ""verify"": ""build"",
+    ""maxFixAttempts"": 3
+  },
   // Rules are added after the defaults; the last match wins. Effects: allow | ask | deny.
   ""permissions"": [
     // { ""action"": ""edit"", ""path"": ""src/**"", ""effect"": ""allow"" },
-    // { ""action"": ""edit"", ""path"": ""**/*.Designer.cs"", ""effect"": ""deny"" }
+    // { ""action"": ""edit"", ""path"": ""**/*.Designer.cs"", ""effect"": ""deny"" },
+    // { ""action"": ""command"", ""path"": ""git status*"", ""effect"": ""allow"" }
   ]
 }
 ";

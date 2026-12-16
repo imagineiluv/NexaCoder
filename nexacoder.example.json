@@ -44,13 +44,34 @@
     "toolOutputMaxChars": 16000,
     "maxFileBytes": 2000000
   },
-  // Skip every approval prompt (deny rules still apply). Same as --yes.
+  // The build, test and run_command tools. Check the setup without an LLM: nexacoder check [--test]
+  "build": {
+    "target": null,                 // solution or project (default: the only .sln in the root, else the only project)
+    "tool": "auto",                 // "auto": dotnet when every project is SDK-style and a .NET SDK is installed, else MSBuild
+                                    // "dotnet": dotnet build / dotnet test
+                                    // "msbuild": MSBuild.exe + vstest.console.exe from Visual Studio or Build Tools
+    "msBuildPath": null,            // default: found with vswhere, then the usual Visual Studio folders, then PATH
+    "vsTestPath": null,             // default: Common7\IDE\Extensions\TestPlatform\vstest.console.exe in Visual Studio
+    "configuration": null,          // e.g. "Release" (default: the project's default, Debug)
+    "buildCommand": null,           // custom command for cmd.exe, e.g. "build.cmd {configuration}"
+    "testCommand": null,            // custom command; {filter} and {results} (folder for .trx files) are filled in
+    "timeoutSeconds": 900,          // per build or test run
+    "commandTimeoutSeconds": 120,   // default for run_command (the model may ask for up to timeoutSeconds)
+    "verify": "build",              // after a turn that changed code: "build", "test" or "off"
+    "maxFixAttempts": 3             // how often a failing automatic check is sent back to the model per turn
+  },
+  // Skip every approval prompt, for edits and commands (deny rules still apply). Same as --yes.
   "autoApprove": false,
-  // Added after the built-in rules; the last matching rule wins. Actions: read, edit, external_directory.
-  // Built-in: read allow; read .env / *.pem / *.key / *.pfx / *.p12 ask; edit ask; edit .git/** deny; external_directory ask.
+  // Added after the built-in rules; the last matching rule wins.
+  // Actions: read, edit, external_directory, build, test, command.
+  // Built-in: read allow; read .env / *.pem / *.key / *.pfx / *.p12 ask; edit ask; edit .git/** deny;
+  //           external_directory ask; build allow; test allow; command ask.
+  // For "command", path is the command line and * matches any text. Commands with & | < > ^ % always ask.
   "permissions": [
     // { "action": "edit", "path": "src/**", "effect": "allow" },
     // { "action": "edit", "path": "**/*.Designer.cs", "effect": "deny" },
-    // { "action": "read", "path": "secrets/**", "effect": "deny" }
+    // { "action": "read", "path": "secrets/**", "effect": "deny" },
+    // { "action": "command", "path": "git status*", "effect": "allow" },
+    // { "action": "command", "path": "git push*", "effect": "deny" }
   ]
 }

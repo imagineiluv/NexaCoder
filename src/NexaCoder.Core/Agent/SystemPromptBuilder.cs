@@ -22,6 +22,8 @@ namespace NexaCoder.Core.Agent
 - Keep changes minimal and consistent with the surrounding code style, naming and formatting.
 - To rewrite a whole C# method, property, constructor or type, use replace_symbol. For smaller changes use edit with an old_string copied exactly from read output, without the line-number prefix.
 - Check each edit result. If it reports syntax errors, fix them before moving on.
+- After changing code, call build and fix every error your change caused before you finish. If the task touches tested code, run the related tests with test, using filter to run only those.
+- Use run_command only for what the other tools cannot do, such as git or running the program. It runs in cmd.exe and cannot answer prompts.
 - If a tool returns ERROR, read the message and change your call. Do not repeat the same call.
 - Paths are relative to the repository root and use forward slashes.
 - When finished, reply with a short summary of what you changed and anything left to do. Do not paste whole files.
@@ -29,7 +31,7 @@ namespace NexaCoder.Core.Agent
 
         const string PlanSection = @"
 # Mode: PLAN
-You can only read and search; tools that modify files are disabled.
+You can read, search, build and run tests; tools that modify files or run commands are disabled.
 Investigate the code, then reply with a concrete plan: the files and symbols to change, what to change in each, and how to verify it.";
 
         readonly string _root;

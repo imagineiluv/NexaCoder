@@ -91,9 +91,10 @@ namespace NexaCoder.Cli
                 EnsureNewLine();
                 WriteLine("? " + request.Title, ConsoleColor.Yellow);
                 if (request.Preview is not null) PrintDiff(request.Preview);
+                var always = request.Action == PermissionEngine.CommandAction ? "[a]lways this command" : $"[a]lways {request.Action} this session";
                 while (true)
                 {
-                    Write("  Allow? [y]es / [a]lways this session / [n]o: ", ConsoleColor.Yellow);
+                    Write($"  Allow? [y]es / {always} / [n]o: ", ConsoleColor.Yellow);
                     var answer = Console.ReadLine();
                     _atLineStart = true;
                     if (answer is null) return Task.FromResult(new ApprovalDecision(ApprovalAnswer.No));

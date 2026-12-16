@@ -6,6 +6,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
+using NexaCoder.Core.Build;
 using NexaCoder.Core.Config;
 using NexaCoder.Core.Llm;
 using NexaCoder.Core.Tools;
@@ -26,6 +27,7 @@ namespace NexaCoder.Core.Agent
         readonly ToolContext _context;
         readonly SystemPromptBuilder _prompt;
         readonly TranscriptLog? _log;
+        bool _autoCheckOff;
 
         public CodingAgent(ILlmClient llm, ToolRegistry tools, ToolContext context, SystemPromptBuilder prompt, AgentSession? session = null, TranscriptLog? log = null)
         {
@@ -48,6 +50,7 @@ namespace NexaCoder.Core.Agent
             Append(ChatMessage.User(input));
             var signatures = new List<string>();
             int blockedRepeats = 0;
+            int fixRounds = 0;
             bool overflowRetried = false;
             int maxSteps = Math.Max(1, Config.Agent.MaxSteps);
 
@@ -98,7 +101,27 @@ namespace NexaCoder.Core.Agent
                         observer.OnNotice("The reply hit the output limit (llm.maxOutputTokens) and may be incomplete.");
                     }
 
-                    return new AgentRunResult(response.Content, step, AgentStopReason.Completed);
+                    string? failure;
+                    try
+                    {
+                        failure = await AutoCheckAsync(observer, cancellationToken);
+                    }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    {
+                        return new AgentRunResult(response.Content, step, AgentStopReason.Cancelled);
+                    }
+
+                    if (failure is null) return new AgentRunResult(response.Content, step, AgentStopReason.Completed);
+                    if (fixRounds >= Math.Max(0, Config.Build.MaxFixAttempts))
+                    {
+                        observer.OnNotice($"The automatic check still fails after {fixRounds} fix attempt(s) (build.maxFixAttempts).");
+                        return new AgentRunResult(response.Content, step, AgentStopReason.CheckFailed);
+                    }
+
+                    // Send the failure back as the next user message; the model fixes it in the same turn.
+                    fixRounds++;
+                    Append(ChatMessage.User(failure));
+                    continue;
                 }
 
                 for (int i = 0; i < response.ToolCalls.Count; i++)
@@ -250,6 +273,85 @@ namespace NexaCoder.Core.Agent
 
             observer.OnToolResult(call, result);
             return result;
+        }
+
+        /// <summary>
+        /// After a turn that changed build inputs (source, project or resource files) and was not built since, runs
+        /// the build (or the tests, per build.verify) like the model would. Returns a message for the model when the
+        /// check fails because of the code, or null when it passed or could not run (the user gets a notice).
+        /// </summary>
+        async Task<string?> AutoCheckAsync(IAgentObserver observer, CancellationToken cancellationToken)
+        {
+            if (Session.Mode != AgentMode.Build || _autoCheckOff) return null;
+            var mode = (Config.Build.Verify ?? "").Trim().ToLowerInvariant();
+            bool test = mode == "test";
+            if (!test && mode != "build") return null;
+
+            var state = _context.Verification;
+            var changed = _context.Backups.ChangedSince(test ? state.TestedVersion : state.BuiltVersion);
+            if (!changed.Any(VerificationState.IsBuildInput)) return null;
+            var tool = _tools.Find(test ? "test" : "build");
+            if (tool is null) return null;
+
+            var args = new ToolArgs(new JsonObject { ["automatic"] = true });
+            var call = new ToolCall("auto-check-" + ToolCallIds.New(), tool.Name, args.Raw.ToJsonString());
+            var before = state.LastReport;
+            observer.OnToolCall(call, SafeSummary(tool, args));
+            ToolResult result;
+            try
+            {
+                result = await tool.ExecuteAsync(args, _context, cancellationToken);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                result = ToolResult.Error($"{tool.Name} failed: {ex.Message}");
+            }
+
+            var report = state.LastReport;
+            bool ran = report is not null && !ReferenceEquals(report, before);
+
+            // When nothing could be checked, the notice below says so; do not also show the result as an error.
+            if (!ran || report!.Outcome != CheckOutcome.Unavailable) observer.OnToolResult(call, result);
+            if (!ran)
+            {
+                // Refused by the user or a rule, or the tool failed before running: do not ask again this session.
+                _autoCheckOff = true;
+                observer.OnNotice("The automatic check did not run, and is off for this session: " + FirstLine(result.Output));
+                return null;
+            }
+
+            switch (report!.Outcome)
+            {
+                case CheckOutcome.Passed:
+                    return null;
+                case CheckOutcome.Unavailable:
+                    if (report.ProblemIsPermanent) _autoCheckOff = true;
+                    observer.OnNotice("Automatic check skipped: " + FirstLine(report.Text) + (report.ProblemIsPermanent ? " (off for this session)" : ""));
+                    return null;
+            }
+
+            if (report.OnlySetupErrors && !changed.Any(VerificationState.IsProjectFile))
+            {
+                observer.OnNotice("The build fails because of the build setup (NuGet packages, .NET SDK or MSBuild), not because of the code. Fix the setup and build again.");
+                return null;
+            }
+
+            var text = report.Text;
+            int max = Math.Max(1000, Config.Limits.ToolOutputMaxChars);
+            if (text.Length > max) text = text.Substring(0, max) + "\n...[truncated]";
+            return $"[automatic check] You changed code, so the {(test ? "tests" : "build")} ran automatically and failed:\n{text}\n\n" +
+                   "Fix the problems your change caused, then reply again. If a problem was there before your change and is " +
+                   "unrelated to the task, leave it and say so in your reply.";
+        }
+
+        static string FirstLine(string text)
+        {
+            var line = text.Split('\n')[0].Trim();
+            return line.Length > 200 ? line.Substring(0, 200) + "..." : line;
         }
 
         static string SafeSummary(ITool tool, ToolArgs args)

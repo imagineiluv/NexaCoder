@@ -1,7 +1,9 @@
 ﻿using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using NexaCoder.Core.Files;
@@ -15,7 +17,10 @@ namespace NexaCoder.Core.Permissions
         Deny,
     }
 
-    /// <summary>A rule matches an action (read, edit, external_directory) and a resource path, both as globs.</summary>
+    /// <summary>
+    /// A rule matches an action (read, edit, external_directory, build, test, command) and a resource as globs.
+    /// For "command" the resource is the command line and "*" matches any text, e.g. "git status*".
+    /// </summary>
     public sealed class PermissionRule
     {
         public PermissionRule() { }
@@ -56,10 +61,14 @@ namespace NexaCoder.Core.Permissions
 
     /// <summary>
     /// Evaluates rules in order (last match wins, default ask). "Always" answers allow the action for the rest
-    /// of the session but never override a deny rule.
+    /// of the session (for commands: that exact command line) but never override a deny rule.
     /// </summary>
     public sealed class PermissionEngine
     {
+        public const string CommandAction = "command";
+
+        static readonly ConcurrentDictionary<string, Regex> CommandPatterns = new(StringComparer.OrdinalIgnoreCase);
+
         readonly List<PermissionRule> _rules;
         readonly HashSet<string> _alwaysAllowed = new(StringComparer.OrdinalIgnoreCase);
         readonly IApprovalPrompt? _prompt;
@@ -82,16 +91,23 @@ namespace NexaCoder.Core.Permissions
             new("edit", "**", PermissionEffect.Ask),
             new("edit", "**/.git/**", PermissionEffect.Deny),
             new("external_directory", "**", PermissionEffect.Ask),
+            new("build", "**", PermissionEffect.Allow),
+            new("test", "**", PermissionEffect.Allow),
         };
 
         public PermissionEffect Evaluate(string action, string resource)
         {
+            bool isCommand = action.Equals(CommandAction, StringComparison.OrdinalIgnoreCase);
             var effect = PermissionEffect.Ask;
             foreach (var rule in _rules)
             {
-                if (Glob.IsMatch(rule.Action, action) && Glob.IsMatch(rule.Path, resource)) effect = rule.Effect;
+                if (!Glob.IsMatch(rule.Action, action)) continue;
+                if (isCommand ? CommandMatches(rule.Path, resource) : Glob.IsMatch(rule.Path, resource)) effect = rule.Effect;
             }
 
+            // An allow rule such as "git *" must not also allow "git status & del ...": chained or redirected
+            // commands are asked about unless a rule denies them.
+            if (isCommand && effect == PermissionEffect.Allow && HasShellOperators(resource)) effect = PermissionEffect.Ask;
             return effect;
         }
 
@@ -99,14 +115,15 @@ namespace NexaCoder.Core.Permissions
         {
             var effect = Evaluate(request.Action, request.Resource);
             if (effect == PermissionEffect.Deny) return PermissionResult.Refused($"{request.Action} of {request.Resource} is blocked by a permission rule.");
-            if (effect == PermissionEffect.Allow || AutoApprove || _alwaysAllowed.Contains(request.Action)) return PermissionResult.Granted;
+            var alwaysKey = AlwaysKey(request);
+            if (effect == PermissionEffect.Allow || AutoApprove || _alwaysAllowed.Contains(alwaysKey)) return PermissionResult.Granted;
             if (_prompt is null) return PermissionResult.Refused($"{request.Action} of {request.Resource} needs approval, but nobody can be asked (use a permission rule or autoApprove).");
 
             var decision = await _prompt.AskAsync(request, cancellationToken);
             switch (decision.Answer)
             {
                 case ApprovalAnswer.Always:
-                    _alwaysAllowed.Add(request.Action);
+                    _alwaysAllowed.Add(alwaysKey);
                     return PermissionResult.Granted;
                 case ApprovalAnswer.Yes:
                     return PermissionResult.Granted;
@@ -115,6 +132,35 @@ namespace NexaCoder.Core.Permissions
                     if (decision.Feedback is { } feedback && feedback.Trim().Length > 0) reason += " User feedback: " + feedback.Trim();
                     return PermissionResult.Refused(reason);
             }
+        }
+
+        /// <summary>"Always" covers an action, except for commands, where it covers only that command line.</summary>
+        static string AlwaysKey(PermissionRequest request) =>
+            request.Action.Equals(CommandAction, StringComparison.OrdinalIgnoreCase)
+                ? CommandAction + "\u0000" + request.Resource.Trim()
+                : request.Action;
+
+        /// <summary>Matches a command line against a pattern in which "*" stands for any text.</summary>
+        public static bool CommandMatches(string pattern, string command)
+        {
+            var regex = CommandPatterns.GetOrAdd(pattern.Trim(), p => new Regex(
+                "^" + Regex.Escape(p).Replace("\\*", ".*").Replace("\\?", ".") + "$",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Singleline));
+            return regex.IsMatch(command.Trim());
+        }
+
+        /// <summary>True when a cmd.exe or sh command line chains, pipes or redirects outside quotes.</summary>
+        public static bool HasShellOperators(string command)
+        {
+            bool quoted = false;
+            foreach (var c in command)
+            {
+                if (c == '"') quoted = !quoted;
+                else if (!quoted && (c is '&' or '|' or '<' or '>' or '^' or ';' or '`' or '\n' or '\r')) return true;
+                else if (c == '%' || c == '$') return true;
+            }
+
+            return false;
         }
     }
 }

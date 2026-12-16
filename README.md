@@ -15,6 +15,10 @@
   - 공백이나 들여쓰기가 조금 달라도 매칭하고, 실패하면 가장 비슷한 위치를 알려줍니다.
   - CRLF, BOM, CP949 인코딩을 그대로 유지합니다.
   - diff를 보여주고 승인을 받은 뒤 적용하며, `/undo`로 되돌릴 수 있습니다.
+- **빌드·테스트와 자동 수정**:
+  - `build`, `test` 도구가 dotnet 또는 Visual Studio의 MSBuild로 빌드하고, 오류를 `파일(줄,열)`과 해당 소스 줄로 요약합니다.
+  - 에이전트가 코드를 고치고 빌드하지 않은 채 끝내면 자동으로 빌드하고, 실패하면 오류를 돌려줘 같은 턴에서 고치게 합니다.
+  - `run_command`로 git 같은 명령을 실행합니다. 명령마다 승인을 받습니다.
 - **권한 규칙**: 경로마다 allow/ask/deny를 지정합니다. `.env`와 키 파일 읽기는 확인을 받고, `.git` 수정은 차단합니다.
 - **작은 모델 대응**:
   - 같은 호출을 반복하면 막습니다.
@@ -80,21 +84,50 @@ nexacoder ping        # 서버 연결과 속도 확인
 nexacoder toolcheck   # 모델의 tool calling 지원 확인, native/text 모드 추천
 nexacoder             # 대화 모드: /plan /build /undo /clear /status /exit
 nexacoder run "OrderService.Submit에 null 체크 추가해줘"
+nexacoder check       # LLM 없이 빌드 설정 확인: 어떤 도구로 무엇을 빌드하는지 보여주고 한 번 빌드
+nexacoder check --test --filter OrderTests   # 테스트까지 실행
 nexacoder eval        # evals/tasks 로 모델과 설정 비교
 ```
 
 Windows PowerShell 5.1은 파이프 출력 인코딩(`$OutputEncoding`)이 기본값 ASCII라서, 파이프로 프롬프트를 넘기면(`"..." | nexacoder run`) 한글이 `?`로 바뀝니다. 프롬프트는 인자로 넘기거나, 먼저 `$OutputEncoding = [Text.UTF8Encoding]::new($false)`를 실행하세요.
 
+## 빌드·테스트와 자동 수정
+새 PC나 새 저장소에서는 먼저 `nexacoder check`(테스트까지 보려면 `--test`)로 빌드가 되는지 확인하세요. 에이전트가 보는 결과를 그대로 출력합니다.
+
+**무엇을 빌드하나**: 저장소 루트의 `.sln`이 하나면 그것을, 없으면 하나뿐인 프로젝트를 빌드합니다. 여러 개면 `build.target`을 지정하세요. 에이전트는 `project` 인자로 프로젝트 하나만 빌드할 수도 있습니다.
+
+**어떤 도구로 빌드하나** (`build.tool`, 기본 `auto`):
+- 모든 프로젝트가 SDK 형식(`<Project Sdk="...">`)이고 .NET SDK가 설치돼 있으면 `dotnet build` / `dotnet test`를 씁니다.
+- 예전 형식 프로젝트(.NET Framework, `packages.config`)가 있으면 Visual Studio 2017/2019/2022 또는 Build Tools의 `MSBuild.exe`로 빌드합니다. vswhere로 찾고, 못 찾으면 `build.msbuildPath`를 지정하세요. `packages.config` 패키지도 복원합니다(MSBuild 16.5 이상, 즉 VS 2019 16.5 이상).
+- MSBuild로 빌드할 때 테스트는 Visual Studio의 `vstest.console.exe`로 실행합니다(MSTest, NUnit, xUnit). 테스트 어셈블리는 프로젝트의 `OutputPath`에서 찾습니다.
+- 다른 방식이 필요하면 `build.buildCommand`, `build.testCommand`에 명령을 직접 적으세요. cmd.exe로 실행하고, `{configuration}`, `{filter}`, `{results}`(TRX 결과 폴더)를 바꿔 넣습니다.
+- 컴파일러 메시지는 영어로 받습니다(`VSLANG=1033`, `DOTNET_CLI_UI_LANGUAGE=en`). 모델이 영어 메시지를 가장 잘 이해하기 때문입니다.
+
+**자동 확인** (`build.verify`, 기본 `build`):
+- 에이전트가 소스·프로젝트 파일을 고치고 빌드하지 않은 채 답을 끝내면 NexaCoder가 빌드합니다.
+- 실패하면 오류 목록을 에이전트에게 돌려주고, 에이전트는 같은 턴에서 고칩니다. 최대 `build.maxFixAttempts`(기본 3)번 반복합니다.
+- 원래 있던 오류라면 에이전트가 그렇게 답하고 끝낼 수 있습니다.
+- NuGet 복원 실패처럼 빌드 환경 문제는 에이전트가 아니라 사용자에게 알립니다. 솔루션이나 빌드 도구가 없으면 한 번 알리고 그 세션에서는 끕니다.
+- `"test"`로 두면 테스트까지 실행하고, `"off"`로 두면 끕니다.
+
+**권한**:
+- `build`와 `test`는 기본으로 허용됩니다.
+- `run_command`는 매번 승인을 받습니다. "always"는 그 명령줄에만 적용됩니다.
+- 규칙으로 허용할 수 있습니다: `{ "action": "command", "path": "git status*", "effect": "allow" }`. `*`는 아무 글자와 맞습니다.
+- `&`, `|`, `>`, `<`, `^`, `%` 등이 들어간 명령(연결, 파이프, 리디렉션, 변수)은 허용 규칙이 있어도 승인을 받습니다.
+- `-y`(`autoApprove`)는 명령도 승인 없이 실행합니다.
+
 ## 구조
 - `src/NexaCoder.Core`: LLM 클라이언트, 에이전트 루프, 권한, 파일 처리, 설정
-- `src/NexaCoder.Tools`: read/glob/grep/outline/find_symbol/edit/replace_symbol/write, Roslyn
+  - `Build/`: 프로세스 실행, dotnet/MSBuild/vstest 찾기, 빌드 출력과 TRX 결과 해석
+- `src/NexaCoder.Tools`: read/glob/grep/outline/find_symbol/edit/replace_symbol/write/build/test/run_command, Roslyn
 - `src/NexaCoder.Cli`: 콘솔 UI와 명령 (실행 파일 `nexacoder`)
 - `tests/NexaCoder.Tests`: xUnit 테스트
 - `evals/tasks`: 모델 평가용 작업
 
 ## 다음 단계
-1. build/test 실행 도구와 자동 수정 모드
-2. 세션 재개와 요약 압축
+1. 세션 재개와 요약 압축
+2. `/undo` 개선
 3. 의미 분석 기반 참조 찾기(MSBuildWorkspace), 다른 언어, MCP
 
 ## 라이선스

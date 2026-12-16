@@ -33,16 +33,36 @@ namespace NexaCoder.Core.Files
         }
     }
 
-    /// <summary>Copies files before they are modified so changes can be undone (most recent first).</summary>
+    /// <summary>
+    /// Copies files before they are modified so changes can be undone (most recent first), and keeps a journal of
+    /// every change so the agent can tell which files changed since a given point (for example since the last build).
+    /// </summary>
     public sealed class BackupStore
     {
         readonly string _directory;
         readonly Stack<(string Target, string? Backup)> _entries = new();
+        readonly List<(int Version, string Path)> _journal = new();
         int _sequence;
 
         public BackupStore(string directory) => _directory = directory;
 
         public int Count => _entries.Count;
+
+        /// <summary>Increases with every change and every undo.</summary>
+        public int Version { get; private set; }
+
+        /// <summary>Files changed (or restored by undo) after the given version, without duplicates.</summary>
+        public IReadOnlyList<string> ChangedSince(int version)
+        {
+            var seen = new HashSet<string>(PathUtil.Comparer);
+            var result = new List<string>();
+            foreach (var (v, path) in _journal)
+            {
+                if (v > version && seen.Add(path)) result.Add(path);
+            }
+
+            return result;
+        }
 
         public void Save(string fullPath)
         {
@@ -55,6 +75,7 @@ namespace NexaCoder.Core.Files
             }
 
             _entries.Push((fullPath, backup));
+            _journal.Add((++Version, fullPath));
         }
 
         /// <summary>Restores the most recently changed file (or deletes it if the agent created it).</summary>
@@ -71,6 +92,7 @@ namespace NexaCoder.Core.Files
                 File.Copy(entry.Backup, entry.Target, overwrite: true);
             }
 
+            _journal.Add((++Version, entry.Target));
             return entry.Target;
         }
     }

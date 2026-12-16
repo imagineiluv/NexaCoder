@@ -1,0 +1,177 @@
+﻿using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Text.Json.Nodes;
+using System.Threading;
+using System.Threading.Tasks;
+using NexaCoder.Core.Build;
+using NexaCoder.Core.Files;
+using NexaCoder.Core.Permissions;
+using NexaCoder.Core.Tools;
+
+namespace NexaCoder.Tools
+{
+    /// <summary>Shared code for build and test: plan, ask permission, run, remember the result.</summary>
+    internal static class CheckToolRunner
+    {
+        /// <summary>Argument the agent passes when it runs the check itself after a turn (only changes the label).</summary>
+        public const string AutomaticFlag = "automatic";
+
+        public static async Task<ToolResult> RunAsync(bool test, ToolArgs args, ToolContext context, CancellationToken cancellationToken)
+        {
+            var runner = new BuildRunner(context.Root, context.Config.Build, context.Walker);
+            var job = await runner.PlanAsync(test, args.GetString("project"), test ? args.GetString("filter") : null, cancellationToken);
+            int version = context.Backups.Version;
+            if (job.Problem is null)
+            {
+                var resource = job.Target is null ? job.Display : context.Display(job.Target.FullPath);
+                var permission = await context.Permissions.RequestAsync(
+                    new PermissionRequest(test ? "test" : "build", resource, "Run " + job.Display, null), cancellationToken);
+                if (!permission.Allowed) return ToolResult.Error(permission.Reason ?? "Not allowed.");
+            }
+
+            var changed = context.Backups.ChangedSince(0);
+            var report = await runner.RunAsync(job, changed, cancellationToken);
+            context.Verification.Record(job, report, version);
+            return new ToolResult(report.Text, report.Outcome != CheckOutcome.Passed);
+        }
+
+        public static string Summarize(string verb, ToolArgs args)
+        {
+            var project = args.GetString("project");
+            var filter = args.GetString("filter");
+            var sb = new StringBuilder(verb);
+            if (project is { Length: > 0 }) sb.Append(' ').Append(project);
+            if (filter is { Length: > 0 }) sb.Append(" [").Append(filter).Append(']');
+            if (args.GetBool(AutomaticFlag)) sb.Append(" (automatic check)");
+            return sb.ToString();
+        }
+    }
+
+    public sealed class BuildTool : ITool
+    {
+        public string Name => "build";
+
+        public string Description =>
+            "Build the solution (or one project) and list compiler errors with file(line,col) and the source line. " +
+            "Run it after changing code and fix every error your change caused, then build again.";
+
+        /// <summary>It writes only build output (bin, obj), not source files, so it is allowed in plan mode.</summary>
+        public bool IsReadOnly => true;
+
+        public JsonObject Parameters { get; } = Schema.Object(
+            ("project", Schema.String("Solution or project file to build. Default: the repository's solution."), false));
+
+        public string Summarize(ToolArgs args) => CheckToolRunner.Summarize("build", args);
+
+        public Task<ToolResult> ExecuteAsync(ToolArgs args, ToolContext context, CancellationToken cancellationToken) =>
+            CheckToolRunner.RunAsync(test: false, args, context, cancellationToken);
+    }
+
+    public sealed class TestTool : ITool
+    {
+        public string Name => "test";
+
+        public string Description =>
+            "Build and run the unit tests, then list failing tests with their messages and file:line locations. " +
+            "Use filter to run only the tests related to your change.";
+
+        public bool IsReadOnly => true;
+
+        public JsonObject Parameters { get; } = Schema.Object(
+            ("filter", Schema.String("Part of the test names to run, e.g. \"OrderServiceTests\" or \"OrderServiceTests.Submit\" (or a dotnet test filter expression). Default: all tests."), false),
+            ("project", Schema.String("Test project or solution. Default: the repository's solution."), false));
+
+        public string Summarize(ToolArgs args) => CheckToolRunner.Summarize("test", args);
+
+        public Task<ToolResult> ExecuteAsync(ToolArgs args, ToolContext context, CancellationToken cancellationToken) =>
+            CheckToolRunner.RunAsync(test: true, args, context, cancellationToken);
+    }
+
+    public sealed class RunCommandTool : ITool
+    {
+        const int HeadLines = 40;
+
+        public string Name => "run_command";
+
+        public string Description =>
+            "Run a command line with cmd.exe in the repository (git, the program you are working on, dotnet or msbuild with special options...). " +
+            "Use build and test for building and testing, and read, grep and glob for files. The user approves each command. " +
+            "Commands cannot read input; interactive programs get end-of-file.";
+
+        public bool IsReadOnly => false;
+
+        public JsonObject Parameters { get; } = Schema.Object(
+            ("command", Schema.String("The command line, e.g. \"git diff --stat\"."), true),
+            ("workdir", Schema.String("Folder to run in, relative to the repository root. Default: the root."), false),
+            ("timeout_seconds", Schema.Integer("Time limit in seconds (default 120)."), false));
+
+        public string Summarize(ToolArgs args) => "run " + args.GetString("command");
+
+        public async Task<ToolResult> ExecuteAsync(ToolArgs args, ToolContext context, CancellationToken cancellationToken)
+        {
+            var command = args.RequireString("command").Trim();
+            if (command.IndexOf('\n') >= 0) return ToolResult.Error("Give one command line. Chain commands with && if they depend on each other.");
+
+            var workdir = context.ResolvePath(args.GetString("workdir"));
+            if (!Directory.Exists(workdir)) return ToolResult.Error($"workdir {context.Display(workdir)} is not an existing folder.");
+            if (!context.IsInsideRoot(workdir))
+            {
+                var external = await context.Permissions.RequestAsync(
+                    new PermissionRequest("external_directory", PathUtil.ToSlash(workdir), $"Run a command outside the repository: {workdir}", null),
+                    cancellationToken);
+                if (!external.Allowed) return ToolResult.Error(external.Reason ?? "Not allowed.");
+            }
+
+            var where = PathUtil.Comparer.Equals(workdir, context.Root) ? "" : $" (in {context.Display(workdir)})";
+            var permission = await context.Permissions.RequestAsync(
+                new PermissionRequest(PermissionEngine.CommandAction, command, $"Run: {command}{where}", null), cancellationToken);
+            if (!permission.Allowed) return ToolResult.Error(permission.Reason ?? "Not allowed.");
+
+            var build = context.Config.Build;
+            int maxSeconds = Math.Max(10, build.TimeoutSeconds);
+            int seconds = Math.Min(maxSeconds, Math.Max(1, args.GetInt("timeout_seconds") ?? build.CommandTimeoutSeconds));
+            var result = await ProcessRunner.RunShellAsync(command, workdir, TimeSpan.FromSeconds(seconds), cancellationToken);
+
+            var sb = new StringBuilder();
+            sb.Append(result.TimedOut
+                ? $"Timed out after {seconds}s and was stopped. Pass a larger timeout_seconds (up to {maxSeconds}) if it needs longer."
+                : $"Exit code {result.ExitCode}").Append(' ')
+              .Append('(').Append(result.Duration.TotalSeconds.ToString("0.0", CultureInfo.InvariantCulture)).Append("s).\n");
+            AppendOutput(sb, result.Lines, Math.Max(2000, context.Limits.ToolOutputMaxChars - 500));
+            return new ToolResult(sb.ToString().TrimEnd(), result.TimedOut || result.ExitCode != 0);
+        }
+
+        /// <summary>Keeps the start and, above all, the end of long output (errors and summaries come last).</summary>
+        static void AppendOutput(StringBuilder sb, IReadOnlyList<string> lines, int maxChars)
+        {
+            var nonEmpty = lines.Count > 0 && lines.Any(l => l.Trim().Length > 0);
+            if (!nonEmpty)
+            {
+                sb.Append("(no output)");
+                return;
+            }
+
+            int total = lines.Sum(l => l.Length + 1);
+            if (total <= maxChars)
+            {
+                foreach (var line in lines) sb.Append(line).Append('\n');
+                return;
+            }
+
+            int headChars = maxChars / 4;
+            int head = 0, used = 0;
+            while (head < lines.Count && head < HeadLines && used + lines[head].Length + 1 <= headChars) used += lines[head++].Length + 1;
+
+            int tail = lines.Count, tailUsed = 0;
+            while (tail > head && tailUsed + lines[tail - 1].Length + 1 <= maxChars - used) tailUsed += lines[--tail].Length + 1;
+
+            for (int i = 0; i < head; i++) sb.Append(lines[i]).Append('\n');
+            sb.Append($"... [{tail - head} lines omitted] ...\n");
+            for (int i = tail; i < lines.Count; i++) sb.Append(lines[i]).Append('\n');
+        }
+    }
+}

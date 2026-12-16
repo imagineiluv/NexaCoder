@@ -6,6 +6,7 @@ using System.Linq;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
+using NexaCoder.Core.Build;
 using NexaCoder.Core.Config;
 using NexaCoder.Core.Files;
 using NexaCoder.Core.Llm;
@@ -149,6 +150,9 @@ namespace NexaCoder.Core.Tools
         public BackupStore Backups { get; init; } = null!;
         public FileWalker Walker { get; init; } = null!;
 
+        /// <summary>When the repository was last built or tested, for the automatic check after a turn.</summary>
+        public VerificationState Verification { get; } = new();
+
         public ToolLimits Limits => Config.Limits;
 
         /// <summary>
@@ -208,6 +212,10 @@ namespace NexaCoder.Core.Tools
             ["write_file"] = "write", ["create_file"] = "write",
             ["edit_file"] = "edit", ["str_replace"] = "edit", ["replace"] = "edit", ["replace_in_file"] = "edit",
             ["file_outline"] = "outline", ["symbols"] = "outline", ["find_definition"] = "find_symbol",
+            ["compile"] = "build", ["dotnet_build"] = "build", ["msbuild"] = "build",
+            ["run_tests"] = "test", ["dotnet_test"] = "test", ["tests"] = "test",
+            ["bash"] = "run_command", ["shell"] = "run_command", ["cmd"] = "run_command", ["execute_command"] = "run_command",
+            ["run_shell_command"] = "run_command", ["run_terminal_cmd"] = "run_command", ["exec"] = "run_command",
         };
 
         readonly List<ITool> _tools = new();

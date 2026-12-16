@@ -1,0 +1,260 @@
+﻿using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text.Json.Nodes;
+using System.Threading;
+using System.Threading.Tasks;
+using NexaCoder.Core.Agent;
+using NexaCoder.Core.Build;
+using NexaCoder.Core.Config;
+using NexaCoder.Core.Llm;
+using NexaCoder.Core.Tools;
+using NexaCoder.Tools;
+using Xunit;
+
+namespace NexaCoder.Tests
+{
+    public class AutoCheckTests
+    {
+        /// <summary>Stands in for the build tool: returns scripted outcomes and records them like the real one.</summary>
+        sealed class FakeBuildTool : ITool
+        {
+            readonly Queue<(CheckOutcome Outcome, bool Permanent, bool SetupOnly)> _outcomes = new();
+
+            public int Runs { get; private set; }
+            public List<bool> AutomaticRuns { get; } = new();
+
+            public FakeBuildTool Then(CheckOutcome outcome, bool permanent = false, bool setupOnly = false)
+            {
+                _outcomes.Enqueue((outcome, permanent, setupOnly));
+                return this;
+            }
+
+            public string Name => "build";
+            public string Description => "fake build";
+            public JsonObject Parameters { get; } = Schema.Object();
+            public bool IsReadOnly => true;
+            public string Summarize(ToolArgs args) => "build";
+
+            public Task<ToolResult> ExecuteAsync(ToolArgs args, ToolContext context, CancellationToken cancellationToken)
+            {
+                Runs++;
+                AutomaticRuns.Add(args.GetBool("automatic"));
+                var (outcome, permanent, setupOnly) = _outcomes.Count > 0 ? _outcomes.Dequeue() : (CheckOutcome.Passed, false, false);
+                var text = outcome switch
+                {
+                    CheckOutcome.Passed => "Build succeeded: fake (0.1s). 0 errors, 0 warnings.",
+                    CheckOutcome.Failed => "Build FAILED: fake (0.1s). 1 error, 0 warnings.\nsrc/Calc.cs(1,20): error CS0103: The name 'c' does not exist in the current context",
+                    _ => "No solution or project file in the repository, so there is nothing to build.",
+                };
+                var job = new CheckJob { IsDefaultTarget = outcome != CheckOutcome.Unavailable || !permanent, Display = "fake" };
+                var report = new CheckReport(outcome, text) { ProblemIsPermanent = permanent, OnlySetupErrors = setupOnly };
+                context.Verification.Record(job, report, context.Backups.Version);
+                return Task.FromResult(new ToolResult(text, outcome != CheckOutcome.Passed));
+            }
+        }
+
+        sealed class Recorder : NullAgentObserver
+        {
+            public List<string> Notices { get; } = new();
+            public List<string> Calls { get; } = new();
+            public override void OnNotice(string message) => Notices.Add(message);
+            public override void OnToolCall(ToolCall call, string summary) => Calls.Add(summary);
+        }
+
+        static CodingAgent CreateAgent(TempRepo repo, ILlmClient llm, FakeBuildTool build, NexaConfig? config = null)
+        {
+            config ??= new NexaConfig();
+            var context = repo.Context(config: config);
+            var tools = new ToolRegistry().Add(new ReadTool()).Add(new EditTool()).Add(new WriteTool()).Add(build);
+            var prompt = new SystemPromptBuilder(repo.Root, config, "");
+            return new CodingAgent(llm, tools, context, prompt);
+        }
+
+        static TempRepo RepoWithCalc()
+        {
+            var repo = new TempRepo();
+            repo.Write("src/Calc.cs", "class Calc { int Add(int a, int b) => a + b; }\n");
+            repo.Write("README.md", "# Calc\n");
+            return repo;
+        }
+
+        [Fact]
+        public async Task A_failing_build_after_an_edit_is_sent_back_until_it_is_fixed()
+        {
+            using var repo = RepoWithCalc();
+            var build = new FakeBuildTool().Then(CheckOutcome.Failed).Then(CheckOutcome.Passed);
+            var llm = new ScriptedLlm()
+                .ThenCall("read", new { path = "src/Calc.cs" })
+                .ThenCall("edit", new { path = "src/Calc.cs", old_string = "a + b", new_string = "a + c" })
+                .ThenAnswer("Done.")
+                .ThenCall("edit", new { path = "src/Calc.cs", old_string = "a + c", new_string = "a + b + 0" })
+                .ThenAnswer("Fixed the build error.");
+            var agent = CreateAgent(repo, llm, build);
+            var observer = new Recorder();
+
+            var result = await agent.RunAsync("change Add", observer, CancellationToken.None);
+
+            Assert.Equal(AgentStopReason.Completed, result.Reason);
+            Assert.Equal("Fixed the build error.", result.FinalText);
+            Assert.Equal(2, build.Runs);
+            Assert.All(build.AutomaticRuns, Assert.True);
+            Assert.Equal(2, observer.Calls.Count(c => c == "build"));
+
+            var feedback = llm.Requests[3].Messages.Last();
+            Assert.Equal(Roles.User, feedback.Role);
+            Assert.StartsWith("[automatic check] You changed code, so the build ran automatically and failed:", feedback.Content);
+            Assert.Contains("src/Calc.cs(1,20): error CS0103", feedback.Content);
+        }
+
+        [Fact]
+        public async Task No_check_without_changes_to_build_inputs()
+        {
+            using var repo = RepoWithCalc();
+            var build = new FakeBuildTool();
+            var llm = new ScriptedLlm()
+                .ThenAnswer("Add returns the sum.")
+                .ThenCall("read", new { path = "README.md" })
+                .ThenCall("edit", new { path = "README.md", old_string = "# Calc", new_string = "# Calculator" })
+                .ThenAnswer("Renamed the heading.");
+            var agent = CreateAgent(repo, llm, build);
+
+            await agent.RunAsync("what does Add do?", NullAgentObserver.Instance, CancellationToken.None);
+            var result = await agent.RunAsync("rename the README heading", NullAgentObserver.Instance, CancellationToken.None);
+
+            Assert.Equal(AgentStopReason.Completed, result.Reason);
+            Assert.Equal(0, build.Runs);
+        }
+
+        [Fact]
+        public async Task A_build_the_model_ran_itself_counts_as_the_check()
+        {
+            using var repo = RepoWithCalc();
+            var build = new FakeBuildTool().Then(CheckOutcome.Passed);
+            var llm = new ScriptedLlm()
+                .ThenCall("read", new { path = "src/Calc.cs" })
+                .ThenCall("edit", new { path = "src/Calc.cs", old_string = "int Add", new_string = "public int Add" })
+                .ThenCall("build", new { })
+                .ThenAnswer("Made Add public; the build passes.");
+            var agent = CreateAgent(repo, llm, build);
+
+            var result = await agent.RunAsync("make Add public", NullAgentObserver.Instance, CancellationToken.None);
+
+            Assert.Equal(AgentStopReason.Completed, result.Reason);
+            Assert.Equal(1, build.Runs);
+            Assert.False(build.AutomaticRuns.Single());
+        }
+
+        [Fact]
+        public async Task Gives_up_after_max_fix_attempts()
+        {
+            using var repo = RepoWithCalc();
+            var build = new FakeBuildTool().Then(CheckOutcome.Failed).Then(CheckOutcome.Failed);
+            var config = new NexaConfig();
+            config.Build.MaxFixAttempts = 1;
+            var llm = new ScriptedLlm()
+                .ThenCall("read", new { path = "src/Calc.cs" })
+                .ThenCall("edit", new { path = "src/Calc.cs", old_string = "a + b", new_string = "a + c" })
+                .ThenAnswer("Done.")
+                .ThenCall("edit", new { path = "src/Calc.cs", old_string = "a + c", new_string = "a + d" })
+                .ThenAnswer("Fixed, I think.");
+            var agent = CreateAgent(repo, llm, build, config);
+            var observer = new Recorder();
+
+            var result = await agent.RunAsync("change Add", observer, CancellationToken.None);
+
+            Assert.Equal(AgentStopReason.CheckFailed, result.Reason);
+            Assert.Equal(2, build.Runs);
+            Assert.Contains(observer.Notices, n => n.Contains("still fails after 1 fix attempt"));
+        }
+
+        [Fact]
+        public async Task Answers_that_the_error_is_unrelated_end_the_turn()
+        {
+            using var repo = RepoWithCalc();
+            var build = new FakeBuildTool().Then(CheckOutcome.Failed);
+            var llm = new ScriptedLlm()
+                .ThenCall("read", new { path = "src/Calc.cs" })
+                .ThenCall("edit", new { path = "src/Calc.cs", old_string = "int Add", new_string = "public int Add" })
+                .ThenAnswer("Done.")
+                .ThenAnswer("The remaining error in Other.cs was there before my change.");
+            var agent = CreateAgent(repo, llm, build);
+
+            var result = await agent.RunAsync("make Add public", NullAgentObserver.Instance, CancellationToken.None);
+
+            Assert.Equal(AgentStopReason.Completed, result.Reason);
+            Assert.Equal(1, build.Runs);
+        }
+
+        [Fact]
+        public async Task An_unavailable_build_is_reported_once_and_switched_off()
+        {
+            using var repo = RepoWithCalc();
+            var build = new FakeBuildTool().Then(CheckOutcome.Unavailable, permanent: true);
+            var llm = new ScriptedLlm()
+                .ThenCall("read", new { path = "src/Calc.cs" })
+                .ThenCall("edit", new { path = "src/Calc.cs", old_string = "a + b", new_string = "b + a" })
+                .ThenAnswer("Swapped.")
+                .ThenCall("edit", new { path = "src/Calc.cs", old_string = "b + a", new_string = "a + b" })
+                .ThenAnswer("Swapped back.");
+            var agent = CreateAgent(repo, llm, build);
+            var observer = new Recorder();
+
+            var first = await agent.RunAsync("swap", observer, CancellationToken.None);
+            var second = await agent.RunAsync("swap back", observer, CancellationToken.None);
+
+            Assert.Equal(AgentStopReason.Completed, first.Reason);
+            Assert.Equal(AgentStopReason.Completed, second.Reason);
+            Assert.Equal(1, build.Runs);
+            Assert.Single(observer.Notices, n => n.StartsWith("Automatic check skipped: No solution or project file"));
+        }
+
+        [Fact]
+        public async Task Setup_errors_go_to_the_user_not_the_model()
+        {
+            using var repo = RepoWithCalc();
+            var build = new FakeBuildTool().Then(CheckOutcome.Failed, setupOnly: true);
+            var llm = new ScriptedLlm()
+                .ThenCall("read", new { path = "src/Calc.cs" })
+                .ThenCall("edit", new { path = "src/Calc.cs", old_string = "a + b", new_string = "b + a" })
+                .ThenAnswer("Swapped.");
+            var agent = CreateAgent(repo, llm, build);
+            var observer = new Recorder();
+
+            var result = await agent.RunAsync("swap", observer, CancellationToken.None);
+
+            Assert.Equal(AgentStopReason.Completed, result.Reason);
+            Assert.Contains(observer.Notices, n => n.Contains("build setup"));
+            Assert.Equal(3, llm.Requests.Count);
+        }
+
+        [Fact]
+        public async Task The_check_can_be_switched_off()
+        {
+            using var repo = RepoWithCalc();
+            var build = new FakeBuildTool();
+            var config = new NexaConfig();
+            config.Build.Verify = "off";
+            var llm = new ScriptedLlm()
+                .ThenCall("read", new { path = "src/Calc.cs" })
+                .ThenCall("edit", new { path = "src/Calc.cs", old_string = "a + b", new_string = "b + a" })
+                .ThenAnswer("Swapped.");
+            var agent = CreateAgent(repo, llm, build, config);
+
+            await agent.RunAsync("swap", NullAgentObserver.Instance, CancellationToken.None);
+
+            Assert.Equal(0, build.Runs);
+        }
+
+        [Fact]
+        public void Build_inputs_are_code_and_project_files()
+        {
+            Assert.True(VerificationState.IsBuildInput(@"C:\r\src\A.cs"));
+            Assert.True(VerificationState.IsBuildInput(@"C:\r\src\App.csproj"));
+            Assert.True(VerificationState.IsBuildInput(@"C:\r\Directory.Build.props"));
+            Assert.True(VerificationState.IsBuildInput(@"C:\r\global.json"));
+            Assert.False(VerificationState.IsBuildInput(@"C:\r\README.md"));
+            Assert.False(VerificationState.IsBuildInput(@"C:\r\appsettings.json"));
+        }
+    }
+}
