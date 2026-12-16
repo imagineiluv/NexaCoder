@@ -1,0 +1,391 @@
+﻿using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using NexaCoder.Cli;
+using NexaCoder.Core.Agent;
+using NexaCoder.Core.Config;
+using NexaCoder.Core.Files;
+using NexaCoder.Core.Llm;
+using NexaCoder.Core.Tools;
+using NexaCoder.Tools;
+using Xunit;
+
+namespace NexaCoder.Tests
+{
+    public class SessionStoreTests
+    {
+        static SessionStore Store(TempRepo repo) => new(repo.Root, repo.Path_(".nexacoder/sessions"));
+
+        static ToolCall Call(string id, string name = "read") => new(id, name, "{\"path\":\"src/A.cs\"}");
+
+        [Fact]
+        public void Saves_and_loads_the_conversation_and_the_undo_entries()
+        {
+            using var repo = new TempRepo();
+            var store = Store(repo);
+            var session = new AgentSession("20261217-101500-ab12")
+            {
+                Title = "Rename Calc.Add",
+                Mode = AgentMode.Plan,
+                CurrentRequest = "Calc.Add 이름을 Sum으로 바꿔줘",
+                Summaries = 1,
+                EstimateScale = 1.25,
+            };
+            session.AddUsage(new TokenUsage(1200, 80));
+            session.History.Add(ChatMessage.User(Compactor.SummaryHeader + "\n- earlier work", MessageKind.Summary));
+            session.History.Add(ChatMessage.User("Calc.Add 이름을 Sum으로 바꿔줘"));
+            session.History.Add(ChatMessage.Assistant("Reading it.", new[] { Call("c1") }, reasoning: "need the file", textToolCalls: true, rawContent: "Reading it.<tool_call>...</tool_call>"));
+            session.History.Add(new ChatMessage { Role = Roles.Tool, ToolCallId = "c1", ToolName = "read", Content = ContextPruner.PrunedMarker, Pruned = true });
+            session.History.Add(ChatMessage.User("[note] undone", MessageKind.Note));
+            session.History.Add(ChatMessage.Assistant("Done."));
+
+            var file = repo.Write("src/A.cs", "class A {}");
+            var backups = new BackupStore(repo.Path_(".nexacoder/backups/" + session.Id));
+            backups.Save(file);
+            backups.Save(repo.Path_("src/New.cs"));
+
+            store.Save(session, backups, "qwen3-coder");
+            var saved = store.Load(session.Id);
+            var loaded = saved.Session;
+
+            Assert.Contains("Calc.Add 이름을 Sum으로", File.ReadAllText(store.PathFor(session.Id)));
+            Assert.Equal("qwen3-coder", saved.Model);
+            Assert.Equal(0, saved.Repairs);
+            Assert.Equal("Rename Calc.Add", loaded.Title);
+            Assert.Equal(AgentMode.Plan, loaded.Mode);
+            Assert.Equal(session.CurrentRequest, loaded.CurrentRequest);
+            Assert.Equal(1, loaded.Summaries);
+            Assert.Equal(1.25, loaded.EstimateScale);
+            Assert.Equal(1200, loaded.TotalPromptTokens);
+            Assert.Equal(session.Created, loaded.Created);
+
+            Assert.Equal(session.History.Select(m => (m.Role, m.Content, m.Kind)), loaded.History.Select(m => (m.Role, m.Content, m.Kind)));
+            var assistant = loaded.History[2];
+            Assert.Equal("c1", Assert.Single(assistant.ToolCalls!).Id);
+            Assert.True(assistant.TextToolCalls);
+            Assert.Equal("need the file", assistant.Reasoning);
+            Assert.StartsWith("Reading it.<tool_call>", assistant.RawContent);
+            Assert.True(loaded.History[3].Pruned);
+            Assert.Equal("read", loaded.History[3].ToolName);
+
+            Assert.Equal(backups.Entries, saved.Undo);
+        }
+
+        [Fact]
+        public void Repairs_tool_calls_that_never_got_a_result()
+        {
+            var history = new List<ChatMessage>
+            {
+                ChatMessage.Tool("orphan", "read", "no call before this"),
+                ChatMessage.User("task"),
+                ChatMessage.Assistant("", new[] { Call("a"), Call("b", "grep") }),
+                ChatMessage.Tool("a", "read", "content"),
+            };
+
+            int fixes = SessionStore.Repair(history);
+
+            Assert.Equal(2, fixes);
+            Assert.Equal(new[] { Roles.User, Roles.Assistant, Roles.Tool, Roles.Tool }, history.Select(m => m.Role));
+            Assert.Equal("content", history[2].Content);
+            Assert.Equal("b", history[3].ToolCallId);
+            Assert.StartsWith("ERROR: NexaCoder stopped before this tool ran", history[3].Content);
+        }
+
+        [Fact]
+        public void Lists_finds_and_skips_damaged_sessions()
+        {
+            using var repo = new TempRepo();
+            var store = Store(repo);
+            var ids = new[] { "20261215-090000-aaaa", "20261216-090000-bbbb", "20261217-090000-cccc" };
+            for (int i = 0; i < ids.Length; i++)
+            {
+                var s = new AgentSession(ids[i]) { Title = "task " + i };
+                s.History.Add(ChatMessage.User("task " + i));
+                store.Save(s);
+                File.SetLastWriteTimeUtc(store.PathFor(ids[i]), DateTime.UtcNow.AddHours(i - 10));
+            }
+
+            File.WriteAllText(store.PathFor("20261217-120000-dddd"), "{ not json");
+            File.SetLastWriteTimeUtc(store.PathFor("20261217-120000-dddd"), DateTime.UtcNow.AddHours(-20));
+
+            Assert.Equal(new[] { ids[2], ids[1], ids[0] }, store.List().Select(s => s.Id));
+            Assert.Equal(ids[2], store.Latest());
+            Assert.Equal(ids[1], store.Resolve("bbbb", out _));
+            Assert.Equal(ids[0], store.Resolve(ids[0].ToUpperInvariant(), out _));
+            Assert.Null(store.Resolve("20261217", out var ambiguous));
+            Assert.Contains("matches several sessions", ambiguous);
+            Assert.Null(store.Resolve("zzzz", out var none));
+            Assert.Contains("No saved session matches", none);
+            Assert.Throws<InvalidDataException>(() => store.Load("20261217-120000-dddd"));
+            Assert.Throws<FileNotFoundException>(() => store.Load("missing"));
+        }
+
+        [Fact]
+        public void A_resumed_backup_folder_does_not_overwrite_older_copies()
+        {
+            using var repo = new TempRepo();
+            var file = repo.Write("a.txt", "one");
+            var folder = repo.Path_(".nexacoder/backups/s1");
+            var first = new BackupStore(folder);
+            first.Save(file);
+            first.Save(file);
+
+            var second = new BackupStore(folder);
+            second.Restore(first.Entries);
+            File.WriteAllText(file, "two");
+            second.Save(file);
+
+            Assert.Equal(new[] { "0001_a.txt", "0002_a.txt", "0003_a.txt" }, Directory.GetFiles(folder).Select(Path.GetFileName).OrderBy(n => n));
+            Assert.Equal(3, second.Count);
+            Assert.Equal(file, second.Undo());
+            Assert.Equal("two", File.ReadAllText(file));
+        }
+
+        [Fact]
+        public void Command_line_options_select_a_session()
+        {
+            var c = CliOptions.Parse(new[] { "-c", "run", "next step" });
+            Assert.True(c.Continue);
+            Assert.Equal("run", c.Command);
+            Assert.Equal("next step", c.Prompt);
+
+            var s = CliOptions.Parse(new[] { "--session", "ab12" });
+            Assert.Equal("ab12", s.SessionId);
+            Assert.Equal("chat", s.Command);
+            Assert.Equal("sessions", CliOptions.Parse(new[] { "sessions" }).Command);
+        }
+    }
+
+    public class CompactorTests
+    {
+        sealed class FailingLlm : ILlmClient
+        {
+            public Task<ChatResponse> CompleteAsync(ChatRequest request, IStreamObserver? observer, CancellationToken cancellationToken) =>
+                throw new LlmException("server error", 500);
+        }
+
+        sealed class Notices : NullAgentObserver
+        {
+            public List<string> Items { get; } = new();
+            public override void OnNotice(string message) => Items.Add(message);
+        }
+
+        static NexaConfig SmallConfig()
+        {
+            var config = new NexaConfig();
+            config.Llm.ContextWindow = 12_000;
+            config.Llm.MaxOutputTokens = 1_000;
+            return config;
+        }
+
+        /// <summary>One long turn: the request, then steps of tool calls with 2,000-character results.</summary>
+        static AgentSession LongTurn(int steps)
+        {
+            var session = new AgentSession { CurrentRequest = "Add null checks to every public method in src/Orders" };
+            session.History.Add(ChatMessage.User(session.CurrentRequest));
+            for (int i = 0; i < steps; i++)
+            {
+                session.History.Add(ChatMessage.Assistant($"Step {i}.", new[] { new ToolCall("c" + i, "read", $"{{\"path\":\"src/Orders/F{i}.cs\"}}") }));
+                session.History.Add(ChatMessage.Tool("c" + i, "read", $"// F{i}.cs\n" + new string('x', 2000)));
+            }
+
+            return session;
+        }
+
+        [Fact]
+        public void The_kept_part_starts_at_a_step_and_includes_the_newest_one()
+        {
+            var history = LongTurn(4).History;
+            var sizes = history.Select(_ => 100).ToList();
+
+            // [user, a0, t0, a1, t1, a2, t2, a3, t3], 100 tokens each
+            Assert.Equal(7, Compactor.FindSplit(history, sizes, keepTokens: 0));
+            Assert.Equal(7, Compactor.FindSplit(history, sizes, keepTokens: 350));
+            Assert.Equal(5, Compactor.FindSplit(history, sizes, keepTokens: 450));
+            Assert.Equal(1, Compactor.FindSplit(history, sizes, keepTokens: 800));
+            Assert.Equal(0, Compactor.FindSplit(new[] { ChatMessage.User("only") }, new[] { 10 }, 0));
+        }
+
+        [Fact]
+        public async Task Summarizes_the_older_steps_and_keeps_the_request_verbatim()
+        {
+            var session = LongTurn(12);
+            var llm = new ScriptedLlm().ThenAnswer("1. Task: add null checks\n2. Done: read F0-F8");
+            var observer = new Notices();
+
+            int freed = await Compactor.CompactAsync(session, llm, SmallConfig(), 1500, observer, CompactMode.Auto, CancellationToken.None);
+
+            Assert.True(freed > 0);
+            var request = Assert.Single(llm.Requests);
+            Assert.Empty(request.Tools);
+            Assert.Equal(Roles.System, request.Messages[0].Role);
+            var transcript = request.Messages[1].Content!;
+            Assert.Contains("USER: Add null checks to every public method in src/Orders", transcript);
+            Assert.Contains("ASSISTANT CALLS read {\"path\":\"src/Orders/F0.cs\"}", transcript);
+            Assert.Contains("RESULT OF read: // F0.cs", transcript);
+            Assert.EndsWith(Compactor.Instructions, transcript);
+
+            var summary = session.History[0];
+            Assert.Equal(MessageKind.Summary, summary.Kind);
+            Assert.StartsWith(Compactor.SummaryHeader + "\n1. Task: add null checks", summary.Content);
+            Assert.EndsWith(Compactor.CurrentRequestHeader + "\nAdd null checks to every public method in src/Orders", summary.Content);
+            Assert.Equal(Roles.Assistant, session.History[1].Role);
+            Assert.Equal(Roles.Tool, session.History.Last().Role);
+            Assert.Equal(1, session.Summaries);
+            Assert.Contains(observer.Items, n => n.StartsWith("Summarized "));
+            Assert.Equal(0, SessionStore.Repair(session.History));
+        }
+
+        [Fact]
+        public async Task A_failed_summary_leaves_the_history_alone()
+        {
+            var session = LongTurn(12);
+            int before = session.History.Count;
+            var observer = new Notices();
+
+            int freed = await Compactor.CompactAsync(session, new FailingLlm(), SmallConfig(), 1500, observer, CompactMode.Auto, CancellationToken.None);
+
+            Assert.Equal(0, freed);
+            Assert.Equal(before, session.History.Count);
+            Assert.Contains(observer.Items, n => n.StartsWith("Could not summarize the conversation: server error"));
+        }
+
+        [Fact]
+        public async Task Compact_command_summarizes_everything_including_an_earlier_summary()
+        {
+            var session = new AgentSession { CurrentRequest = "second task" };
+            session.History.Add(ChatMessage.User(Compactor.SummaryHeader + "\nfirst task was done", MessageKind.Summary));
+            session.History.Add(ChatMessage.User("second task"));
+            session.History.Add(ChatMessage.Assistant("Second task done."));
+            var llm = new ScriptedLlm().ThenAnswer("Both tasks are done; nothing is left.");
+
+            int freed = await Compactor.CompactAsync(session, llm, SmallConfig(), 0, NullAgentObserver.Instance, CompactMode.Manual, CancellationToken.None);
+
+            Assert.True(freed >= 0);
+            Assert.Contains("EARLIER SUMMARY: " + Compactor.SummaryHeader, llm.Requests[0].Messages[1].Content);
+            var only = Assert.Single(session.History);
+            Assert.Equal(Compactor.SummaryHeader + "\nBoth tasks are done; nothing is left.", only.Content);
+        }
+
+        [Fact]
+        public void Long_transcripts_are_shortened_tool_output_first()
+        {
+            var session = LongTurn(40);
+            var full = Compactor.RenderTranscript(session.History, 1_000_000);
+            var shortened = Compactor.RenderTranscript(session.History, 4_000);
+            var tiny = Compactor.RenderTranscript(session.History, 600);
+
+            Assert.True(TokenEstimator.Estimate(full) > 10_000);
+            Assert.True(TokenEstimator.Estimate(shortened) <= 4_000);
+            Assert.Contains("USER: Add null checks", shortened);
+            Assert.Contains("RESULT OF read: // F39.cs", shortened);
+            Assert.True(TokenEstimator.Estimate(tiny) <= 650);
+            Assert.StartsWith("USER: Add null checks", tiny);
+            Assert.Contains("[middle of the conversation omitted]", tiny);
+        }
+    }
+
+    public class SessionAgentTests
+    {
+        static (CodingAgent Agent, SessionStore Store) Create(TempRepo repo, ILlmClient llm, NexaConfig config, AgentSession? session = null)
+        {
+            var context = repo.Context(config: config);
+            var tools = new ToolRegistry().Add(new ReadTool()).Add(new EditTool());
+            var prompt = new SystemPromptBuilder(repo.Root, config, "");
+            var store = new SessionStore(repo.Root, repo.Path_(".nexacoder/sessions"));
+            return (new CodingAgent(llm, tools, context, prompt, session, store: store), store);
+        }
+
+        static NexaConfig SmallConfig(string compaction = "summary")
+        {
+            var config = new NexaConfig();
+            config.Llm.ContextWindow = 12_000;
+            config.Llm.MaxOutputTokens = 1_000;
+            config.Agent.Compaction = compaction;
+            config.Build.Verify = "off";
+            return config;
+        }
+
+        /// <summary>Twelve earlier turns of long requests: user text is never pruned, so only a summary helps.</summary>
+        static AgentSession LongConversation()
+        {
+            var session = new AgentSession();
+            for (int i = 0; i < 12; i++)
+            {
+                session.History.Add(ChatMessage.User($"Request {i}: " + new string('r', 4000)));
+                session.History.Add(ChatMessage.Assistant($"Answer {i}."));
+            }
+
+            return session;
+        }
+
+        [Fact]
+        public async Task Every_turn_is_saved_and_can_be_continued()
+        {
+            using var repo = new TempRepo();
+            repo.Write("src/A.cs", "class A { }\n");
+            var llm = new ScriptedLlm()
+                .ThenCall("read", new { path = "src/A.cs" })
+                .ThenAnswer("A is empty.");
+            var (agent, store) = Create(repo, llm, SmallConfig());
+
+            await agent.RunAsync("What is in A?\nBe brief.", NullAgentObserver.Instance, CancellationToken.None);
+
+            var saved = store.Load(agent.Session.Id);
+            Assert.Equal("What is in A?", saved.Session.Title);
+            Assert.Equal(4, saved.Session.History.Count);
+
+            // Continue it in a new agent, as nexacoder -c does.
+            var llm2 = new ScriptedLlm().ThenAnswer("Still empty.");
+            var (resumed, _) = Create(repo, llm2, SmallConfig(), saved.Session);
+            resumed.AddNoteForNextTurn("This session was resumed.");
+            await resumed.RunAsync("And now?", NullAgentObserver.Instance, CancellationToken.None);
+
+            var messages = llm2.Requests[0].Messages;
+            Assert.Equal("What is in A?\nBe brief.", messages[1].Content);
+            Assert.Equal("[note] This session was resumed.", messages[messages.Count - 2].Content);
+            Assert.Equal("And now?", messages[messages.Count - 1].Content);
+            Assert.Equal(7, store.Load(agent.Session.Id).Session.History.Count);
+        }
+
+        [Fact]
+        public async Task A_full_context_is_summarized_before_the_next_request()
+        {
+            using var repo = new TempRepo();
+            var llm = new ScriptedLlm()
+                .ThenAnswer("1. Task: twelve requests\n2. Done: all answered")
+                .ThenAnswer("Done.");
+            var (agent, store) = Create(repo, llm, SmallConfig(), LongConversation());
+
+            var result = await agent.RunAsync("next", NullAgentObserver.Instance, CancellationToken.None);
+
+            Assert.Equal(AgentStopReason.Completed, result.Reason);
+            Assert.Equal(2, llm.Requests.Count);
+            Assert.Empty(llm.Requests[0].Tools);
+            var sent = llm.Requests[1].Messages;
+            Assert.Equal(MessageKind.Summary, sent[1].Kind);
+            Assert.Equal("next", sent.Last(m => m.Role == Roles.User).Content);
+            Assert.DoesNotContain(Compactor.CurrentRequestHeader, sent[1].Content);
+            Assert.True(TokenEstimator.Estimate(sent) < 8_000);
+            Assert.Equal(1, store.Load(agent.Session.Id).Session.Summaries);
+        }
+
+        [Fact]
+        public async Task With_compaction_drop_old_turns_are_removed_without_asking_the_model()
+        {
+            using var repo = new TempRepo();
+            var llm = new ScriptedLlm().ThenAnswer("Done.");
+            var (agent, _) = Create(repo, llm, SmallConfig("drop"), LongConversation());
+
+            await agent.RunAsync("next", NullAgentObserver.Instance, CancellationToken.None);
+
+            var sent = Assert.Single(llm.Requests).Messages;
+            Assert.DoesNotContain(sent, m => m.Kind == MessageKind.Summary);
+            Assert.DoesNotContain(sent, m => m.Content?.StartsWith("Request 0:") == true);
+            Assert.Equal("next", sent.Last().Content);
+        }
+    }
+}

@@ -27,15 +27,26 @@ namespace NexaCoder.Core.Agent
         readonly ToolContext _context;
         readonly SystemPromptBuilder _prompt;
         readonly TranscriptLog? _log;
+        readonly SessionStore? _store;
+        readonly List<string> _pendingNotes = new();
         bool _autoCheckOff;
+        string? _saveError;
 
-        public CodingAgent(ILlmClient llm, ToolRegistry tools, ToolContext context, SystemPromptBuilder prompt, AgentSession? session = null, TranscriptLog? log = null)
+        public CodingAgent(
+            ILlmClient llm,
+            ToolRegistry tools,
+            ToolContext context,
+            SystemPromptBuilder prompt,
+            AgentSession? session = null,
+            TranscriptLog? log = null,
+            SessionStore? store = null)
         {
             _llm = llm;
             _tools = tools;
             _context = context;
             _prompt = prompt;
             _log = log;
+            _store = store;
             Session = session ?? new AgentSession();
         }
 
@@ -45,8 +56,26 @@ namespace NexaCoder.Core.Agent
 
         NexaConfig Config => _context.Config;
 
+        bool UseSummaries => !string.Equals((Config.Agent.Compaction ?? "").Trim(), "drop", StringComparison.OrdinalIgnoreCase);
+
         public async Task<AgentRunResult> RunAsync(string input, IAgentObserver observer, CancellationToken cancellationToken)
         {
+            Session.CurrentRequest = input;
+            if (string.IsNullOrWhiteSpace(Session.Title)) Session.Title = TitleFrom(input);
+            try
+            {
+                return await RunTurnAsync(input, observer, cancellationToken);
+            }
+            finally
+            {
+                Checkpoint(observer);
+            }
+        }
+
+        async Task<AgentRunResult> RunTurnAsync(string input, IAgentObserver observer, CancellationToken cancellationToken)
+        {
+            foreach (var note in _pendingNotes) Append(ChatMessage.User("[note] " + note, MessageKind.Note));
+            _pendingNotes.Clear();
             Append(ChatMessage.User(input));
             var signatures = new List<string>();
             int blockedRepeats = 0;
@@ -62,11 +91,11 @@ namespace NexaCoder.Core.Agent
                 var tools = _tools.Definitions(Session.Mode);
                 var system = _prompt.Build(Session.Mode, tools);
                 int fixedTokens = TokenEstimator.Estimate(system) + (Config.Llm.IsTextToolMode ? 0 : TokenEstimator.Estimate(tools));
-                ContextPruner.MaybePrune(Session, Config, fixedTokens, observer);
 
                 ChatResponse response;
                 try
                 {
+                    await FitContextAsync(fixedTokens, observer, force: false, cancellationToken);
                     response = await CompleteWithRetryAsync(system, tools, fixedTokens, observer, cancellationToken);
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -77,7 +106,17 @@ namespace NexaCoder.Core.Agent
                 {
                     overflowRetried = true;
                     observer.OnNotice("The server says the prompt is too long; pruning and retrying.");
-                    if (ContextPruner.MaybePrune(Session, Config, fixedTokens, observer, force: true) == 0)
+                    int freed;
+                    try
+                    {
+                        freed = await FitContextAsync(fixedTokens, observer, force: true, cancellationToken);
+                    }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    {
+                        return new AgentRunResult("", step, AgentStopReason.Cancelled);
+                    }
+
+                    if (freed == 0)
                     {
                         observer.OnNotice("Nothing left to prune. Raise llm.contextWindow on the server and in the config, or start a new session.");
                         return new AgentRunResult(ex.Message, step, AgentStopReason.Error);
@@ -120,7 +159,8 @@ namespace NexaCoder.Core.Agent
 
                     // Send the failure back as the next user message; the model fixes it in the same turn.
                     fixRounds++;
-                    Append(ChatMessage.User(failure));
+                    Append(ChatMessage.User(failure, MessageKind.Check));
+                    Checkpoint(observer);
                     continue;
                 }
 
@@ -162,6 +202,7 @@ namespace NexaCoder.Core.Agent
                     Append(ChatMessage.Tool(call.Id, call.Name, result.Output));
                 }
 
+                Checkpoint(observer);
                 if (blockedRepeats >= 3)
                 {
                     observer.OnNotice("Stopping: the model keeps repeating the same tool call.");
@@ -171,6 +212,59 @@ namespace NexaCoder.Core.Agent
 
             observer.OnNotice($"Stopped after {maxSteps} steps (agent.maxSteps).");
             return new AgentRunResult("", maxSteps, AgentStopReason.MaxSteps);
+        }
+
+        /// <summary>
+        /// Keeps the next prompt inside the context window: removes old tool output first, and when that is not
+        /// enough, summarizes the older turns (or drops them with agent.compaction "drop", or when summarizing fails).
+        /// Returns the estimated tokens freed.
+        /// </summary>
+        async Task<int> FitContextAsync(int fixedTokens, IAgentObserver observer, bool force, CancellationToken cancellationToken)
+        {
+            var pruned = ContextPruner.Prune(Session, Config, fixedTokens, observer, force);
+            if (!pruned.OverLimit) return pruned.Freed;
+
+            int freed = UseSummaries ? await CompactCoreAsync(fixedTokens, observer, force ? CompactMode.Forced : CompactMode.Auto, cancellationToken) : 0;
+            if (freed == 0) freed = ContextPruner.DropOldTurns(Session, Config, fixedTokens, pruned.Limit, observer, force);
+            return pruned.Freed + freed;
+        }
+
+        /// <summary>/compact: replaces the whole conversation with a summary now. Returns the estimated tokens freed.</summary>
+        public Task<int> CompactAsync(IAgentObserver observer, CancellationToken cancellationToken) =>
+            CompactCoreAsync(0, observer, CompactMode.Manual, cancellationToken);
+
+        async Task<int> CompactCoreAsync(int fixedTokens, IAgentObserver observer, CompactMode mode, CancellationToken cancellationToken)
+        {
+            int freed = await Compactor.CompactAsync(Session, _llm, Config, fixedTokens, observer, mode, cancellationToken);
+            if (freed > 0)
+            {
+                _log?.Write(Session.History[0]);
+                Checkpoint(observer);
+            }
+
+            return freed;
+        }
+
+        /// <summary>Saves the session so it can be continued later. A failure is reported once and never stops the agent.</summary>
+        public void Checkpoint(IAgentObserver? observer = null)
+        {
+            if (_store is null || Session.History.Count == 0) return;
+            try
+            {
+                _store.Save(Session, _context.Backups, Config.Llm.Model);
+                _saveError = null;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                if (_saveError is null) observer?.OnNotice("Could not save the session: " + ex.Message);
+                _saveError = ex.Message;
+            }
+        }
+
+        static string TitleFrom(string input)
+        {
+            var line = input.Trim().Split('\n')[0].Trim();
+            return line.Length <= 80 ? line : line.Substring(0, 77) + "...";
         }
 
         async Task<ChatResponse> CompleteWithRetryAsync(string system, IReadOnlyList<ToolDefinition> tools, int fixedTokens, IAgentObserver observer, CancellationToken cancellationToken)
@@ -412,6 +506,9 @@ namespace NexaCoder.Core.Agent
         }
 
         /// <summary>Adds a note the model will see with the next user message (e.g. after /undo).</summary>
-        public void AddNote(string note) => Append(ChatMessage.User("[note] " + note));
+        public void AddNote(string note) => Append(ChatMessage.User("[note] " + note, MessageKind.Note));
+
+        /// <summary>Adds a note with the next user message only, so it is not saved when no turn follows (e.g. on resume).</summary>
+        public void AddNoteForNextTurn(string note) => _pendingNotes.Add(note);
     }
 }

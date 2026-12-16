@@ -19,6 +19,9 @@
   - `build`, `test` 도구가 dotnet 또는 Visual Studio의 MSBuild로 빌드하고, 오류를 `파일(줄,열)`과 해당 소스 줄로 요약합니다.
   - 에이전트가 코드를 고치고 빌드하지 않은 채 끝내면 자동으로 빌드하고, 실패하면 오류를 돌려줘 같은 턴에서 고치게 합니다.
   - `run_command`로 git 같은 명령을 실행합니다. 명령마다 승인을 받습니다.
+- **세션 저장과 이어하기**:
+  - 대화는 단계마다 저장되고, `nexacoder -c`로 이어서 작업할 수 있습니다. `/undo` 목록도 함께 복원됩니다.
+  - 컨텍스트가 차면 오래된 도구 출력을 먼저 지우고, 그래도 부족하면 모델이 이전 대화를 요약합니다. 원래 요청은 그대로 남깁니다.
 - **권한 규칙**: 경로마다 allow/ask/deny를 지정합니다. `.env`와 키 파일 읽기는 확인을 받고, `.git` 수정은 차단합니다.
 - **작은 모델 대응**:
   - 같은 호출을 반복하면 막습니다.
@@ -82,7 +85,9 @@ tool calling을 학습한 코딩 모델(Qwen3-Coder, Qwen2.5-Coder, gpt-oss 등)
 nexacoder init        # 저장소에 nexacoder.json 생성 (전체 옵션은 nexacoder.example.json 참고)
 nexacoder ping        # 서버 연결과 속도 확인
 nexacoder toolcheck   # 모델의 tool calling 지원 확인, native/text 모드 추천
-nexacoder             # 대화 모드: /plan /build /undo /clear /status /exit
+nexacoder             # 대화 모드 (/help로 명령 목록)
+nexacoder -c          # 가장 최근 세션 이어하기 (run -c 도 가능)
+nexacoder sessions    # 저장된 세션 목록
 nexacoder run "OrderService.Submit에 null 체크 추가해줘"
 nexacoder check       # LLM 없이 빌드 설정 확인: 어떤 도구로 무엇을 빌드하는지 보여주고 한 번 빌드
 nexacoder check --test --filter OrderTests   # 테스트까지 실행
@@ -90,6 +95,38 @@ nexacoder eval        # evals/tasks 로 모델과 설정 비교
 ```
 
 Windows PowerShell 5.1은 파이프 출력 인코딩(`$OutputEncoding`)이 기본값 ASCII라서, 파이프로 프롬프트를 넘기면(`"..." | nexacoder run`) 한글이 `?`로 바뀝니다. 프롬프트는 인자로 넘기거나, 먼저 `$OutputEncoding = [Text.UTF8Encoding]::new($false)`를 실행하세요.
+
+대화 모드 명령:
+
+| 명령 | 설명 |
+|---|---|
+| `/plan`, `/build` | 읽기 전용 모드로 전환, 다시 편집 허용 |
+| `/undo` | 가장 최근에 바뀐 파일을 되돌림 (반복 가능) |
+| `/compact` | 지금까지의 대화를 요약해서 컨텍스트를 비움 |
+| `/new` (`/clear`) | 새 세션 시작. 이전 세션은 저장된 채로 남음 |
+| `/sessions`, `/resume <id>` | 저장된 세션 목록, 다른 세션으로 전환 |
+| `/status` | 세션, 모드, 컨텍스트 사용량, 저장 파일 위치 |
+| `/exit` | 종료 |
+
+## 세션과 컨텍스트
+**저장**: 세션은 단계마다 `.nexacoder/sessions/<id>.json`에 저장됩니다. 프로그램이 도중에 꺼져도 마지막 단계까지 남습니다.
+- 같은 폴더의 `<id>.jsonl`에는 모델에 보낸 모든 메시지가 기록됩니다(디버깅용).
+- `.nexacoder` 폴더는 자체 `.gitignore`가 있어서 git에 올라가지 않습니다. 오래된 세션은 이 폴더에서 직접 지우면 됩니다.
+
+**이어하기**:
+- `nexacoder -c`는 가장 최근에 쓴 세션을, `nexacoder -s <id>`는 지정한 세션을 이어갑니다. id는 일부만 써도 됩니다(예: 끝 4글자).
+- `run`에도 쓸 수 있습니다: `nexacoder run -c "이어서 테스트도 고쳐줘"`.
+- `/undo` 목록도 복원됩니다.
+- 모델에게는 "그 사이 파일이 바뀌었을 수 있으니 다시 읽고 고치라"는 메모가 함께 전달됩니다.
+
+**컨텍스트가 찰 때** (`llm.contextWindow` 기준):
+1. 오래된 도구 출력(파일 내용, 검색 결과)을 지웁니다. 모델은 필요하면 도구를 다시 실행합니다.
+2. 그래도 부족하면 모델에게 이전 대화를 요약하게 하고, 그 부분을 요약으로 바꿉니다. 요약에는 요청, 바꾼 파일, 알아낸 사실, 남은 작업이 들어갑니다.
+   - 진행 중인 요청은 요약과 별도로 원문 그대로 남깁니다.
+   - 최근 단계는 요약하지 않고 그대로 둡니다.
+3. 요약에 실패하거나 `agent.compaction`이 `"drop"`이면 오래된 턴을 지웁니다.
+
+`/compact`로 언제든 직접 요약할 수 있습니다. 긴 작업을 끝내고 다음 작업으로 넘어가기 전에 쓰면 좋습니다.
 
 ## 빌드·테스트와 자동 수정
 새 PC나 새 저장소에서는 먼저 `nexacoder check`(테스트까지 보려면 `--test`)로 빌드가 되는지 확인하세요. 에이전트가 보는 결과를 그대로 출력합니다.
@@ -126,9 +163,8 @@ Windows PowerShell 5.1은 파이프 출력 인코딩(`$OutputEncoding`)이 기�
 - `evals/tasks`: 모델 평가용 작업
 
 ## 다음 단계
-1. 세션 재개와 요약 압축
-2. `/undo` 개선
-3. 의미 분석 기반 참조 찾기(MSBuildWorkspace), 다른 언어, MCP
+1. `/undo` 개선
+2. 의미 분석 기반 참조 찾기(MSBuildWorkspace), 다른 언어, MCP
 
 ## 라이선스
 MIT. [LICENSE](LICENSE)를 보세요.

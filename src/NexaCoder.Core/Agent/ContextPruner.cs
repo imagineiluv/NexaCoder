@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.Linq;
 using NexaCoder.Core.Config;
 using NexaCoder.Core.Llm;
@@ -9,30 +10,126 @@ namespace NexaCoder.Core.Agent
     /// Keeps the prompt inside the context window. Pruning happens rarely and in one large batch, so the
     /// server's prompt cache (llama.cpp / vLLM prefix cache) stays valid between steps.
     /// </summary>
+    /// <remarks>
+    /// Order: (1) old tool output is replaced by a marker and (2) long old assistant text is shortened; the model can
+    /// get both back by running the tool again. Only when that is not enough do older turns have to go: the agent
+    /// then summarizes them (<see cref="Compactor"/>), or, with agent.compaction "drop" or when summarizing fails,
+    /// drops them (<see cref="DropOldTurns"/>).
+    /// </remarks>
     public static class ContextPruner
     {
         public const string PrunedMarker = "[old tool output removed to save context; run the tool again if you need it]";
 
+        /// <summary>The result of <see cref="Prune"/>: history tokens now in use, and the most that may stay.</summary>
+        public readonly struct PruneResult
+        {
+            public PruneResult(int freed, int used, int limit)
+            {
+                Freed = freed;
+                Used = used;
+                Limit = limit;
+            }
+
+            public int Freed { get; }
+            public int Used { get; }
+            public int Limit { get; }
+
+            /// <summary>True when older turns have to be summarized or dropped.</summary>
+            public bool OverLimit => Used > Limit;
+        }
+
         public static int Budget(NexaConfig config, int fixedTokens) =>
             Math.Max(1024, config.Llm.ContextWindow - config.Llm.MaxOutputTokens - fixedTokens);
 
-        /// <summary>Returns the number of estimated tokens freed (0 when nothing was done).</summary>
-        public static int MaybePrune(AgentSession session, NexaConfig config, int fixedTokens, IAgentObserver observer, bool force = false)
+        /// <summary>Removes old tool output and shortens old assistant text when the history nears the budget.</summary>
+        public static PruneResult Prune(AgentSession session, NexaConfig config, int fixedTokens, IAgentObserver observer, bool force = false)
         {
             var history = session.History;
-            double scale = Compat.Clamp(session.EstimateScale, 0.5, 3.0);
+            double scale = Scale(session);
             int budget = Budget(config, fixedTokens);
             var sizes = history.Select(m => (int)(TokenEstimator.Estimate(m) * scale)).ToList();
             int used = sizes.Sum();
-            if (!force && used < budget * config.Agent.PruneThreshold) return 0;
 
             // When the server rejected the prompt, our budget is evidently too optimistic: aim for half of what we sent.
             int target = force ? Math.Min(budget / 2, used / 2) : budget / 2;
-            int dropAbove = force ? target : (int)(budget * 0.9);
-            int before = used;
+            int limit = force ? target : (int)(budget * 0.9);
+            if (!force && used < budget * config.Agent.PruneThreshold) return new PruneResult(0, used, limit);
 
-            // Protect the most recent part of the conversation: about 30% of the budget and at least 4 messages,
-            // or only the newest message when forced.
+            int before = used;
+            int protectFrom = ProtectFrom(history, sizes, budget, force);
+
+            // 1. Replace old tool output, oldest first.
+            for (int i = 0; i < protectFrom && used > target; i++)
+            {
+                var m = history[i];
+                if (m.Role != Roles.Tool || m.Pruned || (m.Content?.Length ?? 0) <= PrunedMarker.Length) continue;
+                m.Content = PrunedMarker;
+                m.Pruned = true;
+                used = Resize(history, sizes, i, used, scale);
+            }
+
+            // 2. Shorten long old assistant text.
+            for (int i = 0; i < protectFrom && used > target; i++)
+            {
+                var m = history[i];
+                if (m.Role != Roles.Assistant || m.Content is null || m.Content.Length <= 1200) continue;
+                m.Content = m.Content.Substring(0, 600) + "\n...[truncated to save context]";
+                m.Reasoning = null;
+                used = Resize(history, sizes, i, used, scale);
+            }
+
+            int freed = before - used;
+            if (freed > 0) observer.OnNotice($"Context pruned: ~{freed:N0} tokens of old tool output freed (~{used:N0} of {budget:N0} in use).");
+            return new PruneResult(freed, used, limit);
+        }
+
+        /// <summary>
+        /// Drops whole old turns (a user message up to the next one, never the current turn) until the history is
+        /// below <paramref name="limit"/>. Returns the estimated tokens freed.
+        /// </summary>
+        public static int DropOldTurns(AgentSession session, NexaConfig config, int fixedTokens, int limit, IAgentObserver observer, bool force = false)
+        {
+            var history = session.History;
+            double scale = Scale(session);
+            int budget = Budget(config, fixedTokens);
+            var sizes = history.Select(m => (int)(TokenEstimator.Estimate(m) * scale)).ToList();
+            int used = sizes.Sum();
+            int before = used;
+            int protectFrom = ProtectFrom(history, sizes, budget, force);
+            int turns = 0;
+
+            while (used > limit && history.Count > 1 && history[0].Role == Roles.User)
+            {
+                int nextUser = history.FindIndex(1, m => m.Role == Roles.User);
+                if (nextUser < 0 || nextUser >= protectFrom) break;
+                for (int i = 0; i < nextUser; i++) used -= sizes[i];
+                history.RemoveRange(0, nextUser);
+                sizes.RemoveRange(0, nextUser);
+                protectFrom -= nextUser;
+                turns++;
+            }
+
+            int freed = before - used;
+            if (freed > 0) observer.OnNotice($"Dropped {turns} old turn{(turns == 1 ? "" : "s")}: ~{freed:N0} tokens freed (~{used:N0} of {budget:N0} in use).");
+            return freed;
+        }
+
+        /// <summary>Prunes, then drops old turns if that is not enough (no summaries). Returns the tokens freed.</summary>
+        public static int MaybePrune(AgentSession session, NexaConfig config, int fixedTokens, IAgentObserver observer, bool force = false)
+        {
+            var result = Prune(session, config, fixedTokens, observer, force);
+            int dropped = result.OverLimit ? DropOldTurns(session, config, fixedTokens, result.Limit, observer, force) : 0;
+            return result.Freed + dropped;
+        }
+
+        internal static double Scale(AgentSession session) => Compat.Clamp(session.EstimateScale, 0.5, 3.0);
+
+        /// <summary>
+        /// The most recent part of the conversation is never pruned: about 30% of the budget and at least 4 messages,
+        /// or only the newest message when forced.
+        /// </summary>
+        static int ProtectFrom(List<ChatMessage> history, List<int> sizes, int budget, bool force)
+        {
             int minProtected = force ? 1 : 4;
             int protectFrom = history.Count;
             int tail = 0;
@@ -43,44 +140,15 @@ namespace NexaCoder.Core.Agent
                 protectFrom = i;
             }
 
-            // 1. Replace old tool output, oldest first.
-            for (int i = 0; i < protectFrom && used > target; i++)
-            {
-                var m = history[i];
-                if (m.Role != Roles.Tool || m.Pruned || (m.Content?.Length ?? 0) <= PrunedMarker.Length) continue;
-                m.Content = PrunedMarker;
-                m.Pruned = true;
-                int size = (int)(TokenEstimator.Estimate(m) * scale);
-                used -= sizes[i] - size;
-                sizes[i] = size;
-            }
+            return protectFrom;
+        }
 
-            // 2. Shorten long old assistant text.
-            for (int i = 0; i < protectFrom && used > target; i++)
-            {
-                var m = history[i];
-                if (m.Role != Roles.Assistant || m.Content is null || m.Content.Length <= 1200) continue;
-                m.Content = m.Content.Substring(0, 600) + "\n...[truncated to save context]";
-                m.Reasoning = null;
-                int size = (int)(TokenEstimator.Estimate(m) * scale);
-                used -= sizes[i] - size;
-                sizes[i] = size;
-            }
-
-            // 3. Drop whole old turns (user message up to the next user message), never the current one.
-            while (used > dropAbove && history.Count > 1 && history[0].Role == Roles.User)
-            {
-                int nextUser = history.FindIndex(1, m => m.Role == Roles.User);
-                if (nextUser < 0 || nextUser >= protectFrom) break;
-                for (int i = 0; i < nextUser; i++) used -= sizes[i];
-                history.RemoveRange(0, nextUser);
-                sizes.RemoveRange(0, nextUser);
-                protectFrom -= nextUser;
-            }
-
-            int freed = before - used;
-            if (freed > 0) observer.OnNotice($"Context pruned: ~{freed:N0} tokens freed (~{used:N0} of {budget:N0} in use).");
-            return freed;
+        static int Resize(List<ChatMessage> history, List<int> sizes, int i, int used, double scale)
+        {
+            int size = (int)(TokenEstimator.Estimate(history[i]) * scale);
+            used -= sizes[i] - size;
+            sizes[i] = size;
+            return used;
         }
     }
 }

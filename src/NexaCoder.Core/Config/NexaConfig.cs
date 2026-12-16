@@ -142,6 +142,12 @@ namespace NexaCoder.Core.Config
         /// <summary>Prune old tool output when the estimated prompt reaches this share of the context budget.</summary>
         public double PruneThreshold { get; set; } = 0.8;
 
+        /// <summary>
+        /// When removing old tool output is not enough: "summary" has the model summarize the older conversation,
+        /// "drop" removes the oldest turns without asking the model.
+        /// </summary>
+        public string Compaction { get; set; } = "summary";
+
         /// <summary>Code page for files that are not valid UTF-8 (default: the system ANSI code page, e.g. 949).</summary>
         public int? FallbackCodePage { get; set; }
     }

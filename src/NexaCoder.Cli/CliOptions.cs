@@ -8,7 +8,7 @@ namespace NexaCoder.Cli
     {
         static readonly HashSet<string> Commands = new(StringComparer.OrdinalIgnoreCase)
         {
-            "chat", "run", "ping", "toolcheck", "eval", "check", "init", "help", "version",
+            "chat", "run", "ping", "toolcheck", "eval", "check", "sessions", "init", "help", "version",
         };
 
         public string Command { get; private set; } = "chat";
@@ -22,6 +22,12 @@ namespace NexaCoder.Cli
         public bool Yes { get; private set; }
         public int? MaxSteps { get; private set; }
         public string? Filter { get; private set; }
+
+        /// <summary>-c: continue the most recently used session.</summary>
+        public bool Continue { get; private set; }
+
+        /// <summary>-s: continue the session with this id (or a unique part of it).</summary>
+        public string? SessionId { get; private set; }
 
         public string Prompt => string.Join(" ", Arguments).Trim();
 
@@ -44,6 +50,8 @@ namespace NexaCoder.Cli
                     case "--yes" or "-y": o.Yes = true; break;
                     case "--max-steps": o.MaxSteps = int.TryParse(Next(), out var n) && n > 0 ? n : throw new ArgumentException("--max-steps needs a positive number."); break;
                     case "--filter": o.Filter = Next(); break;
+                    case "--continue" or "-c": o.Continue = true; break;
+                    case "--session" or "-s": o.SessionId = Next(); break;
                     case "--help" or "-h" or "/?": o.Command = "help"; commandSet = true; break;
                     case "--version": o.Command = "version"; commandSet = true; break;
                     case "--":
@@ -78,6 +86,7 @@ Usage:
   nexacoder toolcheck                   check whether the model makes tool calls correctly
   nexacoder eval [tasks-dir]            run the evaluation tasks (default: evals/tasks)
   nexacoder check [project] [--test]    show how the build/test tools build this repository and run them once
+  nexacoder sessions                    list the saved sessions of this repository
   nexacoder init                        write a nexacoder.json template in the repository
   nexacoder help | version
 
@@ -86,13 +95,15 @@ Options:
       --config <file>    extra config file (after ~/.nexacoder/config.json and ./nexacoder.json)
   -m, --model <name>     model name sent to the server
       --base-url <url>   server URL including /v1, e.g. http://127.0.0.1:8080/v1
+  -c, --continue         continue the most recently used session (chat or run)
+  -s, --session <id>     continue a saved session; a unique part of the id is enough
       --plan             start in plan mode (read-only tools)
   -y, --yes              approve every edit and command without asking (deny rules still apply)
       --max-steps <n>    tool-loop step limit
       --filter <text>    eval: only tasks whose name contains <text>; check --test: only matching tests
       --test             check: run the tests instead of only building
 
-In a session: /help /plan /build /undo /clear /status /exit
+In a session: /help /plan /build /undo /compact /new /sessions /resume /status /exit
 Environment: NEXACODER_BASE_URL, NEXACODER_MODEL, NEXACODER_API_KEY, NEXACODER_CONTEXT_WINDOW";
     }
 }

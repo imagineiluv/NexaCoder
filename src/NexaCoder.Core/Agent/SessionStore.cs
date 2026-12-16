@@ -1,0 +1,322 @@
+﻿using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Text.Encodings.Web;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using NexaCoder.Core.Files;
+using NexaCoder.Core.Llm;
+using NexaCoder.Core.Tools;
+
+namespace NexaCoder.Core.Agent
+{
+    /// <summary>A saved session as listed by <see cref="SessionStore.List"/>.</summary>
+    public sealed record SessionInfo(string Id, string Title, DateTimeOffset Created, DateTimeOffset Updated, int Messages, int Summaries, AgentMode Mode, string? Model);
+
+    /// <summary>A session read back from disk, with its undo entries.</summary>
+    public sealed record SavedSession(AgentSession Session, IReadOnlyList<(string Target, string? Backup)> Undo, DateTimeOffset Updated, string? Model, int Repairs);
+
+    /// <summary>
+    /// Saves sessions to .nexacoder/sessions/&lt;id&gt;.json so they can be continued later (nexacoder -c). The file holds
+    /// the conversation as the model sees it (after pruning and summaries) and is replaced after every step; the
+    /// .jsonl transcript next to it keeps every message ever sent, for debugging.
+    /// </summary>
+    public sealed class SessionStore
+    {
+        const int FormatVersion = 1;
+
+        static readonly JsonSerializerOptions WriteOptions = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+
+        readonly string _root;
+
+        public SessionStore(string root, string folder)
+        {
+            _root = root;
+            Folder = folder;
+        }
+
+        /// <summary>The store in &lt;root&gt;/.nexacoder/sessions; <paramref name="create"/> false only reads (lists) it.</summary>
+        public static SessionStore ForRepository(string root, bool create = true) =>
+            new(root, Path.Combine(create ? StateDirectory.Ensure(root) : Path.Combine(root, StateDirectory.Name), "sessions"));
+
+        public string Folder { get; }
+
+        public string PathFor(string id) => Path.Combine(Folder, id + ".json");
+
+        public string LogPathFor(string id) => Path.Combine(Folder, id + ".jsonl");
+
+        public void Save(AgentSession session, BackupStore? backups = null, string? model = null)
+        {
+            var messages = new JsonArray();
+            foreach (var m in session.History) messages.Add(ToJson(m));
+
+            var undo = new JsonArray();
+            if (backups is not null)
+            {
+                foreach (var (target, backup) in backups.Entries)
+                {
+                    undo.Add(new JsonObject { ["path"] = Store(target), ["backup"] = backup is null ? null : Store(backup) });
+                }
+            }
+
+            var o = new JsonObject
+            {
+                ["version"] = FormatVersion,
+                ["id"] = session.Id,
+                ["title"] = session.Title,
+                ["created"] = session.Created.ToString("O", CultureInfo.InvariantCulture),
+                ["updated"] = DateTimeOffset.Now.ToString("O", CultureInfo.InvariantCulture),
+                ["mode"] = session.Mode.ToString().ToLowerInvariant(),
+                ["model"] = model,
+                ["currentRequest"] = session.CurrentRequest,
+                ["summaries"] = session.Summaries,
+                ["promptTokens"] = session.TotalPromptTokens,
+                ["completionTokens"] = session.TotalCompletionTokens,
+                ["estimateScale"] = session.EstimateScale,
+                ["messages"] = messages,
+                ["undo"] = undo,
+            };
+
+            Directory.CreateDirectory(Folder);
+            var path = PathFor(session.Id);
+            var temp = path + ".tmp";
+            File.WriteAllText(temp, o.ToJsonString(WriteOptions), new UTF8Encoding(false));
+            ReplaceFile(temp, path);
+        }
+
+        /// <summary>Reads a saved session. Throws FileNotFoundException or InvalidDataException.</summary>
+        public SavedSession Load(string id)
+        {
+            var path = PathFor(id);
+            if (!File.Exists(path)) throw new FileNotFoundException($"No saved session '{id}' in {Folder}.");
+            try
+            {
+                var o = JsonNode.Parse(File.ReadAllText(path)) as JsonObject ?? throw new InvalidDataException("the root is not an object");
+                var session = new AgentSession((string?)o["id"] ?? id)
+                {
+                    Title = (string?)o["title"],
+                    Created = ParseTime((string?)o["created"]) ?? File.GetCreationTime(path),
+                    Mode = Enum.TryParse<AgentMode>((string?)o["mode"], ignoreCase: true, out var mode) ? mode : AgentMode.Build,
+                    CurrentRequest = (string?)o["currentRequest"],
+                    Summaries = (int?)o["summaries"] ?? 0,
+                    EstimateScale = (double?)o["estimateScale"] ?? 1.0,
+                };
+                session.RestoreTotals((long?)o["promptTokens"] ?? 0, (long?)o["completionTokens"] ?? 0);
+                if (o["messages"] is JsonArray messages)
+                {
+                    foreach (var node in messages)
+                    {
+                        if (node is JsonObject m) session.History.Add(FromJson(m));
+                    }
+                }
+
+                int repairs = Repair(session.History);
+                var undo = new List<(string, string?)>();
+                if (o["undo"] is JsonArray entries)
+                {
+                    foreach (var node in entries)
+                    {
+                        if (node is not JsonObject e || (string?)e["path"] is not { Length: > 0 } target) continue;
+                        undo.Add((Resolve(target), (string?)e["backup"] is { Length: > 0 } backup ? Resolve(backup) : null));
+                    }
+                }
+
+                var updated = ParseTime((string?)o["updated"]) ?? File.GetLastWriteTime(path);
+                return new SavedSession(session, undo, updated, (string?)o["model"], repairs);
+            }
+            catch (Exception ex) when (ex is JsonException or InvalidOperationException or FormatException or InvalidCastException)
+            {
+                throw new InvalidDataException($"{path} is damaged: {ex.Message}", ex);
+            }
+        }
+
+        /// <summary>Saved sessions, most recently used first. Damaged files are skipped.</summary>
+        public IReadOnlyList<SessionInfo> List(int max = 20)
+        {
+            var result = new List<SessionInfo>();
+            foreach (var file in SessionFiles().Take(Math.Max(1, max)))
+            {
+                var info = TryReadInfo(file);
+                if (info is not null) result.Add(info);
+            }
+
+            return result;
+        }
+
+        /// <summary>The id of the most recently used session, or null when there is none.</summary>
+        public string? Latest() => SessionFiles().Select(f => Path.GetFileNameWithoutExtension(f.Name)).FirstOrDefault();
+
+        /// <summary>Finds a session by its id or a unique part of it (e.g. the last four characters).</summary>
+        public string? Resolve(string idOrPart, out string? problem)
+        {
+            problem = null;
+            var wanted = idOrPart.Trim();
+            var ids = SessionFiles().Select(f => Path.GetFileNameWithoutExtension(f.Name)).ToList();
+            var exact = ids.FirstOrDefault(id => id.Equals(wanted, StringComparison.OrdinalIgnoreCase));
+            if (exact is not null) return exact;
+
+            var matches = wanted.Length == 0 ? new List<string>() : ids.Where(id => id.IndexOf(wanted, StringComparison.OrdinalIgnoreCase) >= 0).ToList();
+            if (matches.Count == 1) return matches[0];
+            problem = matches.Count == 0
+                ? $"No saved session matches '{wanted}'. Run 'nexacoder sessions' to list them."
+                : $"'{wanted}' matches several sessions: {string.Join(", ", matches.Take(5))}{(matches.Count > 5 ? ", ..." : "")}.";
+            return null;
+        }
+
+        /// <summary>
+        /// Makes a loaded history valid for the next request: every tool call gets a result (the program may have
+        /// stopped while a tool ran), and results without a matching call are dropped. Returns the number of fixes.
+        /// </summary>
+        public static int Repair(List<ChatMessage> history)
+        {
+            int fixes = 0;
+            var result = new List<ChatMessage>(history.Count);
+            for (int i = 0; i < history.Count; i++)
+            {
+                var m = history[i];
+                if (m.Role == Roles.Tool)
+                {
+                    fixes++;
+                    continue;
+                }
+
+                result.Add(m);
+                if (m.Role != Roles.Assistant || m.ToolCalls is not { Count: > 0 } calls) continue;
+
+                var answered = new HashSet<string>(StringComparer.Ordinal);
+                while (i + 1 < history.Count && history[i + 1].Role == Roles.Tool)
+                {
+                    var t = history[++i];
+                    if (t.ToolCallId is not null && calls.Any(c => c.Id == t.ToolCallId) && answered.Add(t.ToolCallId)) result.Add(t);
+                    else fixes++;
+                }
+
+                foreach (var call in calls)
+                {
+                    if (answered.Contains(call.Id)) continue;
+                    result.Add(ChatMessage.Tool(call.Id, call.Name, "ERROR: NexaCoder stopped before this tool ran. Run it again if you still need it."));
+                    fixes++;
+                }
+            }
+
+            history.Clear();
+            history.AddRange(result);
+            return fixes;
+        }
+
+        IEnumerable<FileInfo> SessionFiles()
+        {
+            if (!Directory.Exists(Folder)) return Enumerable.Empty<FileInfo>();
+            return new DirectoryInfo(Folder).GetFiles("*.json")
+                .Where(f => f.Extension.Equals(".json", StringComparison.OrdinalIgnoreCase))
+                .OrderByDescending(f => f.LastWriteTimeUtc);
+        }
+
+        static SessionInfo? TryReadInfo(FileInfo file)
+        {
+            try
+            {
+                using var stream = file.OpenRead();
+                using var doc = JsonDocument.Parse(stream);
+                var root = doc.RootElement;
+                string? Text(string name) => root.TryGetProperty(name, out var p) && p.ValueKind == JsonValueKind.String ? p.GetString() : null;
+                int Number(string name) => root.TryGetProperty(name, out var p) && p.ValueKind == JsonValueKind.Number ? p.GetInt32() : 0;
+
+                var id = Text("id") ?? Path.GetFileNameWithoutExtension(file.Name);
+                int messages = root.TryGetProperty("messages", out var list) && list.ValueKind == JsonValueKind.Array ? list.GetArrayLength() : 0;
+                var mode = Enum.TryParse<AgentMode>(Text("mode"), ignoreCase: true, out var m) ? m : AgentMode.Build;
+                return new SessionInfo(
+                    id,
+                    Text("title") ?? "(no title)",
+                    ParseTime(Text("created")) ?? file.CreationTime,
+                    ParseTime(Text("updated")) ?? file.LastWriteTime,
+                    messages,
+                    Number("summaries"),
+                    mode,
+                    Text("model"));
+            }
+            catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException or InvalidOperationException or FormatException)
+            {
+                return null;
+            }
+        }
+
+        static JsonObject ToJson(ChatMessage m)
+        {
+            var o = new JsonObject { ["role"] = m.Role, ["content"] = m.Content };
+            if (m.Kind != MessageKind.Normal) o["kind"] = m.Kind.ToString().ToLowerInvariant();
+            if (m.RawContent is not null) o["raw"] = m.RawContent;
+            if (m.Reasoning is not null) o["reasoning"] = m.Reasoning;
+            if (m.ToolCallId is not null) o["toolCallId"] = m.ToolCallId;
+            if (m.ToolName is not null) o["toolName"] = m.ToolName;
+            if (m.Pruned) o["pruned"] = true;
+            if (m.ToolCalls is { Count: > 0 })
+            {
+                var calls = new JsonArray();
+                foreach (var c in m.ToolCalls) calls.Add(new JsonObject { ["id"] = c.Id, ["name"] = c.Name, ["arguments"] = c.Arguments });
+                o["toolCalls"] = calls;
+                if (m.TextToolCalls) o["textToolCalls"] = true;
+            }
+
+            return o;
+        }
+
+        static ChatMessage FromJson(JsonObject o)
+        {
+            List<ToolCall>? calls = null;
+            if (o["toolCalls"] is JsonArray array)
+            {
+                calls = new List<ToolCall>();
+                foreach (var node in array)
+                {
+                    if (node is JsonObject c) calls.Add(new ToolCall((string?)c["id"] ?? ToolCallIds.New(), (string?)c["name"] ?? "", (string?)c["arguments"] ?? "{}"));
+                }
+            }
+
+            return new ChatMessage
+            {
+                Role = (string?)o["role"] ?? Roles.User,
+                Content = (string?)o["content"],
+                Kind = Enum.TryParse<MessageKind>((string?)o["kind"], ignoreCase: true, out var kind) ? kind : MessageKind.Normal,
+                RawContent = (string?)o["raw"],
+                Reasoning = (string?)o["reasoning"],
+                ToolCallId = (string?)o["toolCallId"],
+                ToolName = (string?)o["toolName"],
+                Pruned = (bool?)o["pruned"] ?? false,
+                ToolCalls = calls is { Count: > 0 } ? calls : null,
+                TextToolCalls = (bool?)o["textToolCalls"] ?? false,
+            };
+        }
+
+        /// <summary>Paths inside the repository are stored relative to it, so a moved repository keeps working.</summary>
+        string Store(string fullPath) => PathUtil.IsUnder(_root, fullPath) ? PathUtil.Relative(_root, fullPath) : fullPath;
+
+        string Resolve(string stored) => Path.IsPathRooted(stored) ? stored : PathUtil.Normalize(Path.Combine(_root, stored));
+
+        static DateTimeOffset? ParseTime(string? text) =>
+            DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var time) ? time : null;
+
+        static void ReplaceFile(string temp, string path)
+        {
+            if (!File.Exists(path))
+            {
+                File.Move(temp, path);
+                return;
+            }
+
+            try
+            {
+                File.Replace(temp, path, null);
+            }
+            catch (IOException)
+            {
+                // Some file systems (network shares) or a virus scanner holding the file: fall back to a plain copy.
+                File.Copy(temp, path, overwrite: true);
+                File.Delete(temp);
+            }
+        }
+    }
+}

@@ -2,6 +2,7 @@
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 
 namespace NexaCoder.Core.Files
 {
@@ -44,9 +45,40 @@ namespace NexaCoder.Core.Files
         readonly List<(int Version, string Path)> _journal = new();
         int _sequence;
 
-        public BackupStore(string directory) => _directory = directory;
+        public BackupStore(string directory)
+        {
+            _directory = directory;
+
+            // A resumed session uses the same folder: never overwrite the copies its undo entries point to.
+            if (Directory.Exists(directory))
+            {
+                foreach (var file in Directory.EnumerateFiles(directory))
+                {
+                    var name = Path.GetFileName(file);
+                    int underscore = name.IndexOf('_');
+                    if (underscore > 0 && int.TryParse(name.Substring(0, underscore), out var n)) _sequence = Math.Max(_sequence, n);
+                }
+            }
+        }
 
         public int Count => _entries.Count;
+
+        /// <summary>The undo entries, oldest first: the file changed and the copy made before (null when it was created).</summary>
+        public IReadOnlyList<(string Target, string? Backup)> Entries => _entries.Reverse().ToList();
+
+        /// <summary>Restores undo entries saved with a session (oldest first). Entries whose copy is gone are skipped.</summary>
+        public int Restore(IEnumerable<(string Target, string? Backup)> entries)
+        {
+            int restored = 0;
+            foreach (var entry in entries)
+            {
+                if (entry.Backup is not null && !File.Exists(entry.Backup)) continue;
+                _entries.Push(entry);
+                restored++;
+            }
+
+            return restored;
+        }
 
         /// <summary>Increases with every change and every undo.</summary>
         public int Version { get; private set; }
@@ -100,9 +132,11 @@ namespace NexaCoder.Core.Files
     /// <summary>The per-repository .nexacoder folder (sessions, backups). It ignores itself in git.</summary>
     public static class StateDirectory
     {
+        public const string Name = ".nexacoder";
+
         public static string Ensure(string root)
         {
-            var dir = Path.Combine(root, ".nexacoder");
+            var dir = Path.Combine(root, Name);
             Directory.CreateDirectory(dir);
             var ignore = Path.Combine(dir, ".gitignore");
             if (!File.Exists(ignore)) File.WriteAllText(ignore, "*\n");

@@ -32,7 +32,8 @@
     "showReasoning": false,         // print the model's thinking (otherwise only "(thinking...)")
     "doomLoopThreshold": 3,         // block a tool call repeated this many times in a row
     "pruneThreshold": 0.8,          // shrink old tool output when the prompt passes this share of the context
-    "fallbackCodePage": null        // code page for files that are not UTF-8 (default: the system ANSI code page, e.g. 949)
+    "compaction": "summary",        // when that is not enough: "summary" (the model summarizes older turns) or "drop" (delete them)
+    "fallbackCodePage": null       // code page for files that are not UTF-8 (default: the system ANSI code page, e.g. 949)
   },
   "limits": {
     "readMaxLines": 300,

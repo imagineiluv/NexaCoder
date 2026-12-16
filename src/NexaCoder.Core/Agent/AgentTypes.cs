@@ -51,6 +51,17 @@ namespace NexaCoder.Core.Agent
         public List<ChatMessage> History { get; } = new();
         public AgentMode Mode { get; set; } = AgentMode.Build;
 
+        public DateTimeOffset Created { get; set; } = DateTimeOffset.Now;
+
+        /// <summary>The first line of the first request, shown when listing sessions.</summary>
+        public string? Title { get; set; }
+
+        /// <summary>The request of the turn in progress (or the last turn), kept verbatim when the history is summarized.</summary>
+        public string? CurrentRequest { get; set; }
+
+        /// <summary>How often the history was summarized.</summary>
+        public int Summaries { get; set; }
+
         public TokenUsage? LastUsage { get; private set; }
         public long TotalPromptTokens { get; private set; }
         public long TotalCompletionTokens { get; private set; }
@@ -63,6 +74,13 @@ namespace NexaCoder.Core.Agent
             LastUsage = usage;
             TotalPromptTokens += usage.PromptTokens;
             TotalCompletionTokens += usage.CompletionTokens;
+        }
+
+        /// <summary>Restores the totals of a saved session.</summary>
+        public void RestoreTotals(long promptTokens, long completionTokens)
+        {
+            TotalPromptTokens = promptTokens;
+            TotalCompletionTokens = completionTokens;
         }
 
         public static string NewId() => DateTime.Now.ToString("yyyyMMdd-HHmmss") + "-" + ToolCallIds.New().Substring(0, 4);
@@ -93,6 +111,7 @@ namespace NexaCoder.Core.Agent
             if (m.Reasoning is not null) o["reasoning"] = m.Reasoning;
             if (m.RawContent is not null) o["raw"] = m.RawContent;
             if (m.ToolCallId is not null) o["tool_call_id"] = m.ToolCallId;
+            if (m.Kind != MessageKind.Normal) o["kind"] = m.Kind.ToString().ToLowerInvariant();
             if (m.ToolCalls is { Count: > 0 })
             {
                 var calls = new JsonArray();

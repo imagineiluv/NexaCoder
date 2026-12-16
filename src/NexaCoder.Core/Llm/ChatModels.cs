@@ -24,6 +24,21 @@ namespace NexaCoder.Core.Llm
         public int Total => PromptTokens + CompletionTokens;
     }
 
+    /// <summary>Where a user message came from. Only <see cref="Normal"/> messages are typed by the user.</summary>
+    public enum MessageKind
+    {
+        Normal,
+
+        /// <summary>A note from NexaCoder, e.g. after /undo or when a session is resumed.</summary>
+        Note,
+
+        /// <summary>The result of an automatic build or test check that the model has to fix.</summary>
+        Check,
+
+        /// <summary>A summary that replaced the earlier part of the conversation.</summary>
+        Summary,
+    }
+
     public sealed class ChatMessage
     {
         public string Role { get; init; } = Roles.User;
@@ -43,9 +58,11 @@ namespace NexaCoder.Core.Llm
         /// <summary>Set when old tool output was replaced to save context.</summary>
         public bool Pruned { get; set; }
 
+        public MessageKind Kind { get; init; }
+
         public static ChatMessage System(string content) => new() { Role = Roles.System, Content = content };
 
-        public static ChatMessage User(string content) => new() { Role = Roles.User, Content = content };
+        public static ChatMessage User(string content, MessageKind kind = MessageKind.Normal) => new() { Role = Roles.User, Content = content, Kind = kind };
 
         public static ChatMessage Assistant(
             string? content,

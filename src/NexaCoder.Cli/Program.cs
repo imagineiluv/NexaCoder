@@ -9,6 +9,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using NexaCoder.Core.Agent;
 using NexaCoder.Core.Config;
+using NexaCoder.Core.Llm;
 using NexaCoder.Core.Tools;
 
 namespace NexaCoder.Cli
@@ -40,6 +41,7 @@ namespace NexaCoder.Cli
                     "toolcheck" => await Diagnostics.ToolCheckAsync(options),
                     "eval" => await EvalRunner.RunAsync(options),
                     "check" => await CheckCommand.RunAsync(options),
+                    "sessions" => ListSessions(options),
                     "run" => await RunOnceAsync(options),
                     _ => await ChatAsync(options),
                 };
@@ -113,8 +115,10 @@ namespace NexaCoder.Cli
 
             var root = AppHost.ResolveRoot(options);
             var config = AppHost.LoadConfig(options, root);
+            var resumeId = AppHost.ResumeId(options, root);
             var ui = new ConsoleUi(config.Agent.ShowReasoning);
-            using var app = AppHost.Create(root, config, ui, options.Plan ? AgentMode.Plan : AgentMode.Build);
+            using var app = AppHost.Create(root, config, ui, options.Plan ? AgentMode.Plan : (AgentMode?)null, resumeId);
+            if (app.Resumed is not null) PrintResumed(ui, app, brief: true);
             using var cts = new CancellationTokenSource();
             Console.CancelKeyPress += (_, e) =>
             {
@@ -124,7 +128,7 @@ namespace NexaCoder.Cli
 
             var result = await app.Agent.RunAsync(prompt, ui, cts.Token);
             ui.EnsureNewLine();
-            PrintTurnFooter(ui, app, result);
+            PrintTurnFooter(ui, app, result, showSession: true);
             return result.Reason == AgentStopReason.Completed ? 0 : 1;
         }
 
@@ -133,60 +137,148 @@ namespace NexaCoder.Cli
             var root = AppHost.ResolveRoot(options);
             var sources = new List<string>();
             var config = AppHost.LoadConfig(options, root, sources);
+            var resumeId = AppHost.ResumeId(options, root);
             var ui = new ConsoleUi(config.Agent.ShowReasoning);
-            using var app = AppHost.Create(root, config, ui, options.Plan ? AgentMode.Plan : AgentMode.Build);
-
-            ui.WriteLine($"NexaCoder  {config.Llm.Model} @ {config.Llm.BaseUrl}  (context {config.Llm.ContextWindow:N0} tokens)", ConsoleColor.White);
-            ui.WriteLine($"Repository: {root}", ConsoleColor.DarkGray);
-            if (sources.Count > 0) ui.WriteLine("Config: " + string.Join(", ", sources), ConsoleColor.DarkGray);
-            ui.WriteLine("Type /help for commands. Ctrl+C stops the current task. End a line with \\ to continue it.", ConsoleColor.DarkGray);
-
-            CancellationTokenSource? current = null;
-            Console.CancelKeyPress += (_, e) =>
+            var app = AppHost.Create(root, config, ui, options.Plan ? AgentMode.Plan : (AgentMode?)null, resumeId);
+            try
             {
-                var running = current;
-                if (running is not null && !running.IsCancellationRequested)
-                {
-                    e.Cancel = true;
-                    running.Cancel();
-                }
-            };
+                ui.WriteLine($"NexaCoder  {config.Llm.Model} @ {config.Llm.BaseUrl}  (context {config.Llm.ContextWindow:N0} tokens)", ConsoleColor.White);
+                ui.WriteLine($"Repository: {root}", ConsoleColor.DarkGray);
+                if (sources.Count > 0) ui.WriteLine("Config: " + string.Join(", ", sources), ConsoleColor.DarkGray);
+                ui.WriteLine("Type /help for commands. Ctrl+C stops the current task. End a line with \\ to continue it.", ConsoleColor.DarkGray);
+                if (app.Resumed is not null) PrintResumed(ui, app, brief: false);
 
-            string? pending = options.Prompt.Length > 0 ? options.Prompt : null;
-            while (true)
+                CancellationTokenSource? current = null;
+                Console.CancelKeyPress += (_, e) =>
+                {
+                    var running = current;
+                    if (running is not null && !running.IsCancellationRequested)
+                    {
+                        e.Cancel = true;
+                        running.Cancel();
+                    }
+                };
+
+                string? pending = options.Prompt.Length > 0 ? options.Prompt : null;
+                while (true)
+                {
+                    string? input = pending;
+                    pending = null;
+                    if (input is null)
+                    {
+                        ui.Write(app.Agent.Session.Mode == AgentMode.Plan ? "\nplan> " : "\n> ", ConsoleColor.Green);
+                        input = ReadInput();
+                        if (input is null) break;
+                    }
+
+                    input = input.Trim();
+                    if (input.Length == 0) continue;
+
+                    using var cts = new CancellationTokenSource();
+                    current = cts;
+                    try
+                    {
+                        if (input.StartsWith('/'))
+                        {
+                            var outcome = await HandleCommandAsync(input, app, ui, cts.Token);
+                            if (outcome.Next is not null)
+                            {
+                                app.Dispose();
+                                app = outcome.Next;
+                            }
+
+                            if (outcome.Exit) break;
+                            continue;
+                        }
+
+                        var result = await app.Agent.RunAsync(input, ui, cts.Token);
+                        ui.EnsureNewLine();
+                        PrintTurnFooter(ui, app, result);
+                    }
+                    finally
+                    {
+                        current = null;
+                    }
+                }
+            }
+            finally
             {
-                string? input = pending;
-                pending = null;
-                if (input is null)
-                {
-                    ui.Write(app.Agent.Session.Mode == AgentMode.Plan ? "\nplan> " : "\n> ", ConsoleColor.Green);
-                    input = ReadInput();
-                    if (input is null) break;
-                }
-
-                input = input.Trim();
-                if (input.Length == 0) continue;
-                if (input.StartsWith('/'))
-                {
-                    if (!HandleCommand(input, app, ui)) break;
-                    continue;
-                }
-
-                using var cts = new CancellationTokenSource();
-                current = cts;
-                try
-                {
-                    var result = await app.Agent.RunAsync(input, ui, cts.Token);
-                    ui.EnsureNewLine();
-                    PrintTurnFooter(ui, app, result);
-                }
-                finally
-                {
-                    current = null;
-                }
+                PrintSavedHint(ui, app);
+                app.Dispose();
             }
 
             return 0;
+        }
+
+        static int ListSessions(CliOptions options)
+        {
+            var root = AppHost.ResolveRoot(options);
+            var ui = new ConsoleUi(false);
+            var store = SessionStore.ForRepository(root, create: false);
+            ui.WriteLine($"Sessions in {root}, most recently used first:", ConsoleColor.White);
+            if (PrintSessions(ui, store, currentId: null) > 0)
+            {
+                ui.WriteLine("Continue the newest with 'nexacoder -c', or another with 'nexacoder -s <id>' (a unique part of the id is enough).", ConsoleColor.DarkGray);
+            }
+
+            return 0;
+        }
+
+        /// <summary>Prints up to 20 saved sessions and returns how many there were.</summary>
+        static int PrintSessions(ConsoleUi ui, SessionStore store, string? currentId)
+        {
+            var sessions = store.List(20);
+            if (sessions.Count == 0)
+            {
+                ui.WriteLine("  No saved sessions yet.", ConsoleColor.DarkGray);
+                return 0;
+            }
+
+            foreach (var s in sessions)
+            {
+                bool current = s.Id == currentId;
+                var mode = s.Mode == AgentMode.Plan ? " [plan]" : "";
+                var summaries = s.Summaries > 0 ? $", {s.Summaries} summar{(s.Summaries == 1 ? "y" : "ies")}" : "";
+                ui.WriteLine(
+                    $"{(current ? "*" : " ")} {s.Id}  {s.Updated.LocalDateTime:yyyy-MM-dd HH:mm}  {Count(s.Messages, "message"),12}{summaries}{mode}  {s.Title}",
+                    current ? ConsoleColor.White : (ConsoleColor?)null);
+            }
+
+            return sessions.Count;
+        }
+
+        static void PrintResumed(ConsoleUi ui, AppHost app, bool brief)
+        {
+            var saved = app.Resumed!;
+            var session = app.Agent.Session;
+            ui.WriteLine(
+                $"Continuing session {session.Id} (last used {saved.Updated.LocalDateTime:yyyy-MM-dd HH:mm}, {Count(session.History.Count, "message")}" +
+                (session.Summaries > 0 ? $", {session.Summaries} summar{(session.Summaries == 1 ? "y" : "ies")}" : "") +
+                $"{(session.Mode == AgentMode.Plan ? ", plan mode" : "")}): {session.Title}",
+                ConsoleColor.Cyan);
+            if (saved.Repairs > 0) ui.WriteLine($"  Fixed {saved.Repairs} unfinished tool call(s): NexaCoder stopped while a tool ran.", ConsoleColor.Yellow);
+            if (brief) return;
+
+            var lastRequest = session.History.LastOrDefault(m => m.Role == Roles.User && m.Kind == MessageKind.Normal)?.Content;
+            var lastAnswer = session.History.LastOrDefault(m => m.Role == Roles.Assistant && !string.IsNullOrWhiteSpace(m.Content))?.Content;
+            if (lastRequest is not null) ui.WriteLine("  Last request: " + OneLine(lastRequest, 160), ConsoleColor.DarkGray);
+            if (lastAnswer is not null) ui.WriteLine("  Last answer:  " + OneLine(lastAnswer, 300), ConsoleColor.DarkGray);
+        }
+
+        static void PrintSavedHint(ConsoleUi ui, AppHost app)
+        {
+            var id = app.Agent.Session.Id;
+            if (!File.Exists(app.Store.PathFor(id))) return;
+            ui.EnsureNewLine();
+            ui.WriteLine($"Session {id} is saved. Continue it with: nexacoder -c   (or: nexacoder -s {id.Substring(id.Length - 4)})", ConsoleColor.DarkGray);
+        }
+
+        static string Count(int n, string noun) => $"{n} {noun}{(n == 1 ? "" : "s")}";
+
+        static string OneLine(string text, int max)
+        {
+            var line = string.Join(" ", text.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries).Select(l => l.Trim())).Trim();
+            return line.Length <= max ? line : line.Substring(0, max - 3) + "...";
         }
 
         static string? ReadInput()
@@ -208,21 +300,35 @@ namespace NexaCoder.Cli
             }
         }
 
-        /// <summary>Returns false to exit.</summary>
-        static bool HandleCommand(string input, AppHost app, ConsoleUi ui)
+        /// <summary>What a slash command asks the chat loop to do: exit, or continue with another session.</summary>
+        sealed class CommandOutcome
         {
-            var command = input.Split(' ', 2)[0].ToLowerInvariant();
+            public static readonly CommandOutcome Stay = new();
+
+            public bool Exit { get; init; }
+
+            /// <summary>The session to continue with (/new, /resume); the loop disposes the old one.</summary>
+            public AppHost? Next { get; init; }
+        }
+
+        static async Task<CommandOutcome> HandleCommandAsync(string input, AppHost app, ConsoleUi ui, CancellationToken cancellationToken)
+        {
+            var parts = input.Split(' ', 2);
+            var command = parts[0].ToLowerInvariant();
+            var argument = parts.Length > 1 ? parts[1].Trim() : "";
             var session = app.Agent.Session;
             switch (command)
             {
                 case "/exit" or "/quit" or "/q":
-                    return false;
+                    return new CommandOutcome { Exit = true };
                 case "/plan":
                     session.Mode = AgentMode.Plan;
+                    app.Agent.Checkpoint(ui);
                     ui.WriteLine("Plan mode: read-only tools. /build to allow edits again.", ConsoleColor.Yellow);
                     break;
                 case "/build":
                     session.Mode = AgentMode.Build;
+                    app.Agent.Checkpoint(ui);
                     ui.WriteLine("Build mode: edits allowed (with approval).", ConsoleColor.Yellow);
                     break;
                 case "/undo":
@@ -236,29 +342,89 @@ namespace NexaCoder.Cli
                         var display = app.Context.Display(restored);
                         ui.WriteLine($"Restored {display}.", ConsoleColor.Yellow);
                         app.Agent.AddNote($"The user undid your last change to {display}. Read it again before editing it.");
+                        app.Agent.Checkpoint(ui);
                     }
 
                     break;
-                case "/clear":
-                    session.History.Clear();
-                    ui.WriteLine("Conversation cleared.", ConsoleColor.Yellow);
+                case "/compact":
+                    try
+                    {
+                        if (await app.Agent.CompactAsync(ui, cancellationToken) > 0)
+                        {
+                            var summary = session.History[0].Content ?? "";
+                            ui.WriteLine(summary.Substring(Math.Min(summary.Length, Compactor.SummaryHeader.Length)).Trim(), ConsoleColor.DarkGray);
+                        }
+                    }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    {
+                        ui.WriteLine("Cancelled.", ConsoleColor.Yellow);
+                    }
+
                     break;
+                case "/new" or "/clear":
+                    var fresh = AppHost.Create(app.Root, app.Config, ui, session.Mode);
+                    ui.WriteLine(
+                        session.History.Count > 0 ? $"New session {fresh.Agent.Session.Id}. The previous one stays saved as {session.Id}." : "New session.",
+                        ConsoleColor.Yellow);
+                    return new CommandOutcome { Next = fresh };
+                case "/sessions":
+                    if (PrintSessions(ui, app.Store, session.Id) > 0) ui.WriteLine("Continue one with /resume <id> (a unique part of the id is enough).", ConsoleColor.DarkGray);
+                    break;
+                case "/resume":
+                    if (argument.Length == 0)
+                    {
+                        PrintSessions(ui, app.Store, session.Id);
+                        ui.WriteLine("Usage: /resume <id>", ConsoleColor.Yellow);
+                        break;
+                    }
+
+                    var id = app.Store.Resolve(argument, out var problem);
+                    if (id is null)
+                    {
+                        ui.WriteLine(problem!, ConsoleColor.Yellow);
+                        break;
+                    }
+
+                    if (id == session.Id)
+                    {
+                        ui.WriteLine("That is the current session.", ConsoleColor.Yellow);
+                        break;
+                    }
+
+                    AppHost next;
+                    try
+                    {
+                        next = AppHost.Create(app.Root, app.Config, ui, mode: null, resumeId: id);
+                    }
+                    catch (Exception ex) when (ex is InvalidDataException or FileNotFoundException)
+                    {
+                        ui.WriteLine(ex.Message, ConsoleColor.Yellow);
+                        break;
+                    }
+
+                    PrintResumed(ui, next, brief: false);
+                    return new CommandOutcome { Next = next };
                 case "/status":
                     var estimated = TokenEstimator.Estimate(session.History);
                     ui.WriteLine(
-                        $"mode {session.Mode}, {session.History.Count} messages, ~{estimated:N0} tokens of history " +
+                        $"session {session.Id}, mode {session.Mode}, {session.History.Count} messages, ~{estimated:N0} tokens of history " +
                         $"(context {app.Config.Llm.ContextWindow:N0}), last prompt {session.LastUsage?.PromptTokens.ToString("N0") ?? "?"} tokens, " +
-                        $"{app.Context.Backups.Count} undoable changes, automatic check: {app.Config.Build.Verify}. Log: {app.Log.FilePath}",
+                        $"{session.Summaries} summar{(session.Summaries == 1 ? "y" : "ies")}, {app.Context.Backups.Count} undoable changes, " +
+                        $"automatic check: {app.Config.Build.Verify}, compaction: {app.Config.Agent.Compaction}.\n" +
+                        $"Saved: {app.Store.PathFor(session.Id)}\nLog:   {app.Log.FilePath}",
                         ConsoleColor.DarkGray);
                     break;
                 case "/help":
                     ui.WriteLine(
-                        "/plan   read-only mode: investigate and propose a plan\n" +
-                        "/build  allow edits again\n" +
-                        "/undo   restore the file changed most recently (repeatable)\n" +
-                        "/clear  forget the conversation\n" +
-                        "/status mode, context use, log file\n" +
-                        "/exit   quit",
+                        "/plan          read-only mode: investigate and propose a plan\n" +
+                        "/build         allow edits again\n" +
+                        "/undo          restore the file changed most recently (repeatable)\n" +
+                        "/compact       summarize the conversation so far, to free context\n" +
+                        "/new           start a new session (the current one stays saved; /clear does the same)\n" +
+                        "/sessions      list the saved sessions of this repository\n" +
+                        "/resume <id>   continue a saved session\n" +
+                        "/status        session, mode, context use, files\n" +
+                        "/exit          quit (the session stays saved: nexacoder -c continues it)",
                         ConsoleColor.DarkGray);
                     break;
                 default:
@@ -266,16 +432,17 @@ namespace NexaCoder.Cli
                     break;
             }
 
-            return true;
+            return CommandOutcome.Stay;
         }
 
-        static void PrintTurnFooter(ConsoleUi ui, AppHost app, AgentRunResult result)
+        static void PrintTurnFooter(ConsoleUi ui, AppHost app, AgentRunResult result, bool showSession = false)
         {
             var usage = app.Agent.Session.LastUsage;
             var parts = new List<string> { $"{result.Steps} step{(result.Steps == 1 ? "" : "s")}" };
             if (usage is not null) parts.Add($"prompt {usage.PromptTokens:N0} / {app.Config.Llm.ContextWindow:N0} tokens");
             if (result.Reason == AgentStopReason.CheckFailed) parts.Add("automatic check failed");
             else if (result.Reason != AgentStopReason.Completed) parts.Add(result.Reason.ToString().ToLowerInvariant());
+            if (showSession) parts.Add($"session {app.Agent.Session.Id} (continue with -c)");
             ui.WriteLine("[" + string.Join(" | ", parts) + "]", ConsoleColor.DarkGray);
         }
 
