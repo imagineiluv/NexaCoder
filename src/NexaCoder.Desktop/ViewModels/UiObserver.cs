@@ -75,7 +75,9 @@ namespace NexaCoder.Desktop.ViewModels
         {
             // Runs before the tool does: remember the file an edit is about to change.
             if (IsEdit(call.Name) && Snapshot(call) is { } snapshot) _edits[call.Id] = snapshot;
-            Enqueue(new Action(() => _feed.AddTool(call.Id, call.Name, summary)));
+            var context = _context();
+            var location = context is null ? null : LocationOf(call, context);
+            Enqueue(new Action(() => _feed.AddTool(call.Id, call.Name, summary, location)));
         }
 
         public void OnToolResult(ToolCall call, ToolResult result)
@@ -179,6 +181,27 @@ namespace NexaCoder.Desktop.ViewModels
             }
         }
 
+        /// <summary>
+        /// The file a call reads or changes, as the view shows it, with the line a read starts at; null for the other tools.
+        /// The open link of a tool row uses it.
+        /// </summary>
+        public static FileLocation? LocationOf(ToolCall call, ToolContext context)
+        {
+            if (ToolRegistry.CanonicalName(call.Name) is not ("read" or "outline" or "edit" or "write" or "replace_symbol")) return null;
+            try
+            {
+                var args = new ToolArgs(CodingAgent.ParseArguments(call.Arguments));
+                var path = args.GetString("path");
+                if (string.IsNullOrWhiteSpace(path)) return null;
+                return new FileLocation(context.Display(context.ResolvePath(path)), args.GetInt("offset") ?? 0);
+            }
+            catch (Exception)
+            {
+                // Arguments the tool will refuse: no link.
+                return null;
+            }
+        }
+
         static IReadOnlyList<DiffLine>? DiffAfter(EditSnapshot snapshot)
         {
             try
@@ -186,7 +209,7 @@ namespace NexaCoder.Desktop.ViewModels
                 if (!File.Exists(snapshot.Path)) return null;
                 var after = TextFile.Read(snapshot.Path).Text;
                 if (after == snapshot.Before) return null;
-                return UnifiedDiff.Parse(LineDiff.Unified(snapshot.Before ?? "", after, snapshot.Display, context: 3, maxLines: 300).Text);
+                return UnifiedDiff.Parse(LineDiff.Unified(snapshot.Before ?? "", after, snapshot.Display, context: 3, maxLines: 300).Text, snapshot.Display);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {

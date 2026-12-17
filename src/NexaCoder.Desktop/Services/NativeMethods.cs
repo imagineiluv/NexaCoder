@@ -5,7 +5,7 @@ using System.Windows.Interop;
 
 namespace NexaCoder.Desktop.Services
 {
-    /// <summary>Windows calls the app needs: the folder picker, a dark title bar and flashing the taskbar button.</summary>
+    /// <summary>Windows calls the app needs: the folder picker, a dark title bar, the taskbar button and bringing an editor forward.</summary>
     internal static class NativeMethods
     {
         /// <summary>Asks Windows 10 (20H1+) and 11 for a dark title bar; older versions ignore it.</summary>
@@ -68,6 +68,62 @@ namespace NexaCoder.Desktop.Services
             {
             }
         }
+
+        /// <summary>
+        /// Lets the program started next take the foreground. Windows gives it only to the program the user works in,
+        /// so an editor opened from here would otherwise just flash in the taskbar.
+        /// </summary>
+        public static void AllowAnyForeground()
+        {
+            try
+            {
+                AllowSetForegroundWindow(AsfwAny);
+            }
+            catch (EntryPointNotFoundException)
+            {
+            }
+        }
+
+        /// <summary>Restores <paramref name="window"/> if minimized and brings it to the front.</summary>
+        public static void BringToFront(IntPtr window, int processId)
+        {
+            if (window == IntPtr.Zero) return;
+            try
+            {
+                AllowSetForegroundWindow(processId);
+                if (IsIconic(window)) ShowWindow(window, SwRestore);
+                SetForegroundWindow(window);
+            }
+            catch (EntryPointNotFoundException)
+            {
+            }
+        }
+
+        const int AsfwAny = -1;
+        const int SwRestore = 9;
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        static extern bool AllowSetForegroundWindow(int processId);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        static extern bool SetForegroundWindow(IntPtr window);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        static extern bool IsIconic(IntPtr window);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        static extern bool ShowWindow(IntPtr window, int command);
+
+        /// <summary>The running object table, where Visual Studio lists its automation object.</summary>
+        [DllImport("ole32.dll")]
+        public static extern int GetRunningObjectTable(int reserved, out System.Runtime.InteropServices.ComTypes.IRunningObjectTable table);
+
+        [DllImport("ole32.dll")]
+        public static extern int CreateBindCtx(int reserved, out System.Runtime.InteropServices.ComTypes.IBindCtx context);
 
         const uint FlashTray = 0x2;
         const uint FlashTimerNoForeground = 0xC;

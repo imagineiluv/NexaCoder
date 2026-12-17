@@ -12,17 +12,49 @@
     <Window.Resources>
         <c:VisibleWhenConverter x:Key="Vis" />
 
-        <!-- One line of a diff: old and new line numbers, the sign, the text. -->
+        <!-- Opens the Location of its data (a FileLocation) in the editor; with none there is nothing to click. -->
+        <Style x:Key="FileLink" TargetType="Button" BasedOn="{StaticResource Link}">
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Command" Value="{x:Static c:EditorCommands.Open}" />
+            <Setter Property="CommandParameter" Value="{Binding Location}" />
+            <Setter Property="ToolTip" Value="{Binding Location.Tooltip}" />
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding Location}" Value="{x:Null}">
+                    <Setter Property="IsHitTestVisible" Value="False" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+
+        <!-- A diff's line number: muted, and a link to that line. -->
+        <Style x:Key="LineNumber" TargetType="Button" BasedOn="{StaticResource FileLink}">
+            <Setter Property="Foreground" Value="{StaticResource MutedBrush}" />
+            <Setter Property="HorizontalContentAlignment" Value="Right" />
+            <Setter Property="Padding" Value="0,0,8,0" />
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="Foreground" Value="{StaticResource PrimaryBrush}" />
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+
+        <!-- One line of a diff: old and new line numbers, the sign, the text. A line number (or a double click) opens the file there. -->
         <DataTemplate x:Key="DiffRow" DataType="{x:Type t:DiffLine}">
-            <Grid x:Name="Row">
+            <Grid x:Name="Row" Background="Transparent">
+                <Grid.InputBindings>
+                    <MouseBinding Gesture="LeftDoubleClick" Command="{x:Static c:EditorCommands.Open}" CommandParameter="{Binding Location}" />
+                </Grid.InputBindings>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="46" />
                     <ColumnDefinition Width="46" />
                     <ColumnDefinition Width="18" />
                     <ColumnDefinition Width="*" />
                 </Grid.ColumnDefinitions>
-                <TextBlock Text="{Binding OldNumber}" Foreground="{StaticResource MutedBrush}" TextAlignment="Right" Margin="0,0,8,0" />
-                <TextBlock Grid.Column="1" Text="{Binding NewNumber}" Foreground="{StaticResource MutedBrush}" TextAlignment="Right" Margin="0,0,8,0" />
+                <Button Style="{StaticResource LineNumber}">
+                    <TextBlock Text="{Binding OldNumber}" />
+                </Button>
+                <Button Grid.Column="1" Style="{StaticResource LineNumber}">
+                    <TextBlock Text="{Binding NewNumber}" />
+                </Button>
                 <TextBlock x:Name="Sign" Grid.Column="2" Text="{Binding Sign}" />
                 <TextBlock x:Name="Code" Grid.Column="3" Text="{Binding Text}" TextWrapping="Wrap" Margin="0,0,8,0" />
             </Grid>
@@ -59,16 +91,25 @@
                         </ItemsControl.ItemsPanel>
                         <ItemsControl.ItemTemplate>
                             <DataTemplate>
-                                <Border Background="{StaticResource ElementBrush}" Padding="8,2" Margin="0,2,6,0" ToolTip="{Binding Tooltip}">
+                                <!-- A click opens the file in the editor (not one that was not found: it keeps its tooltip). -->
+                                <Border x:Name="Chip" Background="{StaticResource ElementBrush}" Padding="8,2" Margin="0,2,6,0" ToolTip="{Binding Tooltip}" Cursor="Hand">
+                                    <Border.InputBindings>
+                                        <MouseBinding Gesture="LeftClick" Command="{x:Static c:EditorCommands.Open}" CommandParameter="{Binding Location}" />
+                                    </Border.InputBindings>
                                     <StackPanel Orientation="Horizontal">
                                         <TextBlock Text="@ " Foreground="{StaticResource AccentBrush}" />
-                                        <TextBlock Text="{Binding Path}" />
+                                        <TextBlock x:Name="Name" Text="{Binding Path}" />
                                         <TextBlock x:Name="Detail" Text="{Binding Detail}" Margin="8,0,0,0" Foreground="{StaticResource MutedBrush}" />
                                     </StackPanel>
                                 </Border>
                                 <DataTemplate.Triggers>
+                                    <Trigger SourceName="Chip" Property="IsMouseOver" Value="True">
+                                        <Setter TargetName="Name" Property="Foreground" Value="{StaticResource PrimaryBrush}" />
+                                    </Trigger>
                                     <DataTrigger Binding="{Binding IsError}" Value="True">
                                         <Setter TargetName="Detail" Property="Foreground" Value="{StaticResource WarningBrush}" />
+                                        <Setter TargetName="Name" Property="Foreground" Value="{StaticResource TextBrush}" />
+                                        <Setter TargetName="Chip" Property="Cursor" Value="Arrow" />
                                     </DataTrigger>
                                 </DataTemplate.Triggers>
                             </DataTemplate>
@@ -95,25 +136,33 @@
             </StackPanel>
         </DataTemplate>
 
-        <!-- A tool call: icon and label, the first line of its result (click for all of it), and the diff of an edit. -->
+        <!-- A tool call: icon and label, the first line of its result (click for all of it), and the diff of an edit.
+             On hover, a call that read or changed a file shows a link that opens it. -->
         <DataTemplate DataType="{x:Type vm:ToolItem}">
-            <StackPanel Margin="17,1,0,1">
-                <Button Style="{StaticResource Link}" Command="{Binding ToggleCommand}" Padding="0,1" HorizontalContentAlignment="Stretch">
-                    <Grid>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="20" />
-                            <ColumnDefinition Width="*" />
-                        </Grid.ColumnDefinitions>
-                        <Grid.RowDefinitions>
-                            <RowDefinition />
-                            <RowDefinition />
-                        </Grid.RowDefinitions>
-                        <TextBlock x:Name="Icon" Text="{Binding Icon}" Foreground="{StaticResource MutedBrush}" />
-                        <TextBlock Grid.Column="1" Text="{Binding Summary}" TextTrimming="CharacterEllipsis" />
-                        <TextBlock x:Name="Hint" Grid.Row="1" Grid.Column="1" Text="{Binding ResultHint}" Foreground="{StaticResource MutedBrush}"
-                                   TextTrimming="CharacterEllipsis" Visibility="{Binding HasOutput, Converter={StaticResource Vis}}" />
-                    </Grid>
-                </Button>
+            <StackPanel x:Name="Root" Margin="17,1,0,1" Background="Transparent">
+                <DockPanel>
+                    <!-- Hidden (keeping its room, so the label does not move) until the row is pointed at. -->
+                    <Button x:Name="Open" DockPanel.Dock="Right" Style="{StaticResource FileLink}" Padding="8,1" Margin="8,0,0,0" VerticalAlignment="Top"
+                            Visibility="Collapsed">
+                        <TextBlock Text="open ↗" Foreground="{StaticResource PrimaryBrush}" />
+                    </Button>
+                    <Button Style="{StaticResource Link}" Command="{Binding ToggleCommand}" Padding="0,1" HorizontalContentAlignment="Stretch">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="20" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions>
+                                <RowDefinition />
+                                <RowDefinition />
+                            </Grid.RowDefinitions>
+                            <TextBlock x:Name="Icon" Text="{Binding Icon}" Foreground="{StaticResource MutedBrush}" />
+                            <TextBlock Grid.Column="1" Text="{Binding Summary}" TextTrimming="CharacterEllipsis" />
+                            <TextBlock x:Name="Hint" Grid.Row="1" Grid.Column="1" Text="{Binding ResultHint}" Foreground="{StaticResource MutedBrush}"
+                                       TextTrimming="CharacterEllipsis" Visibility="{Binding HasOutput, Converter={StaticResource Vis}}" />
+                        </Grid>
+                    </Button>
+                </DockPanel>
                 <Border Background="{StaticResource PanelBrush}" Padding="0,6" Margin="20,4,0,6" Visibility="{Binding HasDiff, Converter={StaticResource Vis}}">
                     <ItemsControl ItemsSource="{Binding Diff}" ItemTemplate="{StaticResource DiffRow}" Focusable="False" />
                 </Border>
@@ -132,6 +181,16 @@
                     <Setter TargetName="Icon" Property="Foreground" Value="{StaticResource ErrorBrush}" />
                     <Setter TargetName="Hint" Property="Foreground" Value="{StaticResource ErrorBrush}" />
                 </DataTrigger>
+                <DataTrigger Binding="{Binding HasLocation}" Value="True">
+                    <Setter TargetName="Open" Property="Visibility" Value="Hidden" />
+                </DataTrigger>
+                <MultiDataTrigger>
+                    <MultiDataTrigger.Conditions>
+                        <Condition Binding="{Binding HasLocation}" Value="True" />
+                        <Condition Binding="{Binding IsMouseOver, ElementName=Root}" Value="True" />
+                    </MultiDataTrigger.Conditions>
+                    <Setter TargetName="Open" Property="Visibility" Value="Visible" />
+                </MultiDataTrigger>
             </DataTemplate.Triggers>
         </DataTemplate>
 
@@ -217,9 +276,14 @@
 
         <DataTemplate DataType="{x:Type vm:DiffItem}">
             <StackPanel Margin="17,6,0,6">
-                <TextBlock>
-                    <Run Text="← " Foreground="{StaticResource MutedBrush}" /><Run Text="{Binding Path, Mode=OneWay}" /><Run Text="  " /><Run Text="{Binding Stats, Mode=OneWay}" Foreground="{StaticResource MutedBrush}" />
-                </TextBlock>
+                <!-- The file name opens the file at its first change. -->
+                <StackPanel Orientation="Horizontal">
+                    <TextBlock Text="← " Foreground="{StaticResource MutedBrush}" />
+                    <Button Style="{StaticResource FileLink}">
+                        <TextBlock Text="{Binding Path}" />
+                    </Button>
+                    <TextBlock Text="{Binding Stats}" Foreground="{StaticResource MutedBrush}" Margin="16,0,0,0" />
+                </StackPanel>
                 <Border Background="{StaticResource PanelBrush}" Padding="0,6" Margin="20,4,0,0">
                     <ItemsControl ItemsSource="{Binding Diff}" ItemTemplate="{StaticResource DiffRow}" Focusable="False" />
                 </Border>
@@ -459,20 +523,36 @@
                                    Visibility="{Binding ChangedFiles.Count, Converter={StaticResource Vis}, ConverterParameter=not}" />
                         <ItemsControl ItemsSource="{Binding ChangedFiles}" Focusable="False">
                             <ItemsControl.ItemTemplate>
+                                <!-- A click shows the file's changes; the arrow (on hover) opens it in the editor. -->
                                 <DataTemplate DataType="{x:Type vm:ChangedFileEntry}">
-                                    <Button Style="{StaticResource Link}" Command="{Binding ShowCommand}" Padding="0,2" HorizontalContentAlignment="Stretch"
-                                            ToolTip="{Binding Path}">
-                                        <Grid>
-                                            <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="*" />
-                                                <ColumnDefinition Width="Auto" />
-                                                <ColumnDefinition Width="Auto" />
-                                            </Grid.ColumnDefinitions>
-                                            <TextBlock Text="{Binding Path}" TextTrimming="CharacterEllipsis" />
-                                            <TextBlock Grid.Column="1" Text="{Binding Added}" Foreground="{StaticResource SuccessBrush}" Margin="8,0,0,0" />
-                                            <TextBlock Grid.Column="2" Text="{Binding Removed}" Foreground="{StaticResource ErrorBrush}" Margin="6,0,0,0" />
-                                        </Grid>
-                                    </Button>
+                                    <DockPanel x:Name="Root" Background="Transparent">
+                                        <Button x:Name="Open" DockPanel.Dock="Right" Style="{StaticResource FileLink}" Padding="6,2" Margin="2,0,0,0"
+                                                Visibility="Hidden">
+                                            <TextBlock Text="↗" Foreground="{StaticResource PrimaryBrush}" />
+                                        </Button>
+                                        <Button Style="{StaticResource Link}" Command="{Binding ShowCommand}" Padding="0,2" HorizontalContentAlignment="Stretch"
+                                                ToolTip="{Binding Path}">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Text="{Binding Path}" TextTrimming="CharacterEllipsis" />
+                                                <TextBlock Grid.Column="1" Text="{Binding Added}" Foreground="{StaticResource SuccessBrush}" Margin="8,0,0,0" />
+                                                <TextBlock Grid.Column="2" Text="{Binding Removed}" Foreground="{StaticResource ErrorBrush}" Margin="6,0,0,0" />
+                                            </Grid>
+                                        </Button>
+                                    </DockPanel>
+                                    <DataTemplate.Triggers>
+                                        <MultiDataTrigger>
+                                            <MultiDataTrigger.Conditions>
+                                                <Condition Binding="{Binding HasLocation}" Value="True" />
+                                                <Condition Binding="{Binding IsMouseOver, ElementName=Root}" Value="True" />
+                                            </MultiDataTrigger.Conditions>
+                                            <Setter TargetName="Open" Property="Visibility" Value="Visible" />
+                                        </MultiDataTrigger>
+                                    </DataTemplate.Triggers>
                                 </DataTemplate>
                             </ItemsControl.ItemTemplate>
                         </ItemsControl>

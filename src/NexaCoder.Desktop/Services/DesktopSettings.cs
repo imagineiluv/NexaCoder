@@ -8,7 +8,7 @@ using NexaCoder.Core.Config;
 
 namespace NexaCoder.Desktop.Services
 {
-    /// <summary>What the desktop app remembers between runs: recent folders and the sidebar. ~/.nexacoder/desktop.txt, key=value lines.</summary>
+    /// <summary>What the desktop app remembers between runs: recent folders, layout and the editor. ~/.nexacoder/desktop.txt, key=value lines.</summary>
     public sealed class DesktopSettings
     {
         const int MaxRecent = 10;
@@ -29,6 +29,12 @@ namespace NexaCoder.Desktop.Services
 
         /// <summary>Text size: 1 = normal; ctrl+= and ctrl+- change it.</summary>
         public double Zoom { get; set; } = 1.0;
+
+        /// <summary>
+        /// What opens files at a line (/editor): "auto", "vs", "vs2019", "code", "notepad++", "system" or a command with {file}.
+        /// Kept here, per user, and never read from a repository: it names a program to run.
+        /// </summary>
+        public string Editor { get; set; } = EditorLauncher.Automatic;
 
         public static DesktopSettings Load(string path)
         {
@@ -57,6 +63,9 @@ namespace NexaCoder.Desktop.Services
                         case "maximized":
                             settings.Maximized = value.Equals("true", StringComparison.OrdinalIgnoreCase);
                             break;
+                        case "editor" when value.Length > 0:
+                            settings.Editor = value;
+                            break;
                         case "zoom" when double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var zoom):
                             settings.Zoom = ClampZoom(zoom);
                             break;
@@ -77,7 +86,7 @@ namespace NexaCoder.Desktop.Services
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-                var sb = new StringBuilder("# NexaCoder desktop: recent folders (newest first) and layout.\n");
+                var sb = new StringBuilder("# NexaCoder desktop: recent folders (newest first), layout and the editor (/editor).\n");
                 foreach (var folder in RecentFolders) sb.Append("recent=").Append(folder).Append('\n');
                 sb.Append("sidebar=").Append(ShowSidebar ? "true" : "false").Append('\n');
                 if (WindowBounds is { Length: 4 } b)
@@ -87,6 +96,7 @@ namespace NexaCoder.Desktop.Services
 
                 sb.Append("maximized=").Append(Maximized ? "true" : "false").Append('\n');
                 sb.Append("zoom=").Append(Zoom.ToString("0.##", CultureInfo.InvariantCulture)).Append('\n');
+                sb.Append("editor=").Append(Editor.Replace("\r", "").Replace("\n", " ")).Append('\n');
                 File.WriteAllText(path, sb.ToString(), new UTF8Encoding(false));
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

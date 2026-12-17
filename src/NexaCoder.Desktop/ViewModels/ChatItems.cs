@@ -51,16 +51,25 @@ namespace NexaCoder.Desktop.ViewModels
             Path = file.Path;
             Detail = file.Error ?? file.Summary ?? "";
             IsError = file.Error is not null;
+            if (!IsError)
+            {
+                // "@src/A.cs:40-80": open at line 40.
+                var range = new Mention(0, 0, file.Mention, false).Candidates().FirstOrDefault(c => c.FirstLine is not null);
+                Location = new FileLocation(file.Path, range?.FirstLine ?? 0);
+            }
         }
 
         public string Path { get; }
+
+        /// <summary>The file (or folder) to open with a click; null when nothing was found.</summary>
+        public FileLocation? Location { get; }
 
         /// <summary>"120 lines", or why it was not attached.</summary>
         public string Detail { get; }
 
         public bool IsError { get; }
 
-        public string Tooltip => IsError ? "Not sent: " + Detail : "Sent with the request (" + Detail + ")";
+        public string Tooltip => IsError ? "Not sent: " + Detail : "Sent with the request (" + Detail + "). Click to open it in the editor.";
     }
 
     /// <summary>The model's answer, rendered as markdown; it grows while it streams in.</summary>
@@ -146,13 +155,15 @@ namespace NexaCoder.Desktop.ViewModels
         bool _isRunning = true;
         bool _isExpanded;
         IReadOnlyList<DiffLine> _diff = Array.Empty<DiffLine>();
+        FileLocation? _location;
 
-        public ToolItem(string id, string name, string summary)
+        public ToolItem(string id, string name, string summary, FileLocation? location = null)
         {
             Id = id;
             Name = name;
             Summary = summary;
             Icon = IconFor(name);
+            _location = location;
             ToggleCommand = new RelayCommand(() => IsExpanded = !IsExpanded, () => HasOutput);
         }
 
@@ -161,6 +172,18 @@ namespace NexaCoder.Desktop.ViewModels
         public string Summary { get; }
         public string Icon { get; }
         public ICommand ToggleCommand { get; }
+
+        /// <summary>The file the call read or changed (an edit: where the change starts), for the open link; null for other tools.</summary>
+        public FileLocation? Location
+        {
+            get => _location;
+            private set
+            {
+                if (Set(ref _location, value)) OnPropertyChanged(nameof(HasLocation));
+            }
+        }
+
+        public bool HasLocation => _location is not null;
 
         public string Output
         {
@@ -227,7 +250,12 @@ namespace NexaCoder.Desktop.ViewModels
         {
             Output = output.TrimEnd();
             IsError = isError;
-            if (diff is not null) Diff = diff;
+            if (diff is not null)
+            {
+                Diff = diff;
+                if (FileLocation.FirstChange(diff) is { } change) Location = change;
+            }
+
             IsRunning = false;
             // The row can be opened now that there is output.
             CommandManager.InvalidateRequerySuggested();
@@ -280,6 +308,9 @@ namespace NexaCoder.Desktop.ViewModels
     /// <summary>An approval request shown in the conversation; the agent waits until it is answered.</summary>
     public sealed class PermissionItem : ChatItem
     {
+        // The action the edit and write tools ask for (ToolContext.AuthorizeAsync).
+        const string EditAction = "edit";
+
         readonly Action<ApprovalDecision> _answer;
         PermissionState _state;
         string _feedback = "";
@@ -288,7 +319,8 @@ namespace NexaCoder.Desktop.ViewModels
         {
             _answer = answer;
             Request = request;
-            Diff = UnifiedDiff.Parse(request.Preview);
+            // An edit's resource is the file, as the view shows it; its line numbers are those after the edit.
+            Diff = UnifiedDiff.Parse(request.Preview, request.Action == EditAction ? request.Resource : null);
             AlwaysLabel = request.Action switch
             {
                 PermissionEngine.CommandAction => "Always this command",
@@ -388,12 +420,16 @@ namespace NexaCoder.Desktop.ViewModels
         {
             Path = path;
             Stats = stats;
-            Diff = UnifiedDiff.Parse(diffText);
+            Diff = UnifiedDiff.Parse(diffText, path);
+            if (stats != "deleted") Location = FileLocation.FirstChange(Diff) ?? new FileLocation(path);
         }
 
         public string Path { get; }
         public string Stats { get; }
         public IReadOnlyList<DiffLine> Diff { get; }
+
+        /// <summary>Where the first change is, for the link on the file name; null for a deleted file.</summary>
+        public FileLocation? Location { get; }
     }
 
     // ---- sidebar and home entries ------------------------------------------------------
@@ -407,9 +443,15 @@ namespace NexaCoder.Desktop.ViewModels
             Added = added > 0 ? "+" + added : "";
             Removed = removed > 0 ? "-" + removed : "";
             ShowCommand = show;
+            if (status != "D") Location = new FileLocation(path);
         }
 
         public string Path { get; }
+
+        /// <summary>The file to open in the editor; null when it was deleted.</summary>
+        public FileLocation? Location { get; }
+
+        public bool HasLocation => Location is not null;
 
         /// <summary>A (added), M (modified), D (deleted) or "" (unchanged again).</summary>
         public string Status { get; }

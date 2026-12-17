@@ -33,6 +33,9 @@ namespace NexaCoder.Desktop.ViewModels
         readonly DesktopSettings _settings;
         readonly string _settingsPath;
         readonly UiObserver _observer;
+        readonly Action<Action> _post;
+        readonly EditorLauncher _editors = new();
+        bool _toldEditor;
         readonly List<string> _sent = new();
         int _sentIndex = -1;
         AppHost? _app;
@@ -80,6 +83,7 @@ namespace NexaCoder.Desktop.ViewModels
         {
             _settings = settings;
             _settingsPath = settingsPath;
+            _post = post;
             _showSidebar = settings.ShowSidebar;
             _zoom = settings.Zoom;
             Feed = new ChatFeed();
@@ -603,6 +607,122 @@ namespace NexaCoder.Desktop.ViewModels
             Feed.AddNotice($"Opened {path}. Save it, then /reload to use the changes.");
         }
 
+        // ---- the editor -----------------------------------------------------------------
+
+        /// <summary>
+        /// Opens a file of the conversation or the sidebar in the editor chosen with /editor, at its line; a folder opens in Explorer.
+        /// Relative paths are the project's.
+        /// </summary>
+        public void OpenInEditor(FileLocation location)
+        {
+            string full;
+            try
+            {
+                var path = location.Path.Replace('/', Path.DirectorySeparatorChar);
+                full = Path.GetFullPath(Path.IsPathRooted(path) || _root is null ? path : Path.Combine(_root, path));
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+                Feed.AddNotice($"Cannot open {location.Path}: {ex.Message}", NoticeLevel.Warning);
+                return;
+            }
+
+            if (Directory.Exists(full))
+            {
+                NativeMethods.AllowAnyForeground();
+                using (Process.Start(new ProcessStartInfo("explorer.exe", EditorLauncher.Quote(full)) { UseShellExecute = false }))
+                {
+                }
+
+                return;
+            }
+
+            if (!File.Exists(full))
+            {
+                Feed.AddNotice($"{location.Path} does not exist (any more).", NoticeLevel.Warning);
+                return;
+            }
+
+            var root = _root;
+            var solution = SolutionToOpen(root);
+            RunSafely(async () =>
+            {
+                try
+                {
+                    var editor = await _editors.OpenAsync(
+                        _settings.Editor, full, location.Line, root, solution, message => _post(() => Feed.AddNotice(message)), CancellationToken.None);
+                    if (_toldEditor) return;
+                    _toldEditor = true;
+                    Feed.AddNotice($"Opened {location} in {editor}. /editor chooses the editor.");
+                }
+                catch (EditorException ex)
+                {
+                    Feed.AddNotice(ex.Message, NoticeLevel.Warning);
+                }
+            });
+        }
+
+        /// <summary>The solution to start Visual Studio with: the only one in the project folder; else none, and it opens just the file.</summary>
+        static string? SolutionToOpen(string? root)
+        {
+            if (root is null) return null;
+            try
+            {
+                var solutions = Directory.GetFiles(root, "*.sln", SearchOption.TopDirectoryOnly);
+                return solutions.Length == 1 ? solutions[0] : null;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return null;
+            }
+        }
+
+        async Task ChooseEditorAsync(string argument)
+        {
+            var installed = await _editors.InstalledAsync();
+            if (argument.Length == 0)
+            {
+                ShowEditors(installed);
+                return;
+            }
+
+            var choice = EditorLauncher.Resolve(argument, installed, out var problem);
+            if (choice is null) Feed.AddNotice(problem ?? "No such editor.", NoticeLevel.Warning);
+            else UseEditor(choice, installed);
+        }
+
+        void ShowEditors(IReadOnlyList<EditorInfo> installed)
+        {
+            var current = _settings.Editor;
+            string Hint(string id) => id.Equals(current, StringComparison.OrdinalIgnoreCase) ? "current" : "";
+            PickerEntry Entry(string title, string detail, string id) => new(title, detail, Hint(id), () => UseEditor(id, installed));
+
+            var entries = new List<PickerEntry>
+            {
+                Entry("Automatic", "Visual Studio when it has this project open, else VS Code, else Visual Studio, Notepad++ or Windows", EditorLauncher.Automatic),
+            };
+            if (installed.Any(e => e.Kind == EditorKind.VisualStudio))
+            {
+                entries.Add(Entry("Visual Studio", "a running one (the one with this project first), else the newest", EditorLauncher.AnyVisualStudio));
+            }
+
+            entries.AddRange(installed.Select(e => Entry(e.Name, e.Program, e.Id)));
+            entries.Add(Entry("Windows default", "the app Windows uses for the file type; it does not go to the line", EditorLauncher.WindowsDefault));
+            entries.Add(new PickerEntry(
+                "A command...", "/editor \"C:\\Tools\\editor.exe\" --line {line} {file}", EditorLauncher.IsCommand(current) ? "current" : "", () => SetPrompt("/editor ")));
+            OpenPicker("Editor", "Search editors", entries);
+        }
+
+        void UseEditor(string choice, IReadOnlyList<EditorInfo> installed)
+        {
+            _settings.Editor = choice;
+            _settings.Save(_settingsPath);
+            _toldEditor = true;
+            Feed.AddNotice(
+                $"Files open in {EditorLauncher.Describe(choice, installed)}. A click on a diff's line number, a changed file's ↗ or an @ file opens it.",
+                NoticeLevel.Success);
+        }
+
         // ---- sessions -------------------------------------------------------------------
 
         /// <summary>
@@ -636,7 +756,7 @@ namespace NexaCoder.Desktop.ViewModels
             if (next.Resumed is { } saved)
             {
                 var session = next.Agent.Session;
-                Feed.LoadHistory(session.History, next.Describe);
+                Feed.LoadHistory(session.History, next.Describe, call => UiObserver.LocationOf(call, next.Context));
 
                 // Up in the prompt brings back this session's requests too.
                 foreach (var message in session.History)
@@ -1130,6 +1250,9 @@ namespace NexaCoder.Desktop.ViewModels
                     }
 
                     break;
+                case "/editor":
+                    await ChooseEditorAsync(argument);
+                    break;
                 case "/status":
                     ShowStatus();
                     break;
@@ -1208,7 +1331,7 @@ namespace NexaCoder.Desktop.ViewModels
             {
                 _contextStale = true;
                 Feed.Clear();
-                Feed.LoadHistory(app.Agent.Session.History, app.Describe);
+                Feed.LoadHistory(app.Agent.Session.History, app.Describe, call => UiObserver.LocationOf(call, app.Context));
             }
 
             foreach (var failure in outcome.Failed) sb.Append("\n  could not put back ").Append(failure);
@@ -1329,7 +1452,8 @@ namespace NexaCoder.Desktop.ViewModels
             var sb = new StringBuilder("Keys: enter send · shift+enter new line · tab switch Build/Plan · esc stop · up/down earlier requests\n");
             sb.Append("      ctrl+p commands · ctrl+n new session · ctrl+l sessions · ctrl+o open folder · ctrl+b sidebar\n");
             sb.Append("Files: @ and a name or path sends that file with the request (@src/A.cs, @A.cs, @src/A.cs:10-40); tab completes it\n");
-            sb.Append("Approvals: enter allow once · a always · esc reject (type a reason first to tell the model why)\n\nCommands:\n");
+            sb.Append("Approvals: enter allow once · a always · esc reject (type a reason first to tell the model why)\n");
+            sb.Append("Editor: a click on a diff's line number, a changed file's ↗ or an @ file opens it at the line; /editor chooses the editor\n\nCommands:\n");
             foreach (var command in SlashCommands.All) sb.Append("  ").Append(command.Usage.PadRight(18)).Append(command.Description).Append('\n');
             Feed.AddNotice(sb.ToString().TrimEnd());
         }

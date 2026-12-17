@@ -79,11 +79,14 @@
     <Compile Include="Commands\PromptSuggestion.cs" />
     <Compile Include="Commands\SlashCommands.cs" />
     <Compile Include="Controls\Converters.cs" />
+    <Compile Include="Controls\EditorCommands.cs" />
     <Compile Include="Controls\MarkdownBox.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
     <Compile Include="Services\DesktopSettings.cs" />
+    <Compile Include="Services\EditorLauncher.cs" />
     <Compile Include="Services\GitInfo.cs" />
     <Compile Include="Services\NativeMethods.cs" />
+    <Compile Include="Services\VisualStudioAutomation.cs" />
     <Compile Include="Text\FileMentions.cs" />
     <Compile Include="Text\MarkdownParser.cs" />
     <Compile Include="Text\UnifiedDiff.cs" />

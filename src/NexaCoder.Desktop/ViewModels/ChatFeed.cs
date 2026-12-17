@@ -101,10 +101,10 @@ namespace NexaCoder.Desktop.ViewModels
             _text = null;
         }
 
-        public ToolItem AddTool(string id, string name, string summary)
+        public ToolItem AddTool(string id, string name, string summary, FileLocation? location = null)
         {
             EndStreaming();
-            var item = new ToolItem(id, name, summary);
+            var item = new ToolItem(id, name, summary, location);
             _tools[id] = item;
             Items.Add(item);
             return item;
@@ -152,9 +152,9 @@ namespace NexaCoder.Desktop.ViewModels
 
         /// <summary>
         /// Adds a saved conversation: requests, answers, tool calls with their results, and markers for summaries.
-        /// <paramref name="describe"/> gives the label of a tool call ("read src/A.cs").
+        /// <paramref name="describe"/> gives the label of a tool call ("read src/A.cs"), <paramref name="locate"/> the file it opens.
         /// </summary>
-        public void LoadHistory(IEnumerable<ChatMessage> history, Func<ToolCall, string> describe)
+        public void LoadHistory(IEnumerable<ChatMessage> history, Func<ToolCall, string> describe, Func<ToolCall, FileLocation?>? locate = null)
         {
             EndStreaming();
             IReadOnlyList<AttachedFile>? attached = null;
@@ -186,7 +186,7 @@ namespace NexaCoder.Desktop.ViewModels
                             EndStreaming();
                         }
 
-                        foreach (var call in message.ToolCalls ?? Array.Empty<ToolCall>()) AddTool(call.Id, call.Name, describe(call));
+                        foreach (var call in message.ToolCalls ?? Array.Empty<ToolCall>()) AddTool(call.Id, call.Name, describe(call), locate?.Invoke(call));
                         break;
                     case Roles.Tool when message.ToolCallId is not null:
                         var output = message.Content ?? "";

@@ -45,6 +45,7 @@ namespace NexaCoder.Desktop.Commands
             new SlashCommand("/auto", "Auto-approve edits and commands: on or off", argument: "[on|off]"),
             new SlashCommand("/model", "Choose the model, from those the server serves", argument: "[name]"),
             new SlashCommand("/open", "Open another project folder", "ctrl+o", "[path]"),
+            new SlashCommand("/editor", "Choose the editor that opens files at a line: Visual Studio, VS Code...", argument: "[name]"),
             new SlashCommand("/settings", "Edit nexacoder.json next to the program"),
             new SlashCommand("/reload", "Read the settings again and reconnect"),
             new SlashCommand("/status", "Session, model, context use and files"),

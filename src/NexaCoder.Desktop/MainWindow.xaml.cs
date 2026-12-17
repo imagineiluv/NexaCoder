@@ -9,7 +9,9 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Threading;
+using NexaCoder.Desktop.Controls;
 using NexaCoder.Desktop.Services;
+using NexaCoder.Desktop.Text;
 using NexaCoder.Desktop.ViewModels;
 
 namespace NexaCoder.Desktop
@@ -49,6 +51,12 @@ namespace NexaCoder.Desktop
             {
                 if (!IsActive) NativeMethods.FlashTaskbar(this);
             };
+            // A click on a diff line number, a changed file or an @ file (EditorCommands.Open, from anywhere in the window).
+            CommandBindings.Add(new CommandBinding(EditorCommands.Open, (_, e) =>
+            {
+                if (e.Parameter is FileLocation location) _vm.OpenInEditor(location);
+                e.Handled = true;
+            }));
             DataContext = _vm;
 
             AllowDrop = true;
