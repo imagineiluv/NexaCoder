@@ -5,6 +5,7 @@ using NexaCoder.Core.Agent;
 using NexaCoder.Core.Config;
 using NexaCoder.Core.Files;
 using NexaCoder.Core.Llm;
+using NexaCoder.Core.Mcp;
 using NexaCoder.Core.Permissions;
 using NexaCoder.Core.Tools;
 using NexaCoder.Tools;
@@ -14,8 +15,9 @@ namespace NexaCoder.Cli
     /// <summary>Wires configuration, tools, permissions and the LLM client into an agent for one repository.</summary>
     internal sealed class AppHost : IDisposable
     {
-        AppHost(string root, NexaConfig config, OpenAiChatClient llm, ToolContext context, CodingAgent agent, TranscriptLog log, SessionStore store, SavedSession? resumed)
+        AppHost(string root, NexaConfig config, OpenAiChatClient llm, ToolContext context, CodingAgent agent, TranscriptLog log, SessionStore store, SavedSession? resumed, McpManager? mcp)
         {
+            Mcp = mcp;
             Root = root;
             Config = config;
             Llm = llm;
@@ -33,6 +35,9 @@ namespace NexaCoder.Cli
         public CodingAgent Agent { get; }
         public TranscriptLog Log { get; }
         public SessionStore Store { get; }
+
+        /// <summary>The MCP servers, shared by every session of this run (the chat loop owns and disposes them).</summary>
+        public McpManager? Mcp { get; }
 
         /// <summary>The saved session this one continues, or null for a new session.</summary>
         public SavedSession? Resumed { get; }
@@ -58,7 +63,7 @@ namespace NexaCoder.Cli
         /// Creates the agent for a new session, or for a saved one when <paramref name="resumeId"/> is given.
         /// <paramref name="mode"/> null keeps the saved session's mode (new sessions start in build mode).
         /// </summary>
-        public static AppHost Create(string root, NexaConfig config, IApprovalPrompt? prompt, AgentMode? mode = null, string? resumeId = null)
+        public static AppHost Create(string root, NexaConfig config, IApprovalPrompt? prompt, AgentMode? mode = null, string? resumeId = null, McpManager? mcp = null)
         {
             if (config.Agent.FallbackCodePage is int codePage) TextFile.FallbackCodePage = codePage;
 
@@ -86,7 +91,9 @@ namespace NexaCoder.Cli
             var promptBuilder = new SystemPromptBuilder(root, config, projectContext);
             var llm = new OpenAiChatClient(config.Llm);
             var log = new TranscriptLog(store.LogPathFor(session.Id));
-            var agent = new CodingAgent(llm, StandardTools.Create(), context, promptBuilder, session, log, store);
+            var tools = StandardTools.Create();
+            if (mcp is not null) tools.AddProvider(mcp);
+            var agent = new CodingAgent(llm, tools, context, promptBuilder, session, log, store);
 
             // The model remembers reading files, but they may have changed; edits need a fresh read anyway.
             if (resumed is not null && session.History.Count > 0)
@@ -94,7 +101,7 @@ namespace NexaCoder.Cli
                 agent.AddNoteForNextTurn("This session was resumed after a break. Files may have changed since; read them again before editing them.");
             }
 
-            return new AppHost(root, config, llm, context, agent, log, store, resumed);
+            return new AppHost(root, config, llm, context, agent, log, store, resumed, mcp);
         }
 
         /// <summary>Finds the session to continue: -c is the most recently used one, -s takes an id or part of one.</summary>

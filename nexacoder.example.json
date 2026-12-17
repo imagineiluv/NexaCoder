@@ -62,18 +62,38 @@
     "verify": "build",              // after a turn that changed code: "build", "test" or "off"
     "maxFixAttempts": 3             // how often a failing automatic check is sent back to the model per turn
   },
-  // Skip every approval prompt, for edits and commands (deny rules still apply). Same as --yes.
+  // MCP servers whose tools the agent may call as <server>_<tool>. Check them without an LLM: nexacoder mcp
+  // Each needs command (stdio) or url (Streamable HTTP). ${NAME} in any value is the environment variable NAME.
+  // Servers defined in a repository's nexacoder.json start only after you approve them ([a]lways remembers it).
+  "mcpServers": {
+    // "tickets": {
+    //   "command": "node",                       // a bare name is looked up on PATH; .cmd/.bat run through cmd.exe
+    //   "args": ["C:/tools/tickets-mcp/index.js"],
+    //   "env": { "TICKETS_TOKEN": "${TICKETS_TOKEN}" },
+    //   "cwd": null,                             // working folder, relative to the repository (default: its root)
+    //   "tools": [],                             // offer only these tools (default: all)
+    //   "enabled": true,
+    //   "timeoutSeconds": 120,                   // per tool call
+    //   "startupTimeoutSeconds": 30              // connecting and listing the tools
+    // },
+    // "docs": {
+    //   "url": "http://docs.internal:8080/mcp",
+    //   "headers": { "Authorization": "Bearer ${DOCS_TOKEN}" }
+    // }
+  },
+  // Skip every approval prompt: edits, commands, MCP calls and starting repository MCP servers (deny rules still apply). Same as --yes.
   "autoApprove": false,
   // Added after the built-in rules; the last matching rule wins.
-  // Actions: read, edit, external_directory, build, test, command.
+  // Actions: read, edit, external_directory, build, test, command, mcp (path: server/tool), mcp_start (path: server).
   // Built-in: read allow; read .env / *.pem / *.key / *.pfx / *.p12 ask; edit ask; edit .git/** deny;
-  //           external_directory ask; build allow; test allow; command ask.
+  //           external_directory ask; build allow; test allow; command ask; mcp ask; mcp_start ask.
   // For "command", path is the command line and * matches any text. Commands with & | < > ^ % always ask.
   "permissions": [
     // { "action": "edit", "path": "src/**", "effect": "allow" },
     // { "action": "edit", "path": "**/*.Designer.cs", "effect": "deny" },
     // { "action": "read", "path": "secrets/**", "effect": "deny" },
     // { "action": "command", "path": "git status*", "effect": "allow" },
-    // { "action": "command", "path": "git push*", "effect": "deny" }
+    // { "action": "command", "path": "git push*", "effect": "deny" },
+    // { "action": "mcp", "path": "docs/*", "effect": "allow" }
   ]
 }

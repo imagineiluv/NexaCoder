@@ -67,6 +67,12 @@ namespace NexaCoder.Core.Permissions
     {
         public const string CommandAction = "command";
 
+        /// <summary>Calling a tool of an MCP server; the resource is "server/tool".</summary>
+        public const string McpAction = "mcp";
+
+        /// <summary>Starting an MCP server that the repository's nexacoder.json defines; the resource is its name.</summary>
+        public const string McpStartAction = "mcp_start";
+
         static readonly ConcurrentDictionary<string, Regex> CommandPatterns = new(StringComparer.OrdinalIgnoreCase);
 
         readonly List<PermissionRule> _rules;
@@ -134,10 +140,10 @@ namespace NexaCoder.Core.Permissions
             }
         }
 
-        /// <summary>"Always" covers an action, except for commands, where it covers only that command line.</summary>
+        /// <summary>"Always" covers an action, except for commands and MCP tools, where it covers only that command line or tool.</summary>
         static string AlwaysKey(PermissionRequest request) =>
-            request.Action.Equals(CommandAction, StringComparison.OrdinalIgnoreCase)
-                ? CommandAction + "\u0000" + request.Resource.Trim()
+            request.Action.Equals(CommandAction, StringComparison.OrdinalIgnoreCase) || request.Action.Equals(McpAction, StringComparison.OrdinalIgnoreCase)
+                ? request.Action.ToLowerInvariant() + "\u0000" + request.Resource.Trim()
                 : request.Action;
 
         /// <summary>Matches a command line against a pattern in which "*" stands for any text.</summary>

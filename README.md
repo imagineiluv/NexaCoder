@@ -24,6 +24,7 @@
 - **세션 저장과 이어하기**:
   - 대화는 단계마다 저장되고, `nexacoder -c`로 이어서 작업할 수 있습니다. `/undo` 목록도 함께 복원됩니다.
   - 컨텍스트가 차면 오래된 도구 출력을 먼저 지우고, 그래도 부족하면 모델이 이전 대화를 요약합니다. 원래 요청은 그대로 남깁니다.
+- **MCP 서버 연결**: stdio와 Streamable HTTP 방식의 MCP 서버 도구(이슈 트래커, 사내 문서 검색 등)를 에이전트가 쓸 수 있습니다. 호출마다 승인을 받습니다.
 - **권한 규칙**: 경로마다 allow/ask/deny를 지정합니다. `.env`와 키 파일 읽기는 확인을 받고, `.git` 수정은 차단합니다.
 - **작은 모델 대응**:
   - 같은 호출을 반복하면 막습니다.
@@ -95,6 +96,7 @@ nexacoder check       # LLM 없이 빌드 설정 확인: 어떤 도구로 무엇
 nexacoder check --test --filter OrderTests   # 테스트까지 실행
 nexacoder projects    # LLM 없이 참조 찾기 설정 확인: 프로젝트마다 메모리에서 컴파일하고 오류 수를 보여줌
 nexacoder refs OrderService.Submit           # find_references를 직접 실행 (파일:줄 도 가능: src/Order.cs:42)
+nexacoder mcp         # LLM 없이 MCP 서버를 시작하고 도구 목록 확인
 nexacoder eval        # evals/tasks 로 모델과 설정 비교
 ```
 
@@ -113,6 +115,7 @@ Windows PowerShell 5.1은 파이프 출력 인코딩(`$OutputEncoding`)이 기�
 | `/new` (`/clear`) | 새 세션 시작. 이전 세션은 저장된 채로 남음 |
 | `/sessions`, `/resume <id>` | 저장된 세션 목록, 다른 세션으로 전환 |
 | `/status` | 세션, 모드, 컨텍스트 사용량, 저장 파일 위치 |
+| `/mcp` | MCP 서버 상태와 도구 목록 |
 | `/exit` | 종료 |
 
 ## 되돌리기
@@ -194,9 +197,49 @@ MSBuildWorkspace(Roslyn의 MSBuild 연동)는 쓰지 않았습니다. 별도 빌
 - 사용자 지정 MSBuild 타깃이 소스나 참조를 추가하는 프로젝트는 그 부분이 빠집니다.
 - 결과 수는 `limits.findReferencesMaxResults`(기본 100)로 제한합니다.
 
+## MCP 서버 (외부 도구)
+[MCP](https://modelcontextprotocol.io) 서버의 도구를 에이전트에 붙입니다. 이슈 트래커, 사내 문서 검색, DB 조회처럼 NexaCoder에 없는 도구를 쓸 수 있습니다. MCP SDK 없이 직접 구현해서 추가 DLL이 없습니다.
+
+```jsonc
+{
+  "mcpServers": {
+    // stdio: 서버 프로세스를 실행하고 표준 입출력으로 통신합니다.
+    "tickets": {
+      "command": "node",
+      "args": ["C:/tools/tickets-mcp/index.js"],
+      "env": { "TICKETS_TOKEN": "${TICKETS_TOKEN}" }
+    },
+    // Streamable HTTP
+    "docs": {
+      "url": "http://docs.internal:8080/mcp",
+      "headers": { "Authorization": "Bearer ${DOCS_TOKEN}" },
+      "tools": ["search", "get_page"]   // 이 도구만 씀 (비우면 전부)
+    }
+  }
+}
+```
+
+- 모델에는 `서버_도구` 이름(예: `tickets_get_ticket`)으로 보입니다. 기본 도구와 이름이 겹치면 기본 도구가 우선합니다.
+- 설정 값의 `${이름}`은 환경 변수 값으로 바뀝니다. 토큰은 설정 파일에 적지 말고 환경 변수에 두세요.
+- `command`가 경로 없는 이름이면 PATH에서 PATHEXT 확장자로 찾고, 저장소 폴더는 찾지 않습니다. `.cmd`/`.bat`(예: `npx.cmd`)는 `cmd.exe`로 실행합니다. 작업 폴더는 `cwd`(저장소 기준 상대 경로 가능)이고, 없으면 저장소 루트입니다.
+- 서버는 세션을 시작할 때 연결합니다. 연결에 실패해도 세션은 계속되고, `/mcp`나 `nexacoder mcp`로 이유를 볼 수 있습니다. 서버 프로세스가 죽으면 다음 호출 때 다시 시작합니다.
+- 시간 제한: `timeoutSeconds`(기본 120)는 도구 호출 하나, `startupTimeoutSeconds`(기본 30)는 연결과 도구 목록 받기입니다. `"enabled": false`로 끌 수 있습니다.
+
+**승인**:
+- MCP 도구 호출은 인자를 보여주고 승인을 받습니다. `[a]lways`는 그 도구 하나에만 적용됩니다. 규칙으로 허용할 수도 있습니다: `{ "action": "mcp", "path": "docs/*", "effect": "allow" }`. 경로는 `서버/도구`이고, 모든 서버는 `**`입니다.
+- 저장소의 `nexacoder.json`에 정의된 서버는 시작하기 전에 확인을 받습니다. 저장소를 받아서 열기만 해도 그 안에 적힌 프로그램이 실행되는 것을 막기 위해서입니다. `[a]lways`로 답하면 `~/.nexacoder/trusted-mcp.json`에 기억하고, 정의(명령, 인자, 환경 변수, URL)가 바뀌면 다시 묻습니다. `~/.nexacoder/config.json`이나 `--config`로 정의한 서버는 묻지 않습니다.
+- 계획 모드(`/plan`, `--plan`)에서는 서버가 읽기 전용(`readOnlyHint`)으로 표시한 도구만 씁니다.
+- `-y`(`autoApprove`)는 MCP 호출과 저장소 서버 시작도 묻지 않습니다. 거부(deny) 규칙은 그대로 적용됩니다.
+
+**제한**:
+- 도구만 지원합니다. 리소스, 프롬프트, 샘플링, elicitation은 지원하지 않습니다.
+- 예전 HTTP+SSE 전송(GET `/sse`로 연결하는 2024-11-05 방식)과 OAuth 로그인은 지원하지 않습니다. 토큰은 `headers`로 넘기세요.
+- MCP 도구가 바꾼 파일이나 외부 상태는 `/undo`로 되돌리지 못합니다.
+
 ## 구조
 - `src/NexaCoder.Core`: LLM 클라이언트, 에이전트 루프, 권한, 파일 처리, 설정
   - `Build/`: 프로세스 실행, dotnet/MSBuild/vstest 찾기, 빌드 출력과 TRX 결과 해석
+  - `Mcp/`: MCP 클라이언트(JSON-RPC, stdio·HTTP 전송), MCP 도구와 서버 관리
 - `src/NexaCoder.Tools`: read/glob/grep/outline/find_symbol/find_references/edit/replace_symbol/write/build/test/run_command, Roslyn
   - `CSharp/`: 구문 분석, `.csproj` 읽기와 참조 어셈블리 찾기, 메모리 컴파일과 참조 찾기
 - `src/NexaCoder.Cli`: 콘솔 UI와 명령 (실행 파일 `nexacoder`)
@@ -204,8 +247,8 @@ MSBuildWorkspace(Roslyn의 MSBuild 연동)는 쓰지 않았습니다. 별도 빌
 - `evals/tasks`: 모델 평가용 작업
 
 ## 다음 단계
-1. MCP 서버 연결(외부 도구)
-2. 다른 언어
+1. 다른 언어(TypeScript 등)의 구문 인식
+2. MCP 리소스와 프롬프트
 
 ## 라이선스
 MIT. [LICENSE](LICENSE)를 보세요.

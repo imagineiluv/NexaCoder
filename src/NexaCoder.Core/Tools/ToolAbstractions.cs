@@ -36,6 +36,12 @@ namespace NexaCoder.Core.Tools
         Task<ToolResult> ExecuteAsync(ToolArgs args, ToolContext context, CancellationToken cancellationToken);
     }
 
+    /// <summary>A source of tools that may change over time; read on every request.</summary>
+    public interface IToolProvider
+    {
+        IReadOnlyList<ITool> Tools { get; }
+    }
+
     public sealed record ToolResult(string Output, bool IsError = false)
     {
         public static ToolResult Ok(string output) => new(output);
@@ -220,8 +226,24 @@ namespace NexaCoder.Core.Tools
         };
 
         readonly List<ITool> _tools = new();
+        readonly List<IToolProvider> _providers = new();
 
-        public IReadOnlyList<ITool> All => _tools;
+        /// <summary>The built-in tools, then the providers' current tools; a provider tool never shadows a name already taken.</summary>
+        public IReadOnlyList<ITool> All
+        {
+            get
+            {
+                if (_providers.Count == 0) return _tools;
+                var all = new List<ITool>(_tools);
+                var names = new HashSet<string>(_tools.Select(t => t.Name), StringComparer.OrdinalIgnoreCase);
+                foreach (var tool in _providers.SelectMany(p => p.Tools))
+                {
+                    if (names.Add(tool.Name)) all.Add(tool);
+                }
+
+                return all;
+            }
+        }
 
         public ToolRegistry Add(ITool tool)
         {
@@ -229,11 +251,19 @@ namespace NexaCoder.Core.Tools
             return this;
         }
 
+        /// <summary>Adds tools that can change while the agent runs, such as those of MCP servers.</summary>
+        public ToolRegistry AddProvider(IToolProvider provider)
+        {
+            _providers.Add(provider);
+            return this;
+        }
+
         public ITool? Find(string name)
         {
             var n = Strip(name);
-            var tool = _tools.FirstOrDefault(t => t.Name.Equals(n, StringComparison.OrdinalIgnoreCase));
-            if (tool is null && Aliases.TryGetValue(n, out var alias)) tool = _tools.FirstOrDefault(t => t.Name == alias);
+            var all = All;
+            var tool = all.FirstOrDefault(t => t.Name.Equals(n, StringComparison.OrdinalIgnoreCase));
+            if (tool is null && Aliases.TryGetValue(n, out var alias)) tool = all.FirstOrDefault(t => t.Name == alias);
             return tool;
         }
 
@@ -251,7 +281,7 @@ namespace NexaCoder.Core.Tools
         }
 
         public IReadOnlyList<ITool> ForMode(AgentMode mode) =>
-            mode == AgentMode.Plan ? _tools.Where(t => t.IsReadOnly).ToList() : _tools;
+            mode == AgentMode.Plan ? All.Where(t => t.IsReadOnly).ToList() : All;
 
         public IReadOnlyList<ToolDefinition> Definitions(AgentMode mode) =>
             ForMode(mode).Select(t => new ToolDefinition(t.Name, t.Description, t.Parameters)).ToList();

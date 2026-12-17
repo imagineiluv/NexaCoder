@@ -44,6 +44,7 @@ namespace NexaCoder.Cli
                     "sessions" => ListSessions(options),
                     "projects" => await CodeCommands.ProjectsAsync(options),
                     "refs" => await CodeCommands.RefsAsync(options),
+                    "mcp" => await McpCommands.RunAsync(options),
                     "run" => await RunOnceAsync(options),
                     _ => await ChatAsync(options),
                 };
@@ -119,7 +120,8 @@ namespace NexaCoder.Cli
             var config = AppHost.LoadConfig(options, root);
             var resumeId = AppHost.ResumeId(options, root);
             var ui = new ConsoleUi(config.Agent.ShowReasoning);
-            using var app = AppHost.Create(root, config, ui, options.Plan ? AgentMode.Plan : (AgentMode?)null, resumeId);
+            using var mcp = await McpCommands.StartAsync(config, root, ui, CancellationToken.None);
+            using var app = AppHost.Create(root, config, ui, options.Plan ? AgentMode.Plan : (AgentMode?)null, resumeId, mcp);
             if (app.Resumed is not null) PrintResumed(ui, app, brief: true);
             using var cts = new CancellationTokenSource();
             Console.CancelKeyPress += (_, e) =>
@@ -141,7 +143,8 @@ namespace NexaCoder.Cli
             var config = AppHost.LoadConfig(options, root, sources);
             var resumeId = AppHost.ResumeId(options, root);
             var ui = new ConsoleUi(config.Agent.ShowReasoning);
-            var app = AppHost.Create(root, config, ui, options.Plan ? AgentMode.Plan : (AgentMode?)null, resumeId);
+            var mcp = await McpCommands.StartAsync(config, root, ui, CancellationToken.None);
+            var app = AppHost.Create(root, config, ui, options.Plan ? AgentMode.Plan : (AgentMode?)null, resumeId, mcp);
             try
             {
                 ui.WriteLine($"NexaCoder  {config.Llm.Model} @ {config.Llm.BaseUrl}  (context {config.Llm.ContextWindow:N0} tokens)", ConsoleColor.White);
@@ -207,6 +210,7 @@ namespace NexaCoder.Cli
             {
                 PrintSavedHint(ui, app);
                 app.Dispose();
+                mcp?.Dispose();
             }
 
             return 0;
@@ -288,7 +292,7 @@ namespace NexaCoder.Cli
             var sb = new StringBuilder();
             while (true)
             {
-                var line = Console.ReadLine();
+                var line = ConsoleUi.ReadLine();
                 if (line is null) return sb.Length > 0 ? sb.ToString() : null;
                 if (line.EndsWith('\\'))
                 {
@@ -361,7 +365,7 @@ namespace NexaCoder.Cli
 
                     break;
                 case "/new" or "/clear":
-                    var fresh = AppHost.Create(app.Root, app.Config, ui, session.Mode);
+                    var fresh = AppHost.Create(app.Root, app.Config, ui, session.Mode, mcp: app.Mcp);
                     ui.WriteLine(
                         session.History.Count > 0 ? $"New session {fresh.Agent.Session.Id}. The previous one stays saved as {session.Id}." : "New session.",
                         ConsoleColor.Yellow);
@@ -393,7 +397,7 @@ namespace NexaCoder.Cli
                     AppHost next;
                     try
                     {
-                        next = AppHost.Create(app.Root, app.Config, ui, mode: null, resumeId: id);
+                        next = AppHost.Create(app.Root, app.Config, ui, mode: null, resumeId: id, mcp: app.Mcp);
                     }
                     catch (Exception ex) when (ex is InvalidDataException or FileNotFoundException)
                     {
@@ -403,6 +407,9 @@ namespace NexaCoder.Cli
 
                     PrintResumed(ui, next, brief: false);
                     return new CommandOutcome { Next = next };
+                case "/mcp":
+                    McpCommands.PrintStatus(app.Mcp, ui);
+                    break;
                 case "/status":
                     var estimated = TokenEstimator.Estimate(session.History);
                     ui.WriteLine(
@@ -426,6 +433,7 @@ namespace NexaCoder.Cli
                         "/sessions      list the saved sessions of this repository\n" +
                         "/resume <id>   continue a saved session\n" +
                         "/status        session, mode, context use, files\n" +
+                        "/mcp           MCP servers and their tools\n" +
                         "/exit          quit (the session stays saved: nexacoder -c continues it)",
                         ConsoleColor.DarkGray);
                     break;

@@ -42,6 +42,16 @@ namespace NexaCoder.Core.Config
         /// <summary>Treat every "ask" as "allow". Deny rules still apply.</summary>
         public bool AutoApprove { get; set; }
 
+        /// <summary>MCP servers whose tools the agent can use, by name.</summary>
+        public Dictionary<string, McpServerOptions> McpServers { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// MCP servers that the repository's own nexacoder.json defines or changes. Starting one runs a program from
+        /// the repository's configuration, so it waits for the user's approval.
+        /// </summary>
+        [JsonIgnore]
+        public HashSet<string> RepositoryMcpServers { get; } = new(StringComparer.OrdinalIgnoreCase);
+
         public static string UserConfigPath => Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".nexacoder", "config.json");
 
@@ -53,9 +63,9 @@ namespace NexaCoder.Core.Config
         {
             var merged = new JsonObject();
 
-            void MergeFile(string path)
+            JsonObject? MergeFile(string path)
             {
-                if (!File.Exists(path)) return;
+                if (!File.Exists(path)) return null;
                 JsonNode? node;
                 try
                 {
@@ -69,10 +79,11 @@ namespace NexaCoder.Core.Config
                 if (node is not JsonObject obj) throw new InvalidDataException($"{path}: the root must be a JSON object.");
                 DeepMerge(merged, obj);
                 sources?.Add(path);
+                return obj;
             }
 
             MergeFile(UserConfigPath);
-            MergeFile(Path.Combine(root, ProjectFileName));
+            var repository = MergeFile(Path.Combine(root, ProjectFileName));
             if (explicitPath is not null)
             {
                 if (!File.Exists(explicitPath)) throw new FileNotFoundException($"Config file not found: {explicitPath}");
@@ -87,6 +98,12 @@ namespace NexaCoder.Core.Config
             catch (JsonException ex)
             {
                 throw new InvalidDataException($"Invalid configuration: {ex.Message}", ex);
+            }
+
+            foreach (var property in repository ?? new JsonObject())
+            {
+                if (!property.Key.Equals("mcpServers", StringComparison.OrdinalIgnoreCase) || property.Value is not JsonObject servers) continue;
+                foreach (var server in servers) config.RepositoryMcpServers.Add(server.Key);
             }
 
             config.ApplyEnvironment();
@@ -202,5 +219,40 @@ namespace NexaCoder.Core.Config
         public int FindReferencesMaxResults { get; set; } = 100;
         public int ToolOutputMaxChars { get; set; } = 16_000;
         public long MaxFileBytes { get; set; } = 2_000_000;
+    }
+
+    /// <summary>
+    /// One MCP server: a program started with stdio (command, args, env, cwd) or a Streamable HTTP endpoint (url, headers).
+    /// ${NAME} in any of these is replaced with the environment variable NAME, so tokens can stay out of the file.
+    /// </summary>
+    public sealed class McpServerOptions
+    {
+        /// <summary>stdio: the program to start, e.g. "npx", "uvx" or "C:\\tools\\server.exe".</summary>
+        public string? Command { get; set; }
+
+        public List<string> Args { get; set; } = new();
+
+        /// <summary>Environment variables added for the server process.</summary>
+        public Dictionary<string, string> Env { get; set; } = new();
+
+        /// <summary>Working folder of the process; relative to the repository root, which is the default.</summary>
+        public string? Cwd { get; set; }
+
+        /// <summary>Streamable HTTP: the endpoint, e.g. "http://127.0.0.1:3000/mcp".</summary>
+        public string? Url { get; set; }
+
+        /// <summary>HTTP headers sent with every request, e.g. "Authorization": "Bearer ${MY_TOKEN}".</summary>
+        public Dictionary<string, string> Headers { get; set; } = new();
+
+        public bool Enabled { get; set; } = true;
+
+        /// <summary>Only these tools (names as the server gives them); empty means all of them.</summary>
+        public List<string> Tools { get; set; } = new();
+
+        /// <summary>Seconds to wait for a tool call.</summary>
+        public int TimeoutSeconds { get; set; } = 120;
+
+        /// <summary>Seconds to wait for the server to start and list its tools.</summary>
+        public int StartupTimeoutSeconds { get; set; } = 30;
     }
 }

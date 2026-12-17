@@ -91,11 +91,17 @@ namespace NexaCoder.Cli
                 EnsureNewLine();
                 WriteLine("? " + request.Title, ConsoleColor.Yellow);
                 if (request.Preview is not null) PrintDiff(request.Preview);
-                var always = request.Action == PermissionEngine.CommandAction ? "[a]lways this command" : $"[a]lways {request.Action} this session";
+                var always = request.Action switch
+                {
+                    PermissionEngine.CommandAction => "[a]lways this command",
+                    PermissionEngine.McpAction => "[a]lways this tool",
+                    PermissionEngine.McpStartAction => "[a]lways (remember for this repository)",
+                    _ => $"[a]lways {request.Action} this session",
+                };
                 while (true)
                 {
                     Write($"  Allow? [y]es / {always} / [n]o: ", ConsoleColor.Yellow);
-                    var answer = Console.ReadLine();
+                    var answer = ReadLine();
                     _atLineStart = true;
                     if (answer is null) return Task.FromResult(new ApprovalDecision(ApprovalAnswer.No));
                     switch (answer.Trim().ToLowerInvariant())
@@ -104,14 +110,26 @@ namespace NexaCoder.Cli
                             return Task.FromResult(new ApprovalDecision(ApprovalAnswer.Yes));
                         case "a" or "always":
                             return Task.FromResult(new ApprovalDecision(ApprovalAnswer.Always));
+                        case "n" or "no" when request.Action == PermissionEngine.McpStartAction:
+                            return Task.FromResult(new ApprovalDecision(ApprovalAnswer.No));
                         case "n" or "no":
                             Write("  Tell the agent why (optional): ", ConsoleColor.Yellow);
-                            var why = Console.ReadLine();
+                            var why = ReadLine();
                             _atLineStart = true;
                             return Task.FromResult(new ApprovalDecision(ApprovalAnswer.No, why));
                     }
                 }
             }
+        }
+
+        /// <summary>
+        /// Console.ReadLine without a byte order mark: piped input can start with one (PowerShell writes it on a UTF-8
+        /// console), and once the input encoding has no preamble (StdioTransport.AvoidStdinPreamble) nothing strips it.
+        /// </summary>
+        public static string? ReadLine()
+        {
+            var line = Console.ReadLine();
+            return line is not null && line.Length > 0 && line[0] == '\uFEFF' ? line.Substring(1) : line;
         }
 
         /// <summary>Asks a yes/no question; anything but y or yes (or no input at all) is no.</summary>
@@ -121,7 +139,7 @@ namespace NexaCoder.Cli
             {
                 EnsureNewLine();
                 Write(question + " [y/N]: ", ConsoleColor.Yellow);
-                var answer = Console.ReadLine();
+                var answer = ReadLine();
                 _atLineStart = true;
                 return answer is not null && answer.Trim().ToLowerInvariant() is "y" or "yes";
             }

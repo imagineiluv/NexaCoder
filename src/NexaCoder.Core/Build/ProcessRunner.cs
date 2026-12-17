@@ -218,7 +218,7 @@ namespace NexaCoder.Core.Build
             if (line.Length > 0) sink.Add(line.ToArray());
         }
 
-        static void KillTree(Process process)
+        public static void KillTree(Process process)
         {
             if (Compat.IsWindows)
             {
