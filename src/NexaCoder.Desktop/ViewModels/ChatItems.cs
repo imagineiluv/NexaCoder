@@ -1,0 +1,443 @@
+﻿using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text;
+using System.Windows.Input;
+using NexaCoder.Core.Permissions;
+using NexaCoder.Core.Tools;
+using NexaCoder.Desktop.Text;
+
+namespace NexaCoder.Desktop.ViewModels
+{
+    /// <summary>One entry of the conversation view; each subclass has its own look (MainWindow.xaml data templates).</summary>
+    public abstract class ChatItem : ObservableObject
+    {
+    }
+
+    public sealed class UserItem : ChatItem
+    {
+        public UserItem(string text, bool isPlan)
+        {
+            Text = text;
+            IsPlan = isPlan;
+        }
+
+        public string Text { get; }
+
+        /// <summary>Sent to the plan agent: the bar beside it takes the plan color.</summary>
+        public bool IsPlan { get; }
+    }
+
+    /// <summary>The model's answer, rendered as markdown; it grows while it streams in.</summary>
+    public sealed class AssistantItem : ChatItem
+    {
+        readonly StringBuilder _text = new();
+        bool _isStreaming = true;
+
+        public string Text => _text.ToString();
+
+        public bool IsStreaming
+        {
+            get => _isStreaming;
+            set => Set(ref _isStreaming, value);
+        }
+
+        public void Append(string text)
+        {
+            if (text.Length == 0) return;
+            _text.Append(text);
+            OnPropertyChanged(nameof(Text));
+        }
+    }
+
+    public sealed class ReasoningItem : ChatItem
+    {
+        readonly StringBuilder _text = new();
+        bool _isStreaming = true;
+        bool _isExpanded;
+
+        public ReasoningItem(bool expanded)
+        {
+            _isExpanded = expanded;
+            ToggleCommand = new RelayCommand(() => IsExpanded = !IsExpanded);
+        }
+
+        public string Text => _text.ToString().Trim();
+
+        public bool IsStreaming
+        {
+            get => _isStreaming;
+            set
+            {
+                if (Set(ref _isStreaming, value)) OnPropertyChanged(nameof(Header));
+            }
+        }
+
+        public bool IsExpanded
+        {
+            get => _isExpanded;
+            set
+            {
+                if (Set(ref _isExpanded, value)) OnPropertyChanged(nameof(Header));
+            }
+        }
+
+        public string Header
+        {
+            get
+            {
+                var lines = Text.Length == 0 ? 0 : Text.Split('\n').Length;
+                var state = IsStreaming ? "Thinking..." : "Thought";
+                return IsExpanded || lines == 0 ? state : $"{state} ({lines} line{(lines == 1 ? "" : "s")}, click to show)";
+            }
+        }
+
+        public ICommand ToggleCommand { get; }
+
+        public void Append(string text)
+        {
+            if (text.Length == 0) return;
+            _text.Append(text);
+            OnPropertyChanged(nameof(Text));
+            OnPropertyChanged(nameof(Header));
+        }
+    }
+
+    /// <summary>A tool call: one line while it runs, then its result (collapsed) and, for edits, the diff.</summary>
+    public sealed class ToolItem : ChatItem
+    {
+        string _output = "";
+        bool _isError;
+        bool _isRunning = true;
+        bool _isExpanded;
+        IReadOnlyList<DiffLine> _diff = Array.Empty<DiffLine>();
+
+        public ToolItem(string id, string name, string summary)
+        {
+            Id = id;
+            Name = name;
+            Summary = summary;
+            Icon = IconFor(name);
+            ToggleCommand = new RelayCommand(() => IsExpanded = !IsExpanded, () => HasOutput);
+        }
+
+        public string Id { get; }
+        public string Name { get; }
+        public string Summary { get; }
+        public string Icon { get; }
+        public ICommand ToggleCommand { get; }
+
+        public string Output
+        {
+            get => _output;
+            private set
+            {
+                if (Set(ref _output, value))
+                {
+                    OnPropertyChanged(nameof(HasOutput));
+                    OnPropertyChanged(nameof(ResultHint));
+                }
+            }
+        }
+
+        public bool HasOutput => _output.Length > 0;
+
+        public bool IsError
+        {
+            get => _isError;
+            private set => Set(ref _isError, value);
+        }
+
+        public bool IsRunning
+        {
+            get => _isRunning;
+            private set => Set(ref _isRunning, value);
+        }
+
+        public bool IsExpanded
+        {
+            get => _isExpanded;
+            set
+            {
+                if (Set(ref _isExpanded, value)) OnPropertyChanged(nameof(ResultHint));
+            }
+        }
+
+        public IReadOnlyList<DiffLine> Diff
+        {
+            get => _diff;
+            private set
+            {
+                if (Set(ref _diff, value)) OnPropertyChanged(nameof(HasDiff));
+            }
+        }
+
+        public bool HasDiff => _diff.Count > 0;
+
+        /// <summary>The first line of the result and how much more there is: "Edited A.cs (+3 -1 lines). (+12 lines)".</summary>
+        public string ResultHint
+        {
+            get
+            {
+                if (_output.Length == 0) return "";
+                var lines = _output.TrimEnd('\n').Split('\n');
+                var first = lines[0].Trim();
+                if (first.Length > 140) first = first.Substring(0, 137) + "...";
+                if (IsExpanded) return first + "  (click to hide)";
+                return lines.Length > 1 ? $"{first}  (+{lines.Length - 1} lines)" : first;
+            }
+        }
+
+        public void Complete(string output, bool isError, IReadOnlyList<DiffLine>? diff)
+        {
+            Output = output.TrimEnd();
+            IsError = isError;
+            if (diff is not null) Diff = diff;
+            IsRunning = false;
+            // The row can be opened now that there is output.
+            CommandManager.InvalidateRequerySuggested();
+        }
+
+        public void Stop() => IsRunning = false;
+
+        public static string IconFor(string name) => ToolRegistry.CanonicalName(name) switch
+        {
+            "read" or "outline" => "→",
+            "glob" or "grep" or "find_symbol" or "find_references" => "✱",
+            "edit" or "write" or "replace_symbol" => "←",
+            "run_command" => "$",
+            "build" or "test" => "⚙",
+            _ => "◇",
+        };
+    }
+
+    public enum NoticeLevel
+    {
+        Info,
+        Warning,
+        Error,
+        Success,
+    }
+
+    public sealed class NoticeItem : ChatItem
+    {
+        public NoticeItem(string text, NoticeLevel level)
+        {
+            Text = text;
+            Level = level;
+        }
+
+        public string Text { get; }
+        public NoticeLevel Level { get; }
+    }
+
+    public enum PermissionState
+    {
+        Pending,
+        Allowed,
+        AllowedAlways,
+        Rejected,
+
+        /// <summary>The task was stopped before anyone answered.</summary>
+        Expired,
+    }
+
+    /// <summary>An approval request shown in the conversation; the agent waits until it is answered.</summary>
+    public sealed class PermissionItem : ChatItem
+    {
+        readonly Action<ApprovalDecision> _answer;
+        PermissionState _state;
+        string _feedback = "";
+
+        public PermissionItem(PermissionRequest request, Action<ApprovalDecision> answer)
+        {
+            _answer = answer;
+            Request = request;
+            Diff = UnifiedDiff.Parse(request.Preview);
+            AlwaysLabel = request.Action switch
+            {
+                PermissionEngine.CommandAction => "Always this command",
+                PermissionEngine.McpAction => "Always this tool",
+                PermissionEngine.McpStartAction => "Always (remember)",
+                _ => $"Always {request.Action} this session",
+            };
+            AllowCommand = new RelayCommand(() => Answer(ApprovalAnswer.Yes), () => IsPending);
+            AlwaysCommand = new RelayCommand(() => Answer(ApprovalAnswer.Always), () => IsPending);
+            RejectCommand = new RelayCommand(() => Answer(ApprovalAnswer.No), () => IsPending);
+        }
+
+        public PermissionRequest Request { get; }
+        public string Title => Request.Title;
+        public IReadOnlyList<DiffLine> Diff { get; }
+        public bool HasDiff => Diff.Count > 0;
+        public string AlwaysLabel { get; }
+
+        /// <summary>A rejected edit or command can come with a reason for the model; starting an MCP server cannot.</summary>
+        public bool CanExplain => Request.Action != PermissionEngine.McpStartAction;
+
+        public ICommand AllowCommand { get; }
+        public ICommand AlwaysCommand { get; }
+        public ICommand RejectCommand { get; }
+
+        public string Feedback
+        {
+            get => _feedback;
+            set => Set(ref _feedback, value);
+        }
+
+        public PermissionState State
+        {
+            get => _state;
+            private set
+            {
+                if (Set(ref _state, value))
+                {
+                    OnPropertyChanged(nameof(IsPending));
+                    OnPropertyChanged(nameof(ResultText));
+                    CommandManager.InvalidateRequerySuggested();
+                }
+            }
+        }
+
+        public bool IsPending => _state == PermissionState.Pending;
+
+        public string ResultText => _state switch
+        {
+            PermissionState.Allowed => "✓ Allowed: " + Title,
+            PermissionState.AllowedAlways => "✓ Allowed (always): " + Title,
+            PermissionState.Rejected => "✗ Rejected: " + Title + (_feedback.Trim().Length > 0 ? "  (" + _feedback.Trim() + ")" : ""),
+            PermissionState.Expired => "– Not answered: " + Title,
+            _ => "",
+        };
+
+        public void Answer(ApprovalAnswer answer)
+        {
+            if (!IsPending) return;
+            var feedback = answer == ApprovalAnswer.No && CanExplain && _feedback.Trim().Length > 0 ? _feedback.Trim() : null;
+            State = answer switch
+            {
+                ApprovalAnswer.Yes => PermissionState.Allowed,
+                ApprovalAnswer.Always => PermissionState.AllowedAlways,
+                _ => PermissionState.Rejected,
+            };
+            _answer(new ApprovalDecision(answer, feedback));
+        }
+
+        public void Expire()
+        {
+            if (IsPending) State = PermissionState.Expired;
+        }
+    }
+
+    /// <summary>The line under an answer: agent, model, time, steps and context use.</summary>
+    public sealed class FooterItem : ChatItem
+    {
+        public FooterItem(bool isPlan, string text, bool problem)
+        {
+            IsPlan = isPlan;
+            Text = text;
+            IsProblem = problem;
+        }
+
+        public bool IsPlan { get; }
+        public string Text { get; }
+
+        /// <summary>The turn did not complete (stopped, step limit, check failed).</summary>
+        public bool IsProblem { get; }
+    }
+
+    /// <summary>The diff of a file changed in this session (/changes, /diff, a click in the sidebar).</summary>
+    public sealed class DiffItem : ChatItem
+    {
+        public DiffItem(string path, string stats, string diffText)
+        {
+            Path = path;
+            Stats = stats;
+            Diff = UnifiedDiff.Parse(diffText);
+        }
+
+        public string Path { get; }
+        public string Stats { get; }
+        public IReadOnlyList<DiffLine> Diff { get; }
+    }
+
+    // ---- sidebar and home entries ------------------------------------------------------
+
+    public sealed class ChangedFileEntry
+    {
+        public ChangedFileEntry(string path, string status, int added, int removed, ICommand show)
+        {
+            Path = path;
+            Status = status;
+            Added = added > 0 ? "+" + added : "";
+            Removed = removed > 0 ? "-" + removed : "";
+            ShowCommand = show;
+        }
+
+        public string Path { get; }
+
+        /// <summary>A (added), M (modified), D (deleted) or "" (unchanged again).</summary>
+        public string Status { get; }
+
+        public string Added { get; }
+        public string Removed { get; }
+        public ICommand ShowCommand { get; }
+    }
+
+    public sealed class McpEntry
+    {
+        public McpEntry(string name, string state, string detail, bool connected, bool problem)
+        {
+            Name = name;
+            State = state;
+            Detail = detail;
+            IsConnected = connected;
+            IsProblem = problem;
+        }
+
+        public string Name { get; }
+        public string State { get; }
+        public string Detail { get; }
+        public bool IsConnected { get; }
+        public bool IsProblem { get; }
+    }
+
+    public sealed class LinkEntry
+    {
+        public LinkEntry(string title, string detail, ICommand open)
+        {
+            Title = title;
+            Detail = detail;
+            OpenCommand = open;
+        }
+
+        public string Title { get; }
+        public string Detail { get; }
+        public ICommand OpenCommand { get; }
+    }
+
+    /// <summary>A row of the command palette or the session list.</summary>
+    public sealed class PickerEntry
+    {
+        public PickerEntry(string title, string detail, string hint, Action run)
+        {
+            Title = title;
+            Detail = detail;
+            Hint = hint;
+            Run = run;
+        }
+
+        public string Title { get; }
+        public string Detail { get; }
+
+        /// <summary>Right-aligned: a shortcut or a date.</summary>
+        public string Hint { get; }
+
+        public Action Run { get; }
+
+        public bool Matches(string query) =>
+            query.Length == 0 ||
+            query.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries).All(word =>
+                Title.IndexOf(word, StringComparison.OrdinalIgnoreCase) >= 0 || Detail.IndexOf(word, StringComparison.OrdinalIgnoreCase) >= 0);
+    }
+}

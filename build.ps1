@@ -4,7 +4,7 @@
 
 .DESCRIPTION
   NexaCoder targets .NET Framework 4.8, which Windows 10 (1903+) and Windows 11 already have:
-  copy .\dist to any such PC and run nexacoder.exe, no runtime to install.
+  copy .\dist to any such PC and run nexacoder.exe (or nexacoder-desktop.exe), no runtime to install.
 
   Building needs the MSBuild of Visual Studio 2019 16.8+ or 2022+ (or Build Tools for Visual Studio) and the
   .NET Framework 4.8 targeting pack. No .NET SDK: the projects are classic (non-SDK) .csproj files, which
@@ -83,15 +83,18 @@ if (-not $SkipTests) {
     }
 }
 
-# The program: nexacoder.exe, its .config (binding redirects), the DLLs, and NexaCoder's own symbols for stack traces.
-$bin = "src\NexaCoder.Cli\bin\$Configuration"
+# The programs: nexacoder.exe (console) and nexacoder-desktop.exe (window), their .config files (binding redirects),
+# the DLLs they share, and NexaCoder's own symbols for stack traces.
 New-Item -ItemType Directory -Force $Output | Out-Null
-Get-ChildItem $bin -File | Where-Object {
-    $_.Extension -in @('.exe', '.dll', '.config') -or ($_.Extension -eq '.pdb' -and $_.BaseName -match '^(nexacoder|NexaCoder\.)')
-} | Copy-Item -Destination $Output -Force
+foreach ($project in @('NexaCoder.Cli', 'NexaCoder.Desktop')) {
+    Get-ChildItem "src\$project\bin\$Configuration" -File | Where-Object {
+        $_.Extension -in @('.exe', '.dll', '.config') -or ($_.Extension -eq '.pdb' -and $_.BaseName -match '^(nexacoder|NexaCoder\.)')
+    } | Copy-Item -Destination $Output -Force
+}
 Copy-Item nexacoder.example.json (Join-Path $Output 'nexacoder.example.json') -Force
 
 Write-Host ''
 Write-Host "Done: $((Resolve-Path $Output).Path)\nexacoder.exe" -ForegroundColor Green
 Write-Host "  Copy that folder to the target PC (Windows 10/11, nothing to install), add it to PATH,"
 Write-Host "  then run 'nexacoder ping' and 'nexacoder toolcheck' in a repository."
+Write-Host "  nexacoder-desktop.exe is the same agent in a window (open a folder with ctrl+o)."

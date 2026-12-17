@@ -332,15 +332,15 @@ namespace NexaCoder.Tests
             using var app = new TempRepo();
             var path = Path.Combine(app.Root, "nexacoder.json");
 
-            Assert.True(NexaCoder.Cli.AppHost.TryCreateAppConfig(path));
-            Assert.False(NexaCoder.Cli.AppHost.TryCreateAppConfig(path));
+            Assert.True(NexaCoder.Tools.Hosting.AppHost.TryCreateAppConfig(path));
+            Assert.False(NexaCoder.Tools.Hosting.AppHost.TryCreateAppConfig(path));
             var config = NexaConfig.Load(app.Root, null, null, path);
 
             Assert.Equal("http://127.0.0.1:8080/v1", config.Llm.BaseUrl);
             Assert.Equal(32768, config.Llm.ContextWindow);
             Assert.True(config.AutoApprove);
             Assert.Equal(PermissionEffect.Allow, config.DefaultPermissions["command"]);
-            Assert.False(NexaCoder.Cli.AppHost.TryCreateAppConfig(Path.Combine(app.Root, "missing", "nexacoder.json")));
+            Assert.False(NexaCoder.Tools.Hosting.AppHost.TryCreateAppConfig(Path.Combine(app.Root, "missing", "nexacoder.json")));
         }
     }
 }

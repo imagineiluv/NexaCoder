@@ -1,0 +1,109 @@
+﻿using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text;
+using NexaCoder.Core.Config;
+
+namespace NexaCoder.Desktop.Services
+{
+    /// <summary>What the desktop app remembers between runs: recent folders and the sidebar. ~/.nexacoder/desktop.txt, key=value lines.</summary>
+    public sealed class DesktopSettings
+    {
+        const int MaxRecent = 10;
+
+        public static string DefaultPath => Path.Combine(Path.GetDirectoryName(NexaConfig.UserConfigPath)!, "desktop.txt");
+
+        /// <summary>Most recently opened first.</summary>
+        public List<string> RecentFolders { get; } = new();
+
+        public bool ShowSidebar { get; set; } = true;
+
+        public string? LastFolder => RecentFolders.FirstOrDefault();
+
+        /// <summary>The window's last size and place (left, top, width, height, in device-independent pixels), or null.</summary>
+        public double[]? WindowBounds { get; set; }
+
+        public bool Maximized { get; set; }
+
+        /// <summary>Text size: 1 = normal; ctrl+= and ctrl+- change it.</summary>
+        public double Zoom { get; set; } = 1.0;
+
+        public static DesktopSettings Load(string path)
+        {
+            var settings = new DesktopSettings();
+            try
+            {
+                if (!File.Exists(path)) return settings;
+                foreach (var line in File.ReadAllLines(path, Encoding.UTF8))
+                {
+                    int eq = line.IndexOf('=');
+                    if (eq <= 0) continue;
+                    var key = line.Substring(0, eq).Trim();
+                    var value = line.Substring(eq + 1).Trim();
+                    switch (key)
+                    {
+                        case "recent" when value.Length > 0 && settings.RecentFolders.Count < MaxRecent:
+                            if (!settings.RecentFolders.Contains(value, StringComparer.OrdinalIgnoreCase)) settings.RecentFolders.Add(value);
+                            break;
+                        case "sidebar":
+                            settings.ShowSidebar = !value.Equals("false", StringComparison.OrdinalIgnoreCase);
+                            break;
+                        case "window":
+                            var parts = value.Split(',').Select(p => double.TryParse(p, NumberStyles.Float, CultureInfo.InvariantCulture, out var d) ? d : double.NaN).ToArray();
+                            if (parts.Length == 4 && parts.All(p => !double.IsNaN(p) && !double.IsInfinity(p)) && parts[2] >= 200 && parts[3] >= 200) settings.WindowBounds = parts;
+                            break;
+                        case "maximized":
+                            settings.Maximized = value.Equals("true", StringComparison.OrdinalIgnoreCase);
+                            break;
+                        case "zoom" when double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var zoom):
+                            settings.Zoom = ClampZoom(zoom);
+                            break;
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Unreadable: start with the defaults.
+            }
+
+            return settings;
+        }
+
+        /// <summary>Writes the settings; a failure only means they are not remembered.</summary>
+        public void Save(string path)
+        {
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                var sb = new StringBuilder("# NexaCoder desktop: recent folders (newest first) and layout.\n");
+                foreach (var folder in RecentFolders) sb.Append("recent=").Append(folder).Append('\n');
+                sb.Append("sidebar=").Append(ShowSidebar ? "true" : "false").Append('\n');
+                if (WindowBounds is { Length: 4 } b)
+                {
+                    sb.Append("window=").Append(string.Join(",", b.Select(v => Math.Round(v).ToString(CultureInfo.InvariantCulture)))).Append('\n');
+                }
+
+                sb.Append("maximized=").Append(Maximized ? "true" : "false").Append('\n');
+                sb.Append("zoom=").Append(Zoom.ToString("0.##", CultureInfo.InvariantCulture)).Append('\n');
+                File.WriteAllText(path, sb.ToString(), new UTF8Encoding(false));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+            }
+        }
+
+        /// <summary>Moves <paramref name="folder"/> to the front of the recent folders.</summary>
+        public void Remember(string folder)
+        {
+            RecentFolders.RemoveAll(f => string.Equals(f, folder, StringComparison.OrdinalIgnoreCase));
+            RecentFolders.Insert(0, folder);
+            if (RecentFolders.Count > MaxRecent) RecentFolders.RemoveRange(MaxRecent, RecentFolders.Count - MaxRecent);
+        }
+
+        public void Forget(string folder) => RecentFolders.RemoveAll(f => string.Equals(f, folder, StringComparison.OrdinalIgnoreCase));
+
+        public static double ClampZoom(double zoom) => Math.Round(Math.Max(0.7, Math.Min(2.0, zoom)), 2);
+    }
+}

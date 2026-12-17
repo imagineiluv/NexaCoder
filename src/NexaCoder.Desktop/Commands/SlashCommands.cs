@@ -1,0 +1,82 @@
+﻿using System;
+using System.Collections.Generic;
+using System.Linq;
+
+namespace NexaCoder.Desktop.Commands
+{
+    public sealed class SlashCommand
+    {
+        public SlashCommand(string name, string description, string shortcut = "", string argument = "")
+        {
+            Name = name;
+            Description = description;
+            Shortcut = shortcut;
+            Argument = argument;
+        }
+
+        /// <summary>"/new".</summary>
+        public string Name { get; }
+
+        public string Description { get; }
+
+        /// <summary>The key that runs it without typing, e.g. "ctrl+n"; empty when there is none.</summary>
+        public string Shortcut { get; }
+
+        /// <summary>What it takes after the name, e.g. "[file]"; empty when nothing.</summary>
+        public string Argument { get; }
+
+        public string Usage => Argument.Length == 0 ? Name : Name + " " + Argument;
+    }
+
+    /// <summary>The commands typed after '/' in the prompt; the command palette (ctrl+p) lists the same ones.</summary>
+    public static class SlashCommands
+    {
+        public static readonly IReadOnlyList<SlashCommand> All = new[]
+        {
+            new SlashCommand("/new", "Start a new session (the current one stays saved)", "ctrl+n"),
+            new SlashCommand("/sessions", "Switch to a saved session", "ctrl+l"),
+            new SlashCommand("/undo", "Take back the last request: its file changes and messages"),
+            new SlashCommand("/redo", "Put back what /undo took back"),
+            new SlashCommand("/plan", "Plan agent: read-only, investigates and proposes a plan", "tab"),
+            new SlashCommand("/build", "Build agent: edits files and runs commands", "tab"),
+            new SlashCommand("/compact", "Summarize the conversation so far, to free context"),
+            new SlashCommand("/changes", "Show the diffs of the files changed in this session"),
+            new SlashCommand("/diff", "Show the diff of one changed file", argument: "<file>"),
+            new SlashCommand("/auto", "Auto-approve edits and commands: on or off", argument: "[on|off]"),
+            new SlashCommand("/model", "Choose the model, from those the server serves", argument: "[name]"),
+            new SlashCommand("/open", "Open another project folder", "ctrl+o", "[path]"),
+            new SlashCommand("/settings", "Edit nexacoder.json next to the program"),
+            new SlashCommand("/reload", "Read the settings again and reconnect"),
+            new SlashCommand("/status", "Session, model, context use and files"),
+            new SlashCommand("/mcp", "MCP servers and their tools"),
+            new SlashCommand("/help", "Keys and commands"),
+            new SlashCommand("/exit", "Quit (the session stays saved)"),
+        };
+
+        static readonly Dictionary<string, string> Aliases = new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["/clear"] = "/new",
+            ["/resume"] = "/sessions",
+            ["/quit"] = "/exit",
+            ["/q"] = "/exit",
+            ["/permissions"] = "/auto",
+        };
+
+        /// <summary>The commands that start with what was typed, while only the name is typed ("/ne"); none once there is a space.</summary>
+        public static IReadOnlyList<SlashCommand> Suggest(string input)
+        {
+            if (input.Length == 0 || input[0] != '/' || input.IndexOfAny(new[] { ' ', '\n' }) >= 0) return Array.Empty<SlashCommand>();
+            return All.Where(c => c.Name.StartsWith(input, StringComparison.OrdinalIgnoreCase)).ToList();
+        }
+
+        /// <summary>"/diff src/A.cs" → ("/diff", "src/A.cs"); aliases become their command; names are lower case.</summary>
+        public static (string Name, string Argument) Split(string input)
+        {
+            var text = input.Trim();
+            int space = text.IndexOfAny(new[] { ' ', '\t', '\n' });
+            var name = (space < 0 ? text : text.Substring(0, space)).ToLowerInvariant();
+            var argument = space < 0 ? "" : text.Substring(space + 1).Trim();
+            return (Aliases.TryGetValue(name, out var canonical) ? canonical : name, argument);
+        }
+    }
+}

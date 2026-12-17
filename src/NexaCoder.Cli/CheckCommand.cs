@@ -15,8 +15,8 @@ namespace NexaCoder.Cli
     {
         public static async Task<int> RunAsync(CliOptions options)
         {
-            var root = AppHost.ResolveRoot(options);
-            var config = AppHost.LoadConfig(options, root);
+            var root = CliHost.ResolveRoot(options);
+            var config = CliHost.LoadConfig(options, root);
             var ui = new ConsoleUi(showReasoning: false);
             var runner = new BuildRunner(root, config.Build, new FileWalker(root));
 

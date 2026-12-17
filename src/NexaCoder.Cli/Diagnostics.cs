@@ -17,9 +17,9 @@ namespace NexaCoder.Cli
     {
         public static async Task<int> PingAsync(CliOptions options)
         {
-            var root = AppHost.ResolveRoot(options);
+            var root = CliHost.ResolveRoot(options);
             var sources = new List<string>();
-            var config = AppHost.LoadConfig(options, root, sources);
+            var config = CliHost.LoadConfig(options, root, sources);
             using var client = new OpenAiChatClient(config.Llm);
             Console.WriteLine($"Config: {(sources.Count > 0 ? string.Join(", ", sources) : "none (defaults)")}");
             Console.WriteLine($"Server: {config.Llm.BaseUrl}");
@@ -62,8 +62,8 @@ namespace NexaCoder.Cli
 
         public static async Task<int> ToolCheckAsync(CliOptions options)
         {
-            var root = AppHost.ResolveRoot(options);
-            var config = AppHost.LoadConfig(options, root);
+            var root = CliHost.ResolveRoot(options);
+            var config = CliHost.LoadConfig(options, root);
             var readTool = new ToolDefinition(
                 "read",
                 "Read a text file and return its lines.",

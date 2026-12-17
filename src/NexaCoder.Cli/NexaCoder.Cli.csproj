@@ -48,7 +48,7 @@
     <Compile Include="..\SharedAssemblyInfo.cs">
       <Link>Properties\SharedAssemblyInfo.cs</Link>
     </Compile>
-    <Compile Include="AppHost.cs" />
+    <Compile Include="CliHost.cs" />
     <Compile Include="CheckCommand.cs" />
     <Compile Include="CliOptions.cs" />
     <Compile Include="CodeCommands.cs" />

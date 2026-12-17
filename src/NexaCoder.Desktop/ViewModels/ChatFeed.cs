@@ -1,0 +1,188 @@
+﻿using System;
+using System.Collections.Generic;
+using System.Collections.ObjectModel;
+using System.Linq;
+using NexaCoder.Core.Llm;
+using NexaCoder.Core.Permissions;
+using NexaCoder.Desktop.Text;
+
+namespace NexaCoder.Desktop.ViewModels
+{
+    /// <summary>
+    /// The conversation as the view shows it. Called on the UI thread only (UiObserver moves agent events there).
+    /// </summary>
+    public sealed class ChatFeed
+    {
+        readonly Dictionary<string, ToolItem> _tools = new();
+        AssistantItem? _text;
+        ReasoningItem? _reasoning;
+
+        public ObservableCollection<ChatItem> Items { get; } = new();
+
+        /// <summary>Show the model's reasoning expanded (agent.showReasoning); otherwise one line to click.</summary>
+        public bool ExpandReasoning { get; set; }
+
+        /// <summary>Raised when an approval request is added, so the view can move the keyboard focus to it.</summary>
+        public event Action<PermissionItem>? PermissionAdded;
+
+        public PermissionItem? PendingPermission => Items.OfType<PermissionItem>().LastOrDefault(p => p.IsPending);
+
+        public void Clear()
+        {
+            EndStreaming();
+            _tools.Clear();
+            Items.Clear();
+        }
+
+        public void AddUser(string text, bool isPlan)
+        {
+            EndStreaming();
+            Items.Add(new UserItem(text, isPlan));
+        }
+
+        public void AppendText(string text)
+        {
+            if (text.Length == 0) return;
+            if (_reasoning is not null)
+            {
+                _reasoning.IsStreaming = false;
+                _reasoning = null;
+            }
+
+            if (_text is null)
+            {
+                // Models often start with blank lines; they would show as an empty first line.
+                text = text.TrimStart('\r', '\n');
+                if (text.Length == 0) return;
+                _text = new AssistantItem();
+                Items.Add(_text);
+            }
+
+            _text.Append(text);
+        }
+
+        public void AppendReasoning(string text)
+        {
+            if (text.Length == 0) return;
+            if (_reasoning is null)
+            {
+                if (text.Trim().Length == 0) return;
+                EndText();
+                _reasoning = new ReasoningItem(ExpandReasoning);
+                Items.Add(_reasoning);
+            }
+
+            _reasoning.Append(text);
+        }
+
+        /// <summary>A new step or a tool call: the next text starts a new answer block.</summary>
+        public void EndStreaming()
+        {
+            EndText();
+            if (_reasoning is not null)
+            {
+                _reasoning.IsStreaming = false;
+                _reasoning = null;
+            }
+        }
+
+        void EndText()
+        {
+            if (_text is null) return;
+            _text.IsStreaming = false;
+            _text = null;
+        }
+
+        public ToolItem AddTool(string id, string name, string summary)
+        {
+            EndStreaming();
+            var item = new ToolItem(id, name, summary);
+            _tools[id] = item;
+            Items.Add(item);
+            return item;
+        }
+
+        /// <summary>Fills in the result of a tool call; a result without a shown call (blocked, unknown tool) gets its own line.</summary>
+        public void CompleteTool(string id, string name, string output, bool isError, IReadOnlyList<DiffLine>? diff)
+        {
+            if (!_tools.TryGetValue(id, out var item)) item = AddTool(id, name, name);
+            item.Complete(output, isError, diff);
+        }
+
+        /// <summary>Tool calls still marked running when the task ends (stopped, or an error) stop spinning.</summary>
+        public void StopRunningTools()
+        {
+            foreach (var tool in _tools.Values.Where(t => t.IsRunning)) tool.Stop();
+        }
+
+        public void AddNotice(string text, NoticeLevel level = NoticeLevel.Info)
+        {
+            EndStreaming();
+            Items.Add(new NoticeItem(text, level));
+        }
+
+        public PermissionItem AddPermission(PermissionRequest request, Action<ApprovalDecision> answer)
+        {
+            EndStreaming();
+            var item = new PermissionItem(request, answer);
+            Items.Add(item);
+            PermissionAdded?.Invoke(item);
+            return item;
+        }
+
+        public void AddFooter(bool isPlan, string text, bool problem)
+        {
+            EndStreaming();
+            Items.Add(new FooterItem(isPlan, text, problem));
+        }
+
+        public void AddDiff(string path, string stats, string diffText)
+        {
+            EndStreaming();
+            Items.Add(new DiffItem(path, stats, diffText));
+        }
+
+        /// <summary>
+        /// Adds a saved conversation: requests, answers, tool calls with their results, and markers for summaries.
+        /// <paramref name="describe"/> gives the label of a tool call ("read src/A.cs").
+        /// </summary>
+        public void LoadHistory(IEnumerable<ChatMessage> history, Func<ToolCall, string> describe)
+        {
+            EndStreaming();
+            foreach (var message in history)
+            {
+                switch (message.Role)
+                {
+                    case Roles.User when message.Kind == MessageKind.Normal:
+                        AddUser(message.Content ?? "", isPlan: false);
+                        break;
+                    case Roles.User when message.Kind == MessageKind.Summary:
+                        AddNotice("Earlier messages were summarized to free context.");
+                        break;
+                    case Roles.Assistant:
+                        if (!string.IsNullOrWhiteSpace(message.Reasoning))
+                        {
+                            AppendReasoning(message.Reasoning!);
+                            EndStreaming();
+                        }
+
+                        if (!string.IsNullOrWhiteSpace(message.Content))
+                        {
+                            AppendText(message.Content!.Trim());
+                            EndStreaming();
+                        }
+
+                        foreach (var call in message.ToolCalls ?? Array.Empty<ToolCall>()) AddTool(call.Id, call.Name, describe(call));
+                        break;
+                    case Roles.Tool when message.ToolCallId is not null:
+                        var output = message.Content ?? "";
+                        CompleteTool(message.ToolCallId, message.ToolName ?? "tool", output, output.StartsWith("ERROR:", StringComparison.Ordinal), null);
+                        break;
+                }
+            }
+
+            EndStreaming();
+            StopRunningTools();
+        }
+    }
+}

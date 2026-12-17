@@ -78,8 +78,8 @@ namespace NexaCoder.Cli
         /// <summary>nexacoder mcp: start every configured server, list its tools, and stop again.</summary>
         public static async Task<int> RunAsync(CliOptions options)
         {
-            var root = AppHost.ResolveRoot(options);
-            var config = AppHost.LoadConfig(options, root);
+            var root = CliHost.ResolveRoot(options);
+            var config = CliHost.LoadConfig(options, root);
             var ui = new ConsoleUi(showReasoning: false);
             using var cts = new CancellationTokenSource();
             Console.CancelKeyPress += (_, e) =>

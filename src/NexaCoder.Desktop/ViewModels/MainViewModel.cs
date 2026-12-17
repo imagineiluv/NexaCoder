@@ -1,0 +1,1475 @@
+﻿using System;
+using System.Collections.Generic;
+using System.Collections.ObjectModel;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows.Input;
+using System.Windows.Threading;
+using NexaCoder.Core.Agent;
+using NexaCoder.Core.Config;
+using NexaCoder.Core.Llm;
+using NexaCoder.Core.Mcp;
+using NexaCoder.Core.Tools;
+using NexaCoder.Desktop.Commands;
+using NexaCoder.Desktop.Services;
+using NexaCoder.Tools.Hosting;
+
+namespace NexaCoder.Desktop.ViewModels
+{
+    /// <summary>
+    /// The state of the window: the open folder, its settings and MCP servers, the current session and the conversation.
+    /// Every member runs on the UI thread; the agent runs on the thread pool and reports through <see cref="UiObserver"/>.
+    /// </summary>
+    public sealed class MainViewModel : ObservableObject, IDisposable
+    {
+        const string BusyMessage = "Wait for the current task to finish, or press Esc to stop it.";
+
+        readonly DesktopSettings _settings;
+        readonly string _settingsPath;
+        readonly UiObserver _observer;
+        readonly List<string> _sent = new();
+        int _sentIndex = -1;
+        AppHost? _app;
+        McpManager? _mcp;
+        NexaConfig? _config;
+        CancellationTokenSource? _running;
+        string? _root;
+        string? _branch;
+        string _configSources = "";
+        bool _isBusy;
+        string _busyText = "";
+        string _prompt = "";
+        bool _showSidebar;
+        int _contextTokens;
+        bool _contextEstimated;
+        SlashCommand? _selectedSuggestion;
+        PickerViewModel? _picker;
+
+        // Requests typed while the agent works; they are sent one by one when it finishes.
+        readonly List<string> _queued = new();
+        bool _requestRunning;
+
+        readonly DispatcherTimer _busyTimer;
+        DateTime _busySince;
+        bool _isNarrow;
+        bool _sidebarWhenNarrow;
+        double _zoom;
+
+        bool? _autoApproveOverride;
+
+        // The server's last token count no longer matches the conversation (after /compact or an /undo that rewound it):
+        // the sidebar shows the estimate until the next answer.
+        bool _contextStale;
+        ServerState _serverState;
+        string _serverDetail = "";
+        IReadOnlyList<string> _serverModels = Array.Empty<string>();
+
+        public MainViewModel(Action<Action> post, DesktopSettings settings, string settingsPath)
+        {
+            _settings = settings;
+            _settingsPath = settingsPath;
+            _showSidebar = settings.ShowSidebar;
+            _zoom = settings.Zoom;
+            Feed = new ChatFeed();
+            _observer = new UiObserver(Feed, post, () => _app?.Context);
+            _observer.UsageReported += usage =>
+            {
+                _contextStale = false;
+                SetContext(usage.PromptTokens, estimated: false);
+            };
+            Feed.Items.CollectionChanged += (_, _) => OnPropertyChanged(nameof(IsHome));
+            _busyTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+            _busyTimer.Tick += (_, _) => OnPropertyChanged(nameof(BusyStatus));
+
+            OpenFolderCommand = new RelayCommand(() => RunSafely(PickAndOpenFolderAsync), () => !IsBusy);
+            CommandsCommand = new RelayCommand(ShowCommands);
+            SessionsCommand = new RelayCommand(ShowSessions, () => HasFolder);
+            NewSessionCommand = new RelayCommand(NewSession, () => HasFolder && !IsBusy);
+            StopCommand = new RelayCommand(Stop, () => IsBusy);
+            ToggleSidebarCommand = new RelayCommand(ToggleSidebar);
+            ToggleModeCommand = new RelayCommand(ToggleMode, () => HasFolder && !IsBusy);
+            SettingsCommand = new RelayCommand(OpenSettingsFile);
+            ModelCommand = new RelayCommand(() => RunSafely(ShowModelsAsync), () => HasFolder);
+            EditQueueCommand = new RelayCommand(RestoreQueue, () => _queued.Count > 0);
+            RefreshRecentFolders();
+        }
+
+        /// <summary>What the last check of the LLM server found.</summary>
+        public enum ServerState
+        {
+            Unknown,
+            Checking,
+            Connected,
+            ModelMissing,
+            Unreachable,
+        }
+
+        // ---- services the window provides -------------------------------------------------
+
+        /// <summary>Shows the folder dialog; null when cancelled.</summary>
+        public Func<string?>? PickFolder { get; set; }
+
+        /// <summary>Asks a yes/no question (title, message).</summary>
+        public Func<string, string, bool>? Confirm { get; set; }
+
+        public Action? CloseWindow { get; set; }
+
+        /// <summary>Raised when the prompt text was set from code, so the view can put the caret at its end.</summary>
+        public event Action? PromptReplaced;
+
+        /// <summary>Raised when a request (with any queued after it) is done, so the view can flash the taskbar button.</summary>
+        public event Action? RequestFinished;
+
+        // ---- bindings -------------------------------------------------------------------
+
+        public ChatFeed Feed { get; }
+        public ObservableCollection<SlashCommand> Suggestions { get; } = new();
+        public ObservableCollection<ChangedFileEntry> ChangedFiles { get; } = new();
+        public ObservableCollection<McpEntry> McpServers { get; } = new();
+        public ObservableCollection<LinkEntry> RecentSessions { get; } = new();
+        public ObservableCollection<LinkEntry> RecentFolders { get; } = new();
+
+        public ICommand OpenFolderCommand { get; }
+        public ICommand CommandsCommand { get; }
+        public ICommand SessionsCommand { get; }
+        public ICommand NewSessionCommand { get; }
+        public ICommand StopCommand { get; }
+        public ICommand ToggleSidebarCommand { get; }
+        public ICommand ToggleModeCommand { get; }
+        public ICommand SettingsCommand { get; }
+        public ICommand ModelCommand { get; }
+        public ICommand EditQueueCommand { get; }
+
+        public static string Version =>
+            typeof(MainViewModel).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "?";
+
+        public string VersionText => "nexacoder " + Version;
+
+        /// <summary>No request in the conversation yet: the logo and the recent sessions show.</summary>
+        public bool IsHome => !Feed.Items.OfType<UserItem>().Any();
+
+        public bool HasFolder => _root is not null;
+        public string Root => _root ?? "";
+        public string FolderName => _root is null ? "" : Path.GetFileName(_root.TrimEnd('\\', '/'));
+        public string Branch => _branch ?? "";
+        public string BranchText => _branch is null ? "" : ":" + _branch;
+        public string WindowTitle => _root is null ? "NexaCoder" : $"{FolderName} - NexaCoder";
+
+        public string PromptPlaceholder => _root is null
+            ? "Open a project folder first: ctrl+o"
+            : IsPlan ? "Ask about the code or plan a change...  (the plan agent does not edit files)" : "Ask anything...  \"Add null checks to OrderService\"";
+
+        public bool IsBusy
+        {
+            get => _isBusy;
+            private set
+            {
+                if (!Set(ref _isBusy, value)) return;
+                CommandManager.InvalidateRequerySuggested();
+                if (value)
+                {
+                    _busySince = DateTime.UtcNow;
+                    _busyTimer.Start();
+                }
+                else
+                {
+                    _busyTimer.Stop();
+                }
+
+                OnPropertyChanged(nameof(BusyStatus));
+            }
+        }
+
+        public string BusyText
+        {
+            get => _busyText;
+            private set
+            {
+                if (Set(ref _busyText, value)) OnPropertyChanged(nameof(BusyStatus));
+            }
+        }
+
+        /// <summary>"Working... 12s" under the prompt while something runs.</summary>
+        public string BusyStatus
+        {
+            get
+            {
+                if (!_isBusy) return "";
+                var seconds = (int)(DateTime.UtcNow - _busySince).TotalSeconds;
+                return seconds < 1 ? _busyText + "..." : $"{_busyText}... {Seconds(TimeSpan.FromSeconds(seconds), wholeSeconds: true)}";
+            }
+        }
+
+        public bool HasQueue => _queued.Count > 0;
+
+        public string QueuedText => _queued.Count switch
+        {
+            0 => "",
+            1 => OneLine(_queued[0], 120),
+            _ => $"{OneLine(_queued[0], 100)}  (+{_queued.Count - 1} more)",
+        };
+
+        /// <summary>Text size; ctrl+= / ctrl+- / ctrl+0 and ctrl+wheel. Remembered.</summary>
+        public double Zoom
+        {
+            get => _zoom;
+            set
+            {
+                if (!Set(ref _zoom, DesktopSettings.ClampZoom(value))) return;
+                _settings.Zoom = _zoom;
+                _settings.Save(_settingsPath);
+            }
+        }
+
+        /// <summary>The window is too narrow for the sidebar: it hides unless shown with ctrl+b.</summary>
+        public bool IsNarrow
+        {
+            get => _isNarrow;
+            set
+            {
+                if (!Set(ref _isNarrow, value)) return;
+                _sidebarWhenNarrow = false;
+                OnPropertyChanged(nameof(SidebarVisible));
+            }
+        }
+
+        public bool SidebarVisible => _isNarrow ? _sidebarWhenNarrow : _showSidebar;
+
+        public void ToggleSidebar()
+        {
+            if (_isNarrow)
+            {
+                _sidebarWhenNarrow = !_sidebarWhenNarrow;
+                OnPropertyChanged(nameof(SidebarVisible));
+            }
+            else
+            {
+                ShowSidebar = !ShowSidebar;
+            }
+        }
+
+        public ServerState Server
+        {
+            get => _serverState;
+            private set
+            {
+                if (Set(ref _serverState, value)) OnPropertyChanged(nameof(ServerText));
+            }
+        }
+
+        public string ServerText => _serverState switch
+        {
+            ServerState.Checking => "checking the server...",
+            ServerState.Connected => _serverModels.Count > 0 ? $"connected · {_serverModels.Count} model{(_serverModels.Count == 1 ? "" : "s")}" : "connected",
+            ServerState.ModelMissing => "the server does not have this model",
+            ServerState.Unreachable => "not reachable: " + _serverDetail,
+            _ => "",
+        };
+
+        public bool IsPlan => _app?.Agent.Session.Mode == AgentMode.Plan;
+        public string AgentName => IsPlan ? "Plan" : "Build";
+        public string ModelName => _config?.Llm.Model ?? "";
+        public string ServerUrl => _config?.Llm.BaseUrl ?? "";
+        public string ConfigSources => _configSources;
+
+        public string SessionTitle => _app is null ? "" : _app.Agent.Session.Title is { Length: > 0 } title ? title : "New session";
+        public string SessionId => _app?.Agent.Session.Id ?? "";
+
+        public int ContextWindow => _config?.Llm.ContextWindow ?? 0;
+        public string ContextText => _app is null ? "" : _contextTokens == 0 ? "0 tokens" : $"{(_contextEstimated ? "~" : "")}{_contextTokens:N0} tokens";
+        public double ContextPercent => ContextWindow > 0 ? Math.Min(100, _contextTokens * 100.0 / ContextWindow) : 0;
+        public string ContextPercentText => ContextWindow > 0 ? $"{ContextPercent:0}% of {ContextWindow:N0}" : "";
+
+        public string TotalTokensText
+        {
+            get
+            {
+                var session = _app?.Agent.Session;
+                if (session is null) return "";
+                var total = session.TotalPromptTokens + session.TotalCompletionTokens;
+                return total > 0 ? $"{total:N0} tokens sent and received" : "";
+            }
+        }
+
+        public bool AutoApprove
+        {
+            get => _config?.AutoApprove ?? false;
+            set
+            {
+                if (_config is null) return;
+                _config.AutoApprove = value;
+                _autoApproveOverride = value;
+                if (_app is not null) _app.Context.Permissions.AutoApprove = value;
+                OnPropertyChanged();
+            }
+        }
+
+        public bool ShowSidebar
+        {
+            get => _showSidebar;
+            set
+            {
+                if (!Set(ref _showSidebar, value)) return;
+                _settings.ShowSidebar = value;
+                _settings.Save(_settingsPath);
+                OnPropertyChanged(nameof(SidebarVisible));
+            }
+        }
+
+        public string Prompt
+        {
+            get => _prompt;
+            set
+            {
+                if (!Set(ref _prompt, value ?? "")) return;
+                var matches = SlashCommands.Suggest(_prompt);
+                Suggestions.Clear();
+                foreach (var command in matches) Suggestions.Add(command);
+                SelectedSuggestion = Suggestions.FirstOrDefault();
+            }
+        }
+
+        public SlashCommand? SelectedSuggestion
+        {
+            get => _selectedSuggestion;
+            set => Set(ref _selectedSuggestion, value);
+        }
+
+        public PickerViewModel? Picker
+        {
+            get => _picker;
+            private set => Set(ref _picker, value);
+        }
+
+        // ---- folder and settings --------------------------------------------------------
+
+        /// <summary>Opens the folder given on the command line, else the last one used; with neither, the home view asks for one.</summary>
+        public async Task StartAsync(string? folder, bool continueLatest)
+        {
+            var target = folder ?? _settings.LastFolder;
+            if (target is null) return;
+            if (folder is null && !Directory.Exists(target)) return;
+            await OpenFolderAsync(target, continueLatest);
+        }
+
+        public async Task PickAndOpenFolderAsync()
+        {
+            if (BusyGuard()) return;
+            var path = PickFolder?.Invoke();
+            if (path is not null) await OpenFolderAsync(path);
+        }
+
+        /// <summary>Opens a project: reads its settings, starts its MCP servers and starts a session (or continues one).</summary>
+        public async Task OpenFolderAsync(string path, bool continueLatest = false, string? sessionId = null)
+        {
+            if (BusyGuard()) return;
+            string root;
+            try
+            {
+                root = AppHost.ResolveRoot(path);
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or IOException or UnauthorizedAccessException or System.Security.SecurityException)
+            {
+                Feed.AddNotice(ex.Message, NoticeLevel.Error);
+                _settings.Forget(path);
+                _settings.Save(_settingsPath);
+                RefreshRecentFolders();
+                return;
+            }
+
+            // /reload keeps what /auto or the sidebar switch chose; another folder starts from its own settings.
+            bool? autoApprove = _root is not null && string.Equals(_root, root, StringComparison.OrdinalIgnoreCase) ? _autoApproveOverride : null;
+            CloseFolder();
+            Feed.Clear();
+            _root = root;
+            _branch = GitInfo.Branch(root);
+            _settings.Remember(root);
+            _settings.Save(_settingsPath);
+            RefreshRecentFolders();
+
+            var sources = new List<string>();
+            var messages = new List<string>();
+            try
+            {
+                _config = AppHost.LoadConfig(root, null, baseUrlGiven: false, sources, messages);
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                _config = null;
+                Feed.AddNotice($"The settings could not be read: {ex.Message}\nFix the file (/settings opens the one next to the program), then /reload.", NoticeLevel.Error);
+                RefreshAll();
+                return;
+            }
+
+            _configSources = sources.Count > 0 ? string.Join("\n", sources) : "built-in defaults";
+            foreach (var message in messages) Feed.AddNotice(message, message.StartsWith("Warning", StringComparison.Ordinal) ? NoticeLevel.Warning : NoticeLevel.Info);
+            Feed.ExpandReasoning = _config.Agent.ShowReasoning;
+            _autoApproveOverride = autoApprove;
+            if (autoApprove is bool auto) _config.AutoApprove = auto;
+            if (_config.AutoApprove)
+            {
+                Feed.AddNotice("Auto-approve is on: edits and commands run without asking (deny rules still apply). /auto off or the sidebar switch turns it off.", NoticeLevel.Warning);
+            }
+
+            RefreshAll();
+
+            await StartMcpAsync(root, _config);
+
+            string? resumeId = sessionId;
+            if (resumeId is null && continueLatest)
+            {
+                try
+                {
+                    resumeId = SessionStore.ForRepository(root, create: false).Latest();
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                }
+            }
+
+            if (await CreateSessionAsync(resumeId, mode: null, clearFeed: false)) RunSafely(() => CheckServerAsync(quiet: false));
+        }
+
+        async Task StartMcpAsync(string root, NexaConfig config)
+        {
+            if (config.McpServers.Count == 0) return;
+            var manager = new McpManager(config, root);
+            _mcp = manager;
+            int enabled = manager.Servers.Count(s => s.State != McpServerState.Disabled);
+            if (enabled > 0)
+            {
+                var (_, _, error) = await RunTaskAsync($"Starting {enabled} MCP server{(enabled == 1 ? "" : "s")}", async ct =>
+                {
+                    await manager.StartAsync(_observer, ct).ConfigureAwait(false);
+                    return true;
+                });
+                if (error is not null) Feed.AddNotice("MCP: " + error.Message, NoticeLevel.Error);
+                foreach (var server in manager.Servers.Where(s => s.State is McpServerState.Failed or McpServerState.NotApproved))
+                {
+                    Feed.AddNotice($"MCP server {server.Name} is not available: {server.Problem}", NoticeLevel.Warning);
+                }
+            }
+
+            RefreshMcp();
+        }
+
+        void CloseFolder()
+        {
+            _app?.Dispose();
+            _app = null;
+            if (_mcp is { } mcp)
+            {
+                // Stopping servers can take seconds each: not on the UI thread.
+                _mcp = null;
+                Task.Run(() =>
+                {
+                    try
+                    {
+                        mcp.Dispose();
+                    }
+                    catch (Exception)
+                    {
+                        // Best effort: the processes end with the program anyway.
+                    }
+                });
+            }
+
+            _config = null;
+            _root = null;
+            _branch = null;
+            _configSources = "";
+            _serverModels = Array.Empty<string>();
+            _serverDetail = "";
+            Server = ServerState.Unknown;
+            ChangedFiles.Clear();
+            McpServers.Clear();
+            RecentSessions.Clear();
+        }
+
+        public async Task ReloadAsync()
+        {
+            if (_root is null || BusyGuard()) return;
+            var id = _app?.Agent.Session.Id;
+            var saved = id is not null && _app is not null && File.Exists(_app.Store.PathFor(id));
+            await OpenFolderAsync(_root, sessionId: saved ? id : null);
+        }
+
+        public void OpenSettingsFile()
+        {
+            var path = AppHost.AppConfigPath;
+            if (!File.Exists(path) && !AppHost.TryCreateAppConfig(path))
+            {
+                Feed.AddNotice($"Could not create {path} (the folder is read-only). Use {NexaConfig.UserConfigPath} instead.", NoticeLevel.Error);
+                return;
+            }
+
+            try
+            {
+                Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+            }
+            catch (Exception)
+            {
+                // No program is set to open .json files.
+                Process.Start(new ProcessStartInfo("notepad.exe", "\"" + path + "\"") { UseShellExecute = true });
+            }
+
+            Feed.AddNotice($"Opened {path}. Save it, then /reload to use the changes.");
+        }
+
+        // ---- sessions -------------------------------------------------------------------
+
+        /// <summary>
+        /// Creates the agent for a new or a saved session. That reads the session and scans the repository, which takes a while in a
+        /// big one, so it runs off the UI thread. A saved session that cannot be read gives way to a new one.
+        /// </summary>
+        async Task<bool> CreateSessionAsync(string? resumeId, AgentMode? mode, bool clearFeed)
+        {
+            if (_root is null || _config is null) return false;
+            string root = _root;
+            NexaConfig config = _config;
+            var mcp = _mcp;
+            var (next, _, error) = await RunTaskAsync(resumeId is null ? "Starting a session" : "Loading the session",
+                _ => Task.FromResult(AppHost.Create(root, config, _observer, mode, resumeId, mcp)));
+            if (next is null && error is not null && resumeId is not null)
+            {
+                Feed.AddNotice($"Session {resumeId} could not be loaded: {error.Message}\nStarting a new session instead.", NoticeLevel.Error);
+                (next, _, error) = await RunTaskAsync("Starting a session", _ => Task.FromResult(AppHost.Create(root, config, _observer, mode, null, mcp)));
+            }
+
+            if (next is null || !ReferenceEquals(config, _config))
+            {
+                if (error is not null) Feed.AddNotice(error.Message, NoticeLevel.Error);
+                next?.Dispose();
+                return false;
+            }
+
+            _app?.Dispose();
+            _app = next;
+            if (clearFeed) Feed.Clear();
+            if (next.Resumed is { } saved)
+            {
+                var session = next.Agent.Session;
+                Feed.LoadHistory(session.History, next.Describe);
+
+                // Up in the prompt brings back this session's requests too.
+                foreach (var message in session.History)
+                {
+                    if (message.Role == Roles.User && message.Kind == MessageKind.Normal && !string.IsNullOrWhiteSpace(message.Content)) Remember(message.Content!.Trim());
+                }
+
+                var repairs = saved.Repairs > 0 ? $" Fixed {saved.Repairs} unfinished tool call(s): NexaCoder stopped while a tool ran." : "";
+                Feed.AddNotice($"Continuing session {session.Id} (last used {saved.Updated.LocalDateTime:yyyy-MM-dd HH:mm}).{repairs}");
+            }
+
+            _contextStale = false;
+            _contextTokens = 0;
+            RefreshAll();
+            return true;
+        }
+
+        public void NewSession()
+        {
+            if (!Ready() || BusyGuard()) return;
+            var mode = _app!.Agent.Session.Mode;
+            RunSafely(() => CreateSessionAsync(null, mode, clearFeed: true));
+        }
+
+        public void ShowSessions() => RunSafely(ShowSessionsAsync);
+
+        async Task ShowSessionsAsync()
+        {
+            if (!Ready()) return;
+            var app = _app!;
+            var current = app.Agent.Session.Id;
+
+            // Reading up to 100 saved sessions: off the UI thread.
+            var sessions = await Task.Run(() => app.Store.List(100));
+            if (!ReferenceEquals(app, _app)) return;
+            var entries = sessions
+                .Select(s => new PickerEntry(
+                    (s.Id == current ? "● " : "") + (s.Title.Length > 0 ? s.Title : "(no request yet)"),
+                    $"{s.Id} · {s.Messages} messages{(s.Mode == AgentMode.Plan ? " · plan" : "")}",
+                    s.Updated.LocalDateTime.ToString("MM-dd HH:mm"),
+                    () => Resume(s.Id)))
+                .ToList();
+            OpenPicker("Sessions", "Search sessions", entries);
+        }
+
+        public void Resume(string id)
+        {
+            if (!Ready() || BusyGuard()) return;
+            if (id == _app!.Agent.Session.Id) return;
+            RunSafely(() => CreateSessionAsync(id, mode: null, clearFeed: true));
+        }
+
+        public void SetMode(AgentMode mode)
+        {
+            if (!Ready() || BusyGuard()) return;
+            var app = _app!;
+            if (app.Agent.Session.Mode == mode) return;
+            app.Agent.Session.Mode = mode;
+            app.Agent.Checkpoint(_observer);
+            OnPropertyChanged(nameof(IsPlan));
+            OnPropertyChanged(nameof(AgentName));
+            OnPropertyChanged(nameof(PromptPlaceholder));
+        }
+
+        public void ToggleMode() => SetMode(IsPlan ? AgentMode.Build : AgentMode.Plan);
+
+        // ---- requests -------------------------------------------------------------------
+
+        /// <summary>Enter in the prompt: a /command, or a request for the agent.</summary>
+        public async Task SubmitAsync()
+        {
+            var input = Prompt.Trim();
+            if (input.Length == 0) return;
+            if (input.StartsWith('/'))
+            {
+                SetPrompt("");
+                Remember(input);
+                await ExecuteCommandAsync(input);
+                return;
+            }
+
+            if (!Ready()) return;
+            if (IsBusy && !_requestRunning)
+            {
+                // Starting MCP servers or summarizing: the request stays in the prompt.
+                Feed.AddNotice(BusyMessage, NoticeLevel.Warning);
+                return;
+            }
+
+            SetPrompt("");
+            Remember(input);
+            if (_requestRunning)
+            {
+                // As OpenCode does: what is typed while the agent works is sent when it finishes.
+                _queued.Add(input);
+                QueueChanged();
+                return;
+            }
+
+            _requestRunning = true;
+            try
+            {
+                var next = input;
+                while (next is not null)
+                {
+                    var completed = await RunRequestAsync(next);
+                    next = null;
+                    if (_queued.Count == 0) continue;
+                    if (completed && _app is not null)
+                    {
+                        next = _queued[0];
+                        _queued.RemoveAt(0);
+                        QueueChanged();
+                    }
+                    else
+                    {
+                        // Stopped or failed: the queued requests go back to the prompt rather than run on their own.
+                        RestoreQueue();
+                    }
+                }
+            }
+            finally
+            {
+                _requestRunning = false;
+            }
+
+            RequestFinished?.Invoke();
+        }
+
+        /// <summary>Sends one request to the agent; true when it ran to its end (not stopped, no error).</summary>
+        async Task<bool> RunRequestAsync(string input)
+        {
+            var app = _app!;
+            var isPlan = IsPlan;
+            Feed.AddUser(input, isPlan);
+            var watch = Stopwatch.StartNew();
+            var (result, cancelled, error) = await RunTaskAsync("Working", ct => app.Agent.RunAsync(input, _observer, ct));
+            if (error is not null) Feed.AddNotice("Error: " + error.Message + ErrorHint(error), NoticeLevel.Error);
+            if (result is not null) AddFooter(app, result, watch.Elapsed, isPlan);
+            else if (cancelled) Feed.AddFooter(isPlan, $"{AgentName} · stopped after {Seconds(watch.Elapsed)}", problem: true);
+            RefreshAll();
+            return result is not null && result.Reason != AgentStopReason.Cancelled;
+        }
+
+        /// <summary>What to do about an error the agent could not get past.</summary>
+        string ErrorHint(Exception error)
+        {
+            if (error is not LlmException llm) return "";
+            if (llm.StatusCode == 404 && error.Message.IndexOf("model", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                RunSafely(() => CheckServerAsync(quiet: false));
+                return "\nThe server does not serve this model name: /model picks one it has.";
+            }
+
+            if (llm.StatusCode is null) return $"\nIs the server running at {ServerUrl}? /settings changes llm.baseUrl, then /reload.";
+            if (llm.StatusCode is 401 or 403) return "\nThe server refused the key: set llm.apiKey (or the variable it names) in the settings.";
+            return "";
+        }
+
+        void QueueChanged()
+        {
+            OnPropertyChanged(nameof(HasQueue));
+            OnPropertyChanged(nameof(QueuedText));
+            CommandManager.InvalidateRequerySuggested();
+        }
+
+        /// <summary>Takes the queued requests out of the queue and back into the prompt, to edit or send again.</summary>
+        public void RestoreQueue()
+        {
+            if (_queued.Count == 0) return;
+            var text = string.Join("\n\n", _queued);
+            _queued.Clear();
+            QueueChanged();
+            SetPrompt(Prompt.Length == 0 ? text : text + "\n\n" + Prompt);
+        }
+
+        // ---- the LLM server -------------------------------------------------------------
+
+        /// <summary>
+        /// Asks the server which models it serves (GET /models), without blocking anything: the status shows in the sidebar,
+        /// and a notice says what is wrong when the server is not there or does not know the model.
+        /// </summary>
+        public async Task CheckServerAsync(bool quiet)
+        {
+            var app = _app;
+            if (app is null) return;
+            Server = ServerState.Checking;
+            IReadOnlyList<string>? models = null;
+            LlmException? failure = null;
+            try
+            {
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+                models = await Task.Run(() => app.Llm.ListModelsAsync(timeout.Token));
+            }
+            catch (LlmException ex)
+            {
+                failure = ex;
+            }
+            catch (OperationCanceledException)
+            {
+                failure = new LlmException("no answer within 8s");
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                // It answered, but not with a model list (some servers do that). Requests show whether chat works.
+                failure = new LlmException("not a model list: " + ex.Message, 200);
+            }
+
+            if (_app is null || !ReferenceEquals(app.Config, _config)) return; // another folder since
+            if (failure is not null)
+            {
+                _serverModels = Array.Empty<string>();
+                if (failure.StatusCode is not null)
+                {
+                    // It answered: listing models is not supported there, or needs a key. Requests show the real problem.
+                    Server = ServerState.Unknown;
+                    _serverDetail = failure.Message;
+                    OnPropertyChanged(nameof(ServerText));
+                    return;
+                }
+
+                _serverDetail = OneLine(failure.Message.Replace("Cannot reach " + app.Config.Llm.BaseUrl + ": ", ""), 120);
+                Server = ServerState.Unreachable;
+                OnPropertyChanged(nameof(ServerText));
+                if (!quiet) Feed.AddNotice($"The LLM server at {app.Config.Llm.BaseUrl} does not answer: {_serverDetail}\nStart it, or fix llm.baseUrl (/settings, then /reload).", NoticeLevel.Warning);
+                return;
+            }
+
+            _serverModels = models!;
+            var model = app.Config.Llm.Model;
+            if (_serverModels.Count > 0 && !_serverModels.Contains(model, StringComparer.Ordinal))
+            {
+                Server = ServerState.ModelMissing;
+                OnPropertyChanged(nameof(ServerText));
+                var known = string.Join(", ", _serverModels.Take(8)) + (_serverModels.Count > 8 ? ", ..." : "");
+                if (!quiet) Feed.AddNotice($"The server has no model named \"{model}\". It serves: {known}\n/model picks one for this run; llm.model in the settings keeps it.", NoticeLevel.Warning);
+                return;
+            }
+
+            Server = ServerState.Connected;
+            OnPropertyChanged(nameof(ServerText));
+        }
+
+        /// <summary>The model picker: the models the server lists, the current one marked.</summary>
+        public async Task ShowModelsAsync()
+        {
+            if (!Ready()) return;
+            await CheckServerAsync(quiet: true);
+            if (_app is null) return;
+            var current = _app.Config.Llm.Model;
+            if (_serverModels.Count == 0)
+            {
+                Feed.AddNotice(Server == ServerState.Unreachable
+                    ? $"The server at {ServerUrl} does not answer, so its models are not known. Set llm.model in the settings (/settings)."
+                    : $"The server did not list its models ({_serverDetail}). Set llm.model in the settings (/settings).", NoticeLevel.Warning);
+                return;
+            }
+
+            var entries = _serverModels
+                .Select(id => new PickerEntry((id == current ? "● " : "") + id, id == current ? "in use" : "", "", () => UseModel(id)))
+                .ToList();
+            OpenPicker("Models on " + ServerUrl, "Search models", entries);
+        }
+
+        /// <summary>Switches the model for the rest of this run; the settings file is not changed.</summary>
+        public void UseModel(string id)
+        {
+            if (_config is null || BusyGuard()) return;
+            if (_config.Llm.Model == id) return;
+            _config.Llm.Model = id;
+            OnPropertyChanged(nameof(ModelName));
+            Server = _serverModels.Contains(id, StringComparer.Ordinal) ? ServerState.Connected : Server;
+            OnPropertyChanged(nameof(ServerText));
+            Feed.AddNotice($"Model: {id} (for this run; to keep it, set \"llm\": {{ \"model\": \"{id}\" }} in the settings).", NoticeLevel.Success);
+        }
+
+        void AddFooter(AppHost app, AgentRunResult result, TimeSpan elapsed, bool isPlan)
+        {
+            var parts = new List<string> { isPlan ? "Plan" : "Build", app.Config.Llm.Model, Seconds(elapsed), $"{result.Steps} step{(result.Steps == 1 ? "" : "s")}" };
+            if (app.Agent.Session.LastUsage is { } usage) parts.Add($"{usage.PromptTokens:N0} / {app.Config.Llm.ContextWindow:N0} tokens");
+            var problem = result.Reason switch
+            {
+                AgentStopReason.Completed => null,
+                AgentStopReason.Cancelled => "stopped",
+                AgentStopReason.MaxSteps => "step limit reached (agent.maxSteps)",
+                AgentStopReason.DoomLoop => "stopped: the model kept repeating a tool call",
+                AgentStopReason.CheckFailed => "automatic check still fails",
+                _ => result.Reason.ToString().ToLowerInvariant(),
+            };
+            if (problem is not null) parts.Add(problem);
+            Feed.AddFooter(isPlan, string.Join(" · ", parts), problem is not null);
+        }
+
+        static string Seconds(TimeSpan elapsed, bool wholeSeconds = false) =>
+            elapsed.TotalSeconds < 60 ? (wholeSeconds ? $"{(int)elapsed.TotalSeconds}s" : $"{elapsed.TotalSeconds:0.0}s") : $"{(int)elapsed.TotalMinutes}m {elapsed.Seconds}s";
+
+        /// <summary>Runs agent work off the UI thread, with Esc to stop it. The result is default when it failed or was stopped.</summary>
+        async Task<(T? Result, bool Cancelled, Exception? Error)> RunTaskAsync<T>(string busyText, Func<CancellationToken, Task<T>> work)
+        {
+            using var cts = new CancellationTokenSource();
+            _running = cts;
+            BusyText = busyText;
+            IsBusy = true;
+            try
+            {
+                var result = await Task.Run(() => work(cts.Token));
+                return (result, false, null);
+            }
+            catch (OperationCanceledException) when (cts.IsCancellationRequested)
+            {
+                return (default, true, null);
+            }
+            catch (Exception ex)
+            {
+                return (default, false, ex);
+            }
+            finally
+            {
+                _observer.Flush();
+                Feed.StopRunningTools();
+                Feed.PendingPermission?.Expire();
+                _running = null;
+                IsBusy = false;
+                BusyText = "";
+            }
+        }
+
+        public void Stop()
+        {
+            if (_running is { IsCancellationRequested: false } running)
+            {
+                running.Cancel();
+                BusyText = "Stopping";
+            }
+        }
+
+        // ---- prompt ---------------------------------------------------------------------
+
+        void SetPrompt(string text)
+        {
+            Prompt = text;
+            PromptReplaced?.Invoke();
+        }
+
+        void Remember(string input)
+        {
+            if (_sent.Count == 0 || _sent[_sent.Count - 1] != input) _sent.Add(input);
+            _sentIndex = -1;
+        }
+
+        /// <summary>The prompt shows a request taken from the history, unchanged.</summary>
+        public bool IsBrowsingHistory => _sentIndex >= 0 && _sentIndex < _sent.Count && _sent[_sentIndex] == _prompt;
+
+        /// <summary>Up and Down in an empty or one-line prompt: the requests sent before.</summary>
+        public bool BrowseHistory(int direction)
+        {
+            if (_sent.Count == 0) return false;
+            if (_sentIndex < 0)
+            {
+                if (direction > 0) return false;
+                _sentIndex = _sent.Count - 1;
+            }
+            else
+            {
+                _sentIndex += direction;
+                if (_sentIndex >= _sent.Count)
+                {
+                    _sentIndex = -1;
+                    SetPrompt("");
+                    return true;
+                }
+
+                _sentIndex = Math.Max(0, _sentIndex);
+            }
+
+            SetPrompt(_sent[_sentIndex]);
+            return true;
+        }
+
+        /// <summary>Esc while suggestions show: hide them and keep what was typed.</summary>
+        public void DismissSuggestions()
+        {
+            Suggestions.Clear();
+            SelectedSuggestion = null;
+        }
+
+        public void MoveSuggestion(int delta)
+        {
+            if (Suggestions.Count == 0) return;
+            int index = _selectedSuggestion is null ? 0 : Suggestions.IndexOf(_selectedSuggestion) + delta;
+            SelectedSuggestion = Suggestions[(index + Suggestions.Count) % Suggestions.Count];
+        }
+
+        /// <summary>Tab or Enter on a suggestion: complete it, and with Enter run it when it needs no argument.</summary>
+        public bool AcceptSuggestion(bool run)
+        {
+            var command = _selectedSuggestion;
+            if (command is null || Suggestions.Count == 0) return false;
+            if (run && !command.Argument.StartsWith("<", StringComparison.Ordinal))
+            {
+                SetPrompt("");
+                Remember(command.Name);
+                RunSafely(() => ExecuteCommandAsync(command.Name));
+            }
+            else
+            {
+                SetPrompt(command.Name + (command.Argument.Length > 0 ? " " : ""));
+            }
+
+            return true;
+        }
+
+        // ---- commands -------------------------------------------------------------------
+
+        public async Task ExecuteCommandAsync(string input)
+        {
+            var (name, argument) = SlashCommands.Split(input);
+            switch (name)
+            {
+                case "/help":
+                    ShowHelp();
+                    break;
+                case "/exit":
+                    CloseWindow?.Invoke();
+                    break;
+                case "/open":
+                    if (argument.Length > 0) await OpenFolderAsync(argument.Trim('"'));
+                    else await PickAndOpenFolderAsync();
+                    break;
+                case "/settings":
+                    OpenSettingsFile();
+                    break;
+                case "/reload":
+                    await ReloadAsync();
+                    break;
+                case "/new":
+                    NewSession();
+                    break;
+                case "/sessions":
+                    if (argument.Length > 0) ResumeMatching(argument);
+                    else ShowSessions();
+                    break;
+                case "/undo":
+                    UndoRedo(redo: false);
+                    break;
+                case "/redo":
+                    UndoRedo(redo: true);
+                    break;
+                case "/plan":
+                    SetMode(AgentMode.Plan);
+                    break;
+                case "/build":
+                    SetMode(AgentMode.Build);
+                    break;
+                case "/compact":
+                    await CompactAsync();
+                    break;
+                case "/changes":
+                    ShowChanges("");
+                    break;
+                case "/diff":
+                    if (argument.Length == 0) Feed.AddNotice("Usage: /diff <file> (a part of the path is enough). /changes shows every changed file.", NoticeLevel.Warning);
+                    else ShowChanges(argument);
+                    break;
+                case "/auto":
+                    SetAutoApprove(argument);
+                    break;
+                case "/model":
+                    if (argument.Length > 0)
+                    {
+                        if (Ready()) UseModel(argument);
+                    }
+                    else
+                    {
+                        await ShowModelsAsync();
+                    }
+
+                    break;
+                case "/status":
+                    ShowStatus();
+                    break;
+                case "/mcp":
+                    ShowMcp();
+                    break;
+                default:
+                    Feed.AddNotice($"Unknown command {name}. /help lists the commands.", NoticeLevel.Warning);
+                    break;
+            }
+        }
+
+        void ResumeMatching(string part)
+        {
+            if (!Ready()) return;
+            var id = _app!.Store.Resolve(part, out var problem);
+            if (id is null) Feed.AddNotice(problem ?? "No such session.", NoticeLevel.Warning);
+            else Resume(id);
+        }
+
+        void SetAutoApprove(string argument)
+        {
+            if (_config is null)
+            {
+                Ready();
+                return;
+            }
+
+            AutoApprove = argument.ToLowerInvariant() switch
+            {
+                "on" => true,
+                "off" => false,
+                _ => !AutoApprove,
+            };
+            Feed.AddNotice(AutoApprove
+                ? "Auto-approve on: edits and commands run without asking (deny rules still apply) until you turn it off or quit."
+                : "Auto-approve off: each edit and command asks first, unless defaultPermissions allows it.");
+        }
+
+        public void UndoRedo(bool redo)
+        {
+            if (!Ready() || BusyGuard()) return;
+            var app = _app!;
+            var undo = app.Agent.Undo;
+            var plan = redo ? undo.PlanRedo() : undo.PlanUndo();
+            if (plan is null)
+            {
+                Feed.AddNotice(redo ? "Nothing to redo." : "Nothing to undo.", NoticeLevel.Warning);
+                return;
+            }
+
+            var sb = new StringBuilder();
+            var what = plan.Turn > 0 ? $"request #{plan.Turn}" : "the changes of an earlier version of this session";
+            sb.Append(redo ? "Redo " : "Undo ").Append(what);
+            if (plan.Request is not null) sb.Append(": ").Append(OneLine(plan.Request, 80));
+            foreach (var file in plan.Files)
+            {
+                var action = file.Source is null ? "delete" : redo ? "re-apply" : "restore";
+                sb.Append("\n  ").Append(action).Append(' ').Append(app.Context.Display(file.Target));
+                if (file.ChangedSince) sb.Append("  (changed since: those changes will be lost)");
+            }
+
+            if (plan.Files.Count == 0) sb.Append("\n  (no file changes)");
+            if (plan.Commands.Count > 0) sb.Append("\n  Not undone: what these commands did: ").Append(string.Join("; ", plan.Commands.Select(c => OneLine(c, 60))));
+
+            if (plan.HasConflicts && Confirm is not null && !Confirm(redo ? "Redo" : "Undo", sb + "\n\n" + (redo ? "Redo anyway?" : "Undo anyway?")))
+            {
+                Feed.AddNotice("Nothing changed.", NoticeLevel.Warning);
+                return;
+            }
+
+            var outcome = redo ? undo.Redo(plan) : undo.Undo(plan);
+            app.Agent.Checkpoint(_observer);
+
+            if (plan.RewindsConversation)
+            {
+                _contextStale = true;
+                Feed.Clear();
+                Feed.LoadHistory(app.Agent.Session.History, app.Describe);
+            }
+
+            foreach (var failure in outcome.Failed) sb.Append("\n  could not put back ").Append(failure);
+            if (!redo && plan.RewindsConversation && plan.Request is not null && Prompt.Length == 0)
+            {
+                // As OpenCode does: the request comes back to the prompt, to edit and send again.
+                SetPrompt(plan.Request);
+                sb.Append("\nThe request is back in the prompt. /redo puts everything back.");
+            }
+
+            Feed.AddNotice(sb.ToString(), outcome.Failed.Count > 0 ? NoticeLevel.Error : NoticeLevel.Success);
+            RefreshAll();
+        }
+
+        public async Task CompactAsync()
+        {
+            if (!Ready() || BusyGuard()) return;
+            var app = _app!;
+            var summariesBefore = app.Agent.Session.Summaries;
+
+            // The agent reports itself what happened: "Summarized N messages", "Nothing to summarize yet." or why it failed.
+            var (_, cancelled, error) = await RunTaskAsync("Summarizing", ct => app.Agent.CompactAsync(_observer, ct));
+            if (error is not null) Feed.AddNotice("Error: " + error.Message, NoticeLevel.Error);
+            else if (cancelled) Feed.AddNotice("Stopped.", NoticeLevel.Warning);
+            else if (app.Agent.Session.Summaries != summariesBefore)
+            {
+                var summary = app.Agent.Session.History[0].Content ?? "";
+                Feed.AddNotice("What the model keeps of the conversation:\n" + summary.Substring(Math.Min(summary.Length, Compactor.SummaryHeader.Length)).Trim(), NoticeLevel.Success);
+                _contextStale = true;
+            }
+
+            RefreshAll();
+        }
+
+        /// <summary>The diffs of the changed files whose path contains <paramref name="filter"/> (all with ""), or of exactly that file.</summary>
+        public void ShowChanges(string filter, bool exact = false)
+        {
+            // The agent adds to the list of changes while it works: read it when it is done.
+            if (!Ready() || BusyGuard()) return;
+            var app = _app!;
+            var files = app.Agent.Undo.ChangedFiles();
+            if (filter.Length > 0)
+            {
+                var wanted = filter.Replace('\\', '/');
+                files = files.Where(f =>
+                {
+                    var path = app.Context.Display(f.Target).Replace('\\', '/');
+                    return exact ? path.Equals(wanted, StringComparison.OrdinalIgnoreCase) : path.IndexOf(wanted, StringComparison.OrdinalIgnoreCase) >= 0;
+                }).ToList();
+            }
+
+            if (files.Count == 0)
+            {
+                Feed.AddNotice(filter.Length > 0 ? $"No changed file matches '{filter}'." : "No files changed in this session yet.", NoticeLevel.Warning);
+                return;
+            }
+
+            foreach (var file in files)
+            {
+                var display = app.Context.Display(file.Target);
+                try
+                {
+                    var diff = file.Diff(display);
+                    var stats = !file.Exists ? "deleted" : file.Original is null ? $"new · +{diff.Added}" : $"+{diff.Added} -{diff.Removed}";
+                    if (diff.Added + diff.Removed == 0 && file.Exists) Feed.AddNotice($"{display}: unchanged again");
+                    else Feed.AddDiff(display, stats, diff.Text);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    Feed.AddNotice($"{display}: {ex.Message}", NoticeLevel.Error);
+                }
+            }
+        }
+
+        void ShowStatus()
+        {
+            // The conversation and the list of changes grow while the agent works: read them when it is done.
+            if (!Ready() || BusyGuard()) return;
+            var app = _app!;
+            var session = app.Agent.Session;
+            var estimated = TokenEstimator.Estimate(session.History);
+            Feed.AddNotice(
+                $"Session {session.Id}, {AgentName} agent, {session.History.Count} messages (~{estimated:N0} tokens), " +
+                $"{session.Summaries} summar{(session.Summaries == 1 ? "y" : "ies")}, {app.Agent.Undo.ChangedFiles().Count} changed file(s).\n" +
+                $"Model {app.Config.Llm.Model} at {app.Config.Llm.BaseUrl}, context {app.Config.Llm.ContextWindow:N0} tokens, " +
+                $"last prompt {session.LastUsage?.PromptTokens.ToString("N0") ?? "?"} tokens.\n" +
+                $"Automatic check: {app.Config.Build.Verify}. Compaction: {app.Config.Agent.Compaction}. Auto-approve: {(AutoApprove ? "on" : "off")}.\n" +
+                $"Settings: {_configSources.Replace("\n", ", ")}\nSaved: {app.Store.PathFor(session.Id)}\nLog:   {app.Log.FilePath}");
+        }
+
+        void ShowMcp()
+        {
+            if (_mcp is null || _mcp.Servers.Count == 0)
+            {
+                Feed.AddNotice("No MCP servers are configured. Add them under \"mcpServers\" in nexacoder.json (see nexacoder.example.json).");
+                return;
+            }
+
+            var sb = new StringBuilder();
+            foreach (var server in _mcp.Servers)
+            {
+                sb.Append(server.Name).Append(": ").Append(server.State.ToString().ToLowerInvariant());
+                if (server.ServerInfo is { } info) sb.Append(" (").Append(info).Append(')');
+                sb.Append("  ").Append(server.Describe()).Append('\n');
+                if (server.Problem is { } problem) sb.Append("  ").Append(problem).Append('\n');
+                foreach (var tool in _mcp.Tools.OfType<McpTool>().Where(t => t.ServerName == server.Name))
+                {
+                    var description = tool.Description.Substring(tool.Description.IndexOf(']') + 1).Trim().Split('\n')[0].Trim();
+                    sb.Append("  ").Append(tool.Name).Append(tool.IsReadOnly ? " [read-only]" : "").Append(": ").Append(OneLine(description, 90)).Append('\n');
+                }
+            }
+
+            Feed.AddNotice(sb.ToString().TrimEnd());
+        }
+
+        void ShowHelp()
+        {
+            var sb = new StringBuilder("Keys: enter send · shift+enter new line · tab switch Build/Plan · esc stop · up/down earlier requests\n");
+            sb.Append("      ctrl+p commands · ctrl+n new session · ctrl+l sessions · ctrl+o open folder · ctrl+b sidebar\n");
+            sb.Append("Approvals: enter allow once · a always · esc reject (type a reason first to tell the model why)\n\nCommands:\n");
+            foreach (var command in SlashCommands.All) sb.Append("  ").Append(command.Usage.PadRight(18)).Append(command.Description).Append('\n');
+            Feed.AddNotice(sb.ToString().TrimEnd());
+        }
+
+        // ---- pickers --------------------------------------------------------------------
+
+        public void ShowCommands()
+        {
+            var entries = new List<PickerEntry>();
+            foreach (var command in SlashCommands.All)
+            {
+                var name = command.Name;
+                Action run = command.Argument.StartsWith("<", StringComparison.Ordinal)
+                    ? () => SetPrompt(name + " ")
+                    : () => RunSafely(() => ExecuteCommandAsync(name));
+                entries.Add(new PickerEntry(command.Description, command.Usage, command.Shortcut, run));
+            }
+
+            entries.Add(new PickerEntry("Show or hide the sidebar", "", "ctrl+b", ToggleSidebar));
+            entries.Add(new PickerEntry("Larger text", "", "ctrl+=", () => Zoom += 0.1));
+            entries.Add(new PickerEntry("Smaller text", "", "ctrl+-", () => Zoom -= 0.1));
+            entries.Add(new PickerEntry("Normal text size", "", "ctrl+0", () => Zoom = 1.0));
+            if (_settings.RecentFolders.Count > 0) entries.Add(new PickerEntry("Open a recent folder", "", "", ShowRecentFolders));
+            OpenPicker("Commands", "Search commands", entries);
+        }
+
+        public void ShowRecentFolders()
+        {
+            var entries = _settings.RecentFolders
+                .Select(f => new PickerEntry(Path.GetFileName(f.TrimEnd('\\', '/')) is { Length: > 0 } name ? name : f, f, "", () => RunSafely(() => OpenFolderAsync(f))))
+                .ToList();
+            OpenPicker("Recent folders", "Search folders", entries);
+        }
+
+        void OpenPicker(string title, string placeholder, IReadOnlyList<PickerEntry> entries)
+        {
+            Picker = new PickerViewModel(title, placeholder, entries, entry =>
+            {
+                Picker = null;
+                entry.Run();
+            });
+        }
+
+        public void ClosePicker() => Picker = null;
+
+        // ---- refresh --------------------------------------------------------------------
+
+        void SetContext(int tokens, bool estimated)
+        {
+            _contextTokens = tokens;
+            _contextEstimated = estimated;
+            OnPropertyChanged(nameof(ContextText));
+            OnPropertyChanged(nameof(ContextPercent));
+            OnPropertyChanged(nameof(ContextPercentText));
+            OnPropertyChanged(nameof(TotalTokensText));
+        }
+
+        void RefreshAll()
+        {
+            foreach (var name in new[]
+            {
+                nameof(HasFolder), nameof(Root), nameof(FolderName), nameof(Branch), nameof(BranchText), nameof(WindowTitle), nameof(PromptPlaceholder),
+                nameof(IsPlan), nameof(AgentName), nameof(ModelName), nameof(ServerUrl), nameof(ConfigSources), nameof(SessionTitle),
+                nameof(SessionId), nameof(ContextWindow), nameof(AutoApprove), nameof(IsHome),
+            })
+            {
+                OnPropertyChanged(name);
+            }
+
+            if (_app?.Agent.Session is { } session)
+            {
+                if (session.LastUsage is { } usage && !_contextStale) SetContext(usage.PromptTokens, estimated: false);
+                else SetContext((int)(TokenEstimator.Estimate(session.History) * session.EstimateScale), estimated: true);
+            }
+            else
+            {
+                SetContext(0, estimated: false);
+            }
+
+            RefreshChangedFiles();
+            RefreshRecentSessions();
+            RefreshMcp();
+            CommandManager.InvalidateRequerySuggested();
+        }
+
+        // Bumped by each refresh, so a slower earlier one does not overwrite a newer result.
+        int _changedFilesVersion;
+        int _recentSessionsVersion;
+
+        /// <summary>
+        /// The sidebar's changed files with their +/- counts. Counting means reading each file and diffing it (big files take a
+        /// while), so that part runs off the UI thread. The list of changes is read here, while the agent does not change it.
+        /// </summary>
+        void RefreshChangedFiles()
+        {
+            var version = ++_changedFilesVersion;
+            if (_app is null)
+            {
+                ChangedFiles.Clear();
+                return;
+            }
+
+            var app = _app;
+            var files = app.Agent.Undo.ChangedFiles().Select(f => (File: f, Display: app.Context.Display(f.Target))).ToList();
+            RunSafely(async () =>
+            {
+                var rows = await Task.Run(() => files.Select(f =>
+                {
+                    try
+                    {
+                        var diff = f.File.Diff(f.Display, maxLines: 0);
+                        var status = !f.File.Exists ? "D" : f.File.Original is null ? "A" : diff.Added + diff.Removed == 0 ? "" : "M";
+                        return (f.Display, Status: status, diff.Added, diff.Removed);
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        return (f.Display, Status: "?", Added: 0, Removed: 0);
+                    }
+                }).ToList());
+
+                if (version != _changedFilesVersion) return;
+                ChangedFiles.Clear();
+                foreach (var row in rows)
+                {
+                    var display = row.Display;
+                    ChangedFiles.Add(new ChangedFileEntry(display, row.Status, row.Added, row.Removed, new RelayCommand(() => ShowChanges(display, exact: true))));
+                }
+            });
+        }
+
+        /// <summary>The home view's recent sessions; reading the saved sessions runs off the UI thread.</summary>
+        void RefreshRecentSessions()
+        {
+            var version = ++_recentSessionsVersion;
+            if (_app is null)
+            {
+                RecentSessions.Clear();
+                return;
+            }
+
+            var store = _app.Store;
+            var current = _app.Agent.Session.Id;
+            RunSafely(async () =>
+            {
+                IReadOnlyList<SessionInfo> sessions;
+                try
+                {
+                    sessions = await Task.Run(() => store.List(6));
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    sessions = Array.Empty<SessionInfo>();
+                }
+
+                if (version != _recentSessionsVersion) return;
+                RecentSessions.Clear();
+                foreach (var s in sessions.Where(s => s.Id != current).Take(5))
+                {
+                    var id = s.Id;
+                    RecentSessions.Add(new LinkEntry(s.Title.Length > 0 ? OneLine(s.Title, 70) : "(no request yet)", s.Updated.LocalDateTime.ToString("MM-dd HH:mm"), new RelayCommand(() => Resume(id))));
+                }
+            });
+        }
+
+        void RefreshMcp()
+        {
+            McpServers.Clear();
+            if (_mcp is null) return;
+            foreach (var server in _mcp.Servers)
+            {
+                var state = server.State.ToString().ToLowerInvariant();
+                var detail = server.State == McpServerState.Connected ? $"{server.Tools.Count} tool{(server.Tools.Count == 1 ? "" : "s")}" : server.Problem ?? "";
+                McpServers.Add(new McpEntry(server.Name, state, detail, server.State == McpServerState.Connected,
+                    server.State is McpServerState.Failed or McpServerState.NotApproved));
+            }
+        }
+
+        void RefreshRecentFolders()
+        {
+            RecentFolders.Clear();
+            foreach (var folder in _settings.RecentFolders.Take(6))
+            {
+                var path = folder;
+                RecentFolders.Add(new LinkEntry(Path.GetFileName(path.TrimEnd('\\', '/')) is { Length: > 0 } name ? name : path, path, new RelayCommand(() => RunSafely(() => OpenFolderAsync(path)))));
+            }
+        }
+
+        // ---- helpers --------------------------------------------------------------------
+
+        bool Ready()
+        {
+            if (_app is not null) return true;
+            var problem = _root is null ? "Open a project folder first (ctrl+o)."
+                : IsBusy ? "The project is still opening (MCP servers are starting). Wait a moment, or press Esc to stop."
+                : _config is null ? "The settings could not be read. Fix them, then /reload."
+                : "There is no session: /new starts one.";
+            Feed.AddNotice(problem, NoticeLevel.Warning);
+            return false;
+        }
+
+        /// <summary>Runs an action a key or a click started and nothing waits for: a failure shows in the conversation instead of being lost.</summary>
+        public async void RunSafely(Func<Task> work)
+        {
+            try
+            {
+                await work();
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                Feed.AddNotice("Error: " + ex.Message, NoticeLevel.Error);
+            }
+        }
+
+        /// <summary>Waits (without blocking the window) until nothing runs, at most <paramref name="max"/>.</summary>
+        public async Task WaitIdleAsync(TimeSpan max)
+        {
+            var until = DateTime.UtcNow + max;
+            while (IsBusy && DateTime.UtcNow < until) await Task.Delay(100);
+        }
+
+        bool BusyGuard()
+        {
+            if (!IsBusy) return false;
+            Feed.AddNotice(BusyMessage, NoticeLevel.Warning);
+            return true;
+        }
+
+        static string OneLine(string text, int max)
+        {
+            var line = string.Join(" ", text.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries).Select(l => l.Trim())).Trim();
+            return line.Length <= max ? line : line.Substring(0, max - 3) + "...";
+        }
+
+        public void Dispose()
+        {
+            _running?.Cancel();
+            _app?.Dispose();
+            _mcp?.Dispose();
+        }
+    }
+}

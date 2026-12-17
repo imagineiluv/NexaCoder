@@ -21,8 +21,8 @@ namespace NexaCoder.Cli
     {
         public static async Task<int> ProjectsAsync(CliOptions options)
         {
-            var root = AppHost.ResolveRoot(options);
-            var config = AppHost.LoadConfig(options, root);
+            var root = CliHost.ResolveRoot(options);
+            var config = CliHost.LoadConfig(options, root);
             var ui = new ConsoleUi(showReasoning: false);
             using var cts = CancelOnCtrlC();
             var workspace = new SemanticWorkspace { MaxFileBytes = config.Limits.MaxFileBytes };
@@ -72,8 +72,8 @@ namespace NexaCoder.Cli
 
         public static async Task<int> RefsAsync(CliOptions options)
         {
-            var root = AppHost.ResolveRoot(options);
-            var config = AppHost.LoadConfig(options, root);
+            var root = CliHost.ResolveRoot(options);
+            var config = CliHost.LoadConfig(options, root);
             var ui = new ConsoleUi(showReasoning: false);
             var target = string.Join(" ", options.Arguments).Trim();
             if (target.Length == 0)

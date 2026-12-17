@@ -26,6 +26,7 @@
   - 컨텍스트가 차면 오래된 도구 출력을 먼저 지우고, 그래도 부족하면 모델이 이전 대화를 요약합니다. 원래 요청은 그대로 남깁니다.
 - **MCP 서버 연결**: stdio와 Streamable HTTP 방식의 MCP 서버 도구(이슈 트래커, 사내 문서 검색 등)를 에이전트가 쓸 수 있습니다. 호출마다 승인을 받습니다.
 - **권한 규칙**: 경로마다 allow/ask/deny를 지정합니다. `.env`와 키 파일 읽기는 확인을 받고, `.git` 수정은 차단합니다.
+- **데스크톱 앱**: `nexacoder-desktop.exe`는 같은 에이전트를 OpenCode 화면처럼 생긴 창(WPF)에서 씁니다. 수정 diff는 줄 번호와 함께 보여주고, 승인은 Enter 한 번으로 합니다. 자세한 내용은 [데스크톱 앱](#데스크톱-앱)을 보세요.
 - **작은 모델 대응**:
   - 같은 호출을 반복하면 막습니다.
   - 인자 JSON이 조금 깨져 있어도 받아들이고, 도구 이름 별칭을 지원합니다.
@@ -36,7 +37,7 @@
 **.NET Framework 4.8 + C# 9**로 만들었습니다. Visual Studio 2019에서 그대로 열고, 빌드하고, 수정할 수 있습니다.
 
 **실행 환경**:
-- Windows 10(1903 이상), Windows 11, Windows Server 2022에는 .NET Framework 4.8이 기본으로 들어 있습니다. `dist` 폴더를 복사해서 `nexacoder.exe`를 바로 실행하면 됩니다. 런타임을 따로 설치할 필요가 없습니다.
+- Windows 10(1903 이상), Windows 11, Windows Server 2022에는 .NET Framework 4.8이 기본으로 들어 있습니다. `dist` 폴더를 복사해서 `nexacoder.exe`(콘솔)나 `nexacoder-desktop.exe`(창)를 바로 실행하면 됩니다. 런타임을 따로 설치할 필요가 없습니다.
 - 그보다 오래된 Windows에서는 .NET Framework 4.8 재배포 패키지를 설치하세요.
 - Windows 전용입니다.
 
@@ -143,6 +144,51 @@ Windows PowerShell 5.1은 파이프 출력 인코딩(`$OutputEncoding`)이 기�
 | `/status` | 세션, 모드, 컨텍스트 사용량, 저장 파일 위치 |
 | `/mcp` | MCP 서버 상태와 도구 목록 |
 | `/exit` | 종료 |
+
+## 데스크톱 앱
+`nexacoder-desktop.exe`는 콘솔판과 같은 에이전트, 같은 설정 파일(`nexacoder.json`), 같은 세션 저장소를 씁니다. 화면 구성은 OpenCode를 참고했습니다.
+
+```powershell
+nexacoder-desktop                    # 마지막으로 연 폴더를 엶 (처음이면 폴더 선택 화면)
+nexacoder-desktop C:\src\MyApp       # 이 폴더를 엶 (-C, --root 도 가능)
+nexacoder-desktop C:\src\MyApp -c    # 가장 최근 세션 이어하기
+```
+폴더는 `ctrl+o`, 최근 폴더 목록(`ctrl+p` → "Open a recent folder")으로 바꾸거나, 탐색기에서 창에 끌어다 놓아도 됩니다.
+
+**화면**:
+- 가운데: 대화. 요청 옆 막대는 에이전트 색입니다(Build 파랑, Plan 보라).
+  - 도구 호출은 한 줄로 보이고, 누르면 결과 전체가 펼쳐집니다. `edit`/`write`는 바뀐 부분을 줄 번호가 붙은 diff로 보여줍니다.
+  - 모델의 추론(reasoning)은 "Thought" 한 줄로 접혀 있습니다. 누르면 펼쳐집니다(`agent.showReasoning`이 켜져 있으면 처음부터 펼침).
+  - 답변의 마크다운(제목, 목록, 코드 블록, 표)을 그대로 렌더링하고, 마우스로 선택해서 복사할 수 있습니다.
+  - 답변 끝 줄에 에이전트, 모델, 걸린 시간, 단계 수, 컨텍스트 사용량이 나옵니다.
+  - 에이전트가 일하는 중에 보낸 요청은 프롬프트 위에 "queued"로 보이고, 지금 작업이 끝나면 차례로 보내집니다. `edit`을 누르면 프롬프트로 돌아옵니다. 작업을 멈추거나 오류가 나면 대기 중인 요청은 보내지 않고 프롬프트로 돌려놓습니다.
+  - 작업 중에는 프롬프트 아래에 걸린 시간이 나옵니다. 창이 뒤에 있을 때 작업이 끝나면 작업 표시줄 단추가 깜박입니다.
+- 오른쪽 사이드바(`ctrl+b`): 세션 제목, 컨텍스트 사용량, 모델과 서버, 자동 승인 스위치, MCP 서버 상태, 바뀐 파일(+/- 줄 수, 누르면 diff), 설정 파일 위치. 창 너비가 좁으면 저절로 숨고, `ctrl+b`로 잠깐 띄울 수 있습니다.
+- 서버 확인: 폴더를 열면 서버에 모델 목록(`GET /models`)을 물어봅니다. 서버가 응답하지 않거나 설정한 모델 이름이 서버에 없으면 바로 알려주고, 사이드바에 상태(연결됨/모델 없음/응답 없음)를 표시합니다. `/model`(또는 사이드바의 "Change model")은 서버에 있는 모델 중에서 고릅니다. 이번 실행에만 적용되며, 계속 쓰려면 `llm.model`을 설정 파일에 적습니다.
+- 아래 상태 줄: 폴더와 git 브랜치.
+
+**키**:
+
+| 키 | 동작 |
+|---|---|
+| `enter` / `shift+enter` | 보내기 / 줄 바꿈 |
+| `tab` | Build ↔ Plan 전환 |
+| `esc` | 작업 중지 (포커스가 어디에 있든) |
+| `↑` `↓` (빈 프롬프트에서) | 이전에 보낸 요청 |
+| `/` | 명령 목록이 뜸. `tab`으로 완성, `enter`로 실행 |
+| `ctrl+p` | 명령 팔레트 (검색해서 실행) |
+| `ctrl+n` / `ctrl+l` | 새 세션 / 저장된 세션 목록 |
+| `ctrl+o` | 다른 폴더 열기 |
+| `ctrl+b` | 사이드바 보이기/숨기기 |
+| `ctrl+=` / `ctrl+-` / `ctrl+0`, `ctrl+휠` | 글자 크기 크게 / 작게 / 원래대로 |
+
+**승인**: 수정이나 명령에 승인이 필요하면 diff와 함께 카드가 뜹니다. 카드의 버튼에 포커스가 있을 때 `enter`는 한 번 허용, `a`는 항상 허용이고, `esc`는 어디서든 거절입니다. 거절하기 전에 이유를 적으면 모델에게 전달됩니다. 다음 요청을 입력하는 중에 카드가 뜨면 포커스를 가져가지 않으므로, 치던 글자가 승인으로 처리되지 않습니다. 그때는 카드를 클릭해서 답하세요.
+
+**명령**: 콘솔판의 명령에 더해 `/auto [on|off]`(자동 승인), `/model [이름]`(모델 바꾸기), `/open [폴더]`, `/settings`(프로그램 옆 `nexacoder.json` 열기), `/reload`(설정 다시 읽기), `/help`가 있습니다. `/undo`를 하면 되돌린 요청이 프롬프트에 다시 들어가서, 고쳐서 다시 보낼 수 있습니다.
+
+에이전트가 일하는 중에 창을 닫으면 먼저 묻고, 에이전트를 멈춘 뒤(실행 중인 빌드와 명령도 끝냄) 마지막 단계를 저장하고 닫습니다.
+
+최근 폴더, 사이드바 표시 여부, 창 크기와 위치, 글자 크기는 `~/.nexacoder/desktop.txt`에 저장됩니다. 예상하지 못한 오류는 `~/.nexacoder/desktop-errors.log`에 기록됩니다.
 
 ## 되돌리기
 `/undo`는 요청 단위로 되돌립니다. 한 요청에서 파일 여러 개를 고쳤다면 모두 요청 전 상태로 돌아가고, 새로 만든 파일은 지워집니다.
@@ -277,7 +323,11 @@ MSBuildWorkspace(Roslyn의 MSBuild 연동)는 쓰지 않았습니다. 별도 빌
   - `Mcp/`: MCP 클라이언트(JSON-RPC, stdio·HTTP 전송), MCP 도구와 서버 관리
 - `src/NexaCoder.Tools`: read/glob/grep/outline/find_symbol/find_references/edit/replace_symbol/write/build/test/run_command, Roslyn
   - `CSharp/`: 구문 분석, `.csproj` 읽기와 참조 어셈블리 찾기, 메모리 컴파일과 참조 찾기
+  - `Hosting/`: 설정 읽기와 에이전트·세션 준비 (콘솔과 데스크톱 앱이 함께 씀)
 - `src/NexaCoder.Cli`: 콘솔 UI와 명령 (실행 파일 `nexacoder`)
+- `src/NexaCoder.Desktop`: WPF 데스크톱 앱 (실행 파일 `nexacoder-desktop`)
+  - `ViewModels/`: 화면 상태(MVVM). 에이전트 이벤트는 백그라운드 스레드에서 오므로 `UiObserver`가 UI 스레드로 모아서 넘깁니다.
+  - `Text/`: 마크다운과 unified diff 해석 (WPF 없이 테스트됨)
 - `tests/NexaCoder.Tests`: xUnit 테스트
 - `evals/tasks`: 모델 평가용 작업
 - `Directory.Build.props`, `Directory.Build.targets`: 모든 프로젝트의 공통 설정(C# 9, 바인딩 리디렉션, Roslyn 언어 리소스 제외)

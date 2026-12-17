@@ -10,6 +10,7 @@ using System.Threading.Tasks;
 using NexaCoder.Core.Agent;
 using NexaCoder.Core.Config;
 using NexaCoder.Tools.CSharp;
+using NexaCoder.Tools.Hosting;
 
 namespace NexaCoder.Cli
 {
@@ -21,11 +22,11 @@ namespace NexaCoder.Cli
     {
         public static async Task<int> RunAsync(CliOptions options)
         {
-            var root = AppHost.ResolveRoot(options);
+            var root = CliHost.ResolveRoot(options);
             var tasksDir = Path.GetFullPath(options.Arguments.FirstOrDefault() ?? Path.Combine(root, "evals", "tasks"));
             if (!Directory.Exists(tasksDir)) throw new ArgumentException($"Tasks directory not found: {tasksDir}");
 
-            var config = AppHost.LoadConfig(options, root);
+            var config = CliHost.LoadConfig(options, root);
             config.AutoApprove = true;
 
             var taskDirs = Directory.GetDirectories(tasksDir)

@@ -10,12 +10,14 @@ using NexaCoder.Core.Llm;
 using NexaCoder.Core.Mcp;
 using NexaCoder.Core.Permissions;
 using NexaCoder.Core.Tools;
-using NexaCoder.Tools;
 
-namespace NexaCoder.Cli
+namespace NexaCoder.Tools.Hosting
 {
-    /// <summary>Wires configuration, tools, permissions and the LLM client into an agent for one repository.</summary>
-    internal sealed class AppHost : IDisposable
+    /// <summary>
+    /// Wires configuration, tools, permissions and the LLM client into an agent for one repository.
+    /// Shared by nexacoder.exe and nexacoder-desktop.exe, so both build the agent the same way.
+    /// </summary>
+    public sealed class AppHost : IDisposable
     {
         AppHost(string root, NexaConfig config, OpenAiChatClient llm, ToolContext context, CodingAgent agent, TranscriptLog log, SessionStore store, SavedSession? resumed, McpManager? mcp)
         {
@@ -38,36 +40,36 @@ namespace NexaCoder.Cli
         public TranscriptLog Log { get; }
         public SessionStore Store { get; }
 
-        /// <summary>The MCP servers, shared by every session of this run (the chat loop owns and disposes them).</summary>
+        /// <summary>The MCP servers, shared by every session of this run (whoever started them disposes them).</summary>
         public McpManager? Mcp { get; }
 
         /// <summary>The saved session this one continues, or null for a new session.</summary>
         public SavedSession? Resumed { get; }
 
-        /// <summary>nexacoder.json next to nexacoder.exe: settings for every repository on this PC (the least specific file).</summary>
+        /// <summary>nexacoder.json next to the program: settings for every repository on this PC (the least specific file).</summary>
         public static string AppConfigPath => Path.Combine(AppDomain.CurrentDomain.BaseDirectory, NexaConfig.ProjectFileName);
 
-        public static NexaConfig LoadConfig(CliOptions options, string root, List<string>? sources = null)
+        /// <summary>
+        /// Loads the settings for <paramref name="root"/>. <paramref name="messages"/> receives the warnings, and, when there
+        /// are no settings anywhere, where the template was created (or where to create one).
+        /// </summary>
+        /// <param name="baseUrlGiven">The server URL came from the command line, so no file is needed.</param>
+        public static NexaConfig LoadConfig(string root, string? explicitPath, bool baseUrlGiven, List<string> sources, List<string> messages)
         {
-            sources ??= new List<string>();
-            var config = NexaConfig.Load(root, options.ConfigPath, sources, AppConfigPath);
-            foreach (var notice in config.Notices) Console.Error.WriteLine("Warning: " + notice);
-            if (sources.Count == 0 && options.BaseUrl is null && Environment.GetEnvironmentVariable("NEXACODER_BASE_URL") is null or "")
+            var config = NexaConfig.Load(root, explicitPath, sources, AppConfigPath);
+            foreach (var notice in config.Notices) messages.Add("Warning: " + notice);
+            if (sources.Count == 0 && !baseUrlGiven && Environment.GetEnvironmentVariable("NEXACODER_BASE_URL") is null or "")
             {
                 // No settings anywhere: leave a file to fill in where it is easy to find, next to the program.
-                Console.Error.WriteLine(TryCreateAppConfig(AppConfigPath)
+                messages.Add(TryCreateAppConfig(AppConfigPath)
                     ? $"Created {AppConfigPath}: set llm.baseUrl and llm.model there ('nexacoder ping' lists the server's models)."
                     : $"No configuration found. Create {AppConfigPath} or {NexaConfig.UserConfigPath} with llm.baseUrl and llm.model (see nexacoder.example.json).");
             }
 
-            if (options.Model is not null) config.Llm.Model = options.Model;
-            if (options.BaseUrl is not null) config.Llm.BaseUrl = options.BaseUrl;
-            if (options.MaxSteps is int steps) config.Agent.MaxSteps = steps;
-            if (options.Yes) config.AutoApprove = true;
             return config;
         }
 
-        internal const string AppConfigTemplate = @"{
+        public const string AppConfigTemplate = @"{
   // NexaCoder settings for every repository, read from the folder of nexacoder.exe.
   // ~/.nexacoder/config.json, then <repository>/nexacoder.json and NEXACODER_* variables override them.
   // Every option, with its default: nexacoder.example.json.
@@ -94,7 +96,7 @@ namespace NexaCoder.Cli
 ";
 
         /// <summary>Writes <see cref="AppConfigTemplate"/> to <paramref name="path"/> unless it exists; false when the folder is read-only.</summary>
-        internal static bool TryCreateAppConfig(string path)
+        public static bool TryCreateAppConfig(string path)
         {
             try
             {
@@ -111,11 +113,12 @@ namespace NexaCoder.Cli
         /// <summary>What this PC builds with, for the prompt: looked up once per run, while the user types the first request.</summary>
         static Task<string>? _toolchain;
 
-        public static string ResolveRoot(CliOptions options)
+        /// <summary>The repository folder: <paramref name="root"/>, or the current directory when it is null.</summary>
+        public static string ResolveRoot(string? root)
         {
-            var root = PathUtil.Normalize(options.Root ?? Directory.GetCurrentDirectory());
-            if (!Directory.Exists(root)) throw new ArgumentException($"Directory not found: {root}");
-            return root;
+            var full = PathUtil.Normalize(root ?? Directory.GetCurrentDirectory());
+            if (!Directory.Exists(full)) throw new ArgumentException($"Directory not found: {full}");
+            return full;
         }
 
         /// <summary>
@@ -164,17 +167,35 @@ namespace NexaCoder.Cli
             return new AppHost(root, config, llm, context, agent, log, store, resumed, mcp);
         }
 
-        /// <summary>Finds the session to continue: -c is the most recently used one, -s takes an id or part of one.</summary>
-        public static string? ResumeId(CliOptions options, string root)
+        /// <summary>
+        /// Finds the session to continue: <paramref name="sessionId"/> is an id or a unique part of one, and
+        /// <paramref name="continueLatest"/> takes the most recently used session. Null when neither is given.
+        /// </summary>
+        public static string? ResumeId(string root, string? sessionId, bool continueLatest)
         {
-            if (options.SessionId is null && !options.Continue) return null;
+            if (sessionId is null && !continueLatest) return null;
             var store = SessionStore.ForRepository(root);
-            if (options.SessionId is not null)
+            if (sessionId is not null)
             {
-                return store.Resolve(options.SessionId, out var problem) ?? throw new ArgumentException(problem);
+                return store.Resolve(sessionId, out var problem) ?? throw new ArgumentException(problem);
             }
 
             return store.Latest() ?? throw new ArgumentException($"There is no saved session to continue in {root}.");
+        }
+
+        /// <summary>The short label of a tool call, as the agent shows it while running ("read src/A.cs"), for saved history.</summary>
+        public string Describe(ToolCall call)
+        {
+            var tool = Agent.Tools.Find(call.Name);
+            if (tool is null) return call.Name;
+            try
+            {
+                return tool.Summarize(new ToolArgs(CodingAgent.ParseArguments(call.Arguments)));
+            }
+            catch (Exception)
+            {
+                return call.Name;
+            }
         }
 
         public void Dispose() => Llm.Dispose();

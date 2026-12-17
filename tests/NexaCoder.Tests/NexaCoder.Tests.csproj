@@ -46,6 +46,10 @@
       <Project>{40A99FFD-B737-416E-9AC2-D904341EBC53}</Project>
       <Name>NexaCoder.Cli</Name>
     </ProjectReference>
+    <ProjectReference Include="..\..\src\NexaCoder.Desktop\NexaCoder.Desktop.csproj">
+      <Project>{430E4274-9D11-4898-A10E-91F31DC79361}</Project>
+      <Name>NexaCoder.Desktop</Name>
+    </ProjectReference>
   </ItemGroup>
   <ItemGroup>
     <!-- Versions that also run in the Visual Studio 2019 Test Explorer. -->
@@ -61,6 +65,7 @@
     <Compile Include="AutoCheckTests.cs" />
     <Compile Include="BuildTests.cs" />
     <Compile Include="CSharpToolTests.cs" />
+    <Compile Include="DesktopTests.cs" />
     <Compile Include="EditTests.cs" />
     <Compile Include="EvalTaskTests.cs" />
     <Compile Include="FileTests.cs" />

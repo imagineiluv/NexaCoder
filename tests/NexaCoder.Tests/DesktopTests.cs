@@ -1,0 +1,368 @@
+﻿using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using NexaCoder.Core.Llm;
+using NexaCoder.Core.Permissions;
+using NexaCoder.Core.Text;
+using NexaCoder.Core.Tools;
+using NexaCoder.Desktop.Commands;
+using NexaCoder.Desktop.Services;
+using NexaCoder.Desktop.Text;
+using NexaCoder.Desktop.ViewModels;
+using Xunit;
+
+namespace NexaCoder.Tests
+{
+    /// <summary>The parts of the desktop app that need no window: parsing, commands, settings and the conversation feed.</summary>
+    public class DesktopTests
+    {
+        [Fact]
+        public void Unified_diff_rows_carry_line_numbers()
+        {
+            var diff = LineDiff.Unified("a\nb\nc\nd\n", "a\nB\nc\nd\ne\n", "src/A.cs", context: 1, maxLines: 100).Text;
+            var rows = UnifiedDiff.Parse(diff);
+
+            Assert.DoesNotContain(rows, r => r.Text.Contains("src/A.cs"));
+            Assert.Equal(DiffLineKind.Hunk, rows[0].Kind);
+            var removed = rows.Single(r => r.Kind == DiffLineKind.Removed);
+            Assert.Equal(("b", "2", ""), (removed.Text, removed.OldNumber, removed.NewNumber));
+            var added = rows.Where(r => r.Kind == DiffLineKind.Added).ToList();
+            Assert.Equal(new[] { "B", "e" }, added.Select(r => r.Text));
+            Assert.Equal(new[] { "2", "5" }, added.Select(r => r.NewNumber));
+            var context = rows.First(r => r.Kind == DiffLineKind.Context);
+            Assert.Equal(("a", "1", "1"), (context.Text, context.OldNumber, context.NewNumber));
+            Assert.Equal("+", added[0].Sign);
+            Assert.Equal("-", removed.Sign);
+        }
+
+        [Fact]
+        public void New_file_preview_parses_as_added_lines()
+        {
+            var rows = UnifiedDiff.Parse("new file src/B.cs (2 lines)\n+class B\n+{}\n");
+            Assert.Equal(DiffLineKind.Note, rows[0].Kind);
+            Assert.Equal(new[] { "class B", "{}" }, rows.Skip(1).Select(r => r.Text));
+            Assert.Equal(new[] { "1", "2" }, rows.Skip(1).Select(r => r.NewNumber));
+            Assert.Empty(UnifiedDiff.Parse(null));
+        }
+
+        [Fact]
+        public void Markdown_blocks()
+        {
+            var blocks = MarkdownParser.Parse(
+                "## C# changes\n\nFirst line\nsecond line\n\n- one\n- two\n  more\n1. first\n\n```csharp\nvar x = 1;\n\n// kept\n```\n> quoted\n\n---\n| a | b |\n| - | - |\n");
+
+            Assert.Equal(
+                new[] { MdBlockKind.Heading, MdBlockKind.Paragraph, MdBlockKind.ListItem, MdBlockKind.ListItem, MdBlockKind.ListItem, MdBlockKind.Code, MdBlockKind.Quote, MdBlockKind.Rule, MdBlockKind.Table },
+                blocks.Select(b => b.Kind));
+            Assert.Equal(("C# changes", 2), (blocks[0].Text, blocks[0].Level));
+            Assert.Equal("First line\nsecond line", blocks[1].Text);
+            Assert.Equal("two\nmore", blocks[3].Text);
+            Assert.Equal("1.", blocks[4].Marker);
+            Assert.Equal(("var x = 1;\n\n// kept", "csharp"), (blocks[5].Text, blocks[5].Language));
+            Assert.Equal("quoted", blocks[6].Text);
+        }
+
+        [Fact]
+        public void Unclosed_code_fence_takes_the_rest()
+        {
+            // While an answer streams in, the closing fence has not arrived yet.
+            var blocks = MarkdownParser.Parse("Text\n```\nline 1\nline 2");
+            Assert.Equal(MdBlockKind.Code, blocks.Last().Kind);
+            Assert.Equal("line 1\nline 2", blocks.Last().Text);
+        }
+
+        [Fact]
+        public void A_longer_fence_holds_a_shorter_one()
+        {
+            var blocks = MarkdownParser.Parse("````markdown\n```csharp\nvar x = 1;\n```\n````\nAfter");
+            Assert.Equal(MdBlockKind.Code, blocks[0].Kind);
+            Assert.Equal("markdown", blocks[0].Language);
+            Assert.Equal("```csharp\nvar x = 1;\n```", blocks[0].Text);
+            Assert.Equal((MdBlockKind.Paragraph, "After"), (blocks[1].Kind, blocks[1].Text));
+
+            // A line that starts with the fence but goes on (an info string) does not close it.
+            blocks = MarkdownParser.Parse("```\na\n```js\nb\n```");
+            Assert.Single(blocks);
+            Assert.Equal("a\n```js\nb", blocks[0].Text);
+        }
+
+        [Fact]
+        public void Dunder_names_are_not_bold()
+        {
+            var spans = MarkdownParser.ParseInline("Override __init__ and __eq__, see __bold text__.");
+            Assert.Equal(
+                new[] { (MdSpanKind.Text, "Override __init__ and __eq__, see "), (MdSpanKind.Bold, "bold text"), (MdSpanKind.Text, ".") },
+                spans.Select(s => (s.Kind, s.Text)));
+        }
+
+        [Fact]
+        public void Markdown_inline_spans()
+        {
+            var spans = MarkdownParser.ParseInline("Call `Foo()` with **care** and *style*, not snake_case_name.");
+            Assert.Equal(
+                new[] { (MdSpanKind.Text, "Call "), (MdSpanKind.Code, "Foo()"), (MdSpanKind.Text, " with "), (MdSpanKind.Bold, "care"), (MdSpanKind.Text, " and "), (MdSpanKind.Italic, "style"), (MdSpanKind.Text, ", not snake_case_name.") },
+                spans.Select(s => (s.Kind, s.Text)));
+        }
+
+        [Fact]
+        public void Slash_commands_suggest_and_split()
+        {
+            Assert.Equal(SlashCommands.All.Count, SlashCommands.Suggest("/").Count);
+            Assert.Equal(new[] { "/undo" }, SlashCommands.Suggest("/un").Select(c => c.Name));
+            Assert.Empty(SlashCommands.Suggest("/undo now"));
+            Assert.Empty(SlashCommands.Suggest("hello"));
+            Assert.Equal(("/new", ""), SlashCommands.Split("/Clear"));
+            Assert.Equal(("/diff", "src/A.cs b"), SlashCommands.Split("  /diff  src/A.cs b "));
+            Assert.Equal(("/exit", ""), SlashCommands.Split("/q"));
+            Assert.Equal(SlashCommands.All.Count, SlashCommands.All.Select(c => c.Name).Distinct().Count());
+        }
+
+        [Fact]
+        public void Desktop_settings_round_trip()
+        {
+            using var repo = new TempRepo();
+            var path = Path.Combine(repo.Root, "settings", "desktop.txt");
+            var settings = DesktopSettings.Load(path);
+            Assert.True(settings.ShowSidebar);
+            Assert.Null(settings.LastFolder);
+
+            for (int i = 0; i < 12; i++) settings.Remember($@"C:\work\p{i}");
+            settings.Remember(@"c:\WORK\p5");
+            settings.ShowSidebar = false;
+            settings.Save(path);
+
+            var loaded = DesktopSettings.Load(path);
+            Assert.False(loaded.ShowSidebar);
+            Assert.Equal(10, loaded.RecentFolders.Count);
+            Assert.Equal(@"c:\WORK\p5", loaded.LastFolder);
+            Assert.Single(loaded.RecentFolders, f => f.Equals(@"C:\work\p5", StringComparison.OrdinalIgnoreCase));
+            loaded.Forget(@"C:\work\P5");
+            Assert.DoesNotContain(loaded.RecentFolders, f => f.Equals(@"C:\work\p5", StringComparison.OrdinalIgnoreCase));
+        }
+
+        [Fact]
+        public void Desktop_settings_keep_the_window_and_text_size()
+        {
+            using var repo = new TempRepo();
+            var path = Path.Combine(repo.Root, "desktop.txt");
+            var settings = DesktopSettings.Load(path);
+            Assert.Null(settings.WindowBounds);
+            Assert.Equal(1.0, settings.Zoom);
+
+            settings.WindowBounds = new[] { -1910.4, 20.0, 1200.0, 800.6 };
+            settings.Maximized = true;
+            settings.Zoom = 1.3;
+            settings.Save(path);
+
+            var loaded = DesktopSettings.Load(path);
+            Assert.Equal(new[] { -1910.0, 20.0, 1200.0, 801.0 }, loaded.WindowBounds);
+            Assert.True(loaded.Maximized);
+            Assert.Equal(1.3, loaded.Zoom);
+
+            // Hand-edited or broken values fall back to the defaults.
+            File.WriteAllText(path, "window=10,20,abc,400\nzoom=9\nmaximized=yes\n");
+            loaded = DesktopSettings.Load(path);
+            Assert.Null(loaded.WindowBounds);
+            Assert.Equal(2.0, loaded.Zoom);
+            Assert.False(loaded.Maximized);
+            Assert.Equal(0.7, DesktopSettings.ClampZoom(0.1));
+        }
+
+        [Fact]
+        public void Git_branch_from_head()
+        {
+            using var repo = new TempRepo();
+            Assert.Null(GitInfo.Branch(repo.Root));
+
+            repo.Write(".git/HEAD", "ref: refs/heads/feature/desktop\n");
+            Assert.Equal("feature/desktop", GitInfo.Branch(repo.Root));
+
+            repo.Write(".git/HEAD", "0123456789abcdef0123456789abcdef01234567\n");
+            Assert.Equal("0123456", GitInfo.Branch(repo.Root));
+
+            // A worktree: .git is a file that points to the real git folder.
+            repo.Write("wt/.git", "gitdir: ../.git\n");
+            Assert.Equal("0123456", GitInfo.Branch(repo.Path_("wt")));
+        }
+
+        [Fact]
+        public void Feed_groups_streamed_text_reasoning_and_tools()
+        {
+            var feed = new ChatFeed();
+            feed.AddUser("fix it", isPlan: true);
+            feed.AppendReasoning("  ");
+            feed.AppendReasoning("think");
+            feed.AppendReasoning("ing");
+            feed.AppendText("\n\nHel");
+            feed.AppendText("lo");
+            feed.AddTool("c1", "read", "→ read src/A.cs");
+            feed.AppendText("Done");
+            feed.CompleteTool("c1", "read", "1: line\n2: line", isError: false, null);
+            feed.CompleteTool("c2", "nope", "ERROR: unknown tool", isError: true, null);
+
+            Assert.Collection(feed.Items,
+                i => Assert.True(Assert.IsType<UserItem>(i).IsPlan),
+                i => Assert.Equal("thinking", Assert.IsType<ReasoningItem>(i).Text),
+                i => Assert.Equal("Hello", Assert.IsType<AssistantItem>(i).Text),
+                i => Assert.Equal("1: line  (+1 lines)", Assert.IsType<ToolItem>(i).ResultHint),
+                i => Assert.Equal("Done", Assert.IsType<AssistantItem>(i).Text),
+                i => Assert.True(Assert.IsType<ToolItem>(i).IsError));
+            Assert.False(((ReasoningItem)feed.Items[1]).IsStreaming);
+            Assert.DoesNotContain(feed.Items.OfType<ToolItem>(), t => t.IsRunning);
+        }
+
+        [Fact]
+        public void Feed_loads_a_saved_conversation()
+        {
+            var call = new ToolCall("c1", "read", "{\"path\":\"src/A.cs\"}");
+            var history = new List<ChatMessage>
+            {
+                ChatMessage.System("system"),
+                ChatMessage.User("summary of earlier work", MessageKind.Summary),
+                ChatMessage.User("explain A"),
+                ChatMessage.Assistant("", new[] { call }, reasoning: "look first"),
+                ChatMessage.Tool("c1", "read", "1: class A {}"),
+                ChatMessage.Assistant("A is empty."),
+            };
+
+            var feed = new ChatFeed();
+            feed.LoadHistory(history, c => "read " + c.Name);
+
+            Assert.Collection(feed.Items,
+                i => Assert.IsType<NoticeItem>(i),
+                i => Assert.Equal("explain A", Assert.IsType<UserItem>(i).Text),
+                i => Assert.Equal("look first", Assert.IsType<ReasoningItem>(i).Text),
+                i =>
+                {
+                    var tool = Assert.IsType<ToolItem>(i);
+                    Assert.Equal("read read", tool.Summary);
+                    Assert.Equal("1: class A {}", tool.Output);
+                    Assert.False(tool.IsRunning);
+                },
+                i => Assert.Equal("A is empty.", Assert.IsType<AssistantItem>(i).Text));
+        }
+
+        [Fact]
+        public void Observer_keeps_the_order_of_events()
+        {
+            var feed = new ChatFeed();
+            var posted = new List<Action>();
+            var observer = new UiObserver(feed, posted.Add, () => null);
+            var call = new ToolCall("c1", "grep", "{}");
+
+            observer.OnReasoningDelta("plan");
+            observer.OnTextDelta("Look");
+            observer.OnTextDelta("ing.");
+            observer.OnToolCall(call, "✱ grep Foo");
+            observer.OnToolResult(call, ToolResult.Ok("src/A.cs:1: Foo"));
+            observer.OnTextDelta("Found it.");
+            observer.OnNotice("LLM error: timeout");
+
+            // One drain was scheduled for the whole burst; nothing shows until the UI thread runs it.
+            Assert.Single(posted);
+            Assert.Empty(feed.Items);
+            posted[0]();
+
+            Assert.Collection(feed.Items,
+                i => Assert.Equal("plan", Assert.IsType<ReasoningItem>(i).Text),
+                i => Assert.Equal("Looking.", Assert.IsType<AssistantItem>(i).Text),
+                i => Assert.Equal("src/A.cs:1: Foo", Assert.IsType<ToolItem>(i).Output),
+                i => Assert.Equal("Found it.", Assert.IsType<AssistantItem>(i).Text),
+                i => Assert.Equal(NoticeLevel.Error, Assert.IsType<NoticeItem>(i).Level));
+        }
+
+        [Fact]
+        public async Task Observer_shows_the_diff_of_an_edit()
+        {
+            using var repo = new TempRepo();
+            repo.Write("src/A.cs", "class A\n{\n}\n");
+            var context = repo.Context();
+            var feed = new ChatFeed();
+            var observer = new UiObserver(feed, a => a(), () => context);
+            var call = new ToolCall("e1", "edit", "{\"path\":\"src/A.cs\",\"old\":\"{\\n}\",\"new\":\"{\\n    int x;\\n}\"}");
+
+            observer.OnToolCall(call, "← edit src/A.cs");
+            repo.Write("src/A.cs", "class A\n{\n    int x;\n}\n");
+            observer.OnToolResult(call, ToolResult.Ok("edited"));
+            await Task.Yield();
+
+            var tool = Assert.IsType<ToolItem>(Assert.Single(feed.Items));
+            Assert.True(tool.HasDiff);
+            var added = Assert.Single(tool.Diff, r => r.Kind == DiffLineKind.Added);
+            Assert.Equal(("    int x;", "3"), (added.Text, added.NewNumber));
+        }
+
+        [Fact]
+        public async Task Approval_answers_reach_the_agent()
+        {
+            var feed = new ChatFeed();
+            PermissionItem? shown = null;
+            feed.PermissionAdded += item => shown = item;
+            var observer = new UiObserver(feed, a => a(), () => null);
+
+            var preview = "--- a/src/A.cs\n+++ b/src/A.cs\n@@ -1,1 +1,1 @@\n-old\n+new\n";
+            var ask = observer.AskAsync(new PermissionRequest("edit", "src/A.cs", "Edit src/A.cs", preview), CancellationToken.None);
+            Assert.NotNull(shown);
+            Assert.Same(shown, feed.PendingPermission);
+            Assert.Equal(2, shown!.Diff.Count(r => r.Kind is DiffLineKind.Added or DiffLineKind.Removed));
+            shown.Feedback = "  use a property  ";
+            shown.RejectCommand.Execute(null);
+
+            var decision = await ask;
+            Assert.Equal(ApprovalAnswer.No, decision.Answer);
+            Assert.Equal("use a property", decision.Feedback);
+            Assert.Equal(PermissionState.Rejected, shown.State);
+            Assert.Null(feed.PendingPermission);
+            Assert.Contains("use a property", shown.ResultText);
+
+            // Answering twice changes nothing.
+            shown.AllowCommand.Execute(null);
+            Assert.Equal(PermissionState.Rejected, shown.State);
+
+            var always = observer.AskAsync(new PermissionRequest(PermissionEngine.CommandAction, "dotnet test", "Run dotnet test", null), CancellationToken.None);
+            feed.PendingPermission!.Feedback = "ignored when allowing";
+            feed.PendingPermission!.AlwaysCommand.Execute(null);
+            Assert.Equal(new ApprovalDecision(ApprovalAnswer.Always, null), await always);
+        }
+
+        [Fact]
+        public async Task A_stopped_task_expires_its_approval()
+        {
+            var feed = new ChatFeed();
+            var observer = new UiObserver(feed, a => a(), () => null);
+            using var cts = new CancellationTokenSource();
+
+            var ask = observer.AskAsync(new PermissionRequest("write", "b.txt", "Create b.txt", null), cts.Token);
+            var item = feed.PendingPermission!;
+            cts.Cancel();
+
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ask);
+            Assert.Equal(PermissionState.Expired, item.State);
+            Assert.Null(feed.PendingPermission);
+        }
+
+        [Fact]
+        public void Picker_filters_and_moves()
+        {
+            var chosen = new List<string>();
+            var entries = new[] { "New session", "Open folder", "Show sessions" }
+                .Select(t => new PickerEntry(t, "", "", () => chosen.Add(t)))
+                .ToList();
+            var picker = new PickerViewModel("Commands", "Search", entries, e => e.Run());
+
+            Assert.Equal(3, picker.Visible.Count);
+            picker.Query = "sess";
+            Assert.Equal(new[] { "New session", "Show sessions" }, picker.Visible.Select(e => e.Title));
+            picker.Move(5);
+            picker.Choose();
+            picker.Query = "show NEW";
+            Assert.True(picker.IsEmpty);
+            picker.Choose();
+
+            Assert.Equal(new[] { "Show sessions" }, chosen);
+        }
+    }
+}

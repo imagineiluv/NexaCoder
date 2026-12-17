@@ -1,0 +1,520 @@
+﻿using System;
+using System.ComponentModel;
+using System.IO;
+using System.Linq;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Threading;
+using NexaCoder.Desktop.Services;
+using NexaCoder.Desktop.ViewModels;
+
+namespace NexaCoder.Desktop
+{
+    /// <summary>The window: keyboard handling, focus, scrolling and the busy animation. Everything else is in <see cref="MainViewModel"/>.</summary>
+    public partial class MainWindow : Window
+    {
+        readonly MainViewModel _vm;
+        readonly string? _startFolder;
+        readonly bool _continueLatest;
+        bool _stickToBottom = true;
+
+        public MainWindow(string? folder, bool continueLatest)
+        {
+            InitializeComponent();
+            _startFolder = folder;
+            _continueLatest = continueLatest;
+
+            _settingsPath = DesktopSettings.DefaultPath;
+            _settings = DesktopSettings.Load(_settingsPath);
+            // Agent events at Background priority: a fast stream of them never holds up typing or painting.
+            _vm = new MainViewModel(action => Dispatcher.BeginInvoke(action, DispatcherPriority.Background), _settings, _settingsPath)
+            {
+                PickFolder = () => NativeMethods.PickFolder(this, _vm!.HasFolder ? _vm.Root : null),
+                Confirm = (title, message) => MessageBox.Show(this, message, title, MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes,
+                CloseWindow = Close,
+            };
+            _vm.PromptReplaced += () => Dispatcher.BeginInvoke(new Action(() => PromptBox.CaretIndex = PromptBox.Text.Length), DispatcherPriority.Input);
+            _vm.PropertyChanged += OnViewModelChanged;
+            _vm.Feed.PermissionAdded += OnPermissionAdded;
+            _vm.RequestFinished += () =>
+            {
+                if (!IsActive) NativeMethods.FlashTaskbar(this);
+            };
+            DataContext = _vm;
+
+            AllowDrop = true;
+            RestorePlacement(_settings);
+            SourceInitialized += (_, _) => NativeMethods.UseDarkTitleBar(this);
+            Loaded += OnLoaded;
+            Closing += OnClosing;
+            Closed += (_, _) => _vm.Dispose();
+            SizeChanged += (_, _) => UpdateNarrow();
+            BusyTrack.SizeChanged += (_, _) => UpdateBusyBar();
+        }
+
+        readonly DesktopSettings _settings;
+        readonly string _settingsPath;
+
+        /// <summary>Below this width (at zoom 1) the sidebar hides; ctrl+b still shows it.</summary>
+        const double NarrowWidth = 960;
+
+        void UpdateNarrow() => _vm.IsNarrow = ActualWidth / _vm.Zoom < NarrowWidth;
+
+        // ---- size and place, remembered ------------------------------------------------------
+
+        void RestorePlacement(DesktopSettings settings)
+        {
+            if (settings.WindowBounds is { } b)
+            {
+                // Only when the saved place is still on a screen: a monitor may have been unplugged since.
+                var screen = new Rect(SystemParameters.VirtualScreenLeft, SystemParameters.VirtualScreenTop, SystemParameters.VirtualScreenWidth, SystemParameters.VirtualScreenHeight);
+                var saved = new Rect(b[0], b[1], b[2], b[3]);
+                if (screen.IntersectsWith(saved) && Rect.Intersect(screen, saved) is { Width: >= 200, Height: >= 120 })
+                {
+                    WindowStartupLocation = WindowStartupLocation.Manual;
+                    Left = saved.Left;
+                    Top = saved.Top;
+                    Width = Math.Max(MinWidth, saved.Width);
+                    Height = Math.Max(MinHeight, saved.Height);
+                }
+            }
+
+            if (settings.Maximized) WindowState = WindowState.Maximized;
+        }
+
+        /// <summary>Set once the user agreed to stop the agent and quit; a second close while it stops closes at once.</summary>
+        bool _quitting;
+
+        async void OnClosing(object? sender, CancelEventArgs e)
+        {
+            if (_vm.IsBusy && !_quitting)
+            {
+                // Closing at once would skip what stopping does: end the commands the agent started (builds, tests) and
+                // save the last step, so /undo still works after -c. So stop first, wait for it, then close.
+                e.Cancel = true;
+                if (MessageBox.Show(this, "The agent is still working. Stop it and quit?\n(The session is saved; what it already changed stays changed.)",
+                        "NexaCoder", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
+                {
+                    return;
+                }
+
+                _quitting = true;
+                _vm.Stop();
+                await _vm.WaitIdleAsync(TimeSpan.FromSeconds(15));
+                Close();
+                return;
+            }
+
+            // The same settings object the view model keeps up to date (recent folders, sidebar, zoom).
+            var settings = _settings;
+            var bounds = WindowState == WindowState.Normal ? new Rect(Left, Top, ActualWidth, ActualHeight) : RestoreBounds;
+            if (!bounds.IsEmpty && bounds.Width > 0) settings.WindowBounds = new[] { bounds.Left, bounds.Top, bounds.Width, bounds.Height };
+            settings.Maximized = WindowState == WindowState.Maximized;
+            settings.Save(_settingsPath);
+        }
+
+        async void OnLoaded(object sender, RoutedEventArgs e)
+        {
+            PromptBox.Focus();
+            await _vm.StartAsync(_startFolder, _continueLatest);
+            PromptBox.Focus();
+        }
+
+        void OnViewModelChanged(object? sender, PropertyChangedEventArgs e)
+        {
+            switch (e.PropertyName)
+            {
+                case nameof(MainViewModel.IsBusy):
+                    UpdateBusyBar();
+                    if (!_vm.IsBusy) FocusPrompt();
+                    break;
+                case nameof(MainViewModel.Picker):
+                    if (_vm.Picker is not null) Dispatcher.BeginInvoke(new Action(() => PickerSearch.Focus()), DispatcherPriority.Input);
+                    else FocusPrompt();
+                    break;
+                case nameof(MainViewModel.IsHome):
+                    if (_vm.IsHome) _stickToBottom = true;
+                    break;
+                case nameof(MainViewModel.Zoom):
+                    UpdateNarrow();
+                    break;
+            }
+        }
+
+        void FocusPrompt()
+        {
+            if (_vm.Feed.PendingPermission is not null || _vm.Picker is not null) return;
+            Dispatcher.BeginInvoke(new Action(() => PromptBox.Focus()), DispatcherPriority.Input);
+        }
+
+        // ---- approvals --------------------------------------------------------------------
+
+        void OnPermissionAdded(PermissionItem item)
+        {
+            _stickToBottom = true;
+            item.PropertyChanged += (_, e) =>
+            {
+                if (e.PropertyName == nameof(PermissionItem.IsPending) && !item.IsPending) FocusPrompt();
+            };
+        }
+
+        /// <summary>
+        /// The Allow button of a new approval card takes the focus, so Enter answers it, but not while the user is typing:
+        /// a card that appears mid-word would otherwise take the next space or enter as "allow".
+        /// </summary>
+        void PermissionButton_Loaded(object sender, RoutedEventArgs e)
+        {
+            var typing = PromptBox.IsKeyboardFocused && (PromptBox.Text.Length > 0 || DateTime.UtcNow - _lastPromptKey < TypingPause);
+            if (sender is Button { DataContext: PermissionItem { IsPending: true } } button && _vm.Picker is null && !typing && !IsReasonBox(Keyboard.FocusedElement))
+            {
+                Dispatcher.BeginInvoke(new Action(() => Keyboard.Focus(button)), DispatcherPriority.Input);
+            }
+        }
+
+        static bool IsReasonBox(object? element) => element is TextBox { Tag: "reason" };
+
+        // ---- keys -------------------------------------------------------------------------
+
+        protected override void OnPreviewKeyDown(KeyEventArgs e)
+        {
+            base.OnPreviewKeyDown(e);
+            if (e.Handled) return;
+            var key = e.Key == Key.System ? e.SystemKey : e.Key;
+            var ctrl = Keyboard.Modifiers == ModifierKeys.Control;
+
+            if (ctrl)
+            {
+                switch (key)
+                {
+                    case Key.P:
+                        if (_vm.Picker is null) _vm.ShowCommands();
+                        else _vm.ClosePicker();
+                        e.Handled = true;
+                        return;
+                    case Key.N:
+                        _vm.ClosePicker();
+                        _vm.NewSession();
+                        e.Handled = true;
+                        return;
+                    case Key.O:
+                        _vm.ClosePicker();
+                        _vm.RunSafely(_vm.PickAndOpenFolderAsync);
+                        e.Handled = true;
+                        return;
+                    case Key.L:
+                        if (_vm.Picker is null) _vm.ShowSessions();
+                        else _vm.ClosePicker();
+                        e.Handled = true;
+                        return;
+                    case Key.B:
+                        _vm.ToggleSidebar();
+                        e.Handled = true;
+                        return;
+                    case Key.OemPlus:
+                    case Key.Add:
+                        _vm.Zoom += 0.1;
+                        e.Handled = true;
+                        return;
+                    case Key.OemMinus:
+                    case Key.Subtract:
+                        _vm.Zoom -= 0.1;
+                        e.Handled = true;
+                        return;
+                    case Key.D0:
+                    case Key.NumPad0:
+                        _vm.Zoom = 1.0;
+                        e.Handled = true;
+                        return;
+                }
+            }
+
+            if (_vm.Picker is not null) return;
+
+            // Esc stops the agent wherever the focus is (the prompt handles it itself, to close suggestions first).
+            if (key == Key.Escape && _vm.IsBusy && _vm.Feed.PendingPermission is null && !ReferenceEquals(Keyboard.FocusedElement, PromptBox))
+            {
+                _vm.Stop();
+                e.Handled = true;
+                return;
+            }
+
+            // An approval waits: esc rejects (with the reason typed, if any) wherever the focus is. Allowing takes a key on the
+            // card itself: enter on its focused button, or a. Keys typed anywhere else (the prompt, an answer) never allow.
+            var pending = _vm.Feed.PendingPermission;
+            if (pending is null || Keyboard.Modifiers != ModifierKeys.None) return;
+            var focused = Keyboard.FocusedElement;
+            if (key == Key.Escape || (key == Key.Enter && IsReasonBox(focused)))
+            {
+                pending.RejectCommand.Execute(null);
+                e.Handled = true;
+            }
+            else if (key == Key.A && focused is not TextBoxBase && focused is FrameworkElement { DataContext: var item } && ReferenceEquals(item, pending))
+            {
+                pending.AlwaysCommand.Execute(null);
+                e.Handled = true;
+            }
+        }
+
+        /// <summary>Typing while the focus is on a button or on read-only text (after a click) goes to the prompt.</summary>
+        protected override void OnPreviewTextInput(TextCompositionEventArgs e)
+        {
+            base.OnPreviewTextInput(e);
+            if (e.Handled || e.Text.Length == 0 || char.IsControl(e.Text[0]) || _vm.Picker is not null) return;
+            if (Keyboard.FocusedElement is TextBoxBase { IsReadOnly: false }) return;
+            PromptBox.Focus();
+            PromptBox.SelectedText = e.Text;
+            PromptBox.CaretIndex = PromptBox.SelectionStart + PromptBox.SelectionLength;
+            e.Handled = true;
+        }
+
+        /// <summary>Ctrl+wheel changes the text size.</summary>
+        protected override void OnPreviewMouseWheel(MouseWheelEventArgs e)
+        {
+            base.OnPreviewMouseWheel(e);
+            if (e.Handled || Keyboard.Modifiers != ModifierKeys.Control) return;
+            _vm.Zoom += e.Delta > 0 ? 0.1 : -0.1;
+            e.Handled = true;
+        }
+
+        /// <summary>When a key was last pressed in the prompt: an approval card that appears soon after does not take the focus.</summary>
+        DateTime _lastPromptKey = DateTime.MinValue;
+
+        static readonly TimeSpan TypingPause = TimeSpan.FromSeconds(2);
+
+        void PromptBox_PreviewKeyDown(object sender, KeyEventArgs e)
+        {
+            _lastPromptKey = DateTime.UtcNow;
+            var shift = (Keyboard.Modifiers & ModifierKeys.Shift) != 0;
+            var plain = Keyboard.Modifiers == ModifierKeys.None;
+
+            // Enter while an IME (Korean, Japanese, Chinese) composes arrives as ImeProcessed: it still means send.
+            if (e.Key == Key.ImeProcessed && e.ImeProcessedKey == Key.Enter && !shift && Keyboard.Modifiers != ModifierKeys.Control && _vm.Suggestions.Count == 0)
+            {
+                e.Handled = true;
+                Submit();
+                return;
+            }
+
+            if (_vm.Suggestions.Count > 0 && (plain || e.Key == Key.Tab))
+            {
+                switch (e.Key)
+                {
+                    case Key.Up:
+                        _vm.MoveSuggestion(-1);
+                        e.Handled = true;
+                        return;
+                    case Key.Down:
+                        _vm.MoveSuggestion(1);
+                        e.Handled = true;
+                        return;
+                    case Key.Tab:
+                        e.Handled = _vm.AcceptSuggestion(run: false);
+                        return;
+                    case Key.Enter:
+                        e.Handled = _vm.AcceptSuggestion(run: true);
+                        return;
+                    case Key.Escape:
+                        _vm.DismissSuggestions();
+                        e.Handled = true;
+                        return;
+                }
+            }
+
+            switch (e.Key)
+            {
+                case Key.Enter when !shift && Keyboard.Modifiers != ModifierKeys.Control:
+                    e.Handled = true;
+                    Submit();
+                    break;
+                case Key.Tab when plain:
+                    e.Handled = true;
+                    _vm.ToggleMode();
+                    break;
+                case Key.Escape:
+                    e.Handled = true;
+                    _vm.Stop();
+                    break;
+                case Key.Up when plain && OnFirstLine() && (_vm.Prompt.Length == 0 || _vm.IsBrowsingHistory):
+                    e.Handled = _vm.BrowseHistory(-1);
+                    break;
+                case Key.Down when plain && OnLastLine() && _vm.IsBrowsingHistory:
+                    e.Handled = _vm.BrowseHistory(1);
+                    break;
+            }
+        }
+
+        /// <summary>
+        /// Sends the prompt once input already queued has been handled: with an IME, the last character being composed (a Korean
+        /// syllable, say) is committed to the text after this key; sending at once would leave it behind in the prompt.
+        /// </summary>
+        void Submit()
+        {
+            _stickToBottom = true;
+            Dispatcher.BeginInvoke(new Action(() => _vm.RunSafely(_vm.SubmitAsync)), DispatcherPriority.Background);
+        }
+
+        bool OnFirstLine() => PromptBox.GetLineIndexFromCharacterIndex(PromptBox.CaretIndex) <= 0;
+
+        bool OnLastLine()
+        {
+            var lines = PromptBox.LineCount;
+            return lines <= 1 || PromptBox.GetLineIndexFromCharacterIndex(PromptBox.CaretIndex) >= lines - 1;
+        }
+
+        // ---- picker and suggestions ---------------------------------------------------------
+
+        void PickerSearch_PreviewKeyDown(object sender, KeyEventArgs e)
+        {
+            var picker = _vm.Picker;
+            if (picker is null) return;
+            switch (e.Key)
+            {
+                case Key.Up:
+                    picker.Move(-1);
+                    e.Handled = true;
+                    break;
+                case Key.Down:
+                    picker.Move(1);
+                    e.Handled = true;
+                    break;
+                case Key.PageUp:
+                    picker.Move(-8);
+                    e.Handled = true;
+                    break;
+                case Key.PageDown:
+                    picker.Move(8);
+                    e.Handled = true;
+                    break;
+                case Key.Enter:
+                    picker.Choose();
+                    e.Handled = true;
+                    break;
+                case Key.Escape:
+                    _vm.ClosePicker();
+                    e.Handled = true;
+                    break;
+                case Key.Tab:
+                    e.Handled = true;
+                    break;
+            }
+        }
+
+        void PickerList_Click(object sender, MouseButtonEventArgs e)
+        {
+            if (ItemUnder(e.OriginalSource) is PickerEntry entry) _vm.Picker?.Choose(entry);
+        }
+
+        void SuggestionList_Click(object sender, MouseButtonEventArgs e)
+        {
+            if (ItemUnder(e.OriginalSource) is Commands.SlashCommand command)
+            {
+                _vm.SelectedSuggestion = command;
+                _vm.AcceptSuggestion(run: true);
+                PromptBox.Focus();
+            }
+        }
+
+        static object? ItemUnder(object source)
+        {
+            for (var element = source as DependencyObject; element is not null; element = VisualTreeHelper.GetParent(element))
+            {
+                if (element is ListBoxItem item) return item.DataContext;
+            }
+
+            return null;
+        }
+
+        void List_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (sender is ListBox { SelectedItem: { } selected } list) list.ScrollIntoView(selected);
+        }
+
+        void Overlay_MouseDown(object sender, MouseButtonEventArgs e) => _vm.ClosePicker();
+
+        void Dialog_MouseDown(object sender, MouseButtonEventArgs e) => e.Handled = true;
+
+        // ---- feed scrolling -----------------------------------------------------------------
+
+        /// <summary>Follows new output while the view is at the bottom; scrolling up stops that until the bottom is reached again.</summary>
+        void FeedScroll_ScrollChanged(object sender, ScrollChangedEventArgs e)
+        {
+            if (e.ExtentHeightChange != 0 || e.ViewportHeightChange != 0)
+            {
+                // New output, or less room (a taller prompt, the / list, a smaller window): stay at the bottom if there before.
+                if (_stickToBottom) FeedScroll.ScrollToEnd();
+            }
+            else if (e.VerticalChange != 0)
+            {
+                _stickToBottom = FeedScroll.VerticalOffset >= FeedScroll.ScrollableHeight - 4;
+            }
+        }
+
+        /// <summary>
+        /// The wheel scrolls the conversation, also over messages, notices and diffs: their text boxes would otherwise take it.
+        /// A box that can still scroll itself in that direction (a long tool output) scrolls first.
+        /// </summary>
+        void FeedScroll_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
+        {
+            if (e.Handled || Keyboard.Modifiers != ModifierKeys.None) return;
+            for (var element = e.OriginalSource as DependencyObject; element is not null && !ReferenceEquals(element, FeedScroll); element = ParentOf(element))
+            {
+                if (element is ScrollViewer inner && inner.ScrollableHeight > 0 &&
+                    (e.Delta > 0 ? inner.VerticalOffset > 0 : inner.VerticalOffset < inner.ScrollableHeight))
+                {
+                    return;
+                }
+            }
+
+            FeedScroll.ScrollToVerticalOffset(FeedScroll.VerticalOffset - e.Delta / 120.0 * SystemParameters.WheelScrollLines * 16);
+            e.Handled = true;
+        }
+
+        static DependencyObject? ParentOf(DependencyObject element) =>
+            element is Visual or System.Windows.Media.Media3D.Visual3D ? VisualTreeHelper.GetParent(element) : LogicalTreeHelper.GetParent(element);
+
+        // ---- busy bar -----------------------------------------------------------------------
+
+        void UpdateBusyBar()
+        {
+            if (!_vm.IsBusy || BusyTrack.ActualWidth <= 0)
+            {
+                BusyShift.BeginAnimation(TranslateTransform.XProperty, null);
+                BusyBar.Visibility = Visibility.Hidden;
+                return;
+            }
+
+            BusyBar.Visibility = Visibility.Visible;
+            var sweep = new DoubleAnimation(-BusyBar.Width, BusyTrack.ActualWidth, TimeSpan.FromSeconds(1.4))
+            {
+                RepeatBehavior = RepeatBehavior.Forever,
+                EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut },
+            };
+            BusyShift.BeginAnimation(TranslateTransform.XProperty, sweep);
+        }
+
+        // ---- drop a folder to open it ----------------------------------------------------------
+
+        protected override void OnDragOver(DragEventArgs e)
+        {
+            e.Effects = DroppedFolder(e) is not null ? DragDropEffects.Link : DragDropEffects.None;
+            e.Handled = true;
+        }
+
+        protected override void OnDrop(DragEventArgs e)
+        {
+            if (DroppedFolder(e) is { } folder) _vm.RunSafely(() => _vm.OpenFolderAsync(folder));
+            e.Handled = true;
+        }
+
+        static string? DroppedFolder(DragEventArgs e)
+        {
+            if (e.Data.GetData(DataFormats.FileDrop) is not string[] paths || paths.Length != 1) return null;
+            var path = paths[0];
+            return Directory.Exists(path) ? path : File.Exists(path) ? Path.GetDirectoryName(path) : null;
+        }
+    }
+}

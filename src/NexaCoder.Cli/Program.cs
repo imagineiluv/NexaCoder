@@ -12,6 +12,7 @@ using NexaCoder.Core.Config;
 using NexaCoder.Core.Llm;
 using NexaCoder.Core.Permissions;
 using NexaCoder.Core.Tools;
+using NexaCoder.Tools.Hosting;
 
 namespace NexaCoder.Cli
 {
@@ -72,7 +73,7 @@ namespace NexaCoder.Cli
 
         static int Init(CliOptions options)
         {
-            var root = AppHost.ResolveRoot(options);
+            var root = CliHost.ResolveRoot(options);
             var path = Path.Combine(root, NexaConfig.ProjectFileName);
             if (File.Exists(path))
             {
@@ -117,9 +118,9 @@ namespace NexaCoder.Cli
             if (prompt.Length == 0 && Console.IsInputRedirected) prompt = (await ReadPipedInputAsync()).Trim();
             if (prompt.Length == 0) throw new ArgumentException("run needs a task, e.g. nexacoder run \"add null checks to OrderService\"");
 
-            var root = AppHost.ResolveRoot(options);
-            var config = AppHost.LoadConfig(options, root);
-            var resumeId = AppHost.ResumeId(options, root);
+            var root = CliHost.ResolveRoot(options);
+            var config = CliHost.LoadConfig(options, root);
+            var resumeId = CliHost.ResumeId(options, root);
             var ui = new ConsoleUi(config.Agent.ShowReasoning);
             using var mcp = await McpCommands.StartAsync(config, root, ui, CancellationToken.None);
             using var app = AppHost.Create(root, config, ui, options.Plan ? AgentMode.Plan : (AgentMode?)null, resumeId, mcp);
@@ -139,10 +140,10 @@ namespace NexaCoder.Cli
 
         static async Task<int> ChatAsync(CliOptions options)
         {
-            var root = AppHost.ResolveRoot(options);
+            var root = CliHost.ResolveRoot(options);
             var sources = new List<string>();
-            var config = AppHost.LoadConfig(options, root, sources);
-            var resumeId = AppHost.ResumeId(options, root);
+            var config = CliHost.LoadConfig(options, root, sources);
+            var resumeId = CliHost.ResumeId(options, root);
             var ui = new ConsoleUi(config.Agent.ShowReasoning);
             var mcp = await McpCommands.StartAsync(config, root, ui, CancellationToken.None);
             var app = AppHost.Create(root, config, ui, options.Plan ? AgentMode.Plan : (AgentMode?)null, resumeId, mcp);
@@ -219,7 +220,7 @@ namespace NexaCoder.Cli
 
         static int ListSessions(CliOptions options)
         {
-            var root = AppHost.ResolveRoot(options);
+            var root = CliHost.ResolveRoot(options);
             var ui = new ConsoleUi(false);
             var store = SessionStore.ForRepository(root, create: false);
             ui.WriteLine($"Sessions in {root}, most recently used first:", ConsoleColor.White);

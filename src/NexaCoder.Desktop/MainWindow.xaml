@@ -1,0 +1,517 @@
+<Window x:Class="NexaCoder.Desktop.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="clr-namespace:NexaCoder.Desktop.ViewModels"
+        xmlns:c="clr-namespace:NexaCoder.Desktop.Controls"
+        xmlns:t="clr-namespace:NexaCoder.Desktop.Text"
+        Title="{Binding WindowTitle}" Width="1280" Height="840" MinWidth="720" MinHeight="480"
+        WindowStartupLocation="CenterScreen"
+        Background="{StaticResource BgBrush}" Foreground="{StaticResource TextBrush}"
+        FontFamily="{StaticResource MonoFont}" FontSize="13"
+        TextOptions.TextFormattingMode="Display" UseLayoutRounding="True">
+    <Window.Resources>
+        <c:VisibleWhenConverter x:Key="Vis" />
+
+        <!-- One line of a diff: old and new line numbers, the sign, the text. -->
+        <DataTemplate x:Key="DiffRow" DataType="{x:Type t:DiffLine}">
+            <Grid x:Name="Row">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="46" />
+                    <ColumnDefinition Width="46" />
+                    <ColumnDefinition Width="18" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Text="{Binding OldNumber}" Foreground="{StaticResource MutedBrush}" TextAlignment="Right" Margin="0,0,8,0" />
+                <TextBlock Grid.Column="1" Text="{Binding NewNumber}" Foreground="{StaticResource MutedBrush}" TextAlignment="Right" Margin="0,0,8,0" />
+                <TextBlock x:Name="Sign" Grid.Column="2" Text="{Binding Sign}" />
+                <TextBlock x:Name="Code" Grid.Column="3" Text="{Binding Text}" TextWrapping="Wrap" Margin="0,0,8,0" />
+            </Grid>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding Kind}" Value="Added">
+                    <Setter TargetName="Row" Property="Background" Value="{StaticResource AddedLineBrush}" />
+                    <Setter TargetName="Sign" Property="Foreground" Value="{StaticResource SuccessBrush}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Kind}" Value="Removed">
+                    <Setter TargetName="Row" Property="Background" Value="{StaticResource RemovedLineBrush}" />
+                    <Setter TargetName="Sign" Property="Foreground" Value="{StaticResource ErrorBrush}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Kind}" Value="Hunk">
+                    <Setter TargetName="Code" Property="Foreground" Value="{StaticResource InfoBrush}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Kind}" Value="Note">
+                    <Setter TargetName="Code" Property="Foreground" Value="{StaticResource MutedBrush}" />
+                </DataTrigger>
+            </DataTemplate.Triggers>
+        </DataTemplate>
+
+        <!-- A request: the bar takes the color of the agent it went to. -->
+        <DataTemplate DataType="{x:Type vm:UserItem}">
+            <Border Style="{StaticResource AgentBar}" Background="{StaticResource PanelBrush}" Padding="14,10" Margin="0,16,0,10">
+                <TextBox Style="{StaticResource PlainText}" Text="{Binding Text, Mode=OneWay}" />
+            </Border>
+        </DataTemplate>
+
+        <DataTemplate DataType="{x:Type vm:AssistantItem}">
+            <c:MarkdownBox Markdown="{Binding Text, Mode=OneWay}" Margin="17,4,0,8" Foreground="{StaticResource TextBrush}"
+                           SelectionBrush="{StaticResource BuildBrush}" />
+        </DataTemplate>
+
+        <DataTemplate DataType="{x:Type vm:ReasoningItem}">
+            <StackPanel Margin="17,2,0,6">
+                <Button Style="{StaticResource Link}" Command="{Binding ToggleCommand}" HorizontalAlignment="Left">
+                    <TextBlock Text="{Binding Header}" Foreground="{StaticResource MutedBrush}" FontStyle="Italic" />
+                </Button>
+                <Border BorderBrush="{StaticResource BorderBrush}" BorderThickness="1,0,0,0" Padding="10,0,0,0" Margin="2,4,0,0"
+                        Visibility="{Binding IsExpanded, Converter={StaticResource Vis}}">
+                    <TextBox Style="{StaticResource PlainText}" Text="{Binding Text, Mode=OneWay}" Foreground="{StaticResource MutedBrush}" FontStyle="Italic" />
+                </Border>
+            </StackPanel>
+        </DataTemplate>
+
+        <!-- A tool call: icon and label, the first line of its result (click for all of it), and the diff of an edit. -->
+        <DataTemplate DataType="{x:Type vm:ToolItem}">
+            <StackPanel Margin="17,1,0,1">
+                <Button Style="{StaticResource Link}" Command="{Binding ToggleCommand}" Padding="0,1" HorizontalContentAlignment="Stretch">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="20" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition />
+                            <RowDefinition />
+                        </Grid.RowDefinitions>
+                        <TextBlock x:Name="Icon" Text="{Binding Icon}" Foreground="{StaticResource MutedBrush}" />
+                        <TextBlock Grid.Column="1" Text="{Binding Summary}" TextTrimming="CharacterEllipsis" />
+                        <TextBlock x:Name="Hint" Grid.Row="1" Grid.Column="1" Text="{Binding ResultHint}" Foreground="{StaticResource MutedBrush}"
+                                   TextTrimming="CharacterEllipsis" Visibility="{Binding HasOutput, Converter={StaticResource Vis}}" />
+                    </Grid>
+                </Button>
+                <Border Background="{StaticResource PanelBrush}" Padding="0,6" Margin="20,4,0,6" Visibility="{Binding HasDiff, Converter={StaticResource Vis}}">
+                    <ItemsControl ItemsSource="{Binding Diff}" ItemTemplate="{StaticResource DiffRow}" Focusable="False" />
+                </Border>
+                <Border Background="{StaticResource PanelBrush}" Padding="12,8" Margin="20,4,0,6" MaxHeight="420"
+                        Visibility="{Binding IsExpanded, Converter={StaticResource Vis}}">
+                    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                        <TextBox Style="{StaticResource PlainText}" Text="{Binding Output, Mode=OneWay}" Foreground="{StaticResource MutedBrush}" />
+                    </ScrollViewer>
+                </Border>
+            </StackPanel>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding IsRunning}" Value="True">
+                    <Setter TargetName="Icon" Property="Foreground" Value="{StaticResource PrimaryBrush}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding IsError}" Value="True">
+                    <Setter TargetName="Icon" Property="Foreground" Value="{StaticResource ErrorBrush}" />
+                    <Setter TargetName="Hint" Property="Foreground" Value="{StaticResource ErrorBrush}" />
+                </DataTrigger>
+            </DataTemplate.Triggers>
+        </DataTemplate>
+
+        <DataTemplate DataType="{x:Type vm:NoticeItem}">
+            <Border x:Name="Box" BorderThickness="3,0,0,0" BorderBrush="{StaticResource BorderBrush}" Background="{StaticResource PanelBrush}"
+                    Padding="14,8" Margin="0,6">
+                <TextBox x:Name="Message" Style="{StaticResource PlainText}" Text="{Binding Text, Mode=OneWay}" Foreground="{StaticResource MutedBrush}" />
+            </Border>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding Level}" Value="Warning">
+                    <Setter TargetName="Box" Property="BorderBrush" Value="{StaticResource WarningBrush}" />
+                    <Setter TargetName="Message" Property="Foreground" Value="{StaticResource WarningBrush}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Level}" Value="Error">
+                    <Setter TargetName="Box" Property="BorderBrush" Value="{StaticResource ErrorBrush}" />
+                    <Setter TargetName="Message" Property="Foreground" Value="{StaticResource ErrorBrush}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Level}" Value="Success">
+                    <Setter TargetName="Box" Property="BorderBrush" Value="{StaticResource SuccessBrush}" />
+                    <Setter TargetName="Message" Property="Foreground" Value="{StaticResource TextBrush}" />
+                </DataTrigger>
+            </DataTemplate.Triggers>
+        </DataTemplate>
+
+        <!-- An approval request; once answered it shrinks to one line. Keys are handled in MainWindow.OnPreviewKeyDown. -->
+        <DataTemplate DataType="{x:Type vm:PermissionItem}">
+            <Grid Margin="0,8">
+                <Border BorderThickness="3,0,0,0" BorderBrush="{StaticResource WarningBrush}" Background="{StaticResource PanelBrush}" Padding="14,10"
+                        Visibility="{Binding IsPending, Converter={StaticResource Vis}}">
+                    <StackPanel>
+                        <TextBlock>
+                            <Run Text="△ " Foreground="{StaticResource WarningBrush}" /><Run Text="Permission required" FontWeight="Bold" />
+                        </TextBlock>
+                        <TextBlock Text="{Binding Title}" Margin="0,6,0,0" TextWrapping="Wrap" />
+                        <Border Background="{StaticResource BgBrush}" Padding="0,6" Margin="0,8,0,0" MaxHeight="420"
+                                Visibility="{Binding HasDiff, Converter={StaticResource Vis}}">
+                            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                                <ItemsControl ItemsSource="{Binding Diff}" ItemTemplate="{StaticResource DiffRow}" Focusable="False" />
+                            </ScrollViewer>
+                        </Border>
+                        <WrapPanel Margin="0,10,0,0">
+                            <Button Style="{StaticResource Chip}" Command="{Binding AllowCommand}" Loaded="PermissionButton_Loaded" Margin="0,0,8,4">
+                                <TextBlock><Run Text="Allow once" /><Run Text="  enter" Foreground="{StaticResource MutedBrush}" /></TextBlock>
+                            </Button>
+                            <Button Style="{StaticResource Chip}" Command="{Binding AlwaysCommand}" Margin="0,0,8,4">
+                                <TextBlock><Run Text="{Binding AlwaysLabel, Mode=OneWay}" /><Run Text="  a" Foreground="{StaticResource MutedBrush}" /></TextBlock>
+                            </Button>
+                            <Button Style="{StaticResource Chip}" Command="{Binding RejectCommand}" Margin="0,0,12,4">
+                                <TextBlock><Run Text="Reject" /><Run Text="  esc" Foreground="{StaticResource MutedBrush}" /></TextBlock>
+                            </Button>
+                            <Border Background="{StaticResource ElementBrush}" Padding="8,4" Width="320" Margin="0,0,0,4"
+                                    Visibility="{Binding CanExplain, Converter={StaticResource Vis}}">
+                                <Grid>
+                                    <TextBox Style="{StaticResource InputBox}" Text="{Binding Feedback, UpdateSourceTrigger=PropertyChanged}" Tag="reason" />
+                                    <TextBlock Text="why not? (optional, sent with reject)" Foreground="{StaticResource MutedBrush}" IsHitTestVisible="False"
+                                               Visibility="{Binding Feedback, Converter={StaticResource Vis}, ConverterParameter=not}" />
+                                </Grid>
+                            </Border>
+                        </WrapPanel>
+                    </StackPanel>
+                </Border>
+                <TextBlock x:Name="Result" Text="{Binding ResultText}" Foreground="{StaticResource MutedBrush}" Margin="17,0,0,0" TextWrapping="Wrap"
+                           Visibility="{Binding IsPending, Converter={StaticResource Vis}, ConverterParameter=not}" />
+            </Grid>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding State}" Value="Rejected">
+                    <Setter TargetName="Result" Property="Foreground" Value="{StaticResource ErrorBrush}" />
+                </DataTrigger>
+            </DataTemplate.Triggers>
+        </DataTemplate>
+
+        <DataTemplate DataType="{x:Type vm:FooterItem}">
+            <StackPanel Orientation="Horizontal" Margin="17,4,0,14">
+                <TextBlock Text="▣ " Style="{StaticResource AgentText}" />
+                <TextBlock x:Name="Text" Text="{Binding Text}" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" />
+            </StackPanel>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding IsProblem}" Value="True">
+                    <Setter TargetName="Text" Property="Foreground" Value="{StaticResource WarningBrush}" />
+                </DataTrigger>
+            </DataTemplate.Triggers>
+        </DataTemplate>
+
+        <DataTemplate DataType="{x:Type vm:DiffItem}">
+            <StackPanel Margin="17,6,0,6">
+                <TextBlock>
+                    <Run Text="← " Foreground="{StaticResource MutedBrush}" /><Run Text="{Binding Path, Mode=OneWay}" /><Run Text="  " /><Run Text="{Binding Stats, Mode=OneWay}" Foreground="{StaticResource MutedBrush}" />
+                </TextBlock>
+                <Border Background="{StaticResource PanelBrush}" Padding="0,6" Margin="20,4,0,0">
+                    <ItemsControl ItemsSource="{Binding Diff}" ItemTemplate="{StaticResource DiffRow}" Focusable="False" />
+                </Border>
+            </StackPanel>
+        </DataTemplate>
+
+        <!-- A clickable line of the home view: title on the left, detail on the right. -->
+        <DataTemplate x:Key="LinkRow" DataType="{x:Type vm:LinkEntry}">
+            <Button Style="{StaticResource Link}" Command="{Binding OpenCommand}" Padding="8,4" HorizontalContentAlignment="Stretch" ToolTip="{Binding Detail}">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis" />
+                    <TextBlock Grid.Column="1" Text="{Binding Detail}" Foreground="{StaticResource MutedBrush}" Margin="16,0,0,0" MaxWidth="320"
+                               TextTrimming="CharacterEllipsis" />
+                </Grid>
+            </Button>
+        </DataTemplate>
+    </Window.Resources>
+
+    <Grid>
+        <!-- ctrl+= / ctrl+- / ctrl+0 and ctrl+wheel: everything scales, as in a browser. -->
+        <Grid.LayoutTransform>
+            <ScaleTransform ScaleX="{Binding Zoom}" ScaleY="{Binding Zoom}" />
+        </Grid.LayoutTransform>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*" />
+            <ColumnDefinition Width="Auto" />
+        </Grid.ColumnDefinitions>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <!-- Conversation and prompt -->
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+
+            <ScrollViewer x:Name="FeedScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False"
+                          ScrollChanged="FeedScroll_ScrollChanged" PreviewMouseWheel="FeedScroll_PreviewMouseWheel">
+                <StackPanel Margin="28,8,28,12">
+                    <!-- Home: shown until the first request of a session. -->
+                    <StackPanel Visibility="{Binding IsHome, Converter={StaticResource Vis}}" Margin="0,56,0,24" HorizontalAlignment="Center" Width="620">
+                        <TextBlock HorizontalAlignment="Center" FontSize="44" FontWeight="Bold">
+                            <Run Text="nexa" Foreground="{StaticResource MutedBrush}" /><Run Text="coder" />
+                        </TextBlock>
+                        <TextBlock Text="{Binding VersionText}" HorizontalAlignment="Center" Foreground="{StaticResource MutedBrush}" Margin="0,2,0,30" />
+
+                        <StackPanel Visibility="{Binding HasFolder, Converter={StaticResource Vis}}">
+                            <TextBlock Text="{Binding FolderName}" HorizontalAlignment="Center" FontWeight="Bold" />
+                            <TextBlock Text="{Binding Root}" HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" Foreground="{StaticResource MutedBrush}" Margin="0,2,0,0" />
+                            <TextBlock Text="Recent sessions" Style="{StaticResource SectionTitle}" Margin="8,26,0,6"
+                                       Visibility="{Binding RecentSessions.Count, Converter={StaticResource Vis}}" />
+                            <ItemsControl ItemsSource="{Binding RecentSessions}" ItemTemplate="{StaticResource LinkRow}" Focusable="False" />
+                        </StackPanel>
+
+                        <StackPanel Visibility="{Binding HasFolder, Converter={StaticResource Vis}, ConverterParameter=not}">
+                            <Button Style="{StaticResource Chip}" Command="{Binding OpenFolderCommand}" HorizontalAlignment="Center" Padding="18,8">
+                                <TextBlock><Run Text="Open a project folder" /><Run Text="  ctrl+o" Foreground="{StaticResource MutedBrush}" /></TextBlock>
+                            </Button>
+                            <TextBlock Text="Recent folders" Style="{StaticResource SectionTitle}" Margin="8,26,0,6"
+                                       Visibility="{Binding RecentFolders.Count, Converter={StaticResource Vis}}" />
+                            <ItemsControl ItemsSource="{Binding RecentFolders}" ItemTemplate="{StaticResource LinkRow}" Focusable="False" />
+                        </StackPanel>
+
+                        <TextBlock Foreground="{StaticResource MutedBrush}" Margin="0,30,0,0" HorizontalAlignment="Center" TextAlignment="Center" LineHeight="20">
+                            <Run Text="enter send · shift+enter new line · tab Build/Plan · esc stop" /><LineBreak />
+                            <Run Text="ctrl+p commands · ctrl+l sessions · / commands in the prompt" />
+                        </TextBlock>
+                    </StackPanel>
+
+                    <ItemsControl ItemsSource="{Binding Feed.Items}" Focusable="False" />
+                </StackPanel>
+            </ScrollViewer>
+
+            <StackPanel Grid.Row="1" Margin="28,0,28,6">
+                <!-- Commands matching what is typed after '/' -->
+                <Border Background="{StaticResource ElementBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" Margin="0,0,0,4" Padding="0,4"
+                        Visibility="{Binding Suggestions.Count, Converter={StaticResource Vis}}">
+                    <ListBox x:Name="SuggestionList" Style="{StaticResource PlainList}" ItemsSource="{Binding Suggestions}"
+                             SelectedItem="{Binding SelectedSuggestion}" MaxHeight="280" Focusable="False"
+                             PreviewMouseLeftButtonUp="SuggestionList_Click" SelectionChanged="List_SelectionChanged">
+                        <ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="190" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="{Binding Usage}" />
+                                    <TextBlock Grid.Column="1" Text="{Binding Description}" Foreground="{StaticResource MutedBrush}" TextTrimming="CharacterEllipsis" />
+                                </Grid>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                </Border>
+
+                <!-- Requests typed while the agent works: sent one by one when it finishes. -->
+                <Border Background="{StaticResource ElementBrush}" Padding="12,6" Margin="0,0,0,4"
+                        Visibility="{Binding HasQueue, Converter={StaticResource Vis}}">
+                    <DockPanel>
+                        <Button DockPanel.Dock="Right" Style="{StaticResource Link}" Command="{Binding EditQueueCommand}" Margin="12,0,0,0"
+                                ToolTip="Take the queued requests back into the prompt">
+                            <TextBlock Text="edit" Foreground="{StaticResource PrimaryBrush}" />
+                        </Button>
+                        <TextBlock TextTrimming="CharacterEllipsis">
+                            <Run Text="queued " Foreground="{StaticResource WarningBrush}" /><Run Text="{Binding QueuedText, Mode=OneWay}" /><Run Text="  sent when the agent finishes" Foreground="{StaticResource MutedBrush}" />
+                        </TextBlock>
+                    </DockPanel>
+                </Border>
+
+                <!-- Runs along the top of the prompt while the agent works. -->
+                <Canvas x:Name="BusyTrack" Height="2" ClipToBounds="True">
+                    <Rectangle x:Name="BusyBar" Width="180" Height="2" Fill="{StaticResource PrimaryBrush}" Visibility="Hidden">
+                        <Rectangle.RenderTransform>
+                            <TranslateTransform x:Name="BusyShift" X="-180" />
+                        </Rectangle.RenderTransform>
+                    </Rectangle>
+                </Canvas>
+
+                <Border Style="{StaticResource AgentBar}" Background="{StaticResource PanelBrush}" Padding="14,10,14,8">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <Grid>
+                            <TextBox x:Name="PromptBox" Style="{StaticResource InputBox}" Text="{Binding Prompt, UpdateSourceTrigger=PropertyChanged}"
+                                     AcceptsReturn="True" TextWrapping="Wrap" MinHeight="40" MaxHeight="260" VerticalContentAlignment="Top"
+                                     PreviewKeyDown="PromptBox_PreviewKeyDown" />
+                            <TextBlock Text="{Binding PromptPlaceholder}" Foreground="{StaticResource MutedBrush}" IsHitTestVisible="False"
+                                       TextTrimming="CharacterEllipsis" Visibility="{Binding Prompt, Converter={StaticResource Vis}, ConverterParameter=not}" />
+                        </Grid>
+                        <DockPanel Grid.Row="1" Margin="0,8,0,0">
+                            <TextBlock DockPanel.Dock="Right" Foreground="{StaticResource MutedBrush}" Margin="16,0,0,0" Visibility="{Binding IsBusy, Converter={StaticResource Vis}}">
+                                <Run Text="{Binding BusyStatus, Mode=OneWay}" Foreground="{StaticResource PrimaryBrush}" /><Run Text="  esc " /><Run Text="stop" />
+                            </TextBlock>
+                            <TextBlock DockPanel.Dock="Right" Foreground="{StaticResource MutedBrush}" Margin="16,0,0,0" Visibility="{Binding IsBusy, Converter={StaticResource Vis}, ConverterParameter=not}">
+                                <Run Text="tab " /><Run Text="agents" Foreground="{StaticResource TextBrush}" /><Run Text="   ctrl+p " /><Run Text="commands" Foreground="{StaticResource TextBrush}" />
+                            </TextBlock>
+                            <TextBlock DockPanel.Dock="Left" Text="{Binding AgentName}" Style="{StaticResource AgentText}" FontWeight="Bold" />
+                            <!-- Fills what is left; trimmed rather than running under the keys on the right. -->
+                            <TextBlock Foreground="{StaticResource MutedBrush}" TextTrimming="CharacterEllipsis" Visibility="{Binding ModelName, Converter={StaticResource Vis}}">
+                                <Run Text="  " /><Run Text="{Binding ModelName, Mode=OneWay}" Foreground="{StaticResource TextBrush}" /><Run Text="  " /><Run Text="{Binding ServerUrl, Mode=OneWay}" />
+                            </TextBlock>
+                        </DockPanel>
+                    </Grid>
+                </Border>
+            </StackPanel>
+        </Grid>
+
+        <!-- Sidebar: session, context, agent, MCP, changed files, settings -->
+        <Border Grid.Column="1" Width="310" Background="{StaticResource PanelBrush}" Visibility="{Binding SidebarVisible, Converter={StaticResource Vis}}">
+            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+                <StackPanel Margin="20,16,20,16">
+                    <StackPanel Visibility="{Binding SessionId, Converter={StaticResource Vis}}">
+                        <TextBlock Text="{Binding SessionTitle}" FontWeight="Bold" TextWrapping="Wrap" />
+                        <TextBlock Text="{Binding SessionId}" Foreground="{StaticResource MutedBrush}" Margin="0,2,0,0" />
+
+                        <TextBlock Text="Context" Style="{StaticResource SectionTitle}" />
+                        <TextBlock Text="{Binding ContextText}" />
+                        <Grid Height="4" Margin="0,6,0,6">
+                            <ProgressBar Value="{Binding ContextPercent, Mode=OneWay}" Maximum="100" Height="4" BorderThickness="0"
+                                         Background="{StaticResource ElementBrush}" Foreground="{StaticResource PrimaryBrush}" />
+                        </Grid>
+                        <TextBlock Text="{Binding ContextPercentText}" Foreground="{StaticResource MutedBrush}" />
+                        <TextBlock Text="{Binding TotalTokensText}" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap"
+                                   Visibility="{Binding TotalTokensText, Converter={StaticResource Vis}}" />
+
+                        <TextBlock Text="Agent" Style="{StaticResource SectionTitle}" />
+                        <TextBlock>
+                            <Run Text="{Binding AgentName, Mode=OneWay}" FontWeight="Bold" /><Run Text="   tab to switch" Foreground="{StaticResource MutedBrush}" />
+                        </TextBlock>
+                        <TextBlock Text="{Binding ModelName}" Margin="0,4,0,0" TextWrapping="Wrap" />
+                        <TextBlock Text="{Binding ServerUrl}" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" />
+                        <!-- What GET /models said when the folder was opened. -->
+                        <DockPanel Margin="0,4,0,0" Visibility="{Binding ServerText, Converter={StaticResource Vis}}">
+                            <Ellipse Width="7" Height="7" VerticalAlignment="Top" Margin="0,5,8,0">
+                                <Ellipse.Style>
+                                    <Style TargetType="Ellipse">
+                                        <Setter Property="Fill" Value="{StaticResource MutedBrush}" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding Server}" Value="Connected">
+                                                <Setter Property="Fill" Value="{StaticResource SuccessBrush}" />
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding Server}" Value="ModelMissing">
+                                                <Setter Property="Fill" Value="{StaticResource WarningBrush}" />
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding Server}" Value="Unreachable">
+                                                <Setter Property="Fill" Value="{StaticResource ErrorBrush}" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </Ellipse.Style>
+                            </Ellipse>
+                            <TextBlock Text="{Binding ServerText}" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" />
+                        </DockPanel>
+                        <Button Style="{StaticResource Link}" Command="{Binding ModelCommand}" Margin="0,4,0,0" HorizontalAlignment="Left">
+                            <TextBlock><Run Text="Change model" Foreground="{StaticResource PrimaryBrush}" /><Run Text="  /model" Foreground="{StaticResource MutedBrush}" /></TextBlock>
+                        </Button>
+                        <CheckBox Style="{StaticResource Toggle}" IsChecked="{Binding AutoApprove}" Margin="0,10,0,0" Content="Auto-approve"
+                                  ToolTip="On: edits and commands run without asking (deny rules still apply). Off: each one asks first." />
+                    </StackPanel>
+
+                    <TextBlock Text="MCP" Style="{StaticResource SectionTitle}" Visibility="{Binding McpServers.Count, Converter={StaticResource Vis}}" />
+                    <ItemsControl ItemsSource="{Binding McpServers}" Focusable="False">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate DataType="{x:Type vm:McpEntry}">
+                                <StackPanel Margin="0,2">
+                                    <StackPanel Orientation="Horizontal">
+                                        <Ellipse x:Name="Dot" Width="7" Height="7" Fill="{StaticResource MutedBrush}" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                        <TextBlock Text="{Binding Name}" />
+                                        <TextBlock Text="{Binding State}" Foreground="{StaticResource MutedBrush}" Margin="8,0,0,0" />
+                                    </StackPanel>
+                                    <TextBlock Text="{Binding Detail}" Foreground="{StaticResource MutedBrush}" Margin="15,0,0,0" TextWrapping="Wrap" />
+                                </StackPanel>
+                                <DataTemplate.Triggers>
+                                    <DataTrigger Binding="{Binding IsConnected}" Value="True">
+                                        <Setter TargetName="Dot" Property="Fill" Value="{StaticResource SuccessBrush}" />
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding IsProblem}" Value="True">
+                                        <Setter TargetName="Dot" Property="Fill" Value="{StaticResource ErrorBrush}" />
+                                    </DataTrigger>
+                                </DataTemplate.Triggers>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+
+                    <StackPanel Visibility="{Binding SessionId, Converter={StaticResource Vis}}">
+                        <TextBlock Text="Modified Files" Style="{StaticResource SectionTitle}" />
+                        <TextBlock Text="None yet" Foreground="{StaticResource MutedBrush}"
+                                   Visibility="{Binding ChangedFiles.Count, Converter={StaticResource Vis}, ConverterParameter=not}" />
+                        <ItemsControl ItemsSource="{Binding ChangedFiles}" Focusable="False">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate DataType="{x:Type vm:ChangedFileEntry}">
+                                    <Button Style="{StaticResource Link}" Command="{Binding ShowCommand}" Padding="0,2" HorizontalContentAlignment="Stretch"
+                                            ToolTip="{Binding Path}">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Text="{Binding Path}" TextTrimming="CharacterEllipsis" />
+                                            <TextBlock Grid.Column="1" Text="{Binding Added}" Foreground="{StaticResource SuccessBrush}" Margin="8,0,0,0" />
+                                            <TextBlock Grid.Column="2" Text="{Binding Removed}" Foreground="{StaticResource ErrorBrush}" Margin="6,0,0,0" />
+                                        </Grid>
+                                    </Button>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
+
+                    <TextBlock Text="Settings" Style="{StaticResource SectionTitle}" />
+                    <TextBlock Text="{Binding ConfigSources}" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" FontSize="11"
+                               Visibility="{Binding ConfigSources, Converter={StaticResource Vis}}" />
+                    <Button Style="{StaticResource Link}" Command="{Binding SettingsCommand}" Margin="0,6,0,0" HorizontalAlignment="Left">
+                        <TextBlock Text="Edit nexacoder.json" Foreground="{StaticResource PrimaryBrush}" />
+                    </Button>
+                    <Button Style="{StaticResource Link}" Command="{Binding OpenFolderCommand}" Margin="0,4,0,0" HorizontalAlignment="Left">
+                        <TextBlock><Run Text="Open another folder" Foreground="{StaticResource PrimaryBrush}" /><Run Text="  ctrl+o" Foreground="{StaticResource MutedBrush}" /></TextBlock>
+                    </Button>
+                </StackPanel>
+            </ScrollViewer>
+        </Border>
+
+        <!-- Status bar -->
+        <Grid Grid.Row="1" Grid.ColumnSpan="2" Margin="28,3,20,5">
+            <TextBlock Foreground="{StaticResource MutedBrush}" TextTrimming="CharacterEllipsis" Margin="0,0,180,0">
+                <Run Text="{Binding Root, Mode=OneWay}" /><Run Text="{Binding BranchText, Mode=OneWay}" Foreground="{StaticResource PrimaryBrush}" />
+            </TextBlock>
+            <TextBlock Text="{Binding VersionText}" Foreground="{StaticResource MutedBrush}" HorizontalAlignment="Right" />
+        </Grid>
+
+        <!-- Command palette, sessions, recent folders -->
+        <Grid x:Name="Overlay" Grid.RowSpan="2" Grid.ColumnSpan="2" Background="{StaticResource OverlayBrush}"
+              Visibility="{Binding Picker, Converter={StaticResource Vis}}" MouseLeftButtonDown="Overlay_MouseDown">
+            <Border DataContext="{Binding Picker}" Width="640" MaxHeight="540" VerticalAlignment="Top" Margin="0,90,0,0"
+                    Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" Padding="0,14,0,10"
+                    MouseLeftButtonDown="Dialog_MouseDown">
+                <DockPanel>
+                    <Grid DockPanel.Dock="Top" Margin="16,0,16,10">
+                        <TextBlock Text="{Binding Title}" FontWeight="Bold" />
+                        <TextBlock Text="esc" Foreground="{StaticResource MutedBrush}" HorizontalAlignment="Right" />
+                    </Grid>
+                    <Grid DockPanel.Dock="Top" Margin="16,0,16,10">
+                        <TextBox x:Name="PickerSearch" Style="{StaticResource InputBox}" Text="{Binding Query, UpdateSourceTrigger=PropertyChanged}"
+                                 PreviewKeyDown="PickerSearch_PreviewKeyDown" />
+                        <TextBlock Text="{Binding Placeholder}" Foreground="{StaticResource MutedBrush}" IsHitTestVisible="False"
+                                   Visibility="{Binding Query, Converter={StaticResource Vis}, ConverterParameter=not}" />
+                    </Grid>
+                    <TextBlock DockPanel.Dock="Top" Text="No matches" Foreground="{StaticResource MutedBrush}" Margin="16,0,16,6"
+                               Visibility="{Binding IsEmpty, Converter={StaticResource Vis}}" />
+                    <ListBox x:Name="PickerList" Style="{StaticResource PlainList}" ItemsSource="{Binding Visible}" SelectedItem="{Binding Selected}"
+                             Focusable="False" PreviewMouseLeftButtonUp="PickerList_Click" SelectionChanged="List_SelectionChanged">
+                        <ListBox.ItemTemplate>
+                            <DataTemplate DataType="{x:Type vm:PickerEntry}">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel>
+                                        <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis" />
+                                        <TextBlock Text="{Binding Detail}" Foreground="{StaticResource MutedBrush}" TextTrimming="CharacterEllipsis"
+                                                   Visibility="{Binding Detail, Converter={StaticResource Vis}}" />
+                                    </StackPanel>
+                                    <TextBlock Grid.Column="1" Text="{Binding Hint}" Foreground="{StaticResource MutedBrush}" Margin="16,0,0,0" VerticalAlignment="Top" />
+                                </Grid>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                </DockPanel>
+            </Border>
+        </Grid>
+    </Grid>
+</Window>
