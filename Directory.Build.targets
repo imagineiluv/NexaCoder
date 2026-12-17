@@ -1,0 +1,12 @@
+<Project>
+  <!--
+    SatelliteResourceLanguages works only in SDK-style projects: classic projects copy the resource folders of Roslyn
+    (cs, de, ..., ko, ...). Leave them out, so compiler diagnostics reach the model in English on any Windows language.
+  -->
+  <Target Name="NexaCoderRemoveSatelliteAssemblies" AfterTargets="ResolveAssemblyReferences">
+    <ItemGroup>
+      <ReferenceCopyLocalPaths Remove="@(ReferenceCopyLocalPaths)"
+                               Condition="'%(ReferenceCopyLocalPaths.DestinationSubDirectory)' != '' and $([System.String]::Copy('%(ReferenceCopyLocalPaths.Filename)').EndsWith('.resources'))" />
+    </ItemGroup>
+  </Target>
+</Project>

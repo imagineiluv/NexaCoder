@@ -1,12 +1,63 @@
-<Project Sdk="Microsoft.NET.Sdk">
+<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="15.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <Import Project="$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props" Condition="Exists('$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props')" />
   <PropertyGroup>
+    <Configuration Condition=" '$(Configuration)' == '' ">Debug</Configuration>
+    <Platform Condition=" '$(Platform)' == '' ">AnyCPU</Platform>
+    <ProjectGuid>{40A99FFD-B737-416E-9AC2-D904341EBC53}</ProjectGuid>
     <OutputType>Exe</OutputType>
-    <AssemblyName>nexacoder</AssemblyName>
     <RootNamespace>NexaCoder.Cli</RootNamespace>
+    <AssemblyName>nexacoder</AssemblyName>
+    <TargetFrameworkVersion>v4.8</TargetFrameworkVersion>
+  </PropertyGroup>
+  <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Debug|AnyCPU' ">
+    <DebugSymbols>true</DebugSymbols>
+    <DebugType>portable</DebugType>
+    <Optimize>false</Optimize>
+    <OutputPath>bin\Debug\</OutputPath>
+    <DefineConstants>DEBUG;TRACE</DefineConstants>
+  </PropertyGroup>
+  <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Release|AnyCPU' ">
+    <DebugSymbols>true</DebugSymbols>
+    <DebugType>portable</DebugType>
+    <Optimize>true</Optimize>
+    <OutputPath>bin\Release\</OutputPath>
+    <DefineConstants>TRACE</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="..\NexaCoder.Core\NexaCoder.Core.csproj" />
-    <ProjectReference Include="..\NexaCoder.Tools\NexaCoder.Tools.csproj" />
+    <Reference Include="System" />
+    <Reference Include="System.Core" />
     <Reference Include="System.Net.Http" />
+    <Reference Include="System.Xml" />
+    <Reference Include="System.Xml.Linq" />
   </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\NexaCoder.Core\NexaCoder.Core.csproj">
+      <Project>{C1A6F70C-DF4E-4D1C-A55C-B9E70954500A}</Project>
+      <Name>NexaCoder.Core</Name>
+    </ProjectReference>
+    <ProjectReference Include="..\NexaCoder.Tools\NexaCoder.Tools.csproj">
+      <Project>{64D977A8-D361-446B-99D8-AE88DF17C6DA}</Project>
+      <Name>NexaCoder.Tools</Name>
+    </ProjectReference>
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="App.config" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="..\SharedAssemblyInfo.cs">
+      <Link>Properties\SharedAssemblyInfo.cs</Link>
+    </Compile>
+    <Compile Include="AppHost.cs" />
+    <Compile Include="CheckCommand.cs" />
+    <Compile Include="CliOptions.cs" />
+    <Compile Include="CodeCommands.cs" />
+    <Compile Include="ConsoleUi.cs" />
+    <Compile Include="Diagnostics.cs" />
+    <Compile Include="EvalRunner.cs" />
+    <Compile Include="McpCommands.cs" />
+    <Compile Include="Program.cs" />
+    <Compile Include="Properties\AssemblyInfo.cs" />
+  </ItemGroup>
+  <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
 </Project>

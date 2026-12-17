@@ -1,8 +1,52 @@
-<Project Sdk="Microsoft.NET.Sdk">
+<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="15.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <Import Project="$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props" Condition="Exists('$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props')" />
   <PropertyGroup>
-    <IsPackable>false</IsPackable>
-    <IsTestProject>true</IsTestProject>
+    <Configuration Condition=" '$(Configuration)' == '' ">Debug</Configuration>
+    <Platform Condition=" '$(Platform)' == '' ">AnyCPU</Platform>
+    <ProjectGuid>{12B01B74-89E3-45F6-A7FE-134C5EB93C34}</ProjectGuid>
+    <OutputType>Library</OutputType>
+    <RootNamespace>NexaCoder.Tests</RootNamespace>
+    <AssemblyName>NexaCoder.Tests</AssemblyName>
+    <TargetFrameworkVersion>v4.8</TargetFrameworkVersion>
+    <!-- A test library still gets a .dll.config with the binding redirects that System.Text.Json and Roslyn need. -->
+    <GenerateBindingRedirectsOutputType>true</GenerateBindingRedirectsOutputType>
   </PropertyGroup>
+  <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Debug|AnyCPU' ">
+    <DebugSymbols>true</DebugSymbols>
+    <DebugType>portable</DebugType>
+    <Optimize>false</Optimize>
+    <OutputPath>bin\Debug\</OutputPath>
+    <DefineConstants>DEBUG;TRACE</DefineConstants>
+  </PropertyGroup>
+  <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Release|AnyCPU' ">
+    <DebugSymbols>true</DebugSymbols>
+    <DebugType>portable</DebugType>
+    <Optimize>true</Optimize>
+    <OutputPath>bin\Release\</OutputPath>
+    <DefineConstants>TRACE</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="System" />
+    <Reference Include="System.Core" />
+    <Reference Include="System.Net.Http" />
+    <Reference Include="System.Xml" />
+    <Reference Include="System.Xml.Linq" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\NexaCoder.Core\NexaCoder.Core.csproj">
+      <Project>{C1A6F70C-DF4E-4D1C-A55C-B9E70954500A}</Project>
+      <Name>NexaCoder.Core</Name>
+    </ProjectReference>
+    <ProjectReference Include="..\..\src\NexaCoder.Tools\NexaCoder.Tools.csproj">
+      <Project>{64D977A8-D361-446B-99D8-AE88DF17C6DA}</Project>
+      <Name>NexaCoder.Tools</Name>
+    </ProjectReference>
+    <ProjectReference Include="..\..\src\NexaCoder.Cli\NexaCoder.Cli.csproj">
+      <Project>{40A99FFD-B737-416E-9AC2-D904341EBC53}</Project>
+      <Name>NexaCoder.Cli</Name>
+    </ProjectReference>
+  </ItemGroup>
   <ItemGroup>
     <!-- Versions that also run in the Visual Studio 2019 Test Explorer. -->
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="16.11.0" />
@@ -10,9 +54,23 @@
     <PackageReference Include="xunit.runner.visualstudio" Version="2.4.5" PrivateAssets="all" IncludeAssets="runtime; build; native; contentfiles; analyzers; buildtransitive" />
   </ItemGroup>
   <ItemGroup>
-    <ProjectReference Include="..\..\src\NexaCoder.Core\NexaCoder.Core.csproj" />
-    <ProjectReference Include="..\..\src\NexaCoder.Tools\NexaCoder.Tools.csproj" />
-    <ProjectReference Include="..\..\src\NexaCoder.Cli\NexaCoder.Cli.csproj" />
-    <Reference Include="System.Net.Http" />
+    <Compile Include="..\..\src\SharedAssemblyInfo.cs">
+      <Link>Properties\SharedAssemblyInfo.cs</Link>
+    </Compile>
+    <Compile Include="AgentTests.cs" />
+    <Compile Include="AutoCheckTests.cs" />
+    <Compile Include="BuildTests.cs" />
+    <Compile Include="CSharpToolTests.cs" />
+    <Compile Include="EditTests.cs" />
+    <Compile Include="EvalTaskTests.cs" />
+    <Compile Include="FileTests.cs" />
+    <Compile Include="LlmClientTests.cs" />
+    <Compile Include="McpTests.cs" />
+    <Compile Include="ProjectFileTests.cs" />
+    <Compile Include="SemanticTests.cs" />
+    <Compile Include="SessionTests.cs" />
+    <Compile Include="TestSupport.cs" />
+    <Compile Include="UndoTests.cs" />
   </ItemGroup>
+  <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
 </Project>

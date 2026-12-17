@@ -1,24 +1,32 @@
 <Project>
+  <!--
+    Classic (non-SDK) projects for .NET Framework 4.8 + C# 9.
+    Visual Studio 2019 (16.8 or later) and 2022+ open, build and test them with no .NET SDK installed: they need only the
+    .NET Framework 4.8 targeting pack (".NET desktop development" workload) and NuGet restore (PackageReference).
+    SDK-style projects (<Project Sdk="Microsoft.NET.Sdk">) would need a .NET 5 or older SDK in VS 2019, which cannot use
+    .NET 6+ SDKs and unloads such projects ("The SDK 'Microsoft.NET.Sdk' specified could not be found"). Keep them classic.
+    New .cs files must be listed in their .csproj (Visual Studio does that when you add a file there);
+    ProjectFileTests fails when a file is missing.
+    Do not use C# 10+ syntax (file-scoped namespaces, raw strings, collection expressions, primary constructors):
+    build.ps1 -Vs2019Check compiles with the VS 2019 compiler to catch it.
+  -->
   <PropertyGroup>
-    <!--
-      .NET Framework 4.8 + C# 9: the solution builds and can be edited in Visual Studio 2019 (16.8 or later),
-      Visual Studio 2022 and later, and with the dotnet CLI (SDK 5.0 or later).
-      .NET Framework 4.8 is part of Windows 10 (1903+) and Windows 11, so running NexaCoder needs no install.
-      Do not use C# 10+ syntax (file-scoped namespaces, raw strings, collection expressions, primary constructors):
-      build.ps1 -Vs2019Check compiles with the VS 2019 compiler to catch it.
-    -->
-    <TargetFramework>net48</TargetFramework>
     <LangVersion>9.0</LangVersion>
     <Nullable>enable</Nullable>
     <Deterministic>true</Deterministic>
-    <Version>0.1.0</Version>
-    <!-- Keep Roslyn's localized resource folders out of the output; diagnostics go to the model in English. -->
-    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <FileAlignment>512</FileAlignment>
+    <WarningLevel>4</WarningLevel>
+    <ErrorReport>prompt</ErrorReport>
+    <!-- 64-bit on 64-bit Windows: find_references keeps whole compilations in memory. -->
+    <Prefer32Bit>false</Prefer32Bit>
+    <!-- System.Text.Json and Roslyn need binding redirects on .NET Framework; the build writes them into the .config. -->
+    <AutoGenerateBindingRedirects>true</AutoGenerateBindingRedirects>
+    <RestoreProjectStyle>PackageReference</RestoreProjectStyle>
     <!-- Its generator needs a newer compiler than VS 2019 has, and NexaCoder does not use it. -->
     <DisableSystemTextJsonSourceGenerator>true</DisableSystemTextJsonSourceGenerator>
   </PropertyGroup>
 
-  <!-- dotnet build -p:Vs2019Compiler=true compiles with the C# compiler of Visual Studio 2019 16.11 (Roslyn 3.11). -->
+  <!-- -p:Vs2019Compiler=true compiles with the C# compiler of Visual Studio 2019 16.11 (Roslyn 3.11). -->
   <ItemGroup Condition="'$(Vs2019Compiler)' == 'true'">
     <PackageReference Include="Microsoft.Net.Compilers.Toolset" Version="3.11.0" PrivateAssets="all" />
   </ItemGroup>

@@ -42,18 +42,18 @@
 
 **Visual Studio**:
 - VS 2019 16.8 이상(16.11 권장)과 VS 2022 이상에서 `NexaCoder.sln`을 열면 빌드, 디버깅, 테스트 탐색기가 모두 동작합니다.
-- VS 2019 설치 관리자에서 ".NET 데스크톱 개발" 워크로드를 선택하세요. 이 워크로드에 .NET Framework 4.8 대상 팩이 포함됩니다.
-- VS 2019와 .NET 6 이상 SDK(예: VS 2022)가 같은 PC에 있으면 "requires at least version 17.0.0 of MSBuild" 오류가 날 수 있습니다. 이때는 솔루션 폴더에 아래 `global.json`을 두세요. VS 2019에 포함된 .NET 5 SDK를 쓰게 됩니다.
-  ```json
-  { "sdk": { "version": "5.0.100", "rollForward": "latestFeature" } }
-  ```
+- 설치 관리자에서 ".NET 데스크톱 개발" 워크로드를 선택하세요. .NET Framework 4.8 대상 팩, NuGet, 테스트 도구가 이 워크로드에 들어 있습니다.
+- .NET SDK는 필요 없습니다. 프로젝트 파일이 SDK 형식(`<Project Sdk="Microsoft.NET.Sdk">`)이 아닌 기존(클래식) 형식이라서, PC에 .NET SDK가 없거나 .NET 6 이상 SDK만 있어도 VS 2019가 프로젝트를 엽니다.
+  - SDK 형식으로 바꾸지 마세요. VS 2019는 .NET 6 이상 SDK를 쓰지 못해서 "The SDK 'Microsoft.NET.Sdk' specified could not be found" 오류를 내고 프로젝트를 언로드합니다.
 
-**dotnet CLI**: Visual Studio 없이 .NET SDK 5.0 이상만 있어도 빌드할 수 있습니다.
+**명령줄 빌드**: `build.ps1`은 vswhere로 Visual Studio(또는 Build Tools for Visual Studio)의 MSBuild를 찾아 빌드합니다. 이어서 vstest로 테스트하고 `.\dist`에 복사합니다.
 ```powershell
-.\build.ps1              # restore, build, test 후 .\dist 에 게시
+.\build.ps1              # restore, build, test 후 .\dist 에 복사
 .\build.ps1 -Vs2019Check # VS 2019 컴파일러(Roslyn 3.11)로 컴파일해서 C# 10 이상 문법이 섞였는지 검사
 .\build.ps1 -NoAudit     # 사내 NuGet 미러에서 NU1900 경고가 날 때
+.\build.ps1 -MSBuild "C:\...\MSBuild\Current\Bin\MSBuild.exe"   # 특정 MSBuild를 쓸 때
 ```
+- `dotnet build`로는 빌드되지 않습니다. 기존 형식 프로젝트의 NuGet 패키지 참조는 Visual Studio의 MSBuild만 처리합니다.
 
 **코드를 고칠 때**:
 - C# 9까지만 씁니다. 다음 문법은 VS 2019에서 컴파일되지 않습니다.
@@ -62,6 +62,9 @@
 - .NET Framework에는 `System.Index`와 `System.Range`가 없어서 `^1`과 `a..b`도 쓸 수 없습니다.
 - 빠진 API(`Math.Clamp`, `Path.GetRelativePath`, `string.Contains(char)` 등)는 `src/NexaCoder.Core/Compat.cs`에 있습니다.
 - `.editorconfig`가 C# 파일을 UTF-8(BOM)과 LF로 맞추고, 위 문법을 제안하지 않게 합니다.
+- 새 `.cs` 파일은 Visual Studio에서 추가하세요. 그러면 `.csproj`에 자동으로 등록됩니다.
+  - VS 밖에서 만든 파일은 `.csproj`에 `<Compile Include="파일.cs" />`를 직접 넣어야 컴파일됩니다.
+  - 빠뜨리면 `ProjectFileTests`가 실패해서 알려줍니다.
 
 **폐쇄망 NuGet**: 사내 미러에 아래 패키지가 있어야 합니다.
 - 실행
@@ -245,6 +248,7 @@ MSBuildWorkspace(Roslyn의 MSBuild 연동)는 쓰지 않았습니다. 별도 빌
 - `src/NexaCoder.Cli`: 콘솔 UI와 명령 (실행 파일 `nexacoder`)
 - `tests/NexaCoder.Tests`: xUnit 테스트
 - `evals/tasks`: 모델 평가용 작업
+- `Directory.Build.props`, `Directory.Build.targets`: 모든 프로젝트의 공통 설정(C# 9, 바인딩 리디렉션, Roslyn 언어 리소스 제외)
 
 ## 다음 단계
 1. 다른 언어(TypeScript 등)의 구문 인식
