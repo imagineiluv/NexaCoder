@@ -1,0 +1,16 @@
+{
+  // A question about the code: the answer is graded, and nothing may change.
+  "category": "understand",
+  "base": "shop",
+  "prompt": "고객 등급(Grade)은 언제, 어디서 바뀌나요? 등급이 바뀌는 조건(금액), 그 코드가 있는 파일과 메서드, 그 메서드가 어디서 호출되는지 알려 주세요. 코드는 고치지 마세요.",
+  "checks": [
+    { "type": "changedFiles", "allow": [] },
+    { "type": "responseMatches", "pattern": "Promote" },
+    { "type": "responseMatches", "pattern": "RecordPurchase" },
+    // Not \b: in .NET a Korean particle right after the name ("Pay에서") is a word character too.
+    { "type": "responseMatches", "pattern": "(?<![A-Za-z])Pay(?![A-Za-z])" },
+    { "type": "responseMatches", "pattern": "300[,.]?000|30\\s*만" },
+    { "type": "responseMatches", "pattern": "1[,.]?000[,.]?000|100\\s*만" }
+  ],
+  "referenceAnswer": "CustomerService.cs의 Promote에서 바뀝니다. RecordPurchase가 누적 금액(TotalSpent)을 더한 뒤 Promote를 부르고, RecordPurchase는 OrderService.Pay에서 호출됩니다. 누적 300,000원 이상이면 Basic에서 Silver, 1,000,000원 이상이면 Gold가 됩니다."
+}

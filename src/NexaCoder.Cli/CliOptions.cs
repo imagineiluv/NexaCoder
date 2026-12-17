@@ -23,6 +23,12 @@ namespace NexaCoder.Cli
         public int? MaxSteps { get; private set; }
         public string? Filter { get; private set; }
 
+        /// <summary>eval: how many times each task runs (the score uses the pass rate).</summary>
+        public int Repeat { get; private set; } = 1;
+
+        /// <summary>eval: check the tasks themselves (unsolved fails, solution passes) without a model.</summary>
+        public bool CheckTasks { get; private set; }
+
         /// <summary>-c: continue the most recently used session.</summary>
         public bool Continue { get; private set; }
 
@@ -50,6 +56,8 @@ namespace NexaCoder.Cli
                     case "--yes" or "-y": o.Yes = true; break;
                     case "--max-steps": o.MaxSteps = int.TryParse(Next(), out var n) && n > 0 ? n : throw new ArgumentException("--max-steps needs a positive number."); break;
                     case "--filter": o.Filter = Next(); break;
+                    case "--repeat": o.Repeat = int.TryParse(Next(), out var r) && r > 0 ? r : throw new ArgumentException("--repeat needs a positive number."); break;
+                    case "--check-tasks": o.CheckTasks = true; break;
                     case "--continue" or "-c": o.Continue = true; break;
                     case "--session" or "-s": o.SessionId = Next(); break;
                     case "--help" or "-h" or "/?": o.Command = "help"; commandSet = true; break;
@@ -84,7 +92,7 @@ Usage:
   nexacoder run [options] ""<task>""      run one task and exit (exit code 0 when it completes)
   nexacoder ping                        check the server: list models, send a short request
   nexacoder toolcheck                   check whether the model makes tool calls correctly
-  nexacoder eval [tasks-dir]            run the evaluation tasks (default: evals/tasks)
+  nexacoder eval [tasks-dir]            score the model on the evaluation tasks: build, tests, changed files (0-100)
   nexacoder check [project] [--test]    show how the build/test tools build this repository and run them once
   nexacoder sessions                    list the saved sessions of this repository
   nexacoder projects                    show how the C# projects compile in memory (for find_references)
@@ -104,6 +112,8 @@ Options:
   -y, --yes              approve every edit and command without asking (deny rules still apply)
       --max-steps <n>    tool-loop step limit
       --filter <text>    eval: only tasks whose name contains <text>; check --test: only matching tests
+      --repeat <n>       eval: run every task n times; the score uses the pass rate
+      --check-tasks      eval: check the tasks without a model (unsolved must fail, solution/ must pass)
       --test             check: run the tests instead of only building
 
 In a session: /help /plan /build /undo /redo /changes /diff /compact /new /sessions /resume /status /mcp /exit

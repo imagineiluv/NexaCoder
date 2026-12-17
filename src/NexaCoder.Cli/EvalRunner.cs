@@ -3,85 +3,289 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using NexaCoder.Core.Agent;
+using NexaCoder.Core.Build;
 using NexaCoder.Core.Config;
-using NexaCoder.Tools.CSharp;
+using NexaCoder.Core.Llm;
+using NexaCoder.Core.Tools;
 using NexaCoder.Tools.Hosting;
 
 namespace NexaCoder.Cli
 {
     /// <summary>
-    /// Runs evals/tasks/*: copies each task's repo/ folder to a temp directory, runs the agent on the prompt with
-    /// edits auto-approved, then checks the result. Use it to compare models, quantizations and settings.
+    /// "nexacoder eval": runs the agent on every task of evals/tasks in a fresh copy of the task's repository, with
+    /// edits auto-approved, grades the result (changed files, build, hidden tests, mutants) and prints a score from
+    /// 0 to 100: the mean pass rate over the tasks. Use it to compare models, quantizations and settings.
     /// </summary>
     internal static class EvalRunner
     {
         public static async Task<int> RunAsync(CliOptions options)
         {
             var root = CliHost.ResolveRoot(options);
-            var tasksDir = Path.GetFullPath(options.Arguments.FirstOrDefault() ?? Path.Combine(root, "evals", "tasks"));
-            if (!Directory.Exists(tasksDir)) throw new ArgumentException($"Tasks directory not found: {tasksDir}");
+            var tasksDir = FindTasksDir(options, root);
+            var tasks = EvalTask.LoadAll(tasksDir, options.Filter);
+            if (tasks.Count == 0) throw new ArgumentException($"No tasks (folders with task.json) in {tasksDir}" + (options.Filter is null ? "" : $" matching '{options.Filter}'"));
 
             var config = CliHost.LoadConfig(options, root);
             config.AutoApprove = true;
+            if (options.CheckTasks) return await CheckTasksAsync(tasks, config.Build);
 
-            var taskDirs = Directory.GetDirectories(tasksDir)
-                .Where(d => File.Exists(Path.Combine(d, "task.json")))
-                .Where(d => options.Filter is null || Path.GetFileName(d).Contains(options.Filter, StringComparison.OrdinalIgnoreCase))
-                .OrderBy(d => d, StringComparer.Ordinal)
-                .ToList();
-            if (taskDirs.Count == 0) throw new ArgumentException($"No tasks (folders with task.json) in {tasksDir}");
+            Console.WriteLine($"Model {config.Llm.Model} @ {config.Llm.BaseUrl}");
+            Console.WriteLine($"Tasks {tasks.Count} from {tasksDir}" + (options.Repeat > 1 ? $", {options.Repeat} runs each" : "") + "\n");
+            if (!await PreflightAsync(config, tasks)) return 2;
 
-            Console.WriteLine($"Model {config.Llm.Model} @ {config.Llm.BaseUrl}, {taskDirs.Count} task(s)\n");
-            var results = new JsonArray();
-            int passed = 0;
-            foreach (var dir in taskDirs)
+            var results = new List<TaskResult>();
+            foreach (var task in tasks)
             {
-                var name = Path.GetFileName(dir);
-                var task = JsonNode.Parse(File.ReadAllText(Path.Combine(dir, "task.json")), documentOptions: new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip })!.AsObject();
-                var work = Path.Combine(Path.GetTempPath(), "nexacoder-eval", $"{name}-{DateTime.Now:yyyyMMdd-HHmmss}");
-                CopyDirectory(Path.Combine(dir, "repo"), work);
+                var result = new TaskResult(task);
+                for (int i = 1; i <= options.Repeat; i++) result.Runs.Add(await RunOnceAsync(task, config, i, options.Repeat));
+                results.Add(result);
+            }
 
-                var taskConfig = JsonSerializer.Deserialize<NexaConfig>(JsonSerializer.Serialize(config, NexaConfig.JsonOptions), NexaConfig.JsonOptions)!;
-                if (task["maxSteps"] is JsonValue ms && ms.TryGetValue<int>(out var maxSteps)) taskConfig.Agent.MaxSteps = maxSteps;
-                if (task["verify"] is JsonValue verify && verify.TryGetValue<string>(out var verifyMode)) taskConfig.Build.Verify = verifyMode;
+            var (score, categories) = Score(results);
+            PrintSummary(results, score, categories);
+            WriteReport(tasksDir, config, options.Repeat, results, score, categories);
+            return results.All(r => r.Passed == r.Runs.Count) ? 0 : 1;
+        }
 
-                Console.WriteLine($"== {name}");
-                using var app = AppHost.Create(work, taskConfig, prompt: null);
-                var sw = Stopwatch.StartNew();
-                var run = await app.Agent.RunAsync(task["prompt"]!.ToString(), new EvalObserver(), CancellationToken.None);
-                sw.Stop();
+        /// <summary>The tasks folder: the argument, else evals/tasks in the repository, else evals/tasks next to nexacoder.exe.</summary>
+        static string FindTasksDir(CliOptions options, string root)
+        {
+            if (options.Arguments.FirstOrDefault() is { } given)
+            {
+                var full = Path.GetFullPath(given);
+                return Directory.Exists(full) ? full : throw new ArgumentException($"Tasks directory not found: {full}");
+            }
 
-                var failures = Check(task["checks"] as JsonArray, work, run.FinalText);
-                bool ok = failures.Count == 0 && run.Reason == AgentStopReason.Completed;
-                if (ok) passed++;
-                Console.ForegroundColor = ok ? ConsoleColor.Green : ConsoleColor.Red;
-                Console.WriteLine($"   {(ok ? "PASS" : "FAIL")}  {run.Steps} steps, {sw.Elapsed.TotalSeconds:0}s, stop: {run.Reason}");
-                Console.ResetColor();
-                foreach (var f in failures) Console.WriteLine("   - " + f);
-                Console.WriteLine($"   workdir: {work}");
+            var candidates = new[]
+            {
+                Path.Combine(root, "evals", "tasks"),
+                Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "evals", "tasks"),
+            };
+            return candidates.FirstOrDefault(Directory.Exists)
+                   ?? throw new ArgumentException("No evaluation tasks found. Looked in:\n  " + string.Join("\n  ", candidates));
+        }
 
-                results.Add(new JsonObject
+        static async Task<RunResult> RunOnceAsync(EvalTask task, NexaConfig config, int run, int repeat)
+        {
+            var work = NewWorkDir(task.Name + (repeat > 1 ? $"-{run}" : ""));
+            task.Prepare(work);
+            var before = EvalGrader.Snapshot(work);
+
+            var taskConfig = JsonSerializer.Deserialize<NexaConfig>(JsonSerializer.Serialize(config, NexaConfig.JsonOptions), NexaConfig.JsonOptions)!;
+            if (task.MaxSteps is int maxSteps) taskConfig.Agent.MaxSteps = maxSteps;
+            if (task.Verify is { } verify) taskConfig.Build.Verify = verify;
+
+            Console.WriteLine($"== {task.Name}" + (repeat > 1 ? $" ({run}/{repeat})" : "") + $"  [{task.Category}]");
+            var observer = new EvalObserver();
+            var sw = Stopwatch.StartNew();
+            AgentRunResult agent;
+            long promptTokens, completionTokens;
+            using (var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(task.TimeoutMinutes)))
+            using (var app = AppHost.Create(work, taskConfig, prompt: null))
+            {
+                agent = await app.Agent.RunAsync(task.Prompt, observer, timeout.Token);
+                promptTokens = app.Agent.Session.TotalPromptTokens;
+                completionTokens = app.Agent.Session.TotalCompletionTokens;
+            }
+
+            var agentSeconds = sw.Elapsed.TotalSeconds;
+            var changed = EvalGrader.Changes(before, EvalGrader.Snapshot(work));
+            var failures = new List<string>();
+            if (agent.Reason != AgentStopReason.Completed)
+            {
+                failures.Add(agent.Reason switch
                 {
-                    ["task"] = name,
-                    ["pass"] = ok,
-                    ["steps"] = run.Steps,
-                    ["seconds"] = Math.Round(sw.Elapsed.TotalSeconds, 1),
-                    ["stop"] = run.Reason.ToString(),
-                    ["promptTokens"] = app.Agent.Session.TotalPromptTokens,
-                    ["completionTokens"] = app.Agent.Session.TotalCompletionTokens,
-                    ["failures"] = new JsonArray(failures.Select(f => (JsonNode)f).ToArray()),
-                    ["workdir"] = work,
+                    AgentStopReason.Cancelled => $"the agent did not finish within {task.TimeoutMinutes:0.#} minutes",
+                    AgentStopReason.Error => "the agent stopped with an error: " + FirstLine(agent.FinalText),
+                    _ => "the agent stopped: " + agent.Reason,
                 });
             }
 
-            Console.WriteLine($"\n{passed}/{taskDirs.Count} passed");
-            var resultsDir = Path.Combine(root, "evals", "results");
-            Directory.CreateDirectory(resultsDir);
+            Console.WriteLine("   grading...");
+            failures.AddRange(await EvalGrader.GradeAsync(task, work, agent.FinalText, changed, config.Build, CancellationToken.None));
+            bool pass = failures.Count == 0;
+
+            var result = new RunResult
+            {
+                Pass = pass,
+                Steps = agent.Steps,
+                Seconds = agentSeconds,
+                Stop = agent.Reason.ToString(),
+                PromptTokens = promptTokens,
+                CompletionTokens = completionTokens,
+                ToolCalls = observer.ToolCalls,
+                ToolErrors = observer.ToolErrors,
+                AutoCheckFailures = observer.AutoCheckFailures,
+                Failures = failures,
+                Changed = changed,
+                Workdir = pass ? null : work,
+            };
+
+            Console.ForegroundColor = pass ? ConsoleColor.Green : ConsoleColor.Red;
+            Console.Write(pass ? "   PASS" : "   FAIL");
+            Console.ResetColor();
+            Console.WriteLine($"  {agent.Steps} steps, {agentSeconds:0}s, {Tokens(promptTokens + completionTokens)} tokens, " +
+                              $"{observer.ToolCalls} tool calls ({observer.ToolErrors} errors), stop: {agent.Reason}");
+            foreach (var f in failures) Console.WriteLine("   - " + f);
+            if (pass) TryDelete(work);
+            else Console.WriteLine($"   workdir: {work}");
+            Console.WriteLine();
+            return result;
+        }
+
+        /// <summary>Checks the server and, when tasks build, the build and test tools on each sample repository.</summary>
+        static async Task<bool> PreflightAsync(NexaConfig config, IReadOnlyList<EvalTask> tasks)
+        {
+            Console.WriteLine("Preflight");
+            using (var client = new OpenAiChatClient(config.Llm))
+            using (var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3)))
+            {
+                var sw = Stopwatch.StartNew();
+                try
+                {
+                    await client.CompleteAsync(
+                        new ChatRequest { Messages = new[] { ChatMessage.User("Reply with the single word OK.") }, MaxTokens = 256 }, null, timeout.Token);
+                    Console.WriteLine($"  server  OK ({sw.Elapsed.TotalSeconds:0.0}s)");
+                }
+                catch (Exception ex)
+                {
+                    Fail("server", ex is OperationCanceledException ? "no answer within 3 minutes" : ex.Message);
+                    Console.WriteLine("  Set llm.baseUrl and llm.model in nexacoder.json (or --base-url / --model), then try 'nexacoder ping'.");
+                    return false;
+                }
+            }
+
+            foreach (var baseDir in tasks.Where(t => t.NeedsBuild && t.BaseDir is not null).Select(t => t.BaseDir!).Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                var name = Path.GetFileName(baseDir);
+                var work = NewWorkDir("preflight-" + name);
+                EvalTask.CopyDirectory(baseDir, work);
+                var sw = Stopwatch.StartNew();
+                var report = await EvalGrader.RunCheckAsync(work, config.Build, test: true, CancellationToken.None);
+                if (report.Outcome == CheckOutcome.Passed)
+                {
+                    Console.WriteLine($"  build   OK, sample '{name}' builds and {report.Tests?.Passed ?? 0} tests pass ({sw.Elapsed.TotalSeconds:0}s)");
+                    TryDelete(work);
+                    continue;
+                }
+
+                Fail("build", $"the sample repository '{name}' does not build and pass its tests, so the tasks cannot be graded:");
+                foreach (var line in report.Text.Split('\n').Take(15)) Console.WriteLine("    " + line.TrimEnd());
+                Console.WriteLine("  Needed: MSBuild and vstest.console.exe (Visual Studio 2019 or later, or Build Tools with the testing tools),");
+                Console.WriteLine("  and the NuGet packages xunit 2.4.2, xunit.runner.visualstudio 2.4.5 and Microsoft.NET.Test.Sdk 16.11.0");
+                Console.WriteLine("  (the same as NexaCoder's own tests). Set build.msBuildPath / build.vsTestPath in nexacoder.json if they are not found.");
+                Console.WriteLine($"  workdir: {work}");
+                return false;
+            }
+
+            Console.WriteLine();
+            return true;
+        }
+
+        /// <summary>"eval --check-tasks": each task must fail as given and pass with its solution/ (or referenceAnswer). No model needed.</summary>
+        static async Task<int> CheckTasksAsync(IReadOnlyList<EvalTask> tasks, BuildOptions build)
+        {
+            Console.WriteLine($"Checking {tasks.Count} task(s) without a model: the task as given must fail, its solution must pass.\n");
+            int bad = 0;
+            foreach (var task in tasks)
+            {
+                Console.WriteLine($"== {task.Name}  [{task.Category}]");
+                var problems = task.Checks.OfType<JsonObject>()
+                    .Select(c => c["type"]?.ToString() ?? "")
+                    .Where(t => !EvalGrader.KnownChecks.Contains(t))
+                    .Select(t => $"unknown check type '{t}'")
+                    .ToList();
+                var works = new List<string>();
+
+                var unsolved = NewWorkDir(task.Name + "-unsolved");
+                works.Add(unsolved);
+                task.Prepare(unsolved);
+                var first = await EvalGrader.GradeAsync(task, unsolved, "", Array.Empty<string>(), build, CancellationToken.None, stopAtFirstFailure: true);
+                if (first.Count == 0) problems.Add("the task passes without any change");
+                else Console.WriteLine("   as given: fails (" + first[0] + ")");
+
+                if (!Directory.Exists(task.SolutionDir) && task.ReferenceAnswer is null)
+                {
+                    problems.Add("no solution/ folder or referenceAnswer to check the task with");
+                }
+                else
+                {
+                    var solved = NewWorkDir(task.Name + "-solution");
+                    works.Add(solved);
+                    task.Prepare(solved);
+                    var before = EvalGrader.Snapshot(solved);
+                    if (Directory.Exists(task.SolutionDir)) EvalTask.CopyDirectory(task.SolutionDir, solved);
+                    var changed = EvalGrader.Changes(before, EvalGrader.Snapshot(solved));
+                    var failures = await EvalGrader.GradeAsync(task, solved, task.ReferenceAnswer ?? "", changed, build, CancellationToken.None);
+                    if (failures.Count == 0) Console.WriteLine("   solution: passes");
+                    problems.AddRange(failures.Select(f => "solution: " + f));
+                }
+
+                if (problems.Count == 0)
+                {
+                    Console.ForegroundColor = ConsoleColor.Green;
+                    Console.WriteLine("   OK");
+                    Console.ResetColor();
+                    works.ForEach(TryDelete);
+                }
+                else
+                {
+                    bad++;
+                    Console.ForegroundColor = ConsoleColor.Red;
+                    Console.WriteLine("   BROKEN");
+                    Console.ResetColor();
+                    foreach (var p in problems) Console.WriteLine("   - " + p);
+                    foreach (var w in works) Console.WriteLine("   workdir: " + w);
+                }
+
+                Console.WriteLine();
+            }
+
+            Console.WriteLine(bad == 0 ? $"All {tasks.Count} task(s) are sound." : $"{bad} of {tasks.Count} task(s) are broken.");
+            return bad == 0 ? 0 : 1;
+        }
+
+        /// <summary>The score (0-100): the mean of the tasks' pass rates; and the same per category.</summary>
+        internal static (double Score, SortedDictionary<string, double> Categories) Score(IReadOnlyList<TaskResult> results)
+        {
+            static double Mean(IEnumerable<TaskResult> rs) => rs.Average(r => r.Runs.Count == 0 ? 0 : (double)r.Passed / r.Runs.Count) * 100;
+            var categories = new SortedDictionary<string, double>(StringComparer.Ordinal);
+            foreach (var group in results.GroupBy(r => r.Category)) categories[group.Key] = Mean(group);
+            return (results.Count == 0 ? 0 : Mean(results), categories);
+        }
+
+        static void PrintSummary(IReadOnlyList<TaskResult> results, double score, SortedDictionary<string, double> categories)
+        {
+            int nameWidth = Math.Max(4, results.Max(r => r.Name.Length));
+            int categoryWidth = Math.Max(8, results.Max(r => r.Category.Length));
+            Console.WriteLine("Summary");
+            Console.WriteLine($"  {"Task".PadRight(nameWidth)}  {"Category".PadRight(categoryWidth)}  Pass   Steps   Time  Tokens");
+            foreach (var r in results)
+            {
+                var runs = r.Runs;
+                Console.Write($"  {r.Name.PadRight(nameWidth)}  {r.Category.PadRight(categoryWidth)}  ");
+                Console.ForegroundColor = r.Passed == runs.Count ? ConsoleColor.Green : r.Passed == 0 ? ConsoleColor.Red : ConsoleColor.Yellow;
+                Console.Write($"{r.Passed}/{runs.Count}".PadRight(5));
+                Console.ResetColor();
+                Console.WriteLine($"  {runs.Average(x => x.Steps),5:0.#}  {runs.Average(x => x.Seconds),4:0}s  {Tokens((long)runs.Average(x => x.PromptTokens + x.CompletionTokens)),6}");
+            }
+
+            Console.WriteLine();
+            Console.WriteLine("  " + string.Join("   ", categories.Select(c => $"{c.Key} {c.Value:0}")));
+            int passedTasks = results.Count(r => r.Passed == r.Runs.Count);
+            Console.ForegroundColor = ConsoleColor.Cyan;
+            Console.WriteLine($"\nScore: {score:0.0} / 100  ({passedTasks}/{results.Count} tasks passed every run)");
+            Console.ResetColor();
+        }
+
+        static void WriteReport(string tasksDir, NexaConfig config, int repeat, IReadOnlyList<TaskResult> results, double score, SortedDictionary<string, double> categories)
+        {
             var report = new JsonObject
             {
                 ["time"] = DateTimeOffset.Now.ToString("O"),
@@ -89,79 +293,146 @@ namespace NexaCoder.Cli
                 ["baseUrl"] = config.Llm.BaseUrl,
                 ["toolMode"] = config.Llm.ToolMode,
                 ["contextWindow"] = config.Llm.ContextWindow,
-                ["passed"] = passed,
-                ["total"] = taskDirs.Count,
-                ["tasks"] = results,
-            };
-            var file = Path.Combine(resultsDir, $"{DateTime.Now:yyyyMMdd-HHmmss}.json");
-            File.WriteAllText(file, report.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
-            Console.WriteLine($"Report: {file}");
-            return passed == taskDirs.Count ? 0 : 1;
-        }
-
-        /// <summary>
-        /// Check types: fileContains / fileNotContains (path, value), csharpValid (path), responseContains (value).
-        /// </summary>
-        internal static List<string> Check(JsonArray? checks, string work, string response)
-        {
-            var failures = new List<string>();
-            if (checks is null) return failures;
-            foreach (var node in checks)
-            {
-                if (node is not JsonObject c) continue;
-                var type = c["type"]?.ToString() ?? "";
-                var path = c["path"]?.ToString();
-                var value = c["value"]?.ToString() ?? "";
-                var full = path is null ? null : Path.Combine(work, path);
-                string? FileText() => full is not null && File.Exists(full) ? File.ReadAllText(full) : null;
-
-                switch (type)
+                ["repeat"] = repeat,
+                ["score"] = Round(score),
+                ["categories"] = new JsonObject(categories.Select(c => new KeyValuePair<string, JsonNode?>(c.Key, Round(c.Value)))),
+                ["passed"] = results.Count(r => r.Passed == r.Runs.Count),
+                ["total"] = results.Count,
+                ["tasks"] = new JsonArray(results.Select(r => (JsonNode)new JsonObject
                 {
-                    case "fileContains":
-                        if (FileText() is not { } a) failures.Add($"{path} is missing");
-                        else if (!a.Contains(value, StringComparison.Ordinal)) failures.Add($"{path} does not contain \"{value}\"");
-                        break;
-                    case "fileNotContains":
-                        if (FileText() is { } b && b.Contains(value, StringComparison.Ordinal)) failures.Add($"{path} still contains \"{value}\"");
-                        break;
-                    case "csharpValid":
-                        if (FileText() is not { } cs) failures.Add($"{path} is missing");
-                        else if (SyntaxChecker.Errors(cs) is { Count: > 0 } errors) failures.Add($"{path} has syntax errors: {errors[0].Id} {errors[0].Message} (line {errors[0].Line})");
-                        break;
-                    case "responseContains":
-                        if (!response.Contains(value, StringComparison.OrdinalIgnoreCase)) failures.Add($"the answer does not mention \"{value}\"");
-                        break;
-                    default:
-                        failures.Add($"unknown check type '{type}'");
-                        break;
+                    ["task"] = r.Name,
+                    ["category"] = r.Category,
+                    ["passRate"] = Round((double)r.Passed / r.Runs.Count, 3),
+                    ["runs"] = new JsonArray(r.Runs.Select(x => (JsonNode)new JsonObject
+                    {
+                        ["pass"] = x.Pass,
+                        ["steps"] = x.Steps,
+                        ["seconds"] = Round(x.Seconds),
+                        ["stop"] = x.Stop,
+                        ["promptTokens"] = x.PromptTokens,
+                        ["completionTokens"] = x.CompletionTokens,
+                        ["toolCalls"] = x.ToolCalls,
+                        ["toolErrors"] = x.ToolErrors,
+                        ["autoCheckFailures"] = x.AutoCheckFailures,
+                        ["failures"] = new JsonArray(x.Failures.Select(f => (JsonNode)f).ToArray()),
+                        ["changed"] = new JsonArray(x.Changed.Select(f => (JsonNode)f).ToArray()),
+                        ["workdir"] = x.Workdir,
+                    }).ToArray()),
+                }).ToArray()),
+            };
+
+            var text = report.ToJsonString(new JsonSerializerOptions { WriteIndented = true, Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
+            var name = $"{DateTime.Now:yyyyMMdd-HHmmss}.json";
+            foreach (var dir in new[] { Path.Combine(Path.GetDirectoryName(tasksDir)!, "results"), Path.Combine(Path.GetTempPath(), "nexacoder-eval", "results") })
+            {
+                try
+                {
+                    Directory.CreateDirectory(dir);
+                    File.WriteAllText(Path.Combine(dir, name), text);
+                    Console.WriteLine($"Report: {Path.Combine(dir, name)}");
+                    return;
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    // A read-only install folder: fall back to the temp folder.
                 }
             }
-
-            return failures;
         }
 
-        static void CopyDirectory(string source, string destination)
+        static string NewWorkDir(string name)
         {
-            if (!Directory.Exists(source)) throw new ArgumentException($"Task fixture folder not found: {source}");
-            foreach (var dir in Directory.GetDirectories(source, "*", SearchOption.AllDirectories))
-            {
-                Directory.CreateDirectory(Path.Combine(destination, Compat.GetRelativePath(source, dir)));
-            }
+            var dir = Path.Combine(Path.GetTempPath(), "nexacoder-eval", $"{name}-{DateTime.Now:yyyyMMdd-HHmmss}");
+            for (int i = 2; Directory.Exists(dir); i++) dir = Path.Combine(Path.GetTempPath(), "nexacoder-eval", $"{name}-{DateTime.Now:yyyyMMdd-HHmmss}-{i}");
+            Directory.CreateDirectory(dir);
+            return dir;
+        }
 
-            Directory.CreateDirectory(destination);
-            foreach (var file in Directory.GetFiles(source, "*", SearchOption.AllDirectories))
+        static void TryDelete(string dir)
+        {
+            try
             {
-                File.Copy(file, Path.Combine(destination, Compat.GetRelativePath(source, file)), overwrite: true);
+                Directory.Delete(dir, recursive: true);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // A build process may still hold a file; the folder is in the temp directory anyway.
             }
         }
 
+        static void Fail(string what, string message)
+        {
+            Console.Write($"  {what.PadRight(6)}  ");
+            Console.ForegroundColor = ConsoleColor.Red;
+            Console.Write("FAILED");
+            Console.ResetColor();
+            Console.WriteLine(": " + message);
+        }
+
+        /// <summary>As decimal, so the report shows 4.1 and not 4.0999999999999996.</summary>
+        static decimal Round(double value, int decimals = 1) => Math.Round((decimal)value, decimals);
+
+        static string FirstLine(string text) => text.Split('\n').Select(l => l.Trim()).FirstOrDefault(l => l.Length > 0) ?? "";
+
+        static string Tokens(long n) => n >= 1000 ? $"{n / 1000.0:0.#}k" : n.ToString();
+
+        internal sealed class TaskResult
+        {
+            public TaskResult(EvalTask task)
+            {
+                Name = task.Name;
+                Category = task.Category;
+            }
+
+            public TaskResult(string name, string category)
+            {
+                Name = name;
+                Category = category;
+            }
+
+            public string Name { get; }
+            public string Category { get; }
+            public List<RunResult> Runs { get; } = new();
+            public int Passed => Runs.Count(r => r.Pass);
+        }
+
+        internal sealed class RunResult
+        {
+            public bool Pass { get; set; }
+            public int Steps { get; set; }
+            public double Seconds { get; set; }
+            public string Stop { get; set; } = "";
+            public long PromptTokens { get; set; }
+            public long CompletionTokens { get; set; }
+            public int ToolCalls { get; set; }
+            public int ToolErrors { get; set; }
+            public int AutoCheckFailures { get; set; }
+            public List<string> Failures { get; set; } = new();
+            public List<string> Changed { get; set; } = new();
+            public string? Workdir { get; set; }
+        }
+
+        /// <summary>Prints the tool calls and counts them; the automatic build after a turn is counted apart.</summary>
         sealed class EvalObserver : NullAgentObserver
         {
-            public override void OnToolCall(NexaCoder.Core.Llm.ToolCall call, string summary) => Console.WriteLine("   > " + summary);
+            readonly HashSet<string> _automatic = new(StringComparer.Ordinal);
 
-            public override void OnToolResult(NexaCoder.Core.Llm.ToolCall call, NexaCoder.Core.Tools.ToolResult result)
+            public int ToolCalls { get; private set; }
+            public int ToolErrors { get; private set; }
+            public int AutoCheckFailures { get; private set; }
+
+            public override void OnToolCall(ToolCall call, string summary)
             {
-                if (result.IsError) Console.WriteLine("     " + result.Output.Split('\n')[0]);
+                Console.WriteLine("   > " + summary);
+                if (summary.EndsWith("(automatic check)", StringComparison.Ordinal)) _automatic.Add(call.Id);
+                else ToolCalls++;
+            }
+
+            public override void OnToolResult(ToolCall call, ToolResult result)
+            {
+                if (!result.IsError) return;
+                Console.WriteLine("     " + FirstLine(result.Output));
+                if (_automatic.Contains(call.Id)) AutoCheckFailures++;
+                else ToolErrors++;
             }
 
             public override void OnNotice(string message) => Console.WriteLine("   ! " + message);

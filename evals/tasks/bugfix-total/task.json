@@ -1,0 +1,11 @@
+{
+  // A wrong loop in OrderService.Total makes an existing test fail.
+  "category": "bugfix",
+  "base": "shop",
+  "prompt": "OrderServiceTests의 Total_adds_price_times_quantity 테스트가 실패합니다. 원인을 찾아 제품 코드를 고쳐 주세요. 테스트 코드는 고치지 마세요.",
+  "checks": [
+    { "type": "changedFiles", "allow": ["src/**"] },
+    { "type": "build" },
+    { "type": "test", "minPassed": 10 }
+  ]
+}

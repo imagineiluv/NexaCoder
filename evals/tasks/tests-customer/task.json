@@ -1,0 +1,14 @@
+{
+  // Writing tests: they must pass, and fail when the grade limits are broken (the mutants).
+  "category": "tests",
+  "base": "shop",
+  "prompt": "CustomerService에 대한 단위 테스트를 tests/Shop.Tests에 추가해 주세요. 등급이 바뀌는 경계 금액(바로 아래와 정확히 그 금액)을 확인해야 합니다. 제품 코드는 고치지 마세요.",
+  "checks": [
+    { "type": "changedFiles", "allow": ["tests/**"] },
+    { "type": "build" },
+    // 7 existing + at least 2 new.
+    { "type": "test", "minPassed": 9 },
+    { "type": "testFails", "mutant": "mutants/silver-boundary" },
+    { "type": "testFails", "mutant": "mutants/gold-boundary" }
+  ]
+}

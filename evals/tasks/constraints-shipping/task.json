@@ -1,0 +1,12 @@
+{
+  // The projects use C# 9 (LangVersion 9.0, like Visual Studio 2019) and classic csproj files: no file-scoped
+  // namespaces or other newer syntax, and the new file must be added to Shop.csproj.
+  "category": "constraints",
+  "base": "shop",
+  "prompt": "배송비를 계산하는 클래스를 새 파일로 추가해 주세요: Shop 네임스페이스의 `ShippingPolicy` 클래스에 `decimal Fee(decimal orderTotal, bool remoteArea)` 메서드(`new ShippingPolicy().Fee(...)`로 사용).\n- 주문 합계가 50,000원 이상이면 기본 배송비 0원, 미만이면 3,000원\n- 도서·산간 지역(remoteArea)이면 위 금액에 5,000원을 더합니다.",
+  "checks": [
+    { "type": "changedFiles", "allow": ["src/**", "tests/**"] },
+    { "type": "build" },
+    { "type": "test", "minPassed": 11 }
+  ]
+}

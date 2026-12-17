@@ -93,8 +93,23 @@ foreach ($project in @('NexaCoder.Cli', 'NexaCoder.Desktop')) {
 }
 Copy-Item nexacoder.example.json (Join-Path $Output 'nexacoder.example.json') -Force
 
+# The evaluation tasks and their sample repositories, so 'nexacoder eval' scores a model from this folder.
+foreach ($folder in @('tasks', 'repos')) {
+    $source = (Resolve-Path (Join-Path 'evals' $folder)).Path
+    $target = Join-Path $Output "evals\$folder"
+    if (Test-Path $target) { Remove-Item $target -Recurse -Force }
+    Get-ChildItem $source -Recurse -File |
+        Where-Object { $_.FullName.Substring($source.Length) -notmatch '\\(bin|obj|\.vs|TestResults)\\' } |
+        ForEach-Object {
+            $destination = Join-Path $target $_.FullName.Substring($source.Length + 1)
+            New-Item -ItemType Directory -Force (Split-Path $destination) | Out-Null
+            Copy-Item $_.FullName $destination -Force
+        }
+}
+
 Write-Host ''
 Write-Host "Done: $((Resolve-Path $Output).Path)\nexacoder.exe" -ForegroundColor Green
 Write-Host "  Copy that folder to the target PC (Windows 10/11, nothing to install), add it to PATH,"
 Write-Host "  then run 'nexacoder ping' and 'nexacoder toolcheck' in a repository."
 Write-Host "  nexacoder-desktop.exe is the same agent in a window (open a folder with ctrl+o)."
+Write-Host "  'nexacoder eval' scores the model on the tasks in evals\ (build and hidden tests, 0-100)."

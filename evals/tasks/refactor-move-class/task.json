@@ -1,0 +1,13 @@
+{
+  // Classic csproj: the new file has to be added to Shop.csproj, or the build fails.
+  "category": "refactor",
+  "base": "shop",
+  "prompt": "Order.cs에 들어 있는 OrderLine 클래스를 새 파일 src/Shop/OrderLine.cs로 옮겨 주세요. 동작은 그대로 두세요.",
+  "checks": [
+    { "type": "changedFiles", "allow": ["src/Shop/**"] },
+    { "type": "fileContains", "path": "src/Shop/OrderLine.cs", "value": "class OrderLine" },
+    { "type": "fileNotContains", "path": "src/Shop/Order.cs", "value": "class OrderLine" },
+    { "type": "build" },
+    { "type": "test", "minPassed": 7 }
+  ]
+}

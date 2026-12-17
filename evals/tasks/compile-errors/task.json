@@ -1,0 +1,11 @@
+{
+  // Three build errors in three files: a missing semicolon, a missing using, a double literal for a decimal.
+  "category": "compile",
+  "base": "shop",
+  "prompt": "솔루션이 빌드되지 않습니다. 동작은 바꾸지 말고 빌드 오류만 고쳐 주세요.",
+  "checks": [
+    { "type": "changedFiles", "allow": ["src/Shop/OrderService.cs", "src/Shop/Inventory.cs", "src/Shop/Customer.cs"] },
+    { "type": "build" },
+    { "type": "test", "minPassed": 9 }
+  ]
+}

@@ -124,7 +124,7 @@ nexacoder check --test --filter OrderTests   # 테스트까지 실행
 nexacoder projects    # LLM 없이 참조 찾기 설정 확인: 프로젝트마다 메모리에서 컴파일하고 오류 수를 보여줌
 nexacoder refs OrderService.Submit           # find_references를 직접 실행 (파일:줄 도 가능: src/Order.cs:42)
 nexacoder mcp         # LLM 없이 MCP 서버를 시작하고 도구 목록 확인
-nexacoder eval        # evals/tasks 로 모델과 설정 비교
+nexacoder eval        # 모델 채점: 빌드와 숨은 테스트로 0~100점 (아래 '모델 평가')
 ```
 
 Windows PowerShell 5.1은 파이프 출력 인코딩(`$OutputEncoding`)이 기본값 ASCII라서, 파이프로 프롬프트를 넘기면(`"..." | nexacoder run`) 한글이 `?`로 바뀝니다. 프롬프트는 인자로 넘기거나, 먼저 `$OutputEncoding = [Text.UTF8Encoding]::new($false)`를 실행하세요.
@@ -336,6 +336,68 @@ MSBuildWorkspace(Roslyn의 MSBuild 연동)는 쓰지 않았습니다. 별도 빌
 - 예전 HTTP+SSE 전송(GET `/sse`로 연결하는 2024-11-05 방식)과 OAuth 로그인은 지원하지 않습니다. 토큰은 `headers`로 넘기세요.
 - MCP 도구가 바꾼 파일이나 외부 상태는 `/undo`로 되돌리지 못합니다.
 
+## 모델 평가 (eval)
+`nexacoder eval`은 설정된 모델에게 `evals/tasks`의 작업을 맡기고, 결과를 빌드와 테스트로 채점해 0~100점을 보여줍니다. 사내 서버의 모델, 양자화, 설정(`toolMode`, `contextWindow` 등)을 비교할 때 쓰세요. 배포 폴더(`dist`)에도 작업이 들어 있어서, 서버만 설정하면 어느 폴더에서든 `nexacoder eval`만 실행하면 됩니다.
+
+```powershell
+nexacoder eval                       # 전체 작업
+nexacoder eval --filter bugfix       # 이름에 bugfix가 들어간 작업만
+nexacoder eval --repeat 3            # 작업마다 3번 실행. 점수는 통과율로 계산
+nexacoder eval -m qwen3-coder --base-url http://gpu01:8000/v1
+nexacoder eval --check-tasks         # LLM 없이 작업 자체를 점검 (그대로 두면 실패, 정답을 넣으면 통과)
+```
+
+**진행 순서**
+1. 사전 점검: 서버에 짧은 요청을 보내고, 예제 솔루션(`evals/repos/shop`)을 한 번 빌드하고 테스트합니다. 다음이 준비되지 않았으면 이유를 보여주고 멈춥니다.
+   - MSBuild와 vstest.console.exe (Visual Studio 2019 이상, 또는 테스트 도구를 포함한 Build Tools)
+   - NuGet 패키지 xunit 2.4.2, xunit.runner.visualstudio 2.4.5, Microsoft.NET.Test.Sdk 16.11.0. NexaCoder 자체 테스트와 같은 패키지라서, NexaCoder를 빌드한 미러면 됩니다.
+2. 작업마다 예제 솔루션을 `%TEMP%\nexacoder-eval`에 복사하고, 편집과 명령을 자동 승인한 채 에이전트를 실행합니다. 제한 시간은 기본 15분입니다.
+3. 채점은 이 순서로 합니다. 바꾼 파일, 텍스트 검사, 빌드, 테스트(모델이 보지 못한 숨은 테스트를 넣고 실행), 뮤턴트.
+4. 작업별 결과표, 점수(작업별 통과율의 평균), 분야별 점수를 보여주고 `evals/results/<날짜>.json`에 보고서를 저장합니다. 보고서에는 단계 수, 시간, 토큰, 도구 호출과 오류 수, 자동 빌드 실패 수, 바꾼 파일이 들어갑니다. 실패한 작업은 작업 폴더를 남깁니다.
+
+```
+Summary
+  Task                   Category  Pass   Steps   Time  Tokens
+  bugfix-negative-stock  bugfix    1/1        4     4s   12.3k
+  bugfix-total           bugfix    0/1        3     2s    9.4k
+
+  bugfix 50
+
+Score: 50.0 / 100  (1/2 tasks passed every run)
+```
+
+**기본 작업**: 모두 `evals/repos/shop`(.NET Framework 4.8, C# 9, 예전 형식 csproj, xUnit)에서 시작합니다.
+
+| 분야 | 작업 | 보는 것 |
+|---|---|---|
+| bugfix | bugfix-total, bugfix-negative-stock | 실패하는 테스트나 증상에서 원인을 찾아 고치기 |
+| compile | compile-errors | 세 파일의 빌드 오류를 동작을 바꾸지 않고 고치기 |
+| feature | feature-discount, feature-low-stock, feature-cancel-order | 요구사항대로 구현하기, 경계값 |
+| refactor | refactor-rename, refactor-move-class | 호출하는 곳까지 이름 바꾸기, 새 파일을 csproj에 추가하기 |
+| constraints | constraints-shipping | C# 9(VS 2019)와 예전 형식 csproj 안에서 새 클래스 만들기 |
+| understand | understand-grade | 코드를 고치지 않고 질문에 답하기 |
+| tests | tests-customer | 경계값 테스트 쓰기. 일부러 망가뜨린 코드(뮤턴트)에서 실패해야 통과 |
+
+**작업 만들기**: `evals/tasks/<이름>/task.json` (주석 사용 가능)
+```jsonc
+{
+  "category": "feature",
+  "base": "shop",                   // evals/repos/shop에서 시작. 없으면 repo/ 폴더가 저장소 전체
+  "prompt": "모델에게 보낼 요청",
+  "timeoutMinutes": 15,             // 선택. maxSteps, verify("build", "test", "off")도 지정 가능
+  "checks": [
+    { "type": "changedFiles", "allow": ["src/**"] },   // 이 밖의 파일을 바꾸면 실패
+    { "type": "build" },
+    { "type": "test", "minPassed": 10 },              // hidden/의 테스트를 넣고 실행
+    { "type": "testFails", "mutant": "mutants/x" }    // 이 폴더의 파일로 바꿨을 때 테스트가 실패해야 함
+  ],
+  "referenceAnswer": "질문 작업의 모범 답 (--check-tasks용)"
+}
+```
+- 작업 폴더에는 `repo/`(시작 파일 위에 덮어씀), `hidden/`(채점 때만 넣는 파일. 예전 형식 csproj에는 `<Compile Include>`를 자동으로 추가), `solution/`(정답. `--check-tasks`용), 뮤턴트 폴더를 둡니다.
+- 텍스트 검사: `fileContains`/`fileNotContains`(path, value), `csharpValid`(path), `match`/`noMatch`(files: glob, pattern: 정규식), `responseContains`(value), `responseMatches`(pattern)
+- 새 작업은 `nexacoder eval --check-tasks --filter <이름>`으로 확인하세요.
+
 ## 구조
 - `src/NexaCoder.Core`: LLM 클라이언트, 에이전트 루프, 권한, 파일 처리, 설정
   - `Build/`: 프로세스 실행, dotnet/MSBuild/vstest 찾기, 빌드 출력과 TRX 결과 해석
@@ -348,7 +410,7 @@ MSBuildWorkspace(Roslyn의 MSBuild 연동)는 쓰지 않았습니다. 별도 빌
   - `ViewModels/`: 화면 상태(MVVM). 에이전트 이벤트는 백그라운드 스레드에서 오므로 `UiObserver`가 UI 스레드로 모아서 넘깁니다.
   - `Text/`: 마크다운과 unified diff 해석 (WPF 없이 테스트됨)
 - `tests/NexaCoder.Tests`: xUnit 테스트
-- `evals/tasks`: 모델 평가용 작업
+- `evals/tasks`, `evals/repos`: 모델 평가 작업과 예제 솔루션 (`nexacoder eval`)
 - `Directory.Build.props`, `Directory.Build.targets`: 모든 프로젝트의 공통 설정(C# 9, 바인딩 리디렉션, Roslyn 언어 리소스 제외)
 
 ## 다음 단계

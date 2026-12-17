@@ -1,0 +1,11 @@
+{
+  "category": "feature",
+  "base": "shop",
+  "prompt": "주문 합계가 100,000원 이상이면 10% 할인해 주세요. OrderService.Total이 할인된 금액을 돌려주면 됩니다(100,000원 미만은 그대로). 테스트도 추가해 주세요.",
+  "checks": [
+    { "type": "changedFiles", "allow": ["src/**", "tests/**"] },
+    { "type": "build" },
+    // 7 existing + 3 hidden + at least 1 the model writes.
+    { "type": "test", "minPassed": 11 }
+  ]
+}

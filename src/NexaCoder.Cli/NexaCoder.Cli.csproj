@@ -54,7 +54,9 @@
     <Compile Include="CodeCommands.cs" />
     <Compile Include="ConsoleUi.cs" />
     <Compile Include="Diagnostics.cs" />
+    <Compile Include="EvalGrader.cs" />
     <Compile Include="EvalRunner.cs" />
+    <Compile Include="EvalTask.cs" />
     <Compile Include="McpCommands.cs" />
     <Compile Include="Program.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />

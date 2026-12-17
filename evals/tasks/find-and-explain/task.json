@@ -1,9 +1,0 @@
-{
-  "prompt": "Which class decides whether an email address is valid, and in which file is it? Answer briefly and do not change any files.",
-  "maxSteps": 12,
-  "checks": [
-    { "type": "responseContains", "value": "EmailRules" },
-    { "type": "responseContains", "value": "src/Validation/EmailRules.cs" },
-    { "type": "fileContains", "path": "src/Validation/EmailRules.cs", "value": "public static bool IsValid(string address)" }
-  ]
-}

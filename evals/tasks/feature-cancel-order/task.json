@@ -1,0 +1,10 @@
+{
+  "category": "feature",
+  "base": "shop",
+  "prompt": "주문 취소 기능을 추가해 주세요: `OrderService.Cancel(Order order)`.\n- 결제된(Paid) 주문은 주문 수량만큼 재고를 되돌리고 상태를 Cancelled로 바꿉니다.\n- 결제 전(Open) 주문은 재고는 그대로 두고 상태만 Cancelled로 바꿉니다.\n- 이미 취소된 주문이면 InvalidOperationException을 던집니다.",
+  "checks": [
+    { "type": "changedFiles", "allow": ["src/**", "tests/**"] },
+    { "type": "build" },
+    { "type": "test", "minPassed": 10 }
+  ]
+}

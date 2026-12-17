@@ -1,0 +1,11 @@
+{
+  // Inventory.Remove lost its stock check: stock can go below zero.
+  "category": "bugfix",
+  "base": "shop",
+  "prompt": "재고보다 많은 수량을 빼면(Inventory.Remove) 재고가 음수가 되는 문제가 있습니다. 이때 InvalidOperationException을 던지고 재고는 그대로 두도록 고쳐 주세요.",
+  "checks": [
+    { "type": "changedFiles", "allow": ["src/**", "tests/**"] },
+    { "type": "build" },
+    { "type": "test", "minPassed": 11 }
+  ]
+}

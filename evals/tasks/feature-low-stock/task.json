@@ -1,0 +1,10 @@
+{
+  "category": "feature",
+  "base": "shop",
+  "prompt": "Inventory에 재고가 적은 상품을 찾는 메서드를 추가해 주세요: `IReadOnlyList<string> LowStock(int threshold)`. 재고가 threshold 이하인 상품 이름을 이름순(대소문자 무시)으로 돌려줍니다.",
+  "checks": [
+    { "type": "changedFiles", "allow": ["src/**", "tests/**"] },
+    { "type": "build" },
+    { "type": "test", "minPassed": 9 }
+  ]
+}

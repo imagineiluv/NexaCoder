@@ -1,9 +1,0 @@
-{
-  "prompt": "Add a public method IsEmpty() to the Inventory class that returns true when the inventory has no items. Follow the style of the existing members.",
-  "maxSteps": 15,
-  "checks": [
-    { "type": "fileContains", "path": "src/Inventory.cs", "value": "public bool IsEmpty()" },
-    { "type": "fileContains", "path": "src/Inventory.cs", "value": "public int Count" },
-    { "type": "csharpValid", "path": "src/Inventory.cs" }
-  ]
-}

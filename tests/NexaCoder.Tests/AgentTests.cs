@@ -227,7 +227,7 @@ namespace NexaCoder.Tests
   { ""type"": ""responseContains"", ""value"": ""done"" }
 ]")!.AsArray();
 
-            var failures = EvalRunner.Check(checks, repo.Root, "All done.");
+            var failures = EvalGrader.Check(checks, repo.Root, "All done.");
 
             Assert.Equal(new[] { "a.cs does not contain \"class B\"" }, failures);
         }
