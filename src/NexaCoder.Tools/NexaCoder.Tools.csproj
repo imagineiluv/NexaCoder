@@ -1,7 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <ItemGroup>
     <ProjectReference Include="..\NexaCoder.Core\NexaCoder.Core.csproj" />
-    <!-- Roslyn 5.0 parses C# 14 and runs on .NET Framework (netstandard2.0). Syntax only: no workspace, no compilation. -->
+    <!-- Roslyn 5.0 parses C# 14 and runs on .NET Framework (netstandard2.0). Syntax trees for the editing tools, and in-memory
+         compilations for find_references (built from the .csproj files by NexaCoder itself: no MSBuild workspace). -->
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.0.0" />
   </ItemGroup>
 </Project>

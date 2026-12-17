@@ -191,6 +191,7 @@ namespace NexaCoder.Tools
             .Add(new GrepTool())
             .Add(new OutlineTool())
             .Add(new FindSymbolTool(new SymbolIndex()))
+            .Add(new FindReferencesTool(new SemanticWorkspace()))
             .Add(new EditTool())
             .Add(new ReplaceSymbolTool())
             .Add(new WriteTool())

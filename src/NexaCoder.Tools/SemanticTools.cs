@@ -1,0 +1,184 @@
+﻿using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Text.Json.Nodes;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.CodeAnalysis;
+using NexaCoder.Core.Files;
+using NexaCoder.Core.Tools;
+using NexaCoder.Tools.CSharp;
+
+namespace NexaCoder.Tools
+{
+    /// <summary>Semantic find-references: compiles the repository's projects in memory and asks Roslyn what each name binds to.</summary>
+    public sealed class FindReferencesTool : ITool
+    {
+        readonly SemanticWorkspace _workspace;
+
+        public FindReferencesTool(SemanticWorkspace workspace) => _workspace = workspace;
+
+        public string Name => "find_references";
+
+        public string Description =>
+            "Find every place that uses a C# symbol (method, property, field, type, constructor, local...), resolved by the compiler, " +
+            "not by text: overloads, same-named members of other types and comments are told apart. Also lists overrides and " +
+            "implementations. Use it before renaming a member or changing its signature. Give the name (\"OrderService.Submit\", " +
+            "\"Submit\", \"Console.WriteLine\"), or the path and line where the symbol is declared or used.";
+
+        public bool IsReadOnly => true;
+
+        public JsonObject Parameters { get; } = Schema.Object(
+            ("name", Schema.String("Symbol name, optionally qualified with its type or namespace."), false),
+            ("path", Schema.String("File where the symbol is declared or used; with line it picks exactly one symbol."), false),
+            ("line", Schema.Integer("Line in path (1-based)."), false),
+            ("column", Schema.Integer("Column on that line (1-based), when the line has several identifiers and no name is given."), false));
+
+        public string Summarize(ToolArgs args)
+        {
+            var name = args.GetString("name");
+            var path = args.GetString("path");
+            var where = path is { Length: > 0 } && args.GetInt("line") is { } line ? $"{path}:{line}" : null;
+            return "find_references " + (name is { Length: > 0 } && where is not null ? $"{name} at {where}" : name ?? where ?? "");
+        }
+
+        public async Task<ToolResult> ExecuteAsync(ToolArgs args, ToolContext context, CancellationToken cancellationToken)
+        {
+            var name = args.GetString("name")?.Trim();
+            var path = args.GetString("path");
+            var line = args.GetInt("line");
+            var column = args.GetInt("column");
+            if (string.IsNullOrEmpty(name) && (string.IsNullOrEmpty(path) || line is null))
+            {
+                return ToolResult.Error("Give name, or path and line (add name or column to pick an identifier on that line).");
+            }
+
+            string? file = null;
+            if (!string.IsNullOrEmpty(path) && line is not null)
+            {
+                file = context.ResolvePath(path);
+                if (!File.Exists(file)) return ToolResult.Error($"{context.Display(file)} does not exist.");
+            }
+
+            var denied = await context.AuthorizeAsync("read", context.Root, $"Search {context.Display(context.Root)}", null, cancellationToken);
+            if (denied is not null) return ToolResult.Error(denied);
+
+            _workspace.MaxFileBytes = context.Limits.MaxFileBytes;
+            int max = Math.Max(1, context.Limits.FindReferencesMaxResults);
+            var (text, isError) = await _workspace.UseAsync(
+                context.Root,
+                context.Walker,
+                snapshot => Run(snapshot, context, name, file, line, column, max),
+                cancellationToken);
+            return isError ? ToolResult.Error(text) : ToolResult.Ok(text);
+        }
+
+        static (string Text, bool IsError) Run(SemanticWorkspace.Snapshot snapshot, ToolContext context, string? name, string? file, int? line, int? column, int max)
+        {
+            var cancellationToken = snapshot.CancellationToken;
+            List<ISymbol> targets;
+            if (file is not null && line is not null)
+            {
+                var projects = snapshot.ProjectsContaining(file);
+                if (projects.Count == 0)
+                {
+                    var names = string.Join(", ", snapshot.Projects.Take(8).Select(p => p.Name));
+                    return ($"{context.Display(file)} is not compiled by any project ({snapshot.Projects.Count} found: {names}). Use grep for it.", true);
+                }
+
+                var compilation = snapshot.Compile(projects[0]);
+                var tree = compilation.SyntaxTrees.FirstOrDefault(t => PathUtil.Comparer.Equals(t.FilePath, file));
+                if (tree is null) return ($"{context.Display(file)} could not be read (too large?).", true);
+                targets = ReferenceFinder.SymbolsAt(compilation.GetSemanticModel(tree), line.Value, column, name, out var problem, cancellationToken);
+                if (targets.Count == 0) return ($"No symbol found: {problem}.", true);
+                targets = ReferenceFinder.Distinct(targets);
+                if (targets.Count > 1 && !ReferenceFinder.AreOverloads(targets)) targets = targets.Take(1).ToList();
+            }
+            else
+            {
+                var (_, simple) = CSharpStructure.SplitQuery(name!);
+                var mentioning = snapshot.Projects.Where(p => snapshot.Mentions(p, new[] { simple })).ToList();
+                if (mentioning.Count == 0) return ($"No C# file in {snapshot.Projects.Count} project(s) mentions '{simple}'.", false);
+                targets = ReferenceFinder.SymbolsNamed(mentioning.Select(snapshot.Compile), name!, cancellationToken);
+                if (targets.Count == 0)
+                {
+                    return ($"No declaration named '{name}' was found by the compiler. Check the spelling with find_symbol or grep, or give path and line of a use.", true);
+                }
+
+                if (targets.Count > 1 && !ReferenceFinder.AreOverloads(targets))
+                {
+                    var sb = new StringBuilder($"'{name}' is ambiguous: {targets.Count} symbols. Call again with a qualified name, or with path and line:\n");
+                    foreach (var t in targets.Take(15)) sb.Append("  ").Append(Describe(t, context)).Append('\n');
+                    return (sb.ToString().TrimEnd(), true);
+                }
+            }
+
+            var search = ReferenceFinder.Find(snapshot, targets, max);
+            return (Format(search, context, max), false);
+        }
+
+        static string Describe(ISymbol symbol, ToolContext context)
+        {
+            var location = symbol.Locations.FirstOrDefault(l => l.IsInSource);
+            var where = location is null
+                ? $"in {symbol.ContainingAssembly?.Name ?? "a library"} (library)"
+                : $"{context.Display(location.SourceTree!.FilePath)}:{location.GetLineSpan().StartLinePosition.Line + 1}";
+            return $"{ReferenceFinder.KindOf(symbol)} {symbol.ToDisplayString(ReferenceFinder.Display)}  ({where})";
+        }
+
+        static string Format(ReferenceSearch search, ToolContext context, int max)
+        {
+            var sb = new StringBuilder();
+            foreach (var t in search.Targets.Take(6)) sb.Append(Describe(t, context)).Append('\n');
+            if (search.Targets.Count > 6) sb.Append($"... and {search.Targets.Count - 6} more overloads\n");
+            if (search.Definitions.Count > 1) sb.Append("Declared at: ").Append(string.Join(", ", search.Definitions.Select(d => $"{context.Display(d.File)}:{d.Line}").Distinct())).Append('\n');
+
+            int width = Math.Max(40, context.Limits.LineMaxChars);
+            if (search.Implementations.Count > 0)
+            {
+                sb.Append($"\nOverrides / implementations ({search.Implementations.Count}):\n");
+                foreach (var hit in search.Implementations.Take(max)) sb.Append($"  {context.Display(hit.File)}:{hit.Line}  [{hit.Kind}]  {Clip(hit.LineText, width)}\n");
+            }
+
+            var files = search.References.Select(r => r.File).Distinct(PathUtil.Comparer).Count();
+            sb.Append(search.References.Count == 0
+                ? "\nNo references found"
+                : $"\nReferences: {search.References.Count} in {files} file{(files == 1 ? "" : "s")}");
+            sb.Append(search.References.Count > max ? $" (showing the first {max})\n" : "\n");
+            string? currentFile = null;
+            foreach (var hit in search.References.Take(max))
+            {
+                if (!PathUtil.Comparer.Equals(hit.File, currentFile ?? ""))
+                {
+                    currentFile = hit.File;
+                    sb.Append(context.Display(hit.File)).Append('\n');
+                }
+
+                var tags = new List<string>();
+                if (hit.Kind.Length > 0) tags.Add(hit.Kind);
+                if (hit.Candidate) tags.Add("not fully resolved");
+                sb.Append($"  {hit.Line,5}: {Clip(hit.LineText, width)}");
+                if (tags.Count > 0) sb.Append("   [").Append(string.Join(", ", tags)).Append(']');
+                sb.Append('\n');
+            }
+
+            if (search.Unresolved > 0)
+            {
+                sb.Append($"\n{search.Unresolved} other use(s) of the name did not resolve to any symbol (code that does not compile, or a missing reference); grep finds them by text.\n");
+            }
+
+            if (search.SearchedProjects.Count > 0)
+            {
+                sb.Append("\nSearched: ").Append(string.Join(", ", search.SearchedProjects.Select(p => p.Name))).Append('\n');
+                var problems = search.SearchedProjects.SelectMany(p => p.Problems.Select(x => p.Name + ": " + x)).Distinct().Take(4).ToList();
+                if (problems.Count > 0) sb.Append("Incomplete: ").Append(string.Join("; ", problems)).Append('\n');
+            }
+
+            return sb.ToString().TrimEnd();
+        }
+
+        static string Clip(string text, int width) => text.Length <= width ? text : text.Substring(0, width - 3) + "...";
+    }
+}

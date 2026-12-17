@@ -8,6 +8,7 @@
   - `<think>` 블록과 `reasoning_content`는 본문과 분리해서 처리합니다.
 - **C# 특화 (Roslyn)**:
   - `find_symbol`, `outline`, `read`의 `symbol` 옵션, `replace_symbol`
+  - `find_references`: 컴파일러의 의미 분석으로 참조를 찾습니다. 오버로드와 이름만 같은 다른 멤버를 구분하고, 재정의와 인터페이스 구현도 함께 보여줍니다.
   - 수정할 때마다 문법을 검사하고, 새로 생긴 오류만 보고합니다.
   - C# 14 구문을 파싱합니다.
 - **안전한 편집**:
@@ -92,6 +93,8 @@ nexacoder sessions    # 저장된 세션 목록
 nexacoder run "OrderService.Submit에 null 체크 추가해줘"
 nexacoder check       # LLM 없이 빌드 설정 확인: 어떤 도구로 무엇을 빌드하는지 보여주고 한 번 빌드
 nexacoder check --test --filter OrderTests   # 테스트까지 실행
+nexacoder projects    # LLM 없이 참조 찾기 설정 확인: 프로젝트마다 메모리에서 컴파일하고 오류 수를 보여줌
+nexacoder refs OrderService.Submit           # find_references를 직접 실행 (파일:줄 도 가능: src/Order.cs:42)
 nexacoder eval        # evals/tasks 로 모델과 설정 비교
 ```
 
@@ -168,17 +171,41 @@ Windows PowerShell 5.1은 파이프 출력 인코딩(`$OutputEncoding`)이 기�
 - `&`, `|`, `>`, `<`, `^`, `%` 등이 들어간 명령(연결, 파이프, 리디렉션, 변수)은 허용 규칙이 있어도 승인을 받습니다.
 - `-y`(`autoApprove`)는 명령도 승인 없이 실행합니다.
 
+## 참조 찾기 (find_references)
+에이전트는 멤버 이름을 바꾸거나 시그니처를 고치기 전에 `find_references`로 쓰는 곳을 모두 찾습니다. grep과 달리 컴파일러가 이름을 해석하므로 다음을 구분합니다.
+- 오버로드: 선언한 줄로 찾으면 그 오버로드의 호출만, 형식 이름과 함께 찾으면 그 형식의 오버로드 전체
+- 이름만 같은 다른 형식의 멤버, 주석과 문자열 안의 같은 단어
+- 재정의(`override`)와 인터페이스 구현(명시적 구현 포함). 이들을 거친 호출에는 `through an override`, `through an implementation` 표시가 붙습니다.
+- 쓰는 방식: `call`, `new`, `write`, `read/write`, `base type`, `attribute`, `type`, `nameof`, `using`
+- 지역 변수와 매개 변수(파일과 줄로 지정), 생성자, 인덱서, 참조한 DLL의 형식과 멤버(`Console.WriteLine`)
+
+**동작 방식**: MSBuild를 실행하지 않고 NexaCoder가 `.csproj`를 직접 읽어 메모리에서 컴파일합니다.
+- SDK 형식과 예전 형식 프로젝트를 모두 읽습니다. `Directory.Build.props`, 조건(`Condition`), `Compile Include/Remove`, `ProjectReference`, `DefineConstants`, `LangVersion`, `ImplicitUsings`를 반영합니다.
+- 패키지 참조는 복원 결과(`obj/project.assets.json`)에서, 예전 형식의 DLL 참조는 `HintPath`에서 찾습니다.
+- .NET Framework 참조 어셈블리는 `Reference Assemblies` 폴더, `Microsoft.NETFramework.ReferenceAssemblies` 패키지, Windows의 .NET Framework 폴더 순으로 찾습니다. .NET Core와 .NET 5 이상은 dotnet 설치 폴더의 `packs`에서 찾습니다.
+- 파일이 바뀌면 바뀐 파일만 다시 파싱합니다. 첫 실행은 프로젝트 크기에 따라 몇 초 걸립니다.
+
+MSBuildWorkspace(Roslyn의 MSBuild 연동)는 쓰지 않았습니다. 별도 빌드 호스트 프로세스와 최신 MSBuild가 필요해 VS 2019의 MSBuild 16에서는 동작을 보장할 수 없고, 폐쇄망에 들여와야 할 DLL도 크게 늘기 때문입니다.
+
+**정확도를 높이려면**:
+- 저장소를 한 번 빌드(또는 복원)해 두세요. `obj/project.assets.json`이 없으면 패키지 참조를 찾지 못합니다.
+- `nexacoder projects`로 프로젝트마다 컴파일 오류가 없는지 확인하세요. 오류가 난 곳의 이름은 해석되지 않아 참조를 놓칠 수 있습니다. 해석되지 않은 사용은 결과에 개수가 따로 나오니, 그때는 grep으로 확인하세요.
+- 소스 생성기는 실행하지 않습니다. WPF의 `obj/Debug/**/*.g.cs`처럼 빌드가 남긴 생성 파일은 포함합니다.
+- 사용자 지정 MSBuild 타깃이 소스나 참조를 추가하는 프로젝트는 그 부분이 빠집니다.
+- 결과 수는 `limits.findReferencesMaxResults`(기본 100)로 제한합니다.
+
 ## 구조
 - `src/NexaCoder.Core`: LLM 클라이언트, 에이전트 루프, 권한, 파일 처리, 설정
   - `Build/`: 프로세스 실행, dotnet/MSBuild/vstest 찾기, 빌드 출력과 TRX 결과 해석
-- `src/NexaCoder.Tools`: read/glob/grep/outline/find_symbol/edit/replace_symbol/write/build/test/run_command, Roslyn
+- `src/NexaCoder.Tools`: read/glob/grep/outline/find_symbol/find_references/edit/replace_symbol/write/build/test/run_command, Roslyn
+  - `CSharp/`: 구문 분석, `.csproj` 읽기와 참조 어셈블리 찾기, 메모리 컴파일과 참조 찾기
 - `src/NexaCoder.Cli`: 콘솔 UI와 명령 (실행 파일 `nexacoder`)
 - `tests/NexaCoder.Tests`: xUnit 테스트
 - `evals/tasks`: 모델 평가용 작업
 
 ## 다음 단계
-1. 의미 분석 기반 참조 찾기(MSBuildWorkspace)
-2. MCP, 다른 언어
+1. MCP 서버 연결(외부 도구)
+2. 다른 언어
 
 ## 라이선스
 MIT. [LICENSE](LICENSE)를 보세요.

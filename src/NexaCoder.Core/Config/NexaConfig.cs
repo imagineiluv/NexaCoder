@@ -199,6 +199,7 @@ namespace NexaCoder.Core.Config
         public int GrepMaxResults { get; set; } = 50;
         public int GlobMaxResults { get; set; } = 50;
         public int FindSymbolMaxResults { get; set; } = 30;
+        public int FindReferencesMaxResults { get; set; } = 100;
         public int ToolOutputMaxChars { get; set; } = 16_000;
         public long MaxFileBytes { get; set; } = 2_000_000;
     }

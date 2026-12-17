@@ -212,6 +212,7 @@ namespace NexaCoder.Core.Tools
             ["write_file"] = "write", ["create_file"] = "write",
             ["edit_file"] = "edit", ["str_replace"] = "edit", ["replace"] = "edit", ["replace_in_file"] = "edit",
             ["file_outline"] = "outline", ["symbols"] = "outline", ["find_definition"] = "find_symbol",
+            ["references"] = "find_references", ["find_usages"] = "find_references", ["usages"] = "find_references", ["find_all_references"] = "find_references",
             ["compile"] = "build", ["dotnet_build"] = "build", ["msbuild"] = "build",
             ["run_tests"] = "test", ["dotnet_test"] = "test", ["tests"] = "test",
             ["bash"] = "run_command", ["shell"] = "run_command", ["cmd"] = "run_command", ["execute_command"] = "run_command",

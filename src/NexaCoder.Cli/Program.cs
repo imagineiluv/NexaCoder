@@ -42,6 +42,8 @@ namespace NexaCoder.Cli
                     "eval" => await EvalRunner.RunAsync(options),
                     "check" => await CheckCommand.RunAsync(options),
                     "sessions" => ListSessions(options),
+                    "projects" => await CodeCommands.ProjectsAsync(options),
+                    "refs" => await CodeCommands.RefsAsync(options),
                     "run" => await RunOnceAsync(options),
                     _ => await ChatAsync(options),
                 };

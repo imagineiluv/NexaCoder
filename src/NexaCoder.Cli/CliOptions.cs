@@ -8,7 +8,7 @@ namespace NexaCoder.Cli
     {
         static readonly HashSet<string> Commands = new(StringComparer.OrdinalIgnoreCase)
         {
-            "chat", "run", "ping", "toolcheck", "eval", "check", "sessions", "init", "help", "version",
+            "chat", "run", "ping", "toolcheck", "eval", "check", "sessions", "projects", "refs", "init", "help", "version",
         };
 
         public string Command { get; private set; } = "chat";
@@ -87,6 +87,8 @@ Usage:
   nexacoder eval [tasks-dir]            run the evaluation tasks (default: evals/tasks)
   nexacoder check [project] [--test]    show how the build/test tools build this repository and run them once
   nexacoder sessions                    list the saved sessions of this repository
+  nexacoder projects                    show how the C# projects compile in memory (for find_references)
+  nexacoder refs <name>|<file>:<line>   find the references of a C# symbol, as the find_references tool does
   nexacoder init                        write a nexacoder.json template in the repository
   nexacoder help | version
 

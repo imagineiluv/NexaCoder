@@ -42,6 +42,7 @@
     "grepMaxResults": 50,
     "globMaxResults": 50,
     "findSymbolMaxResults": 30,
+    "findReferencesMaxResults": 100,
     "toolOutputMaxChars": 16000,
     "maxFileBytes": 2000000
   },
