@@ -2,8 +2,12 @@
 
 로컬 LLM 서버(OpenAI 호환 `/v1/chat/completions`)에 붙어서 동작하는 가벼운 C# 코딩 에이전트입니다. [OpenCode](https://github.com/sst/opencode)의 구조를 참고했고, 폐쇄망에서도 빌드하고 실행할 수 있게 만들었습니다.
 
+콘솔(`nexacoder`)과 창(`nexacoder-desktop`) 두 가지로 쓸 수 있습니다. 둘은 같은 에이전트, 같은 설정 파일, 같은 세션을 씁니다.
+
+**바로가기**: [빠른 시작](#빠른-시작) · [실행하기](#실행하기) · [테스트하기](#테스트하기) · [사용법](#사용법) · [데스크톱 앱](#데스크톱-앱) · [설정 파일](#설정-파일) · [문제 해결](#문제-해결) · [개발하기](#개발하기)
+
 ## 특징
-- **로컬 LLM 전용**: llama.cpp `llama-server`, Ollama, vLLM, LM Studio를 지원합니다.
+- **로컬 LLM 전용**: llama.cpp `llama-server`, Ollama, vLLM, SGLang, LM Studio를 지원합니다.
   - native tool calling을 쓰고, 모델이 도구 호출을 텍스트로 쓰는 경우(`<tool_call>`, Qwen3-Coder XML, JSON)도 파싱합니다.
   - `<think>` 블록과 `reasoning_content`는 본문과 분리해서 처리합니다.
 - **C# 특화 (Roslyn)**:
@@ -26,110 +30,167 @@
   - 컨텍스트가 차면 오래된 도구 출력을 먼저 지우고, 그래도 부족하면 모델이 이전 대화를 요약합니다. 원래 요청은 그대로 남깁니다.
 - **MCP 서버 연결**: stdio와 Streamable HTTP 방식의 MCP 서버 도구(이슈 트래커, 사내 문서 검색 등)를 에이전트가 쓸 수 있습니다. 호출마다 승인을 받습니다.
 - **권한 규칙**: 경로마다 allow/ask/deny를 지정합니다. `.env`와 키 파일 읽기는 확인을 받고, `.git` 수정은 차단합니다.
-- **데스크톱 앱**: `nexacoder-desktop.exe`는 같은 에이전트를 OpenCode 화면처럼 생긴 창(WPF)에서 씁니다. 수정 diff는 줄 번호와 함께 보여주고, 승인은 Enter 한 번으로 합니다. 자세한 내용은 [데스크톱 앱](#데스크톱-앱)을 보세요.
+- **데스크톱 앱**: `nexacoder-desktop.exe`는 같은 에이전트를 OpenCode 화면처럼 생긴 창(WPF)에서 씁니다. 수정 diff는 줄 번호와 함께 보여주고, 승인은 Enter 한 번으로 합니다. diff 줄을 누르면 Visual Studio나 VS Code의 그 줄이 열립니다. 자세한 내용은 [데스크톱 앱](#데스크톱-앱)을 보세요.
+- **모델 평가**: `nexacoder eval`이 모델에게 예제 작업을 맡기고 빌드와 숨은 테스트로 0~100점을 매깁니다.
 - **작은 모델 대응**:
   - 같은 호출을 반복하면 막습니다.
   - 인자 JSON이 조금 깨져 있어도 받아들이고, 도구 이름 별칭을 지원합니다.
   - 컨텍스트가 넘치면 오래된 내용을 정리하고 재시도합니다.
 - **의존성**: `Microsoft.CodeAnalysis.CSharp`, `System.Text.Json` 두 개뿐입니다(테스트 제외).
 
-## 빌드와 실행
-**.NET Framework 4.8 + C# 9**로 만들었습니다. Visual Studio 2019에서 그대로 열고, 빌드하고, 수정할 수 있습니다.
+## 빠른 시작
+처음 쓰는 경우 이 네 단계만 따라 하면 됩니다. 이미 빌드된 `dist` 폴더를 받았다면 1단계는 건너뜁니다.
 
-**실행 환경**:
-- Windows 10(1903 이상), Windows 11, Windows Server 2022에는 .NET Framework 4.8이 기본으로 들어 있습니다. `dist` 폴더를 복사해서 `nexacoder.exe`(콘솔)나 `nexacoder-desktop.exe`(창)를 바로 실행하면 됩니다. 런타임을 따로 설치할 필요가 없습니다.
-- 그보다 오래된 Windows에서는 .NET Framework 4.8 재배포 패키지를 설치하세요.
-- Windows 전용입니다.
+**1. 빌드** (개발 PC에서 한 번)
 
-**Visual Studio**:
-- VS 2019 16.8 이상(16.11 권장)과 VS 2022 이상에서 `NexaCoder.sln`을 열면 빌드, 디버깅, 테스트 탐색기가 모두 동작합니다.
-- 설치 관리자에서 ".NET 데스크톱 개발" 워크로드를 선택하세요. .NET Framework 4.8 대상 팩, NuGet, 테스트 도구가 이 워크로드에 들어 있습니다.
-- .NET SDK는 필요 없습니다. 프로젝트 파일이 SDK 형식(`<Project Sdk="Microsoft.NET.Sdk">`)이 아닌 기존(클래식) 형식이라서, PC에 .NET SDK가 없거나 .NET 6 이상 SDK만 있어도 VS 2019가 프로젝트를 엽니다.
-  - SDK 형식으로 바꾸지 마세요. VS 2019는 .NET 6 이상 SDK를 쓰지 못해서 "The SDK 'Microsoft.NET.Sdk' specified could not be found" 오류를 내고 프로젝트를 언로드합니다.
-
-**명령줄 빌드**: `build.ps1`은 vswhere로 Visual Studio(또는 Build Tools for Visual Studio)의 MSBuild를 찾아 빌드합니다. 이어서 vstest로 테스트하고 `.\dist`에 복사합니다.
+Visual Studio 2019(16.8 이상) 또는 2022에 ".NET 데스크톱 개발" 워크로드가 있으면 됩니다. .NET SDK는 필요 없습니다.
 ```powershell
-.\build.ps1              # restore, build, test 후 .\dist 에 복사
-.\build.ps1 -Vs2019Check # VS 2019 컴파일러(Roslyn 3.11)로 컴파일해서 C# 10 이상 문법이 섞였는지 검사
-.\build.ps1 -NoAudit     # 사내 NuGet 미러에서 NU1900 경고가 날 때
-.\build.ps1 -MSBuild "C:\...\MSBuild\Current\Bin\MSBuild.exe"   # 특정 MSBuild를 쓸 때
+git clone https://github.com/imagineiluv/NexaCoder
+cd NexaCoder
+.\build.ps1
 ```
-- `dotnet build`로는 빌드되지 않습니다. 기존 형식 프로젝트의 NuGet 패키지 참조는 Visual Studio의 MSBuild만 처리합니다.
+빌드하고 테스트한 뒤 `dist` 폴더에 실행 파일을 모읍니다. 이 폴더를 통째로 원하는 곳에 복사하고 PATH에 추가하면 어디서든 `nexacoder`를 쓸 수 있습니다. 실행할 PC(Windows 10/11)에는 설치할 것이 없습니다.
+```powershell
+New-Item -ItemType Directory -Force C:\tools\nexacoder | Out-Null
+Copy-Item .\dist\* C:\tools\nexacoder -Recurse -Force
+[Environment]::SetEnvironmentVariable('Path', [Environment]::GetEnvironmentVariable('Path', 'User') + ';C:\tools\nexacoder', 'User')
+```
+PATH는 새로 연 PowerShell 창부터 적용됩니다.
 
-**코드를 고칠 때**:
-- C# 9까지만 씁니다. 다음 문법은 VS 2019에서 컴파일되지 않습니다.
-  - file-scoped namespace, raw string(`"""`), collection expression(`[1, 2]`)
-  - primary constructor, `required`, `record struct`, global using
-- .NET Framework에는 `System.Index`와 `System.Range`가 없어서 `^1`과 `a..b`도 쓸 수 없습니다.
-- 빠진 API(`Math.Clamp`, `Path.GetRelativePath`, `string.Contains(char)` 등)는 `src/NexaCoder.Core/Compat.cs`에 있습니다.
-- `.editorconfig`가 C# 파일을 UTF-8(BOM)과 LF로 맞추고, 위 문법을 제안하지 않게 합니다.
-- 새 `.cs` 파일은 Visual Studio에서 추가하세요. 그러면 `.csproj`에 자동으로 등록됩니다.
-  - VS 밖에서 만든 파일은 `.csproj`에 `<Compile Include="파일.cs" />`를 직접 넣어야 컴파일됩니다.
-  - 빠뜨리면 `ProjectFileTests`가 실패해서 알려줍니다.
+**2. 서버 연결** (처음 한 번)
 
-**폐쇄망 NuGet**: 사내 미러에 아래 패키지가 있어야 합니다.
-- 실행
-  - `System.Text.Json` 10.0.16
-  - `Microsoft.CodeAnalysis.CSharp` 5.0.0과 의존성(`Microsoft.CodeAnalysis.Common`, `System.Collections.Immutable`, `System.Reflection.Metadata`, `System.Memory` 등)
-- 테스트: `Microsoft.NET.Test.Sdk` 16.11.0, `xunit` 2.4.2, `xunit.runner.visualstudio` 2.4.5
-- 선택
-  - `Microsoft.Net.Compilers.Toolset` 3.11.0: `-Vs2019Check`용
-  - `Microsoft.NETFramework.ReferenceAssemblies`: 4.8 대상 팩이 설치되지 않은 PC용
+`nexacoder ping`을 처음 실행하면 `nexacoder.exe` 옆에 `nexacoder.json`이 만들어집니다. 서버 주소와 모델 이름만 고치면 됩니다.
+```jsonc
+{
+  "llm": {
+    "baseUrl": "http://gpu01:8000/v1",   // 서버 주소. /v1까지 씁니다
+    "model": "qwen3-coder",              // 서버의 모델 이름. nexacoder ping이 목록을 보여줍니다
+    "contextWindow": 32768               // 서버에 설정한 컨텍스트 크기와 같게
+  },
+  "autoApprove": true                    // 수정과 명령을 묻지 않고 실행. 하나씩 확인받으려면 false
+}
+```
+서버를 띄우는 방법은 [LLM 서버](#llm-서버)를 보세요.
 
-NexaCoder가 **편집하는 대상 저장소**는 C# 버전과 관계없습니다. Roslyn 5.0이 C# 14까지 파싱합니다.
+**3. 연결 확인**
+```powershell
+nexacoder ping        # 서버 응답, 모델 목록, 응답 속도
+nexacoder toolcheck   # 모델이 도구 호출을 제대로 하는지 확인하고 native/text 모드를 추천
+```
 
-## LLM 서버 예시
-| 서버 | 실행 | baseUrl |
+**4. 쓰기**
+```powershell
+cd C:\src\MyApp
+nexacoder                                            # 콘솔에서 대화
+nexacoder-desktop C:\src\MyApp                       # 창에서 대화
+nexacoder run "OrderService.Submit에 null 체크 추가해줘"   # 한 번 실행하고 끝
+```
+모델의 코딩 실력을 점수로 보려면 아무 폴더에서 `nexacoder eval`을 실행하세요([모델 평가](#모델-평가-eval)).
+
+## 실행하기
+**실행 환경**:
+- Windows 10(1903 이상), Windows 11, Windows Server 2022에는 .NET Framework 4.8이 기본으로 들어 있어서 `dist` 폴더만 복사하면 바로 실행됩니다. 그보다 오래된 Windows에서는 .NET Framework 4.8 재배포 패키지를 설치하세요.
+- Windows 전용입니다.
+- NexaCoder가 **편집하는 저장소**는 C# 버전과 관계없습니다. Roslyn 5.0이 C# 14까지 파싱합니다.
+
+### 콘솔 (`nexacoder`)
+```powershell
+nexacoder                 # 지금 폴더에서 대화 (/help로 명령 목록)
+nexacoder "첫 요청"        # 첫 요청을 보내면서 대화 시작
+nexacoder -c              # 가장 최근 세션 이어하기
+nexacoder -s 3f2a         # 저장된 세션 이어하기 (id 일부만 써도 됨)
+nexacoder run "요청"       # 한 번 실행하고 종료. 끝까지 마치면 종료 코드 0 (run -c 로 이어서도 가능)
+nexacoder init            # 저장소에 nexacoder.json 만들기
+nexacoder sessions        # 저장된 세션 목록
+nexacoder help            # 전체 도움말
+```
+
+| 옵션 | 뜻 |
+|---|---|
+| `-C`, `--root <폴더>` | 작업할 저장소 (기본: 지금 폴더) |
+| `-m`, `--model <이름>` | 이번 실행에 쓸 모델 |
+| `--base-url <주소>` | 이번 실행에 쓸 서버 (`/v1`까지) |
+| `--config <파일>` | 설정 파일을 하나 더 읽음 |
+| `-c`, `--continue` / `-s`, `--session <id>` | 최근 세션 / 지정한 세션 이어하기 |
+| `--plan` | 계획 모드(읽기 전용)로 시작 |
+| `-y`, `--yes` | 수정과 명령을 묻지 않고 실행 (거부 규칙은 그대로) |
+| `--max-steps <n>` | 한 요청에서 모델을 부르는 최대 횟수 |
+
+서버 주소와 모델은 환경 변수 `NEXACODER_BASE_URL`, `NEXACODER_MODEL`, `NEXACODER_API_KEY`, `NEXACODER_CONTEXT_WINDOW`로도 줄 수 있습니다.
+
+### 데스크톱 앱 (`nexacoder-desktop`)
+```powershell
+nexacoder-desktop                    # 마지막으로 연 폴더를 엶 (처음이면 폴더 선택 화면)
+nexacoder-desktop C:\src\MyApp       # 이 폴더를 엶 (-C, --root 도 가능)
+nexacoder-desktop C:\src\MyApp -c    # 가장 최근 세션 이어하기
+```
+화면과 키는 [데스크톱 앱](#데스크톱-앱)을 보세요.
+
+## 테스트하기
+확인할 것에 따라 명령이 다릅니다. 위에서부터 차례로 확인하면 문제가 어디 있는지 빨리 찾을 수 있습니다.
+
+| 확인할 것 | 명령 | LLM 서버 |
 |---|---|---|
-| llama.cpp | `llama-server -m model.gguf --jinja -c 32768` | `http://127.0.0.1:8080/v1` |
-| Ollama | `OLLAMA_CONTEXT_LENGTH=32768 ollama serve` | `http://127.0.0.1:11434/v1` |
-| vLLM | `vllm serve <model> --enable-auto-tool-choice --tool-call-parser hermes` | `http://127.0.0.1:8000/v1` |
-| SGLang | `python -m sglang.launch_server --model-path <model> --context-length 32768 --tool-call-parser qwen3_coder` | `http://127.0.0.1:30000/v1` |
+| 서버에 연결되는지, 속도는 어떤지 | `nexacoder ping` | 필요 |
+| 모델이 도구 호출을 제대로 하는지 | `nexacoder toolcheck` | 필요 |
+| 모델의 코딩 실력 (0~100점) | `nexacoder eval` | 필요 |
+| 저장소가 빌드되는지, 무엇으로 빌드하는지 | `nexacoder check` | 없어도 됨 |
+| 저장소 테스트가 도는지 | `nexacoder check --test --filter OrderTests` | 없어도 됨 |
+| 참조 찾기가 프로젝트를 제대로 읽는지 | `nexacoder projects` | 없어도 됨 |
+| 참조 찾기 결과 | `nexacoder refs OrderService.Submit` (`src/Order.cs:42`도 가능) | 없어도 됨 |
+| MCP 서버 연결과 도구 목록 | `nexacoder mcp` | 없어도 됨 |
+| eval 작업 자체가 맞는지 | `nexacoder eval --check-tasks` | 없어도 됨 |
 
-tool calling을 학습한 코딩 모델(Qwen3-Coder, Qwen2.5-Coder, gpt-oss 등)을 권장합니다. `contextWindow`는 서버에 설정한 값과 반드시 같아야 합니다.
+- `ping`은 서버의 모델 목록, 짧은 요청의 응답 시간과 속도(tok/s), 실제로 읽은 설정 파일(`Config:` 줄)을 보여줍니다.
+- `check`는 에이전트의 `build`/`test` 도구가 보는 결과를 그대로 출력합니다. 새 PC나 새 저장소에서는 먼저 이것으로 빌드가 되는지 확인하세요.
+- `eval`의 옵션과 채점 방식은 [모델 평가](#모델-평가-eval)에 있습니다.
 
-**SGLang**:
-- `--tool-call-parser`는 모델에 맞춰 고릅니다. Qwen3-Coder는 `qwen3_coder`, Qwen2.5-Coder와 Qwen3는 `qwen25`, gpt-oss는 `gpt-oss`입니다. 이름은 SGLang 버전마다 다를 수 있으니 `--help`로 확인하세요.
-  - 이 옵션이 없으면 도구 호출이 본문 텍스트로 옵니다. NexaCoder가 그 텍스트도 읽지만, 옵션을 켜는 편이 정확합니다. `nexacoder toolcheck`가 어느 쪽이 맞는지 알려줍니다.
-- 생각(thinking) 모델은 `--reasoning-parser qwen3`(또는 `deepseek-r1`)을 붙이면 생각 내용이 답변과 분리돼서 옵니다.
-- `model`은 `--served-model-name`으로 정한 이름(없으면 `--model-path` 값)입니다. `nexacoder ping`이 서버의 모델 목록을 보여줍니다.
-- 다른 PC에서 접속하려면 서버를 `--host 0.0.0.0`으로 띄우세요(기본값은 `127.0.0.1`).
+### NexaCoder 자체 테스트
+NexaCoder 코드를 고쳤다면 `build.ps1`로 빌드와 테스트를 한 번에 돌립니다. 테스트는 LLM 서버 없이 돌아갑니다(모델 응답은 테스트 안의 가짜 클라이언트가 대신합니다).
+```powershell
+.\build.ps1                           # 빌드 + 전체 테스트 + dist 복사
+.\build.ps1 -TestFilter EditorTests   # 이름에 EditorTests가 들어간 테스트만 (클래스나 메서드 이름 일부)
+.\build.ps1 -Vs2019Check              # VS 2019 컴파일러로 컴파일해서 C# 10 이상 문법이 섞였는지 검사
+.\build.ps1 -SkipTests                # 테스트 없이 빌드만
+```
+Visual Studio에서는 **테스트 > 테스트 탐색기**에서 실행하고 디버깅할 수 있습니다.
 
-**vLLM + gpt-oss**: 도구 호출 때 `Unexpected token 200012 while expecting start token 200006` 오류가 날 수 있습니다.
-- 원인은 서버 쪽입니다. 모델이 도구 호출 끝(`<|call|>`, 200012)에서 멈추지 않고 계속 생성하고, vLLM의 출력 해석기(harmony)가 그 출력을 거부합니다. 모델 폴더의 `generation_config.json`에 이 정지 토큰이 빠진 경우(2025년 8월 무렵 받은 파일, unsloth 사본 등)나, vLLM이 정지 토큰을 요청마다 넘기지 않는 버그 때문입니다.
-- 서버를 못 고쳐도 NexaCoder가 처리합니다. 요청마다 gpt-oss의 정지 토큰을 `stop_token_ids`(200002, 199999, 200012)로 보냅니다. 모델 이름에 `gpt-oss`가 있으면 처음부터 보내고, 이름이 달라도 이 오류가 한 번 나면 그때부터 보내면서 다시 시도합니다. `nexacoder ping`의 `gpt-oss:` 줄로 확인할 수 있고, 끄려면 `"harmonyStopTokens": false`.
-- 그래도 계속 나면 서버에서 `generation_config.json`의 `eos_token_id`를 `[200002, 199999, 200012]`로 고치거나 vLLM을 올려야 합니다. 서버를 못 건드리면 `"toolMode": "text"`를 써 보세요.
-
-## 설정 파일
-아래 순서로 읽고, 뒤에 읽은 값이 앞의 값을 덮어씁니다.
-
-1. `nexacoder.exe`가 있는 폴더의 `nexacoder.json`: 이 PC의 모든 저장소에 쓰는 기본값. 서버 주소와 모델 이름은 여기에 두면 편합니다.
-2. `%USERPROFILE%\.nexacoder\config.json`: 사용자별 설정.
-3. 저장소의 `nexacoder.json`(`nexacoder init`으로 생성): 저장소별 설정.
-4. `--config <파일>`, 그다음 환경 변수 `NEXACODER_BASE_URL`, `NEXACODER_MODEL`, `NEXACODER_API_KEY`, `NEXACODER_CONTEXT_WINDOW`.
-
-설정이 어디에도 없으면 처음 실행할 때 `nexacoder.exe` 옆에 `nexacoder.json`을 만들어 줍니다. `baseUrl`과 `model`만 고치면 됩니다. 이 파일은 모두 허용(`"autoApprove": true`)으로 만들어지므로 수정과 명령을 묻지 않고 실행합니다. 하나씩 확인받으려면 `false`로 바꾸세요. 폴더에 쓸 권한이 없으면 만들지 않고 위치만 알려줍니다. 실제로 읽은 파일은 `nexacoder ping`과 대화 모드 시작 화면의 `Config:` 줄에 나옵니다. 전체 옵션과 기본값은 `nexacoder.example.json`에 있습니다.
+| 테스트 클래스 | 보는 것 |
+|---|---|
+| `AgentTests`, `AutoCheckTests` | 에이전트 루프, 수정 후 자동 빌드 |
+| `EditTests`, `FileTests`, `UndoTests` | 편집 매칭, 인코딩 유지, 되돌리기 |
+| `CSharpToolTests`, `SemanticTests` | Roslyn 도구, 참조 찾기 |
+| `BuildTests` | 빌드 도구 찾기, 빌드 출력과 테스트 결과 해석 |
+| `LlmClientTests` | 서버 응답(스트림, 도구 호출, 추론) 해석 |
+| `MentionTests`, `SessionTests`, `McpTests` | `@` 첨부, 세션 저장, MCP |
+| `DesktopTests`, `EditorTests` | 데스크톱 화면 상태, 에디터로 열기 |
+| `EvalTaskTests` | eval 작업과 채점 |
+| `ProjectFileTests` | `.csproj`에 빠진 `.cs` 파일 |
 
 ## 사용법
-```powershell
-nexacoder init        # 저장소에 nexacoder.json 생성 (전체 옵션은 nexacoder.example.json 참고)
-nexacoder ping        # 서버 연결과 속도 확인
-nexacoder toolcheck   # 모델의 tool calling 지원 확인, native/text 모드 추천
-nexacoder             # 대화 모드 (/help로 명령 목록)
-nexacoder -c          # 가장 최근 세션 이어하기 (run -c 도 가능)
-nexacoder sessions    # 저장된 세션 목록
-nexacoder run "OrderService.Submit에 null 체크 추가해줘"
-nexacoder check       # LLM 없이 빌드 설정 확인: 어떤 도구로 무엇을 빌드하는지 보여주고 한 번 빌드
-nexacoder check --test --filter OrderTests   # 테스트까지 실행
-nexacoder projects    # LLM 없이 참조 찾기 설정 확인: 프로젝트마다 메모리에서 컴파일하고 오류 수를 보여줌
-nexacoder refs OrderService.Submit           # find_references를 직접 실행 (파일:줄 도 가능: src/Order.cs:42)
-nexacoder mcp         # LLM 없이 MCP 서버를 시작하고 도구 목록 확인
-nexacoder eval        # 모델 채점: 빌드와 숨은 테스트로 0~100점 (아래 '모델 평가')
-```
+### 자주 하는 일
 
-Windows PowerShell 5.1은 파이프 출력 인코딩(`$OutputEncoding`)이 기본값 ASCII라서, 파이프로 프롬프트를 넘기면(`"..." | nexacoder run`) 한글이 `?`로 바뀝니다. 프롬프트는 인자로 넘기거나, 먼저 `$OutputEncoding = [Text.UTF8Encoding]::new($false)`를 실행하세요.
+| 하고 싶은 것 | 콘솔 (`nexacoder`) | 데스크톱 (`nexacoder-desktop`) |
+|---|---|---|
+| 코드 고치기, 질문하기 | 입력하고 `enter` | 같음 |
+| 파일을 붙여서 묻기 | `@src/A.cs:40-80 이 부분 설명해줘` | 같음. `@`를 치면 파일 목록이 뜸 |
+| 고치지 말고 계획만 | `/plan` (`/build`로 돌아옴), `--plan` | `tab` |
+| 수정·명령 승인 | `y` 한 번, `a` 항상, `n` 거절 | `enter` 한 번, `a` 항상, `esc` 거절 |
+| 묻지 않고 진행 | `-y`, `/permissions auto on` | `/auto on`, 사이드바 스위치 |
+| 바뀐 것 보기 | `/changes`, `/diff` | 사이드바의 바뀐 파일, `/changes` |
+| 되돌리기 / 다시 적용 | `/undo` / `/redo` | 같음 |
+| 바뀐 줄을 에디터에서 열기 | - | diff 줄 번호 클릭. `/editor`로 에디터 선택 |
+| 이어서 하기 | `nexacoder -c` | `nexacoder-desktop <폴더> -c`, `ctrl+l` |
+| 컨텍스트 비우기 / 새 세션 | `/compact` / `/new` | 같음 (`ctrl+n`) |
+| 모델 바꾸기 | `-m <이름>` | `/model` |
 
-대화 모드 명령:
+**요청을 잘 쓰는 법**:
+- 클래스나 메서드 이름을 적으면 모델이 덜 헤맵니다: "`OrderService.Submit`에 null 체크 추가해줘".
+- 볼 파일을 알면 `@`로 붙이세요. 모델이 찾아 읽는 단계가 줄어듭니다.
+- 코드를 고치면 빌드는 자동으로 합니다. 테스트까지 원하면 "테스트도 돌려줘"라고 쓰세요.
+- 긴 작업을 마치고 다른 작업으로 넘어가기 전에는 `/compact`나 `/new`로 컨텍스트를 비우세요.
+
+### 대화 명령
 
 | 명령 | 설명 |
 |---|---|
@@ -141,11 +202,17 @@ Windows PowerShell 5.1은 파이프 출력 인코딩(`$OutputEncoding`)이 기�
 | `/compact` | 지금까지의 대화를 요약해서 컨텍스트를 비움 |
 | `/new` (`/clear`) | 새 세션 시작. 이전 세션은 저장된 채로 남음 |
 | `/sessions`, `/resume <id>` | 저장된 세션 목록, 다른 세션으로 전환 |
+| `/permissions` | 권한 기본값과 규칙 보기, 바꾸기 ([권한](#권한)) |
 | `/status` | 세션, 모드, 컨텍스트 사용량, 저장 파일 위치 |
 | `/mcp` | MCP 서버 상태와 도구 목록 |
 | `/exit` | 종료 |
 
-**파일 첨부 (`@`)**: 요청에 `@경로`를 쓰면 그 파일을 읽어 요청과 함께 보냅니다. 모델이 먼저 찾아 읽을 필요가 없고, 바로 수정할 수 있습니다.
+데스크톱 앱에는 `/auto`, `/model`, `/editor`, `/open`, `/settings`, `/reload`가 더 있습니다([데스크톱 앱](#데스크톱-앱)).
+
+Windows PowerShell 5.1은 파이프 출력 인코딩(`$OutputEncoding`)이 기본값 ASCII라서, 파이프로 프롬프트를 넘기면(`"..." | nexacoder run`) 한글이 `?`로 바뀝니다. 프롬프트는 인자로 넘기거나, 먼저 `$OutputEncoding = [Text.UTF8Encoding]::new($false)`를 실행하세요.
+
+### 파일 첨부 (`@`)
+요청에 `@경로`를 쓰면 그 파일을 읽어 요청과 함께 보냅니다. 모델이 먼저 찾아 읽을 필요가 없고, 바로 수정할 수 있습니다.
 
 | 쓰는 법 | 보내는 것 |
 |---|---|
@@ -163,13 +230,8 @@ Windows PowerShell 5.1은 파이프 출력 인코딩(`$OutputEncoding`)이 기�
 - 컨텍스트가 차면 오래된 첨부부터 지웁니다. 도구 출력을 지울 때와 같은 방식입니다.
 
 ## 데스크톱 앱
-`nexacoder-desktop.exe`는 콘솔판과 같은 에이전트, 같은 설정 파일(`nexacoder.json`), 같은 세션 저장소를 씁니다. 화면 구성은 OpenCode를 참고했습니다.
+`nexacoder-desktop.exe`는 콘솔판과 같은 에이전트, 같은 설정 파일(`nexacoder.json`), 같은 세션 저장소를 씁니다. 화면 구성은 OpenCode를 참고했습니다. 실행 방법은 [실행하기](#데스크톱-앱-nexacoder-desktop)에 있습니다.
 
-```powershell
-nexacoder-desktop                    # 마지막으로 연 폴더를 엶 (처음이면 폴더 선택 화면)
-nexacoder-desktop C:\src\MyApp       # 이 폴더를 엶 (-C, --root 도 가능)
-nexacoder-desktop C:\src\MyApp -c    # 가장 최근 세션 이어하기
-```
 폴더는 `ctrl+o`, 최근 폴더 목록(`ctrl+p` → "Open a recent folder")으로 바꾸거나, 탐색기에서 창에 끌어다 놓아도 됩니다.
 
 **화면**:
@@ -203,11 +265,62 @@ nexacoder-desktop C:\src\MyApp -c    # 가장 최근 세션 이어하기
 
 **승인**: 수정이나 명령에 승인이 필요하면 diff와 함께 카드가 뜹니다. 카드의 버튼에 포커스가 있을 때 `enter`는 한 번 허용, `a`는 항상 허용이고, `esc`는 어디서든 거절입니다. 거절하기 전에 이유를 적으면 모델에게 전달됩니다. 다음 요청을 입력하는 중에 카드가 뜨면 포커스를 가져가지 않으므로, 치던 글자가 승인으로 처리되지 않습니다. 그때는 카드를 클릭해서 답하세요.
 
-**명령**: 콘솔판의 명령에 더해 `/auto [on|off]`(자동 승인), `/model [이름]`(모델 바꾸기), `/open [폴더]`, `/settings`(프로그램 옆 `nexacoder.json` 열기), `/reload`(설정 다시 읽기), `/help`가 있습니다. `/undo`를 하면 되돌린 요청이 프롬프트에 다시 들어가서, 고쳐서 다시 보낼 수 있습니다.
+**에디터로 열기**: 바뀐 파일이나 diff 줄을 누르면 Visual Studio나 VS Code에서 그 파일의 그 줄이 열립니다.
+- diff의 줄 번호를 누르거나 diff 줄을 두 번 누르면 그 줄로 갑니다. 지운 줄은 지금 그 자리(뒤따르던 줄)로 갑니다. 승인 카드의 diff에서도 됩니다.
+- `read`, `outline`, `edit`, `write` 같은 도구 줄에 마우스를 올리면 오른쪽에 `open ↗`이 나옵니다. 수정한 도구는 처음 바뀐 줄로 갑니다.
+- 사이드바의 바뀐 파일(마우스를 올리면 `↗`), `/changes`의 파일 이름, 요청 아래의 `@` 칩도 누르면 열립니다. `@파일:40-80`으로 붙였으면 40번 줄로 갑니다.
+
+어느 에디터로 열지는 `/editor`로 고릅니다. 인자 없이 치면 이 PC에 있는 에디터 목록이 뜹니다.
+
+| `/editor` | 여는 곳 |
+|---|---|
+| `auto` (기본) | 이 프로젝트를 연 Visual Studio가 떠 있으면 거기, 없으면 VS Code, 그다음 Visual Studio, Notepad++, Windows 기본 앱 순 |
+| `vs` | 떠 있는 Visual Studio(이 프로젝트를 연 것 먼저). 없으면 가장 새 버전을 폴더의 `.sln`과 함께 띄웁니다(처음 뜰 때는 1분쯤 걸릴 수 있음) |
+| `vs2019`, `2022` ... | 그 버전의 Visual Studio만 |
+| `code`, `npp` | VS Code, Notepad++ (설치되어 있을 때) |
+| `system` | 파일 형식에 연결된 Windows 기본 앱. 줄로는 가지 않습니다. 실행되는 파일(`.exe`, `.bat`, `.ps1`, `.lnk` 등)은 실행하지 않고 메모장으로 엽니다 |
+| `{file}`이 들어간 명령 | 그 명령을 실행합니다. `{line}`(줄, 없으면 1), `{folder}`(열린 폴더)도 씁니다. `{file}`과 `{folder}`는 따옴표로 감싸서 넣습니다 |
+
+```text
+/editor vs2019
+/editor "C:\Tools\JetBrains\Rider\bin\rider64.exe" --line {line} {file}
+```
+Visual Studio는 vswhere와 기본 설치 폴더(2017~2026)에서 찾고, 떠 있는 Visual Studio는 COM(실행 중 개체 테이블)으로 찾아 그 창에서 파일을 열고 줄로 옮깁니다. Visual Studio에 대화 상자가 떠 있으면 응답하지 않으므로 그렇다고 알려줍니다. 고른 에디터는 사용자별 `~/.nexacoder/desktop.txt`(`editor=`)에 저장됩니다. 실행할 프로그램을 정하는 값이라 저장소의 `nexacoder.json`에는 두지 않습니다.
+
+**명령**: 콘솔판의 명령에 더해 `/auto [on|off]`(자동 승인), `/model [이름]`(모델 바꾸기), `/editor [이름]`(파일을 열 에디터), `/open [폴더]`, `/settings`(프로그램 옆 `nexacoder.json` 열기), `/reload`(설정 다시 읽기), `/help`가 있습니다. `/undo`를 하면 되돌린 요청이 프롬프트에 다시 들어가서, 고쳐서 다시 보낼 수 있습니다.
 
 에이전트가 일하는 중에 창을 닫으면 먼저 묻고, 에이전트를 멈춘 뒤(실행 중인 빌드와 명령도 끝냄) 마지막 단계를 저장하고 닫습니다.
 
-최근 폴더, 사이드바 표시 여부, 창 크기와 위치, 글자 크기는 `~/.nexacoder/desktop.txt`에 저장됩니다. 예상하지 못한 오류는 `~/.nexacoder/desktop-errors.log`에 기록됩니다.
+최근 폴더, 사이드바 표시 여부, 창 크기와 위치, 글자 크기, 에디터는 `~/.nexacoder/desktop.txt`에 저장됩니다. 예상하지 못한 오류는 `~/.nexacoder/desktop-errors.log`에 기록됩니다.
+
+## 설정 파일
+아래 순서로 읽고, 뒤에 읽은 값이 앞의 값을 덮어씁니다.
+
+1. `nexacoder.exe`가 있는 폴더의 `nexacoder.json`: 이 PC의 모든 저장소에 쓰는 기본값. 서버 주소와 모델 이름은 여기에 두면 편합니다.
+2. `%USERPROFILE%\.nexacoder\config.json`: 사용자별 설정.
+3. 저장소의 `nexacoder.json`(`nexacoder init`으로 생성): 저장소별 설정.
+4. `--config <파일>`, 그다음 환경 변수 `NEXACODER_BASE_URL`, `NEXACODER_MODEL`, `NEXACODER_API_KEY`, `NEXACODER_CONTEXT_WINDOW`.
+
+설정이 어디에도 없으면 처음 실행할 때 `nexacoder.exe` 옆에 `nexacoder.json`을 만들어 줍니다. `baseUrl`과 `model`만 고치면 됩니다. 이 파일은 모두 허용(`"autoApprove": true`)으로 만들어지므로 수정과 명령을 묻지 않고 실행합니다. 하나씩 확인받으려면 `false`로 바꾸세요. 폴더에 쓸 권한이 없으면 만들지 않고 위치만 알려줍니다. 실제로 읽은 파일은 `nexacoder ping`과 대화 모드 시작 화면의 `Config:` 줄에 나옵니다. 전체 옵션과 기본값은 `nexacoder.example.json`에 있습니다.
+
+## LLM 서버
+| 서버 | 실행 | baseUrl |
+|---|---|---|
+| llama.cpp | `llama-server -m model.gguf --jinja -c 32768` | `http://127.0.0.1:8080/v1` |
+| Ollama | `OLLAMA_CONTEXT_LENGTH=32768 ollama serve` | `http://127.0.0.1:11434/v1` |
+| vLLM | `vllm serve <model> --enable-auto-tool-choice --tool-call-parser hermes` | `http://127.0.0.1:8000/v1` |
+| SGLang | `python -m sglang.launch_server --model-path <model> --context-length 32768 --tool-call-parser qwen3_coder` | `http://127.0.0.1:30000/v1` |
+
+tool calling을 학습한 코딩 모델(Qwen3-Coder, Qwen2.5-Coder, gpt-oss 등)을 권장합니다. `contextWindow`는 서버에 설정한 값과 반드시 같아야 합니다.
+
+**SGLang**:
+- `--tool-call-parser`는 모델에 맞춰 고릅니다. Qwen3-Coder는 `qwen3_coder`, Qwen2.5-Coder와 Qwen3는 `qwen25`, gpt-oss는 `gpt-oss`입니다. 이름은 SGLang 버전마다 다를 수 있으니 `--help`로 확인하세요.
+  - 이 옵션이 없으면 도구 호출이 본문 텍스트로 옵니다. NexaCoder가 그 텍스트도 읽지만, 옵션을 켜는 편이 정확합니다. `nexacoder toolcheck`가 어느 쪽이 맞는지 알려줍니다.
+- 생각(thinking) 모델은 `--reasoning-parser qwen3`(또는 `deepseek-r1`)을 붙이면 생각 내용이 답변과 분리돼서 옵니다.
+- `model`은 `--served-model-name`으로 정한 이름(없으면 `--model-path` 값)입니다. `nexacoder ping`이 서버의 모델 목록을 보여줍니다.
+- 다른 PC에서 접속하려면 서버를 `--host 0.0.0.0`으로 띄우세요(기본값은 `127.0.0.1`).
+
+vLLM에서 gpt-oss를 쓸 때 나는 오류는 [문제 해결](#문제-해결)을 보세요.
 
 ## 되돌리기
 `/undo`는 요청 단위로 되돌립니다. 한 요청에서 파일 여러 개를 고쳤다면 모두 요청 전 상태로 돌아가고, 새로 만든 파일은 지워집니다.
@@ -239,7 +352,7 @@ nexacoder-desktop C:\src\MyApp -c    # 가장 최근 세션 이어하기
 
 `/compact`로 언제든 직접 요약할 수 있습니다. 긴 작업을 끝내고 다음 작업으로 넘어가기 전에 쓰면 좋습니다.
 
-## 빌드·테스트와 자동 수정
+## 자동 빌드와 테스트
 새 PC나 새 저장소에서는 먼저 `nexacoder check`(테스트까지 보려면 `--test`)로 빌드가 되는지 확인하세요. 에이전트가 보는 결과를 그대로 출력합니다.
 
 **무엇을 빌드하나**: 저장소 루트의 `.sln`이 하나면 그것을, 없으면 하나뿐인 프로젝트를 빌드합니다. 여러 개면 `build.target`을 지정하세요. 에이전트는 `project` 인자로 프로젝트 하나만 빌드할 수도 있습니다.
@@ -258,8 +371,10 @@ nexacoder-desktop C:\src\MyApp -c    # 가장 최근 세션 이어하기
 - NuGet 복원 실패처럼 빌드 환경 문제는 에이전트가 아니라 사용자에게 알립니다. 솔루션이나 빌드 도구가 없으면 한 번 알리고 그 세션에서는 끕니다.
 - `"test"`로 두면 테스트까지 실행하고, `"off"`로 두면 끕니다.
 
-**권한**:
-- 기본값: 읽기, `build`, `test`는 허용하고, 수정(`edit`), 명령(`command`), MCP 도구(`mcp`), 저장소 밖 폴더(`external_directory`)는 매번 묻습니다.
+**프로그램 실행**: "만들고 실행해줘"라고 하면 에이전트가 빌드한 뒤 `run_command`로 실행하고 출력을 보여줍니다. NexaCoder는 이 PC에 무엇으로 빌드할 수 있는지(.NET SDK, Visual Studio의 MSBuild)를 모델에게 알려줍니다. .NET SDK 없이 Visual Studio만 있으면 `dotnet new`/`dotnet run` 대신 옛 형식 csproj(.NET Framework)를 만들어 MSBuild로 빌드하고 `bin\*.exe`를 실행하게 합니다. 입력을 받는 프로그램은 입력 파일로 실행하고(`app.exe < input.txt`), 창을 띄우는 프로그램은 실행하지 않고 이유를 알려줍니다.
+
+## 권한
+- 기본값: 읽기, `build`, `test`는 허용하고, 수정(`edit`), 명령(`command`), MCP 도구(`mcp`), 저장소 밖 폴더(`external_directory`)는 매번 묻습니다. 처음 실행할 때 만들어지는 `nexacoder.json`은 이것을 모두 허용(`"autoApprove": true`)으로 바꿔 둡니다.
 - 기본값은 `defaultPermissions`로 바꿉니다. 값은 `allow`(묻지 않음), `ask`(매번 확인), `deny`(차단)입니다. 예를 들어 수정은 묻지 않고 명령만 확인받으려면:
   ```json
   "defaultPermissions": { "edit": "allow", "command": "ask" }
@@ -271,8 +386,6 @@ nexacoder-desktop C:\src\MyApp -c    # 가장 최근 세션 이어하기
 - 규칙으로 허용할 수 있습니다: `{ "action": "command", "path": "git status*", "effect": "allow" }`. `*`는 아무 글자와 맞습니다.
 - `&`, `|`, `>`, `<`, `^`, `%` 등이 들어간 명령(연결, 파이프, 리디렉션, 변수)은 허용 규칙이 있어도 승인을 받습니다.
 - `-y`(`autoApprove`)는 명령도 승인 없이 실행합니다.
-
-**프로그램 실행**: "만들고 실행해줘"라고 하면 에이전트가 빌드한 뒤 `run_command`로 실행하고 출력을 보여줍니다. NexaCoder는 이 PC에 무엇으로 빌드할 수 있는지(.NET SDK, Visual Studio의 MSBuild)를 모델에게 알려줍니다. .NET SDK 없이 Visual Studio만 있으면 `dotnet new`/`dotnet run` 대신 옛 형식 csproj(.NET Framework)를 만들어 MSBuild로 빌드하고 `bin\*.exe`를 실행하게 합니다. 입력을 받는 프로그램은 입력 파일로 실행하고(`app.exe < input.txt`), 창을 띄우는 프로그램은 실행하지 않고 이유를 알려줍니다.
 
 ## 참조 찾기 (find_references)
 에이전트는 멤버 이름을 바꾸거나 시그니처를 고치기 전에 `find_references`로 쓰는 곳을 모두 찾습니다. grep과 달리 컴파일러가 이름을 해석하므로 다음을 구분합니다.
@@ -398,7 +511,74 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 - 텍스트 검사: `fileContains`/`fileNotContains`(path, value), `csharpValid`(path), `match`/`noMatch`(files: glob, pattern: 정규식), `responseContains`(value), `responseMatches`(pattern)
 - 새 작업은 `nexacoder eval --check-tasks --filter <이름>`으로 확인하세요.
 
-## 구조
+## 문제 해결
+**서버에 연결되지 않습니다**
+- `nexacoder ping`으로 확인하세요. 실제로 읽은 설정 파일과 서버 응답이 나옵니다.
+- `baseUrl`은 `/v1`까지 씁니다(예: `http://gpu01:8000/v1`).
+- 다른 PC의 서버라면 서버를 `--host 0.0.0.0`으로 띄웠는지 확인하세요.
+- 프록시를 거쳐야 하면 `llm.proxy`를 `"system"`이나 프록시 주소로 바꾸세요(기본 `"none"`).
+
+**모델이 도구를 쓰지 않거나, 도구 호출이 답변 글로 나옵니다**
+- `nexacoder toolcheck`가 원인과 맞는 `toolMode`를 알려줍니다.
+- 서버의 도구 호출 옵션을 켜세요(vLLM `--enable-auto-tool-choice --tool-call-parser`, SGLang `--tool-call-parser`, llama.cpp `--jinja`). 서버를 못 바꾸면 `"toolMode": "text"`를 써 보세요.
+
+**컨텍스트 길이 오류가 납니다**: `llm.contextWindow`를 서버 값과 같게 맞추세요(llama-server `-c`, Ollama `OLLAMA_CONTEXT_LENGTH`, vLLM `--max-model-len`, SGLang `--context-length`).
+
+**vLLM + gpt-oss에서 `Unexpected token 200012 while expecting start token 200006` 오류가 납니다**
+- 원인은 서버 쪽입니다. 모델이 도구 호출 끝(`<|call|>`, 200012)에서 멈추지 않고 계속 생성하고, vLLM의 출력 해석기(harmony)가 그 출력을 거부합니다. 모델 폴더의 `generation_config.json`에 이 정지 토큰이 빠진 경우(2025년 8월 무렵 받은 파일, unsloth 사본 등)나, vLLM이 정지 토큰을 요청마다 넘기지 않는 버그 때문입니다.
+- 서버를 못 고쳐도 NexaCoder가 처리합니다. 요청마다 gpt-oss의 정지 토큰을 `stop_token_ids`(200002, 199999, 200012)로 보냅니다. 모델 이름에 `gpt-oss`가 있으면 처음부터 보내고, 이름이 달라도 이 오류가 한 번 나면 그때부터 보내면서 다시 시도합니다. `nexacoder ping`의 `gpt-oss:` 줄로 확인할 수 있고, 끄려면 `"harmonyStopTokens": false`.
+- 그래도 계속 나면 서버에서 `generation_config.json`의 `eos_token_id`를 `[200002, 199999, 200012]`로 고치거나 vLLM을 올려야 합니다. 서버를 못 건드리면 `"toolMode": "text"`를 써 보세요.
+
+**`autoApprove is ignored in a repository's file` 경고가 나옵니다**: 저장소의 `nexacoder.json`은 권한을 넓힐 수 없습니다. `autoApprove`는 `nexacoder.exe` 옆의 `nexacoder.json`이나 `~/.nexacoder/config.json`에 두거나, `-y`를 쓰세요([권한](#권한)).
+
+**저장소가 빌드되지 않거나 엉뚱한 것을 빌드합니다**: `nexacoder check`로 무엇을 무엇으로 빌드하는지 보세요. 솔루션이 여러 개면 `build.target`, MSBuild를 못 찾으면 `build.msbuildPath`를 지정합니다([자동 빌드와 테스트](#자동-빌드와-테스트)).
+
+**한글이 `?`로 바뀝니다**: 파이프로 프롬프트를 넘긴 경우입니다. 프롬프트를 인자로 넘기거나 `$OutputEncoding = [Text.UTF8Encoding]::new($false)`를 먼저 실행하세요.
+
+**데스크톱 앱에서 파일이 에디터로 열리지 않습니다**: `/editor`로 이 PC에서 찾은 에디터 목록을 보고 다른 것을 고르세요. Visual Studio에 대화 상자가 떠 있으면 응답하지 않으니 닫고 다시 누르세요.
+
+**데스크톱 앱이 이상하게 동작합니다**: `~/.nexacoder/desktop-errors.log`에 오류가 기록됩니다.
+
+## 개발하기
+NexaCoder 자체를 고칠 때 보는 내용입니다. **.NET Framework 4.8 + C# 9**로 만들었고, Visual Studio 2019에서 그대로 열고, 빌드하고, 수정할 수 있습니다.
+
+**Visual Studio**:
+- VS 2019 16.8 이상(16.11 권장)과 VS 2022 이상에서 `NexaCoder.sln`을 열면 빌드, 디버깅, 테스트 탐색기가 모두 동작합니다.
+- 설치 관리자에서 ".NET 데스크톱 개발" 워크로드를 선택하세요. .NET Framework 4.8 대상 팩, NuGet, 테스트 도구가 이 워크로드에 들어 있습니다.
+- 시작 프로젝트를 `NexaCoder.Cli`(콘솔)나 `NexaCoder.Desktop`(창)으로 두고 F5로 디버깅합니다. 작업할 저장소는 프로젝트 속성의 디버그 인수에 `-C C:\src\MyApp`처럼 넘기세요.
+- .NET SDK는 필요 없습니다. 프로젝트 파일이 SDK 형식(`<Project Sdk="Microsoft.NET.Sdk">`)이 아닌 기존(클래식) 형식이라서, PC에 .NET SDK가 없거나 .NET 6 이상 SDK만 있어도 VS 2019가 프로젝트를 엽니다.
+  - SDK 형식으로 바꾸지 마세요. VS 2019는 .NET 6 이상 SDK를 쓰지 못해서 "The SDK 'Microsoft.NET.Sdk' specified could not be found" 오류를 내고 프로젝트를 언로드합니다.
+
+**명령줄 빌드**: `build.ps1`은 vswhere로 Visual Studio(또는 Build Tools for Visual Studio)의 MSBuild를 찾아 빌드합니다. 이어서 vstest로 테스트하고 `.\dist`에 복사합니다. 테스트 옵션은 [NexaCoder 자체 테스트](#nexacoder-자체-테스트)에 있습니다.
+```powershell
+.\build.ps1                                   # restore, build, test 후 .\dist 에 복사 (Release)
+.\build.ps1 -Configuration Debug -Output out  # Debug로 빌드해서 .\out 에 복사
+.\build.ps1 -NoAudit                          # 사내 NuGet 미러에서 NU1900 경고가 날 때
+.\build.ps1 -MSBuild "C:\...\MSBuild\Current\Bin\MSBuild.exe"   # 특정 MSBuild를 쓸 때
+```
+- `dotnet build`로는 빌드되지 않습니다. 기존 형식 프로젝트의 NuGet 패키지 참조는 Visual Studio의 MSBuild만 처리합니다.
+
+**코드를 고칠 때**:
+- C# 9까지만 씁니다. 다음 문법은 VS 2019에서 컴파일되지 않습니다. 고친 뒤 `.\build.ps1 -Vs2019Check`로 확인하세요.
+  - file-scoped namespace, raw string(`"""`), collection expression(`[1, 2]`)
+  - primary constructor, `required`, `record struct`, global using
+- .NET Framework에는 `System.Index`와 `System.Range`가 없어서 `^1`과 `a..b`도 쓸 수 없습니다.
+- 빠진 API(`Math.Clamp`, `Path.GetRelativePath`, `string.Contains(char)` 등)는 `src/NexaCoder.Core/Compat.cs`에 있습니다.
+- `.editorconfig`가 C# 파일을 UTF-8(BOM)과 LF로 맞추고, 위 문법을 제안하지 않게 합니다.
+- 새 `.cs` 파일은 Visual Studio에서 추가하세요. 그러면 `.csproj`에 자동으로 등록됩니다.
+  - VS 밖에서 만든 파일은 `.csproj`에 `<Compile Include="파일.cs" />`를 직접 넣어야 컴파일됩니다.
+  - 빠뜨리면 `ProjectFileTests`가 실패해서 알려줍니다.
+
+**폐쇄망 NuGet**: 사내 미러에 아래 패키지가 있어야 합니다.
+- 실행
+  - `System.Text.Json` 10.0.16
+  - `Microsoft.CodeAnalysis.CSharp` 5.0.0과 의존성(`Microsoft.CodeAnalysis.Common`, `System.Collections.Immutable`, `System.Reflection.Metadata`, `System.Memory` 등)
+- 테스트: `Microsoft.NET.Test.Sdk` 16.11.0, `xunit` 2.4.2, `xunit.runner.visualstudio` 2.4.5
+- 선택
+  - `Microsoft.Net.Compilers.Toolset` 3.11.0: `-Vs2019Check`용
+  - `Microsoft.NETFramework.ReferenceAssemblies`: 4.8 대상 팩이 설치되지 않은 PC용
+
+**구조**:
 - `src/NexaCoder.Core`: LLM 클라이언트, 에이전트 루프, 권한, 파일 처리, 설정
   - `Build/`: 프로세스 실행, dotnet/MSBuild/vstest 찾기, 빌드 출력과 TRX 결과 해석
   - `Mcp/`: MCP 클라이언트(JSON-RPC, stdio·HTTP 전송), MCP 도구와 서버 관리
@@ -409,6 +589,7 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 - `src/NexaCoder.Desktop`: WPF 데스크톱 앱 (실행 파일 `nexacoder-desktop`)
   - `ViewModels/`: 화면 상태(MVVM). 에이전트 이벤트는 백그라운드 스레드에서 오므로 `UiObserver`가 UI 스레드로 모아서 넘깁니다.
   - `Text/`: 마크다운과 unified diff 해석 (WPF 없이 테스트됨)
+  - `Services/`: 설정 저장, 에디터로 열기(`EditorLauncher`, Visual Studio 자동화), Win32 호출
 - `tests/NexaCoder.Tests`: xUnit 테스트
 - `evals/tasks`, `evals/repos`: 모델 평가 작업과 예제 솔루션 (`nexacoder eval`)
 - `Directory.Build.props`, `Directory.Build.targets`: 모든 프로젝트의 공통 설정(C# 9, 바인딩 리디렉션, Roslyn 언어 리소스 제외)

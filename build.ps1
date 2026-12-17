@@ -14,6 +14,7 @@
 .EXAMPLE
   .\build.ps1                 # restore, build, test, copy into .\dist
   .\build.ps1 -SkipTests
+  .\build.ps1 -TestFilter EditorTests   # only the tests whose full name contains EditorTests (a class or method)
   .\build.ps1 -Vs2019Check    # compile with the Visual Studio 2019 C# compiler (Roslyn 3.11) to catch C# 10+ syntax
   .\build.ps1 -NoAudit        # skip the NuGet vulnerability check (NU1900 on mirrors without audit data)
   .\build.ps1 -MSBuild 'C:\Program Files (x86)\Microsoft Visual Studio\2019\Professional\MSBuild\Current\Bin\MSBuild.exe'
@@ -22,6 +23,8 @@ param(
     [string]$Configuration = 'Release',
     [string]$Output = 'dist',
     [switch]$SkipTests,
+    # Run only the tests whose full name (namespace.class.method) contains this text.
+    [string]$TestFilter,
     [switch]$Vs2019Check,
     [switch]$NoAudit,
     # MSBuild.exe to use. Default: the newest Visual Studio (or Build Tools) that has MSBuild, found with vswhere.
@@ -75,9 +78,13 @@ if (-not $SkipTests) {
     $testDll = "tests\NexaCoder.Tests\bin\$Configuration\NexaCoder.Tests.dll"
     $vstest = Find-VsFile 'Common7\IDE\Extensions\TestPlatform\vstest.console.exe'
     if ($vstest) {
-        Invoke-Tool $vstest @($testDll, '/logger:console;verbosity=minimal')
+        $vstestArgs = @($testDll, '/logger:console;verbosity=minimal')
+        if ($TestFilter) { $vstestArgs += "/TestCaseFilter:FullyQualifiedName~$TestFilter" }
+        Invoke-Tool $vstest $vstestArgs
     } elseif (Get-Command dotnet -ErrorAction SilentlyContinue) {
-        Invoke-Tool 'dotnet' @('test', $testDll, '--nologo')
+        $dotnetArgs = @('test', $testDll, '--nologo')
+        if ($TestFilter) { $dotnetArgs += @('--filter', "FullyQualifiedName~$TestFilter") }
+        Invoke-Tool 'dotnet' $dotnetArgs
     } else {
         throw "vstest.console.exe not found (Visual Studio 'Testing tools core features'). Install it, or use -SkipTests."
     }
