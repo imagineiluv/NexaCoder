@@ -202,9 +202,15 @@ namespace NexaCoder.Core.Agent
                             MessageKind.Summary => "EARLIER SUMMARY",
                             MessageKind.Check => "AUTOMATIC CHECK",
                             MessageKind.Note => "NOTE",
+                            MessageKind.Attachment => "FILES THE USER ATTACHED",
                             _ => "USER",
                         };
-                        int limit = m.Kind == MessageKind.Summary ? MaxSummaryChars : userChars;
+                        int limit = m.Kind switch
+                        {
+                            MessageKind.Summary => MaxSummaryChars,
+                            MessageKind.Attachment => toolChars,
+                            _ => userChars,
+                        };
                         sb.Append(label).Append(": ").Append(Clip(m.Content, limit)).Append("\n\n");
                         break;
 

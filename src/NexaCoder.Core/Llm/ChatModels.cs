@@ -37,6 +37,9 @@ namespace NexaCoder.Core.Llm
 
         /// <summary>A summary that replaced the earlier part of the conversation.</summary>
         Summary,
+
+        /// <summary>Files the user named with @, read and sent just before the request (see Mentions).</summary>
+        Attachment,
     }
 
     public sealed class ChatMessage

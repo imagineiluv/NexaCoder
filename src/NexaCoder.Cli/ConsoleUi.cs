@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using NexaCoder.Core.Agent;
@@ -82,6 +83,17 @@ namespace NexaCoder.Cli
 
         public void OnUsage(TokenUsage usage)
         {
+        }
+
+        public void OnAttachments(IReadOnlyList<AttachedFile> files)
+        {
+            if (Quiet) return;
+            EnsureNewLine();
+            foreach (var file in files)
+            {
+                if (file.Error is null) WriteLine($"@ {file.Path} ({file.Summary})", ConsoleColor.DarkGray);
+                else WriteLine($"@ {file.Path}: {file.Error}", ConsoleColor.Yellow);
+            }
         }
 
         public Task<ApprovalDecision> AskAsync(PermissionRequest request, CancellationToken cancellationToken)

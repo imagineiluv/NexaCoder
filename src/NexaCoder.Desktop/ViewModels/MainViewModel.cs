@@ -17,6 +17,7 @@ using NexaCoder.Core.Mcp;
 using NexaCoder.Core.Tools;
 using NexaCoder.Desktop.Commands;
 using NexaCoder.Desktop.Services;
+using NexaCoder.Desktop.Text;
 using NexaCoder.Tools.Hosting;
 
 namespace NexaCoder.Desktop.ViewModels
@@ -47,7 +48,13 @@ namespace NexaCoder.Desktop.ViewModels
         bool _showSidebar;
         int _contextTokens;
         bool _contextEstimated;
-        SlashCommand? _selectedSuggestion;
+        PromptSuggestion? _selectedSuggestion;
+
+        // @ completion: the caret in the prompt, and the files of the repository (read in the background, then kept a while).
+        int _caret;
+        List<FileEntry>? _files;
+        DateTime _filesRead;
+        bool _readingFiles;
         PickerViewModel? _picker;
 
         // Requests typed while the agent works; they are sent one by one when it finishes.
@@ -128,7 +135,7 @@ namespace NexaCoder.Desktop.ViewModels
         // ---- bindings -------------------------------------------------------------------
 
         public ChatFeed Feed { get; }
-        public ObservableCollection<SlashCommand> Suggestions { get; } = new();
+        public ObservableCollection<PromptSuggestion> Suggestions { get; } = new();
         public ObservableCollection<ChangedFileEntry> ChangedFiles { get; } = new();
         public ObservableCollection<McpEntry> McpServers { get; } = new();
         public ObservableCollection<LinkEntry> RecentSessions { get; } = new();
@@ -327,14 +334,88 @@ namespace NexaCoder.Desktop.ViewModels
             set
             {
                 if (!Set(ref _prompt, value ?? "")) return;
-                var matches = SlashCommands.Suggest(_prompt);
-                Suggestions.Clear();
-                foreach (var command in matches) Suggestions.Add(command);
-                SelectedSuggestion = Suggestions.FirstOrDefault();
+                UpdateSuggestions();
             }
         }
 
-        public SlashCommand? SelectedSuggestion
+        /// <summary>Where the caret is in the prompt (the window keeps it current), for completing the @ it is in.</summary>
+        public int PromptCaret
+        {
+            get => _caret;
+            set
+            {
+                if (_caret == value) return;
+                _caret = value;
+                UpdateSuggestions();
+            }
+        }
+
+        /// <summary>Raised to put the caret at a position of the prompt (after completing an @).</summary>
+        public event Action<int>? PromptCaretRequested;
+
+        /// <summary>Commands after '/' at the start; otherwise files after an '@' the caret is in.</summary>
+        void UpdateSuggestions()
+        {
+            var selected = _selectedSuggestion;
+            var key = _suggestionsFor;
+            _suggestionsFor = null;
+            Suggestions.Clear();
+            var commands = SlashCommands.Suggest(_prompt);
+            if (commands.Count > 0)
+            {
+                foreach (var command in commands) Suggestions.Add(command);
+            }
+            else if (_app is not null && FileMentions.TokenAt(_prompt, _caret) is { } token)
+            {
+                _suggestionsFor = token.Start + ":" + token.Query;
+                if (_files is null || DateTime.UtcNow - _filesRead > FilesMaxAge) ReadFiles();
+                var matches = _files is null ? Array.Empty<FileEntry>() : FileMentions.Rank(_files, token.Query);
+
+                // A path typed out in full needs no list, so enter sends the request.
+                if (!matches.Any(m => FileMentions.IsComplete(m, token.Query)))
+                {
+                    foreach (var entry in matches) Suggestions.Add(new FileSuggestion(entry));
+                }
+            }
+
+            // The best match is highlighted after each key; the one chosen with up/down stays while the same text is
+            // completed (the list is drawn again when the caret moves or the files have been read).
+            bool same = key is not null && key == _suggestionsFor;
+            SelectedSuggestion = (same ? Suggestions.OfType<FileSuggestion>().FirstOrDefault(s => selected is FileSuggestion old && old.Entry == s.Entry) : null)
+                                 ?? Suggestions.FirstOrDefault();
+        }
+
+        /// <summary>The @ (its position and text) the file list was made for; null when it shows commands or nothing.</summary>
+        string? _suggestionsFor;
+
+        static readonly TimeSpan FilesMaxAge = TimeSpan.FromSeconds(30);
+
+        /// <summary>Reads the files of the repository in the background, then shows the matches for the @ being typed.</summary>
+        void ReadFiles()
+        {
+            if (_readingFiles || _app is null) return;
+            _readingFiles = true;
+            var app = _app;
+            RunSafely(async () =>
+            {
+                List<FileEntry> files;
+                try
+                {
+                    files = await Task.Run(() => FileMentions.Scan(app.Context.Walker, app.Context.Root));
+                }
+                finally
+                {
+                    _readingFiles = false;
+                }
+
+                if (!ReferenceEquals(app, _app)) return;
+                _files = files;
+                _filesRead = DateTime.UtcNow;
+                if (FileMentions.TokenAt(_prompt, _caret) is not null) UpdateSuggestions();
+            });
+        }
+
+        public PromptSuggestion? SelectedSuggestion
         {
             get => _selectedSuggestion;
             set => Set(ref _selectedSuggestion, value);
@@ -462,6 +543,7 @@ namespace NexaCoder.Desktop.ViewModels
         {
             _app?.Dispose();
             _app = null;
+            _files = null;
             if (_mcp is { } mcp)
             {
                 // Stopping servers can take seconds each: not on the UI thread.
@@ -565,6 +647,10 @@ namespace NexaCoder.Desktop.ViewModels
                 var repairs = saved.Repairs > 0 ? $" Fixed {saved.Repairs} unfinished tool call(s): NexaCoder stopped while a tool ran." : "";
                 Feed.AddNotice($"Continuing session {session.Id} (last used {saved.Updated.LocalDateTime:yyyy-MM-dd HH:mm}).{repairs}");
             }
+
+            // The files for @ completion: read now, so the list is there when an @ is typed.
+            _files = null;
+            ReadFiles();
 
             _contextStale = false;
             _contextTokens = 0;
@@ -681,6 +767,7 @@ namespace NexaCoder.Desktop.ViewModels
                 _requestRunning = false;
             }
 
+            _filesRead = DateTime.MinValue; // the agent may have added files: read them again at the next @
             RequestFinished?.Invoke();
         }
 
@@ -951,8 +1038,18 @@ namespace NexaCoder.Desktop.ViewModels
         /// <summary>Tab or Enter on a suggestion: complete it, and with Enter run it when it needs no argument.</summary>
         public bool AcceptSuggestion(bool run)
         {
-            var command = _selectedSuggestion;
-            if (command is null || Suggestions.Count == 0) return false;
+            if (_selectedSuggestion is FileSuggestion file && Suggestions.Count > 0)
+            {
+                // Tab or enter on a file puts its path after the @ (a folder: its path and '/', to go on inside it).
+                if (FileMentions.TokenAt(_prompt, _caret) is not { } token) return false;
+                var (text, caret) = FileMentions.Complete(_prompt, token, file.Entry);
+                _caret = caret;
+                Prompt = text;
+                PromptCaretRequested?.Invoke(caret);
+                return true;
+            }
+
+            if (_selectedSuggestion is not SlashCommand command || Suggestions.Count == 0) return false;
             if (run && !command.Argument.StartsWith("<", StringComparison.Ordinal))
             {
                 SetPrompt("");
@@ -1231,6 +1328,7 @@ namespace NexaCoder.Desktop.ViewModels
         {
             var sb = new StringBuilder("Keys: enter send · shift+enter new line · tab switch Build/Plan · esc stop · up/down earlier requests\n");
             sb.Append("      ctrl+p commands · ctrl+n new session · ctrl+l sessions · ctrl+o open folder · ctrl+b sidebar\n");
+            sb.Append("Files: @ and a name or path sends that file with the request (@src/A.cs, @A.cs, @src/A.cs:10-40); tab completes it\n");
             sb.Append("Approvals: enter allow once · a always · esc reject (type a reason first to tell the model why)\n\nCommands:\n");
             foreach (var command in SlashCommands.All) sb.Append("  ").Append(command.Usage.PadRight(18)).Append(command.Description).Append('\n');
             Feed.AddNotice(sb.ToString().TrimEnd());

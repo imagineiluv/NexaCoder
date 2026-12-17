@@ -38,6 +38,11 @@ namespace NexaCoder.Desktop
                 CloseWindow = Close,
             };
             _vm.PromptReplaced += () => Dispatcher.BeginInvoke(new Action(() => PromptBox.CaretIndex = PromptBox.Text.Length), DispatcherPriority.Input);
+            _vm.PromptCaretRequested += caret => Dispatcher.BeginInvoke(new Action(() =>
+            {
+                PromptBox.CaretIndex = Math.Min(caret, PromptBox.Text.Length);
+                PromptBox.Focus();
+            }), DispatcherPriority.Input);
             _vm.PropertyChanged += OnViewModelChanged;
             _vm.Feed.PermissionAdded += OnPermissionAdded;
             _vm.RequestFinished += () =>
@@ -280,6 +285,9 @@ namespace NexaCoder.Desktop
             e.Handled = true;
         }
 
+        /// <summary>The view model completes the @ the caret is in.</summary>
+        void PromptBox_SelectionChanged(object sender, RoutedEventArgs e) => _vm.PromptCaret = PromptBox.CaretIndex;
+
         /// <summary>When a key was last pressed in the prompt: an approval card that appears soon after does not take the focus.</summary>
         DateTime _lastPromptKey = DateTime.MinValue;
 
@@ -410,9 +418,9 @@ namespace NexaCoder.Desktop
 
         void SuggestionList_Click(object sender, MouseButtonEventArgs e)
         {
-            if (ItemUnder(e.OriginalSource) is Commands.SlashCommand command)
+            if (ItemUnder(e.OriginalSource) is Commands.PromptSuggestion suggestion)
             {
-                _vm.SelectedSuggestion = command;
+                _vm.SelectedSuggestion = suggestion;
                 _vm.AcceptSuggestion(run: true);
                 PromptBox.Focus();
             }

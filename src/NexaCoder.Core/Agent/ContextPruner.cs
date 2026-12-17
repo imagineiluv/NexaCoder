@@ -58,12 +58,15 @@ namespace NexaCoder.Core.Agent
             int before = used;
             int protectFrom = ProtectFrom(history, sizes, budget, force);
 
-            // 1. Replace old tool output, oldest first.
+            // 1. Replace old tool output and old attached files, oldest first.
             for (int i = 0; i < protectFrom && used > target; i++)
             {
                 var m = history[i];
-                if (m.Role != Roles.Tool || m.Pruned || (m.Content?.Length ?? 0) <= PrunedMarker.Length) continue;
-                m.Content = PrunedMarker;
+                bool attached = m.Role == Roles.User && m.Kind == MessageKind.Attachment;
+                if ((m.Role != Roles.Tool && !attached) || m.Pruned) continue;
+                var marker = attached ? Mentions.PrunedMarker(m.Content) : PrunedMarker;
+                if ((m.Content?.Length ?? 0) <= marker.Length) continue;
+                m.Content = marker;
                 m.Pruned = true;
                 used = Resize(history, sizes, i, used, scale);
             }

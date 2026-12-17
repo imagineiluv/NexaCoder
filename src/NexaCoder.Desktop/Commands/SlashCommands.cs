@@ -4,7 +4,7 @@ using System.Linq;
 
 namespace NexaCoder.Desktop.Commands
 {
-    public sealed class SlashCommand
+    public sealed class SlashCommand : PromptSuggestion
     {
         public SlashCommand(string name, string description, string shortcut = "", string argument = "")
         {
@@ -17,7 +17,7 @@ namespace NexaCoder.Desktop.Commands
         /// <summary>"/new".</summary>
         public string Name { get; }
 
-        public string Description { get; }
+        public override string Description { get; }
 
         /// <summary>The key that runs it without typing, e.g. "ctrl+n"; empty when there is none.</summary>
         public string Shortcut { get; }
@@ -25,7 +25,7 @@ namespace NexaCoder.Desktop.Commands
         /// <summary>What it takes after the name, e.g. "[file]"; empty when nothing.</summary>
         public string Argument { get; }
 
-        public string Usage => Argument.Length == 0 ? Name : Name + " " + Argument;
+        public override string Usage => Argument.Length == 0 ? Name : Name + " " + Argument;
     }
 
     /// <summary>The commands typed after '/' in the prompt; the command palette (ctrl+p) lists the same ones.</summary>

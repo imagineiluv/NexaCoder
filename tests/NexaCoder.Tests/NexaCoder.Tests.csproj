@@ -71,6 +71,7 @@
     <Compile Include="FileTests.cs" />
     <Compile Include="LlmClientTests.cs" />
     <Compile Include="McpTests.cs" />
+    <Compile Include="MentionTests.cs" />
     <Compile Include="ProjectFileTests.cs" />
     <Compile Include="SemanticTests.cs" />
     <Compile Include="SessionTests.cs" />

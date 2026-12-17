@@ -93,6 +93,8 @@ namespace NexaCoder.Desktop.ViewModels
 
         public void OnUsage(TokenUsage usage) => Enqueue(new Action(() => UsageReported?.Invoke(usage)));
 
+        public void OnAttachments(IReadOnlyList<AttachedFile> files) => Enqueue(new Action(() => _feed.SetAttachments(files)));
+
         public Task<ApprovalDecision> AskAsync(PermissionRequest request, CancellationToken cancellationToken)
         {
             var answer = new TaskCompletionSource<ApprovalDecision>(TaskCreationOptions.RunContinuationsAsynchronously);

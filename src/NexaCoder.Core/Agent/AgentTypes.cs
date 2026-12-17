@@ -15,6 +15,9 @@ namespace NexaCoder.Core.Agent
         void OnToolResult(ToolCall call, ToolResult result);
         void OnNotice(string message);
         void OnUsage(TokenUsage usage);
+
+        /// <summary>The files sent with the request because the user named them with @, and those that could not be.</summary>
+        void OnAttachments(IReadOnlyList<AttachedFile> files);
     }
 
     public class NullAgentObserver : IAgentObserver
@@ -27,6 +30,7 @@ namespace NexaCoder.Core.Agent
         public virtual void OnToolResult(ToolCall call, ToolResult result) { }
         public virtual void OnNotice(string message) { }
         public virtual void OnUsage(TokenUsage usage) { }
+        public virtual void OnAttachments(IReadOnlyList<AttachedFile> files) { }
     }
 
     public enum AgentStopReason

@@ -2,6 +2,7 @@
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading;
@@ -83,6 +84,20 @@ namespace NexaCoder.Core.Agent
         {
             foreach (var note in _pendingNotes) Append(ChatMessage.User("[note] " + note, MessageKind.Note));
             _pendingNotes.Clear();
+
+            // Files named with @ go just before the request, so the request is the last thing the model reads.
+            string? attachments;
+            try
+            {
+                attachments = await ReadMentionsAsync(input, observer, cancellationToken);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                Append(ChatMessage.User(input));
+                return new AgentRunResult("", 0, AgentStopReason.Cancelled);
+            }
+
+            if (attachments is not null) Append(ChatMessage.User(attachments, MessageKind.Attachment));
             Append(ChatMessage.User(input));
             var signatures = new List<string>();
             int blockedRepeats = 0;
@@ -312,15 +327,13 @@ namespace NexaCoder.Core.Agent
             {
                 var names = string.Join(", ", _tools.ForMode(Session.Mode).Select(t => t.Name));
                 var unknown = ToolResult.Error($"Unknown tool '{call.Name}'. Available tools: {names}.");
-                observer.OnToolResult(call, unknown);
-                return unknown;
+                return Refuse(call, call.Name, unknown, observer);
             }
 
             if (Session.Mode == AgentMode.Plan && !tool.IsReadOnly)
             {
                 var blocked = ToolResult.Error($"{tool.Name} is disabled in plan mode. Describe the change in your plan instead.");
-                observer.OnToolResult(call, blocked);
-                return blocked;
+                return Refuse(call, tool.Name, blocked, observer);
             }
 
             JsonObject args;
@@ -331,16 +344,14 @@ namespace NexaCoder.Core.Agent
             catch (JsonException ex)
             {
                 var bad = ToolResult.Error($"The arguments for {tool.Name} are not valid JSON ({ex.Message}). Send one JSON object that matches: {tool.Parameters.ToJsonString()}");
-                observer.OnToolResult(call, bad);
-                return bad;
+                return Refuse(call, tool.Name, bad, observer);
             }
 
             var missing = Schema.Required(tool.Parameters).Where(name => args[name] is null).ToList();
             if (missing.Count > 0)
             {
                 var bad = ToolResult.Error($"Missing required parameter(s) for {tool.Name}: {string.Join(", ", missing)}. Parameters: {tool.Parameters.ToJsonString()}");
-                observer.OnToolResult(call, bad);
-                return bad;
+                return Refuse(call, SafeSummary(tool, new ToolArgs(args)), bad, observer);
             }
 
             var toolArgs = new ToolArgs(args);
@@ -458,6 +469,14 @@ namespace NexaCoder.Core.Agent
             return line.Length > 200 ? line.Substring(0, 200) + "..." : line;
         }
 
+        /// <summary>A call that does not run: shown like any other call, with the reason as its result.</summary>
+        static ToolResult Refuse(ToolCall call, string summary, ToolResult reason, IAgentObserver observer)
+        {
+            observer.OnToolCall(call, summary);
+            observer.OnToolResult(call, reason);
+            return reason;
+        }
+
         static string SafeSummary(ITool tool, ToolArgs args)
         {
             try
@@ -507,6 +526,140 @@ namespace NexaCoder.Core.Agent
         {
             // Every tool call needs a result, or the next request is invalid.
             for (int j = from; j < calls.Count; j++) Append(ChatMessage.Tool(calls[j].Id, calls[j].Name, "ERROR: " + message));
+        }
+
+        /// <summary>
+        /// Reads the files and folders the request names with @ ("@src/OrderService.cs", "@OrderService.cs",
+        /// "@src/A.cs:10-40") with the read tool: the same permissions, limits and format as when the model reads them,
+        /// and the model may then edit them without reading them first. Together they take at most half of the room
+        /// left for the conversation. Returns the message that carries them, or null when nothing was attached.
+        /// </summary>
+        async Task<string?> ReadMentionsAsync(string input, IAgentObserver observer, CancellationToken cancellationToken)
+        {
+            var mentions = Mentions.Find(input);
+            var read = mentions.Count > 0 ? _tools.Find("read") : null;
+            if (read is null) return null;
+
+            var definitions = _tools.Definitions(Session.Mode);
+            int fixedTokens = TokenEstimator.Estimate(_prompt.Build(Session.Mode, definitions)) +
+                              (Config.Llm.IsTextToolMode ? 0 : TokenEstimator.Estimate(definitions));
+            int room = ContextPruner.Budget(Config, fixedTokens) / 2;
+            int used = 0;
+
+            var files = new List<AttachedFile>();
+            var body = new StringBuilder();
+            var done = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var byName = new Lazy<ILookup<string, string>>(() =>
+                _context.Walker.EnumerateFiles(_context.Root).Take(50_000).ToLookup(f => Path.GetFileName(f), StringComparer.OrdinalIgnoreCase));
+
+            foreach (var mention in mentions.Take(Mentions.MaxPerRequest))
+            {
+                var (target, full, problem) = Resolve(mention, byName);
+                if (target is null || full is null)
+                {
+                    if (problem is not null) files.Add(new AttachedFile(mention.Text, mention.Bare, null, problem));
+                    continue;
+                }
+
+                var display = _context.Display(full);
+                if (!done.Add(full + ":" + target.FirstLine + "-" + target.LastLine)) continue;
+
+                var args = new JsonObject { ["path"] = full };
+                if (target.FirstLine is int first)
+                {
+                    args["offset"] = first;
+                    if (target.LastLine is int last) args["limit"] = last - first + 1;
+                }
+
+                ToolResult result;
+                try
+                {
+                    result = await read.ExecuteAsync(new ToolArgs(args), _context, cancellationToken);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ToolArgException)
+                {
+                    result = ToolResult.Error(ex.Message);
+                }
+
+                if (result.IsError)
+                {
+                    var error = result.Output.StartsWith("ERROR: ", StringComparison.Ordinal) ? result.Output.Substring(7) : result.Output;
+                    files.Add(new AttachedFile(mention.Text, display, null, error));
+                    continue;
+                }
+
+                var text = result.Output;
+                var summary = Mentions.Describe(text);
+                int tokens = TokenEstimator.Estimate(text);
+                if (used + tokens > room)
+                {
+                    int left = room - used;
+                    if (left < 200)
+                    {
+                        files.Add(new AttachedFile(mention.Text, display, null, "no room left in the context window; the model can read it itself"));
+                        continue;
+                    }
+
+                    text = CutToFit(text, tokens, left);
+                    tokens = TokenEstimator.Estimate(text);
+                    summary += ", cut to fit the context window";
+                }
+
+                used += tokens;
+                body.Append("<file path=\"").Append(display).Append("\">\n").Append(text.TrimEnd()).Append("\n</file>\n\n");
+                files.Add(new AttachedFile(mention.Text, display, summary, null));
+            }
+
+            if (files.Count > 0) observer.OnAttachments(files);
+            return body.Length == 0 ? null : Mentions.MessageHeader + "\n\n" + body.ToString().TrimEnd();
+        }
+
+        /// <summary>The file or folder a mention names: the first of its readings that exists, else a file of that name.</summary>
+        (MentionTarget? Target, string? Full, string? Problem) Resolve(Mention mention, Lazy<ILookup<string, string>> byName)
+        {
+            var candidates = mention.Candidates();
+            foreach (var candidate in candidates)
+            {
+                string full;
+                try
+                {
+                    full = _context.ResolvePath(candidate.Path);
+                }
+                catch (Exception ex) when (ex is ArgumentException or NotSupportedException or IOException or System.Security.SecurityException)
+                {
+                    continue; // ':' or '?' in the middle: not a path as typed
+                }
+
+                if (File.Exists(full) || Directory.Exists(full)) return (candidate, full, null);
+            }
+
+            // Just a file name ("@OrderService.cs"): the one file in the repository with that name.
+            foreach (var candidate in candidates)
+            {
+                if (candidate.Path.IndexOfAny(new[] { '/', '\\' }) >= 0 || !Mentions.HasExtension(candidate.Path)) continue;
+                var found = byName.Value[candidate.Path].Take(4).ToList();
+                if (found.Count == 1) return (candidate, found[0], null);
+                if (found.Count > 1)
+                {
+                    var names = string.Join(", ", found.Take(3).Select(_context.Display)) + (found.Count > 3 ? ", ..." : "");
+                    return (null, null, $"several files have this name ({names}); write its folder too");
+                }
+            }
+
+            return (null, null, mention.LooksLikePath ? "not found" : null);
+        }
+
+        /// <summary>Keeps the first lines of a read result that fit in <paramref name="limit"/> tokens and says where it stopped.</summary>
+        static string CutToFit(string text, int tokens, int limit)
+        {
+            int chars = (int)((long)text.Length * limit / Math.Max(1, tokens) * 9 / 10);
+            int end = text.LastIndexOf('\n', Math.Max(0, Math.Min(text.Length - 1, chars)));
+            if (end <= 0) end = Math.Min(text.Length, chars);
+            var kept = text.Substring(0, end).TrimEnd();
+            var lastLine = kept.Substring(kept.LastIndexOf('\n') + 1);
+            var number = System.Text.RegularExpressions.Regex.Match(lastLine, @"^\s*(\d+)\|");
+            return kept + "\n... the rest was not attached, to save context" +
+                   (number.Success ? $"; read it with offset={int.Parse(number.Groups[1].Value) + 1}." : ".");
         }
 
         void Append(ChatMessage message)

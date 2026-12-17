@@ -43,6 +43,7 @@
     <Compile Include="Agent\CodingAgent.cs" />
     <Compile Include="Agent\Compactor.cs" />
     <Compile Include="Agent\ContextPruner.cs" />
+    <Compile Include="Agent\Mentions.cs" />
     <Compile Include="Agent\ProjectScanner.cs" />
     <Compile Include="Agent\SessionStore.cs" />
     <Compile Include="Agent\SystemPromptBuilder.cs" />

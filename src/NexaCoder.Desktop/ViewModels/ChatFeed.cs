@@ -2,6 +2,7 @@
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
+using NexaCoder.Core.Agent;
 using NexaCoder.Core.Llm;
 using NexaCoder.Core.Permissions;
 using NexaCoder.Desktop.Text;
@@ -38,6 +39,13 @@ namespace NexaCoder.Desktop.ViewModels
         {
             EndStreaming();
             Items.Add(new UserItem(text, isPlan));
+        }
+
+        /// <summary>Shows the files named with @ under the latest request.</summary>
+        public void SetAttachments(IReadOnlyList<AttachedFile> files)
+        {
+            if (files.Count == 0) return;
+            if (Items.OfType<UserItem>().LastOrDefault() is { } request) request.Attachments = files.Select(f => new AttachmentChip(f)).ToList();
         }
 
         public void AppendText(string text)
@@ -149,12 +157,18 @@ namespace NexaCoder.Desktop.ViewModels
         public void LoadHistory(IEnumerable<ChatMessage> history, Func<ToolCall, string> describe)
         {
             EndStreaming();
+            IReadOnlyList<AttachedFile>? attached = null;
             foreach (var message in history)
             {
                 switch (message.Role)
                 {
+                    case Roles.User when message.Kind == MessageKind.Attachment:
+                        attached = Mentions.ReadMessage(message.Content); // sent just before its request
+                        break;
                     case Roles.User when message.Kind == MessageKind.Normal:
                         AddUser(message.Content ?? "", isPlan: false);
+                        if (attached is not null) SetAttachments(attached);
+                        attached = null;
                         break;
                     case Roles.User when message.Kind == MessageKind.Summary:
                         AddNotice("Earlier messages were summarized to free context.");

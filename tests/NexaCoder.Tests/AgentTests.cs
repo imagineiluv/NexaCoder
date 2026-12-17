@@ -72,7 +72,8 @@ namespace NexaCoder.Tests
                 .ThenAnswer("done");
             var agent = CreateAgent(repo, llm);
 
-            var result = await agent.RunAsync("go", NullAgentObserver.Instance, CancellationToken.None);
+            var observer = new CallRecorder();
+            var result = await agent.RunAsync("go", observer, CancellationToken.None);
 
             Assert.Equal(AgentStopReason.Completed, result.Reason);
             var toolMessages = agent.Session.History.Where(m => m.Role == Roles.Tool).Select(m => m.Content!).ToList();
@@ -80,6 +81,19 @@ namespace NexaCoder.Tests
             Assert.Contains("Missing required parameter(s) for read: path", toolMessages[1]);
             Assert.Contains("Unknown tool 'delete_everything'", toolMessages[2]);
             Assert.Contains("missing.txt does not exist", toolMessages[3]); // alias + double-encoded JSON handled
+
+            // Each refused call is shown as a call, then its error: the window and the console know which tool failed.
+            Assert.Equal(new[] { "call 1", "result 1", "call 2", "result 2", "call 3", "result 3", "call 4", "result 4" }, observer.Events);
+            Assert.Equal("read", observer.Summaries[0]);
+            Assert.Equal("delete_everything", observer.Summaries[2]);
+        }
+
+        sealed class CallRecorder : NullAgentObserver
+        {
+            public List<string> Events { get; } = new();
+            public List<string> Summaries { get; } = new();
+            public override void OnToolCall(ToolCall call, string summary) { Events.Add("call " + call.Id); Summaries.Add(summary); }
+            public override void OnToolResult(ToolCall call, ToolResult result) => Events.Add("result " + call.Id);
         }
 
         [Fact]

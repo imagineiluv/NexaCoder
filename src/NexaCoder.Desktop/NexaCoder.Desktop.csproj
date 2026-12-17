@@ -76,6 +76,7 @@
       <DependentUpon>MainWindow.xaml</DependentUpon>
       <SubType>Code</SubType>
     </Compile>
+    <Compile Include="Commands\PromptSuggestion.cs" />
     <Compile Include="Commands\SlashCommands.cs" />
     <Compile Include="Controls\Converters.cs" />
     <Compile Include="Controls\MarkdownBox.cs" />
@@ -83,6 +84,7 @@
     <Compile Include="Services\DesktopSettings.cs" />
     <Compile Include="Services\GitInfo.cs" />
     <Compile Include="Services\NativeMethods.cs" />
+    <Compile Include="Text\FileMentions.cs" />
     <Compile Include="Text\MarkdownParser.cs" />
     <Compile Include="Text\UnifiedDiff.cs" />
     <Compile Include="ViewModels\ChatFeed.cs" />

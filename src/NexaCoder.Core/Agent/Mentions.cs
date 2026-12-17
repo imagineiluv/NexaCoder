@@ -1,0 +1,240 @@
+﻿using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Text.RegularExpressions;
+
+namespace NexaCoder.Core.Agent
+{
+    /// <summary>What @ in a request may name: a path, optionally with a line range ("src/A.cs:10-40").</summary>
+    public sealed record MentionTarget(string Path, int? FirstLine = null, int? LastLine = null);
+
+    /// <summary>A file or folder sent with a request because the user named it with @.</summary>
+    /// <param name="Mention">What followed the @, as typed.</param>
+    /// <param name="Path">The repository path that was read, or the mention when nothing was found.</param>
+    /// <param name="Summary">What was sent, e.g. "120 lines" or "lines 1-300 of 1,204"; null when nothing was.</param>
+    /// <param name="Error">Why nothing was sent, e.g. "not found"; null when it was.</param>
+    public sealed record AttachedFile(string Mention, string Path, string? Summary, string? Error);
+
+    /// <summary>One @ token in a request (e.g. "@src/OrderService.cs").</summary>
+    public sealed class Mention
+    {
+        static readonly Regex Range = new(@"^(?<path>.+?):(?<first>\d{1,7})(?:-(?<last>\d{1,7}))?$", RegexOptions.CultureInvariant);
+
+        public Mention(int index, int length, string text, bool quoted)
+        {
+            Index = index;
+            Length = length;
+            Text = text;
+            Quoted = quoted;
+        }
+
+        /// <summary>Where the @ is.</summary>
+        public int Index { get; }
+
+        /// <summary>The length of the whole token: the @, the text and any quotes.</summary>
+        public int Length { get; }
+
+        /// <summary>What follows the @, without quotes; it may end in punctuation or a Korean particle ("A.cs를").</summary>
+        public string Text { get; }
+
+        public bool Quoted { get; }
+
+        /// <summary>The mention without what ends the sentence: "src/A.cs" for "@src/A.cs,", "A.cs" for "@A.cs를".</summary>
+        public string Bare => Candidates().Last().Path;
+
+        /// <summary>
+        /// True when the user evidently meant a file: the text has a folder or an extension. Only then is a mention that
+        /// names nothing reported; "@Override" or "@param" are just words.
+        /// </summary>
+        public bool LooksLikePath
+        {
+            get
+            {
+                var last = Bare;
+                return last.IndexOf('/') >= 0 || last.IndexOf('\\') >= 0 || Mentions.HasExtension(last);
+            }
+        }
+
+        /// <summary>
+        /// What the mention may mean, the text as typed first. Then without what usually follows a path in a sentence:
+        /// a Korean (or other non-Latin) particle, closing punctuation ("@A.cs," "(@A.cs)"), and with a line range
+        /// ("A.cs:10-40", "A.cs:10") read as one.
+        /// </summary>
+        public IReadOnlyList<MentionTarget> Candidates()
+        {
+            var result = new List<MentionTarget>();
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+
+            void Add(string path)
+            {
+                if (path.Length == 0 || !seen.Add(path)) return;
+                result.Add(new MentionTarget(path));
+                var range = Range.Match(path);
+                if (!range.Success) return;
+                int first = int.Parse(range.Groups["first"].Value, CultureInfo.InvariantCulture);
+                int? last = range.Groups["last"].Success ? int.Parse(range.Groups["last"].Value, CultureInfo.InvariantCulture) : null;
+                if (first >= 1) result.Add(new MentionTarget(range.Groups["path"].Value, first, last is int l && l >= first ? l : null));
+            }
+
+            var current = Text;
+            while (current.Length > 0)
+            {
+                Add(current);
+                var next = Mentions.TrimSentenceEnd(current);
+                if (next == current) break;
+                current = next;
+            }
+
+            if (result.Count == 0) result.Add(new MentionTarget(Text));
+            return result;
+        }
+    }
+
+    /// <summary>Finds the @ mentions in a request; the agent attaches the files they name (see CodingAgent).</summary>
+    public static class Mentions
+    {
+        /// <summary>Most mentions read from one request.</summary>
+        public const int MaxPerRequest = 10;
+
+        /// <summary>Starts the message that carries the attached files, so the model knows where they came from.</summary>
+        public const string MessageHeader =
+            "[attached] The user attached these with @ to the request that follows. They are shown as the read tool shows them: " +
+            "no need to read them again.";
+
+        // @ at the start or after a space or an opening bracket (not in "me@example.com"), then a quoted path or a run of
+        // path characters.
+        static readonly Regex Token = new(
+            "(?<=^|[\\s(\\[{<,;])@(?:\"(?<quoted>[^\"\\r\\n]+)\"|(?<plain>[^\\s\"'`<>|*?]+))",
+            RegexOptions.CultureInvariant);
+
+        static readonly Regex Extension = new(@"\.[A-Za-z][A-Za-z0-9_]{0,9}$", RegexOptions.CultureInvariant);
+
+        static readonly Regex ReadHeader = new(@"\(lines (?<first>\d+)-(?<last>\d+) of (?<total>\d+)\)", RegexOptions.CultureInvariant);
+
+        static readonly Regex AttachedPath = new("<file path=\"(?<path>[^\"]+)\">\\n(?<header>[^\\n]*)", RegexOptions.CultureInvariant);
+
+        /// <summary>The mentions in <paramref name="text"/>, in order; none inside code (```fences``` or `backticks`).</summary>
+        public static IReadOnlyList<Mention> Find(string? text)
+        {
+            if (string.IsNullOrEmpty(text) || text!.IndexOf('@') < 0) return Array.Empty<Mention>();
+            var code = CodeRanges(text);
+            var result = new List<Mention>();
+            foreach (Match match in Token.Matches(text))
+            {
+                if (code.Any(r => match.Index >= r.Start && match.Index < r.End)) continue;
+                var quoted = match.Groups["quoted"];
+                var value = quoted.Success ? quoted.Value.Trim() : match.Groups["plain"].Value;
+                if (value.Length == 0) continue;
+                result.Add(new Mention(match.Index, match.Length, value, quoted.Success));
+            }
+
+            return result;
+        }
+
+        /// <summary>True for "A.cs" or "nexacoder.json"; false for "Override" or "1.5".</summary>
+        public static bool HasExtension(string path) => Extension.IsMatch(path);
+
+        /// <summary>
+        /// A short description of what the read tool returned: "120 lines", "lines 1-300 of 1,204", "folder" or "empty".
+        /// </summary>
+        public static string Describe(string readOutput)
+        {
+            var header = readOutput.Split('\n')[0].TrimEnd();
+            var match = ReadHeader.Match(header);
+            if (match.Success)
+            {
+                int first = int.Parse(match.Groups["first"].Value, CultureInfo.InvariantCulture);
+                int last = int.Parse(match.Groups["last"].Value, CultureInfo.InvariantCulture);
+                int total = int.Parse(match.Groups["total"].Value, CultureInfo.InvariantCulture);
+                string N(int n) => n.ToString("N0", CultureInfo.InvariantCulture);
+                return first == 1 && last == total
+                    ? (total == 1 ? "1 line" : N(total) + " lines")
+                    : $"lines {N(first)}-{N(last)} of {N(total)}";
+            }
+
+            if (header.EndsWith("/", StringComparison.Ordinal)) return "folder";
+            return header.EndsWith(" is empty.", StringComparison.Ordinal) ? "empty" : "attached";
+        }
+
+        /// <summary>The files a message of attachments carries (for showing a saved conversation).</summary>
+        public static IReadOnlyList<AttachedFile> ReadMessage(string? content)
+        {
+            if (string.IsNullOrEmpty(content)) return Array.Empty<AttachedFile>();
+            return AttachedPath.Matches(content).Cast<Match>()
+                .Select(m => new AttachedFile(m.Groups["path"].Value, m.Groups["path"].Value, Describe(m.Groups["header"].Value), null))
+                .ToList();
+        }
+
+        /// <summary>The marker that replaces attached files when old context is pruned.</summary>
+        public static string PrunedMarker(string? content)
+        {
+            var paths = ReadMessage(content).Select(f => f.Path).ToList();
+            return "[files the user attached were removed to save context" + (paths.Count > 0 ? ": " + string.Join(", ", paths) : "") +
+                   "; read them again if you need them]";
+        }
+
+        /// <summary>Removes what ends a sentence after a path: a run of non-Latin letters (a Korean particle) or punctuation.</summary>
+        internal static string TrimSentenceEnd(string text)
+        {
+            int end = text.Length;
+            if (end > 0 && IsParticle(text[end - 1]))
+            {
+                while (end > 0 && IsParticle(text[end - 1])) end--;
+                return text.Substring(0, end);
+            }
+
+            while (end > 0 && ".,;:!?)]}>'\"".IndexOf(text[end - 1]) >= 0) end--;
+            return text.Substring(0, end);
+        }
+
+        // Hangul, kana, CJK and other scripts after U+1100: a particle glued to the path ("A.cs를", "A.csの").
+        static bool IsParticle(char c) => c >= 'ᄀ' && !char.IsWhiteSpace(c) && !char.IsPunctuation(c);
+
+        /// <summary>The parts of a request that are code: fenced blocks and `inline` spans.</summary>
+        static List<(int Start, int End)> CodeRanges(string text)
+        {
+            var ranges = new List<(int, int)>();
+            int position = 0;
+            int fenceStart = -1;
+            string? fence = null;
+            foreach (var rawLine in text.Split('\n'))
+            {
+                var line = rawLine.TrimStart();
+                int lineEnd = position + rawLine.Length;
+                if (fence is null && (line.StartsWith("```", StringComparison.Ordinal) || line.StartsWith("~~~", StringComparison.Ordinal)))
+                {
+                    fence = line.Substring(0, 3);
+                    fenceStart = position;
+                }
+                else if (fence is not null && line.StartsWith(fence, StringComparison.Ordinal))
+                {
+                    ranges.Add((fenceStart, lineEnd + 1));
+                    fence = null;
+                }
+                else if (fence is null)
+                {
+                    int open = -1;
+                    for (int i = 0; i < rawLine.Length; i++)
+                    {
+                        if (rawLine[i] != '`') continue;
+                        if (open < 0)
+                        {
+                            open = i;
+                        }
+                        else
+                        {
+                            ranges.Add((position + open, position + i + 1));
+                            open = -1;
+                        }
+                    }
+                }
+
+                position = lineEnd + 1;
+            }
+
+            if (fence is not null) ranges.Add((fenceStart, text.Length));
+            return ranges;
+        }
+    }
+}

@@ -47,7 +47,34 @@
         <!-- A request: the bar takes the color of the agent it went to. -->
         <DataTemplate DataType="{x:Type vm:UserItem}">
             <Border Style="{StaticResource AgentBar}" Background="{StaticResource PanelBrush}" Padding="14,10" Margin="0,16,0,10">
-                <TextBox Style="{StaticResource PlainText}" Text="{Binding Text, Mode=OneWay}" />
+                <StackPanel>
+                    <TextBox Style="{StaticResource PlainText}" Text="{Binding Text, Mode=OneWay}" />
+                    <!-- The files named with @: sent with the request, or why not. -->
+                    <ItemsControl ItemsSource="{Binding Attachments}" Focusable="False" Margin="0,6,0,0"
+                                  Visibility="{Binding HasAttachments, Converter={StaticResource Vis}}">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <WrapPanel />
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Border Background="{StaticResource ElementBrush}" Padding="8,2" Margin="0,2,6,0" ToolTip="{Binding Tooltip}">
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Text="@ " Foreground="{StaticResource AccentBrush}" />
+                                        <TextBlock Text="{Binding Path}" />
+                                        <TextBlock x:Name="Detail" Text="{Binding Detail}" Margin="8,0,0,0" Foreground="{StaticResource MutedBrush}" />
+                                    </StackPanel>
+                                </Border>
+                                <DataTemplate.Triggers>
+                                    <DataTrigger Binding="{Binding IsError}" Value="True">
+                                        <Setter TargetName="Detail" Property="Foreground" Value="{StaticResource WarningBrush}" />
+                                    </DataTrigger>
+                                </DataTemplate.Triggers>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
             </Border>
         </DataTemplate>
 
@@ -265,7 +292,7 @@
 
                         <TextBlock Foreground="{StaticResource MutedBrush}" Margin="0,30,0,0" HorizontalAlignment="Center" TextAlignment="Center" LineHeight="20">
                             <Run Text="enter send · shift+enter new line · tab Build/Plan · esc stop" /><LineBreak />
-                            <Run Text="ctrl+p commands · ctrl+l sessions · / commands in the prompt" />
+                            <Run Text="ctrl+p commands · ctrl+l sessions · / commands and @ files in the prompt" />
                         </TextBlock>
                     </StackPanel>
 
@@ -287,7 +314,7 @@
                                         <ColumnDefinition Width="190" />
                                         <ColumnDefinition Width="*" />
                                     </Grid.ColumnDefinitions>
-                                    <TextBlock Text="{Binding Usage}" />
+                                    <TextBlock Text="{Binding Usage}" TextTrimming="CharacterEllipsis" Margin="0,0,12,0" />
                                     <TextBlock Grid.Column="1" Text="{Binding Description}" Foreground="{StaticResource MutedBrush}" TextTrimming="CharacterEllipsis" />
                                 </Grid>
                             </DataTemplate>
@@ -327,7 +354,7 @@
                         <Grid>
                             <TextBox x:Name="PromptBox" Style="{StaticResource InputBox}" Text="{Binding Prompt, UpdateSourceTrigger=PropertyChanged}"
                                      AcceptsReturn="True" TextWrapping="Wrap" MinHeight="40" MaxHeight="260" VerticalContentAlignment="Top"
-                                     PreviewKeyDown="PromptBox_PreviewKeyDown" />
+                                     PreviewKeyDown="PromptBox_PreviewKeyDown" SelectionChanged="PromptBox_SelectionChanged" />
                             <TextBlock Text="{Binding PromptPlaceholder}" Foreground="{StaticResource MutedBrush}" IsHitTestVisible="False"
                                        TextTrimming="CharacterEllipsis" Visibility="{Binding Prompt, Converter={StaticResource Vis}, ConverterParameter=not}" />
                         </Grid>
@@ -336,7 +363,7 @@
                                 <Run Text="{Binding BusyStatus, Mode=OneWay}" Foreground="{StaticResource PrimaryBrush}" /><Run Text="  esc " /><Run Text="stop" />
                             </TextBlock>
                             <TextBlock DockPanel.Dock="Right" Foreground="{StaticResource MutedBrush}" Margin="16,0,0,0" Visibility="{Binding IsBusy, Converter={StaticResource Vis}, ConverterParameter=not}">
-                                <Run Text="tab " /><Run Text="agents" Foreground="{StaticResource TextBrush}" /><Run Text="   ctrl+p " /><Run Text="commands" Foreground="{StaticResource TextBrush}" />
+                                <Run Text="@ " /><Run Text="files" Foreground="{StaticResource TextBrush}" /><Run Text="   tab " /><Run Text="agents" Foreground="{StaticResource TextBrush}" /><Run Text="   ctrl+p " /><Run Text="commands" Foreground="{StaticResource TextBrush}" />
                             </TextBlock>
                             <TextBlock DockPanel.Dock="Left" Text="{Binding AgentName}" Style="{StaticResource AgentText}" FontWeight="Bold" />
                             <!-- Fills what is left; trimmed rather than running under the keys on the right. -->

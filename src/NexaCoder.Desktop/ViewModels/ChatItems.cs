@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using System.Windows.Input;
+using NexaCoder.Core.Agent;
 using NexaCoder.Core.Permissions;
 using NexaCoder.Core.Tools;
 using NexaCoder.Desktop.Text;
@@ -26,6 +27,40 @@ namespace NexaCoder.Desktop.ViewModels
 
         /// <summary>Sent to the plan agent: the bar beside it takes the plan color.</summary>
         public bool IsPlan { get; }
+
+        IReadOnlyList<AttachmentChip> _attachments = Array.Empty<AttachmentChip>();
+
+        /// <summary>The files named with @: what was sent with the request, and what could not be.</summary>
+        public IReadOnlyList<AttachmentChip> Attachments
+        {
+            get => _attachments;
+            set
+            {
+                if (Set(ref _attachments, value)) OnPropertyChanged(nameof(HasAttachments));
+            }
+        }
+
+        public bool HasAttachments => _attachments.Count > 0;
+    }
+
+    /// <summary>A file named with @ in a request, shown under it.</summary>
+    public sealed class AttachmentChip
+    {
+        public AttachmentChip(AttachedFile file)
+        {
+            Path = file.Path;
+            Detail = file.Error ?? file.Summary ?? "";
+            IsError = file.Error is not null;
+        }
+
+        public string Path { get; }
+
+        /// <summary>"120 lines", or why it was not attached.</summary>
+        public string Detail { get; }
+
+        public bool IsError { get; }
+
+        public string Tooltip => IsError ? "Not sent: " + Detail : "Sent with the request (" + Detail + ")";
     }
 
     /// <summary>The model's answer, rendered as markdown; it grows while it streams in.</summary>
