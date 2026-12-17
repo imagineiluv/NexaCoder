@@ -46,7 +46,7 @@ namespace NexaCoder.Tests
             {
                 Root = Root,
                 Config = config,
-                Permissions = new PermissionEngine(rules ?? config.Permissions, prompt, autoApprove),
+                Permissions = new PermissionEngine(rules ?? config.Permissions, prompt, autoApprove, config.DefaultPermissions),
                 Tracker = new FileTracker(),
                 Backups = new BackupStore(Path.Combine(Root, ".nexacoder", "backups", "test")),
                 Walker = new FileWalker(Root),
@@ -123,6 +123,22 @@ namespace NexaCoder.Tests
         {
             LastRequestBody = request.Content is null ? null : await request.Content.ReadAsStringAsync();
             return new HttpResponseMessage(_status) { Content = new StringContent(_body, Encoding.UTF8, _mediaType) };
+        }
+    }
+
+    /// <summary>Answers each request with the next of the given event streams and records every request body.</summary>
+    internal sealed class SequenceHttpHandler : HttpMessageHandler
+    {
+        readonly Queue<string> _bodies;
+
+        public SequenceHttpHandler(params string[] bodies) => _bodies = new Queue<string>(bodies);
+
+        public List<string> RequestBodies { get; } = new();
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            RequestBodies.Add(request.Content is null ? "" : await request.Content.ReadAsStringAsync());
+            return new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent(_bodies.Dequeue(), Encoding.UTF8, "text/event-stream") };
         }
     }
 

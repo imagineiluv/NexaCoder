@@ -75,31 +75,92 @@ namespace NexaCoder.Core.Permissions
 
         static readonly ConcurrentDictionary<string, Regex> CommandPatterns = new(StringComparer.OrdinalIgnoreCase);
 
-        readonly List<PermissionRule> _rules;
+        /// <summary>The actions whose default effect can be changed, in display order.</summary>
+        public static IReadOnlyList<string> ConfigurableActions { get; } =
+            new[] { "read", "edit", "command", "mcp", "external_directory", "build", "test" };
+
+        /// <summary>The default effect of each action when nothing changes it.</summary>
+        public static IReadOnlyDictionary<string, PermissionEffect> BuiltInDefaults { get; } =
+            new Dictionary<string, PermissionEffect>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["read"] = PermissionEffect.Allow,
+                ["edit"] = PermissionEffect.Ask,
+                ["command"] = PermissionEffect.Ask,
+                ["mcp"] = PermissionEffect.Ask,
+                ["external_directory"] = PermissionEffect.Ask,
+                ["build"] = PermissionEffect.Allow,
+                ["test"] = PermissionEffect.Allow,
+            };
+
+        /// <summary>Kept whatever the defaults say, unless a default is already stricter: secrets are asked about, .git is never edited.</summary>
+        static readonly PermissionRule[] Protections =
+        {
+            new("read", "**/.env", PermissionEffect.Ask),
+            new("read", "**/.env.*", PermissionEffect.Ask),
+            new("read", "**/*.{pfx,p12,key,pem}", PermissionEffect.Ask),
+            new("edit", "**/.git/**", PermissionEffect.Deny),
+        };
+
+        readonly List<PermissionRule> _customRules;
+        readonly Dictionary<string, PermissionEffect> _defaults = new(StringComparer.OrdinalIgnoreCase);
+        List<PermissionRule> _rules;
         readonly HashSet<string> _alwaysAllowed = new(StringComparer.OrdinalIgnoreCase);
         readonly IApprovalPrompt? _prompt;
 
-        public PermissionEngine(IEnumerable<PermissionRule> rules, IApprovalPrompt? prompt, bool autoApprove)
+        /// <param name="defaults">Overrides <see cref="BuiltInDefaults"/> per action (nexacoder.json "defaultPermissions").</param>
+        public PermissionEngine(IEnumerable<PermissionRule> rules, IApprovalPrompt? prompt, bool autoApprove, IReadOnlyDictionary<string, PermissionEffect>? defaults = null)
         {
-            _rules = Defaults.Concat(rules).ToList();
+            _customRules = rules.ToList();
+            foreach (var pair in BuiltInDefaults) _defaults[pair.Key] = pair.Value;
+            if (defaults is not null)
+            {
+                foreach (var pair in defaults)
+                {
+                    var action = NormalizeAction(pair.Key) ?? throw new ArgumentException(UnknownActionMessage(pair.Key));
+                    _defaults[action] = pair.Value;
+                }
+            }
+
+            _rules = BuildRules(_defaults).Concat(_customRules).ToList();
             _prompt = prompt;
             AutoApprove = autoApprove;
         }
 
         public bool AutoApprove { get; set; }
 
-        public static IReadOnlyList<PermissionRule> Defaults { get; } =
-        new PermissionRule[] {        new("*", "**", PermissionEffect.Ask),
-            new("read", "**", PermissionEffect.Allow),
-            new("read", "**/.env", PermissionEffect.Ask),
-            new("read", "**/.env.*", PermissionEffect.Ask),
-            new("read", "**/*.{pfx,p12,key,pem}", PermissionEffect.Ask),
-            new("edit", "**", PermissionEffect.Ask),
-            new("edit", "**/.git/**", PermissionEffect.Deny),
-            new("external_directory", "**", PermissionEffect.Ask),
-            new("build", "**", PermissionEffect.Allow),
-            new("test", "**", PermissionEffect.Allow),
-        };
+        /// <summary>The built-in rules with the built-in defaults.</summary>
+        public static IReadOnlyList<PermissionRule> Defaults { get; } = BuildRules(BuiltInDefaults);
+
+        /// <summary>The current default effect of each configurable action.</summary>
+        public IReadOnlyDictionary<string, PermissionEffect> DefaultEffects => _defaults;
+
+        /// <summary>The rules from nexacoder.json, applied after the defaults.</summary>
+        public IReadOnlyList<PermissionRule> CustomRules => _customRules;
+
+        /// <summary>Changes the default effect of an action from now on (e.g. /permissions command allow).</summary>
+        public void SetDefault(string action, PermissionEffect effect)
+        {
+            var name = NormalizeAction(action) ?? throw new ArgumentException(UnknownActionMessage(action));
+            _defaults[name] = effect;
+            _rules = BuildRules(_defaults).Concat(_customRules).ToList();
+        }
+
+        /// <summary>The action's canonical name, or null when its default cannot be configured.</summary>
+        public static string? NormalizeAction(string? action) =>
+            ConfigurableActions.FirstOrDefault(a => a.Equals(action?.Trim(), StringComparison.OrdinalIgnoreCase));
+
+        public static string UnknownActionMessage(string action) =>
+            $"Unknown permission action '{action}'. Use one of: {string.Join(", ", ConfigurableActions)}.";
+
+        static List<PermissionRule> BuildRules(IReadOnlyDictionary<string, PermissionEffect> defaults)
+        {
+            var rules = new List<PermissionRule> { new("*", "**", PermissionEffect.Ask) };
+            foreach (var action in ConfigurableActions) rules.Add(new PermissionRule(action, "**", defaults[action]));
+
+            // Allow < Ask < Deny: a protection is added only where the default is looser than it.
+            rules.AddRange(Protections.Where(p => p.Effect > defaults[p.Action]));
+            return rules;
+        }
 
         public PermissionEffect Evaluate(string action, string resource)
         {

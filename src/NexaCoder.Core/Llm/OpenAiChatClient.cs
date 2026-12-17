@@ -8,6 +8,7 @@ using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -15,7 +16,7 @@ namespace NexaCoder.Core.Llm
 {
     /// <summary>
     /// Streaming client for OpenAI-compatible /v1/chat/completions servers
-    /// (llama.cpp llama-server, Ollama, LM Studio, vLLM).
+    /// (llama.cpp llama-server, Ollama, LM Studio, vLLM, SGLang).
     /// </summary>
     public sealed class OpenAiChatClient : ILlmClient, IDisposable
     {
@@ -35,6 +36,50 @@ namespace NexaCoder.Core.Llm
         public LlmOptions Options => _options;
 
         public void Dispose() => _http.Dispose();
+
+        /// <summary>The tokens that end a gpt-oss (harmony) turn: &lt;|return|&gt;, &lt;|endoftext|&gt;, &lt;|call|&gt;.</summary>
+        public static readonly IReadOnlyList<int> HarmonyStopTokenIds = new[] { 200002, 199999, 200012 };
+
+        // vLLM's harmony parser, when gpt-oss wrote past the end of a message: "Unexpected token 200012 while expecting start token 200006".
+        static readonly Regex HarmonyErrorPattern = new(@"while expecting start token|HarmonyError", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+        static readonly Regex GptOssName = new(@"gpt[-_ ]?oss", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+        /// <summary>Whether requests carry <see cref="HarmonyStopTokenIds"/> as stop_token_ids (see <see cref="LlmOptions.HarmonyStopTokens"/>).</summary>
+        public bool SendsHarmonyStopTokens => _options.HarmonyStopTokens ?? GptOssName.IsMatch(_options.Model ?? "");
+
+        public async Task<ChatResponse> CompleteAsync(ChatRequest request, IStreamObserver? observer, CancellationToken cancellationToken)
+        {
+            try
+            {
+                return await StreamCompletionAsync(request, observer, cancellationToken);
+            }
+            catch (LlmException ex) when (HarmonyErrorPattern.IsMatch(ex.Message))
+            {
+                throw HarmonyFailure(ex);
+            }
+        }
+
+        /// <summary>
+        /// The server could not parse gpt-oss output: the model did not stop at &lt;|call|&gt; and wrote on, which vLLM's parser
+        /// rejects. vLLM can drop the model's stop tokens, so they are sent with every request from now on. Whether the model
+        /// writes past the end depends on sampling, so the error is marked as worth retrying.
+        /// </summary>
+        LlmException HarmonyFailure(LlmException ex)
+        {
+            if (!SendsHarmonyStopTokens && _options.HarmonyStopTokens is null)
+            {
+                _options.HarmonyStopTokens = true;
+                return new LlmException(
+                    ex.Message + " (the server could not parse gpt-oss output; NexaCoder now sends stop_token_ids so the model stops after a tool call)",
+                    null, ex);
+            }
+
+            return new LlmException(
+                ex.Message + " (the server could not parse gpt-oss output. If this keeps failing: on the server, add 200012 to eos_token_id in the model's " +
+                "generation_config.json or update vLLM; or set llm.toolMode to \"text\")",
+                null, ex);
+        }
 
         public async Task<IReadOnlyList<string>> ListModelsAsync(CancellationToken cancellationToken)
         {
@@ -69,7 +114,7 @@ namespace NexaCoder.Core.Llm
             }
         }
 
-        public async Task<ChatResponse> CompleteAsync(ChatRequest request, IStreamObserver? observer, CancellationToken cancellationToken)
+        async Task<ChatResponse> StreamCompletionAsync(ChatRequest request, IStreamObserver? observer, CancellationToken cancellationToken)
         {
             observer ??= NullStreamObserver.Instance;
             var body = BuildRequestBody(request, stream: true);
@@ -192,6 +237,9 @@ namespace NexaCoder.Core.Llm
             int maxTokens = request.MaxTokens ?? _options.MaxOutputTokens;
             if (maxTokens > 0) body["max_tokens"] = maxTokens;
             if (_options.Temperature is double t) body["temperature"] = t;
+
+            // vLLM can drop gpt-oss's stop tokens: the model then writes past a tool call, and the server cannot parse the reply.
+            if (SendsHarmonyStopTokens) body["stop_token_ids"] = new JsonArray(HarmonyStopTokenIds.Select(id => (JsonNode?)JsonValue.Create(id)).ToArray());
 
             if (!textMode && request.Tools.Count > 0)
             {
@@ -341,9 +389,13 @@ namespace NexaCoder.Core.Llm
         {
             try
             {
-                var node = JsonNode.Parse(body);
-                var message = node?["error"] is JsonObject eo ? eo["message"]?.ToString() : node?["error"]?.ToString();
-                if (message is { Length: > 0 }) return Shorten(message, 600);
+                // OpenAI, llama.cpp: {"error":{"message":...}}. Ollama: {"error":"..."}. SGLang, vLLM: {"object":"error","message":...}.
+                if (JsonNode.Parse(body) is JsonObject node)
+                {
+                    var message = node["error"] is JsonObject eo ? eo["message"]?.ToString()
+                        : node["error"]?.ToString() ?? node["message"]?.ToString();
+                    if (message is { Length: > 0 }) return Shorten(message, 600);
+                }
             }
             catch (JsonException)
             {

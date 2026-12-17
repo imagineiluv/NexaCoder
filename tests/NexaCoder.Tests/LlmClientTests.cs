@@ -53,6 +53,36 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public async Task Reads_an_sglang_stream_with_null_fields_reasoning_and_tool_calls()
+        {
+            // SGLang (--tool-call-parser, --reasoning-parser) writes every field of its models, null when unset;
+            // the id and name come only in the first chunk of a call, later argument chunks have them null.
+            const string Head = "{\"id\":\"5c1f\",\"object\":\"chat.completion.chunk\",\"created\":1765950000,\"model\":\"qwen3-coder\",\"choices\":[{\"index\":0,\"delta\":";
+            const string NoUsage = ",\"logprobs\":null,\"finish_reason\":null,\"matched_stop\":null}],\"usage\":null}";
+            var body = Sse(
+                Head + "{\"role\":\"assistant\",\"content\":\"\",\"reasoning_content\":null,\"tool_calls\":null}" + NoUsage,
+                Head + "{\"role\":null,\"content\":null,\"reasoning_content\":\"Need the file first.\",\"tool_calls\":null}" + NoUsage,
+                Head + "{\"role\":null,\"content\":\"Reading a.cs.\",\"reasoning_content\":null,\"tool_calls\":null}" + NoUsage,
+                Head + "{\"role\":null,\"content\":null,\"reasoning_content\":null,\"tool_calls\":[{\"id\":\"call_9a3b\",\"index\":0,\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"\"}}]}" + NoUsage,
+                Head + "{\"role\":null,\"content\":null,\"reasoning_content\":null,\"tool_calls\":[{\"id\":null,\"index\":0,\"type\":\"function\",\"function\":{\"name\":null,\"arguments\":\"{\\\"path\\\": \"}}]}" + NoUsage,
+                Head + "{\"role\":null,\"content\":null,\"reasoning_content\":null,\"tool_calls\":[{\"id\":null,\"index\":0,\"type\":\"function\",\"function\":{\"name\":null,\"arguments\":\"\\\"a.cs\\\"}\"}}]}" + NoUsage,
+                Head + "{\"role\":null,\"content\":null,\"reasoning_content\":null,\"tool_calls\":null},\"logprobs\":null,\"finish_reason\":\"tool_calls\",\"matched_stop\":null}],\"usage\":null}",
+                "{\"id\":\"5c1f\",\"object\":\"chat.completion.chunk\",\"created\":1765950000,\"model\":\"qwen3-coder\",\"choices\":[],\"usage\":{\"prompt_tokens\":900,\"total_tokens\":930,\"completion_tokens\":30,\"prompt_tokens_details\":null}}");
+            using var client = new OpenAiChatClient(new LlmOptions(), new FakeHttpHandler(body));
+            var recorder = new Recorder();
+
+            var response = await client.CompleteAsync(new ChatRequest { Messages = new ChatMessage[] { ChatMessage.User("hi") }, Tools = new ToolDefinition[] { ReadTool } }, recorder, CancellationToken.None);
+
+            Assert.Equal("Reading a.cs.", response.Content);
+            Assert.Equal("Reading a.cs.", recorder.Text);
+            Assert.Equal("Need the file first.", response.Reasoning);
+            Assert.Equal(new ToolCall("call_9a3b", "read", "{\"path\": \"a.cs\"}"), Assert.Single(response.ToolCalls));
+            Assert.Equal("tool_calls", response.FinishReason);
+            Assert.Equal(new TokenUsage(900, 30), response.Usage);
+            Assert.False(response.ToolCallsFromText);
+        }
+
+        [Fact]
         public async Task Separates_think_tags_split_across_chunks_and_reasoning_content()
         {
             var body = Sse(
@@ -139,6 +169,86 @@ namespace NexaCoder.Tests
             Assert.Equal(400, ex.StatusCode);
             Assert.True(ex.IsContextOverflow);
             Assert.False(ex.IsTransient);
+        }
+
+        [Fact]
+        public async Task Sglang_and_vllm_error_body_gives_its_message()
+        {
+            var handler = new FakeHttpHandler(
+                "{\"object\":\"error\",\"message\":\"The input (40000 tokens) is longer than the model's context length (32768 tokens).\",\"type\":\"BadRequestError\",\"param\":null,\"code\":400}",
+                "application/json", System.Net.HttpStatusCode.BadRequest);
+            using var client = new OpenAiChatClient(new LlmOptions(), handler);
+
+            var ex = await Assert.ThrowsAsync<LlmException>(() => client.CompleteAsync(new ChatRequest { Messages = new ChatMessage[] { ChatMessage.User("hi") } }, null, CancellationToken.None));
+
+            Assert.Equal("HTTP 400: The input (40000 tokens) is longer than the model's context length (32768 tokens).", ex.Message);
+            Assert.True(ex.IsContextOverflow);
+        }
+
+        // What vLLM writes into the stream when gpt-oss does not stop at <|call|> (200012) and its harmony parser expects <|start|> (200006).
+        const string HarmonyErrorEvent = "{\"error\":{\"object\":\"error\",\"message\":\"Unexpected token 200012 while expecting start token 200006\",\"type\":\"InternalServerError\",\"param\":null,\"code\":500}}";
+
+        static JsonArray? StopTokenIds(string requestBody) => JsonNode.Parse(requestBody)!["stop_token_ids"] as JsonArray;
+
+        [Theory]
+        [InlineData("openai/gpt-oss-120b", true)]
+        [InlineData("gpt-oss:20b", true)]
+        [InlineData("GPT_OSS", true)]
+        [InlineData("qwen3-coder", false)]
+        [InlineData("local", false)]
+        public async Task Gpt_oss_model_names_get_harmony_stop_tokens(string model, bool expected)
+        {
+            var handler = new FakeHttpHandler(Sse("{\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}"));
+            using var client = new OpenAiChatClient(new LlmOptions { Model = model }, handler);
+
+            await client.CompleteAsync(new ChatRequest { Messages = new ChatMessage[] { ChatMessage.User("hi") } }, null, CancellationToken.None);
+
+            var stop = StopTokenIds(handler.LastRequestBody!);
+            Assert.Equal(expected, stop is not null);
+            if (expected) Assert.Equal(new[] { 200002, 199999, 200012 }, stop!.Select(n => n!.GetValue<int>()));
+        }
+
+        [Fact]
+        public async Task Harmony_stop_tokens_can_be_turned_off()
+        {
+            var handler = new FakeHttpHandler(Sse("{\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}"));
+            using var client = new OpenAiChatClient(new LlmOptions { Model = "gpt-oss-20b", HarmonyStopTokens = false }, handler);
+
+            await client.CompleteAsync(new ChatRequest { Messages = new ChatMessage[] { ChatMessage.User("hi") } }, null, CancellationToken.None);
+
+            Assert.Null(StopTokenIds(handler.LastRequestBody!));
+        }
+
+        [Fact]
+        public async Task Harmony_parse_error_turns_on_stop_tokens_and_is_retried()
+        {
+            var handler = new SequenceHttpHandler(Sse(HarmonyErrorEvent), Sse("{\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}"));
+            var options = new LlmOptions { Model = "served-name" };
+            using var client = new OpenAiChatClient(options, handler);
+            var request = new ChatRequest { Messages = new ChatMessage[] { ChatMessage.User("hi") } };
+
+            var ex = await Assert.ThrowsAsync<LlmException>(() => client.CompleteAsync(request, null, CancellationToken.None));
+            Assert.True(ex.IsTransient);
+            Assert.Contains("now sends stop_token_ids", ex.Message);
+            Assert.True(options.HarmonyStopTokens);
+
+            var response = await client.CompleteAsync(request, null, CancellationToken.None);
+
+            Assert.Equal("ok", response.Content);
+            Assert.Null(StopTokenIds(handler.RequestBodies[0]));
+            Assert.Equal(3, StopTokenIds(handler.RequestBodies[1])!.Count);
+        }
+
+        [Fact]
+        public async Task Harmony_parse_error_with_stop_tokens_names_the_server_fix()
+        {
+            var handler = new SequenceHttpHandler(Sse(HarmonyErrorEvent));
+            using var client = new OpenAiChatClient(new LlmOptions { Model = "gpt-oss-120b" }, handler);
+
+            var ex = await Assert.ThrowsAsync<LlmException>(() => client.CompleteAsync(new ChatRequest { Messages = new ChatMessage[] { ChatMessage.User("hi") } }, null, CancellationToken.None));
+
+            Assert.StartsWith("LLM server error: Unexpected token 200012 while expecting start token 200006", ex.Message);
+            Assert.Contains("generation_config.json", ex.Message);
         }
 
         [Fact]

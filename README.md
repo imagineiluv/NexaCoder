@@ -83,8 +83,31 @@ NexaCoder가 **편집하는 대상 저장소**는 C# 버전과 관계없습니�
 | llama.cpp | `llama-server -m model.gguf --jinja -c 32768` | `http://127.0.0.1:8080/v1` |
 | Ollama | `OLLAMA_CONTEXT_LENGTH=32768 ollama serve` | `http://127.0.0.1:11434/v1` |
 | vLLM | `vllm serve <model> --enable-auto-tool-choice --tool-call-parser hermes` | `http://127.0.0.1:8000/v1` |
+| SGLang | `python -m sglang.launch_server --model-path <model> --context-length 32768 --tool-call-parser qwen3_coder` | `http://127.0.0.1:30000/v1` |
 
 tool calling을 학습한 코딩 모델(Qwen3-Coder, Qwen2.5-Coder, gpt-oss 등)을 권장합니다. `contextWindow`는 서버에 설정한 값과 반드시 같아야 합니다.
+
+**SGLang**:
+- `--tool-call-parser`는 모델에 맞춰 고릅니다. Qwen3-Coder는 `qwen3_coder`, Qwen2.5-Coder와 Qwen3는 `qwen25`, gpt-oss는 `gpt-oss`입니다. 이름은 SGLang 버전마다 다를 수 있으니 `--help`로 확인하세요.
+  - 이 옵션이 없으면 도구 호출이 본문 텍스트로 옵니다. NexaCoder가 그 텍스트도 읽지만, 옵션을 켜는 편이 정확합니다. `nexacoder toolcheck`가 어느 쪽이 맞는지 알려줍니다.
+- 생각(thinking) 모델은 `--reasoning-parser qwen3`(또는 `deepseek-r1`)을 붙이면 생각 내용이 답변과 분리돼서 옵니다.
+- `model`은 `--served-model-name`으로 정한 이름(없으면 `--model-path` 값)입니다. `nexacoder ping`이 서버의 모델 목록을 보여줍니다.
+- 다른 PC에서 접속하려면 서버를 `--host 0.0.0.0`으로 띄우세요(기본값은 `127.0.0.1`).
+
+**vLLM + gpt-oss**: 도구 호출 때 `Unexpected token 200012 while expecting start token 200006` 오류가 날 수 있습니다.
+- 원인은 서버 쪽입니다. 모델이 도구 호출 끝(`<|call|>`, 200012)에서 멈추지 않고 계속 생성하고, vLLM의 출력 해석기(harmony)가 그 출력을 거부합니다. 모델 폴더의 `generation_config.json`에 이 정지 토큰이 빠진 경우(2025년 8월 무렵 받은 파일, unsloth 사본 등)나, vLLM이 정지 토큰을 요청마다 넘기지 않는 버그 때문입니다.
+- 서버를 못 고쳐도 NexaCoder가 처리합니다. 요청마다 gpt-oss의 정지 토큰을 `stop_token_ids`(200002, 199999, 200012)로 보냅니다. 모델 이름에 `gpt-oss`가 있으면 처음부터 보내고, 이름이 달라도 이 오류가 한 번 나면 그때부터 보내면서 다시 시도합니다. `nexacoder ping`의 `gpt-oss:` 줄로 확인할 수 있고, 끄려면 `"harmonyStopTokens": false`.
+- 그래도 계속 나면 서버에서 `generation_config.json`의 `eos_token_id`를 `[200002, 199999, 200012]`로 고치거나 vLLM을 올려야 합니다. 서버를 못 건드리면 `"toolMode": "text"`를 써 보세요.
+
+## 설정 파일
+아래 순서로 읽고, 뒤에 읽은 값이 앞의 값을 덮어씁니다.
+
+1. `nexacoder.exe`가 있는 폴더의 `nexacoder.json`: 이 PC의 모든 저장소에 쓰는 기본값. 서버 주소와 모델 이름은 여기에 두면 편합니다.
+2. `%USERPROFILE%\.nexacoder\config.json`: 사용자별 설정.
+3. 저장소의 `nexacoder.json`(`nexacoder init`으로 생성): 저장소별 설정.
+4. `--config <파일>`, 그다음 환경 변수 `NEXACODER_BASE_URL`, `NEXACODER_MODEL`, `NEXACODER_API_KEY`, `NEXACODER_CONTEXT_WINDOW`.
+
+설정이 어디에도 없으면 처음 실행할 때 `nexacoder.exe` 옆에 `nexacoder.json`을 만들어 줍니다. `baseUrl`과 `model`만 고치면 됩니다. 이 파일은 모두 허용(`"autoApprove": true`)으로 만들어지므로 수정과 명령을 묻지 않고 실행합니다. 하나씩 확인받으려면 `false`로 바꾸세요. 폴더에 쓸 권한이 없으면 만들지 않고 위치만 알려줍니다. 실제로 읽은 파일은 `nexacoder ping`과 대화 모드 시작 화면의 `Config:` 줄에 나옵니다. 전체 옵션과 기본값은 `nexacoder.example.json`에 있습니다.
 
 ## 사용법
 ```powershell
@@ -171,11 +194,20 @@ Windows PowerShell 5.1은 파이프 출력 인코딩(`$OutputEncoding`)이 기�
 - `"test"`로 두면 테스트까지 실행하고, `"off"`로 두면 끕니다.
 
 **권한**:
-- `build`와 `test`는 기본으로 허용됩니다.
-- `run_command`는 매번 승인을 받습니다. "always"는 그 명령줄에만 적용됩니다.
+- 기본값: 읽기, `build`, `test`는 허용하고, 수정(`edit`), 명령(`command`), MCP 도구(`mcp`), 저장소 밖 폴더(`external_directory`)는 매번 묻습니다.
+- 기본값은 `defaultPermissions`로 바꿉니다. 값은 `allow`(묻지 않음), `ask`(매번 확인), `deny`(차단)입니다. 예를 들어 수정은 묻지 않고 명령만 확인받으려면:
+  ```json
+  "defaultPermissions": { "edit": "allow", "command": "ask" }
+  ```
+- 대화 중에는 `/permissions`가 현재 기본값과 규칙을 보여줍니다. `/permissions edit allow`처럼 바꿀 수 있고, `/permissions auto on`은 `-y`와 같습니다. 이렇게 바꾼 값은 종료하면 사라지니, 계속 쓰려면 설정 파일에 넣으세요.
+- 기본값을 바꿔도 `.env`와 키 파일 읽기는 묻고, `.git` 수정은 차단합니다.
+- 저장소의 `nexacoder.json`은 함께 받은 파일이라 권한을 좁힐 수만 있습니다. `autoApprove`, `defaultPermissions`의 `allow`, MCP 서버 시작을 허용하는 규칙은 무시하고 경고를 보여줍니다. 권한을 넓히는 설정은 `nexacoder.exe` 옆의 `nexacoder.json`이나 `~/.nexacoder/config.json`에 두세요.
+- `run_command`는 기본으로 매번 승인을 받습니다. "always"는 그 명령줄에만 적용됩니다.
 - 규칙으로 허용할 수 있습니다: `{ "action": "command", "path": "git status*", "effect": "allow" }`. `*`는 아무 글자와 맞습니다.
 - `&`, `|`, `>`, `<`, `^`, `%` 등이 들어간 명령(연결, 파이프, 리디렉션, 변수)은 허용 규칙이 있어도 승인을 받습니다.
 - `-y`(`autoApprove`)는 명령도 승인 없이 실행합니다.
+
+**프로그램 실행**: "만들고 실행해줘"라고 하면 에이전트가 빌드한 뒤 `run_command`로 실행하고 출력을 보여줍니다. NexaCoder는 이 PC에 무엇으로 빌드할 수 있는지(.NET SDK, Visual Studio의 MSBuild)를 모델에게 알려줍니다. .NET SDK 없이 Visual Studio만 있으면 `dotnet new`/`dotnet run` 대신 옛 형식 csproj(.NET Framework)를 만들어 MSBuild로 빌드하고 `bin\*.exe`를 실행하게 합니다. 입력을 받는 프로그램은 입력 파일로 실행하고(`app.exe < input.txt`), 창을 띄우는 프로그램은 실행하지 않고 이유를 알려줍니다.
 
 ## 참조 찾기 (find_references)
 에이전트는 멤버 이름을 바꾸거나 시그니처를 고치기 전에 `find_references`로 쓰는 곳을 모두 찾습니다. grep과 달리 컴파일러가 이름을 해석하므로 다음을 구분합니다.
@@ -230,7 +262,7 @@ MSBuildWorkspace(Roslyn의 MSBuild 연동)는 쓰지 않았습니다. 별도 빌
 
 **승인**:
 - MCP 도구 호출은 인자를 보여주고 승인을 받습니다. `[a]lways`는 그 도구 하나에만 적용됩니다. 규칙으로 허용할 수도 있습니다: `{ "action": "mcp", "path": "docs/*", "effect": "allow" }`. 경로는 `서버/도구`이고, 모든 서버는 `**`입니다.
-- 저장소의 `nexacoder.json`에 정의된 서버는 시작하기 전에 확인을 받습니다. 저장소를 받아서 열기만 해도 그 안에 적힌 프로그램이 실행되는 것을 막기 위해서입니다. `[a]lways`로 답하면 `~/.nexacoder/trusted-mcp.json`에 기억하고, 정의(명령, 인자, 환경 변수, URL)가 바뀌면 다시 묻습니다. `~/.nexacoder/config.json`이나 `--config`로 정의한 서버는 묻지 않습니다.
+- 저장소의 `nexacoder.json`에 정의된 서버는 시작하기 전에 확인을 받습니다. 저장소를 받아서 열기만 해도 그 안에 적힌 프로그램이 실행되는 것을 막기 위해서입니다. `[a]lways`로 답하면 `~/.nexacoder/trusted-mcp.json`에 기억하고, 정의(명령, 인자, 환경 변수, URL)가 바뀌면 다시 묻습니다. `nexacoder.exe` 폴더의 `nexacoder.json`, `~/.nexacoder/config.json`, `--config`로 정의한 서버는 묻지 않습니다.
 - 계획 모드(`/plan`, `--plan`)에서는 서버가 읽기 전용(`readOnlyHint`)으로 표시한 도구만 씁니다.
 - `-y`(`autoApprove`)는 MCP 호출과 저장소 서버 시작도 묻지 않습니다. 거부(deny) 규칙은 그대로 적용됩니다.
 

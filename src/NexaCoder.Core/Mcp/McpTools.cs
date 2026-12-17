@@ -283,7 +283,7 @@ namespace NexaCoder.Core.Mcp
         {
             // Before anything reads the console: changing its encoding later would drop input already buffered.
             StdioTransport.AvoidStdinPreamble();
-            var permissions = new PermissionEngine(_config.Permissions, prompt, _config.AutoApprove);
+            var permissions = new PermissionEngine(_config.Permissions, prompt, _config.AutoApprove, _config.DefaultPermissions);
             var starting = new List<Task>();
             foreach (var server in _servers)
             {

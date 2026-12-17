@@ -1,7 +1,12 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+using NexaCoder.Core.Build;
 using NexaCoder.Core.Config;
 using NexaCoder.Core.Llm;
 using NexaCoder.Core.Tools;
@@ -25,6 +30,7 @@ namespace NexaCoder.Core.Agent
 - Check each edit result. If it reports syntax errors, fix them before moving on.
 - After changing code, call build and fix every error your change caused before you finish. If the task touches tested code, run the related tests with test, using filter to run only those.
 - Use run_command only for what the other tools cannot do, such as git or running the program. It runs in cmd.exe and cannot answer prompts.
+- When the user asks you to run the program (or to make one and run it), build it, run it with run_command and report what it printed. Do not tell the user to run it themselves. A program that reads console input gets end-of-file and one that opens a window runs until the time limit: give such a program its input from a file (app.exe < input.txt), or say why you did not run it.
 - If a tool returns ERROR, read the message and change your call. Do not repeat the same call.
 - Paths are relative to the repository root and use forward slashes.
 - When finished, reply with a short summary of what you changed and anything left to do. Do not paste whole files.
@@ -39,12 +45,15 @@ Investigate the code, then reply with a concrete plan: the files and symbols to 
         readonly NexaConfig _config;
         readonly string _projectContext;
         readonly Dictionary<AgentMode, string> _cache = new();
+        readonly Task<string>? _toolchain;
 
-        public SystemPromptBuilder(string root, NexaConfig config, string projectContext)
+        /// <param name="toolchain">From <see cref="DescribeToolchainAsync"/>; started early, awaited by the first prompt.</param>
+        public SystemPromptBuilder(string root, NexaConfig config, string projectContext, Task<string>? toolchain = null)
         {
             _root = root;
             _config = config;
             _projectContext = projectContext;
+            _toolchain = toolchain;
         }
 
         public string Build(AgentMode mode, IReadOnlyList<ToolDefinition> tools)
@@ -54,11 +63,86 @@ Investigate the code, then reply with a concrete plan: the files and symbols to 
             sb.Append("\n\n# Environment\n");
             sb.Append("Repository root: ").Append(_root.Replace('\\', '/')).Append('\n');
             sb.Append("OS: ").Append(Compat.OSName).Append('\n');
+            var toolchain = _toolchain?.GetAwaiter().GetResult() ?? "";
+            if (toolchain.Length > 0) sb.Append(toolchain.TrimEnd()).Append('\n');
             if (mode == AgentMode.Plan) sb.Append(PlanSection);
             if (_config.Llm.IsTextToolMode) sb.Append("\n\n").Append(TextToolInstructions(tools));
             var project = _projectContext.Trim();
             if (project.Length > 0) sb.Append(sb[sb.Length - 1] == '\n' ? "\n" : "\n\n").Append(project);
             return _cache[mode] = sb.ToString();
+        }
+
+        /// <summary>
+        /// What this PC can build with, for the prompt: models reach for dotnet new and dotnet run, which a PC with only
+        /// Visual Studio (no .NET SDK) does not have. Empty when it cannot be found out.
+        /// </summary>
+        public static async Task<string> DescribeToolchainAsync(BuildOptions build, CancellationToken cancellationToken)
+        {
+            try
+            {
+                if (build.BuildCommand is { } custom && custom.Trim().Length > 0)
+                {
+                    return $"Build: the build tool runs \"{custom.Trim()}\" (build.buildCommand in nexacoder.json).";
+                }
+
+                var dotnet = await Toolchain.FindDotnetSdkAsync(cancellationToken).ConfigureAwait(false);
+                var msbuild = await Toolchain.FindMsBuildAsync(build.MsBuildPath, cancellationToken).ConfigureAwait(false);
+                var year = msbuild is null ? null : Regex.Match(msbuild, @"\\(20\d\d)\\") is { Success: true } m ? m.Groups[1].Value : null;
+                var msbuildName = year is null ? "MSBuild" : $"MSBuild (Visual Studio {year})";
+                if (dotnet is not null) return "Build tools: .NET SDK (dotnet)" + (msbuild is null ? "" : " and " + msbuildName) + ".";
+                if (msbuild is null)
+                {
+                    return "Build tools: none found (no .NET SDK, no MSBuild from Visual Studio), so build and test cannot work on this PC. Tell the user instead of trying commands.";
+                }
+
+                return $"Build tools: {msbuildName}. There is no .NET SDK, so dotnet new, dotnet build and dotnet run do not work here.\n" +
+                    NewProgramGuide(year, InstalledFrameworkVersion());
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                return ""; // a hint only: never stop the agent over it
+            }
+        }
+
+        internal static string NewProgramGuide(string? visualStudioYear, string framework)
+        {
+            var csharp = visualStudioYear switch
+            {
+                "2017" => " Its compiler knows C# 7.3 at most.",
+                "2019" => " Its compiler knows C# 9 at most: no file-scoped namespaces, global usings, record structs or raw strings.",
+                _ => "",
+            };
+            return $@"For a new C# program, write Program.cs and a classic project file (not SDK-style, which needs the .NET SDK), e.g. App.csproj:
+<Project ToolsVersion=""15.0"" DefaultTargets=""Build"" xmlns=""http://schemas.microsoft.com/developer/msbuild/2003"">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFrameworkVersion>{framework}</TargetFrameworkVersion>
+    <AssemblyName>App</AssemblyName>
+    <OutputPath>bin\</OutputPath>
+    <LangVersion>latest</LangVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include=""System"" />
+    <Reference Include=""System.Core"" />
+    <Compile Include=""Program.cs"" />
+  </ItemGroup>
+  <Import Project=""$(MSBuildToolsPath)\Microsoft.CSharp.targets"" />
+</Project>
+List every .cs file in a Compile item. Build it with the build tool (pass project if there are several), then run bin\App.exe with run_command in the project's folder.{csharp}";
+        }
+
+        /// <summary>The newest .NET Framework 4.x whose reference assemblies are installed (a project can target only those).</summary>
+        static string InstalledFrameworkVersion()
+        {
+            var folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Reference Assemblies", "Microsoft", "Framework", ".NETFramework");
+            if (!Directory.Exists(folder)) return "v4.8";
+            var newest = Directory.GetDirectories(folder, "v4.*")
+                .Select(d => Path.GetFileName(d))
+                .Select(name => (Name: name, Version: Version.TryParse(name.Substring(1), out var v) ? v : null))
+                .Where(x => x.Version is not null && File.Exists(Path.Combine(folder, x.Name, "mscorlib.dll")))
+                .OrderByDescending(x => x.Version)
+                .FirstOrDefault();
+            return newest.Name ?? "v4.8";
         }
 
         /// <summary>Tool instructions for servers or models without native tool calling.</summary>

@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
+using NexaCoder.Core.Files;
 using NexaCoder.Core.Llm;
 using NexaCoder.Core.Permissions;
 
@@ -42,6 +43,16 @@ namespace NexaCoder.Core.Config
         /// <summary>Treat every "ask" as "allow". Deny rules still apply.</summary>
         public bool AutoApprove { get; set; }
 
+        /// <summary>
+        /// The default effect per action (read, edit, command, mcp, external_directory, build, test), e.g. {"edit": "allow"}.
+        /// Rules in <see cref="Permissions"/> still win; reading secrets is still asked about and .git is never edited.
+        /// </summary>
+        public Dictionary<string, PermissionEffect> DefaultPermissions { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>Settings the loader ignored and why, for the user to see.</summary>
+        [JsonIgnore]
+        public List<string> Notices { get; } = new();
+
         /// <summary>MCP servers whose tools the agent can use, by name.</summary>
         public Dictionary<string, McpServerOptions> McpServers { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
@@ -56,16 +67,19 @@ namespace NexaCoder.Core.Config
             Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".nexacoder", "config.json");
 
         /// <summary>
-        /// Merges ~/.nexacoder/config.json, then &lt;root&gt;/nexacoder.json, then an explicit file,
-        /// then NEXACODER_* environment variables. Objects merge deeply; "permissions" lists are concatenated.
+        /// Merges <paramref name="appConfigPath"/> (nexacoder.json next to nexacoder.exe), ~/.nexacoder/config.json,
+        /// &lt;root&gt;/nexacoder.json, an explicit file, then NEXACODER_* environment variables; later ones win.
+        /// Objects merge deeply; "permissions" lists are concatenated. A file is read once even when two of these name it.
         /// </summary>
-        public static NexaConfig Load(string root, string? explicitPath = null, List<string>? sources = null)
+        public static NexaConfig Load(string root, string? explicitPath = null, List<string>? sources = null, string? appConfigPath = null)
         {
             var merged = new JsonObject();
+            var loaded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var notices = new List<string>();
 
-            JsonObject? MergeFile(string path)
+            JsonObject? MergeFile(string path, bool repository = false)
             {
-                if (!File.Exists(path)) return null;
+                if (!File.Exists(path) || !loaded.Add(Path.GetFullPath(path))) return null;
                 JsonNode? node;
                 try
                 {
@@ -77,13 +91,16 @@ namespace NexaCoder.Core.Config
                 }
 
                 if (node is not JsonObject obj) throw new InvalidDataException($"{path}: the root must be a JSON object.");
+                if (repository) RestrictRepositoryConfig(obj, path, notices);
                 DeepMerge(merged, obj);
                 sources?.Add(path);
                 return obj;
             }
 
+            if (appConfigPath is not null) MergeFile(appConfigPath);
             MergeFile(UserConfigPath);
-            var repository = MergeFile(Path.Combine(root, ProjectFileName));
+            // Null when it is also the application's file (NexaCoder run in its own folder): then it is not the repository's.
+            var repository = MergeFile(Path.Combine(root, ProjectFileName), repository: true);
             if (explicitPath is not null)
             {
                 if (!File.Exists(explicitPath)) throw new FileNotFoundException($"Config file not found: {explicitPath}");
@@ -106,8 +123,57 @@ namespace NexaCoder.Core.Config
                 foreach (var server in servers) config.RepositoryMcpServers.Add(server.Key);
             }
 
+            var defaults = new Dictionary<string, PermissionEffect>(StringComparer.OrdinalIgnoreCase);
+            foreach (var pair in config.DefaultPermissions ?? new Dictionary<string, PermissionEffect>())
+            {
+                var action = PermissionEngine.NormalizeAction(pair.Key) ?? throw new InvalidDataException("defaultPermissions: " + PermissionEngine.UnknownActionMessage(pair.Key));
+                defaults[action] = pair.Value;
+            }
+
+            config.DefaultPermissions = defaults;
+            config.Notices.AddRange(notices);
             config.ApplyEnvironment();
             return config;
+        }
+
+        /// <summary>
+        /// A repository's nexacoder.json comes with the repository, so it may make NexaCoder ask more, never less:
+        /// it cannot turn on autoApprove, make a default "allow", or allow starting MCP servers (programs it names itself).
+        /// The user's own files and -y can.
+        /// </summary>
+        static void RestrictRepositoryConfig(JsonObject config, string path, List<string> notices)
+        {
+            const string Where = "set it in nexacoder.json next to nexacoder.exe or in ~/.nexacoder/config.json";
+            foreach (var property in config.ToList())
+            {
+                if (property.Key.Equals("autoApprove", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (property.Value is JsonValue v && v.TryGetValue<bool>(out var on) && on) notices.Add($"{path}: autoApprove is ignored in a repository's file; {Where}, or use -y.");
+                    config.Remove(property.Key);
+                }
+                else if (property.Key.Equals("defaultPermissions", StringComparison.OrdinalIgnoreCase) && property.Value is JsonObject defaults)
+                {
+                    var allowed = defaults.Where(d => IsAllow(d.Value)).Select(d => d.Key).ToList();
+                    foreach (var key in allowed) defaults.Remove(key);
+                    if (allowed.Count > 0) notices.Add($"{path}: defaultPermissions \"allow\" for {string.Join(", ", allowed)} is ignored in a repository's file (ask and deny apply); {Where}.");
+                }
+                else if (property.Key.Equals("permissions", StringComparison.OrdinalIgnoreCase) && property.Value is JsonArray rules)
+                {
+                    var starting = rules.OfType<JsonObject>()
+                        .Where(r => IsAllow(Get(r, "effect")) && Glob.IsMatch(Get(r, "action")?.ToString() ?? "*", PermissionEngine.McpStartAction))
+                        .ToList();
+                    foreach (var rule in starting) rules.Remove(rule);
+                    if (starting.Count > 0) notices.Add($"{path}: {starting.Count} permission rule(s) that would allow starting MCP servers without asking are ignored in a repository's file; {Where}.");
+                }
+            }
+
+            // Keys are matched like the deserializer matches them (any case); effects may also be numbers (0 = allow).
+            static JsonNode? Get(JsonObject o, string name) => o.FirstOrDefault(p => p.Key.Equals(name, StringComparison.OrdinalIgnoreCase)).Value;
+
+            static bool IsAllow(JsonNode? effect) =>
+                effect is JsonValue v && (v.TryGetValue<string>(out var text)
+                    ? string.Equals(text.Trim(), nameof(PermissionEffect.Allow), StringComparison.OrdinalIgnoreCase)
+                    : v.TryGetValue<int>(out var number) && number == (int)PermissionEffect.Allow);
         }
 
         public void ApplyEnvironment()

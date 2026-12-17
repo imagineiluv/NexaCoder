@@ -18,10 +18,13 @@ namespace NexaCoder.Cli
         public static async Task<int> PingAsync(CliOptions options)
         {
             var root = AppHost.ResolveRoot(options);
-            var config = AppHost.LoadConfig(options, root);
+            var sources = new List<string>();
+            var config = AppHost.LoadConfig(options, root, sources);
             using var client = new OpenAiChatClient(config.Llm);
+            Console.WriteLine($"Config: {(sources.Count > 0 ? string.Join(", ", sources) : "none (defaults)")}");
             Console.WriteLine($"Server: {config.Llm.BaseUrl}");
             Console.WriteLine($"Model:  {config.Llm.Model}");
+            if (client.SendsHarmonyStopTokens) Console.WriteLine("        gpt-oss: requests carry stop_token_ids " + string.Join(", ", OpenAiChatClient.HarmonyStopTokenIds));
 
             try
             {
@@ -29,7 +32,7 @@ namespace NexaCoder.Cli
                 Console.WriteLine($"GET /models: {models.Count} model(s): {string.Join(", ", models.Take(10))}");
                 if (models.Count > 0 && !models.Contains(config.Llm.Model))
                 {
-                    Console.WriteLine($"  note: '{config.Llm.Model}' is not in the list. Ollama and LM Studio need the exact name; llama.cpp ignores it.");
+                    Console.WriteLine($"  note: '{config.Llm.Model}' is not in the list. Set llm.model to a name from the list: llama.cpp ignores the name, most other servers need it exact.");
                 }
             }
             catch (LlmException ex)

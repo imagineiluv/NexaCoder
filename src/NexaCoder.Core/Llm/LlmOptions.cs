@@ -13,7 +13,7 @@ namespace NexaCoder.Core.Llm
 
         public string Model { get; set; } = "local";
 
-        /// <summary>The context size the server actually runs with (llama.cpp -c, Ollama OLLAMA_CONTEXT_LENGTH).</summary>
+        /// <summary>The context size the server actually runs with (llama.cpp -c, Ollama OLLAMA_CONTEXT_LENGTH, vLLM --max-model-len, SGLang --context-length).</summary>
         public int ContextWindow { get; set; } = 32768;
 
         public int MaxOutputTokens { get; set; } = 4096;
@@ -37,6 +37,13 @@ namespace NexaCoder.Core.Llm
 
         /// <summary>Send reasoning back as reasoning_content on assistant messages (only some servers want this).</summary>
         public bool SendReasoning { get; set; }
+
+        /// <summary>
+        /// Send gpt-oss's end tokens (&lt;|return|&gt;, &lt;|endoftext|&gt;, &lt;|call|&gt;) as stop_token_ids, for vLLM and SGLang.
+        /// null (default): when the model name contains gpt-oss, and after the server failed to parse gpt-oss output
+        /// ("Unexpected token 200012 while expecting start token 200006"). false: never.
+        /// </summary>
+        public bool? HarmonyStopTokens { get; set; }
 
         /// <summary>Extra request body fields merged into every request, e.g. {"top_k": 20} or chat_template_kwargs.</summary>
         public JsonObject? ExtraBody { get; set; }

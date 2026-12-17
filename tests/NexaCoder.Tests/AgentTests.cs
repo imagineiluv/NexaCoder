@@ -217,5 +217,39 @@ namespace NexaCoder.Tests
 
             Assert.Equal(new[] { "a.cs does not contain \"class B\"" }, failures);
         }
+
+        [Fact]
+        public void System_prompt_says_to_run_the_program_and_names_the_build_tools()
+        {
+            using var repo = new TempRepo();
+            var builder = new SystemPromptBuilder(repo.Root, new NexaConfig(), "", Task.FromResult("Build tools: MSBuild (Visual Studio 2019). There is no .NET SDK."));
+
+            var prompt = builder.Build(AgentMode.Build, Array.Empty<ToolDefinition>());
+
+            Assert.Contains("run it with run_command and report what it printed", prompt);
+            Assert.Contains("OS: ", prompt);
+            Assert.Contains("Build tools: MSBuild (Visual Studio 2019). There is no .NET SDK.\n", prompt);
+        }
+
+        [Fact]
+        public void New_program_guide_gives_a_classic_project_for_the_installed_framework()
+        {
+            var guide = SystemPromptBuilder.NewProgramGuide("2019", "v4.8.1");
+
+            Assert.Contains("<TargetFrameworkVersion>v4.8.1</TargetFrameworkVersion>", guide);
+            Assert.Contains("<OutputPath>bin\\</OutputPath>", guide);
+            Assert.Contains("<Import Project=\"$(MSBuildToolsPath)\\Microsoft.CSharp.targets\" />", guide);
+            Assert.Contains("run bin\\App.exe with run_command", guide);
+            Assert.Contains("C# 9 at most", guide);
+            Assert.DoesNotContain("C# 9", SystemPromptBuilder.NewProgramGuide(null, "v4.8"));
+        }
+
+        [Fact]
+        public async Task Toolchain_description_names_a_custom_build_command()
+        {
+            var text = await SystemPromptBuilder.DescribeToolchainAsync(new BuildOptions { BuildCommand = "build.cmd {configuration}" }, CancellationToken.None);
+
+            Assert.Equal("Build: the build tool runs \"build.cmd {configuration}\" (build.buildCommand in nexacoder.json).", text);
+        }
     }
 }

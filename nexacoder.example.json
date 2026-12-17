@@ -1,6 +1,6 @@
 {
-  // Copy to <repository>/nexacoder.json (per repository) or ~/.nexacoder/config.json (per user).
-  // Files merge in that order: ~/.nexacoder/config.json, ./nexacoder.json, --config <file>, then NEXACODER_* variables.
+  // Copy to nexacoder.json next to nexacoder.exe (every repository on this PC), ~/.nexacoder/config.json (per user)
+  // or <repository>/nexacoder.json (per repository). They merge in that order, then --config <file> and NEXACODER_* variables.
   // Comments and trailing commas are allowed. Every value below is optional; the defaults are shown.
   "llm": {
     // OpenAI-compatible endpoint including /v1.
@@ -8,10 +8,11 @@
     //   Ollama:                 http://127.0.0.1:11434/v1
     //   LM Studio:              http://127.0.0.1:1234/v1
     //   vLLM:                   http://127.0.0.1:8000/v1
+    //   SGLang:                 http://127.0.0.1:30000/v1
     "baseUrl": "http://127.0.0.1:8080/v1",
     "apiKey": null,                 // sent as "Authorization: Bearer ..." when set (or NEXACODER_API_KEY)
-    "model": "local",               // Ollama / LM Studio / vLLM need the exact served model name
-    "contextWindow": 32768,         // must match the server (llama-server -c, OLLAMA_CONTEXT_LENGTH, --max-model-len)
+    "model": "local",               // Ollama / LM Studio / vLLM / SGLang: the served model name (nexacoder ping lists it)
+    "contextWindow": 32768,         // must match the server (llama-server -c, OLLAMA_CONTEXT_LENGTH, vLLM --max-model-len, SGLang --context-length)
     "maxOutputTokens": 4096,
     "temperature": 0.2,             // null = server default
     "toolMode": "native",           // "native" (tools field) or "text" (<tool_call> blocks in the prompt)
@@ -20,6 +21,8 @@
     "proxy": "none",                // "none", "system" or a proxy URL such as "http://proxy.local:3128"
     "idleTimeoutSeconds": 300,      // give up when the server sends nothing for this long
     "sendReasoning": false,         // send earlier reasoning back as reasoning_content
+    "harmonyStopTokens": null,      // gpt-oss: send its end tokens as stop_token_ids (vLLM, SGLang). null = when the model name
+                                    // contains gpt-oss, or after the server failed to parse gpt-oss output; false = never
     "extraBody": {                  // merged into every request body, for server-specific options
       // "top_k": 20,
       // "top_p": 0.8,
@@ -82,8 +85,22 @@
     // }
   },
   // Skip every approval prompt: edits, commands, MCP calls and starting repository MCP servers (deny rules still apply). Same as --yes.
+  // Ignored in a repository's nexacoder.json, which can only make NexaCoder ask more.
   "autoApprove": false,
-  // Added after the built-in rules; the last matching rule wins.
+  // What each action does when no rule below matches: allow, ask (approve each time) or deny. In chat: /permissions.
+  // Reading .env and key files still asks, editing .git is still denied, and chained or redirected commands still ask.
+  // In a repository's nexacoder.json only "ask" and "deny" apply.
+  "defaultPermissions": {
+    "read": "allow",
+    "edit": "ask",
+    "command": "ask",
+    "mcp": "ask",
+    "external_directory": "ask",
+    "build": "allow",
+    "test": "allow"
+  },
+  // Added after the default rules; the last matching rule wins. In a repository's nexacoder.json, rules that would
+  // allow mcp_start are ignored.
   // Actions: read, edit, external_directory, build, test, command, mcp (path: server/tool), mcp_start (path: server).
   // Built-in: read allow; read .env / *.pem / *.key / *.pfx / *.p12 ask; edit ask; edit .git/** deny;
   //           external_directory ask; build allow; test allow; command ask; mcp ask; mcp_start ask.

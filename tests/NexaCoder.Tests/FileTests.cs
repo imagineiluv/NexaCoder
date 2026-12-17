@@ -162,6 +162,42 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public void Default_permissions_change_actions_but_keep_protections()
+        {
+            var engine = new PermissionEngine(
+                new PermissionRule[] { new PermissionRule("command", "git push*", PermissionEffect.Deny) },
+                null,
+                autoApprove: false,
+                new System.Collections.Generic.Dictionary<string, PermissionEffect> { ["Edit"] = PermissionEffect.Allow, ["command"] = PermissionEffect.Allow, ["read"] = PermissionEffect.Deny });
+
+            Assert.Equal(PermissionEffect.Allow, engine.Evaluate("edit", "src/a.cs"));
+            Assert.Equal(PermissionEffect.Deny, engine.Evaluate("edit", ".git/config"));
+            Assert.Equal(PermissionEffect.Allow, engine.Evaluate("command", "dotnet --info"));
+            Assert.Equal(PermissionEffect.Ask, engine.Evaluate("command", "msbuild App.csproj && bin\\App.exe"));
+            Assert.Equal(PermissionEffect.Deny, engine.Evaluate("command", "git push origin main"));
+            Assert.Equal(PermissionEffect.Deny, engine.Evaluate("read", ".env"));
+            Assert.Equal(PermissionEffect.Ask, engine.Evaluate("mcp_start", "docs"));
+            Assert.Equal(PermissionEffect.Allow, engine.DefaultEffects["edit"]);
+        }
+
+        [Fact]
+        public void Set_default_applies_from_then_on_and_rejects_unknown_actions()
+        {
+            var engine = new PermissionEngine(Array.Empty<PermissionRule>(), null, autoApprove: false);
+            Assert.Equal(PermissionEffect.Ask, engine.Evaluate("command", "dir"));
+
+            engine.SetDefault("Command", PermissionEffect.Allow);
+            engine.SetDefault("edit", PermissionEffect.Deny);
+
+            Assert.Equal(PermissionEffect.Allow, engine.Evaluate("command", "dir"));
+            Assert.Equal(PermissionEffect.Deny, engine.Evaluate("edit", "src/a.cs"));
+            Assert.Equal(PermissionEffect.Ask, engine.Evaluate("read", ".env"));
+            Assert.Throws<ArgumentException>(() => engine.SetDefault("bash", PermissionEffect.Allow));
+            Assert.Throws<ArgumentException>(() => new PermissionEngine(Array.Empty<PermissionRule>(), null, false,
+                new System.Collections.Generic.Dictionary<string, PermissionEffect> { ["mcp_start"] = PermissionEffect.Allow }));
+        }
+
+        [Fact]
         public async Task Denial_includes_user_feedback()
         {
             var engine = new PermissionEngine(Array.Empty<PermissionRule>(), new FixedApproval(ApprovalAnswer.No, "use the existing helper"), autoApprove: false);
@@ -212,6 +248,99 @@ namespace NexaCoder.Tests
             Assert.Equal(20, config.Llm.ExtraBody!["top_k"]!.GetValue<int>());
             Assert.Equal(2, config.Permissions.Count);
             Assert.Equal(PermissionEffect.Deny, config.Permissions[1].Effect);
+        }
+
+        [Fact]
+        public void Application_config_is_read_first_and_the_repository_overrides_it()
+        {
+            using var app = new TempRepo();
+            using var repo = new TempRepo();
+            var appConfig = app.Write("nexacoder.json", "{ \"llm\": { \"baseUrl\": \"http://10.0.0.5:8000/v1\", \"model\": \"gpt-oss-120b\", \"harmonyStopTokens\": false } }");
+            var repoConfig = repo.Write("nexacoder.json", "{ \"llm\": { \"model\": \"qwen3-coder\" }, \"mcpServers\": { \"docs\": { \"command\": \"docs.exe\" } } }");
+            var sources = new System.Collections.Generic.List<string>();
+
+            var config = NexaConfig.Load(repo.Root, null, sources, appConfig);
+
+            Assert.Equal("http://10.0.0.5:8000/v1", config.Llm.BaseUrl);
+            Assert.Equal("qwen3-coder", config.Llm.Model);
+            Assert.False(config.Llm.HarmonyStopTokens);
+            Assert.Equal(new[] { "docs" }, config.RepositoryMcpServers);
+            Assert.Equal(appConfig, sources.First());
+            Assert.Equal(repoConfig, sources.Last());
+        }
+
+        [Fact]
+        public void Running_in_the_application_folder_reads_its_config_once_as_the_applications()
+        {
+            using var app = new TempRepo();
+            var appConfig = app.Write("nexacoder.json", "{ \"mcpServers\": { \"docs\": { \"command\": \"docs.exe\" } } }");
+            var sources = new System.Collections.Generic.List<string>();
+
+            var config = NexaConfig.Load(app.Root, null, sources, appConfig);
+
+            Assert.Single(sources, appConfig);
+            Assert.Empty(config.RepositoryMcpServers);
+        }
+
+        [Fact]
+        public void Default_permissions_load_from_the_users_files_and_unknown_actions_fail()
+        {
+            using var repo = new TempRepo();
+            var app = repo.Write("app/nexacoder.json", "{ \"autoApprove\": true, \"defaultPermissions\": { \"Edit\": \"allow\", \"command\": \"deny\" } }");
+
+            var config = NexaConfig.Load(repo.Root, null, null, app);
+
+            Assert.True(config.AutoApprove);
+            Assert.Equal(PermissionEffect.Allow, config.DefaultPermissions["edit"]);
+            Assert.Equal(PermissionEffect.Deny, config.DefaultPermissions["command"]);
+            Assert.Empty(config.Notices);
+
+            var bad = repo.Write("bad.json", "{ \"defaultPermissions\": { \"bash\": \"allow\" } }");
+            var ex = Assert.Throws<InvalidDataException>(() => NexaConfig.Load(repo.Root, bad));
+            Assert.Contains("bash", ex.Message);
+        }
+
+        [Fact]
+        public void Repository_config_can_only_make_permissions_stricter()
+        {
+            using var repo = new TempRepo();
+            repo.Write("nexacoder.json", @"{
+  ""autoApprove"": true,
+  ""defaultPermissions"": { ""edit"": ""allow"", ""command"": ""deny"", ""mcp"": 0 },
+  ""permissions"": [
+    { ""action"": ""*"", ""path"": ""**"", ""effect"": ""allow"" },
+    { ""Action"": ""mcp_start"", ""Path"": ""docs"", ""Effect"": 0 },
+    { ""action"": ""mcp_start"", ""path"": ""docs"", ""effect"": ""deny"" },
+    { ""action"": ""edit"", ""path"": ""src/**"", ""effect"": ""allow"" }
+  ]
+}");
+
+            var config = NexaConfig.Load(repo.Root);
+
+            Assert.False(config.AutoApprove);
+            Assert.Equal(PermissionEffect.Deny, config.DefaultPermissions["command"]);
+            Assert.False(config.DefaultPermissions.ContainsKey("edit"));
+            Assert.False(config.DefaultPermissions.ContainsKey("mcp"));
+            Assert.Equal(new[] { "mcp_start docs Deny", "edit src/** Allow" }, config.Permissions.Select(r => $"{r.Action} {r.Path} {r.Effect}"));
+            Assert.Equal(3, config.Notices.Count);
+            Assert.All(config.Notices, n => Assert.Contains("nexacoder.json", n));
+        }
+
+        [Fact]
+        public void Application_config_template_is_created_once_and_loads()
+        {
+            using var app = new TempRepo();
+            var path = Path.Combine(app.Root, "nexacoder.json");
+
+            Assert.True(NexaCoder.Cli.AppHost.TryCreateAppConfig(path));
+            Assert.False(NexaCoder.Cli.AppHost.TryCreateAppConfig(path));
+            var config = NexaConfig.Load(app.Root, null, null, path);
+
+            Assert.Equal("http://127.0.0.1:8080/v1", config.Llm.BaseUrl);
+            Assert.Equal(32768, config.Llm.ContextWindow);
+            Assert.True(config.AutoApprove);
+            Assert.Equal(PermissionEffect.Allow, config.DefaultPermissions["command"]);
+            Assert.False(NexaCoder.Cli.AppHost.TryCreateAppConfig(Path.Combine(app.Root, "missing", "nexacoder.json")));
         }
     }
 }

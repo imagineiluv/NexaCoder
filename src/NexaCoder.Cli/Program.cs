@@ -10,6 +10,7 @@ using System.Threading.Tasks;
 using NexaCoder.Core.Agent;
 using NexaCoder.Core.Config;
 using NexaCoder.Core.Llm;
+using NexaCoder.Core.Permissions;
 using NexaCoder.Core.Tools;
 
 namespace NexaCoder.Cli
@@ -410,6 +411,9 @@ namespace NexaCoder.Cli
                 case "/mcp":
                     McpCommands.PrintStatus(app.Mcp, ui);
                     break;
+                case "/permissions":
+                    RunPermissions(app, ui, argument);
+                    break;
                 case "/status":
                     var estimated = TokenEstimator.Estimate(session.History);
                     ui.WriteLine(
@@ -434,6 +438,7 @@ namespace NexaCoder.Cli
                         "/resume <id>   continue a saved session\n" +
                         "/status        session, mode, context use, files\n" +
                         "/mcp           MCP servers and their tools\n" +
+                        "/permissions   what runs without asking; /permissions <action> <allow|ask|deny> changes it\n" +
                         "/exit          quit (the session stays saved: nexacoder -c continues it)",
                         ConsoleColor.DarkGray);
                     break;
@@ -443,6 +448,70 @@ namespace NexaCoder.Cli
             }
 
             return CommandOutcome.Stay;
+        }
+
+        /// <summary>/permissions shows the defaults; "/permissions edit allow" or "/permissions auto on" changes them for this run.</summary>
+        static void RunPermissions(AppHost app, ConsoleUi ui, string argument)
+        {
+            var engine = app.Context.Permissions;
+            var words = argument.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            if (words.Length == 2 && words[0].Equals("auto", StringComparison.OrdinalIgnoreCase) && words[1].ToLowerInvariant() is "on" or "off")
+            {
+                // The config is shared with sessions that /new and /resume start, so they keep the change.
+                engine.AutoApprove = app.Config.AutoApprove = words[1].Equals("on", StringComparison.OrdinalIgnoreCase);
+                ui.WriteLine(engine.AutoApprove ? "Auto-approve on: every \"ask\" is allowed (deny still blocks) until you turn it off or quit." : "Auto-approve off.", ConsoleColor.Yellow);
+                return;
+            }
+
+            if (words.Length == 2)
+            {
+                var action = PermissionEngine.NormalizeAction(words[0]);
+                var effect = words[1].ToLowerInvariant() switch
+                {
+                    "allow" => PermissionEffect.Allow,
+                    "ask" => PermissionEffect.Ask,
+                    "deny" => PermissionEffect.Deny,
+                    _ => (PermissionEffect?)null,
+                };
+                if (action is null || effect is not PermissionEffect value)
+                {
+                    ui.WriteLine(action is null ? PermissionEngine.UnknownActionMessage(words[0]) : "Use allow, ask or deny.", ConsoleColor.Yellow);
+                    return;
+                }
+
+                engine.SetDefault(action, value);
+                app.Config.DefaultPermissions[action] = value;
+                ui.WriteLine($"{action}: {Name(value)} until you quit. To keep it, put \"defaultPermissions\": {{ \"{action}\": \"{Name(value)}\" }} in nexacoder.json next to nexacoder.exe.", ConsoleColor.Yellow);
+                return;
+            }
+
+            if (words.Length > 0)
+            {
+                ui.WriteLine("Usage: /permissions, /permissions <action> <allow|ask|deny>, /permissions auto <on|off>", ConsoleColor.Yellow);
+                return;
+            }
+
+            var sb = new StringBuilder("Defaults (allow: no question, ask: approve each time, deny: blocked):\n");
+            foreach (var action in PermissionEngine.ConfigurableActions)
+            {
+                var value = engine.DefaultEffects[action];
+                var changed = value != PermissionEngine.BuiltInDefaults[action] ? $"   (built-in: {Name(PermissionEngine.BuiltInDefaults[action])})" : "";
+                sb.Append("  ").Append(action.PadRight(20)).Append(Name(value)).Append(changed).Append('\n');
+            }
+
+            sb.Append("Always: reading .env and key files asks, editing .git is denied, and a command that chains or redirects (&&, |, >) is asked about even when commands are allowed.\n");
+            if (engine.CustomRules.Count > 0)
+            {
+                sb.Append("Rules from nexacoder.json (applied after the defaults; the last match wins):\n");
+                foreach (var rule in engine.CustomRules) sb.Append("  ").Append(rule.Action).Append(' ').Append(rule.Path).Append(' ').Append(Name(rule.Effect)).Append('\n');
+            }
+
+            sb.Append("Auto-approve: ").Append(engine.AutoApprove ? "on: every \"ask\" is allowed" : "off").Append('\n');
+            sb.Append("Change for this run: /permissions <action> <allow|ask|deny>, /permissions auto <on|off>.\n");
+            sb.Append("Keep a change: \"defaultPermissions\" in nexacoder.json next to nexacoder.exe or in ~/.nexacoder/config.json.");
+            ui.WriteLine(sb.ToString(), ConsoleColor.DarkGray);
+
+            static string Name(PermissionEffect effect) => effect.ToString().ToLowerInvariant();
         }
 
         static void RunUndo(AppHost app, ConsoleUi ui, bool redo)
@@ -584,12 +653,13 @@ namespace NexaCoder.Cli
         }
 
         const string ConfigTemplate = @"{
-  // NexaCoder configuration for this repository. ~/.nexacoder/config.json is loaded first.
+  // NexaCoder configuration for this repository. It overrides nexacoder.json next to nexacoder.exe and ~/.nexacoder/config.json.
   ""llm"": {
     // llama.cpp: http://127.0.0.1:8080/v1   Ollama: http://127.0.0.1:11434/v1   LM Studio: http://127.0.0.1:1234/v1
+    // vLLM: http://127.0.0.1:8000/v1   SGLang: http://127.0.0.1:30000/v1
     ""baseUrl"": ""http://127.0.0.1:8080/v1"",
     ""model"": ""qwen3-coder"",
-    // Must match the server's real context size (llama-server -c, OLLAMA_CONTEXT_LENGTH).
+    // Must match the server's real context size (llama-server -c, OLLAMA_CONTEXT_LENGTH, vLLM --max-model-len, SGLang --context-length).
     ""contextWindow"": 32768,
     ""maxOutputTokens"": 4096,
     ""temperature"": 0.2,
