@@ -197,7 +197,13 @@
         <DataTemplate DataType="{x:Type vm:NoticeItem}">
             <Border x:Name="Box" BorderThickness="3,0,0,0" BorderBrush="{StaticResource BorderBrush}" Background="{StaticResource PanelBrush}"
                     Padding="14,8" Margin="0,6">
-                <TextBox x:Name="Message" Style="{StaticResource PlainText}" Text="{Binding Text, Mode=OneWay}" Foreground="{StaticResource MutedBrush}" />
+                <StackPanel>
+                    <TextBox x:Name="Message" Style="{StaticResource PlainText}" Text="{Binding Text, Mode=OneWay}" Foreground="{StaticResource MutedBrush}" />
+                    <Button Style="{StaticResource Chip}" Command="{Binding ActionCommand}" HorizontalAlignment="Left" Margin="0,8,0,2"
+                            Visibility="{Binding ActionText, Converter={StaticResource Vis}}">
+                        <TextBlock Text="{Binding ActionText, Mode=OneWay}" />
+                    </Button>
+                </StackPanel>
             </Border>
             <DataTemplate.Triggers>
                 <DataTrigger Binding="{Binding Level}" Value="Warning">

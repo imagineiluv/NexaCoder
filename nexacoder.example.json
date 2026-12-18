@@ -40,6 +40,8 @@
     "doomLoopThreshold": 3,         // block a tool call repeated this many times in a row
     "pruneThreshold": 0.8,          // shrink old tool output when the prompt passes this share of the context
     "compaction": "summary",        // when that is not enough: "summary" (the model summarizes older turns) or "drop" (delete them)
+    "memory": true,                 // the remember tool: the model saves facts about the repository (how to build it, conventions,
+                                    // pitfalls) in .nexacoder/memory.md, which later sessions read; /memory shows them
     "fallbackCodePage": null       // code page for files that are not UTF-8 (default: the system ANSI code page, e.g. 949)
   },
   "limits": {

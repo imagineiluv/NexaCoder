@@ -10,7 +10,8 @@ namespace NexaCoder.Core.Agent
     /// <summary>
     /// The instructions that go into the system prompt: the user's ~/.nexacoder/AGENTS.md, for every repository, then
     /// AGENTS.md and CLAUDE.md in the repository root. They are read again whenever one of them changes (after /init,
-    /// /remember or an edit), so the next request follows the new text.
+    /// /remember or an edit), so the next request follows the new text. Last comes .nexacoder/memory.md (<see cref="ProjectMemory"/>),
+    /// read once per session.
     /// </summary>
     public sealed class ProjectInstructions
     {
@@ -36,15 +37,18 @@ namespace NexaCoder.Core.Agent
 
         readonly string _root;
         readonly int _maxChars;
+        readonly string _memory;
         string? _stamp;
         string _text = "";
 
         /// <param name="userFile">~/.nexacoder/AGENTS.md (<see cref="UserFilePath"/>), or null to read only the repository's files.</param>
-        public ProjectInstructions(string root, string? userFile = null, int maxChars = 6000)
+        /// <param name="memory">What the model saved with the remember tool, read now, once: it goes last, after the files.</param>
+        public ProjectInstructions(string root, string? userFile = null, int maxChars = 6000, ProjectMemory? memory = null)
         {
             _root = root;
             UserFile = userFile;
             _maxChars = maxChars;
+            _memory = memory?.Read() ?? "";
         }
 
         /// <summary>~/.nexacoder/AGENTS.md: the user's instructions for every repository.</summary>
@@ -55,6 +59,9 @@ namespace NexaCoder.Core.Agent
         public string RepositoryFile => Path.Combine(_root, FileName);
 
         public string? UserFile { get; }
+
+        /// <summary>True when the repository has an AGENTS.md or a CLAUDE.md; otherwise /init is worth suggesting.</summary>
+        public bool HasRepositoryFile => RepositoryFiles.Any(name => File.Exists(Path.Combine(_root, name)));
 
         /// <summary>The files that exist now, in the order they go into the prompt.</summary>
         public IReadOnlyList<string> ExistingFiles => Files().Select(f => f.Path).Where(File.Exists).ToList();
@@ -118,6 +125,15 @@ namespace NexaCoder.Core.Agent
                 if (text.Length == 0) continue;
                 if (text.Length > _maxChars) text = text.Substring(0, _maxChars) + "\n...[truncated]";
                 sb.Append("\n# ").Append(title).Append('\n').Append(text).Append('\n');
+            }
+
+            if (_memory.Length > 0)
+            {
+                var memory = _memory.Length > _maxChars ? _memory.Substring(0, _maxChars) + "\n...[truncated]" : _memory;
+                sb.Append("\n# Memory (").Append(StateDirectory.Name).Append('/').Append(ProjectMemory.FileName)
+                  .Append("): facts saved with the remember tool in earlier sessions. They may be out of date: check one before relying on it, ")
+                  .Append("and replace it when it is wrong.\n")
+                  .Append(memory).Append('\n');
             }
 
             return sb.ToString();

@@ -45,6 +45,7 @@
     <Compile Include="Agent\ContextPruner.cs" />
     <Compile Include="Agent\Mentions.cs" />
     <Compile Include="Agent\ProjectInstructions.cs" />
+    <Compile Include="Agent\ProjectMemory.cs" />
     <Compile Include="Agent\ProjectScanner.cs" />
     <Compile Include="Agent\SessionStore.cs" />
     <Compile Include="Agent\SystemPromptBuilder.cs" />

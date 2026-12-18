@@ -28,7 +28,7 @@
 - **세션 저장과 이어하기**:
   - 대화는 단계마다 저장되고, `nexacoder -c`로 이어서 작업할 수 있습니다. `/undo` 목록도 함께 복원됩니다.
   - 컨텍스트가 차면 오래된 도구 출력을 먼저 지우고, 그래도 부족하면 모델이 이전 대화를 요약합니다. 원래 요청은 그대로 남깁니다.
-- **프로젝트 메모**: `/init`이 저장소를 살펴보고 `AGENTS.md`(빌드 방법, 구조, 규칙)를 씁니다. `/remember`로 한 줄씩 더할 수 있고, 모델은 요청마다 이 파일을 읽습니다. `~/.nexacoder/AGENTS.md`는 모든 저장소에 적용됩니다.
+- **프로젝트 메모**: `/init`이 저장소를 살펴보고 `AGENTS.md`(빌드 방법, 구조, 규칙)를 씁니다. `/remember`로 한 줄씩 더할 수 있고, 모델은 요청마다 이 파일을 읽습니다. `~/.nexacoder/AGENTS.md`는 모든 저장소에 적용됩니다. `AGENTS.md`가 없으면 `/init`을 권합니다. 모델도 `remember` 도구로 다음 세션에 필요한 사실을 `.nexacoder/memory.md`에 직접 적습니다.
 - **MCP 서버 연결**: stdio와 Streamable HTTP 방식의 MCP 서버 도구(이슈 트래커, 사내 문서 검색 등)를 에이전트가 쓸 수 있습니다. 호출마다 승인을 받습니다.
 - **권한 규칙**: 경로마다 allow/ask/deny를 지정합니다. `.env`와 키 파일 읽기는 확인을 받고, `.git` 수정은 차단합니다.
 - **데스크톱 앱**: `nexacoder-desktop.exe`는 같은 에이전트를 OpenCode 화면처럼 생긴 창(WPF)에서 씁니다. 수정 diff는 줄 번호와 함께 보여주고, 승인은 Enter 한 번으로 합니다. diff 줄을 누르면 Visual Studio나 VS Code의 그 줄이 열립니다. 자세한 내용은 [데스크톱 앱](#데스크톱-앱)을 보세요.
@@ -205,6 +205,7 @@ Visual Studio에서는 **테스트 > 테스트 탐색기**에서 실행하고 �
 | `/compact` | 지금까지의 대화를 요약해서 컨텍스트를 비움 |
 | `/init` | 에이전트가 저장소를 살펴보고 `AGENTS.md`(빌드·테스트 방법, 구조, 규칙)를 씀 ([프로젝트 메모](#프로젝트-메모-agentsmd)) |
 | `/remember <메모>` | `AGENTS.md`의 `## Notes`에 한 줄 추가. `--user`를 붙이면 모든 저장소에 적용되는 `~/.nexacoder/AGENTS.md`에 추가 |
+| `/memory` | 모델이 `remember` 도구로 적은 메모(`.nexacoder/memory.md`) 보기. `/memory clear`는 지움 |
 | `/new` (`/clear`) | 새 세션 시작. 이전 세션은 저장된 채로 남음 |
 | `/sessions`, `/resume <id>` | 저장된 세션 목록, 다른 세션으로 전환 |
 | `/permissions` | 권한 기본값과 규칙 보기, 바꾸기 ([권한](#권한)) |
@@ -393,6 +394,18 @@ vLLM에서 gpt-oss를 쓸 때 나는 오류는 [문제 해결](#문제-해결)�
 - `--user`를 붙이면 `~/.nexacoder/AGENTS.md`에 더합니다.
 - `/remember`만 입력하면 지금 읽는 파일 목록이 나옵니다. `/status`에도 나옵니다.
 - 파일은 직접 고쳐도 됩니다. 모델이 요청마다 읽으니 꼭 필요한 것만 남기세요. 파일마다 6000자까지만 넣습니다.
+
+**AGENTS.md가 없을 때**: 콘솔은 대화 모드를 시작할 때 `/init`을 권하는 줄을 보여주고, 데스크톱 앱은 폴더를 처음 열 때 "Write AGENTS.md (/init)" 단추가 달린 안내를 보여줍니다. 단추를 누르면 `/init`이 실행됩니다. `CLAUDE.md`만 있어도 안내하지 않습니다.
+
+**자동 메모 (`.nexacoder/memory.md`)**: 모델은 `remember` 도구로 다음 세션에 필요한 사실을 직접 적습니다.
+- 적는 것: 빌드·테스트·실행 방법, 저장소의 규칙, 일하다 부딪힌 함정, 사용자가 늘 그렇게 하라고 한 것. 한 번에 한 줄(300자까지)입니다.
+- 적지 않는 것: `AGENTS.md`에 이미 있는 내용, 지금 하는 작업의 상태나 다음 할 일.
+- 같은 내용은 두 번 적지 않습니다. 틀린 메모는 모델이 `replaces`로 바꿉니다. 파일은 4000자까지이고, 차면 덜 쓸모 있는 메모를 바꾸라고 모델에게 알려줍니다.
+- 새 세션이 시작될 때 한 번 읽어서 프롬프트 맨 끝에 넣습니다. 세션 중에 적은 메모는 그 세션에서는 이미 대화에 있으므로 프롬프트를 바꾸지 않습니다(서버의 프롬프트 캐시가 그대로 쓰입니다).
+- 승인을 묻지 않고, Plan 모드에서도 씁니다. NexaCoder 자신의 폴더에만 쓰기 때문입니다.
+- `.nexacoder`는 git에 올라가지 않으므로 이 PC에서만 쓰는 메모입니다. 팀과 나눌 내용은 `AGENTS.md`(`/remember`)에 적으세요.
+- `/memory`가 메모를 보여주고, `/memory clear`가 지웁니다. 파일을 직접 고쳐도 됩니다. `/status`에 메모 수가 나옵니다.
+- 끄려면 설정에 `"agent": { "memory": false }`를 넣습니다. 도구가 없어지고 파일도 읽지 않습니다. `nexacoder eval`은 과제마다 같은 조건에서 시작하도록 늘 끕니다.
 
 ## 자동 빌드와 테스트
 새 PC나 새 저장소에서는 먼저 `nexacoder check`(테스트까지 보려면 `--test`)로 빌드가 되는지 확인하세요. 에이전트가 보는 결과를 그대로 출력합니다.
@@ -631,7 +644,7 @@ NexaCoder 자체를 고칠 때 보는 내용입니다. **.NET Framework 4.8 + C#
 - `src/NexaCoder.Core`: LLM 클라이언트, 에이전트 루프, 권한, 파일 처리, 설정
   - `Build/`: 프로세스 실행, dotnet/MSBuild/vstest 찾기, 빌드 출력과 TRX 결과 해석
   - `Mcp/`: MCP 클라이언트(JSON-RPC, stdio·HTTP 전송), MCP 도구와 서버 관리
-- `src/NexaCoder.Tools`: read/glob/grep/outline/find_symbol/find_references/edit/replace_symbol/write/build/test/run_command, Roslyn
+- `src/NexaCoder.Tools`: read/glob/grep/outline/find_symbol/find_references/edit/replace_symbol/write/build/test/run_command/remember, Roslyn
   - `CSharp/`: 구문 분석, `.csproj` 읽기와 참조 어셈블리 찾기, 메모리 컴파일과 참조 찾기
   - `Hosting/`: 설정 읽기와 에이전트·세션 준비 (콘솔과 데스크톱 앱이 함께 씀)
 - `src/NexaCoder.Cli`: 콘솔 UI와 명령 (실행 파일 `nexacoder`)

@@ -234,6 +234,7 @@ namespace NexaCoder.Core.Tools
             ["run_tests"] = "test", ["dotnet_test"] = "test", ["tests"] = "test",
             ["bash"] = "run_command", ["shell"] = "run_command", ["cmd"] = "run_command", ["execute_command"] = "run_command",
             ["run_shell_command"] = "run_command", ["run_terminal_cmd"] = "run_command", ["exec"] = "run_command",
+            ["save_memory"] = "remember", ["memorize"] = "remember", ["memory"] = "remember", ["add_memory"] = "remember",
         };
 
         readonly List<ITool> _tools = new();

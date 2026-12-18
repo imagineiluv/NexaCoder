@@ -80,6 +80,7 @@ namespace NexaCoder.Cli
             var taskConfig = JsonSerializer.Deserialize<NexaConfig>(JsonSerializer.Serialize(config, NexaConfig.JsonOptions), NexaConfig.JsonOptions)!;
             if (task.MaxSteps is int maxSteps) taskConfig.Agent.MaxSteps = maxSteps;
             if (task.Verify is { } verify) taskConfig.Build.Verify = verify;
+            taskConfig.Agent.Memory = false; // every run starts from the same copy: nothing should carry over
 
             Console.WriteLine($"== {task.Name}" + (repeat > 1 ? $" ({run}/{repeat})" : "") + $"  [{task.Category}]");
             var observer = new EvalObserver();

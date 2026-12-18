@@ -288,6 +288,12 @@ namespace NexaCoder.Core.Config
         /// </summary>
         public string Compaction { get; set; } = "summary";
 
+        /// <summary>
+        /// The remember tool: the model saves facts about the repository (how to build it, conventions, pitfalls) in
+        /// .nexacoder/memory.md, and later sessions read them. false: no tool, and the file is not read.
+        /// </summary>
+        public bool Memory { get; set; } = true;
+
         /// <summary>Code page for files that are not valid UTF-8 (default: the system ANSI code page, e.g. 949).</summary>
         public int? FallbackCodePage { get; set; }
     }

@@ -123,10 +123,10 @@ namespace NexaCoder.Desktop.ViewModels
             foreach (var tool in _tools.Values.Where(t => t.IsRunning)) tool.Stop();
         }
 
-        public void AddNotice(string text, NoticeLevel level = NoticeLevel.Info)
+        public void AddNotice(string text, NoticeLevel level = NoticeLevel.Info, string? actionText = null, Action? action = null)
         {
             EndStreaming();
-            Items.Add(new NoticeItem(text, level));
+            Items.Add(new NoticeItem(text, level, actionText, action));
         }
 
         public PermissionItem AddPermission(PermissionRequest request, Action<ApprovalDecision> answer)

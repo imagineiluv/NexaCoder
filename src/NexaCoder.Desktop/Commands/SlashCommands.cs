@@ -42,6 +42,7 @@ namespace NexaCoder.Desktop.Commands
             new SlashCommand("/compact", "Summarize the conversation so far, to free context"),
             new SlashCommand("/init", "Have the agent write AGENTS.md: how to build, test and work in this repository"),
             new SlashCommand("/remember", "Add a note to AGENTS.md, which every request reads (--user: for every repository)", argument: "<note>"),
+            new SlashCommand("/memory", "What the model saved for later sessions (.nexacoder/memory.md); clear deletes it", argument: "[clear]"),
             new SlashCommand("/changes", "Show the diffs of the files changed in this session"),
             new SlashCommand("/diff", "Show the diff of one changed file", argument: "<file>"),
             new SlashCommand("/auto", "Auto-approve edits and commands: on or off", argument: "[on|off]"),

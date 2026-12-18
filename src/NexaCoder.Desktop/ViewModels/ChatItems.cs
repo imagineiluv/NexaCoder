@@ -284,14 +284,30 @@ namespace NexaCoder.Desktop.ViewModels
 
     public sealed class NoticeItem : ChatItem
     {
-        public NoticeItem(string text, NoticeLevel level)
+        bool _used;
+
+        /// <param name="actionText">The label of a button under the text that does what the notice suggests, once; or null.</param>
+        public NoticeItem(string text, NoticeLevel level, string? actionText = null, Action? action = null)
         {
             Text = text;
             Level = level;
+            if (actionText is not null && action is not null)
+            {
+                ActionText = actionText;
+                ActionCommand = new RelayCommand(
+                    () =>
+                    {
+                        _used = true;
+                        action();
+                    },
+                    () => !_used);
+            }
         }
 
         public string Text { get; }
         public NoticeLevel Level { get; }
+        public string? ActionText { get; }
+        public ICommand? ActionCommand { get; }
     }
 
     public enum PermissionState

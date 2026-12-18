@@ -36,6 +36,7 @@ namespace NexaCoder.Desktop.ViewModels
         readonly Action<Action> _post;
         readonly EditorLauncher _editors = new();
         bool _toldEditor;
+        string? _initSuggestedFor;
         readonly List<string> _sent = new();
         int _sentIndex = -1;
         AppHost? _app;
@@ -768,6 +769,16 @@ namespace NexaCoder.Desktop.ViewModels
                 Feed.AddNotice($"Continuing session {session.Id} (last used {saved.Updated.LocalDateTime:yyyy-MM-dd HH:mm}).{repairs}");
             }
 
+            // Once per project and run: a project without AGENTS.md starts every session knowing nothing about it.
+            if (!next.Instructions.HasRepositoryFile && !string.Equals(_initSuggestedFor, root, StringComparison.OrdinalIgnoreCase))
+            {
+                _initSuggestedFor = root;
+                Feed.AddNotice(
+                    "This project has no AGENTS.md, so every session starts without knowing how to build and work here. " +
+                    "/init has the agent look at the project and write one; /remember adds a note to it.",
+                    NoticeLevel.Info, "Write AGENTS.md (/init)", () => RunSafely(InitAsync));
+            }
+
             // The files for @ completion: read now, so the list is there when an @ is typed.
             _files = null;
             ReadFiles();
@@ -1241,6 +1252,9 @@ namespace NexaCoder.Desktop.ViewModels
                 case "/remember":
                     RememberNote(argument);
                     break;
+                case "/memory":
+                    ShowMemory(argument);
+                    break;
                 case "/changes":
                     ShowChanges("");
                     break;
@@ -1320,6 +1334,39 @@ namespace NexaCoder.Desktop.ViewModels
             {
                 Feed.AddNotice("Could not save the note: " + ex.Message, NoticeLevel.Warning);
             }
+        }
+
+        /// <summary>/memory shows .nexacoder/memory.md, what the model saved with its remember tool; /memory clear deletes it.</summary>
+        void ShowMemory(string argument)
+        {
+            if (!Ready()) return;
+            var app = _app!;
+            var memory = app.Memory;
+            if (argument.Equals("clear", StringComparison.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    Feed.AddNotice(memory.Clear() ? $"Deleted {memory.FilePath}. Sessions started from now on begin without it." : "Nothing is saved.");
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    Feed.AddNotice("Could not delete it: " + ex.Message, NoticeLevel.Warning);
+                }
+
+                return;
+            }
+
+            if (argument.Length > 0)
+            {
+                Feed.AddNotice("Usage: /memory shows what the model saved for later sessions; /memory clear deletes it.", NoticeLevel.Warning);
+                return;
+            }
+
+            var off = app.Config.Agent.Memory ? "" : "agent.memory is off: the model has no remember tool and does not read this file.\n";
+            var text = memory.Read();
+            Feed.AddNotice(text.Length == 0
+                ? off + $"Nothing saved yet. The model saves facts about this project with its remember tool, in {memory.FilePath}."
+                : off + memory.FilePath + ":\n" + text + "\nEdit the file to change it, or /memory clear to delete it. A new session reads it.");
         }
 
         void ResumeMatching(string part)
@@ -1477,6 +1524,7 @@ namespace NexaCoder.Desktop.ViewModels
                 $"last prompt {session.LastUsage?.PromptTokens.ToString("N0") ?? "?"} tokens.\n" +
                 $"Automatic check: {app.Config.Build.Verify}. Compaction: {app.Config.Agent.Compaction}. Auto-approve: {(AutoApprove ? "on" : "off")}.\n" +
                 $"Instructions: {InstructionFiles(app)}\n" +
+                $"Memory: {app.Memory.Describe(app.Config.Agent.Memory)}\n" +
                 $"Settings: {_configSources.Replace("\n", ", ")}\nSaved: {app.Store.PathFor(session.Id)}\nLog:   {app.Log.FilePath}");
         }
 

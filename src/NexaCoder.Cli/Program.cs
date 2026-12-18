@@ -154,6 +154,11 @@ namespace NexaCoder.Cli
                 ui.WriteLine($"Repository: {root}", ConsoleColor.DarkGray);
                 if (sources.Count > 0) ui.WriteLine("Config: " + string.Join(", ", sources), ConsoleColor.DarkGray);
                 ui.WriteLine("Type /help for commands. Ctrl+C stops the current task. End a line with \\ to continue it.", ConsoleColor.DarkGray);
+                if (!app.Instructions.HasRepositoryFile)
+                {
+                    ui.WriteLine("This repository has no AGENTS.md: /init has the agent write one, so every session knows how to build and work here.", ConsoleColor.Yellow);
+                }
+
                 if (app.Resumed is not null) PrintResumed(ui, app, brief: false);
 
                 CancellationTokenSource? current = null;
@@ -426,6 +431,9 @@ namespace NexaCoder.Cli
                 case "/remember":
                     RunRemember(app, ui, argument);
                     break;
+                case "/memory":
+                    RunMemory(app, ui, argument);
+                    break;
                 case "/mcp":
                     McpCommands.PrintStatus(app.Mcp, ui);
                     break;
@@ -440,6 +448,7 @@ namespace NexaCoder.Cli
                         $"{session.Summaries} summar{(session.Summaries == 1 ? "y" : "ies")}, {Count(app.Agent.Undo.ChangedFiles().Count, "changed file")}, " +
                         $"automatic check: {app.Config.Build.Verify}, compaction: {app.Config.Agent.Compaction}.\n" +
                         $"Instructions: {(app.Instructions.ExistingFiles.Count == 0 ? "none (/init writes AGENTS.md)" : string.Join(", ", app.Instructions.ExistingFiles))}\n" +
+                        $"Memory: {app.Memory.Describe(app.Config.Agent.Memory)}\n" +
                         $"Saved: {app.Store.PathFor(session.Id)}\nLog:   {app.Log.FilePath}",
                         ConsoleColor.DarkGray);
                     break;
@@ -457,6 +466,7 @@ namespace NexaCoder.Cli
                         "/resume <id>   continue a saved session\n" +
                         "/init          have the agent write AGENTS.md: how to build, test and work in this repository\n" +
                         "/remember <n>  add a note to AGENTS.md, which every request reads (--user <n>: ~/.nexacoder/AGENTS.md, every repository)\n" +
+                        "/memory        what the model saved for later sessions (.nexacoder/memory.md); /memory clear deletes it\n" +
                         "/status        session, mode, context use, files\n" +
                         "/mcp           MCP servers and their tools\n" +
                         "/permissions   what runs without asking; /permissions <action> <allow|ask|deny> changes it\n" +
@@ -494,6 +504,42 @@ namespace NexaCoder.Cli
             {
                 ui.WriteLine("Could not save the note: " + ex.Message, ConsoleColor.Yellow);
             }
+        }
+
+        /// <summary>/memory shows .nexacoder/memory.md, what the model saved with its remember tool; /memory clear deletes it.</summary>
+        static void RunMemory(AppHost app, ConsoleUi ui, string argument)
+        {
+            var memory = app.Memory;
+            if (argument.Equals("clear", StringComparison.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    ui.WriteLine(memory.Clear() ? $"Deleted {memory.FilePath}. Sessions started from now on begin without it." : "Nothing is saved.", ConsoleColor.Yellow);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    ui.WriteLine("Could not delete it: " + ex.Message, ConsoleColor.Yellow);
+                }
+
+                return;
+            }
+
+            if (argument.Length > 0)
+            {
+                ui.WriteLine("Usage: /memory shows what the model saved for later sessions; /memory clear deletes it.", ConsoleColor.Yellow);
+                return;
+            }
+
+            if (!app.Config.Agent.Memory) ui.WriteLine("agent.memory is off: the model has no remember tool and does not read this file.", ConsoleColor.Yellow);
+            var text = memory.Read();
+            if (text.Length == 0)
+            {
+                ui.WriteLine($"Nothing saved yet. The model saves facts about this repository with its remember tool, in {memory.FilePath}.", ConsoleColor.DarkGray);
+                return;
+            }
+
+            ui.WriteLine(memory.FilePath + ":\n" + text, ConsoleColor.DarkGray);
+            ui.WriteLine("Edit the file to change it, or /memory clear to delete it. A new session reads it.", ConsoleColor.DarkGray);
         }
 
         /// <summary>/permissions shows the defaults; "/permissions edit allow" or "/permissions auto on" changes them for this run.</summary>
