@@ -88,6 +88,45 @@ namespace NexaCoder.Tests
             Assert.Equal("delete_everything", observer.Summaries[2]);
         }
 
+        [Fact]
+        public async Task Backslashes_a_model_did_not_escape_are_read_as_written()
+        {
+            using var repo = new TempRepo();
+            repo.Write("src/Services/OrderService.cs", "class OrderService { }\n");
+            repo.Write("src/new/Order.cs", "void Cancel() { }\nvoid Cancellation() { }\n");
+            var llm = new ScriptedLlm()
+                // \s, \w and \S are not JSON escapes: the whole call used to fail as invalid JSON.
+                .Then(new ChatResponse { ToolCalls = new ToolCall[] { new ToolCall("1", "grep", @"{""pattern"": ""class\s+Order\w+"", ""path"": ""src\Services""}") } })
+                // \b and \n are JSON escapes, for a backspace and a line break: a word boundary and a folder were meant.
+                .Then(new ChatResponse { ToolCalls = new ToolCall[] { new ToolCall("2", "grep", @"{""pattern"": ""\bCancel\b"", ""path"": ""src\new""}") } })
+                // The same object twice.
+                .Then(new ChatResponse { ToolCalls = new ToolCall[] { new ToolCall("3", "read", @"{""path"": ""src/new/Order.cs""}{""path"": ""src/new/Order.cs""}") } })
+                .ThenAnswer("done");
+            var agent = CreateAgent(repo, llm);
+            var observer = new Notices();
+
+            var result = await agent.RunAsync("find it", observer, CancellationToken.None);
+
+            Assert.Equal(AgentStopReason.Completed, result.Reason);
+            Assert.All(observer.Results, r => Assert.False(r.IsError, r.Output));
+            var tools = agent.Session.History.Where(m => m.Role == Roles.Tool).Select(m => m.Content!).ToList();
+            Assert.Contains("src/Services/OrderService.cs:1", tools[0]);
+            Assert.Contains("src/new/Order.cs:1", tools[1]);
+            Assert.DoesNotContain("Cancellation", tools[1]);
+            Assert.Contains("void Cancellation()", tools[2]);
+        }
+
+        [Fact]
+        public void Arguments_with_line_breaks_and_unescaped_backslashes_parse()
+        {
+            var args = CodingAgent.ParseArguments("{\"path\": \"C:\\users\\a.txt\", \"content\": \"one\ntwo\", \"name\": \"caf\\u00e9\",}");
+
+            Assert.Equal(@"C:\users\a.txt", args["path"]!.GetValue<string>());
+            Assert.Equal("one\ntwo", args["content"]!.GetValue<string>());
+            Assert.Equal("caf\u00e9", args["name"]!.GetValue<string>());
+            Assert.ThrowsAny<System.Text.Json.JsonException>(() => CodingAgent.ParseArguments("{\"path\": \"a.cs\", "));
+        }
+
         sealed class CallRecorder : NullAgentObserver
         {
             public List<string> Events { get; } = new();

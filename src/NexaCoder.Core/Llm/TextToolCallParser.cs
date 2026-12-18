@@ -21,8 +21,6 @@ namespace NexaCoder.Core.Llm
         static readonly Regex ParameterBlock = new(@"<parameter=(?<name>[^>\s]+)>(?<value>.*?)</parameter>", Options);
         static readonly Regex JsonFence = new(@"```(?:json)?\s*(?<body>[\[{].*?[\]}])\s*```", Options);
 
-        static readonly JsonDocumentOptions Lenient = new() { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip };
-
         public static (string Content, List<ToolCall> Calls) Parse(string content, IReadOnlyCollection<string> toolNames)
         {
             var calls = new List<ToolCall>();
@@ -78,7 +76,7 @@ namespace NexaCoder.Core.Llm
             JsonNode? node;
             try
             {
-                node = JsonNode.Parse(json, documentOptions: Lenient);
+                node = LenientJson.Parse(json);
             }
             catch (JsonException)
             {

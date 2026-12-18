@@ -62,6 +62,7 @@
     <Compile Include="Files\PathUtil.cs" />
     <Compile Include="Files\TextFile.cs" />
     <Compile Include="Llm\ChatModels.cs" />
+    <Compile Include="Llm\LenientJson.cs" />
     <Compile Include="Llm\LlmOptions.cs" />
     <Compile Include="Llm\OpenAiChatClient.cs" />
     <Compile Include="Llm\TextToolCallParser.cs" />

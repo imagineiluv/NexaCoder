@@ -21,8 +21,6 @@ namespace NexaCoder.Core.Agent
     /// </summary>
     public sealed class CodingAgent
     {
-        static readonly JsonDocumentOptions LenientJson = new() { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip };
-
         readonly ILlmClient _llm;
         readonly ToolRegistry _tools;
         readonly ToolContext _context;
@@ -489,14 +487,17 @@ namespace NexaCoder.Core.Agent
             }
         }
 
-        /// <summary>Parses tool-call arguments leniently (trailing commas, comments, double-encoded JSON).</summary>
+        /// <summary>
+        /// Parses tool-call arguments leniently: trailing commas, comments, double-encoded JSON, and the mistakes that
+        /// <see cref="LenientJson"/> repairs (a regex or Windows path whose backslashes are not escaped).
+        /// </summary>
         public static JsonObject ParseArguments(string arguments)
         {
             if (string.IsNullOrWhiteSpace(arguments)) return new JsonObject();
-            var node = JsonNode.Parse(arguments, documentOptions: LenientJson);
+            var node = LenientJson.Parse(arguments);
 
             // Some models double-encode: "{\"path\": \"a.cs\"}"
-            if (node is JsonValue v && v.TryGetValue<string>(out var inner)) node = JsonNode.Parse(inner, documentOptions: LenientJson);
+            if (node is JsonValue v && v.TryGetValue<string>(out var inner)) node = LenientJson.Parse(inner);
             return node as JsonObject ?? throw new JsonException("expected a JSON object");
         }
 

@@ -353,6 +353,16 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public void Accepts_a_windows_path_whose_backslashes_are_not_escaped()
+        {
+            var (content, calls) = TextToolCallParser.Parse(@"<tool_call>{""name"": ""read"", ""arguments"": {""path"": ""src\Services\Order.cs""}}</tool_call>", Names);
+
+            var call = Assert.Single(calls);
+            Assert.Equal(@"src\Services\Order.cs", JsonNode.Parse(call.Arguments)!["path"]!.GetValue<string>());
+            Assert.Equal("", content);
+        }
+
+        [Fact]
         public void Plain_prose_is_not_a_tool_call()
         {
             var (content, calls) = TextToolCallParser.Parse("The read tool shows that {braces} are balanced.", Names);

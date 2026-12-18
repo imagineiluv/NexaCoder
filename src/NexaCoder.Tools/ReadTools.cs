@@ -232,7 +232,7 @@ namespace NexaCoder.Tools
 
         public string Summarize(ToolArgs args)
         {
-            var s = $"grep \"{args.GetString("pattern")}\"";
+            var s = $"grep \"{args.GetString("pattern")?.Replace("\b", @"\b")}\"";
             if (args.GetString("include") is { Length: > 0 } inc) s += $" ({inc})";
             if (args.GetString("path") is { Length: > 0 } p) s += $" in {p}";
             return s;
@@ -240,7 +240,8 @@ namespace NexaCoder.Tools
 
         public async Task<ToolResult> ExecuteAsync(ToolArgs args, ToolContext context, CancellationToken cancellationToken)
         {
-            var pattern = args.RequireString("pattern");
+            // A word boundary "\b" written without escaping its backslash arrives as a backspace, which no source file has.
+            var pattern = args.RequireString("pattern").Replace("\b", @"\b");
             var options = RegexOptions.CultureInvariant | (args.GetBool("ignore_case") ? RegexOptions.IgnoreCase : RegexOptions.None);
             Regex regex;
             string note = "";

@@ -167,7 +167,7 @@ namespace NexaCoder.Core.Tools
         /// </summary>
         public string ResolvePath(string? input)
         {
-            var p = (input ?? "").Trim().Trim('"', '\'', '`');
+            var p = BackslashesBack((input ?? "").Trim()).Trim('"', '\'', '`');
             if (p.Length == 0 || p == "." || p == "./") return Root;
             if (p.StartsWith("~/", StringComparison.Ordinal) || p.StartsWith("~\\", StringComparison.Ordinal))
             {
@@ -185,6 +185,17 @@ namespace NexaCoder.Core.Tools
 
             return PathUtil.Normalize(Path.IsPathRooted(p) ? p : Path.Combine(Root, p));
         }
+
+        static readonly char[] EscapedControls = { '\n', '\r', '\t', '\b', '\f' };
+
+        /// <summary>
+        /// A Windows path written in JSON without escaping its backslashes ("src\new", "src\tests", "src\bin") arrives with a
+        /// line break, tab or other control character where a backslash and a letter were. No path can hold one: put them back.
+        /// </summary>
+        static string BackslashesBack(string path) =>
+            path.IndexOfAny(EscapedControls) < 0
+                ? path
+                : path.Replace("\n", @"\n").Replace("\r", @"\r").Replace("\t", @"\t").Replace("\b", @"\b").Replace("\f", @"\f");
 
         public bool IsInsideRoot(string fullPath) => PathUtil.IsUnder(Root, fullPath);
 
