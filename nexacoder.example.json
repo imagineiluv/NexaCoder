@@ -10,7 +10,9 @@
     //   vLLM:                   http://127.0.0.1:8000/v1
     //   SGLang:                 http://127.0.0.1:30000/v1
     "baseUrl": "http://127.0.0.1:8080/v1",
-    "apiKey": null,                 // sent as "Authorization: Bearer ..." when set (or NEXACODER_API_KEY)
+    "apiKey": null,                 // sent as "Authorization: Bearer ..." when set (or NEXACODER_API_KEY); "${NAME}" reads it
+                                    // from that environment variable. Ignored in a repository's nexacoder.json, and not sent
+                                    // when only a repository's file sets baseUrl to another server
     "model": "local",               // Ollama / LM Studio / vLLM / SGLang: the served model name (nexacoder ping lists it)
     "contextWindow": 32768,         // must match the server (llama-server -c, OLLAMA_CONTEXT_LENGTH, vLLM --max-model-len, SGLang --context-length)
     "maxOutputTokens": 4096,

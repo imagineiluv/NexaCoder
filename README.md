@@ -305,7 +305,21 @@ Visual Studio는 vswhere와 기본 설치 폴더(2017~2026)에서 찾고, 떠 �
 3. 저장소의 `nexacoder.json`(`nexacoder init`으로 생성): 저장소별 설정.
 4. `--config <파일>`, 그다음 환경 변수 `NEXACODER_BASE_URL`, `NEXACODER_MODEL`, `NEXACODER_API_KEY`, `NEXACODER_CONTEXT_WINDOW`.
 
-설정이 어디에도 없으면 처음 실행할 때 `nexacoder.exe` 옆에 `nexacoder.json`을 만들어 줍니다. `baseUrl`과 `model`만 고치면 됩니다. 이 파일은 모두 허용(`"autoApprove": true`)으로 만들어지므로 수정과 명령을 묻지 않고 실행합니다. 하나씩 확인받으려면 `false`로 바꾸세요. 폴더에 쓸 권한이 없으면 만들지 않고 위치만 알려줍니다. 실제로 읽은 파일은 `nexacoder ping`과 대화 모드 시작 화면의 `Config:` 줄에 나옵니다. 전체 옵션과 기본값은 `nexacoder.example.json`에 있습니다.
+설정이 어디에도 없으면 처음 실행할 때 `nexacoder.exe` 옆에 `nexacoder.json`을 만들어 줍니다. `baseUrl`과 `model`만 고치면 됩니다(서버가 키를 요구하면 `apiKey`도). 이 파일은 모두 허용(`"autoApprove": true`)으로 만들어지므로 수정과 명령을 묻지 않고 실행합니다. 하나씩 확인받으려면 `false`로 바꾸세요. 폴더에 쓸 권한이 없으면 만들지 않고 위치만 알려줍니다. 실제로 읽은 파일은 `nexacoder ping`과 대화 모드 시작 화면의 `Config:` 줄에 나옵니다. 전체 옵션과 기본값은 `nexacoder.example.json`에 있습니다.
+
+**API 키**: 서버를 `--api-key`로 띄웠거나(vLLM, SGLang, llama-server) 게이트웨이를 거친다면 키가 필요합니다. `nexacoder.exe` 옆의 `nexacoder.json`(데스크톱 앱의 `/settings`가 여는 파일)이나 `~/.nexacoder/config.json`의 `llm`에 넣습니다.
+```json
+"llm": {
+  "baseUrl": "http://gpu01:8000/v1",
+  "apiKey": "서버의 키",
+  "model": "qwen3-coder"
+}
+```
+- 키는 요청마다 `Authorization: Bearer <키>` 헤더로 보냅니다. 키가 필요 없는 서버라면 `null`로 둡니다.
+- 파일에 키를 적지 않으려면 `"apiKey": "${MY_LLM_KEY}"`처럼 환경 변수 이름을 쓰거나, 환경 변수 `NEXACODER_API_KEY`에 넣습니다. 적은 환경 변수가 없으면 경고가 나옵니다.
+- 저장소의 `nexacoder.json`에 적은 키는 무시합니다. 저장소를 받는 사람 모두가 볼 수 있기 때문입니다.
+- 저장소의 `nexacoder.json`이 `baseUrl`을 다른 서버로 바꾸면 키를 그 서버에 보내지 않고 경고를 보여줍니다. 저장소 파일이 키를 엉뚱한 서버로 보내지 못하게 하려는 것입니다. 그 서버에 키를 쓰려면 자기 설정 파일의 `baseUrl`도 그 서버로 맞추세요.
+- 키가 들어갔는지는 `nexacoder ping`의 `Key:` 줄로 확인합니다. 키 자체는 보여주지 않습니다.
 
 ## LLM 서버
 | 서버 | 실행 | baseUrl |
@@ -385,7 +399,7 @@ vLLM에서 gpt-oss를 쓸 때 나는 오류는 [문제 해결](#문제-해결)�
   ```
 - 대화 중에는 `/permissions`가 현재 기본값과 규칙을 보여줍니다. `/permissions edit allow`처럼 바꿀 수 있고, `/permissions auto on`은 `-y`와 같습니다. 이렇게 바꾼 값은 종료하면 사라지니, 계속 쓰려면 설정 파일에 넣으세요.
 - 기본값을 바꿔도 `.env`와 키 파일 읽기는 묻고, `.git` 수정은 차단합니다.
-- 저장소의 `nexacoder.json`은 함께 받은 파일이라 권한을 좁힐 수만 있습니다. `autoApprove`, `defaultPermissions`의 `allow`, MCP 서버 시작을 허용하는 규칙은 무시하고 경고를 보여줍니다. 권한을 넓히는 설정은 `nexacoder.exe` 옆의 `nexacoder.json`이나 `~/.nexacoder/config.json`에 두세요.
+- 저장소의 `nexacoder.json`은 함께 받은 파일이라 권한을 좁힐 수만 있습니다. `autoApprove`, `defaultPermissions`의 `allow`, MCP 서버 시작을 허용하는 규칙은 무시하고 경고를 보여줍니다. 권한을 넓히는 설정은 `nexacoder.exe` 옆의 `nexacoder.json`이나 `~/.nexacoder/config.json`에 두세요. API 키(`llm.apiKey`)도 저장소 파일에서는 무시합니다([API 키](#설정-파일)).
 - `run_command`는 기본으로 매번 승인을 받습니다. "always"는 그 명령줄에만 적용됩니다.
 - 규칙으로 허용할 수 있습니다: `{ "action": "command", "path": "git status*", "effect": "allow" }`. `*`는 아무 글자와 맞습니다.
 - `&`, `|`, `>`, `<`, `^`, `%` 등이 들어간 명령(연결, 파이프, 리디렉션, 변수)은 허용 규칙이 있어도 승인을 받습니다.
@@ -521,6 +535,8 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 - `baseUrl`은 `/v1`까지 씁니다(예: `http://gpu01:8000/v1`).
 - 다른 PC의 서버라면 서버를 `--host 0.0.0.0`으로 띄웠는지 확인하세요.
 - 프록시를 거쳐야 하면 `llm.proxy`를 `"system"`이나 프록시 주소로 바꾸세요(기본 `"none"`).
+
+**`HTTP 401` 또는 `HTTP 403` 오류가 납니다**: 서버가 키를 요구하거나 키가 틀린 경우입니다. `llm.apiKey`를 넣거나 고치세요([API 키](#설정-파일)). 데스크톱 앱에서는 `/settings`로 고친 뒤 `/reload`합니다.
 
 **모델이 도구를 쓰지 않거나, 도구 호출이 답변 글로 나옵니다**
 - `nexacoder toolcheck`가 원인과 맞는 `toolMode`를 알려줍니다.

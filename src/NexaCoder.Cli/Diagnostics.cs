@@ -24,6 +24,7 @@ namespace NexaCoder.Cli
             Console.WriteLine($"Config: {(sources.Count > 0 ? string.Join(", ", sources) : "none (defaults)")}");
             Console.WriteLine($"Server: {config.Llm.BaseUrl}");
             Console.WriteLine($"Model:  {config.Llm.Model}");
+            Console.WriteLine($"Key:    {(string.IsNullOrEmpty(config.Llm.ApiKey) ? "none" : "set (llm.apiKey or NEXACODER_API_KEY)")}");
             if (client.SendsHarmonyStopTokens) Console.WriteLine("        gpt-oss: requests carry stop_token_ids " + string.Join(", ", OpenAiChatClient.HarmonyStopTokenIds));
 
             try

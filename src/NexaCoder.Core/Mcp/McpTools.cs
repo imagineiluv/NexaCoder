@@ -28,7 +28,6 @@ namespace NexaCoder.Core.Mcp
     /// <summary>One configured MCP server: its connection, its tools, and why it is not running when it is not.</summary>
     public sealed class McpServerConnection : IDisposable
     {
-        static readonly Regex Variable = new(@"\$\{([A-Za-z_][A-Za-z0-9_]*)\}", RegexOptions.Compiled);
         static readonly string ClientVersion = typeof(McpClient).Assembly.GetName().Version?.ToString(3) ?? "0.0.0";
 
         readonly string _root;
@@ -71,8 +70,7 @@ namespace NexaCoder.Core.Mcp
                 ? url
                 : string.Join(" ", new[] { Options.Command ?? "" }.Concat(Options.Args).Select(a => a.IndexOf(' ') >= 0 ? "\"" + a + "\"" : a));
 
-        public static string Expand(string text) =>
-            Variable.Replace(text, m => Environment.GetEnvironmentVariable(m.Groups[1].Value) ?? "");
+        public static string Expand(string text) => NexaConfig.ExpandVariables(text);
 
         IMcpTransport CreateTransport()
         {

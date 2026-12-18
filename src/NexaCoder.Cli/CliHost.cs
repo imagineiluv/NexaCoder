@@ -15,11 +15,10 @@ namespace NexaCoder.Cli
         {
             sources ??= new List<string>();
             var messages = new List<string>();
-            var config = AppHost.LoadConfig(root, options.ConfigPath, options.BaseUrl is not null, sources, messages);
+            var config = AppHost.LoadConfig(root, options.ConfigPath, options.BaseUrl, sources, messages);
             foreach (var message in messages) Console.Error.WriteLine(message);
 
             if (options.Model is not null) config.Llm.Model = options.Model;
-            if (options.BaseUrl is not null) config.Llm.BaseUrl = options.BaseUrl;
             if (options.MaxSteps is int steps) config.Agent.MaxSteps = steps;
             if (options.Yes) config.AutoApprove = true;
             return config;

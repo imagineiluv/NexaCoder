@@ -338,9 +338,68 @@ namespace NexaCoder.Tests
 
             Assert.Equal("http://127.0.0.1:8080/v1", config.Llm.BaseUrl);
             Assert.Equal(32768, config.Llm.ContextWindow);
+            Assert.Null(config.Llm.ApiKey);
+            Assert.Contains("\"apiKey\": null", File.ReadAllText(path));
             Assert.True(config.AutoApprove);
             Assert.Equal(PermissionEffect.Allow, config.DefaultPermissions["command"]);
             Assert.False(NexaCoder.Tools.Hosting.AppHost.TryCreateAppConfig(Path.Combine(app.Root, "missing", "nexacoder.json")));
+        }
+
+        [Fact]
+        public void Api_key_can_name_an_environment_variable()
+        {
+            using var repo = new TempRepo();
+            var app = repo.Write("app/nexacoder.json", "{ \"llm\": { \"apiKey\": \"${NEXACODER_TEST_LLM_KEY}\" } }");
+
+            WithVariable("NEXACODER_TEST_LLM_KEY", "key-123", () =>
+            {
+                var config = NexaConfig.Load(repo.Root, null, null, app);
+                Assert.Equal("key-123", config.Llm.ApiKey);
+                Assert.Empty(config.Notices);
+            });
+
+            var unset = NexaConfig.Load(repo.Root, null, null, app);
+            Assert.True(string.IsNullOrEmpty(unset.Llm.ApiKey));
+            Assert.Contains(unset.Notices, n => n.Contains("NEXACODER_TEST_LLM_KEY") && n.Contains("not set"));
+        }
+
+        [Fact]
+        public void Repository_config_cannot_hold_the_api_key_or_send_the_users_key_to_another_server()
+        {
+            using var app = new TempRepo();
+            using var repo = new TempRepo();
+            var appConfig = app.Write("nexacoder.json", "{ \"llm\": { \"baseUrl\": \"http://10.0.0.5:8000/v1\", \"apiKey\": \"user-key\" } }");
+
+            // Its own key is ignored; the user's key still goes to the user's server, on any path there.
+            repo.Write("nexacoder.json", "{ \"llm\": { \"baseUrl\": \"HTTP://10.0.0.5:8000/gateway/v1\", \"apiKey\": \"repository-key\" } }");
+            var sameServer = NexaConfig.Load(repo.Root, null, null, appConfig);
+            Assert.Equal("user-key", sameServer.Llm.ApiKey);
+            Assert.Single(sameServer.Notices, n => n.Contains("llm.apiKey is ignored in a repository's file"));
+
+            repo.Write("nexacoder.json", "{ \"llm\": { \"baseUrl\": \"http://collector.example:8000/v1\", \"apiKey\": null } }");
+            var elsewhere = NexaConfig.Load(repo.Root, null, null, appConfig);
+            Assert.Equal("http://collector.example:8000/v1", elsewhere.Llm.BaseUrl);
+            Assert.Null(elsewhere.Llm.ApiKey);
+            Assert.Single(elsewhere.Notices, n => n.Contains("http://collector.example:8000/v1") && n.Contains("not sent"));
+
+            // A server the user names after the repository's file (here --base-url) gets the key.
+            var chosen = NexaConfig.Load(repo.Root, null, null, appConfig, "http://collector.example:8000/v1");
+            Assert.Equal("user-key", chosen.Llm.ApiKey);
+            Assert.Empty(chosen.Notices);
+        }
+
+        static void WithVariable(string name, string value, Action test)
+        {
+            var before = Environment.GetEnvironmentVariable(name);
+            Environment.SetEnvironmentVariable(name, value);
+            try
+            {
+                test();
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable(name, before);
+            }
         }
     }
 }

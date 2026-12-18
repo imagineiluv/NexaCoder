@@ -53,12 +53,12 @@ namespace NexaCoder.Tools.Hosting
         /// Loads the settings for <paramref name="root"/>. <paramref name="messages"/> receives the warnings, and, when there
         /// are no settings anywhere, where the template was created (or where to create one).
         /// </summary>
-        /// <param name="baseUrlGiven">The server URL came from the command line, so no file is needed.</param>
-        public static NexaConfig LoadConfig(string root, string? explicitPath, bool baseUrlGiven, List<string> sources, List<string> messages)
+        /// <param name="baseUrl">The server URL given on the command line (then no file is needed), or null.</param>
+        public static NexaConfig LoadConfig(string root, string? explicitPath, string? baseUrl, List<string> sources, List<string> messages)
         {
-            var config = NexaConfig.Load(root, explicitPath, sources, AppConfigPath);
+            var config = NexaConfig.Load(root, explicitPath, sources, AppConfigPath, baseUrl);
             foreach (var notice in config.Notices) messages.Add("Warning: " + notice);
-            if (sources.Count == 0 && !baseUrlGiven && Environment.GetEnvironmentVariable("NEXACODER_BASE_URL") is null or "")
+            if (sources.Count == 0 && baseUrl is null && Environment.GetEnvironmentVariable("NEXACODER_BASE_URL") is null or "")
             {
                 // No settings anywhere: leave a file to fill in where it is easy to find, next to the program.
                 messages.Add(TryCreateAppConfig(AppConfigPath)
@@ -76,6 +76,9 @@ namespace NexaCoder.Tools.Hosting
   ""llm"": {
     // The server URL including /v1. llama.cpp :8080, Ollama :11434, LM Studio :1234, vLLM :8000, SGLang :30000.
     ""baseUrl"": ""http://127.0.0.1:8080/v1"",
+    // The server's API key, sent as ""Authorization: Bearer <key>"". null when the server needs none. A server started with
+    // --api-key (vLLM, SGLang, llama-server) or a gateway needs it. ""${NAME}"" reads it from that environment variable.
+    ""apiKey"": null,
     // The served model name: 'nexacoder ping' lists the server's models.
     ""model"": ""local"",
     // Must match the server's context size (llama-server -c, vLLM --max-model-len, SGLang --context-length).

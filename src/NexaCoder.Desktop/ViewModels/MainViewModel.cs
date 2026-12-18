@@ -481,7 +481,7 @@ namespace NexaCoder.Desktop.ViewModels
             var messages = new List<string>();
             try
             {
-                _config = AppHost.LoadConfig(root, null, baseUrlGiven: false, sources, messages);
+                _config = AppHost.LoadConfig(root, null, baseUrl: null, sources, messages);
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
@@ -917,7 +917,7 @@ namespace NexaCoder.Desktop.ViewModels
             }
 
             if (llm.StatusCode is null) return $"\nIs the server running at {ServerUrl}? /settings changes llm.baseUrl, then /reload.";
-            if (llm.StatusCode is 401 or 403) return "\nThe server refused the key: set llm.apiKey (or the variable it names) in the settings.";
+            if (llm.StatusCode is 401 or 403) return "\nThe server wants an API key, or refused this one: set llm.apiKey in the settings (/settings, then /reload).";
             return "";
         }
 

@@ -659,6 +659,8 @@ namespace NexaCoder.Cli
     // llama.cpp: http://127.0.0.1:8080/v1   Ollama: http://127.0.0.1:11434/v1   LM Studio: http://127.0.0.1:1234/v1
     // vLLM: http://127.0.0.1:8000/v1   SGLang: http://127.0.0.1:30000/v1
     ""baseUrl"": ""http://127.0.0.1:8080/v1"",
+    // The API key does not go here: everyone who gets the repository could read it. Put llm.apiKey in nexacoder.json next to
+    // nexacoder.exe or in ~/.nexacoder/config.json, with llm.baseUrl there naming the same server.
     ""model"": ""qwen3-coder"",
     // Must match the server's real context size (llama-server -c, OLLAMA_CONTEXT_LENGTH, vLLM --max-model-len, SGLang --context-length).
     ""contextWindow"": 32768,

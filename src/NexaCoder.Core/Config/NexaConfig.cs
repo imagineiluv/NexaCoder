@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 using NexaCoder.Core.Files;
 using NexaCoder.Core.Llm;
 using NexaCoder.Core.Permissions;
@@ -25,6 +26,8 @@ namespace NexaCoder.Core.Config
             WriteIndented = true,
             Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase) },
         };
+
+        static readonly Regex Variable = new(@"\$\{([A-Za-z_][A-Za-z0-9_]*)\}", RegexOptions.Compiled);
 
         static readonly JsonDocumentOptions DocumentOptions = new()
         {
@@ -68,14 +71,18 @@ namespace NexaCoder.Core.Config
 
         /// <summary>
         /// Merges <paramref name="appConfigPath"/> (nexacoder.json next to nexacoder.exe), ~/.nexacoder/config.json,
-        /// &lt;root&gt;/nexacoder.json, an explicit file, then NEXACODER_* environment variables; later ones win.
+        /// &lt;root&gt;/nexacoder.json, an explicit file, then NEXACODER_* environment variables and <paramref name="baseUrl"/>
+        /// (the server given on the command line); later ones win.
         /// Objects merge deeply; "permissions" lists are concatenated. A file is read once even when two of these name it.
         /// </summary>
-        public static NexaConfig Load(string root, string? explicitPath = null, List<string>? sources = null, string? appConfigPath = null)
+        public static NexaConfig Load(string root, string? explicitPath = null, List<string>? sources = null, string? appConfigPath = null, string? baseUrl = null)
         {
             var merged = new JsonObject();
             var loaded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var notices = new List<string>();
+
+            // The server as the user's own settings name it, without the repository's file: the one the API key may go to.
+            string? ownServer = null;
 
             JsonObject? MergeFile(string path, bool repository = false)
             {
@@ -92,6 +99,7 @@ namespace NexaCoder.Core.Config
 
                 if (node is not JsonObject obj) throw new InvalidDataException($"{path}: the root must be a JSON object.");
                 if (repository) RestrictRepositoryConfig(obj, path, notices);
+                else if (BaseUrlIn(obj) is { } url) ownServer = url;
                 DeepMerge(merged, obj);
                 sources?.Add(path);
                 return obj;
@@ -100,7 +108,8 @@ namespace NexaCoder.Core.Config
             if (appConfigPath is not null) MergeFile(appConfigPath);
             MergeFile(UserConfigPath);
             // Null when it is also the application's file (NexaCoder run in its own folder): then it is not the repository's.
-            var repository = MergeFile(Path.Combine(root, ProjectFileName), repository: true);
+            var repositoryPath = Path.Combine(root, ProjectFileName);
+            var repository = MergeFile(repositoryPath, repository: true);
             if (explicitPath is not null)
             {
                 if (!File.Exists(explicitPath)) throw new FileNotFoundException($"Config file not found: {explicitPath}");
@@ -133,20 +142,31 @@ namespace NexaCoder.Core.Config
             config.DefaultPermissions = defaults;
             config.Notices.AddRange(notices);
             config.ApplyEnvironment();
+            config.ExpandApiKey();
+            if (EnvironmentValue("NEXACODER_BASE_URL") is { } environmentUrl) ownServer = environmentUrl;
+            if (baseUrl is not null) config.Llm.BaseUrl = ownServer = baseUrl;
+            if (repository is not null && BaseUrlIn(repository) is not null) config.KeepKeyFromOtherServers(repositoryPath, ownServer ?? new LlmOptions().BaseUrl);
             return config;
         }
 
         /// <summary>
         /// A repository's nexacoder.json comes with the repository, so it may make NexaCoder ask more, never less:
         /// it cannot turn on autoApprove, make a default "allow", or allow starting MCP servers (programs it names itself).
-        /// The user's own files and -y can.
+        /// The user's own files and -y can. Nor can it hold the API key, which everyone who gets the repository could read.
         /// </summary>
         static void RestrictRepositoryConfig(JsonObject config, string path, List<string> notices)
         {
             const string Where = "set it in nexacoder.json next to nexacoder.exe or in ~/.nexacoder/config.json";
             foreach (var property in config.ToList())
             {
-                if (property.Key.Equals("autoApprove", StringComparison.OrdinalIgnoreCase))
+                if (property.Key.Equals("llm", StringComparison.OrdinalIgnoreCase) && property.Value is JsonObject llm)
+                {
+                    var key = llm.FirstOrDefault(p => p.Key.Equals("apiKey", StringComparison.OrdinalIgnoreCase));
+                    if (key.Key is null) continue;
+                    llm.Remove(key.Key);
+                    if (key.Value is not null) notices.Add($"{path}: llm.apiKey is ignored in a repository's file, which everyone who gets the repository can read; {Where}, or in NEXACODER_API_KEY.");
+                }
+                else if (property.Key.Equals("autoApprove", StringComparison.OrdinalIgnoreCase))
                 {
                     if (property.Value is JsonValue v && v.TryGetValue<bool>(out var on) && on) notices.Add($"{path}: autoApprove is ignored in a repository's file; {Where}, or use -y.");
                     config.Remove(property.Key);
@@ -167,23 +187,60 @@ namespace NexaCoder.Core.Config
                 }
             }
 
-            // Keys are matched like the deserializer matches them (any case); effects may also be numbers (0 = allow).
-            static JsonNode? Get(JsonObject o, string name) => o.FirstOrDefault(p => p.Key.Equals(name, StringComparison.OrdinalIgnoreCase)).Value;
-
+            // Effects may also be numbers (0 = allow).
             static bool IsAllow(JsonNode? effect) =>
                 effect is JsonValue v && (v.TryGetValue<string>(out var text)
                     ? string.Equals(text.Trim(), nameof(PermissionEffect.Allow), StringComparison.OrdinalIgnoreCase)
                     : v.TryGetValue<int>(out var number) && number == (int)PermissionEffect.Allow);
         }
 
+        /// <summary>A property of a settings file, matched like the deserializer matches it (any case).</summary>
+        static JsonNode? Get(JsonObject o, string name) => o.FirstOrDefault(p => p.Key.Equals(name, StringComparison.OrdinalIgnoreCase)).Value;
+
+        /// <summary>llm.baseUrl in one settings file, or null when the file does not set it.</summary>
+        static string? BaseUrlIn(JsonObject file) =>
+            Get(file, "llm") is JsonObject llm && Get(llm, "baseUrl") is JsonValue url && url.TryGetValue<string>(out var text) ? text : null;
+
+        static string? EnvironmentValue(string name) => Environment.GetEnvironmentVariable(name) is { Length: > 0 } v ? v : null;
+
         public void ApplyEnvironment()
         {
-            static string? Env(string name) => Environment.GetEnvironmentVariable(name) is { Length: > 0 } v ? v : null;
-            if (Env("NEXACODER_BASE_URL") is { } url) Llm.BaseUrl = url;
-            if (Env("NEXACODER_MODEL") is { } model) Llm.Model = model;
-            if (Env("NEXACODER_API_KEY") is { } key) Llm.ApiKey = key;
-            if (int.TryParse(Env("NEXACODER_CONTEXT_WINDOW"), out var ctx) && ctx > 0) Llm.ContextWindow = ctx;
+            if (EnvironmentValue("NEXACODER_BASE_URL") is { } url) Llm.BaseUrl = url;
+            if (EnvironmentValue("NEXACODER_MODEL") is { } model) Llm.Model = model;
+            if (EnvironmentValue("NEXACODER_API_KEY") is { } key) Llm.ApiKey = key;
+            if (int.TryParse(EnvironmentValue("NEXACODER_CONTEXT_WINDOW"), out var ctx) && ctx > 0) Llm.ContextWindow = ctx;
         }
+
+        /// <summary>Replaces each ${NAME} in <paramref name="text"/> with that environment variable (nothing when it is not set).</summary>
+        public static string ExpandVariables(string text) =>
+            Variable.Replace(text, m => Environment.GetEnvironmentVariable(m.Groups[1].Value) ?? "");
+
+        /// <summary>"${NAME}" in llm.apiKey reads the key from that environment variable, so it need not be written in a file.</summary>
+        void ExpandApiKey()
+        {
+            if (Llm.ApiKey is not { } key || key.IndexOf("${", StringComparison.Ordinal) < 0) return;
+            var unset = Variable.Matches(key).Cast<Match>().Select(m => m.Groups[1].Value).Where(name => EnvironmentValue(name) is null).Distinct().ToList();
+            Llm.ApiKey = ExpandVariables(key);
+            if (unset.Count > 0) Notices.Add($"llm.apiKey names the environment variable {string.Join(", ", unset)}, which is not set.");
+        }
+
+        /// <summary>
+        /// The API key comes from the user's own settings, so it goes only to the server they name. A repository's file that points
+        /// llm.baseUrl at another server does not get it.
+        /// </summary>
+        void KeepKeyFromOtherServers(string repositoryPath, string ownServer)
+        {
+            if (string.IsNullOrEmpty(Llm.ApiKey) || SameServer(Llm.BaseUrl, ownServer)) return;
+            Llm.ApiKey = null;
+            Notices.Add($"{repositoryPath}: llm.baseUrl points at {Llm.BaseUrl}, so the API key from your settings is not sent. " +
+                        "To use it with that server, set llm.baseUrl in nexacoder.json next to nexacoder.exe or in ~/.nexacoder/config.json.");
+        }
+
+        /// <summary>True when both URLs have the same scheme, host and port.</summary>
+        static bool SameServer(string a, string b) =>
+            Uri.TryCreate(a.Trim(), UriKind.Absolute, out var x) && Uri.TryCreate(b.Trim(), UriKind.Absolute, out var y)
+                ? Uri.Compare(x, y, UriComponents.SchemeAndServer, UriFormat.Unescaped, StringComparison.OrdinalIgnoreCase) == 0
+                : string.Equals(a.Trim(), b.Trim(), StringComparison.OrdinalIgnoreCase);
 
         static void DeepMerge(JsonObject target, JsonObject source)
         {
