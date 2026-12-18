@@ -36,6 +36,17 @@
     <SolidColorBrush x:Key="RemovedLineBrush" Color="#2E1A1E" />
     <SolidColorBrush x:Key="OverlayBrush" Color="#000000" Opacity="0.6" />
 
+    <!-- Code blocks in answers: colors by token (Text/CodeHighlighter.cs), from the same palette. -->
+    <SolidColorBrush x:Key="CodeKeywordBrush" Color="{StaticResource PlanColor}" />
+    <SolidColorBrush x:Key="CodeTypeBrush" Color="#E5C07B" />
+    <SolidColorBrush x:Key="CodeMethodBrush" Color="{StaticResource PrimaryColor}" />
+    <SolidColorBrush x:Key="CodeStringBrush" Color="{StaticResource SuccessColor}" />
+    <SolidColorBrush x:Key="CodeNumberBrush" Color="{StaticResource WarningColor}" />
+    <SolidColorBrush x:Key="CodeCommentBrush" Color="{StaticResource MutedColor}" />
+    <SolidColorBrush x:Key="CodePreprocessorBrush" Color="{StaticResource InfoColor}" />
+    <SolidColorBrush x:Key="CodePropertyBrush" Color="{StaticResource BuildColor}" />
+    <SolidColorBrush x:Key="CodeVariableBrush" Color="{StaticResource ErrorColor}" />
+
     <!-- Korean and other scripts fall back to the system font (Malgun Gothic). -->
     <FontFamily x:Key="MonoFont">Cascadia Mono, Consolas, D2Coding, Malgun Gothic</FontFamily>
 
@@ -174,6 +185,35 @@
                 </ControlTemplate>
             </Setter.Value>
         </Setter>
+    </Style>
+
+    <!-- The copy button at the top right of a code block in an answer. It never takes the focus from the prompt. -->
+    <Style x:Key="CodeCopy" TargetType="Button">
+        <Setter Property="Foreground" Value="{StaticResource MutedBrush}" />
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="Padding" Value="8,1" />
+        <Setter Property="Focusable" Value="False" />
+        <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <Border x:Name="Box" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}">
+                        <ContentPresenter />
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Box" Property="Background" Value="{StaticResource HoverBrush}" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+        <Style.Triggers>
+            <Trigger Property="IsMouseOver" Value="True">
+                <Setter Property="Foreground" Value="{StaticResource PrimaryBrush}" />
+            </Trigger>
+        </Style.Triggers>
     </Style>
 
     <!-- Read-only text that can be selected and copied, looking like plain text. -->

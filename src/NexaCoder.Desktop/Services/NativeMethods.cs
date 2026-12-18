@@ -1,11 +1,15 @@
 ﻿using System;
 using System.Runtime.InteropServices;
+using System.Threading;
 using System.Windows;
 using System.Windows.Interop;
 
 namespace NexaCoder.Desktop.Services
 {
-    /// <summary>Windows calls the app needs: the folder picker, a dark title bar, the taskbar button and bringing an editor forward.</summary>
+    /// <summary>
+    /// Windows calls the app needs: the folder picker, a dark title bar, the taskbar button, bringing an editor forward and
+    /// copying text.
+    /// </summary>
     internal static class NativeMethods
     {
         /// <summary>Asks Windows 10 (20H1+) and 11 for a dark title bar; older versions ignore it.</summary>
@@ -98,6 +102,89 @@ namespace NexaCoder.Desktop.Services
             {
             }
         }
+
+        /// <summary>
+        /// Puts <paramref name="text"/> on the clipboard as it is, not rendered on request as WPF's Clipboard does. Programs that
+        /// watch the clipboard (Beyond Compare's BCClipboard, remote desktop, Windows' clipboard history) read it as soon as it
+        /// changes; with WPF they ask this window's thread for the text while that thread waits for them to close the clipboard,
+        /// and after a second WPF gives up and throws. Here they read the text without this window.
+        /// </summary>
+        public static bool CopyText(IntPtr owner, string text)
+        {
+            for (int attempt = 0; attempt < 10; attempt++)
+            {
+                if (!OpenClipboard(owner))
+                {
+                    // Another program has it open for a moment.
+                    Thread.Sleep(20);
+                    continue;
+                }
+
+                try
+                {
+                    if (!EmptyClipboard()) return false;
+                    var memory = GlobalAlloc(GmemMoveable, (UIntPtr)((text.Length + 1) * 2));
+                    if (memory == IntPtr.Zero) return false;
+                    var target = GlobalLock(memory);
+                    if (target == IntPtr.Zero)
+                    {
+                        GlobalFree(memory);
+                        return false;
+                    }
+
+                    try
+                    {
+                        Marshal.Copy(text.ToCharArray(), 0, target, text.Length);
+                        Marshal.WriteInt16(target, text.Length * 2, 0);
+                    }
+                    finally
+                    {
+                        GlobalUnlock(memory);
+                    }
+
+                    if (SetClipboardData(CfUnicodeText, memory) != IntPtr.Zero) return true; // the clipboard owns the memory now
+                    GlobalFree(memory);
+                    return false;
+                }
+                finally
+                {
+                    CloseClipboard();
+                }
+            }
+
+            return false;
+        }
+
+        const uint CfUnicodeText = 13;
+        const uint GmemMoveable = 0x2;
+
+        [DllImport("user32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        static extern bool OpenClipboard(IntPtr owner);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        static extern bool CloseClipboard();
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        static extern bool EmptyClipboard();
+
+        [DllImport("user32.dll", SetLastError = true)]
+        static extern IntPtr SetClipboardData(uint format, IntPtr memory);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern IntPtr GlobalAlloc(uint flags, UIntPtr bytes);
+
+        [DllImport("kernel32.dll")]
+        static extern IntPtr GlobalLock(IntPtr memory);
+
+        [DllImport("kernel32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        static extern bool GlobalUnlock(IntPtr memory);
+
+        [DllImport("kernel32.dll")]
+        static extern IntPtr GlobalFree(IntPtr memory);
 
         const int AsfwAny = -1;
         const int SwRestore = 9;

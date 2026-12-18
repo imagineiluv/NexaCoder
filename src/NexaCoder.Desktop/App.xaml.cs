@@ -4,6 +4,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Threading;
 using NexaCoder.Desktop.Services;
+using NexaCoder.Desktop.Text;
 
 namespace NexaCoder.Desktop
 {
@@ -36,6 +37,9 @@ namespace NexaCoder.Desktop
             var window = new MainWindow(folder, continueLatest);
             MainWindow = window;
             window.Show();
+
+            // Loading Roslyn for the first C# code block takes a few hundred milliseconds: do it now, off the UI thread.
+            Task.Run(() => CodeHighlighter.Highlight("csharp", "class A { void M() { } }"));
         }
 
         void OnUnhandledException(object sender, DispatcherUnhandledExceptionEventArgs e)

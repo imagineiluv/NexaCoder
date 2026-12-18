@@ -1,20 +1,28 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.Windows;
 using System.Windows.Threading;
 using System.Windows.Controls;
 using System.Windows.Documents;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
+using NexaCoder.Desktop.Services;
 using NexaCoder.Desktop.Text;
 
 namespace NexaCoder.Desktop.Controls
 {
     /// <summary>
     /// Shows markdown as a read-only rich text document: formatted, and selectable and copyable like text.
-    /// The mouse wheel scrolls the conversation, not this box.
+    /// Code blocks are colored by their language and have a copy button. The mouse wheel scrolls the conversation, not this box.
     /// </summary>
     public sealed class MarkdownBox : RichTextBox
     {
+        static readonly TimeSpan CopiedFor = TimeSpan.FromSeconds(1.5);
+
+        /// <summary>The colors of the code blocks in the last render, so a render while an answer streams in colors only the block that changed.</summary>
+        Dictionary<string, IReadOnlyList<CodeToken>> _highlights = new();
+
         public static readonly DependencyProperty MarkdownProperty = DependencyProperty.Register(
             nameof(Markdown), typeof(string), typeof(MarkdownBox), new PropertyMetadata("", (d, _) => ((MarkdownBox)d).RenderSoon()));
 
@@ -31,6 +39,9 @@ namespace NexaCoder.Desktop.Controls
         {
             IsReadOnly = true;
             IsReadOnlyCaretVisible = false;
+
+            // The copy buttons of code blocks are part of the document; without this they would be disabled.
+            IsDocumentEnabled = true;
             BorderThickness = new Thickness(0);
             Background = Brushes.Transparent;
             Padding = new Thickness(0);
@@ -104,6 +115,8 @@ namespace NexaCoder.Desktop.Controls
                 TextAlignment = TextAlignment.Left,
             };
 
+            var colors = CodeColors();
+            var highlights = new Dictionary<string, IReadOnlyList<CodeToken>>();
             foreach (var block in MarkdownParser.Parse(Markdown))
             {
                 switch (block.Kind)
@@ -114,17 +127,18 @@ namespace NexaCoder.Desktop.Controls
                         doc.Blocks.Add(h);
                         break;
                     case MdBlockKind.Code:
+                        doc.Blocks.Add(CodeBlock(block, element, muted, colors, highlights));
+                        break;
                     case MdBlockKind.Table:
-                        var pre = new Paragraph
+                        var table = new Paragraph
                         {
                             Margin = new Thickness(0, 2, 0, 10),
                             Padding = new Thickness(12, 8, 12, 8),
-                            Background = block.Kind == MdBlockKind.Code ? element : null,
-                            BorderBrush = block.Kind == MdBlockKind.Table ? border : null,
-                            BorderThickness = block.Kind == MdBlockKind.Table ? new Thickness(1, 0, 0, 0) : new Thickness(0),
+                            BorderBrush = border,
+                            BorderThickness = new Thickness(1, 0, 0, 0),
                         };
-                        AddLines(pre, block.Text);
-                        doc.Blocks.Add(pre);
+                        AddLines(table, block.Text);
+                        doc.Blocks.Add(table);
                         break;
                     case MdBlockKind.ListItem:
                         var li = new Paragraph { Margin = new Thickness(16 * block.Level, 0, 0, 3), TextIndent = 0 };
@@ -158,15 +172,102 @@ namespace NexaCoder.Desktop.Controls
             // No space under the last block, so the answer lines up with what follows.
             if (doc.Blocks.LastBlock is Block last) last.Margin = new Thickness(last.Margin.Left, last.Margin.Top, last.Margin.Right, 0);
             Document = doc;
+            _highlights = highlights;
         }
 
-        static void AddLines(Paragraph paragraph, string text)
+        // ---- code blocks -----------------------------------------------------------------
+
+        Dictionary<CodeTokenKind, Brush> CodeColors()
+        {
+            var colors = new Dictionary<CodeTokenKind, Brush>();
+            void Set(CodeTokenKind kind, string key)
+            {
+                if (TryFindResource(key) is Brush brush) colors[kind] = brush;
+            }
+
+            Set(CodeTokenKind.Keyword, "CodeKeywordBrush");
+            Set(CodeTokenKind.Type, "CodeTypeBrush");
+            Set(CodeTokenKind.Method, "CodeMethodBrush");
+            Set(CodeTokenKind.String, "CodeStringBrush");
+            Set(CodeTokenKind.Number, "CodeNumberBrush");
+            Set(CodeTokenKind.Comment, "CodeCommentBrush");
+            Set(CodeTokenKind.Preprocessor, "CodePreprocessorBrush");
+            Set(CodeTokenKind.Property, "CodePropertyBrush");
+            Set(CodeTokenKind.Variable, "CodeVariableBrush");
+            Set(CodeTokenKind.Added, "SuccessBrush");
+            Set(CodeTokenKind.Removed, "ErrorBrush");
+            Set(CodeTokenKind.Hunk, "InfoBrush");
+            return colors;
+        }
+
+        /// <summary>A code block: a line with its language and a copy button, then the code in color, on one background.</summary>
+        Block CodeBlock(MdBlock block, Brush background, Brush muted, Dictionary<CodeTokenKind, Brush> colors,
+            Dictionary<string, IReadOnlyList<CodeToken>> highlights)
+        {
+            var code = block.Text;
+            var header = new DockPanel { LastChildFill = false, Margin = new Thickness(12, 4, 4, 0) };
+            var copy = new Button { Content = "copy", ToolTip = "Copy the code", Focusable = false };
+            if (TryFindResource("CodeCopy") is Style style) copy.Style = style;
+            copy.Click += (_, e) =>
+            {
+                e.Handled = true;
+                CopyCode(copy, code);
+            };
+            DockPanel.SetDock(copy, Dock.Right);
+            header.Children.Add(copy);
+            var label = CodeHighlighter.Label(block.Language);
+            if (label.Length > 0) header.Children.Add(new TextBlock { Text = label, Foreground = muted, VerticalAlignment = VerticalAlignment.Center });
+
+            var key = block.Language + "\n" + code;
+            if (!_highlights.TryGetValue(key, out var tokens)) tokens = CodeHighlighter.Highlight(block.Language, code);
+            highlights[key] = tokens;
+
+            var pre = new Paragraph { Margin = new Thickness(0), Padding = new Thickness(12, 2, 12, 8) };
+            foreach (var token in tokens)
+            {
+                AddLines(pre, token.Text, colors.TryGetValue(token.Kind, out var brush) ? brush : null);
+            }
+
+            var section = new Section { Background = background, Margin = new Thickness(0, 2, 0, 10) };
+            section.Blocks.Add(new BlockUIContainer(header) { Margin = new Thickness(0) });
+            section.Blocks.Add(pre);
+            return section;
+        }
+
+        /// <summary>Puts the code on the clipboard with Windows line endings and says so on the button for a moment.</summary>
+        void CopyCode(Button button, string code)
+        {
+            bool copied = TryCopy(code.Replace("\r\n", "\n").Replace("\n", Environment.NewLine));
+            button.Content = copied ? "copied" : "copy failed";
+            button.Foreground = Resource(copied ? "SuccessBrush" : "ErrorBrush", copied ? Brushes.LightGreen : Brushes.IndianRed);
+            var timer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher) { Interval = CopiedFor };
+            timer.Tick += (_, _) =>
+            {
+                timer.Stop();
+                button.Content = "copy";
+                button.ClearValue(ForegroundProperty);
+            };
+            timer.Start();
+        }
+
+        /// <summary>Puts <paramref name="text"/> on the clipboard (not through WPF's Clipboard: see <see cref="NativeMethods.CopyText"/>).</summary>
+        bool TryCopy(string text)
+        {
+            var owner = PresentationSource.FromVisual(this) is HwndSource source ? source.Handle : IntPtr.Zero;
+            return NativeMethods.CopyText(owner, text);
+        }
+
+        /// <summary>Adds <paramref name="text"/> as runs, with a line break for each '\n'.</summary>
+        static void AddLines(Paragraph paragraph, string text, Brush? foreground = null)
         {
             var lines = text.Split('\n');
             for (int i = 0; i < lines.Length; i++)
             {
                 if (i > 0) paragraph.Inlines.Add(new LineBreak());
-                paragraph.Inlines.Add(new Run(lines[i]));
+                if (lines[i].Length == 0) continue;
+                var run = new Run(lines[i]);
+                if (foreground is not null) run.Foreground = foreground;
+                paragraph.Inlines.Add(run);
             }
         }
 
