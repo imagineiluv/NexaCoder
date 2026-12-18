@@ -117,6 +117,7 @@ namespace NexaCoder.Cli
             var prompt = options.Prompt;
             if (prompt.Length == 0 && Console.IsInputRedirected) prompt = (await ReadPipedInputAsync()).Trim();
             if (prompt.Length == 0) throw new ArgumentException("run needs a task, e.g. nexacoder run \"add null checks to OrderService\"");
+            if (prompt.Equals("/init", StringComparison.OrdinalIgnoreCase)) prompt = ProjectInstructions.InitRequest;
 
             var root = CliHost.ResolveRoot(options);
             var config = CliHost.LoadConfig(options, root);
@@ -195,7 +196,8 @@ namespace NexaCoder.Cli
                             }
 
                             if (outcome.Exit) break;
-                            continue;
+                            if (outcome.Request is null) continue;
+                            input = outcome.Request;
                         }
 
                         var result = await app.Agent.RunAsync(input, ui, cts.Token);
@@ -317,6 +319,9 @@ namespace NexaCoder.Cli
 
             /// <summary>The session to continue with (/new, /resume); the loop disposes the old one.</summary>
             public AppHost? Next { get; init; }
+
+            /// <summary>A request to send to the agent, as if typed (/init).</summary>
+            public string? Request { get; init; }
         }
 
         static async Task<CommandOutcome> HandleCommandAsync(string input, AppHost app, ConsoleUi ui, CancellationToken cancellationToken)
@@ -409,6 +414,18 @@ namespace NexaCoder.Cli
 
                     PrintResumed(ui, next, brief: false);
                     return new CommandOutcome { Next = next };
+                case "/init":
+                    if (session.Mode == AgentMode.Plan)
+                    {
+                        ui.WriteLine("Plan mode cannot write files: /build first, then /init.", ConsoleColor.Yellow);
+                        break;
+                    }
+
+                    ui.WriteLine($"Writing {ProjectInstructions.FileName}: the agent looks at the repository first.", ConsoleColor.Yellow);
+                    return new CommandOutcome { Request = ProjectInstructions.InitRequest };
+                case "/remember":
+                    RunRemember(app, ui, argument);
+                    break;
                 case "/mcp":
                     McpCommands.PrintStatus(app.Mcp, ui);
                     break;
@@ -422,6 +439,7 @@ namespace NexaCoder.Cli
                         $"(context {app.Config.Llm.ContextWindow:N0}), last prompt {session.LastUsage?.PromptTokens.ToString("N0") ?? "?"} tokens, " +
                         $"{session.Summaries} summar{(session.Summaries == 1 ? "y" : "ies")}, {Count(app.Agent.Undo.ChangedFiles().Count, "changed file")}, " +
                         $"automatic check: {app.Config.Build.Verify}, compaction: {app.Config.Agent.Compaction}.\n" +
+                        $"Instructions: {(app.Instructions.ExistingFiles.Count == 0 ? "none (/init writes AGENTS.md)" : string.Join(", ", app.Instructions.ExistingFiles))}\n" +
                         $"Saved: {app.Store.PathFor(session.Id)}\nLog:   {app.Log.FilePath}",
                         ConsoleColor.DarkGray);
                     break;
@@ -437,6 +455,8 @@ namespace NexaCoder.Cli
                         "/new           start a new session (the current one stays saved; /clear does the same)\n" +
                         "/sessions      list the saved sessions of this repository\n" +
                         "/resume <id>   continue a saved session\n" +
+                        "/init          have the agent write AGENTS.md: how to build, test and work in this repository\n" +
+                        "/remember <n>  add a note to AGENTS.md, which every request reads (--user <n>: ~/.nexacoder/AGENTS.md, every repository)\n" +
                         "/status        session, mode, context use, files\n" +
                         "/mcp           MCP servers and their tools\n" +
                         "/permissions   what runs without asking; /permissions <action> <allow|ask|deny> changes it\n" +
@@ -449,6 +469,31 @@ namespace NexaCoder.Cli
             }
 
             return CommandOutcome.Stay;
+        }
+
+        /// <summary>/remember [--user] &lt;note&gt;: adds a line to AGENTS.md, which every later request reads. Alone: which files it reads.</summary>
+        static void RunRemember(AppHost app, ConsoleUi ui, string argument)
+        {
+            var (note, user) = ProjectInstructions.ParseRemember(argument);
+            if (note.Length == 0)
+            {
+                var files = app.Instructions.ExistingFiles;
+                ui.WriteLine(files.Count == 0 ? "No AGENTS.md yet: /init writes one." : "The agent reads: " + string.Join(", ", files), ConsoleColor.DarkGray);
+                ui.WriteLine(
+                    $"Usage: /remember <note> adds it to {app.Instructions.RepositoryFile}; /remember --user <note> to {ProjectInstructions.UserFilePath}, for every repository.",
+                    ConsoleColor.Yellow);
+                return;
+            }
+
+            try
+            {
+                var path = app.Instructions.Remember(note, user);
+                ui.WriteLine($"Saved to {path}. Every request reads it from now on.", ConsoleColor.Yellow);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+            {
+                ui.WriteLine("Could not save the note: " + ex.Message, ConsoleColor.Yellow);
+            }
         }
 
         /// <summary>/permissions shows the defaults; "/permissions edit allow" or "/permissions auto on" changes them for this run.</summary>

@@ -19,7 +19,7 @@ namespace NexaCoder.Tools.Hosting
     /// </summary>
     public sealed class AppHost : IDisposable
     {
-        AppHost(string root, NexaConfig config, OpenAiChatClient llm, ToolContext context, CodingAgent agent, TranscriptLog log, SessionStore store, SavedSession? resumed, McpManager? mcp)
+        AppHost(string root, NexaConfig config, OpenAiChatClient llm, ToolContext context, CodingAgent agent, TranscriptLog log, SessionStore store, SavedSession? resumed, McpManager? mcp, ProjectInstructions instructions)
         {
             Mcp = mcp;
             Root = root;
@@ -30,6 +30,7 @@ namespace NexaCoder.Tools.Hosting
             Log = log;
             Store = store;
             Resumed = resumed;
+            Instructions = instructions;
         }
 
         public string Root { get; }
@@ -39,6 +40,9 @@ namespace NexaCoder.Tools.Hosting
         public CodingAgent Agent { get; }
         public TranscriptLog Log { get; }
         public SessionStore Store { get; }
+
+        /// <summary>AGENTS.md (the repository's and the user's), which the prompt carries and /remember writes to.</summary>
+        public ProjectInstructions Instructions { get; }
 
         /// <summary>The MCP servers, shared by every session of this run (whoever started them disposes them).</summary>
         public McpManager? Mcp { get; }
@@ -152,9 +156,10 @@ namespace NexaCoder.Tools.Hosting
                 Walker = walker,
             };
 
-            var projectContext = ProjectScanner.BuildContext(root, walker);
+            var projectContext = ProjectScanner.BuildProjectMap(root, walker);
+            var instructions = new ProjectInstructions(root, ProjectInstructions.UserFilePath);
             _toolchain ??= Task.Run(() => SystemPromptBuilder.DescribeToolchainAsync(config.Build, CancellationToken.None));
-            var promptBuilder = new SystemPromptBuilder(root, config, projectContext, _toolchain);
+            var promptBuilder = new SystemPromptBuilder(root, config, projectContext, _toolchain, instructions);
             var llm = new OpenAiChatClient(config.Llm);
             var log = new TranscriptLog(store.LogPathFor(session.Id));
             var tools = StandardTools.Create();
@@ -167,7 +172,7 @@ namespace NexaCoder.Tools.Hosting
                 agent.AddNoteForNextTurn("This session was resumed after a break. Files may have changed since; read them again before editing them.");
             }
 
-            return new AppHost(root, config, llm, context, agent, log, store, resumed, mcp);
+            return new AppHost(root, config, llm, context, agent, log, store, resumed, mcp, instructions);
         }
 
         /// <summary>

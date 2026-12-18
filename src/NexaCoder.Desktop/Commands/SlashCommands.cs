@@ -40,6 +40,8 @@ namespace NexaCoder.Desktop.Commands
             new SlashCommand("/plan", "Plan agent: read-only, investigates and proposes a plan", "tab"),
             new SlashCommand("/build", "Build agent: edits files and runs commands", "tab"),
             new SlashCommand("/compact", "Summarize the conversation so far, to free context"),
+            new SlashCommand("/init", "Have the agent write AGENTS.md: how to build, test and work in this repository"),
+            new SlashCommand("/remember", "Add a note to AGENTS.md, which every request reads (--user: for every repository)", argument: "<note>"),
             new SlashCommand("/changes", "Show the diffs of the files changed in this session"),
             new SlashCommand("/diff", "Show the diff of one changed file", argument: "<file>"),
             new SlashCommand("/auto", "Auto-approve edits and commands: on or off", argument: "[on|off]"),

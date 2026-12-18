@@ -10,30 +10,21 @@ namespace NexaCoder.Core.Agent
 {
     /// <summary>
     /// Builds the project section of the system prompt once per session: solutions, projects with target
-    /// frameworks and references, build conventions, and AGENTS.md / CLAUDE.md instructions.
+    /// frameworks and references, and build conventions. <see cref="ProjectInstructions"/> adds AGENTS.md / CLAUDE.md.
     /// </summary>
     public static class ProjectScanner
     {
         static readonly string[] ProjectExtensions = new string[] { ".csproj", ".fsproj", ".vbproj" };
-        static readonly string[] InstructionFiles = new string[] { "AGENTS.md", "CLAUDE.md" };
 
-        public static string BuildContext(string root, FileWalker walker, int maxMapChars = 3000, int maxInstructionChars = 6000)
+        /// <summary>The project map and the repository's instruction files, read once.</summary>
+        public static string BuildContext(string root, FileWalker walker, int maxMapChars = 3000, int maxInstructionChars = 6000) =>
+            BuildProjectMap(root, walker, maxMapChars) + new ProjectInstructions(root, userFile: null, maxInstructionChars).Text;
+
+        /// <summary>"# Project" and the map, or "" for a folder with nothing to show.</summary>
+        public static string BuildProjectMap(string root, FileWalker walker, int maxMapChars = 3000)
         {
-            var sb = new StringBuilder();
             var map = BuildRepoMap(root, walker, maxMapChars);
-            if (map.Length > 0) sb.Append("# Project\n").Append(map);
-
-            foreach (var name in InstructionFiles)
-            {
-                var path = Path.Combine(root, name);
-                if (!File.Exists(path)) continue;
-                var text = TextFile.Read(path).Text.Trim();
-                if (text.Length == 0) continue;
-                if (text.Length > maxInstructionChars) text = text.Substring(0, maxInstructionChars) + "\n...[truncated]";
-                sb.Append("\n# Project instructions (").Append(name).Append(")\n").Append(text).Append('\n');
-            }
-
-            return sb.ToString();
+            return map.Length > 0 ? "# Project\n" + map : "";
         }
 
         public static string BuildRepoMap(string root, FileWalker walker, int maxChars)

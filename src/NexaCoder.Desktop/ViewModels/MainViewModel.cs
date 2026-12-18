@@ -852,6 +852,12 @@ namespace NexaCoder.Desktop.ViewModels
 
             SetPrompt("");
             Remember(input);
+            await SendAsync(input);
+        }
+
+        /// <summary>Runs <paramref name="input"/> as a request, or queues it while one runs.</summary>
+        async Task SendAsync(string input)
+        {
             if (_requestRunning)
             {
                 // As OpenCode does: what is typed while the agent works is sent when it finishes.
@@ -1229,6 +1235,12 @@ namespace NexaCoder.Desktop.ViewModels
                 case "/compact":
                     await CompactAsync();
                     break;
+                case "/init":
+                    await InitAsync();
+                    break;
+                case "/remember":
+                    RememberNote(argument);
+                    break;
                 case "/changes":
                     ShowChanges("");
                     break;
@@ -1262,6 +1274,51 @@ namespace NexaCoder.Desktop.ViewModels
                 default:
                     Feed.AddNotice($"Unknown command {name}. /help lists the commands.", NoticeLevel.Warning);
                     break;
+            }
+        }
+
+        /// <summary>/init: the agent looks at the repository and writes AGENTS.md, which every later request reads.</summary>
+        async Task InitAsync()
+        {
+            if (!Ready()) return;
+            if (IsPlan)
+            {
+                Feed.AddNotice("The Plan agent cannot write files: switch to Build (tab), then /init.", NoticeLevel.Warning);
+                return;
+            }
+
+            if (IsBusy && !_requestRunning)
+            {
+                Feed.AddNotice(BusyMessage, NoticeLevel.Warning);
+                return;
+            }
+
+            await SendAsync(ProjectInstructions.InitRequest);
+        }
+
+        /// <summary>/remember [--user] &lt;note&gt;: adds a line to AGENTS.md, which every later request reads. Alone: which files it reads.</summary>
+        void RememberNote(string argument)
+        {
+            if (!Ready()) return;
+            var instructions = _app!.Instructions;
+            var (note, user) = ProjectInstructions.ParseRemember(argument);
+            if (note.Length == 0)
+            {
+                var files = instructions.ExistingFiles;
+                Feed.AddNotice(
+                    (files.Count == 0 ? "No AGENTS.md yet: /init writes one." : "The agent reads: " + string.Join(", ", files)) +
+                    $"\n/remember <note> adds a line to {instructions.RepositoryFile}; /remember --user <note> to {ProjectInstructions.UserFilePath}, for every repository.");
+                return;
+            }
+
+            try
+            {
+                var path = instructions.Remember(note, user);
+                Feed.AddNotice($"Saved to {path}. Every request reads it from now on.");
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+            {
+                Feed.AddNotice("Could not save the note: " + ex.Message, NoticeLevel.Warning);
             }
         }
 
@@ -1419,7 +1476,14 @@ namespace NexaCoder.Desktop.ViewModels
                 $"Model {app.Config.Llm.Model} at {app.Config.Llm.BaseUrl}, context {app.Config.Llm.ContextWindow:N0} tokens, " +
                 $"last prompt {session.LastUsage?.PromptTokens.ToString("N0") ?? "?"} tokens.\n" +
                 $"Automatic check: {app.Config.Build.Verify}. Compaction: {app.Config.Agent.Compaction}. Auto-approve: {(AutoApprove ? "on" : "off")}.\n" +
+                $"Instructions: {InstructionFiles(app)}\n" +
                 $"Settings: {_configSources.Replace("\n", ", ")}\nSaved: {app.Store.PathFor(session.Id)}\nLog:   {app.Log.FilePath}");
+        }
+
+        static string InstructionFiles(AppHost app)
+        {
+            var files = app.Instructions.ExistingFiles;
+            return files.Count == 0 ? "none (/init writes AGENTS.md)" : string.Join(", ", files);
         }
 
         void ShowMcp()

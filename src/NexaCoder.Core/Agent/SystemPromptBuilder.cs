@@ -14,7 +14,7 @@ using NexaCoder.Core.Tools;
 namespace NexaCoder.Core.Agent
 {
     /// <summary>
-    /// Builds the system prompt once per mode. It contains no timestamps or other changing values,
+    /// Builds the system prompt once per mode, and again after AGENTS.md or the like changed. It contains no timestamps or other changing values,
     /// so the server can reuse its prompt cache across steps and turns.
     /// </summary>
     public sealed class SystemPromptBuilder
@@ -44,20 +44,33 @@ Investigate the code, then reply with a concrete plan: the files and symbols to 
         readonly string _root;
         readonly NexaConfig _config;
         readonly string _projectContext;
+        readonly ProjectInstructions? _instructions;
         readonly Dictionary<AgentMode, string> _cache = new();
         readonly Task<string>? _toolchain;
+        string _instructionsText = "";
 
         /// <param name="toolchain">From <see cref="DescribeToolchainAsync"/>; started early, awaited by the first prompt.</param>
-        public SystemPromptBuilder(string root, NexaConfig config, string projectContext, Task<string>? toolchain = null)
+        /// <param name="instructions">AGENTS.md and the like, read again when they change; the prompt changes with them.</param>
+        public SystemPromptBuilder(string root, NexaConfig config, string projectContext, Task<string>? toolchain = null, ProjectInstructions? instructions = null)
         {
             _root = root;
             _config = config;
             _projectContext = projectContext;
             _toolchain = toolchain;
+            _instructions = instructions;
         }
+
+        public ProjectInstructions? Instructions => _instructions;
 
         public string Build(AgentMode mode, IReadOnlyList<ToolDefinition> tools)
         {
+            var instructions = _instructions?.Text ?? "";
+            if (!string.Equals(instructions, _instructionsText, StringComparison.Ordinal))
+            {
+                _cache.Clear();
+                _instructionsText = instructions;
+            }
+
             if (_cache.TryGetValue(mode, out var cached)) return cached;
             var sb = new StringBuilder(Core);
             sb.Append("\n\n# Environment\n");
@@ -67,8 +80,11 @@ Investigate the code, then reply with a concrete plan: the files and symbols to 
             if (toolchain.Length > 0) sb.Append(toolchain.TrimEnd()).Append('\n');
             if (mode == AgentMode.Plan) sb.Append(PlanSection);
             if (_config.Llm.IsTextToolMode) sb.Append("\n\n").Append(TextToolInstructions(tools));
-            var project = _projectContext.Trim();
-            if (project.Length > 0) sb.Append(sb[sb.Length - 1] == '\n' ? "\n" : "\n\n").Append(project);
+            foreach (var section in new[] { _projectContext.Trim(), instructions.Trim() })
+            {
+                if (section.Length > 0) sb.Append(sb[sb.Length - 1] == '\n' ? "\n" : "\n\n").Append(section);
+            }
+
             return _cache[mode] = sb.ToString();
         }
 
