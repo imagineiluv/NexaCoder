@@ -36,6 +36,7 @@
   - 같은 호출을 반복하면 막습니다.
   - 인자 JSON이 조금 깨져 있어도 받아들이고, 도구 이름 별칭을 지원합니다. 정규식(`\s`, `\b`)이나 Windows 경로(`src\Services`)의 `\`를 JSON 규칙대로 두 번 쓰지 않아도 쓴 그대로 읽습니다.
   - 컨텍스트가 넘치면 오래된 내용을 정리하고 재시도합니다.
+  - 답 없이 끝나거나 출력 한도에서 끊기면 답을 다시 요청하거나 이어 쓰게 합니다. 단계 한도나 반복 호출로 멈출 때는 한 일과 남은 일을 정리해 달라고 합니다.
 - **의존성**: `Microsoft.CodeAnalysis.CSharp`, `System.Text.Json` 두 개뿐입니다(테스트 제외).
 
 ## 빠른 시작
@@ -543,6 +544,11 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 - 서버의 도구 호출 옵션을 켜세요(vLLM `--enable-auto-tool-choice --tool-call-parser`, SGLang `--tool-call-parser`, llama.cpp `--jinja`). 서버를 못 바꾸면 `"toolMode": "text"`를 써 보세요.
 
 **컨텍스트 길이 오류가 납니다**: `llm.contextWindow`를 서버 값과 같게 맞추세요(llama-server `-c`, Ollama `OLLAMA_CONTEXT_LENGTH`, vLLM `--max-model-len`, SGLang `--context-length`).
+
+**답이 안 나오거나 중간에 끊깁니다**
+- 모델이 답 없이 끝나면(생각만 하고 끝나거나 빈 답) NexaCoder가 답을 다시 요청합니다. 생각하다 출력 한도(`llm.maxOutputTokens`, 기본 4096)를 다 쓴 경우에는 한도를 두 배로 늘려 다시 묻고, 답이 한도에서 끊기면 이어서 쓰게 합니다. 한 요청에 두 번까지입니다.
+- 그래도 `The model ended without an answer` 경고가 나오면, 생각이 긴 모델(gpt-oss 등)은 `llm.maxOutputTokens`를 8192~16384로 올리거나 `"reasoningEffort": "low"`로 생각을 줄이세요(`reasoning_effort`로 보냅니다). 대화에는 `contextWindow`에서 출력 한도를 뺀 만큼만 쓰입니다.
+- 단계 한도(`agent.maxSteps`, 기본 40)에 닿거나 같은 호출을 반복해 멈추면, 도구 없이 한 번 더 물어 한 일과 남은 일을 정리하게 합니다. 이어서 시키려면 `-c`로 같은 세션을 엽니다.
 
 **vLLM + gpt-oss에서 `Unexpected token 200012 while expecting start token 200006` 오류가 납니다**
 - 원인은 서버 쪽입니다. 모델이 도구 호출 끝(`<|call|>`, 200012)에서 멈추지 않고 계속 생성하고, vLLM의 출력 해석기(harmony)가 그 출력을 거부합니다. 모델 폴더의 `generation_config.json`에 이 정지 토큰이 빠진 경우(2025년 8월 무렵 받은 파일, unsloth 사본 등)나, vLLM이 정지 토큰을 요청마다 넘기지 않는 버그 때문입니다.

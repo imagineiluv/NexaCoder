@@ -39,6 +39,12 @@ namespace NexaCoder.Core.Llm
         public bool SendReasoning { get; set; }
 
         /// <summary>
+        /// Sent as reasoning_effort when set: "low", "medium" or "high", for gpt-oss on vLLM or SGLang and other reasoning
+        /// models. Lower thinks less and leaves more of llm.maxOutputTokens for the answer. null leaves it out.
+        /// </summary>
+        public string? ReasoningEffort { get; set; }
+
+        /// <summary>
         /// Send gpt-oss's end tokens (&lt;|return|&gt;, &lt;|endoftext|&gt;, &lt;|call|&gt;) as stop_token_ids, for vLLM and SGLang.
         /// null (default): when the model name contains gpt-oss, and after the server failed to parse gpt-oss output
         /// ("Unexpected token 200012 while expecting start token 200006"). false: never.

@@ -237,6 +237,7 @@ namespace NexaCoder.Core.Llm
             int maxTokens = request.MaxTokens ?? _options.MaxOutputTokens;
             if (maxTokens > 0) body["max_tokens"] = maxTokens;
             if (_options.Temperature is double t) body["temperature"] = t;
+            if (!string.IsNullOrWhiteSpace(_options.ReasoningEffort)) body["reasoning_effort"] = _options.ReasoningEffort!.Trim().ToLowerInvariant();
 
             // vLLM can drop gpt-oss's stop tokens: the model then writes past a tool call, and the server cannot parse the reply.
             if (SendsHarmonyStopTokens) body["stop_token_ids"] = new JsonArray(HarmonyStopTokenIds.Select(id => (JsonNode?)JsonValue.Create(id)).ToArray());

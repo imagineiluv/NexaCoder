@@ -15,7 +15,7 @@
                                     // when only a repository's file sets baseUrl to another server
     "model": "local",               // Ollama / LM Studio / vLLM / SGLang: the served model name (nexacoder ping lists it)
     "contextWindow": 32768,         // must match the server (llama-server -c, OLLAMA_CONTEXT_LENGTH, vLLM --max-model-len, SGLang --context-length)
-    "maxOutputTokens": 4096,
+    "maxOutputTokens": 4096,        // the longest reply; a reasoning model's thinking (gpt-oss) counts too
     "temperature": 0.2,             // null = server default
     "toolMode": "native",           // "native" (tools field) or "text" (<tool_call> blocks in the prompt)
     "streamUsage": true,            // request token usage in the stream (stream_options.include_usage)
@@ -23,6 +23,8 @@
     "proxy": "none",                // "none", "system" or a proxy URL such as "http://proxy.local:3128"
     "idleTimeoutSeconds": 300,      // give up when the server sends nothing for this long
     "sendReasoning": false,         // send earlier reasoning back as reasoning_content
+    "reasoningEffort": null,        // "low", "medium" or "high", sent as reasoning_effort (gpt-oss on vLLM or SGLang). Lower thinks
+                                    // less and leaves more of maxOutputTokens for the answer; null leaves it out
     "harmonyStopTokens": null,      // gpt-oss: send its end tokens as stop_token_ids (vLLM, SGLang). null = when the model name
                                     // contains gpt-oss, or after the server failed to parse gpt-oss output; false = never
     "extraBody": {                  // merged into every request body, for server-specific options

@@ -150,6 +150,117 @@ namespace NexaCoder.Tests
             Assert.Equal(AgentStopReason.DoomLoop, result.Reason);
             Assert.Equal(5, result.Steps);
             Assert.Contains(observer.Messages, m => m.Contains("Blocked a repeated read"));
+            Assert.Contains("kept repeating the same tool call", llm.Requests.Last().Messages.Last().Content);
+            Assert.Equal(6, llm.Requests.Count);
+        }
+
+        [Fact]
+        public async Task A_reply_without_text_is_asked_again_and_left_out_of_the_history()
+        {
+            using var repo = new TempRepo();
+            var llm = new ScriptedLlm()
+                .Then(new ChatResponse { Content = "", Reasoning = "The user wants a greeting." })
+                .ThenAnswer("Hello.");
+            var agent = CreateAgent(repo, llm);
+            var observer = new Notices();
+
+            var result = await agent.RunAsync("say hello", observer, CancellationToken.None);
+
+            Assert.Equal(AgentStopReason.Completed, result.Reason);
+            Assert.Equal("Hello.", result.FinalText);
+            var second = llm.Requests[1].Messages;
+            Assert.Equal(MessageKind.Note, second.Last().Kind);
+            Assert.Contains("no text for the user", second.Last().Content);
+            Assert.DoesNotContain(agent.Session.History, m => m.Role == Roles.Assistant && string.IsNullOrEmpty(m.Content));
+            Assert.Contains(observer.Messages, m => m.Contains("ended without an answer; asking it again"));
+        }
+
+        [Fact]
+        public async Task A_reply_cut_off_at_the_output_limit_is_continued()
+        {
+            using var repo = new TempRepo();
+            var llm = new ScriptedLlm()
+                .Then(new ChatResponse { Content = "First half, ", FinishReason = "length" })
+                .ThenAnswer("second half.");
+            var agent = CreateAgent(repo, llm);
+            var observer = new Notices();
+
+            var result = await agent.RunAsync("explain", observer, CancellationToken.None);
+
+            Assert.Equal("First half, second half.", result.FinalText);
+            Assert.Contains("Continue exactly where it stopped", llm.Requests[1].Messages.Last().Content);
+            Assert.Equal("First half, ", llm.Requests[1].Messages[llm.Requests[1].Messages.Count - 2].Content);
+            Assert.Contains(observer.Messages, m => m.Contains("asking the model to continue"));
+        }
+
+        [Fact]
+        public async Task Reasoning_that_used_up_the_output_limit_gets_twice_the_room_once()
+        {
+            using var repo = new TempRepo();
+            var config = new NexaConfig();
+            config.Llm.MaxOutputTokens = 1000;
+            var llm = new ScriptedLlm()
+                .Then(new ChatResponse { Content = "", Reasoning = "Let me think about this at length...", FinishReason = "length" })
+                .ThenAnswer("Done.")
+                .ThenAnswer("Again.");
+            var agent = CreateAgent(repo, llm, config);
+
+            await agent.RunAsync("think", NullAgentObserver.Instance, CancellationToken.None);
+            await agent.RunAsync("and again", NullAgentObserver.Instance, CancellationToken.None);
+
+            Assert.Null(llm.Requests[0].MaxTokens);
+            Assert.Equal(2000, llm.Requests[1].MaxTokens);
+            Assert.Null(llm.Requests[2].MaxTokens);
+            Assert.Contains("used up the output limit", llm.Requests[1].Messages.Last().Content);
+        }
+
+        [Fact]
+        public async Task After_two_more_empty_replies_the_request_ends_with_a_notice()
+        {
+            using var repo = new TempRepo();
+            var llm = new ScriptedLlm()
+                .Then(new ChatResponse { Content = " " })
+                .Then(new ChatResponse { Content = "" })
+                .Then(new ChatResponse { Content = "" });
+            var agent = CreateAgent(repo, llm);
+            var observer = new Notices();
+
+            var result = await agent.RunAsync("hello?", observer, CancellationToken.None);
+
+            Assert.Equal(AgentStopReason.Completed, result.Reason);
+            Assert.Equal("", result.FinalText.Trim());
+            Assert.Equal(3, llm.Requests.Count);
+            Assert.Equal(Roles.Assistant, agent.Session.History.Last().Role);
+            Assert.Contains(observer.Messages, m => m.Contains("also when asked again") && m.Contains("llm.reasoningEffort"));
+        }
+
+        [Fact]
+        public async Task The_step_limit_ends_with_a_summary_and_runs_no_more_tools()
+        {
+            using var repo = new TempRepo();
+            repo.Write("a.txt", "a");
+            repo.Write("b.txt", "b");
+            var config = new NexaConfig();
+            config.Agent.MaxSteps = 2;
+            var llm = new ScriptedLlm()
+                .ThenCall("read", new { path = "a.txt" })
+                .ThenCall("read", new { path = "b.txt" })
+                .ThenCall("read", new { path = "c.txt" }, content: "I read a.txt and b.txt; c.txt is left.");
+            var agent = CreateAgent(repo, llm, config);
+            var observer = new CallRecorder();
+
+            var result = await agent.RunAsync("read them all", observer, CancellationToken.None);
+
+            Assert.Equal(AgentStopReason.MaxSteps, result.Reason);
+            Assert.Equal("I read a.txt and b.txt; c.txt is left.", result.FinalText);
+            Assert.Equal(2, observer.Summaries.Count);
+            var note = llm.Requests[2].Messages.Last();
+            Assert.Equal(MessageKind.Note, note.Kind);
+            Assert.Contains("after 2 steps", note.Content);
+            Assert.Contains("Do not call any tool", note.Content);
+            var last = agent.Session.History.Last();
+            Assert.Equal(Roles.Tool, last.Role);
+            Assert.Contains("not run", last.Content);
         }
 
         [Fact]

@@ -255,7 +255,7 @@ namespace NexaCoder.Tests
         public async Task Request_contains_tools_options_and_extra_body()
         {
             var handler = new FakeHttpHandler(Sse("{\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}"));
-            var options = new LlmOptions { Model = "m1", MaxOutputTokens = 100, ParallelToolCalls = true, ExtraBody = new JsonObject { ["top_k"] = 20 } };
+            var options = new LlmOptions { Model = "m1", MaxOutputTokens = 100, ParallelToolCalls = true, ReasoningEffort = " Low", ExtraBody = new JsonObject { ["top_k"] = 20 } };
             using var client = new OpenAiChatClient(options, handler);
 
             await client.CompleteAsync(new ChatRequest { Messages = new ChatMessage[] { ChatMessage.System("sys"), ChatMessage.User("hi") }, Tools = new ToolDefinition[] { ReadTool } }, null, CancellationToken.None);
@@ -267,6 +267,7 @@ namespace NexaCoder.Tests
             Assert.Equal(100, body["max_tokens"]!.GetValue<int>());
             Assert.Equal(20, body["top_k"]!.GetValue<int>());
             Assert.True(body["parallel_tool_calls"]!.GetValue<bool>());
+            Assert.Equal("low", body["reasoning_effort"]!.ToString());
             Assert.Equal("read", body["tools"]![0]!["function"]!["name"]!.ToString());
             Assert.Null(body["tool_choice"]);
         }

@@ -101,6 +101,9 @@ namespace NexaCoder.Core.Agent
             int blockedRepeats = 0;
             int fixRounds = 0;
             bool overflowRetried = false;
+            int answerRetries = 0;
+            bool roomForAnswer = false;
+            var answer = new StringBuilder();
             int maxSteps = Math.Max(1, Config.Agent.MaxSteps);
 
             for (int step = 1; step <= maxSteps; step++)
@@ -116,7 +119,9 @@ namespace NexaCoder.Core.Agent
                 try
                 {
                     await FitContextAsync(fixedTokens, observer, force: false, cancellationToken);
-                    response = await CompleteWithRetryAsync(system, tools, fixedTokens, observer, cancellationToken);
+                    int? maxTokens = roomForAnswer ? LargerOutputLimit(fixedTokens) : null;
+                    roomForAnswer = false;
+                    response = await CompleteWithRetryAsync(system, tools, fixedTokens, maxTokens, observer, cancellationToken);
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
@@ -151,14 +156,30 @@ namespace NexaCoder.Core.Agent
                     return new AgentRunResult(ex.Message, step, AgentStopReason.Error);
                 }
 
-                Append(ChatMessage.Assistant(response.Content, response.ToolCalls, response.Reasoning, response.ToolCallsFromText, response.RawContent));
-
+                var reply = ChatMessage.Assistant(response.Content, response.ToolCalls, response.Reasoning, response.ToolCallsFromText, response.RawContent);
                 if (response.ToolCalls.Count == 0)
                 {
-                    if (response.FinishReason == "length")
+                    bool empty = string.IsNullOrWhiteSpace(response.Content);
+                    bool cutOff = response.FinishReason == "length";
+                    if ((empty || cutOff) && answerRetries < MaxAnswerRetries)
                     {
-                        observer.OnNotice("The reply hit the output limit (llm.maxOutputTokens) and may be incomplete.");
+                        // Ask again in the same turn. A blank reply is left out of the history: the model answers the request,
+                        // not an empty turn of its own.
+                        answerRetries++;
+                        if (!empty)
+                        {
+                            Append(reply);
+                            answer.Append(response.Content);
+                        }
+
+                        Append(ChatMessage.User("[note] " + AskForAnswer(empty, cutOff, observer, ref roomForAnswer), MessageKind.Note));
+                        continue;
                     }
+
+                    Append(reply);
+                    if (empty) observer.OnNotice(NoAnswerNotice);
+                    else if (cutOff) observer.OnNotice("The reply hit the output limit (llm.maxOutputTokens) and may be incomplete.");
+                    var text = answer.Append(response.Content).ToString();
 
                     string? failure;
                     try
@@ -167,23 +188,30 @@ namespace NexaCoder.Core.Agent
                     }
                     catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                     {
-                        return new AgentRunResult(response.Content, step, AgentStopReason.Cancelled);
+                        return new AgentRunResult(text, step, AgentStopReason.Cancelled);
                     }
 
-                    if (failure is null) return new AgentRunResult(response.Content, step, AgentStopReason.Completed);
+                    if (failure is null) return new AgentRunResult(text, step, AgentStopReason.Completed);
                     if (fixRounds >= Math.Max(0, Config.Build.MaxFixAttempts))
                     {
                         observer.OnNotice($"The automatic check still fails after {fixRounds} fix attempt(s) (build.maxFixAttempts).");
-                        return new AgentRunResult(response.Content, step, AgentStopReason.CheckFailed);
+                        Append(ChatMessage.User(failure, MessageKind.Check));
+                        var summary = await WrapUpAsync(
+                            $"The automatic check above still fails after {fixRounds} fix attempt(s), so NexaCoder stops this request here.",
+                            step + 1, observer, cancellationToken);
+                        return new AgentRunResult(summary.Length > 0 ? summary : text, step, AgentStopReason.CheckFailed);
                     }
 
                     // Send the failure back as the next user message; the model fixes it in the same turn.
                     fixRounds++;
+                    answer.Clear();
                     Append(ChatMessage.User(failure, MessageKind.Check));
                     Checkpoint(observer);
                     continue;
                 }
 
+                Append(reply);
+                answer.Clear();
                 for (int i = 0; i < response.ToolCalls.Count; i++)
                 {
                     var call = response.ToolCalls[i];
@@ -226,12 +254,97 @@ namespace NexaCoder.Core.Agent
                 if (blockedRepeats >= 3)
                 {
                     observer.OnNotice("Stopping: the model keeps repeating the same tool call.");
-                    return new AgentRunResult("", step, AgentStopReason.DoomLoop);
+                    var summary = await WrapUpAsync("NexaCoder stopped this request because you kept repeating the same tool call.", step + 1, observer, cancellationToken);
+                    return new AgentRunResult(summary, step, AgentStopReason.DoomLoop);
                 }
             }
 
             observer.OnNotice($"Stopped after {maxSteps} steps (agent.maxSteps).");
-            return new AgentRunResult("", maxSteps, AgentStopReason.MaxSteps);
+            var last = await WrapUpAsync($"NexaCoder stopped this request after {maxSteps} steps, its limit.", maxSteps + 1, observer, cancellationToken);
+            return new AgentRunResult(last, maxSteps, AgentStopReason.MaxSteps);
+        }
+
+        /// <summary>How many times one request asks again for an answer that came back empty or cut off.</summary>
+        const int MaxAnswerRetries = 2;
+
+        const string NoAnswerNotice =
+            "The model ended without an answer, also when asked again. If it ran out of room while thinking, raise " +
+            "llm.maxOutputTokens or lower llm.reasoningEffort; otherwise ask again.";
+
+        /// <summary>
+        /// For a reply with no text (only reasoning, or nothing) or one cut off at the output limit: tells the user, and
+        /// returns the note that asks the model again. When the reasoning used up the limit, the next request gets more room.
+        /// </summary>
+        string AskForAnswer(bool empty, bool cutOff, IAgentObserver observer, ref bool roomForAnswer)
+        {
+            if (!cutOff)
+            {
+                observer.OnNotice("The model ended without an answer; asking it again.");
+                return "Your last reply had no text for the user. If the request is done, answer now with what you found or changed; " +
+                       "if it is not, call the next tool.";
+            }
+
+            if (!empty)
+            {
+                observer.OnNotice("The reply hit the output limit (llm.maxOutputTokens); asking the model to continue.");
+                return "Your reply was cut off at the output limit. Continue exactly where it stopped, without repeating what you already wrote.";
+            }
+
+            roomForAnswer = true;
+            observer.OnNotice("The model used the whole output limit (llm.maxOutputTokens) thinking, before it answered; asking again with more room.");
+            return "Your reasoning used up the output limit before you wrote anything for the user. Think briefly, then answer or call the next tool.";
+        }
+
+        /// <summary>
+        /// Twice llm.maxOutputTokens for the request after the reasoning used up the limit, as far as the context window
+        /// leaves room; null when there is no more room, or no limit is sent.
+        /// </summary>
+        int? LargerOutputLimit(int fixedTokens)
+        {
+            int limit = Config.Llm.MaxOutputTokens;
+            if (limit <= 0) return null;
+            int used = fixedTokens + (int)(TokenEstimator.Estimate(Session.History) * ContextPruner.Scale(Session));
+            int larger = Math.Min(limit * 2, Config.Llm.ContextWindow - used - 512);
+            return larger > limit ? larger : null;
+        }
+
+        /// <summary>
+        /// When a request stops before the model finished (the step limit, repeated calls, a check that keeps failing),
+        /// asks the model once more, without running tools, to tell the user what it did and what is left. Returns its
+        /// answer, or "" when it gave none.
+        /// </summary>
+        async Task<string> WrapUpAsync(string why, int step, IAgentObserver observer, CancellationToken cancellationToken)
+        {
+            if (cancellationToken.IsCancellationRequested) return "";
+            Append(ChatMessage.User(
+                "[note] " + why + " Do not call any tool now. Tell the user briefly what you did, what is still left, and what they could do next.",
+                MessageKind.Note));
+            observer.OnStepStart(step);
+
+            // The same tools as before, so the prompt stays the same; a call the model makes anyway is not run.
+            var tools = _tools.Definitions(Session.Mode);
+            var system = _prompt.Build(Session.Mode, tools);
+            int fixedTokens = TokenEstimator.Estimate(system) + (Config.Llm.IsTextToolMode ? 0 : TokenEstimator.Estimate(tools));
+            ChatResponse response;
+            try
+            {
+                await FitContextAsync(fixedTokens, observer, force: false, cancellationToken);
+                response = await CompleteWithRetryAsync(system, tools, fixedTokens, null, observer, cancellationToken);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                return "";
+            }
+            catch (LlmException ex)
+            {
+                observer.OnNotice("The model could not sum up: " + ex.Message);
+                return "";
+            }
+
+            Append(ChatMessage.Assistant(response.Content, response.ToolCalls, response.Reasoning, response.ToolCallsFromText, response.RawContent));
+            AnswerRemaining(response.ToolCalls, 0, "not run: NexaCoder stopped this request.");
+            Checkpoint(observer);
+            return response.Content.Trim();
         }
 
         /// <summary>
@@ -290,7 +403,7 @@ namespace NexaCoder.Core.Agent
             return line.Length <= 80 ? line : line.Substring(0, 77) + "...";
         }
 
-        async Task<ChatResponse> CompleteWithRetryAsync(string system, IReadOnlyList<ToolDefinition> tools, int fixedTokens, IAgentObserver observer, CancellationToken cancellationToken)
+        async Task<ChatResponse> CompleteWithRetryAsync(string system, IReadOnlyList<ToolDefinition> tools, int fixedTokens, int? maxTokens, IAgentObserver observer, CancellationToken cancellationToken)
         {
             int[] delays = new int[] { 2, 5 };
             for (int attempt = 0; ; attempt++)
@@ -300,7 +413,7 @@ namespace NexaCoder.Core.Agent
                 int estimated = fixedTokens + TokenEstimator.Estimate(Session.History);
                 try
                 {
-                    var response = await _llm.CompleteAsync(new ChatRequest { Messages = messages, Tools = tools }, observer, cancellationToken);
+                    var response = await _llm.CompleteAsync(new ChatRequest { Messages = messages, Tools = tools, MaxTokens = maxTokens }, observer, cancellationToken);
                     if (response.Usage is { PromptTokens: > 0 } usage)
                     {
                         Session.AddUsage(usage);

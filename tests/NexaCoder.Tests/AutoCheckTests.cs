@@ -157,7 +157,8 @@ namespace NexaCoder.Tests
                 .ThenCall("edit", new { path = "src/Calc.cs", old_string = "a + b", new_string = "a + c" })
                 .ThenAnswer("Done.")
                 .ThenCall("edit", new { path = "src/Calc.cs", old_string = "a + c", new_string = "a + d" })
-                .ThenAnswer("Fixed, I think.");
+                .ThenAnswer("Fixed, I think.")
+                .ThenAnswer("Add still does not build: c and d are not defined.");
             var agent = CreateAgent(repo, llm, build, config);
             var observer = new Recorder();
 
@@ -166,6 +167,10 @@ namespace NexaCoder.Tests
             Assert.Equal(AgentStopReason.CheckFailed, result.Reason);
             Assert.Equal(2, build.Runs);
             Assert.Contains(observer.Notices, n => n.Contains("still fails after 1 fix attempt"));
+            Assert.Equal("Add still does not build: c and d are not defined.", result.FinalText);
+            var sent = llm.Requests.Last().Messages;
+            Assert.Equal(MessageKind.Check, sent[sent.Count - 2].Kind);
+            Assert.Contains("still fails after 1 fix attempt(s)", sent.Last().Content);
         }
 
         [Fact]

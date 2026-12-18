@@ -180,6 +180,7 @@ namespace NexaCoder.Cli
             Proxy = o.Proxy,
             IdleTimeoutSeconds = o.IdleTimeoutSeconds,
             SendReasoning = o.SendReasoning,
+            ReasoningEffort = o.ReasoningEffort,
             ExtraBody = o.ExtraBody?.DeepClone() as JsonObject,
         };
 
