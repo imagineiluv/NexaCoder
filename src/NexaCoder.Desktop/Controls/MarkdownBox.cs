@@ -5,7 +5,6 @@ using System.Windows.Threading;
 using System.Windows.Controls;
 using System.Windows.Documents;
 using System.Windows.Input;
-using System.Windows.Interop;
 using System.Windows.Media;
 using NexaCoder.Desktop.Services;
 using NexaCoder.Desktop.Text;
@@ -237,7 +236,7 @@ namespace NexaCoder.Desktop.Controls
         /// <summary>Puts the code on the clipboard with Windows line endings and says so on the button for a moment.</summary>
         void CopyCode(Button button, string code)
         {
-            bool copied = TryCopy(code.Replace("\r\n", "\n").Replace("\n", Environment.NewLine));
+            bool copied = TextCopy.Copy(this, code);
             button.Content = copied ? "copied" : "copy failed";
             button.Foreground = Resource(copied ? "SuccessBrush" : "ErrorBrush", copied ? Brushes.LightGreen : Brushes.IndianRed);
             var timer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher) { Interval = CopiedFor };
@@ -248,13 +247,6 @@ namespace NexaCoder.Desktop.Controls
                 button.ClearValue(ForegroundProperty);
             };
             timer.Start();
-        }
-
-        /// <summary>Puts <paramref name="text"/> on the clipboard (not through WPF's Clipboard: see <see cref="NativeMethods.CopyText"/>).</summary>
-        bool TryCopy(string text)
-        {
-            var owner = PresentationSource.FromVisual(this) is HwndSource source ? source.Handle : IntPtr.Zero;
-            return NativeMethods.CopyText(owner, text);
         }
 
         /// <summary>Adds <paramref name="text"/> as runs, with a line break for each '\n'.</summary>

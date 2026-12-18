@@ -27,11 +27,15 @@
     <DefineConstants>TRACE</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
+    <Reference Include="PresentationCore" />
+    <Reference Include="PresentationFramework" />
     <Reference Include="System" />
     <Reference Include="System.Core" />
     <Reference Include="System.Net.Http" />
+    <Reference Include="System.Xaml" />
     <Reference Include="System.Xml" />
     <Reference Include="System.Xml.Linq" />
+    <Reference Include="WindowsBase" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\NexaCoder.Core\NexaCoder.Core.csproj">
@@ -78,6 +82,7 @@
     <Compile Include="SemanticTests.cs" />
     <Compile Include="SessionTests.cs" />
     <Compile Include="TestSupport.cs" />
+    <Compile Include="TextCopyTests.cs" />
     <Compile Include="UndoTests.cs" />
   </ItemGroup>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />

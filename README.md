@@ -238,7 +238,7 @@ Windows PowerShell 5.1은 파이프 출력 인코딩(`$OutputEncoding`)이 기�
 - 가운데: 대화. 요청 옆 막대는 에이전트 색입니다(Build 파랑, Plan 보라).
   - 도구 호출은 한 줄로 보이고, 누르면 결과 전체가 펼쳐집니다. `edit`/`write`는 바뀐 부분을 줄 번호가 붙은 diff로 보여줍니다.
   - 모델의 추론(reasoning)은 "Thought" 한 줄로 접혀 있습니다. 누르면 펼쳐집니다(`agent.showReasoning`이 켜져 있으면 처음부터 펼침).
-  - 답변의 마크다운(제목, 목록, 코드 블록, 표)을 그대로 렌더링하고, 마우스로 선택해서 복사할 수 있습니다.
+  - 답변의 마크다운(제목, 목록, 코드 블록, 표)을 그대로 렌더링하고, 마우스로 선택해서 Ctrl+C로 복사할 수 있습니다. 서식 없이 글자만 복사되고 줄 끝은 Windows 형식입니다. 앱의 다른 글 상자(요청, 도구 결과, 입력창)도 같습니다.
   - 코드 블록은 언어별로 색이 들어가고, 오른쪽 위 `copy`를 누르면 코드만 복사됩니다(줄 끝은 Windows 형식). 색은 코드 블록 첫 줄의 언어 이름(`` ```csharp ``)으로 정합니다.
     - C#은 NexaCoder가 쓰는 Roslyn 파서로 구문을 읽어서 키워드, 형식, 메서드, 문자열, 숫자, 주석, `#region` 같은 지시문을 구분합니다. 클래스 없이 문장 몇 줄만 있는 조각이나 아직 받는 중인 코드도 칠해집니다.
     - XML(csproj, XAML, config), JSON, YAML, PowerShell, bash, 배치 파일, SQL, Python, diff, C 계열(JavaScript, TypeScript, Java, C++, Go, Rust 등)도 칠합니다.

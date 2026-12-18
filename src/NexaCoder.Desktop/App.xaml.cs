@@ -23,6 +23,7 @@ namespace NexaCoder.Desktop
                 Log(args.Exception);
                 args.SetObserved();
             };
+            TextCopy.Register();
 
             string? folder = null;
             bool continueLatest = false;
