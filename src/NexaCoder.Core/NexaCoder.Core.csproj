@@ -48,6 +48,7 @@
     <Compile Include="Agent\ProjectMemory.cs" />
     <Compile Include="Agent\ProjectScanner.cs" />
     <Compile Include="Agent\SessionStore.cs" />
+    <Compile Include="Agent\StuckDetector.cs" />
     <Compile Include="Agent\SystemPromptBuilder.cs" />
     <Compile Include="Agent\UndoManager.cs" />
     <Compile Include="Build\BuildOutputParser.cs" />
@@ -67,6 +68,7 @@
     <Compile Include="Llm\LenientJson.cs" />
     <Compile Include="Llm\LlmOptions.cs" />
     <Compile Include="Llm\OpenAiChatClient.cs" />
+    <Compile Include="Llm\SamplingPresets.cs" />
     <Compile Include="Llm\TextToolCallParser.cs" />
     <Compile Include="Llm\ThinkFilter.cs" />
     <Compile Include="Mcp\McpClient.cs" />

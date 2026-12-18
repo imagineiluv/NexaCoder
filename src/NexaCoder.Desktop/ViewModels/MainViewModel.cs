@@ -72,6 +72,7 @@ namespace NexaCoder.Desktop.ViewModels
         double _zoom;
 
         bool? _autoApproveOverride;
+        bool? _webOverride;
 
         // The server's last token count no longer matches the conversation (after /compact or an /undo that rewound it):
         // the sidebar shows the estimate until the next answer.
@@ -321,6 +322,25 @@ namespace NexaCoder.Desktop.ViewModels
             }
         }
 
+        /// <summary>The web tools (web.enabled): the sidebar's Web switch and /web. The agent sees the change at its next step.</summary>
+        public bool WebEnabled
+        {
+            get => _config?.Web.Enabled ?? false;
+            set
+            {
+                if (_config is null) return;
+                _config.Web.Enabled = value;
+                _webOverride = value;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(WebText));
+            }
+        }
+
+        public string WebText =>
+            _config is null || !_config.Web.Enabled ? "Off: no internet lookups"
+            : _config.Web.Search.IsConfigured ? $"web_fetch, web_search ({_config.Web.Search.Provider.Trim().ToLowerInvariant()})"
+            : "web_fetch only (no web.search service set)";
+
         public bool ShowSidebar
         {
             get => _showSidebar;
@@ -469,7 +489,9 @@ namespace NexaCoder.Desktop.ViewModels
             }
 
             // /reload keeps what /auto or the sidebar switch chose; another folder starts from its own settings.
-            bool? autoApprove = _root is not null && string.Equals(_root, root, StringComparison.OrdinalIgnoreCase) ? _autoApproveOverride : null;
+            bool sameFolder = _root is not null && string.Equals(_root, root, StringComparison.OrdinalIgnoreCase);
+            bool? autoApprove = sameFolder ? _autoApproveOverride : null;
+            bool? web = sameFolder ? _webOverride : null;
             CloseFolder();
             Feed.Clear();
             _root = root;
@@ -496,6 +518,8 @@ namespace NexaCoder.Desktop.ViewModels
             foreach (var message in messages) Feed.AddNotice(message, message.StartsWith("Warning", StringComparison.Ordinal) ? NoticeLevel.Warning : NoticeLevel.Info);
             Feed.ExpandReasoning = _config.Agent.ShowReasoning;
             _autoApproveOverride = autoApprove;
+            _webOverride = web;
+            if (web is bool webOn) _config.Web.Enabled = webOn;
             if (autoApprove is bool auto) _config.AutoApprove = auto;
             if (_config.AutoApprove)
             {
@@ -1098,7 +1122,7 @@ namespace NexaCoder.Desktop.ViewModels
             finally
             {
                 _observer.Flush();
-                Feed.StopRunningTools();
+                Feed.EndRun();
                 Feed.PendingPermission?.Expire();
                 _running = null;
                 IsBusy = false;
@@ -1262,6 +1286,9 @@ namespace NexaCoder.Desktop.ViewModels
                     if (argument.Length == 0) Feed.AddNotice("Usage: /diff <file> (a part of the path is enough). /changes shows every changed file.", NoticeLevel.Warning);
                     else ShowChanges(argument);
                     break;
+                case "/web":
+                    SetWeb(argument);
+                    break;
                 case "/auto":
                     SetAutoApprove(argument);
                     break;
@@ -1375,6 +1402,25 @@ namespace NexaCoder.Desktop.ViewModels
             var id = _app!.Store.Resolve(part, out var problem);
             if (id is null) Feed.AddNotice(problem ?? "No such session.", NoticeLevel.Warning);
             else Resume(id);
+        }
+
+        void SetWeb(string argument)
+        {
+            if (_config is null)
+            {
+                Ready();
+                return;
+            }
+
+            WebEnabled = argument.ToLowerInvariant() switch
+            {
+                "on" => true,
+                "off" => false,
+                _ => !WebEnabled,
+            };
+            Feed.AddNotice(WebEnabled
+                ? $"Web on: {WebText}. Each page asks first (web.allowDomains and \"Always\" skip that); after web content is read, commands ask again."
+                : "Web off: the agent has no web tools.");
         }
 
         void SetAutoApprove(string argument)
@@ -1629,7 +1675,7 @@ namespace NexaCoder.Desktop.ViewModels
             {
                 nameof(HasFolder), nameof(Root), nameof(FolderName), nameof(Branch), nameof(BranchText), nameof(WindowTitle), nameof(PromptPlaceholder),
                 nameof(IsPlan), nameof(AgentName), nameof(ModelName), nameof(ServerUrl), nameof(ConfigSources), nameof(SessionTitle),
-                nameof(SessionId), nameof(ContextWindow), nameof(AutoApprove), nameof(IsHome),
+                nameof(SessionId), nameof(ContextWindow), nameof(AutoApprove), nameof(WebEnabled), nameof(WebText), nameof(IsHome),
             })
             {
                 OnPropertyChanged(name);

@@ -18,8 +18,9 @@ namespace NexaCoder.Core.Permissions
     }
 
     /// <summary>
-    /// A rule matches an action (read, edit, external_directory, build, test, command) and a resource as globs.
-    /// For "command" the resource is the command line and "*" matches any text, e.g. "git status*".
+    /// A rule matches an action (read, edit, external_directory, build, test, command, mcp, web) and a resource as globs.
+    /// For "command" the resource is the command line and "*" matches any text, e.g. "git status*"; for "web" it is the
+    /// host, e.g. "*.microsoft.com", or "search" for web_search.
     /// </summary>
     public sealed class PermissionRule
     {
@@ -73,11 +74,17 @@ namespace NexaCoder.Core.Permissions
         /// <summary>Starting an MCP server that the repository's nexacoder.json defines; the resource is its name.</summary>
         public const string McpStartAction = "mcp_start";
 
+        /// <summary>
+        /// web_fetch and web_search; the resource is the host, or "search". Auto-approve does not cover it: what leaves the PC
+        /// is asked about unless a rule, web.allowDomains or an "Always" for that host allows it.
+        /// </summary>
+        public const string WebAction = "web";
+
         static readonly ConcurrentDictionary<string, Regex> CommandPatterns = new(StringComparer.OrdinalIgnoreCase);
 
         /// <summary>The actions whose default effect can be changed, in display order.</summary>
         public static IReadOnlyList<string> ConfigurableActions { get; } =
-            new[] { "read", "edit", "command", "mcp", "external_directory", "build", "test" };
+            new[] { "read", "edit", "command", "mcp", "external_directory", "build", "test", "web" };
 
         /// <summary>The default effect of each action when nothing changes it.</summary>
         public static IReadOnlyDictionary<string, PermissionEffect> BuiltInDefaults { get; } =
@@ -90,6 +97,7 @@ namespace NexaCoder.Core.Permissions
                 ["external_directory"] = PermissionEffect.Ask,
                 ["build"] = PermissionEffect.Allow,
                 ["test"] = PermissionEffect.Allow,
+                ["web"] = PermissionEffect.Ask,
             };
 
         /// <summary>Kept whatever the defaults say, unless a default is already stricter: secrets are asked about, .git is never edited.</summary>
@@ -127,6 +135,13 @@ namespace NexaCoder.Core.Permissions
         }
 
         public bool AutoApprove { get; set; }
+
+        /// <summary>
+        /// Set once text from the web entered this session; it stays set, as the text stays in the conversation. Web pages can
+        /// carry instructions meant for the model, so from then on commands and MCP tools ask first, even with auto-approve, a
+        /// rule or an "Always": a command could send the code out.
+        /// </summary>
+        public bool UntrustedInput { get; set; }
 
         /// <summary>The built-in rules with the built-in defaults.</summary>
         public static IReadOnlyList<PermissionRule> Defaults { get; } = BuildRules(BuiltInDefaults);
@@ -183,7 +198,17 @@ namespace NexaCoder.Core.Permissions
             var effect = Evaluate(request.Action, request.Resource);
             if (effect == PermissionEffect.Deny) return PermissionResult.Refused($"{request.Action} of {request.Resource} is blocked by a permission rule.");
             var alwaysKey = AlwaysKey(request);
-            if (effect == PermissionEffect.Allow || AutoApprove || _alwaysAllowed.Contains(alwaysKey)) return PermissionResult.Granted;
+            bool web = request.Action.Equals(WebAction, StringComparison.OrdinalIgnoreCase);
+            if (UntrustedInput && IsOutbound(request.Action))
+            {
+                request = request with { Title = "After reading web content: " + request.Title };
+                if (_prompt is null) return PermissionResult.Refused($"{request.Action} of {request.Resource} needs approval because this request read web content, but nobody can be asked.");
+            }
+            else if (effect == PermissionEffect.Allow || (AutoApprove && !web) || _alwaysAllowed.Contains(alwaysKey))
+            {
+                return PermissionResult.Granted;
+            }
+
             if (_prompt is null) return PermissionResult.Refused($"{request.Action} of {request.Resource} needs approval, but nobody can be asked (use a permission rule or autoApprove).");
 
             var decision = await _prompt.AskAsync(request, cancellationToken);
@@ -201,11 +226,16 @@ namespace NexaCoder.Core.Permissions
             }
         }
 
-        /// <summary>"Always" covers an action, except for commands and MCP tools, where it covers only that command line or tool.</summary>
+        /// <summary>"Always" covers an action, except for commands, MCP tools and the web, where it covers that command line, tool or host.</summary>
         static string AlwaysKey(PermissionRequest request) =>
-            request.Action.Equals(CommandAction, StringComparison.OrdinalIgnoreCase) || request.Action.Equals(McpAction, StringComparison.OrdinalIgnoreCase)
+            request.Action.Equals(CommandAction, StringComparison.OrdinalIgnoreCase) || request.Action.Equals(McpAction, StringComparison.OrdinalIgnoreCase) ||
+            request.Action.Equals(WebAction, StringComparison.OrdinalIgnoreCase)
                 ? request.Action.ToLowerInvariant() + "\u0000" + request.Resource.Trim()
                 : request.Action;
+
+        /// <summary>Actions that can send data out of the PC: asked about again after web content was read.</summary>
+        static bool IsOutbound(string action) =>
+            action.Equals(CommandAction, StringComparison.OrdinalIgnoreCase) || action.Equals(McpAction, StringComparison.OrdinalIgnoreCase);
 
         /// <summary>Matches a command line against a pattern in which "*" stands for any text.</summary>
         public static bool CommandMatches(string pattern, string command)

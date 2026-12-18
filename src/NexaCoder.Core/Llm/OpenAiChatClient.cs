@@ -43,16 +43,32 @@ namespace NexaCoder.Core.Llm
         // vLLM's harmony parser, when gpt-oss wrote past the end of a message: "Unexpected token 200012 while expecting start token 200006".
         static readonly Regex HarmonyErrorPattern = new(@"while expecting start token|HarmonyError", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
-        static readonly Regex GptOssName = new(@"gpt[-_ ]?oss", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        // A server that takes only the OpenAI API's fields: "Unrecognized request argument supplied: top_k".
+        static readonly Regex SamplingFieldError = new(@"top_k|repetition_penalty", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+        /// <summary>Set once the server refused top_k or repetition_penalty: they are left out from then on.</summary>
+        bool _openAiFieldsOnly;
 
         /// <summary>Whether requests carry <see cref="HarmonyStopTokenIds"/> as stop_token_ids (see <see cref="LlmOptions.HarmonyStopTokens"/>).</summary>
-        public bool SendsHarmonyStopTokens => _options.HarmonyStopTokens ?? GptOssName.IsMatch(_options.Model ?? "");
+        public bool SendsHarmonyStopTokens => _options.HarmonyStopTokens ?? SamplingPresets.IsGptOss(_options.Model);
+
+        /// <summary>Google AI's OpenAI-compatible endpoint (Gemini): its model names and the fields it takes differ a little.</summary>
+        bool IsGoogle => Endpoint("models").Host.EndsWith("googleapis.com", StringComparison.OrdinalIgnoreCase);
 
         public async Task<ChatResponse> CompleteAsync(ChatRequest request, IStreamObserver? observer, CancellationToken cancellationToken)
         {
             try
             {
-                return await StreamCompletionAsync(request, observer, cancellationToken);
+                try
+                {
+                    return await StreamCompletionAsync(request, observer, cancellationToken);
+                }
+                catch (LlmException ex) when (!_openAiFieldsOnly && (ex.StatusCode == 400 || ex.StatusCode == 422) && SamplingFieldError.IsMatch(ex.Message))
+                {
+                    // The model's recommended top_k and repetition_penalty are not part of the OpenAI API: try once more without them.
+                    _openAiFieldsOnly = true;
+                    return await StreamCompletionAsync(request, observer, cancellationToken);
+                }
             }
             catch (LlmException ex) when (HarmonyErrorPattern.IsMatch(ex.Message))
             {
@@ -96,9 +112,12 @@ namespace NexaCoder.Core.Llm
                 var ids = new List<string>();
                 if (JsonNode.Parse(body)?["data"] is JsonArray data)
                 {
+                    // Google AI lists "models/gemini-2.5-flash", while chat takes the name as llm.model has it, without the prefix.
                     foreach (var m in data)
                     {
-                        if (m?["id"] is JsonValue v && v.TryGetValue<string>(out var id)) ids.Add(id);
+                        if (m?["id"] is not JsonValue v || !v.TryGetValue<string>(out var id)) continue;
+                        if (IsGoogle && id.StartsWith("models/", StringComparison.Ordinal)) id = id.Substring("models/".Length);
+                        ids.Add(id);
                     }
                 }
 
@@ -230,13 +249,23 @@ namespace NexaCoder.Core.Llm
             var body = new JsonObject
             {
                 ["model"] = _options.Model,
-                ["messages"] = SerializeMessages(request.Messages, textMode, _options.SendReasoning),
+                ["messages"] = SerializeMessages(request.Messages, textMode, _options.SendsReasoning),
                 ["stream"] = stream,
             };
             if (stream && _options.StreamUsage) body["stream_options"] = new JsonObject { ["include_usage"] = true };
             int maxTokens = request.MaxTokens ?? _options.MaxOutputTokens;
             if (maxTokens > 0) body["max_tokens"] = maxTokens;
-            if (_options.Temperature is double t) body["temperature"] = t;
+            var sampling = _options.EffectiveSampling();
+            if (sampling.Temperature is double t) body["temperature"] = t;
+            if (sampling.TopP is double topP) body["top_p"] = topP;
+
+            // Not part of the OpenAI API: vLLM and SGLang take both, llama.cpp top_k; Google's endpoint refuses unknown fields.
+            if (!IsGoogle && !_openAiFieldsOnly)
+            {
+                if (sampling.TopK is int topK) body["top_k"] = topK;
+                if (sampling.RepetitionPenalty is double penalty) body["repetition_penalty"] = penalty;
+            }
+
             if (!string.IsNullOrWhiteSpace(_options.ReasoningEffort)) body["reasoning_effort"] = _options.ReasoningEffort!.Trim().ToLowerInvariant();
 
             // vLLM can drop gpt-oss's stop tokens: the model then writes past a tool call, and the server cannot parse the reply.
@@ -275,10 +304,18 @@ namespace NexaCoder.Core.Llm
         /// Converts history to the wire format. Tool calls that the model wrote as text are sent back as text,
         /// and their results as a user message, because such servers often reject tool roles.
         /// Consecutive user messages are merged: many chat templates require strict alternation.
+        /// With <paramref name="sendReasoning"/>, the model's reasoning goes back on its messages since the last user message:
+        /// gpt-oss needs it between tool calls, while reasoning from earlier requests only takes room (OpenAI, Qwen3).
         /// </summary>
         internal static JsonArray SerializeMessages(IReadOnlyList<ChatMessage> messages, bool textMode, bool sendReasoning)
         {
             var list = new List<JsonObject>(messages.Count);
+            int lastUser = -1;
+            for (int j = messages.Count - 1; j >= 0; j--)
+            {
+                if (messages[j].Role == Roles.User) { lastUser = j; break; }
+            }
+
             for (int i = 0; i < messages.Count; i++)
             {
                 var m = messages[i];
@@ -298,18 +335,33 @@ namespace NexaCoder.Core.Llm
                             var calls = new JsonArray();
                             foreach (var tc in m.ToolCalls)
                             {
-                                calls.Add(new JsonObject
+                                var call = new JsonObject
                                 {
                                     ["id"] = tc.Id,
                                     ["type"] = "function",
                                     ["function"] = new JsonObject { ["name"] = tc.Name, ["arguments"] = tc.Arguments },
-                                });
+                                };
+                                if (tc.Extra is not null)
+                                {
+                                    foreach (var field in tc.Extra)
+                                    {
+                                        if (!call.ContainsKey(field.Key)) call[field.Key] = field.Value?.DeepClone();
+                                    }
+                                }
+
+                                calls.Add(call);
                             }
 
                             a["tool_calls"] = calls;
                         }
 
-                        if (sendReasoning && !string.IsNullOrEmpty(m.Reasoning)) a["reasoning_content"] = m.Reasoning;
+                        if (sendReasoning && i > lastUser && !string.IsNullOrEmpty(m.Reasoning))
+                        {
+                            // vLLM and SGLang read "reasoning" (newer) or "reasoning_content"; llama.cpp reads reasoning_content.
+                            a["reasoning"] = m.Reasoning;
+                            a["reasoning_content"] = m.Reasoning;
+                        }
+
                         list.Add(a);
 
                         if (asText && m.ToolCalls is { Count: > 0 })
@@ -412,6 +464,9 @@ namespace NexaCoder.Core.Llm
             public string? Id;
             public string? Name;
             public readonly StringBuilder Arguments = new();
+
+            /// <summary>Fields other than index, id, type and function, e.g. Gemini's extra_content (see <see cref="ToolCall.Extra"/>).</summary>
+            public JsonObject? Extra;
         }
 
         sealed class ResponseAccumulator
@@ -499,6 +554,13 @@ namespace NexaCoder.Core.Llm
                 var args = fn?["arguments"];
                 if (args is JsonValue av && av.TryGetValue<string>(out var text)) builder.Arguments.Append(text);
                 else if (args is JsonObject ao) builder.Arguments.Append(ao.ToJsonString());
+
+                foreach (var field in tc)
+                {
+                    if (field.Value is null || field.Key is "index" or "id" or "type" or "function") continue;
+                    builder.Extra ??= new JsonObject();
+                    builder.Extra[field.Key] = field.Value.DeepClone();
+                }
             }
 
             void Emit((string Visible, string Reasoning) part)
@@ -576,7 +638,7 @@ namespace NexaCoder.Core.Llm
                     if (name is null || name.Length == 0) continue;
                     var id = b.Id is { Length: > 0 } given && seen.Add(given) ? given : ToolCallIds.New();
                     var args = b.Arguments.Length == 0 ? "{}" : b.Arguments.ToString();
-                    calls.Add(new ToolCall(id, name, args));
+                    calls.Add(new ToolCall(id, name, args, b.Extra));
                 }
 
                 bool fromText = false;

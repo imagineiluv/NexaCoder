@@ -29,12 +29,15 @@
   - 대화는 단계마다 저장되고, `nexacoder -c`로 이어서 작업할 수 있습니다. `/undo` 목록도 함께 복원됩니다.
   - 컨텍스트가 차면 오래된 도구 출력을 먼저 지우고, 그래도 부족하면 모델이 이전 대화를 요약합니다. 원래 요청은 그대로 남깁니다.
 - **프로젝트 메모**: `/init`이 저장소를 살펴보고 `AGENTS.md`(빌드 방법, 구조, 규칙)를 씁니다. `/remember`로 한 줄씩 더할 수 있고, 모델은 요청마다 이 파일을 읽습니다. `~/.nexacoder/AGENTS.md`는 모든 저장소에 적용됩니다. `AGENTS.md`가 없으면 `/init`을 권합니다. 모델도 `remember` 도구로 다음 세션에 필요한 사실을 `.nexacoder/memory.md`에 직접 적습니다.
+- **웹 조회 (선택)**: 켜면 `web_fetch`, `web_search`로 문서를 찾아봅니다. 기본은 꺼져 있고, 페이지마다 승인을 받습니다([웹 조회](#웹-조회-선택)).
 - **MCP 서버 연결**: stdio와 Streamable HTTP 방식의 MCP 서버 도구(이슈 트래커, 사내 문서 검색 등)를 에이전트가 쓸 수 있습니다. 호출마다 승인을 받습니다.
 - **권한 규칙**: 경로마다 allow/ask/deny를 지정합니다. `.env`와 키 파일 읽기는 확인을 받고, `.git` 수정은 차단합니다.
 - **데스크톱 앱**: `nexacoder-desktop.exe`는 같은 에이전트를 OpenCode 화면처럼 생긴 창(WPF)에서 씁니다. 수정 diff는 줄 번호와 함께 보여주고, 승인은 Enter 한 번으로 합니다. diff 줄을 누르면 Visual Studio나 VS Code의 그 줄이 열립니다. 자세한 내용은 [데스크톱 앱](#데스크톱-앱)을 보세요.
 - **모델 평가**: `nexacoder eval`이 모델에게 예제 작업을 맡기고 빌드와 숨은 테스트로 0~100점을 매깁니다.
 - **작은 모델 대응**:
-  - 같은 호출을 반복하면 막습니다.
+  - 같은 호출을 반복하거나 두 호출을 번갈아 되풀이하면 막습니다. 같은 도구가 세 번 연달아 실패하거나 한 파일 수정이 두 번 실패하면 다시 읽고 다른 방법을 쓰라고 알려줍니다.
+  - 모델 이름을 보고 권장 샘플링 값을 보냅니다(Qwen3-Coder: temperature 0.7, top_p 0.8, top_k 20, repetition_penalty 1.05, gpt-oss: 1.0 등). 설정에 적은 값이 우선합니다. gpt-oss는 도구 호출 사이의 추론을 다시 보내 줍니다.
+  - "이제 파일을 읽겠습니다"처럼 할 일을 말만 하고 도구를 부르지 않고 멈추면 이어서 하라고 두 번까지 요청합니다.
   - 인자 JSON이 조금 깨져 있어도 받아들이고, 도구 이름 별칭을 지원합니다. 정규식(`\s`, `\b`)이나 Windows 경로(`src\Services`)의 `\`를 JSON 규칙대로 두 번 쓰지 않아도 쓴 그대로 읽습니다.
   - 컨텍스트가 넘치면 오래된 내용을 정리하고 재시도합니다.
   - 답 없이 끝나거나 출력 한도에서 끊기면 답을 다시 요청하거나 이어 쓰게 합니다. 단계 한도나 반복 호출로 멈출 때는 한 일과 남은 일을 정리해 달라고 합니다.
@@ -209,6 +212,7 @@ Visual Studio에서는 **테스트 > 테스트 탐색기**에서 실행하고 �
 | `/new` (`/clear`) | 새 세션 시작. 이전 세션은 저장된 채로 남음 |
 | `/sessions`, `/resume <id>` | 저장된 세션 목록, 다른 세션으로 전환 |
 | `/permissions` | 권한 기본값과 규칙 보기, 바꾸기 ([권한](#권한)) |
+| `/web on`, `/web off` | 웹 조회(`web_fetch`, `web_search`) 켜기/끄기 ([웹 조회](#웹-조회-선택)) |
 | `/status` | 세션, 모드, 컨텍스트 사용량, 저장 파일 위치 |
 | `/mcp` | MCP 서버 상태와 도구 목록 |
 | `/exit` | 종료 |
@@ -242,7 +246,7 @@ Windows PowerShell 5.1은 파이프 출력 인코딩(`$OutputEncoding`)이 기�
 
 **화면**:
 - 가운데: 대화. 요청 옆 막대는 에이전트 색입니다(Build 파랑, Plan 보라).
-  - 도구 호출은 한 줄로 보이고, 누르면 결과 전체가 펼쳐집니다. `edit`/`write`는 바뀐 부분을 줄 번호가 붙은 diff로 보여줍니다.
+  - 진행 과정(도구 호출과 그 사이의 추론)은 답변 사이마다 한 줄로 접혀 있습니다. 실행 중에는 지금 하는 일(`▸ 5 tool calls · read src/A.cs`)을, 끝나면 한 일(`▸ 16 tool calls: glob ×9, read ×3, grep ×2`)과 실패 수를 보여줍니다. 누르면 도구 호출이 펼쳐지고, 각 도구 호출을 누르면 결과 전체가 보입니다. `edit`/`write`는 바뀐 부분을 줄 번호가 붙은 diff로 보여줍니다. 승인 요청과 알림은 접히지 않습니다.
   - 모델의 추론(reasoning)은 "Thought" 한 줄로 접혀 있습니다. 누르면 펼쳐집니다(`agent.showReasoning`이 켜져 있으면 처음부터 펼침).
   - 답변의 마크다운(제목, 목록, 코드 블록, 표)을 그대로 렌더링하고, 마우스로 선택해서 Ctrl+C로 복사할 수 있습니다. 서식 없이 글자만 복사되고 줄 끝은 Windows 형식입니다. 앱의 다른 글 상자(요청, 도구 결과, 입력창)도 같습니다.
   - 코드 블록은 언어별로 색이 들어가고, 오른쪽 위 `copy`를 누르면 코드만 복사됩니다(줄 끝은 Windows 형식). 색은 코드 블록 첫 줄의 언어 이름(`` ```csharp ``)으로 정합니다.
@@ -253,7 +257,7 @@ Windows PowerShell 5.1은 파이프 출력 인코딩(`$OutputEncoding`)이 기�
   - 답변 끝 줄에 에이전트, 모델, 걸린 시간, 단계 수, 컨텍스트 사용량이 나옵니다.
   - 에이전트가 일하는 중에 보낸 요청은 프롬프트 위에 "queued"로 보이고, 지금 작업이 끝나면 차례로 보내집니다. `edit`을 누르면 프롬프트로 돌아옵니다. 작업을 멈추거나 오류가 나면 대기 중인 요청은 보내지 않고 프롬프트로 돌려놓습니다.
   - 작업 중에는 프롬프트 아래에 걸린 시간이 나옵니다. 창이 뒤에 있을 때 작업이 끝나면 작업 표시줄 단추가 깜박입니다.
-- 오른쪽 사이드바(`ctrl+b`): 세션 제목, 컨텍스트 사용량, 모델과 서버, 자동 승인 스위치, MCP 서버 상태, 바뀐 파일(+/- 줄 수, 누르면 diff), 설정 파일 위치. 창 너비가 좁으면 저절로 숨고, `ctrl+b`로 잠깐 띄울 수 있습니다.
+- 오른쪽 사이드바(`ctrl+b`): 세션 제목, 컨텍스트 사용량, 모델과 서버, 자동 승인 스위치, 웹 조회 스위치([웹 조회](#웹-조회-선택)), MCP 서버 상태, 바뀐 파일(+/- 줄 수, 누르면 diff), 설정 파일 위치. 창 너비가 좁으면 저절로 숨고, `ctrl+b`로 잠깐 띄울 수 있습니다.
 - 서버 확인: 폴더를 열면 서버에 모델 목록(`GET /models`)을 물어봅니다. 서버가 응답하지 않거나 설정한 모델 이름이 서버에 없으면 바로 알려주고, 사이드바에 상태(연결됨/모델 없음/응답 없음)를 표시합니다. `/model`(또는 사이드바의 "Change model")은 서버에 있는 모델 중에서 고릅니다. 이번 실행에만 적용되며, 계속 쓰려면 `llm.model`을 설정 파일에 적습니다.
 - 아래 상태 줄: 폴더와 git 브랜치.
 
@@ -297,7 +301,7 @@ Windows PowerShell 5.1은 파이프 출력 인코딩(`$OutputEncoding`)이 기�
 ```
 Visual Studio는 vswhere와 기본 설치 폴더(2017~2026)에서 찾고, 떠 있는 Visual Studio는 COM(실행 중 개체 테이블)으로 찾아 그 창에서 파일을 열고 줄로 옮깁니다. Visual Studio에 대화 상자가 떠 있으면 응답하지 않으므로 그렇다고 알려줍니다. 고른 에디터는 사용자별 `~/.nexacoder/desktop.txt`(`editor=`)에 저장됩니다. 실행할 프로그램을 정하는 값이라 저장소의 `nexacoder.json`에는 두지 않습니다.
 
-**명령**: 콘솔판의 명령에 더해 `/auto [on|off]`(자동 승인), `/model [이름]`(모델 바꾸기), `/editor [이름]`(파일을 열 에디터), `/open [폴더]`, `/settings`(프로그램 옆 `nexacoder.json` 열기), `/reload`(설정 다시 읽기), `/help`가 있습니다. `/undo`를 하면 되돌린 요청이 프롬프트에 다시 들어가서, 고쳐서 다시 보낼 수 있습니다.
+**명령**: 콘솔판의 명령에 더해 `/auto [on|off]`(자동 승인), `/web [on|off]`(웹 조회), `/model [이름]`(모델 바꾸기), `/editor [이름]`(파일을 열 에디터), `/open [폴더]`, `/settings`(프로그램 옆 `nexacoder.json` 열기), `/reload`(설정 다시 읽기), `/help`가 있습니다. `/undo`를 하면 되돌린 요청이 프롬프트에 다시 들어가서, 고쳐서 다시 보낼 수 있습니다.
 
 에이전트가 일하는 중에 창을 닫으면 먼저 묻고, 에이전트를 멈춘 뒤(실행 중인 빌드와 명령도 끝냄) 마지막 단계를 저장하고 닫습니다.
 
@@ -337,6 +341,23 @@ Visual Studio는 vswhere와 기본 설치 폴더(2017~2026)에서 찾고, 떠 �
 
 tool calling을 학습한 코딩 모델(Qwen3-Coder, Qwen2.5-Coder, gpt-oss 등)을 권장합니다. `contextWindow`는 서버에 설정한 값과 반드시 같아야 합니다.
 
+**샘플링 값**: `temperature`, `topP`, `topK`, `repetitionPenalty`를 설정에 적지 않으면 모델 이름을 보고 모델 제작사가 권하는 값을 보냅니다. 작은 모델일수록 이 값에 민감합니다. Qwen3 계열은 greedy(temperature 0)로 돌리면 같은 말을 되풀이하기 쉽습니다.
+
+| 모델 이름에 든 말 | temperature | top_p | top_k | repetition_penalty |
+|---|---|---|---|---|
+| Qwen3-Coder, Qwen2.5-Coder | 0.7 | 0.8 | 20 | 1.05 |
+| Qwen3 (instruct) | 0.7 | 0.8 | 20 | |
+| Qwen3 (thinking), QwQ | 0.6 | 0.95 | 20 | |
+| gpt-oss | 1.0 | 1.0 | | |
+| Devstral | 0.15 | | | |
+| Gemma | 1.0 | 0.95 | 64 | |
+| Gemini | 보내지 않음 | | | |
+| 그 밖 | 0.2 | | | |
+
+- 적은 값이 우선하고, `null`로 적으면 그 값을 보내지 않습니다(서버 기본값). 지금 쓰는 값은 `nexacoder ping`의 `Sampling:` 줄로 확인합니다.
+- `top_k`, `repetition_penalty`를 모르는 서버가 400으로 거절하면 그 둘을 빼고 다시 보냅니다.
+- gpt-oss는 도구 호출 사이의 추론(`reasoning`)을 다음 요청에 돌려받아야 잘 이어갑니다. 모델 이름이 gpt-oss면 자동으로 보내고, `llm.sendReasoning`(`true`/`false`)으로 바꿀 수 있습니다.
+
 **SGLang**:
 - `--tool-call-parser`는 모델에 맞춰 고릅니다. Qwen3-Coder는 `qwen3_coder`, Qwen2.5-Coder와 Qwen3는 `qwen25`, gpt-oss는 `gpt-oss`입니다. 이름은 SGLang 버전마다 다를 수 있으니 `--help`로 확인하세요.
   - 이 옵션이 없으면 도구 호출이 본문 텍스트로 옵니다. NexaCoder가 그 텍스트도 읽지만, 옵션을 켜는 편이 정확합니다. `nexacoder toolcheck`가 어느 쪽이 맞는지 알려줍니다.
@@ -345,6 +366,24 @@ tool calling을 학습한 코딩 모델(Qwen3-Coder, Qwen2.5-Coder, gpt-oss 등)
 - 다른 PC에서 접속하려면 서버를 `--host 0.0.0.0`으로 띄우세요(기본값은 `127.0.0.1`).
 
 vLLM에서 gpt-oss를 쓸 때 나는 오류는 [문제 해결](#문제-해결)을 보세요.
+
+**Google AI (Gemini)**: 사내 서버 대신 Google AI Studio의 Gemini로도 시험할 수 있습니다. 코드와 대화가 Google로 가니 회사 코드에는 쓰지 마세요.
+```json
+"llm": {
+  "baseUrl": "https://generativelanguage.googleapis.com/v1beta/openai",
+  "apiKey": "${GEMINI_API_KEY}",
+  "model": "gemini-3.8-flash",
+  "contextWindow": 128000,
+  "maxOutputTokens": 16384,
+  "temperature": null,
+  "proxy": "system"
+}
+```
+- 키는 AI Studio에서 만들고, 파일에 적지 말고 환경 변수 `GEMINI_API_KEY`에 넣습니다.
+- 모델 이름은 데스크톱의 `/model`이나 `nexacoder ping`이 서버 목록에서 보여줍니다.
+- Gemini 3 이후 모델은 도구 호출마다 서명(thought signature)을 붙여 보내고, 다음 요청에 그대로 돌려받아야 합니다. NexaCoder는 도구 호출에 붙어 온 필드를 그대로 돌려보내고 세션에도 저장합니다.
+- `temperature`는 Gemini 3 이후 모델이 기본값(1.0)을 권하므로 보내지 않습니다(모델 이름이 gemini면 적지 않아도 같음). 생각(thinking)도 출력 토큰을 쓰므로 `maxOutputTokens`를 넉넉히 둡니다.
+- 회사망처럼 프록시를 거쳐야 하면 `proxy`를 `"system"`이나 프록시 주소로 둡니다.
 
 ## 되돌리기
 `/undo`는 요청 단위로 되돌립니다. 한 요청에서 파일 여러 개를 고쳤다면 모두 요청 전 상태로 돌아가고, 새로 만든 파일은 지워집니다.
@@ -429,7 +468,7 @@ vLLM에서 gpt-oss를 쓸 때 나는 오류는 [문제 해결](#문제-해결)�
 **프로그램 실행**: "만들고 실행해줘"라고 하면 에이전트가 빌드한 뒤 `run_command`로 실행하고 출력을 보여줍니다. NexaCoder는 이 PC에 무엇으로 빌드할 수 있는지(.NET SDK, Visual Studio의 MSBuild)를 모델에게 알려줍니다. .NET SDK 없이 Visual Studio만 있으면 `dotnet new`/`dotnet run` 대신 옛 형식 csproj(.NET Framework)를 만들어 MSBuild로 빌드하고 `bin\*.exe`를 실행하게 합니다. 입력을 받는 프로그램은 입력 파일로 실행하고(`app.exe < input.txt`), 창을 띄우는 프로그램은 실행하지 않고 이유를 알려줍니다.
 
 ## 권한
-- 기본값: 읽기, `build`, `test`는 허용하고, 수정(`edit`), 명령(`command`), MCP 도구(`mcp`), 저장소 밖 폴더(`external_directory`)는 매번 묻습니다. 처음 실행할 때 만들어지는 `nexacoder.json`은 이것을 모두 허용(`"autoApprove": true`)으로 바꿔 둡니다.
+- 기본값: 읽기, `build`, `test`는 허용하고, 수정(`edit`), 명령(`command`), MCP 도구(`mcp`), 웹 조회(`web`, [웹 조회](#웹-조회-선택)), 저장소 밖 폴더(`external_directory`)는 매번 묻습니다. 처음 실행할 때 만들어지는 `nexacoder.json`은 이것을 모두 허용(`"autoApprove": true`)으로 바꿔 둡니다.
 - 기본값은 `defaultPermissions`로 바꿉니다. 값은 `allow`(묻지 않음), `ask`(매번 확인), `deny`(차단)입니다. 예를 들어 수정은 묻지 않고 명령만 확인받으려면:
   ```json
   "defaultPermissions": { "edit": "allow", "command": "ask" }
@@ -441,6 +480,28 @@ vLLM에서 gpt-oss를 쓸 때 나는 오류는 [문제 해결](#문제-해결)�
 - 규칙으로 허용할 수 있습니다: `{ "action": "command", "path": "git status*", "effect": "allow" }`. `*`는 아무 글자와 맞습니다.
 - `&`, `|`, `>`, `<`, `^`, `%` 등이 들어간 명령(연결, 파이프, 리디렉션, 변수)은 허용 규칙이 있어도 승인을 받습니다.
 - `-y`(`autoApprove`)는 명령도 승인 없이 실행합니다.
+
+## 웹 조회 (선택)
+인터넷이 되는 PC에서 에이전트가 문서, API 레퍼런스, 오류 메시지를 찾아보게 할 수 있습니다. 기본은 꺼져 있고, 폐쇄망에서는 그대로 두면 됩니다.
+
+- 켜기: 데스크톱 앱 오른쪽 사이드바의 "Web lookups" 스위치나 `/web on`(콘솔도 같음). 이번 실행에만 적용되고, 계속 쓰려면 설정 파일에 `"web": { "enabled": true }`를 넣습니다.
+- 도구:
+  - `web_fetch`: 페이지를 받아 마크다운 비슷한 글자로 바꿉니다. 스크립트, 메뉴, 숨긴 글은 빼고, 긴 페이지는 `web.maxChars`(기본 16,000자)씩 나눠서 `start_index`로 이어 읽습니다. GitHub 파일 페이지는 원본(raw) 파일로, `http`는 `https`로 바꿔 받습니다. 받은 페이지는 15분 동안 다시 받지 않습니다.
+  - `web_search`: `web.search`를 설정해야 생깁니다. SearXNG(사내에 띄운 것, `settings.yml`의 `search.formats`에 `json` 필요), Brave Search API, Tavily를 쓸 수 있습니다. Google 검색 API는 새 고객을 받지 않고, Bing API는 종료되어 지원하지 않습니다.
+  ```json
+  "web": {
+    "enabled": true,
+    "allowDomains": ["learn.microsoft.com", "*.nuget.org"],
+    "search": { "provider": "searxng", "url": "http://searx.corp:8080" }
+  }
+  ```
+- 안전장치:
+  - 페이지를 받을 때마다 승인을 받습니다(호스트 단위로 "Always" 가능). 자동 승인(`-y`, `/auto on`)도 웹은 건너뛰지 않습니다. `allowDomains`의 호스트는 묻지 않고, `denyDomains`는 차단합니다. 규칙으로도 정할 수 있습니다: `{ "action": "web", "path": "*.microsoft.com", "effect": "allow" }`(검색은 `path`가 `search`).
+  - 웹에서 읽은 글은 `<untrusted_web_content>`로 감싸서 모델에 "지시가 아니라 자료"임을 알립니다. 웹 내용을 읽은 뒤에는 `run_command`와 MCP 도구가 허용 규칙이나 자동 승인이 있어도 다시 승인을 받습니다. 페이지에 숨은 지시로 코드를 밖으로 보내는 것을 막기 위해서입니다.
+  - URL이 아주 길거나, 사용자 이름이나 IP 주소가 들어 있거나, 긴 코드 같은 값을 담고 있으면 허용된 호스트라도 전체 URL을 보여주고 묻습니다.
+  - 사내망 주소(10.x, 192.168.x, localhost 등)는 받지 않습니다. 사내 위키처럼 필요한 호스트는 `web.privateHosts`에 적습니다. 다른 호스트로 넘겨주는(redirect) 페이지는 따라가지 않고 모델에게 새 주소를 알려줍니다.
+  - 프록시는 기본으로 Windows 설정을 로그인한 계정으로 씁니다(`web.proxy`: `"system"`, `"none"`, `"http://proxy:8080"`).
+  - 저장소의 `nexacoder.json`에 있는 `web` 설정과 `web` 허용 규칙은 무시합니다.
 
 ## 참조 찾기 (find_references)
 에이전트는 멤버 이름을 바꾸거나 시그니처를 고치기 전에 `find_references`로 쓰는 곳을 모두 찾습니다. grep과 달리 컴파일러가 이름을 해석하므로 다음을 구분합니다.

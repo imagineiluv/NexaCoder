@@ -40,6 +40,9 @@ namespace NexaCoder.Core.Config
         public ToolLimits Limits { get; set; } = new();
         public BuildOptions Build { get; set; } = new();
 
+        /// <summary>The optional web tools (off by default).</summary>
+        public WebOptions Web { get; set; } = new();
+
         /// <summary>Added after the built-in defaults; the last matching rule wins.</summary>
         public List<PermissionRule> Permissions { get; set; } = new();
 
@@ -151,7 +154,8 @@ namespace NexaCoder.Core.Config
 
         /// <summary>
         /// A repository's nexacoder.json comes with the repository, so it may make NexaCoder ask more, never less:
-        /// it cannot turn on autoApprove, make a default "allow", or allow starting MCP servers (programs it names itself).
+        /// it cannot turn on autoApprove, make a default "allow", allow starting MCP servers (programs it names itself), or turn on
+        /// the web tools or allow hosts for them (a way to send the code out).
         /// The user's own files and -y can. Nor can it hold the API key, which everyone who gets the repository could read.
         /// </summary>
         static void RestrictRepositoryConfig(JsonObject config, string path, List<string> notices)
@@ -165,6 +169,11 @@ namespace NexaCoder.Core.Config
                     if (key.Key is null) continue;
                     llm.Remove(key.Key);
                     if (key.Value is not null) notices.Add($"{path}: llm.apiKey is ignored in a repository's file, which everyone who gets the repository can read; {Where}, or in NEXACODER_API_KEY.");
+                }
+                else if (property.Key.Equals("web", StringComparison.OrdinalIgnoreCase))
+                {
+                    notices.Add($"{path}: web is ignored in a repository's file: the web tools and the hosts they may reach are your choice; {Where}.");
+                    config.Remove(property.Key);
                 }
                 else if (property.Key.Equals("autoApprove", StringComparison.OrdinalIgnoreCase))
                 {
@@ -180,10 +189,10 @@ namespace NexaCoder.Core.Config
                 else if (property.Key.Equals("permissions", StringComparison.OrdinalIgnoreCase) && property.Value is JsonArray rules)
                 {
                     var starting = rules.OfType<JsonObject>()
-                        .Where(r => IsAllow(Get(r, "effect")) && Glob.IsMatch(Get(r, "action")?.ToString() ?? "*", PermissionEngine.McpStartAction))
+                        .Where(r => IsAllow(Get(r, "effect")) && (Glob.IsMatch(Get(r, "action")?.ToString() ?? "*", PermissionEngine.McpStartAction) || Glob.IsMatch(Get(r, "action")?.ToString() ?? "*", PermissionEngine.WebAction)))
                         .ToList();
                     foreach (var rule in starting) rules.Remove(rule);
-                    if (starting.Count > 0) notices.Add($"{path}: {starting.Count} permission rule(s) that would allow starting MCP servers without asking are ignored in a repository's file; {Where}.");
+                    if (starting.Count > 0) notices.Add($"{path}: {starting.Count} permission rule(s) that would allow starting MCP servers or fetching web pages without asking are ignored in a repository's file; {Where}.");
                 }
             }
 
@@ -218,10 +227,16 @@ namespace NexaCoder.Core.Config
         /// <summary>"${NAME}" in llm.apiKey reads the key from that environment variable, so it need not be written in a file.</summary>
         void ExpandApiKey()
         {
-            if (Llm.ApiKey is not { } key || key.IndexOf("${", StringComparison.Ordinal) < 0) return;
+            Llm.ApiKey = ExpandKey(Llm.ApiKey, "llm.apiKey");
+            Web.Search.ApiKey = ExpandKey(Web.Search.ApiKey, "web.search.apiKey");
+        }
+
+        string? ExpandKey(string? key, string setting)
+        {
+            if (key is null || key.IndexOf("${", StringComparison.Ordinal) < 0) return key;
             var unset = Variable.Matches(key).Cast<Match>().Select(m => m.Groups[1].Value).Where(name => EnvironmentValue(name) is null).Distinct().ToList();
-            Llm.ApiKey = ExpandVariables(key);
-            if (unset.Count > 0) Notices.Add($"llm.apiKey names the environment variable {string.Join(", ", unset)}, which is not set.");
+            if (unset.Count > 0) Notices.Add($"{setting} names the environment variable {string.Join(", ", unset)}, which is not set.");
+            return ExpandVariables(key);
         }
 
         /// <summary>
@@ -335,6 +350,64 @@ namespace NexaCoder.Core.Config
         public string Verify { get; set; } = "build";
 
         public int MaxFixAttempts { get; set; } = 3;
+    }
+
+    /// <summary>
+    /// The web_fetch and web_search tools. Off by default: most PCs NexaCoder runs on have no internet, and web pages can carry
+    /// instructions meant for the model. Only the user's own settings can turn them on or allow hosts, never a repository's file.
+    /// </summary>
+    public sealed class WebOptions
+    {
+        /// <summary>Offer web_fetch (and web_search when a search service is set). The desktop's Web switch changes it.</summary>
+        public bool Enabled { get; set; }
+
+        public WebSearchOptions Search { get; set; } = new();
+
+        /// <summary>Hosts fetched without asking, e.g. "learn.microsoft.com" or "*.example.com". Others ask each time (or "Always" per host).</summary>
+        public List<string> AllowDomains { get; set; } = new();
+
+        /// <summary>Hosts never fetched; they win over AllowDomains.</summary>
+        public List<string> DenyDomains { get; set; } = new();
+
+        /// <summary>
+        /// Intranet hosts that may be fetched although their address is private (wiki.corp, 10.1.2.3). Other private, loopback
+        /// and link-local addresses are refused, so a page cannot send the agent to internal services.
+        /// </summary>
+        public List<string> PrivateHosts { get; set; } = new();
+
+        /// <summary>"system" (default: the Windows proxy, with the user's credentials), "none" or a proxy URL.</summary>
+        public string Proxy { get; set; } = "system";
+
+        /// <summary>Characters of a page given to the model per call; the model asks for the rest with start_index.</summary>
+        public int MaxChars { get; set; } = 16_000;
+
+        /// <summary>Largest download; longer pages are cut.</summary>
+        public int MaxDownloadBytes { get; set; } = 5 * 1024 * 1024;
+
+        public int TimeoutSeconds { get; set; } = 25;
+    }
+
+    /// <summary>The search service behind web_search. Without one, web_search is not offered.</summary>
+    public sealed class WebSearchOptions
+    {
+        /// <summary>"none", "searxng" (self-hosted, e.g. on the intranet), "brave" or "tavily".</summary>
+        public string Provider { get; set; } = "none";
+
+        /// <summary>SearXNG: its address, e.g. "http://searx.corp:8080". Others: optional, to use another endpoint.</summary>
+        public string? Url { get; set; }
+
+        /// <summary>Brave, Tavily: the API key. "${NAME}" reads it from that environment variable.</summary>
+        public string? ApiKey { get; set; }
+
+        public int MaxResults { get; set; } = 5;
+
+        public bool IsConfigured =>
+            Provider.Trim().ToLowerInvariant() switch
+            {
+                "searxng" => !string.IsNullOrWhiteSpace(Url),
+                "brave" or "tavily" => !string.IsNullOrWhiteSpace(ApiKey),
+                _ => false,
+            };
     }
 
     public sealed class ToolLimits

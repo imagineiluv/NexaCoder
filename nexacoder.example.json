@@ -16,13 +16,22 @@
     "model": "local",               // Ollama / LM Studio / vLLM / SGLang: the served model name (nexacoder ping lists it)
     "contextWindow": 32768,         // must match the server (llama-server -c, OLLAMA_CONTEXT_LENGTH, vLLM --max-model-len, SGLang --context-length)
     "maxOutputTokens": 4096,        // the longest reply; a reasoning model's thinking (gpt-oss) counts too
-    "temperature": 0.2,             // null = server default
+    // Sampling. Left out: the values the model's makers recommend, by model name (Qwen3-Coder: temperature 0.7, top_p 0.8,
+    // top_k 20, repetition_penalty 1.05; Qwen3: 0.6 / 0.95 / 20; gpt-oss: 1.0 / 1.0; Gemma: 1.0 / 0.95 / 64; Devstral: 0.15;
+    // Gemini: the server's), otherwise temperature 0.2. Set one to override it, null to leave it out of requests.
+    // 'nexacoder ping' shows what is sent. top_k and repetition_penalty are not OpenAI fields (vLLM, SGLang; llama.cpp
+    // takes top_k, and its repeat_penalty through extraBody).
+    // "temperature": 0.2,
+    // "topP": null,
+    // "topK": null,
+    // "repetitionPenalty": null,
     "toolMode": "native",           // "native" (tools field) or "text" (<tool_call> blocks in the prompt)
     "streamUsage": true,            // request token usage in the stream (stream_options.include_usage)
     "parallelToolCalls": null,      // true/false sends parallel_tool_calls; null leaves it out
     "proxy": "none",                // "none", "system" or a proxy URL such as "http://proxy.local:3128"
     "idleTimeoutSeconds": 300,      // give up when the server sends nothing for this long
-    "sendReasoning": false,         // send earlier reasoning back as reasoning_content
+    "sendReasoning": null,          // send the model's reasoning back with its tool calls, within one request. null = for
+                                    // gpt-oss, which needs it between tool calls; false = never
     "reasoningEffort": null,        // "low", "medium" or "high", sent as reasoning_effort (gpt-oss on vLLM or SGLang). Lower thinks
                                     // less and leaves more of maxOutputTokens for the answer; null leaves it out
     "harmonyStopTokens": null,      // gpt-oss: send its end tokens as stop_token_ids (vLLM, SGLang). null = when the model name
@@ -90,6 +99,27 @@
     //   "headers": { "Authorization": "Bearer ${DOCS_TOKEN}" }
     // }
   },
+  // Web lookups: web_fetch (read a page) and web_search (needs "search"). Off by default; on a PC without internet leave it off.
+  // The desktop's "Web lookups" switch and /web on|off change "enabled" for the running session. Each page asks first, even
+  // with autoApprove, unless its host is in allowDomains or you answered Always for it. After the agent has read web content,
+  // commands and MCP calls ask again, even if they are allowed. Ignored in a repository's nexacoder.json.
+  "web": {
+    "enabled": false,
+    "allowDomains": [],             // fetched without asking, e.g. ["learn.microsoft.com", "*.nuget.org"]
+    "denyDomains": [],              // never fetched
+    "privateHosts": [],             // intranet hosts web_fetch may reach (others on the local network are refused), e.g. ["wiki.corp"]
+    "proxy": "system",              // "system" (Windows proxy settings, signed in as you), "none", or a URL like "http://proxy:8080"
+    "maxChars": 16000,              // characters of a page per call; the model reads on with start_index
+    "maxDownloadBytes": 5242880,    // larger pages are cut
+    "timeoutSeconds": 25,
+    "search": {
+      "provider": "none",           // "searxng" (url of your SearXNG; settings.yml must list json under search.formats),
+                                    // "brave" or "tavily" (apiKey)
+      "url": null,
+      "apiKey": null,               // ${NAME} reads the environment variable NAME, e.g. "${BRAVE_API_KEY}"
+      "maxResults": 5
+    }
+  },
   // Skip every approval prompt: edits, commands, MCP calls and starting repository MCP servers (deny rules still apply). Same as --yes.
   // Ignored in a repository's nexacoder.json, which can only make NexaCoder ask more.
   "autoApprove": false,
@@ -101,15 +131,17 @@
     "edit": "ask",
     "command": "ask",
     "mcp": "ask",
+    "web": "ask",
     "external_directory": "ask",
     "build": "allow",
     "test": "allow"
   },
   // Added after the default rules; the last matching rule wins. In a repository's nexacoder.json, rules that would
   // allow mcp_start are ignored.
-  // Actions: read, edit, external_directory, build, test, command, mcp (path: server/tool), mcp_start (path: server).
+  // Actions: read, edit, external_directory, build, test, command, mcp (path: server/tool), mcp_start (path: server),
+  //          web (path: host, or "search").
   // Built-in: read allow; read .env / *.pem / *.key / *.pfx / *.p12 ask; edit ask; edit .git/** deny;
-  //           external_directory ask; build allow; test allow; command ask; mcp ask; mcp_start ask.
+  //           external_directory ask; build allow; test allow; command ask; mcp ask; mcp_start ask; web ask.
   // For "command", path is the command line and * matches any text. Commands with & | < > ^ % always ask.
   "permissions": [
     // { "action": "edit", "path": "src/**", "effect": "allow" },

@@ -437,6 +437,18 @@ namespace NexaCoder.Cli
                 case "/mcp":
                     McpCommands.PrintStatus(app.Mcp, ui);
                     break;
+                case "/web":
+                    app.Config.Web.Enabled = argument.Trim().ToLowerInvariant() switch
+                    {
+                        "on" => true,
+                        "off" => false,
+                        _ => !app.Config.Web.Enabled,
+                    };
+                    ui.WriteLine(app.Config.Web.Enabled
+                        ? "Web on: web_fetch" + (app.Config.Web.Search.IsConfigured ? " and web_search" : " (web_search needs web.search in the settings)") +
+                          ". Each page asks first; after web content is read, commands ask again."
+                        : "Web off: the agent has no web tools.", ConsoleColor.DarkGray);
+                    break;
                 case "/permissions":
                     RunPermissions(app, ui, argument);
                     break;
@@ -470,6 +482,7 @@ namespace NexaCoder.Cli
                         "/status        session, mode, context use, files\n" +
                         "/mcp           MCP servers and their tools\n" +
                         "/permissions   what runs without asking; /permissions <action> <allow|ask|deny> changes it\n" +
+                        "/web [on|off]  let the agent fetch web pages and search (web.search); off by default\n" +
                         "/exit          quit (the session stays saved: nexacoder -c continues it)",
                         ConsoleColor.DarkGray);
                     break;
@@ -756,7 +769,7 @@ namespace NexaCoder.Cli
     // Must match the server's real context size (llama-server -c, OLLAMA_CONTEXT_LENGTH, vLLM --max-model-len, SGLang --context-length).
     ""contextWindow"": 32768,
     ""maxOutputTokens"": 4096,
-    ""temperature"": 0.2,
+    // temperature, topP, topK, repetitionPenalty: left out, the values recommended for the model (Qwen3, gpt-oss, ...) are sent.
     // ""native"" uses the tool_calls API; ""text"" asks the model for <tool_call> blocks (see: nexacoder toolcheck).
     ""toolMode"": ""native"",
     ""proxy"": ""none""

@@ -262,7 +262,13 @@ namespace NexaCoder.Core.Agent
             if (m.ToolCalls is { Count: > 0 })
             {
                 var calls = new JsonArray();
-                foreach (var c in m.ToolCalls) calls.Add(new JsonObject { ["id"] = c.Id, ["name"] = c.Name, ["arguments"] = c.Arguments });
+                foreach (var c in m.ToolCalls)
+                {
+                    var call = new JsonObject { ["id"] = c.Id, ["name"] = c.Name, ["arguments"] = c.Arguments };
+                    if (c.Extra is not null) call["extra"] = c.Extra.DeepClone();
+                    calls.Add(call);
+                }
+
                 o["toolCalls"] = calls;
                 if (m.TextToolCalls) o["textToolCalls"] = true;
             }
@@ -278,7 +284,9 @@ namespace NexaCoder.Core.Agent
                 calls = new List<ToolCall>();
                 foreach (var node in array)
                 {
-                    if (node is JsonObject c) calls.Add(new ToolCall((string?)c["id"] ?? ToolCallIds.New(), (string?)c["name"] ?? "", (string?)c["arguments"] ?? "{}"));
+                    if (node is not JsonObject c) continue;
+                    var extra = c["extra"] is JsonObject e ? (JsonObject)e.DeepClone() : null;
+                    calls.Add(new ToolCall((string?)c["id"] ?? ToolCallIds.New(), (string?)c["name"] ?? "", (string?)c["arguments"] ?? "{}", extra));
                 }
             }
 

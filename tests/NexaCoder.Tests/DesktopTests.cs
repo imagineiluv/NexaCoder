@@ -75,6 +75,34 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public void A_table_has_a_header_aligned_columns_and_rows()
+        {
+            var block = MarkdownParser.Parse(
+                "Stop reasons:\n\n| Value | Line | When |\n| :--- | ---: | :---: |\n| **Completed** | `A.cs:194` | no tool call, check passed |\n" +
+                "| | `A.cs:156` | `a \\| b` or <br> two lines |\n| Error | 147\n").Last();
+
+            var table = MarkdownParser.ParseTable(block.Text);
+
+            Assert.NotNull(table);
+            Assert.Equal(new[] { "Value", "Line", "When" }, table!.Header);
+            Assert.Equal(new[] { MdAlign.Left, MdAlign.Right, MdAlign.Center }, table.Align);
+            Assert.Collection(table.Rows,
+                r => Assert.Equal(new[] { "**Completed**", "`A.cs:194`", "no tool call, check passed" }, r),
+                r => Assert.Equal(new[] { "", "`A.cs:156`", "`a | b` or \n two lines" }, r),
+                r => Assert.Equal(new[] { "Error", "147", "" }, r));
+        }
+
+        [Theory]
+        [InlineData("| a | b |", false)]
+        [InlineData("| a | b |\n| not | a separator |", false)]
+        [InlineData("| a | b |\n| -", true)] // the separator still streaming in
+        public void Lines_that_are_not_a_table_show_as_written(string text, bool table)
+        {
+            Assert.Equal(MdBlockKind.Table, Assert.Single(MarkdownParser.Parse(text)).Kind);
+            Assert.Equal(table, MarkdownParser.ParseTable(text) is not null);
+        }
+
+        [Fact]
         public void A_longer_fence_holds_a_shorter_one()
         {
             var blocks = MarkdownParser.Parse("````markdown\n```csharp\nvar x = 1;\n```\n````\nAfter");
@@ -207,11 +235,70 @@ namespace NexaCoder.Tests
                 i => Assert.True(Assert.IsType<UserItem>(i).IsPlan),
                 i => Assert.Equal("thinking", Assert.IsType<ReasoningItem>(i).Text),
                 i => Assert.Equal("Hello", Assert.IsType<AssistantItem>(i).Text),
-                i => Assert.Equal("1: line  (+1 lines)", Assert.IsType<ToolItem>(i).ResultHint),
+                i => Assert.Equal("1: line  (+1 lines)", OnlyTool(i).ResultHint),
                 i => Assert.Equal("Done", Assert.IsType<AssistantItem>(i).Text),
-                i => Assert.True(Assert.IsType<ToolItem>(i).IsError));
+                i => Assert.True(OnlyTool(i).IsError));
             Assert.False(((ReasoningItem)feed.Items[1]).IsStreaming);
-            Assert.DoesNotContain(feed.Items.OfType<ToolItem>(), t => t.IsRunning);
+            Assert.DoesNotContain(feed.Items.OfType<StepsItem>().SelectMany(s => s.Steps).OfType<ToolItem>(), t => t.IsRunning);
+        }
+
+        /// <summary>The single tool call folded into <paramref name="item"/>.</summary>
+        static ToolItem OnlyTool(ChatItem item) => Assert.IsType<ToolItem>(Assert.Single(Assert.IsType<StepsItem>(item).Steps));
+
+        [Fact]
+        public void Steps_fold_into_one_line_that_says_what_runs()
+        {
+            var feed = new ChatFeed();
+            feed.AddUser("analyze", isPlan: false);
+            feed.AppendReasoning("plan");
+            feed.EndStreaming();
+            feed.AddTool("c1", "read", "read src/A.cs");
+
+            var steps = Assert.IsType<StepsItem>(feed.Items[1]);
+            Assert.Equal("▸ 1 tool call · read src/A.cs", steps.Header);
+            Assert.True(steps.IsRunning);
+            Assert.False(steps.IsExpanded);
+
+            // Between calls the model works on the next step: the line does not look finished.
+            feed.CompleteTool("c1", "read", "1: class A", isError: false, null);
+            Assert.Equal("▸ 1 tool call · thinking...", steps.Header);
+            Assert.True(steps.IsActive);
+            feed.AppendReasoning("next");
+            feed.AddTool("c2", "grep", "grep Foo");
+            feed.AddTool("c3", "search", "grep Bar");
+            feed.CompleteTool("c2", "grep", "src/A.cs:1: Foo", isError: false, null);
+            Assert.Equal("▸ 3 tool calls · grep Bar", steps.Header);
+            feed.CompleteTool("c3", "search", "ERROR: bad pattern", isError: true, null);
+            steps.ToggleCommand.Execute(null);
+            Assert.Equal("▾ 3 tool calls · thinking...", steps.Header);
+
+            // A notice or an answer stays outside, and ends the steps: the next call starts new ones.
+            feed.AddNotice("Automatic check skipped.");
+            Assert.Equal("▾ 3 tool calls: grep ×2, read · 1 failed", steps.Header);
+            Assert.True(steps.HasErrors);
+            Assert.False(steps.IsActive);
+            Assert.Collection(steps.Steps,
+                i => Assert.Equal("plan", Assert.IsType<ReasoningItem>(i).Text),
+                i => Assert.Equal("c1", Assert.IsType<ToolItem>(i).Id),
+                i => Assert.Equal("next", Assert.IsType<ReasoningItem>(i).Text),
+                i => Assert.Equal("c2", Assert.IsType<ToolItem>(i).Id),
+                i => Assert.Equal("c3", Assert.IsType<ToolItem>(i).Id));
+
+            feed.AddTool("c4", "build", "build");
+            feed.AppendText("All done.");
+            Assert.Collection(feed.Items,
+                i => Assert.IsType<UserItem>(i),
+                i => Assert.Same(steps, i),
+                i => Assert.IsType<NoticeItem>(i),
+                i => Assert.Equal("c4", OnlyTool(i).Id),
+                i => Assert.Equal("All done.", Assert.IsType<AssistantItem>(i).Text));
+
+            // A task that ends with a tool call (stopped, or an error) closes its steps too.
+            feed.AddTool("c5", "run_command", "$ dotnet build");
+            var last = Assert.IsType<StepsItem>(feed.Items[5]);
+            feed.EndRun();
+            Assert.False(last.IsActive);
+            Assert.Equal("▸ 1 tool call: $ dotnet build", last.Header);
         }
 
         [Fact]
@@ -234,10 +321,12 @@ namespace NexaCoder.Tests
             Assert.Collection(feed.Items,
                 i => Assert.IsType<NoticeItem>(i),
                 i => Assert.Equal("explain A", Assert.IsType<UserItem>(i).Text),
-                i => Assert.Equal("look first", Assert.IsType<ReasoningItem>(i).Text),
                 i =>
                 {
-                    var tool = Assert.IsType<ToolItem>(i);
+                    var steps = Assert.IsType<StepsItem>(i);
+                    Assert.Equal("▸ 1 tool call: read read", steps.Header);
+                    Assert.Equal("look first", Assert.IsType<ReasoningItem>(steps.Steps[0]).Text);
+                    var tool = Assert.IsType<ToolItem>(steps.Steps[1]);
                     Assert.Equal("read read", tool.Summary);
                     Assert.Equal("1: class A {}", tool.Output);
                     Assert.False(tool.IsRunning);
@@ -269,7 +358,7 @@ namespace NexaCoder.Tests
             Assert.Collection(feed.Items,
                 i => Assert.Equal("plan", Assert.IsType<ReasoningItem>(i).Text),
                 i => Assert.Equal("Looking.", Assert.IsType<AssistantItem>(i).Text),
-                i => Assert.Equal("src/A.cs:1: Foo", Assert.IsType<ToolItem>(i).Output),
+                i => Assert.Equal("src/A.cs:1: Foo", OnlyTool(i).Output),
                 i => Assert.Equal("Found it.", Assert.IsType<AssistantItem>(i).Text),
                 i => Assert.Equal(NoticeLevel.Error, Assert.IsType<NoticeItem>(i).Level));
         }
@@ -289,7 +378,7 @@ namespace NexaCoder.Tests
             observer.OnToolResult(call, ToolResult.Ok("edited"));
             await Task.Yield();
 
-            var tool = Assert.IsType<ToolItem>(Assert.Single(feed.Items));
+            var tool = OnlyTool(Assert.Single(feed.Items));
             Assert.True(tool.HasDiff);
             var added = Assert.Single(tool.Diff, r => r.Kind == DiffLineKind.Added);
             Assert.Equal(("    int x;", "3"), (added.Text, added.NewNumber));

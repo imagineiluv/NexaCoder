@@ -1,5 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
+using System.ComponentModel;
 using System.Linq;
 using System.Text;
 using System.Windows.Input;
@@ -272,6 +274,93 @@ namespace NexaCoder.Desktop.ViewModels
             "build" or "test" => "⚙",
             _ => "◇",
         };
+    }
+
+    /// <summary>
+    /// The steps between two pieces of text: tool calls and the reasoning between them, folded into one line that says
+    /// what runs now, or what ran. A click shows each step. Answers, approvals and notices stay outside it.
+    /// </summary>
+    public sealed class StepsItem : ChatItem
+    {
+        bool _isExpanded;
+        bool _isOpen = true;
+
+        public StepsItem() => ToggleCommand = new RelayCommand(() => IsExpanded = !IsExpanded);
+
+        public ObservableCollection<ChatItem> Steps { get; } = new();
+
+        public ICommand ToggleCommand { get; }
+
+        public bool IsExpanded
+        {
+            get => _isExpanded;
+            set
+            {
+                if (Set(ref _isExpanded, value)) OnPropertyChanged(nameof(Header));
+            }
+        }
+
+        /// <summary>More steps may follow: the task goes on and nothing else was shown since. Between calls the model works on the next one.</summary>
+        public bool IsOpen
+        {
+            get => _isOpen;
+            set
+            {
+                if (Set(ref _isOpen, value)) Changed();
+            }
+        }
+
+        public bool IsRunning => Tools.Any(t => t.IsRunning);
+
+        /// <summary>A tool runs, or the model works on the next step.</summary>
+        public bool IsActive => IsOpen || IsRunning;
+
+        public bool HasErrors => Tools.Any(t => t.IsError);
+
+        IEnumerable<ToolItem> Tools => Steps.OfType<ToolItem>();
+
+        /// <summary>
+        /// "▸ 3 tool calls · read src/A.cs" while that runs, "· thinking..." while the model works on the next step;
+        /// then "▸ 3 tool calls: grep ×2, read · 1 failed".
+        /// </summary>
+        public string Header
+        {
+            get
+            {
+                var tools = Tools.ToList();
+                var head = (IsExpanded ? "▾ " : "▸ ") + tools.Count + (tools.Count == 1 ? " tool call" : " tool calls");
+                if (tools.LastOrDefault(t => t.IsRunning) is { } running) return head + " · " + running.Summary;
+                if (IsOpen) return head + " · thinking...";
+
+                var done = tools.Count == 1
+                    ? tools[0].Summary
+                    : string.Join(", ", tools.GroupBy(t => ToolRegistry.CanonicalName(t.Name))
+                        .OrderByDescending(g => g.Count())
+                        .Select(g => g.Count() == 1 ? g.Key : $"{g.Key} ×{g.Count()}"));
+                int failed = tools.Count(t => t.IsError);
+                return head + ": " + done + (failed > 0 ? $" · {failed} failed" : "");
+            }
+        }
+
+        public void Add(ChatItem step)
+        {
+            Steps.Add(step);
+            step.PropertyChanged += OnStepChanged;
+            Changed();
+        }
+
+        void OnStepChanged(object? sender, PropertyChangedEventArgs e)
+        {
+            if (e.PropertyName is nameof(ToolItem.IsRunning) or nameof(ToolItem.IsError)) Changed();
+        }
+
+        void Changed()
+        {
+            OnPropertyChanged(nameof(IsRunning));
+            OnPropertyChanged(nameof(IsActive));
+            OnPropertyChanged(nameof(HasErrors));
+            OnPropertyChanged(nameof(Header));
+        }
     }
 
     public enum NoticeLevel

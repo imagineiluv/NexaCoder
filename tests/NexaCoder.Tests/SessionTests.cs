@@ -2,6 +2,7 @@
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using NexaCoder.Cli;
@@ -37,7 +38,8 @@ namespace NexaCoder.Tests
             session.AddUsage(new TokenUsage(1200, 80));
             session.History.Add(ChatMessage.User(Compactor.SummaryHeader + "\n- earlier work", MessageKind.Summary));
             session.History.Add(ChatMessage.User("Calc.Add 이름을 Sum으로 바꿔줘"));
-            session.History.Add(ChatMessage.Assistant("Reading it.", new[] { Call("c1") }, reasoning: "need the file", textToolCalls: true, rawContent: "Reading it.<tool_call>...</tool_call>"));
+            var signed = Call("c1") with { Extra = new JsonObject { ["extra_content"] = new JsonObject { ["google"] = new JsonObject { ["thought_signature"] = "sig" } } } };
+            session.History.Add(ChatMessage.Assistant("Reading it.", new[] { signed }, reasoning: "need the file", textToolCalls: true, rawContent: "Reading it.<tool_call>...</tool_call>"));
             session.History.Add(new ChatMessage { Role = Roles.Tool, ToolCallId = "c1", ToolName = "read", Content = ContextPruner.PrunedMarker, Pruned = true });
             session.History.Add(ChatMessage.User("[note] undone", MessageKind.Note));
             session.History.Add(ChatMessage.Assistant("Done."));
@@ -68,6 +70,7 @@ namespace NexaCoder.Tests
             Assert.Equal(session.History.Select(m => (m.Role, m.Content, m.Kind)), loaded.History.Select(m => (m.Role, m.Content, m.Kind)));
             var assistant = loaded.History[2];
             Assert.Equal("c1", Assert.Single(assistant.ToolCalls!).Id);
+            Assert.Equal("sig", (string?)assistant.ToolCalls![0].Extra!["extra_content"]!["google"]!["thought_signature"]);
             Assert.True(assistant.TextToolCalls);
             Assert.Equal("need the file", assistant.Reasoning);
             Assert.StartsWith("Reading it.<tool_call>", assistant.RawContent);

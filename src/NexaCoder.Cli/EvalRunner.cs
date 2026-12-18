@@ -78,6 +78,7 @@ namespace NexaCoder.Cli
             var before = EvalGrader.Snapshot(work);
 
             var taskConfig = JsonSerializer.Deserialize<NexaConfig>(JsonSerializer.Serialize(config, NexaConfig.JsonOptions), NexaConfig.JsonOptions)!;
+            taskConfig.Llm = config.Llm.Clone(); // keeps which sampling values were set and which follow the model
             if (task.MaxSteps is int maxSteps) taskConfig.Agent.MaxSteps = maxSteps;
             if (task.Verify is { } verify) taskConfig.Build.Verify = verify;
             taskConfig.Agent.Memory = false; // every run starts from the same copy: nothing should carry over

@@ -4,6 +4,7 @@ using System.Linq;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
+using NexaCoder.Core.Config;
 using NexaCoder.Core.Llm;
 using NexaCoder.Core.Tools;
 using Xunit;
@@ -144,6 +145,19 @@ namespace NexaCoder.Tests
             await client.CompleteAsync(new ChatRequest { Messages = new ChatMessage[] { ChatMessage.User("hi") } }, recorder, CancellationToken.None);
 
             Assert.Equal("a <toolbox> b <func", recorder.Text);
+        }
+
+        [Theory]
+        [InlineData("https://generativelanguage.googleapis.com/v1beta/openai", "gemini-2.5-flash")]
+        [InlineData("http://localhost:8000/v1", "models/gemini-2.5-flash")]
+        public async Task Googles_model_names_lose_their_models_prefix(string baseUrl, string expected)
+        {
+            var json = "{\"object\":\"list\",\"data\":[{\"id\":\"models/gemini-2.5-flash\",\"object\":\"model\"},{\"id\":\"qwen3\"}]}";
+            using var client = new OpenAiChatClient(new LlmOptions { BaseUrl = baseUrl }, new FakeHttpHandler(json, "application/json"));
+
+            var models = await client.ListModelsAsync(CancellationToken.None);
+
+            Assert.Equal(new[] { expected, "qwen3" }, models);
         }
 
         [Fact]
@@ -297,6 +311,29 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public async Task A_tool_calls_other_fields_such_as_geminis_signature_go_back_unchanged()
+        {
+            var body = Sse(
+                "{\"choices\":[{\"delta\":{\"role\":\"assistant\",\"tool_calls\":[{\"index\":0,\"id\":\"f1\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"a.cs\\\"}\"}," +
+                "\"extra_content\":{\"google\":{\"thought_signature\":\"SIG-A\"}}},{\"index\":1,\"id\":\"f2\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"b.cs\\\"}\"}}]}}]}",
+                "{\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}");
+            using var client = new OpenAiChatClient(new LlmOptions(), new FakeHttpHandler(body));
+
+            var response = await client.CompleteAsync(new ChatRequest { Messages = new ChatMessage[] { ChatMessage.User("hi") }, Tools = new ToolDefinition[] { ReadTool } }, null, CancellationToken.None);
+            var wire = OpenAiChatClient.SerializeMessages(
+                new List<ChatMessage> { ChatMessage.User("hi"), ChatMessage.Assistant("", response.ToolCalls), ChatMessage.Tool("f1", "read", "A"), ChatMessage.Tool("f2", "read", "B") },
+                textMode: false, sendReasoning: false);
+
+            Assert.Equal("SIG-A", (string?)response.ToolCalls[0].Extra!["extra_content"]!["google"]!["thought_signature"]);
+            Assert.Null(response.ToolCalls[1].Extra);
+            var calls = wire[1]!["tool_calls"]!.AsArray();
+            Assert.Equal("{\"google\":{\"thought_signature\":\"SIG-A\"}}", calls[0]!["extra_content"]!.ToJsonString());
+            Assert.Equal("f1", calls[0]!["id"]!.ToString());
+            Assert.Null(calls[1]!["extra_content"]);
+            Assert.Null(calls[0]!["index"]);
+        }
+
+        [Fact]
         public void Native_tool_calls_are_replayed_with_tool_messages()
         {
             var messages = new List<ChatMessage>
@@ -311,6 +348,113 @@ namespace NexaCoder.Tests
             Assert.Equal("id1", wire[1]!["tool_calls"]![0]!["id"]!.ToString());
             Assert.Equal("tool", wire[2]!["role"]!.ToString());
             Assert.Equal("id1", wire[2]!["tool_call_id"]!.ToString());
+        }
+
+        static async Task<JsonNode> SentBody(LlmOptions options)
+        {
+            var handler = new FakeHttpHandler(Sse("{\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}"));
+            using var client = new OpenAiChatClient(options, handler);
+            await client.CompleteAsync(new ChatRequest { Messages = new ChatMessage[] { ChatMessage.User("hi") } }, null, CancellationToken.None);
+            return JsonNode.Parse(handler.LastRequestBody!)!;
+        }
+
+        [Theory]
+        [InlineData("Qwen/Qwen3-Coder-30B-A3B-Instruct", 0.7, 0.8, 20, 1.05)]
+        [InlineData("qwen3-coder:30b", 0.7, 0.8, 20, 1.05)]
+        [InlineData("Qwen3-32B", 0.6, 0.95, 20, null)]
+        [InlineData("Qwen3-30B-A3B-Instruct-2507", 0.7, 0.8, 20, null)]
+        [InlineData("openai/gpt-oss-120b", 1.0, 1.0, null, null)]
+        [InlineData("local", 0.2, null, null, null)]
+        public async Task Sampling_follows_the_models_recommended_values(string model, double temperature, double? topP, int? topK, double? penalty)
+        {
+            var body = await SentBody(new LlmOptions { Model = model });
+
+            Assert.Equal(temperature, body["temperature"]!.GetValue<double>());
+            Assert.Equal(topP, body["top_p"]?.GetValue<double>());
+            Assert.Equal(topK, body["top_k"]?.GetValue<int>());
+            Assert.Equal(penalty, body["repetition_penalty"]?.GetValue<double>());
+        }
+
+        [Fact]
+        public async Task Sampling_values_from_the_settings_win_and_null_leaves_them_out()
+        {
+            var body = await SentBody(new LlmOptions { Model = "qwen3-coder", Temperature = 0.3, TopK = null });
+
+            Assert.Equal(0.3, body["temperature"]!.GetValue<double>());
+            Assert.Equal(0.8, body["top_p"]!.GetValue<double>());
+            Assert.Null(body["top_k"]);
+
+            var gemini = await SentBody(new LlmOptions { Model = "gemini-3.8-flash" });
+            Assert.Null(gemini["temperature"]);
+        }
+
+        [Fact]
+        public async Task Googles_endpoint_gets_only_openai_sampling_fields()
+        {
+            var body = await SentBody(new LlmOptions { BaseUrl = "https://generativelanguage.googleapis.com/v1beta/openai", Model = "gemma-4-26b-a4b-it" });
+
+            Assert.Equal(0.95, body["top_p"]!.GetValue<double>());
+            Assert.Null(body["top_k"]);
+        }
+
+        [Fact]
+        public void Settings_tell_a_value_left_out_from_one_set_to_the_default()
+        {
+            using var repo = new TempRepo();
+            var unset = NexaConfig.Load(repo.Root, repo.Write("a.json", "{ \"llm\": { \"model\": \"qwen3-coder\" } }"));
+            var set = NexaConfig.Load(repo.Root, repo.Write("b.json", "{ \"llm\": { \"model\": \"qwen3-coder\", \"temperature\": 0.2, \"topP\": null } }"));
+
+            Assert.Equal(0.7, unset.Llm.EffectiveSampling().Temperature);
+            Assert.Equal("Qwen3-Coder", unset.Llm.EffectiveSampling().Family);
+            Assert.Equal(0.2, set.Llm.EffectiveSampling().Temperature);
+            Assert.Null(set.Llm.EffectiveSampling().TopP);
+            Assert.Equal(20, set.Llm.EffectiveSampling().TopK);
+            Assert.Equal(0.7, unset.Llm.Clone().EffectiveSampling().Temperature);
+            Assert.Equal(0.2, set.Llm.Clone().EffectiveSampling().Temperature);
+        }
+
+        [Fact]
+        public async Task A_server_that_refuses_top_k_is_asked_again_without_it()
+        {
+            var handler = new SequenceHttpHandler(
+                (System.Net.HttpStatusCode.BadRequest, "{\"error\":{\"message\":\"Unrecognized request argument supplied: top_k\"}}"),
+                (System.Net.HttpStatusCode.OK, Sse("{\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}")),
+                (System.Net.HttpStatusCode.OK, Sse("{\"choices\":[{\"delta\":{\"content\":\"again\"}}]}")));
+            using var client = new OpenAiChatClient(new LlmOptions { Model = "qwen3-coder" }, handler);
+            var request = new ChatRequest { Messages = new ChatMessage[] { ChatMessage.User("hi") } };
+
+            Assert.Equal("ok", (await client.CompleteAsync(request, null, CancellationToken.None)).Content);
+            Assert.Equal("again", (await client.CompleteAsync(request, null, CancellationToken.None)).Content);
+
+            Assert.NotNull(JsonNode.Parse(handler.RequestBodies[0])!["top_k"]);
+            Assert.Null(JsonNode.Parse(handler.RequestBodies[1])!["top_k"]);
+            Assert.Null(JsonNode.Parse(handler.RequestBodies[2])!["repetition_penalty"]);
+            Assert.Equal(0.8, JsonNode.Parse(handler.RequestBodies[2])!["top_p"]!.GetValue<double>());
+        }
+
+        [Fact]
+        public void Reasoning_goes_back_only_for_the_steps_since_the_last_user_message()
+        {
+            var call = new ToolCall[] { new ToolCall("id1", "read", "{\"path\":\"a\"}") };
+            var messages = new List<ChatMessage>
+            {
+                ChatMessage.User("first"),
+                ChatMessage.Assistant("done", Array.Empty<ToolCall>(), "old thoughts"),
+                ChatMessage.User("second"),
+                ChatMessage.Assistant("", call, "new thoughts"),
+                ChatMessage.Tool("id1", "read", "content"),
+            };
+
+            var wire = OpenAiChatClient.SerializeMessages(messages, textMode: false, sendReasoning: true);
+            var off = OpenAiChatClient.SerializeMessages(messages, textMode: false, sendReasoning: false);
+
+            Assert.Null(wire[1]!["reasoning_content"]);
+            Assert.Equal("new thoughts", wire[3]!["reasoning_content"]!.ToString());
+            Assert.Equal("new thoughts", wire[3]!["reasoning"]!.ToString());
+            Assert.Null(off[3]!["reasoning_content"]);
+            Assert.True(new LlmOptions { Model = "gpt-oss-20b" }.SendsReasoning);
+            Assert.False(new LlmOptions { Model = "gpt-oss-20b", SendReasoning = false }.SendsReasoning);
+            Assert.False(new LlmOptions { Model = "qwen3-coder" }.SendsReasoning);
         }
     }
 

@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using NexaCoder.Core.Build;
@@ -97,8 +98,9 @@ namespace NexaCoder.Core.Agent
 
             if (attachments is not null) Append(ChatMessage.User(attachments, MessageKind.Attachment));
             Append(ChatMessage.User(input));
-            var signatures = new List<string>();
+            var stuck = new StuckDetector();
             int blockedRepeats = 0;
+            int nudges = 0;
             int fixRounds = 0;
             bool overflowRetried = false;
             int answerRetries = 0;
@@ -176,6 +178,17 @@ namespace NexaCoder.Core.Agent
                         continue;
                     }
 
+                    if (!empty && !cutOff && nudges < MaxNudges && AnnouncesWork(response.Content))
+                    {
+                        // Small models often say what they will do next and then stop without the tool call. Ask them to go on,
+                        // as OpenHands does; a finished answer that only sounds like that costs one short reply.
+                        nudges++;
+                        Append(reply);
+                        observer.OnNotice("The model described its next step without taking it; asking it to go on.");
+                        Append(ChatMessage.User("[note] " + ContinueNote, MessageKind.Note));
+                        continue;
+                    }
+
                     Append(reply);
                     if (empty) observer.OnNotice(NoAnswerNotice);
                     else if (cutOff) observer.OnNotice("The reply hit the output limit (llm.maxOutputTokens) and may be incomplete.");
@@ -222,15 +235,18 @@ namespace NexaCoder.Core.Agent
                     }
 
                     var signature = Signature(call);
-                    int repeats = TrailingRepeats(signatures, signature);
-                    signatures.Add(signature);
+                    int repeats = stuck.Repeats(signature);
+                    bool alternates = stuck.Alternates(signature);
+                    stuck.Add(signature);
 
                     ToolResult result;
-                    if (repeats + 1 >= Math.Max(2, Config.Agent.DoomLoopThreshold))
+                    if (repeats + 1 >= Math.Max(2, Config.Agent.DoomLoopThreshold) || alternates)
                     {
                         blockedRepeats++;
                         result = ToolResult.Error(
-                            $"You already called {call.Name} with these exact arguments {repeats} times in a row; the result will not change. " +
+                            (alternates
+                                ? $"You are going back and forth between the same two calls ({call.Name} and another) with the same arguments; their results will not change. "
+                                : $"You already called {call.Name} with these exact arguments {repeats} times in a row; the result will not change. ") +
                             "Use the earlier result, try a different approach, or give your answer.");
                         observer.OnNotice($"Blocked a repeated {call.Name} call.");
                     }
@@ -245,6 +261,12 @@ namespace NexaCoder.Core.Agent
                             AnswerRemaining(response.ToolCalls, i, "cancelled by the user.");
                             return new AgentRunResult("", step, AgentStopReason.Cancelled);
                         }
+                    }
+
+                    var toolName = _tools.Find(call.Name)?.Name ?? call.Name;
+                    if (stuck.AfterResult(toolName, PathArgument(call), result.IsError && !OutcomeTools.Contains(toolName)) is { } advice)
+                    {
+                        result = result with { Output = result.Output + "\n\n" + advice };
                     }
 
                     Append(ChatMessage.Tool(call.Id, call.Name, result.Output));
@@ -266,6 +288,46 @@ namespace NexaCoder.Core.Agent
 
         /// <summary>How many times one request asks again for an answer that came back empty or cut off.</summary>
         const int MaxAnswerRetries = 2;
+
+        /// <summary>How many times one request asks the model to take the step it announced.</summary>
+        const int MaxNudges = 2;
+
+        const string ContinueNote =
+            "You said what you would do next but made no tool call, so nothing ran. If there is more to do, make that tool call now. " +
+            "If the request is done, give your final answer without a tool call.";
+
+        static readonly Regex SentenceEnd = new(@"(?<=[.!。])\s+", RegexOptions.CultureInvariant);
+
+        // "Let me check the tests.", "Now I'll update Foo.cs", "Next, I need to ...".
+        static readonly Regex EnglishIntent = new(
+            @"^\W*(?:(?:now|next|first|then|so|ok(?:ay)?|great|good|alright)\W+)*(?:let me|let's|i'll|i will|i'm going to|i am going to|i need to|i'm now going to)\b",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+        // "파일을 확인하겠습니다.", "테스트를 실행해 볼게요", "수정해 봅시다".
+        static readonly Regex KoreanIntent = new(@"(?:겠습니다|볼게요|할게요|봅시다|보죠)[.!…~]*$", RegexOptions.CultureInvariant);
+
+        // Offers and closings that sound like a next step but wait for the user: "Let me know if ...", "원하시면 추가하겠습니다".
+        static readonly Regex OfferOrClosing = new(
+            @"\blet me know\b|\bif you\b|\bwould you\b|\bshall i\b|\bwant me to\b|\bapprov|시면|원하면|필요하면|말씀|승인|마치겠|마무리하겠|드리겠|드릴게|감사",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+        /// <summary>
+        /// Whether a reply without tool calls ends by announcing a step it did not take, such as "Let me read Program.cs:" or
+        /// "이제 테스트를 실행하겠습니다." A question to the user, an offer or a closing line does not count.
+        /// </summary>
+        internal static bool AnnouncesWork(string text)
+        {
+            var trimmed = text.TrimEnd();
+            int lineStart = trimmed.LastIndexOf('\n') + 1;
+            var line = trimmed.Substring(lineStart).Trim();
+            if (line.Length == 0 || line.StartsWith("```", StringComparison.Ordinal) || line.StartsWith("|", StringComparison.Ordinal)) return false;
+            var parts = SentenceEnd.Split(line);
+            var last = parts[parts.Length - 1].Trim().TrimStart('-', '*', '>', ' ');
+            if (last.Length == 0 || last.IndexOf('?') >= 0) return false;
+            if (last.EndsWith(":", StringComparison.Ordinal) || last.EndsWith("：", StringComparison.Ordinal)) return true;
+            if (OfferOrClosing.IsMatch(last)) return false;
+            return EnglishIntent.IsMatch(last) || KoreanIntent.IsMatch(last);
+        }
 
         const string NoAnswerNotice =
             "The model ended without an answer, also when asked again. If it ran out of room while thinking, raise " +
@@ -629,11 +691,20 @@ namespace NexaCoder.Core.Agent
             return call.Name.ToLowerInvariant() + "\u0000" + args;
         }
 
-        static int TrailingRepeats(List<string> signatures, string signature)
+        /// <summary>Tools whose failure is about the code, not the call: a build that fails while errors are fixed is expected.</summary>
+        static readonly HashSet<string> OutcomeTools = new(StringComparer.OrdinalIgnoreCase) { "build", "test" };
+
+        /// <summary>The path a tool call names, or null.</summary>
+        static string? PathArgument(ToolCall call)
         {
-            int n = 0;
-            for (int i = signatures.Count - 1; i >= 0 && signatures[i] == signature; i--) n++;
-            return n;
+            try
+            {
+                return ParseArguments(call.Arguments)["path"] is JsonValue v && v.TryGetValue<string>(out var path) ? path.Replace('\\', '/') : null;
+            }
+            catch (JsonException)
+            {
+                return null;
+            }
         }
 
         void AnswerRemaining(IReadOnlyList<ToolCall> calls, int from, string message)

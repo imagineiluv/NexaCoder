@@ -126,19 +126,29 @@ namespace NexaCoder.Tests
         }
     }
 
-    /// <summary>Answers each request with the next of the given event streams and records every request body.</summary>
+    /// <summary>Answers each request with the next of the given responses and records every request body.</summary>
     internal sealed class SequenceHttpHandler : HttpMessageHandler
     {
-        readonly Queue<string> _bodies;
+        readonly Queue<(System.Net.HttpStatusCode Status, string Body)> _responses;
 
-        public SequenceHttpHandler(params string[] bodies) => _bodies = new Queue<string>(bodies);
+        /// <summary>Event streams, each answered with 200 OK.</summary>
+        public SequenceHttpHandler(params string[] bodies)
+            : this(bodies.Select(b => (System.Net.HttpStatusCode.OK, b)).ToArray())
+        {
+        }
+
+        /// <summary>Responses with their status: an error status gets a JSON body, OK an event stream.</summary>
+        public SequenceHttpHandler(params (System.Net.HttpStatusCode Status, string Body)[] responses) =>
+            _responses = new Queue<(System.Net.HttpStatusCode, string)>(responses);
 
         public List<string> RequestBodies { get; } = new();
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             RequestBodies.Add(request.Content is null ? "" : await request.Content.ReadAsStringAsync());
-            return new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent(_bodies.Dequeue(), Encoding.UTF8, "text/event-stream") };
+            var (status, body) = _responses.Dequeue();
+            var mediaType = status == System.Net.HttpStatusCode.OK ? "text/event-stream" : "application/json";
+            return new HttpResponseMessage(status) { Content = new StringContent(body, Encoding.UTF8, mediaType) };
         }
     }
 

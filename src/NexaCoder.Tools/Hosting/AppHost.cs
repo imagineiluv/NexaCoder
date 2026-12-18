@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using NexaCoder.Core.Agent;
@@ -19,7 +20,7 @@ namespace NexaCoder.Tools.Hosting
     /// </summary>
     public sealed class AppHost : IDisposable
     {
-        AppHost(string root, NexaConfig config, OpenAiChatClient llm, ToolContext context, CodingAgent agent, TranscriptLog log, SessionStore store, SavedSession? resumed, McpManager? mcp, ProjectInstructions instructions, ProjectMemory memory)
+        AppHost(string root, NexaConfig config, OpenAiChatClient llm, ToolContext context, CodingAgent agent, TranscriptLog log, SessionStore store, SavedSession? resumed, McpManager? mcp, ProjectInstructions instructions, ProjectMemory memory, WebTools web)
         {
             Mcp = mcp;
             Root = root;
@@ -32,6 +33,7 @@ namespace NexaCoder.Tools.Hosting
             Resumed = resumed;
             Instructions = instructions;
             Memory = memory;
+            Web = web;
         }
 
         public string Root { get; }
@@ -50,6 +52,9 @@ namespace NexaCoder.Tools.Hosting
 
         /// <summary>The MCP servers, shared by every session of this run (whoever started them disposes them).</summary>
         public McpManager? Mcp { get; }
+
+        /// <summary>web_fetch and web_search, offered while Config.Web.Enabled is on.</summary>
+        public WebTools Web { get; }
 
         /// <summary>The saved session this one continues, or null for a new session.</summary>
         public SavedSession? Resumed { get; }
@@ -169,8 +174,13 @@ namespace NexaCoder.Tools.Hosting
             var log = new TranscriptLog(store.LogPathFor(session.Id));
             var tools = StandardTools.Create();
             if (config.Agent.Memory) tools.Add(new RememberTool(memory));
+            var web = new WebTools(config);
+            tools.AddProvider(web);
             if (mcp is not null) tools.AddProvider(mcp);
             var agent = new CodingAgent(llm, tools, context, promptBuilder, session, log, store);
+
+            // Web content read before the break is still in the conversation.
+            if (session.History.Any(m => m.Role == Roles.Tool && m.ToolName is "web_fetch" or "web_search")) context.Permissions.UntrustedInput = true;
 
             // The model remembers reading files, but they may have changed; edits need a fresh read anyway.
             if (resumed is not null && session.History.Count > 0)
@@ -178,7 +188,7 @@ namespace NexaCoder.Tools.Hosting
                 agent.AddNoteForNextTurn("This session was resumed after a break. Files may have changed since; read them again before editing them.");
             }
 
-            return new AppHost(root, config, llm, context, agent, log, store, resumed, mcp, instructions, memory);
+            return new AppHost(root, config, llm, context, agent, log, store, resumed, mcp, instructions, memory, web);
         }
 
         /// <summary>
@@ -212,6 +222,10 @@ namespace NexaCoder.Tools.Hosting
             }
         }
 
-        public void Dispose() => Llm.Dispose();
+        public void Dispose()
+        {
+            Llm.Dispose();
+            Web.Dispose();
+        }
     }
 }

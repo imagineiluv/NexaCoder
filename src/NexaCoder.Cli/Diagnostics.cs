@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
-using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using NexaCoder.Core.Agent;
@@ -25,6 +24,9 @@ namespace NexaCoder.Cli
             Console.WriteLine($"Server: {config.Llm.BaseUrl}");
             Console.WriteLine($"Model:  {config.Llm.Model}");
             Console.WriteLine($"Key:    {(string.IsNullOrEmpty(config.Llm.ApiKey) ? "none" : "set (llm.apiKey or NEXACODER_API_KEY)")}");
+            var sampling = config.Llm.EffectiveSampling();
+            Console.WriteLine($"Sampling: {sampling.Describe()}" + (sampling.Family is { } family ? $" (recommended for {family}; llm.temperature etc. override)" : ""));
+            if (config.Llm.SendsReasoning) Console.WriteLine("        reasoning is sent back with tool calls (llm.sendReasoning)");
             if (client.SendsHarmonyStopTokens) Console.WriteLine("        gpt-oss: requests carry stop_token_ids " + string.Join(", ", OpenAiChatClient.HarmonyStopTokenIds));
 
             try
@@ -112,7 +114,7 @@ namespace NexaCoder.Cli
 
         static async Task<ToolSupport> TryModeAsync(LlmOptions baseOptions, string mode, string system, ToolDefinition[] tools, string task, string fakeFile)
         {
-            var options = Clone(baseOptions);
+            var options = baseOptions.Clone();
             options.ToolMode = mode;
             using var client = new OpenAiChatClient(options);
             Console.Write($"[{mode}] request with one tool... ");
@@ -165,24 +167,6 @@ namespace NexaCoder.Cli
 
             return first.ToolCallsFromText ? ToolSupport.TextInNative : ToolSupport.Native;
         }
-
-        static LlmOptions Clone(LlmOptions o) => new()
-        {
-            BaseUrl = o.BaseUrl,
-            ApiKey = o.ApiKey,
-            Model = o.Model,
-            ContextWindow = o.ContextWindow,
-            MaxOutputTokens = o.MaxOutputTokens,
-            Temperature = o.Temperature,
-            ToolMode = o.ToolMode,
-            StreamUsage = o.StreamUsage,
-            ParallelToolCalls = o.ParallelToolCalls,
-            Proxy = o.Proxy,
-            IdleTimeoutSeconds = o.IdleTimeoutSeconds,
-            SendReasoning = o.SendReasoning,
-            ReasoningEffort = o.ReasoningEffort,
-            ExtraBody = o.ExtraBody?.DeepClone() as JsonObject,
-        };
 
         static string Shorten(string s, int max)
         {

@@ -1,0 +1,91 @@
+﻿using System;
+using System.Collections.Generic;
+
+namespace NexaCoder.Core.Agent
+{
+    /// <summary>
+    /// Watches the tool calls of one request for the ways a model gets stuck: the same call again and again, two calls in
+    /// turn (A, B, A, B, ...), one tool failing time after time, and edits to one file that keep failing. Small models do
+    /// all of these; a plain error message rarely gets them out, a concrete next step more often does (OpenHands, SWE-agent).
+    /// </summary>
+    internal sealed class StuckDetector
+    {
+        /// <summary>Errors in a row from one tool before the result says to change approach.</summary>
+        public const int ToolFailureLimit = 3;
+
+        /// <summary>Failed edits of one file before the result suggests reading it again or writing it whole.</summary>
+        public const int EditFailureLimit = 2;
+
+        static readonly HashSet<string> EditTools = new(StringComparer.OrdinalIgnoreCase) { "edit", "replace_symbol" };
+
+        readonly List<string> _signatures = new();
+        readonly Dictionary<string, int> _editFailures = new(StringComparer.OrdinalIgnoreCase);
+        string? _failingTool;
+        int _toolFailures;
+
+        /// <summary>How many times in a row, just before now, the same call was made.</summary>
+        public int Repeats(string signature)
+        {
+            int n = 0;
+            for (int i = _signatures.Count - 1; i >= 0 && _signatures[i] == signature; i--) n++;
+            return n;
+        }
+
+        /// <summary>Whether this call would be the sixth of A, B, A, B, A, B: two calls taking turns with nothing new.</summary>
+        public bool Alternates(string signature)
+        {
+            int n = _signatures.Count;
+            if (n < 5) return false;
+            string a = signature, b = _signatures[n - 1];
+            if (a == b) return false;
+            for (int i = 1; i <= 5; i++)
+            {
+                if (_signatures[n - i] != (i % 2 == 1 ? b : a)) return false;
+            }
+
+            return true;
+        }
+
+        public void Add(string signature) => _signatures.Add(signature);
+
+        /// <summary>
+        /// Counts a tool's result, and returns advice to add to it when the model is going round in circles, or null.
+        /// <paramref name="path"/> is the file an edit tool was given.
+        /// </summary>
+        public string? AfterResult(string tool, string? path, bool isError)
+        {
+            if (!isError)
+            {
+                if (string.Equals(tool, _failingTool, StringComparison.OrdinalIgnoreCase)) _toolFailures = 0;
+                if (path is not null && EditTools.Contains(tool)) _editFailures.Remove(path);
+                return null;
+            }
+
+            if (string.Equals(tool, _failingTool, StringComparison.OrdinalIgnoreCase)) _toolFailures++;
+            else
+            {
+                _failingTool = tool;
+                _toolFailures = 1;
+            }
+
+            if (path is not null && EditTools.Contains(tool))
+            {
+                _editFailures.TryGetValue(path, out var edits);
+                _editFailures[path] = ++edits;
+                if (edits == EditFailureLimit)
+                {
+                    return $"Editing {path} failed {edits} times. Read the part you want to change again (read with offset and limit) " +
+                           "and copy old_string from that output exactly; if the file is small, write it whole with write.";
+                }
+            }
+
+            if (_toolFailures == ToolFailureLimit)
+            {
+                return $"{tool} failed {_toolFailures} times in a row. Stop and think about why before calling it again: " +
+                       "check the arguments against the tool's parameters, look at the files involved, or take another approach.";
+            }
+
+            return null;
+        }
+    }
+}

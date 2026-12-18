@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Windows;
 using System.Windows.Threading;
 using System.Windows.Controls;
@@ -128,6 +129,9 @@ namespace NexaCoder.Desktop.Controls
                     case MdBlockKind.Code:
                         doc.Blocks.Add(CodeBlock(block, element, muted, colors, highlights));
                         break;
+                    case MdBlockKind.Table when MarkdownParser.ParseTable(block.Text) is { } rows:
+                        doc.Blocks.Add(TableBlock(rows, border, element, code));
+                        break;
                     case MdBlockKind.Table:
                         var table = new Paragraph
                         {
@@ -172,6 +176,45 @@ namespace NexaCoder.Desktop.Controls
             if (doc.Blocks.LastBlock is Block last) last.Margin = new Thickness(last.Margin.Left, last.Margin.Top, last.Margin.Right, 0);
             Document = doc;
             _highlights = highlights;
+        }
+
+        /// <summary>
+        /// A table with lines between its cells and the header on the code background. Each column's share of the width
+        /// follows its longest cell, so a column of names does not take as much room as one of sentences.
+        /// </summary>
+        static Block TableBlock(MdTable rows, Brush border, Brush headerBackground, Brush code)
+        {
+            var table = new Table { CellSpacing = 0, Margin = new Thickness(0, 2, 0, 10), BorderBrush = border, BorderThickness = new Thickness(1, 1, 0, 0) };
+            for (int c = 0; c < rows.Header.Count; c++)
+            {
+                int longest = rows.Rows.Select(r => r[c]).Prepend(rows.Header[c]).Max(t => t.Split('\n').Max(l => l.Length));
+                table.Columns.Add(new TableColumn { Width = new GridLength(Math.Max(4, Math.Min(longest, 60)), GridUnitType.Star) });
+            }
+
+            var group = new TableRowGroup();
+            TableRow Row(IReadOnlyList<string> cells, bool header)
+            {
+                var row = new TableRow();
+                if (header) row.Background = headerBackground;
+                for (int c = 0; c < cells.Count; c++)
+                {
+                    var p = new Paragraph
+                    {
+                        Margin = new Thickness(0),
+                        TextAlignment = rows.Align[c] switch { MdAlign.Center => TextAlignment.Center, MdAlign.Right => TextAlignment.Right, _ => TextAlignment.Left },
+                    };
+                    if (header) p.FontWeight = FontWeights.Bold;
+                    AddInlines(p, cells[c], headerBackground, code);
+                    row.Cells.Add(new TableCell(p) { Padding = new Thickness(8, 3, 8, 3), BorderBrush = border, BorderThickness = new Thickness(0, 0, 1, 1) });
+                }
+
+                return row;
+            }
+
+            group.Rows.Add(Row(rows.Header, header: true));
+            foreach (var r in rows.Rows) group.Rows.Add(Row(r, header: false));
+            table.RowGroups.Add(group);
+            return table;
         }
 
         // ---- code blocks -----------------------------------------------------------------
@@ -269,15 +312,29 @@ namespace NexaCoder.Desktop.Controls
             for (int i = 0; i < lines.Length; i++)
             {
                 if (i > 0) paragraph.Inlines.Add(new LineBreak());
-                foreach (var span in MarkdownParser.ParseInline(lines[i]))
+                paragraph.Inlines.AddRange(Inlines(lines[i], codeBackground, codeForeground));
+            }
+        }
+
+        /// <summary>The runs of one line; bold and italic text can hold code, as in **`Completed`**.</summary>
+        static IEnumerable<Inline> Inlines(string text, Brush codeBackground, Brush codeForeground)
+        {
+            foreach (var span in MarkdownParser.ParseInline(text))
+            {
+                switch (span.Kind)
                 {
-                    paragraph.Inlines.Add(span.Kind switch
-                    {
-                        MdSpanKind.Code => (Inline)new Run(span.Text) { Background = codeBackground, Foreground = codeForeground },
-                        MdSpanKind.Bold => new Bold(new Run(span.Text)),
-                        MdSpanKind.Italic => new Italic(new Run(span.Text)),
-                        _ => new Run(span.Text),
-                    });
+                    case MdSpanKind.Code:
+                        yield return new Run(span.Text) { Background = codeBackground, Foreground = codeForeground };
+                        break;
+                    case MdSpanKind.Bold:
+                    case MdSpanKind.Italic:
+                        Span styled = span.Kind == MdSpanKind.Bold ? new Bold() : new Italic();
+                        styled.Inlines.AddRange(Inlines(span.Text, codeBackground, codeForeground));
+                        yield return styled;
+                        break;
+                    default:
+                        yield return new Run(span.Text);
+                        break;
                 }
             }
         }

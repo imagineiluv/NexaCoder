@@ -15,8 +15,30 @@ namespace NexaCoder.Desktop.Text
         Quote,
         Rule,
 
-        /// <summary>Lines starting with '|': shown as written, in a fixed-width font, so the columns line up.</summary>
+        /// <summary>Lines starting with '|': a table (<see cref="MarkdownParser.ParseTable"/>), or as written when it is not one.</summary>
         Table,
+    }
+
+    public enum MdAlign
+    {
+        Left,
+        Center,
+        Right,
+    }
+
+    /// <summary>A table: the header, how each column is aligned, and the rows, each with a cell for every column.</summary>
+    public sealed class MdTable
+    {
+        public MdTable(IReadOnlyList<string> header, IReadOnlyList<MdAlign> align, IReadOnlyList<IReadOnlyList<string>> rows)
+        {
+            Header = header;
+            Align = align;
+            Rows = rows;
+        }
+
+        public IReadOnlyList<string> Header { get; }
+        public IReadOnlyList<MdAlign> Align { get; }
+        public IReadOnlyList<IReadOnlyList<string>> Rows { get; }
     }
 
     public sealed class MdBlock
@@ -74,6 +96,8 @@ namespace NexaCoder.Desktop.Text
         static readonly Regex Heading = new(@"^(#{1,6})\s+(.*?)(?:\s+#+)?\s*$", RegexOptions.CultureInvariant);
         static readonly Regex ListItem = new(@"^(\s*)([-*+]|\d{1,3}[.)])\s+(.*)$", RegexOptions.CultureInvariant);
         static readonly Regex Rule = new(@"^\s{0,3}([-*_])(\s*\1){2,}\s*$", RegexOptions.CultureInvariant);
+        static readonly Regex TableSeparator = new(@"^:?-+:?$", RegexOptions.CultureInvariant);
+        static readonly Regex LineBreakTag = new(@"<br\s*/?>", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
 
         public static IReadOnlyList<MdBlock> Parse(string? text)
         {
@@ -179,6 +203,66 @@ namespace NexaCoder.Desktop.Text
 
             FlushParagraph();
             return blocks;
+        }
+
+        /// <summary>
+        /// The rows of a table block. Null until its second line is a separator such as |---|:--:|, so a table that is still
+        /// streaming in, or lines that only start with '|', show as written. A cell's &lt;br&gt; is a line break, and \| a '|'.
+        /// </summary>
+        public static MdTable? ParseTable(string text)
+        {
+            var lines = text.Split('\n');
+            if (lines.Length < 2) return null;
+            var separator = SplitRow(lines[1]);
+            if (separator.Count == 0 || !separator.All(c => TableSeparator.IsMatch(c))) return null;
+
+            var rows = lines.Skip(2).Select(SplitRow).ToList();
+            var header = SplitRow(lines[0]);
+            int columns = Math.Max(header.Count, rows.Select(r => r.Count).DefaultIfEmpty(0).Max());
+            IReadOnlyList<string> Pad(List<string> cells)
+            {
+                while (cells.Count < columns) cells.Add("");
+                return cells.Select(c => LineBreakTag.Replace(c, "\n")).ToList();
+            }
+
+            var align = separator.Select(c => c.Length > 1 && c[0] == ':' && c[c.Length - 1] == ':' ? MdAlign.Center
+                : c[c.Length - 1] == ':' ? MdAlign.Right : MdAlign.Left).ToList();
+            while (align.Count < columns) align.Add(MdAlign.Left);
+            return new MdTable(Pad(header), align, rows.Select(Pad).ToList());
+        }
+
+        /// <summary>The cells of one table line; a '|' inside `code` or after a backslash is part of the cell.</summary>
+        static List<string> SplitRow(string line)
+        {
+            var cells = new List<string>();
+            var cell = new StringBuilder();
+            var t = line.Trim();
+            int start = t.StartsWith("|", StringComparison.Ordinal) ? 1 : 0;
+            bool code = false;
+            for (int i = start; i < t.Length; i++)
+            {
+                char c = t[i];
+                if (c == '\\' && i + 1 < t.Length && t[i + 1] == '|')
+                {
+                    cell.Append('|');
+                    i++;
+                    continue;
+                }
+
+                if (c == '`') code = !code;
+                if (c == '|' && !code)
+                {
+                    cells.Add(cell.ToString().Trim());
+                    cell.Clear();
+                    continue;
+                }
+
+                cell.Append(c);
+            }
+
+            // Text after the last '|' is a cell too (a row with no closing '|', or one still streaming in).
+            if (cell.ToString().Trim().Length > 0) cells.Add(cell.ToString().Trim());
+            return cells;
         }
 
         /// <summary>Splits text into plain, `code`, **bold** and *italic* runs. Unclosed markers stay as written.</summary>

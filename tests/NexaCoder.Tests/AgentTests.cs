@@ -155,6 +155,100 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public async Task Two_calls_taking_turns_are_blocked_like_a_repeated_one()
+        {
+            using var repo = new TempRepo();
+            repo.Write("a.txt", "x");
+            repo.Write("b.txt", "y");
+            var llm = new ScriptedLlm();
+            for (int i = 0; i < 10; i++) llm.ThenCall("read", new { path = i % 2 == 0 ? "a.txt" : "b.txt" });
+            var agent = CreateAgent(repo, llm);
+            var observer = new Notices();
+
+            var result = await agent.RunAsync("loop", observer, CancellationToken.None);
+
+            Assert.Equal(AgentStopReason.DoomLoop, result.Reason);
+            Assert.Equal(8, result.Steps);
+            Assert.All(observer.Results.Take(5), r => Assert.False(r.IsError, r.Output));
+            Assert.Contains("back and forth", llm.Requests[6].Messages.Last().Content);
+        }
+
+        [Fact]
+        public async Task A_reply_that_announces_a_step_without_taking_it_is_asked_to_go_on()
+        {
+            using var repo = new TempRepo();
+            repo.Write("a.txt", "x");
+            var llm = new ScriptedLlm()
+                .ThenAnswer("I found the class. Let me read a.txt:")
+                .ThenCall("read", new { path = "a.txt" })
+                .ThenAnswer("a.txt holds x.");
+            var agent = CreateAgent(repo, llm);
+            var observer = new Notices();
+
+            var result = await agent.RunAsync("what is in a.txt", observer, CancellationToken.None);
+
+            Assert.Equal(AgentStopReason.Completed, result.Reason);
+            Assert.Equal(3, result.Steps);
+            Assert.Equal("a.txt holds x.", result.FinalText);
+            Assert.Contains(observer.Messages, m => m.Contains("asking it to go on"));
+            var history = llm.Requests[1].Messages;
+            Assert.Equal("I found the class. Let me read a.txt:", history[history.Count - 2].Content);
+            Assert.Contains("made no tool call", history.Last().Content);
+        }
+
+        [Fact]
+        public async Task Announced_steps_are_asked_for_twice_at_most()
+        {
+            using var repo = new TempRepo();
+            var llm = new ScriptedLlm().ThenAnswer("I'll check the file.").ThenAnswer("I'll check the file.").ThenAnswer("I'll check the file.");
+            var agent = CreateAgent(repo, llm);
+
+            var result = await agent.RunAsync("check", new Notices(), CancellationToken.None);
+
+            Assert.Equal(AgentStopReason.Completed, result.Reason);
+            Assert.Equal(3, result.Steps);
+            Assert.Equal(3, llm.Requests.Count);
+        }
+
+        [Theory]
+        [InlineData("Let me read Program.cs:", true)]
+        [InlineData("I found the bug. Now I'll fix it.", true)]
+        [InlineData("Next, I need to check the build.", true)]
+        [InlineData("원인을 찾았습니다. 이제 수정하겠습니다.", true)]
+        [InlineData("테스트를 실행해 볼게요", true)]
+        [InlineData("파일 내용을 확인합니다:", true)]
+        [InlineData("Made Add public.", false)]
+        [InlineData("Let me know if you need anything else.", false)]
+        [InlineData("Shall I add tests as well?", false)]
+        [InlineData("I'll add tests if you want me to.", false)]
+        [InlineData("필요하시면 테스트도 추가하겠습니다.", false)]
+        [InlineData("이상으로 작업을 마치겠습니다.", false)]
+        [InlineData("The build passes.\n\n```\nok\n```", false)]
+        [InlineData("| a | b |", false)]
+        public void Telling_an_announced_step_from_an_answer(string reply, bool expected)
+        {
+            Assert.Equal(expected, CodingAgent.AnnouncesWork(reply));
+        }
+
+        [Fact]
+        public void Advice_after_repeated_failures_of_one_tool_or_one_files_edits()
+        {
+            var stuck = new StuckDetector();
+
+            Assert.Null(stuck.AfterResult("grep", null, isError: true));
+            Assert.Null(stuck.AfterResult("grep", null, isError: true));
+            Assert.Contains("grep failed 3 times in a row", stuck.AfterResult("grep", null, isError: true));
+            Assert.Null(stuck.AfterResult("grep", null, isError: false));
+            Assert.Null(stuck.AfterResult("grep", null, isError: true));
+
+            Assert.Null(stuck.AfterResult("edit", "src/A.cs", isError: true));
+            Assert.Null(stuck.AfterResult("edit", "src/B.cs", isError: false));
+            Assert.Contains("Editing src/A.cs failed 2 times", stuck.AfterResult("edit", "src/A.cs", isError: true));
+            Assert.Null(stuck.AfterResult("edit", "src/A.cs", isError: false));
+            Assert.Null(stuck.AfterResult("edit", "src/A.cs", isError: true));
+        }
+
+        [Fact]
         public async Task A_reply_without_text_is_asked_again_and_left_out_of_the_history()
         {
             using var repo = new TempRepo();

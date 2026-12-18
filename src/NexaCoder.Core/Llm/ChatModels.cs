@@ -15,7 +15,11 @@ namespace NexaCoder.Core.Llm
         public const string Tool = "tool";
     }
 
-    public sealed record ToolCall(string Id, string Name, string Arguments);
+    /// <param name="Extra">
+    /// The call's other fields from the server, such as Gemini's extra_content with its thought signature. They go back with the
+    /// call unchanged: Gemini refuses the next request when a tool call comes back without its signature.
+    /// </param>
+    public sealed record ToolCall(string Id, string Name, string Arguments, JsonObject? Extra = null);
 
     public sealed record ToolDefinition(string Name, string Description, JsonObject Parameters);
 

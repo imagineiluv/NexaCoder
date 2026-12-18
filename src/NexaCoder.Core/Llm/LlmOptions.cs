@@ -18,7 +18,73 @@ namespace NexaCoder.Core.Llm
 
         public int MaxOutputTokens { get; set; } = 4096;
 
-        public double? Temperature { get; set; } = 0.2;
+        /// <summary>
+        /// Sampling temperature. Not set: the value recommended for the model (<see cref="SamplingPresets"/>), else 0.2.
+        /// null: not sent (the server's default).
+        /// </summary>
+        public double? Temperature
+        {
+            get => _temperature;
+            set
+            {
+                _temperature = value;
+                _temperatureSet = true;
+            }
+        }
+
+        /// <summary>Sent as top_p. Not set: the value recommended for the model, else not sent. null: not sent.</summary>
+        public double? TopP
+        {
+            get => _topP;
+            set
+            {
+                _topP = value;
+                _topPSet = true;
+            }
+        }
+
+        /// <summary>Sent as top_k (vLLM, SGLang, llama.cpp; not part of the OpenAI API). Not set: as recommended for the model.</summary>
+        public int? TopK
+        {
+            get => _topK;
+            set
+            {
+                _topK = value;
+                _topKSet = true;
+            }
+        }
+
+        /// <summary>Sent as repetition_penalty (vLLM, SGLang; llama.cpp calls it repeat_penalty, set through extraBody). Not set: as recommended for the model.</summary>
+        public double? RepetitionPenalty
+        {
+            get => _repetitionPenalty;
+            set
+            {
+                _repetitionPenalty = value;
+                _repetitionPenaltySet = true;
+            }
+        }
+
+        double? _temperature = 0.2;
+        double? _topP;
+        int? _topK;
+        double? _repetitionPenalty;
+        bool _temperatureSet, _topPSet, _topKSet, _repetitionPenaltySet;
+
+        /// <summary>
+        /// The sampling values sent with each request: the ones set in the settings, and for the rest the values recommended for
+        /// the model, such as Qwen3-Coder's temperature 0.7, top_p 0.8, top_k 20 and repetition_penalty 1.05.
+        /// </summary>
+        public Sampling EffectiveSampling()
+        {
+            var preset = SamplingPresets.For(Model);
+            return new Sampling(
+                _temperatureSet ? _temperature : preset is null ? _temperature : preset.Temperature,
+                _topPSet ? _topP : preset?.TopP,
+                _topKSet ? _topK : preset?.TopK,
+                _repetitionPenaltySet ? _repetitionPenalty : preset?.RepetitionPenalty,
+                preset is not null && !(_temperatureSet && _topPSet && _topKSet && _repetitionPenaltySet) ? preset.Family : null);
+        }
 
         /// <summary>"native": send tools and read tool_calls. "text": describe tools in the prompt and parse &lt;tool_call&gt; blocks.</summary>
         public string ToolMode { get; set; } = "native";
@@ -35,8 +101,23 @@ namespace NexaCoder.Core.Llm
         /// <summary>Abort when the server sends nothing for this long (model loading can be slow).</summary>
         public int IdleTimeoutSeconds { get; set; } = 300;
 
-        /// <summary>Send reasoning back as reasoning_content on assistant messages (only some servers want this).</summary>
-        public bool SendReasoning { get; set; }
+        /// <summary>
+        /// Send the model's reasoning back with its tool calls (as reasoning and reasoning_content), for the steps of the
+        /// current request; earlier requests go without it. null (default): for gpt-oss, which OpenAI says needs it between
+        /// tool calls. Other servers may refuse the field (DeepSeek), so false for them.
+        /// </summary>
+        public bool? SendReasoning { get; set; }
+
+        /// <summary>Whether reasoning goes back to the server (see <see cref="SendReasoning"/>).</summary>
+        public bool SendsReasoning => SendReasoning ?? SamplingPresets.IsGptOss(Model);
+
+        /// <summary>A copy, with what was set in the settings and what was left to the model's recommended values.</summary>
+        public LlmOptions Clone()
+        {
+            var copy = (LlmOptions)MemberwiseClone();
+            copy.ExtraBody = ExtraBody?.DeepClone() as JsonObject;
+            return copy;
+        }
 
         /// <summary>
         /// Sent as reasoning_effort when set: "low", "medium" or "high", for gpt-oss on vLLM or SGLang and other reasoning

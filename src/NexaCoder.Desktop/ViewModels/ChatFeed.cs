@@ -18,6 +18,9 @@ namespace NexaCoder.Desktop.ViewModels
         AssistantItem? _text;
         ReasoningItem? _reasoning;
 
+        /// <summary>The steps the next tool call or reasoning joins; anything else shown ends them.</summary>
+        StepsItem? _steps;
+
         public ObservableCollection<ChatItem> Items { get; } = new();
 
         /// <summary>Show the model's reasoning expanded (agent.showReasoning); otherwise one line to click.</summary>
@@ -32,13 +35,21 @@ namespace NexaCoder.Desktop.ViewModels
         {
             EndStreaming();
             _tools.Clear();
+            CloseSteps();
             Items.Clear();
+        }
+
+        /// <summary>Adds an item that is not a step: the steps so far stay folded above it.</summary>
+        void Add(ChatItem item)
+        {
+            CloseSteps();
+            Items.Add(item);
         }
 
         public void AddUser(string text, bool isPlan)
         {
             EndStreaming();
-            Items.Add(new UserItem(text, isPlan));
+            Add(new UserItem(text, isPlan));
         }
 
         /// <summary>Shows the files named with @ under the latest request.</summary>
@@ -63,7 +74,7 @@ namespace NexaCoder.Desktop.ViewModels
                 text = text.TrimStart('\r', '\n');
                 if (text.Length == 0) return;
                 _text = new AssistantItem();
-                Items.Add(_text);
+                Add(_text);
             }
 
             _text.Append(text);
@@ -77,7 +88,8 @@ namespace NexaCoder.Desktop.ViewModels
                 if (text.Trim().Length == 0) return;
                 EndText();
                 _reasoning = new ReasoningItem(ExpandReasoning);
-                Items.Add(_reasoning);
+                if (_steps is not null) _steps.Add(_reasoning);
+                else Items.Add(_reasoning);
             }
 
             _reasoning.Append(text);
@@ -106,7 +118,21 @@ namespace NexaCoder.Desktop.ViewModels
             EndStreaming();
             var item = new ToolItem(id, name, summary, location);
             _tools[id] = item;
-            Items.Add(item);
+            if (_steps is null)
+            {
+                _steps = new StepsItem();
+
+                // The thinking that led to the first call is a step too.
+                if (Items.Count > 0 && Items[Items.Count - 1] is ReasoningItem thought)
+                {
+                    Items.RemoveAt(Items.Count - 1);
+                    _steps.Add(thought);
+                }
+
+                Items.Add(_steps);
+            }
+
+            _steps.Add(item);
             return item;
         }
 
@@ -117,23 +143,31 @@ namespace NexaCoder.Desktop.ViewModels
             item.Complete(output, isError, diff);
         }
 
-        /// <summary>Tool calls still marked running when the task ends (stopped, or an error) stop spinning.</summary>
-        public void StopRunningTools()
+        /// <summary>The task ended (done, stopped, or an error): tool calls still marked running stop spinning, and the steps close.</summary>
+        public void EndRun()
         {
             foreach (var tool in _tools.Values.Where(t => t.IsRunning)) tool.Stop();
+            CloseSteps();
+        }
+
+        void CloseSteps()
+        {
+            if (_steps is null) return;
+            _steps.IsOpen = false;
+            _steps = null;
         }
 
         public void AddNotice(string text, NoticeLevel level = NoticeLevel.Info, string? actionText = null, Action? action = null)
         {
             EndStreaming();
-            Items.Add(new NoticeItem(text, level, actionText, action));
+            Add(new NoticeItem(text, level, actionText, action));
         }
 
         public PermissionItem AddPermission(PermissionRequest request, Action<ApprovalDecision> answer)
         {
             EndStreaming();
             var item = new PermissionItem(request, answer);
-            Items.Add(item);
+            Add(item);
             PermissionAdded?.Invoke(item);
             return item;
         }
@@ -141,13 +175,13 @@ namespace NexaCoder.Desktop.ViewModels
         public void AddFooter(bool isPlan, string text, bool problem)
         {
             EndStreaming();
-            Items.Add(new FooterItem(isPlan, text, problem));
+            Add(new FooterItem(isPlan, text, problem));
         }
 
         public void AddDiff(string path, string stats, string diffText)
         {
             EndStreaming();
-            Items.Add(new DiffItem(path, stats, diffText));
+            Add(new DiffItem(path, stats, diffText));
         }
 
         /// <summary>
@@ -196,7 +230,7 @@ namespace NexaCoder.Desktop.ViewModels
             }
 
             EndStreaming();
-            StopRunningTools();
+            EndRun();
         }
     }
 }
