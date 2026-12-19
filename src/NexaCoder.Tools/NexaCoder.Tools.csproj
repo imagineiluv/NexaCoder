@@ -66,6 +66,7 @@
     <Compile Include="Web\HtmlText.cs" />
     <Compile Include="Web\WebAccess.cs" />
     <Compile Include="WebTools.cs" />
+    <Compile Include="PlanningTools.cs" />
   </ItemGroup>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
 </Project>

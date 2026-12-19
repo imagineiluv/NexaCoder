@@ -56,6 +56,15 @@ namespace NexaCoder.Tools.Hosting
         /// <summary>web_fetch and web_search, offered while Config.Web.Enabled is on.</summary>
         public WebTools Web { get; }
 
+        /// <summary>The project wiki the agent reads (wiki_search, wiki_read), or null.</summary>
+        public ProjectWiki? Wiki { get; private set; }
+
+        /// <summary>Problems found while starting the session, for the user (e.g. a wiki.path that does not exist).</summary>
+        public List<string> Notices { get; } = new();
+
+        /// <summary>The wiki in one line for /status.</summary>
+        public string WikiStatus => Wiki is null ? (Config.Wiki.Enabled ? "none found (wiki.path sets one)" : "off (wiki.enabled)") : $"{Wiki.Display} ({Wiki.Pages.Count} pages)";
+
         /// <summary>The saved session this one continues, or null for a new session.</summary>
         public SavedSession? Resumed { get; }
 
@@ -165,15 +174,26 @@ namespace NexaCoder.Tools.Hosting
                 Walker = walker,
             };
 
-            var projectContext = ProjectScanner.BuildProjectMap(root, walker);
+            // What the model knows before its first tool call: the projects, the types in each folder, and the team's wiki.
+            var wikiNotices = new List<string>();
+            var wiki = ProjectWiki.Find(root, config.Wiki, wikiNotices);
+            var projectContext = string.Join("\n", new[]
+            {
+                ProjectScanner.BuildProjectMap(root, walker),
+                wiki?.PromptSection(config.Wiki.IndexChars) ?? "",
+            }.Where(s => s.Length > 0));
             var memory = new ProjectMemory(root);
             var instructions = new ProjectInstructions(root, ProjectInstructions.UserFilePath, memory: config.Agent.Memory ? memory : null);
             _toolchain ??= Task.Run(() => SystemPromptBuilder.DescribeToolchainAsync(config.Build, CancellationToken.None));
-            var promptBuilder = new SystemPromptBuilder(root, config, projectContext, _toolchain, instructions);
+            var typeMapChars = config.Agent.TypeMapChars;
+            var typeMap = typeMapChars > 0 ? Task.Run(() => ProjectScanner.BuildTypeMap(root, new FileWalker(root), typeMapChars)) : null;
+            var promptBuilder = new SystemPromptBuilder(root, config, projectContext, _toolchain, instructions, typeMap);
             var llm = new OpenAiChatClient(config.Llm);
             var log = new TranscriptLog(store.LogPathFor(session.Id));
             var tools = StandardTools.Create();
             if (config.Agent.Memory) tools.Add(new RememberTool(memory));
+            tools.Add(new TodoWriteTool(session));
+            if (wiki is not null) tools.Add(new WikiSearchTool(wiki)).Add(new WikiReadTool(wiki));
             var web = new WebTools(config);
             tools.AddProvider(web);
             if (mcp is not null) tools.AddProvider(mcp);
@@ -188,7 +208,9 @@ namespace NexaCoder.Tools.Hosting
                 agent.AddNoteForNextTurn("This session was resumed after a break. Files may have changed since; read them again before editing them.");
             }
 
-            return new AppHost(root, config, llm, context, agent, log, store, resumed, mcp, instructions, memory, web);
+            var host = new AppHost(root, config, llm, context, agent, log, store, resumed, mcp, instructions, memory, web) { Wiki = wiki };
+            host.Notices.AddRange(wikiNotices);
+            return host;
         }
 
         /// <summary>

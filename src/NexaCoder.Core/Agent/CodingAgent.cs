@@ -178,6 +178,17 @@ namespace NexaCoder.Core.Agent
                         continue;
                     }
 
+                    if (!empty && !cutOff && nudges < MaxNudges && Session.Todos.Turn == Session.Turns && Session.Todos.HasOpen)
+                    {
+                        // Small models often stop half-way through their own plan.
+                        nudges++;
+                        Append(reply);
+                        observer.OnNotice("The model stopped with open items on its todo list; asking it to go on.");
+                        Append(ChatMessage.User("[note] Your todo list still has open items:\n" + Session.Todos.Render() + "\n" +
+                            "Continue with them. If they are done or no longer needed, update the list with todo_write, then give your final answer.", MessageKind.Note));
+                        continue;
+                    }
+
                     if (!empty && !cutOff && nudges < MaxNudges && AnnouncesWork(response.Content))
                     {
                         // Small models often say what they will do next and then stop without the tool call. Ask them to go on,
@@ -465,6 +476,19 @@ namespace NexaCoder.Core.Agent
             return line.Length <= 80 ? line : line.Substring(0, 77) + "...";
         }
 
+        /// <summary>
+        /// While this request's todo list has open items, the request repeats it after the latest tool result (only in what is
+        /// sent, not in the history): the plan stays at the end of the context, where a small model still pays attention to it.
+        /// </summary>
+        void RepeatTodos(List<ChatMessage> messages)
+        {
+            var todos = Session.Todos;
+            if (todos.Turn != Session.Turns || !todos.HasOpen) return;
+            var last = messages[messages.Count - 1];
+            if (last.Role != Roles.Tool || last.ToolName == "todo_write") return;
+            messages[messages.Count - 1] = ChatMessage.Tool(last.ToolCallId ?? "", last.ToolName ?? "", (last.Content ?? "") + "\n\n[your todo list]\n" + todos.Render());
+        }
+
         async Task<ChatResponse> CompleteWithRetryAsync(string system, IReadOnlyList<ToolDefinition> tools, int fixedTokens, int? maxTokens, IAgentObserver observer, CancellationToken cancellationToken)
         {
             int[] delays = new int[] { 2, 5 };
@@ -472,6 +496,7 @@ namespace NexaCoder.Core.Agent
             {
                 var messages = new List<ChatMessage>(Session.History.Count + 1) { ChatMessage.System(system) };
                 messages.AddRange(Session.History);
+                RepeatTodos(messages);
                 int estimated = fixedTokens + TokenEstimator.Estimate(Session.History);
                 try
                 {

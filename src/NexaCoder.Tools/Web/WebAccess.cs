@@ -339,6 +339,26 @@ namespace NexaCoder.Tools.Web
             return ex;
         }
 
+        /// <summary>Where a redirecting link (a search result that goes through the search engine) leads, or null. Never throws.</summary>
+        public async Task<Uri?> RedirectTargetAsync(Uri link, CancellationToken cancellationToken)
+        {
+            try
+            {
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                timeout.CancelAfter(TimeSpan.FromSeconds(10));
+                await CheckAddressAsync(link, timeout.Token);
+                using var request = new HttpRequestMessage(HttpMethod.Get, link);
+                using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+                if ((int)response.StatusCode is < 300 or >= 400 || response.Headers.Location is not { } location) return null;
+                var target = location.IsAbsoluteUri ? location : new Uri(link, location);
+                return target.Scheme is "http" or "https" ? target : null;
+            }
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested && ex is HttpRequestException or InvalidOperationException or OperationCanceledException or UriFormatException)
+            {
+                return null;
+            }
+        }
+
         /// <summary>A GET or POST for web_search, to the search service the settings name (which may be on the intranet).</summary>
         public async Task<string> SendJsonAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {

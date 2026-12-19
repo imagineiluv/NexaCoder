@@ -73,6 +73,7 @@ namespace NexaCoder.Desktop.ViewModels
 
         bool? _autoApproveOverride;
         bool? _webOverride;
+        string? _wikiShownFor;
 
         // The server's last token count no longer matches the conversation (after /compact or an /undo that rewound it):
         // the sidebar shows the estimate until the next answer.
@@ -791,6 +792,13 @@ namespace NexaCoder.Desktop.ViewModels
 
                 var repairs = saved.Repairs > 0 ? $" Fixed {saved.Repairs} unfinished tool call(s): NexaCoder stopped while a tool ran." : "";
                 Feed.AddNotice($"Continuing session {session.Id} (last used {saved.Updated.LocalDateTime:yyyy-MM-dd HH:mm}).{repairs}");
+            }
+
+            foreach (var notice in next.Notices) Feed.AddNotice(notice, NoticeLevel.Warning);
+            if (next.Wiki is not null && !string.Equals(_wikiShownFor, root, StringComparison.OrdinalIgnoreCase))
+            {
+                _wikiShownFor = root;
+                Feed.AddNotice($"Project wiki: {next.WikiStatus}. The agent gets its index and reads pages with wiki_search and wiki_read.");
             }
 
             // Once per project and run: a project without AGENTS.md starts every session knowing nothing about it.
@@ -1571,6 +1579,7 @@ namespace NexaCoder.Desktop.ViewModels
                 $"Automatic check: {app.Config.Build.Verify}. Compaction: {app.Config.Agent.Compaction}. Auto-approve: {(AutoApprove ? "on" : "off")}.\n" +
                 $"Instructions: {InstructionFiles(app)}\n" +
                 $"Memory: {app.Memory.Describe(app.Config.Agent.Memory)}\n" +
+                $"Wiki: {app.WikiStatus}\n" +
                 $"Settings: {_configSources.Replace("\n", ", ")}\nSaved: {app.Store.PathFor(session.Id)}\nLog:   {app.Log.FilePath}");
         }
 

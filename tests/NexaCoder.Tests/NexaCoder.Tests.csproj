@@ -87,6 +87,7 @@
     <Compile Include="TextCopyTests.cs" />
     <Compile Include="UndoTests.cs" />
     <Compile Include="WebTests.cs" />
+    <Compile Include="PlanningTests.cs" />
   </ItemGroup>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
 </Project>

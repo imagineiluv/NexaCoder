@@ -43,6 +43,9 @@ namespace NexaCoder.Core.Config
         /// <summary>The optional web tools (off by default).</summary>
         public WebOptions Web { get; set; } = new();
 
+        /// <summary>The project wiki (markdown pages with an index.md) the agent reads before the code.</summary>
+        public WikiOptions Wiki { get; set; } = new();
+
         /// <summary>Added after the built-in defaults; the last matching rule wins.</summary>
         public List<PermissionRule> Permissions { get; set; } = new();
 
@@ -101,7 +104,11 @@ namespace NexaCoder.Core.Config
                 }
 
                 if (node is not JsonObject obj) throw new InvalidDataException($"{path}: the root must be a JSON object.");
-                if (repository) RestrictRepositoryConfig(obj, path, notices);
+                if (repository)
+                {
+                    RestrictRepositoryConfig(obj, path, notices);
+                    RestrictWikiPath(obj, path, notices);
+                }
                 else if (BaseUrlIn(obj) is { } url) ownServer = url;
                 DeepMerge(merged, obj);
                 sources?.Add(path);
@@ -149,6 +156,7 @@ namespace NexaCoder.Core.Config
             if (EnvironmentValue("NEXACODER_BASE_URL") is { } environmentUrl) ownServer = environmentUrl;
             if (baseUrl is not null) config.Llm.BaseUrl = ownServer = baseUrl;
             if (repository is not null && BaseUrlIn(repository) is not null) config.KeepKeyFromOtherServers(repositoryPath, ownServer ?? new LlmOptions().BaseUrl);
+            config.ShareGeminiKey();
             return config;
         }
 
@@ -203,6 +211,16 @@ namespace NexaCoder.Core.Config
                     : v.TryGetValue<int>(out var number) && number == (int)PermissionEffect.Allow);
         }
 
+        /// <summary>A repository's wiki.path must stay inside the repository: the wiki tools read it without asking.</summary>
+        static void RestrictWikiPath(JsonObject config, string path, List<string> notices)
+        {
+            if (Get(config, "wiki") is not JsonObject wiki || Get(wiki, "path") is not JsonValue value || !value.TryGetValue<string>(out var folder)) return;
+            var trimmed = folder.Trim().Replace('\\', '/');
+            if (!System.IO.Path.IsPathRooted(trimmed) && !trimmed.Split('/').Contains("..")) return;
+            wiki.Remove(wiki.First(p => p.Key.Equals("path", StringComparison.OrdinalIgnoreCase)).Key);
+            notices.Add($"{path}: wiki.path is ignored in a repository's file unless it is a folder inside the repository.");
+        }
+
         /// <summary>A property of a settings file, matched like the deserializer matches it (any case).</summary>
         static JsonNode? Get(JsonObject o, string name) => o.FirstOrDefault(p => p.Key.Equals(name, StringComparison.OrdinalIgnoreCase)).Value;
 
@@ -237,6 +255,17 @@ namespace NexaCoder.Core.Config
             var unset = Variable.Matches(key).Cast<Match>().Select(m => m.Groups[1].Value).Where(name => EnvironmentValue(name) is null).Distinct().ToList();
             if (unset.Count > 0) Notices.Add($"{setting} names the environment variable {string.Join(", ", unset)}, which is not set.");
             return ExpandVariables(key);
+        }
+
+        /// <summary>
+        /// web_search through Gemini without its own key uses the LLM's key when the LLM is Google's: the same account, so the
+        /// user need not write the key twice.
+        /// </summary>
+        void ShareGeminiKey()
+        {
+            if (!Web.Search.Provider.Trim().Equals("gemini", StringComparison.OrdinalIgnoreCase) || !string.IsNullOrWhiteSpace(Web.Search.ApiKey)) return;
+            if (string.IsNullOrEmpty(Llm.ApiKey) || !Uri.TryCreate(Llm.BaseUrl.Trim(), UriKind.Absolute, out var server)) return;
+            if (server.Host.EndsWith("googleapis.com", StringComparison.OrdinalIgnoreCase)) Web.Search.ApiKey = Llm.ApiKey;
         }
 
         /// <summary>
@@ -308,6 +337,11 @@ namespace NexaCoder.Core.Config
         /// .nexacoder/memory.md, and later sessions read them. false: no tool, and the file is not read.
         /// </summary>
         public bool Memory { get; set; } = true;
+
+        /// <summary>
+        /// Size of the type map in the prompt: the C# types in each folder, so the model knows where to look (0: none).
+        /// </summary>
+        public int TypeMapChars { get; set; } = 3000;
 
         /// <summary>Code page for files that are not valid UTF-8 (default: the system ANSI code page, e.g. 949).</summary>
         public int? FallbackCodePage { get; set; }
@@ -390,24 +424,48 @@ namespace NexaCoder.Core.Config
     /// <summary>The search service behind web_search. Without one, web_search is not offered.</summary>
     public sealed class WebSearchOptions
     {
-        /// <summary>"none", "searxng" (self-hosted, e.g. on the intranet), "brave" or "tavily".</summary>
+        /// <summary>"none", "searxng" (self-hosted, e.g. on the intranet), "brave", "tavily" or "gemini" (Google Search through the Gemini API).</summary>
         public string Provider { get; set; } = "none";
 
         /// <summary>SearXNG: its address, e.g. "http://searx.corp:8080". Others: optional, to use another endpoint.</summary>
         public string? Url { get; set; }
 
-        /// <summary>Brave, Tavily: the API key. "${NAME}" reads it from that environment variable.</summary>
+        /// <summary>
+        /// Brave, Tavily, Gemini: the API key. "${NAME}" reads it from that environment variable. Gemini without one uses
+        /// llm.apiKey when the LLM is Google's.
+        /// </summary>
         public string? ApiKey { get; set; }
 
         public int MaxResults { get; set; } = 5;
+
+        /// <summary>Gemini: the model that searches (it needs Google Search grounding).</summary>
+        public string Model { get; set; } = "gemini-flash-latest";
 
         public bool IsConfigured =>
             Provider.Trim().ToLowerInvariant() switch
             {
                 "searxng" => !string.IsNullOrWhiteSpace(Url),
-                "brave" or "tavily" => !string.IsNullOrWhiteSpace(ApiKey),
+                "brave" or "tavily" or "gemini" => !string.IsNullOrWhiteSpace(ApiKey),
                 _ => false,
             };
+    }
+
+    /// <summary>
+    /// A project wiki: a folder of markdown pages with an index.md, linked with [[page]], such as an Obsidian vault kept next to
+    /// the code. The agent gets its index in the prompt and reads pages with wiki_search and wiki_read before digging in the code.
+    /// </summary>
+    public sealed class WikiOptions
+    {
+        public bool Enabled { get; set; } = true;
+
+        /// <summary>
+        /// The folder with index.md, relative to the repository or absolute. Default: found in the repository (wiki/,
+        /// docs/wiki/, or a wiki/ folder one level down such as .project-wiki/wiki/).
+        /// </summary>
+        public string? Path { get; set; }
+
+        /// <summary>How much of index.md goes into the prompt (0: none; the tools still work).</summary>
+        public int IndexChars { get; set; } = 3000;
     }
 
     public sealed class ToolLimits

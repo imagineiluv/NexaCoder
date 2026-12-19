@@ -24,6 +24,7 @@ namespace NexaCoder.Core.Agent
 # How to work
 - Keep going until the request is completely resolved before you end your turn. A reply without a tool call ends it: when you say you will do something, make the tool call in the same reply.
 - Before each tool call, decide what you need to learn or change; after it, check that the result is what you expected before moving on.
+- For a task with three or more steps, first write the steps with todo_write, then keep the list current as you work (one item in_progress at a time).
 - Investigate before changing anything: use find_symbol, outline, grep and glob to locate code, then read only the ranges you need.
 - Before renaming a C# member or type or changing its signature, call find_references and update every place it lists. It uses the compiler, so it tells overloads and same-named members apart, which grep cannot.
 - Never guess file contents or how the code is organized: look it up with the tools. Base every edit on text you have just read.
@@ -49,17 +50,20 @@ Investigate the code, then reply with a concrete plan: the files and symbols to 
         readonly ProjectInstructions? _instructions;
         readonly Dictionary<AgentMode, string> _cache = new();
         readonly Task<string>? _toolchain;
+        readonly Task<string>? _typeMap;
         string _instructionsText = "";
 
         /// <param name="toolchain">From <see cref="DescribeToolchainAsync"/>; started early, awaited by the first prompt.</param>
         /// <param name="instructions">AGENTS.md and the like, read again when they change; the prompt changes with them.</param>
-        public SystemPromptBuilder(string root, NexaConfig config, string projectContext, Task<string>? toolchain = null, ProjectInstructions? instructions = null)
+        /// <param name="typeMap">From <see cref="ProjectScanner.BuildTypeMap"/>; built in the background, awaited by the first prompt.</param>
+        public SystemPromptBuilder(string root, NexaConfig config, string projectContext, Task<string>? toolchain = null, ProjectInstructions? instructions = null, Task<string>? typeMap = null)
         {
             _root = root;
             _config = config;
             _projectContext = projectContext;
             _toolchain = toolchain;
             _instructions = instructions;
+            _typeMap = typeMap;
         }
 
         public ProjectInstructions? Instructions => _instructions;
@@ -82,7 +86,17 @@ Investigate the code, then reply with a concrete plan: the files and symbols to 
             if (toolchain.Length > 0) sb.Append(toolchain.TrimEnd()).Append('\n');
             if (mode == AgentMode.Plan) sb.Append(PlanSection);
             if (_config.Llm.IsTextToolMode) sb.Append("\n\n").Append(TextToolInstructions(tools));
-            foreach (var section in new[] { _projectContext.Trim(), instructions.Trim() })
+            string typeMap;
+            try
+            {
+                typeMap = _typeMap?.GetAwaiter().GetResult() ?? "";
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                typeMap = ""; // a help only: never stop the agent over it
+            }
+
+            foreach (var section in new[] { _projectContext.Trim(), typeMap.Trim(), instructions.Trim() })
             {
                 if (section.Length > 0) sb.Append(sb[sb.Length - 1] == '\n' ? "\n" : "\n\n").Append(section);
             }

@@ -125,6 +125,7 @@ namespace NexaCoder.Cli
             var ui = new ConsoleUi(config.Agent.ShowReasoning);
             using var mcp = await McpCommands.StartAsync(config, root, ui, CancellationToken.None);
             using var app = AppHost.Create(root, config, ui, options.Plan ? AgentMode.Plan : (AgentMode?)null, resumeId, mcp);
+            foreach (var notice in app.Notices) ui.WriteLine("Warning: " + notice, ConsoleColor.Yellow);
             if (app.Resumed is not null) PrintResumed(ui, app, brief: true);
             using var cts = new CancellationTokenSource();
             Console.CancelKeyPress += (_, e) =>
@@ -153,6 +154,8 @@ namespace NexaCoder.Cli
                 ui.WriteLine($"NexaCoder  {config.Llm.Model} @ {config.Llm.BaseUrl}  (context {config.Llm.ContextWindow:N0} tokens)", ConsoleColor.White);
                 ui.WriteLine($"Repository: {root}", ConsoleColor.DarkGray);
                 if (sources.Count > 0) ui.WriteLine("Config: " + string.Join(", ", sources), ConsoleColor.DarkGray);
+                if (app.Wiki is not null) ui.WriteLine("Wiki: " + app.WikiStatus, ConsoleColor.DarkGray);
+                foreach (var notice in app.Notices) ui.WriteLine("Warning: " + notice, ConsoleColor.Yellow);
                 ui.WriteLine("Type /help for commands. Ctrl+C stops the current task. End a line with \\ to continue it.", ConsoleColor.DarkGray);
                 if (!app.Instructions.HasRepositoryFile)
                 {
@@ -461,6 +464,7 @@ namespace NexaCoder.Cli
                         $"automatic check: {app.Config.Build.Verify}, compaction: {app.Config.Agent.Compaction}.\n" +
                         $"Instructions: {(app.Instructions.ExistingFiles.Count == 0 ? "none (/init writes AGENTS.md)" : string.Join(", ", app.Instructions.ExistingFiles))}\n" +
                         $"Memory: {app.Memory.Describe(app.Config.Agent.Memory)}\n" +
+                        $"Wiki: {app.WikiStatus}\n" +
                         $"Saved: {app.Store.PathFor(session.Id)}\nLog:   {app.Log.FilePath}",
                         ConsoleColor.DarkGray);
                     break;

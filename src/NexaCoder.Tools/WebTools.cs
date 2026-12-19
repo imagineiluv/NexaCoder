@@ -184,10 +184,18 @@ namespace NexaCoder.Tools
             if (!permission.Allowed) return ToolResult.Error(permission.Reason ?? "Not allowed.");
 
             List<(string Title, string Url, string Snippet)> results;
+            string summary = "";
             try
             {
-                var body = await _access.SendJsonAsync(Request(provider, search, query, count), cancellationToken);
-                results = Parse(provider, body);
+                if (provider == "gemini")
+                {
+                    (summary, results) = await GeminiAsync(search, query, cancellationToken);
+                }
+                else
+                {
+                    var body = await _access.SendJsonAsync(Request(provider, search, query, count), cancellationToken);
+                    results = Parse(provider, body);
+                }
             }
             catch (InvalidOperationException ex)
             {
@@ -202,8 +210,14 @@ namespace NexaCoder.Tools
             }
 
             context.Permissions.UntrustedInput = true;
-            if (results.Count == 0) return ToolResult.Ok($"No results for \"{query}\".");
+            if (results.Count == 0 && summary.Length == 0) return ToolResult.Ok($"No results for \"{query}\".");
             var sb = new StringBuilder();
+            if (summary.Length > 0)
+            {
+                sb.Append("Summary written by Gemini from Google Search (check it in the sources):\n").Append(summary).Append("\n\n");
+                if (results.Count > 0) sb.Append("Sources:\n");
+            }
+
             int n = 0;
             foreach (var (title, url, snippet) in results.Take(count))
             {
@@ -213,6 +227,52 @@ namespace NexaCoder.Tools
 
             return ToolResult.Ok($"Results for \"{query}\". {WebTools.DataNotInstructions}\n" + WebTools.Untrusted("search: " + query, sb.ToString().TrimEnd()));
         }
+
+        /// <summary>
+        /// Google Search through the Gemini API (generateContent with the google_search tool): Gemini searches, answers from the
+        /// results and names its sources. Their links go through a Google redirect, which is followed here so the model gets the
+        /// pages' own addresses.
+        /// </summary>
+        async Task<(string Summary, List<(string Title, string Url, string Snippet)> Results)> GeminiAsync(WebSearchOptions search, string query, CancellationToken cancellationToken)
+        {
+            var model = string.IsNullOrWhiteSpace(search.Model) ? "gemini-flash-latest" : search.Model.Trim();
+            if (model.StartsWith("models/", StringComparison.OrdinalIgnoreCase)) model = model.Substring(7);
+            var endpoint = string.IsNullOrWhiteSpace(search.Url)
+                ? $"https://generativelanguage.googleapis.com/v1beta/models/{Uri.EscapeDataString(model)}:generateContent"
+                : search.Url!.Trim();
+            var prompt = "Search the web for the following and answer briefly and factually, for a programmer. " +
+                         "Name versions and exact API names where they matter.\n\n" + query;
+            var body = new JsonObject
+            {
+                ["contents"] = new JsonArray(new JsonObject { ["role"] = "user", ["parts"] = new JsonArray(new JsonObject { ["text"] = prompt }) }),
+                ["tools"] = new JsonArray(new JsonObject { ["google_search"] = new JsonObject() }),
+            };
+            var request = new HttpRequestMessage(HttpMethod.Post, endpoint) { Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json") };
+            request.Headers.Add("x-goog-api-key", search.ApiKey);
+            var root = JsonNode.Parse(await _access.SendJsonAsync(request, cancellationToken));
+            var candidate = (root?["candidates"] as JsonArray)?.FirstOrDefault();
+            var parts = candidate?["content"]?["parts"] as JsonArray;
+            var summary = string.Join("", (parts ?? new JsonArray()).Select(p => p?["thought"] is JsonValue t && t.TryGetValue<bool>(out var thought) && thought ? "" : RawText(p?["text"]))).Trim();
+            if (summary.Length > 4000) summary = summary.Substring(0, 3997) + "...";
+
+            var sources = new List<(string Title, string Url)>();
+            foreach (var chunk in candidate?["groundingMetadata"]?["groundingChunks"] as JsonArray ?? new JsonArray())
+            {
+                var url = RawText(chunk?["web"]?["uri"]);
+                if (url.Length > 0 && sources.All(s => s.Url != url)) sources.Add((RawText(chunk?["web"]?["title"]), url));
+            }
+
+            var resolved = await Task.WhenAll(sources.Take(10).Select(async s =>
+            {
+                var target = Uri.TryCreate(s.Url, UriKind.Absolute, out var uri) && uri.Host.EndsWith("vertexaisearch.cloud.google.com", StringComparison.OrdinalIgnoreCase)
+                    ? await _access.RedirectTargetAsync(uri, cancellationToken)
+                    : null;
+                return (s.Title, Url: target?.AbsoluteUri ?? s.Url, Snippet: "");
+            }));
+            return (summary, resolved.ToList());
+        }
+
+        static string RawText(JsonNode? node) => node is JsonValue v && v.TryGetValue<string>(out var text) ? text : "";
 
         static HttpRequestMessage Request(string provider, WebSearchOptions search, string query, int count)
         {

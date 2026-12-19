@@ -76,6 +76,9 @@ namespace NexaCoder.Core.Agent
         /// <summary>Actual/estimated prompt token ratio, learned from server usage reports.</summary>
         public double EstimateScale { get; set; } = 1.0;
 
+        /// <summary>The plan the model keeps with todo_write (not saved with the session).</summary>
+        public TodoList Todos { get; } = new();
+
         public void AddUsage(TokenUsage usage)
         {
             LastUsage = usage;

@@ -51,6 +51,7 @@
     "compaction": "summary",        // when that is not enough: "summary" (the model summarizes older turns) or "drop" (delete them)
     "memory": true,                 // the remember tool: the model saves facts about the repository (how to build it, conventions,
                                     // pitfalls) in .nexacoder/memory.md, which later sessions read; /memory shows them
+    "typeMapChars": 3000,           // the C# types of each folder in the prompt, so the model knows where to look (0: off)
     "fallbackCodePage": null       // code page for files that are not UTF-8 (default: the system ANSI code page, e.g. 949)
   },
   "limits": {
@@ -114,11 +115,20 @@
     "timeoutSeconds": 25,
     "search": {
       "provider": "none",           // "searxng" (url of your SearXNG; settings.yml must list json under search.formats),
-                                    // "brave" or "tavily" (apiKey)
+                                    // "brave" or "tavily" (apiKey), "gemini" (Google Search through the Gemini API: apiKey,
+                                    // or the llm key when the llm is Google AI)
       "url": null,
       "apiKey": null,               // ${NAME} reads the environment variable NAME, e.g. "${BRAVE_API_KEY}"
+      "model": "gemini-flash-latest", // the Gemini model that searches (gemini only)
       "maxResults": 5
     }
+  },
+  // The team's markdown wiki about this code (read only): its index goes into the prompt, and wiki_search / wiki_read find and
+  // read pages, following [[links]]. Found by itself in wiki/, docs/wiki/, .wiki/ or <top folder>/wiki/ with an index.md.
+  "wiki": {
+    "enabled": true,
+    "path": null,                   // the wiki folder, relative to the repository or absolute (a repository's file: inside it only)
+    "indexChars": 3000              // characters of index.md in the prompt
   },
   // Skip every approval prompt: edits, commands, MCP calls and starting repository MCP servers (deny rules still apply). Same as --yes.
   // Ignored in a repository's nexacoder.json, which can only make NexaCoder ask more.

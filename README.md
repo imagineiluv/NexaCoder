@@ -30,6 +30,7 @@
   - 컨텍스트가 차면 오래된 도구 출력을 먼저 지우고, 그래도 부족하면 모델이 이전 대화를 요약합니다. 원래 요청은 그대로 남깁니다.
 - **프로젝트 메모**: `/init`이 저장소를 살펴보고 `AGENTS.md`(빌드 방법, 구조, 규칙)를 씁니다. `/remember`로 한 줄씩 더할 수 있고, 모델은 요청마다 이 파일을 읽습니다. `~/.nexacoder/AGENTS.md`는 모든 저장소에 적용됩니다. `AGENTS.md`가 없으면 `/init`을 권합니다. 모델도 `remember` 도구로 다음 세션에 필요한 사실을 `.nexacoder/memory.md`에 직접 적습니다.
 - **웹 조회 (선택)**: 켜면 `web_fetch`, `web_search`로 문서를 찾아봅니다. 기본은 꺼져 있고, 페이지마다 승인을 받습니다([웹 조회](#웹-조회-선택)).
+- **프로젝트 위키 (선택)**: 팀이 코드 설명을 마크다운 위키(Obsidian 등)로 쓰고 있다면, 에이전트가 `index.md`를 먼저 보고 `wiki_search`, `wiki_read`로 페이지를 찾아 읽은 다음 코드를 봅니다([프로젝트 위키](#프로젝트-위키-선택)).
 - **MCP 서버 연결**: stdio와 Streamable HTTP 방식의 MCP 서버 도구(이슈 트래커, 사내 문서 검색 등)를 에이전트가 쓸 수 있습니다. 호출마다 승인을 받습니다.
 - **권한 규칙**: 경로마다 allow/ask/deny를 지정합니다. `.env`와 키 파일 읽기는 확인을 받고, `.git` 수정은 차단합니다.
 - **데스크톱 앱**: `nexacoder-desktop.exe`는 같은 에이전트를 OpenCode 화면처럼 생긴 창(WPF)에서 씁니다. 수정 diff는 줄 번호와 함께 보여주고, 승인은 Enter 한 번으로 합니다. diff 줄을 누르면 Visual Studio나 VS Code의 그 줄이 열립니다. 자세한 내용은 [데스크톱 앱](#데스크톱-앱)을 보세요.
@@ -38,6 +39,8 @@
   - 같은 호출을 반복하거나 두 호출을 번갈아 되풀이하면 막습니다. 같은 도구가 세 번 연달아 실패하거나 한 파일 수정이 두 번 실패하면 다시 읽고 다른 방법을 쓰라고 알려줍니다.
   - 모델 이름을 보고 권장 샘플링 값을 보냅니다(Qwen3-Coder: temperature 0.7, top_p 0.8, top_k 20, repetition_penalty 1.05, gpt-oss: 1.0 등). 설정에 적은 값이 우선합니다. gpt-oss는 도구 호출 사이의 추론을 다시 보내 줍니다.
   - "이제 파일을 읽겠습니다"처럼 할 일을 말만 하고 도구를 부르지 않고 멈추면 이어서 하라고 두 번까지 요청합니다.
+  - 단계가 셋 이상인 작업은 `todo_write`로 할 일 목록을 먼저 쓰게 합니다. 끝나지 않은 항목이 있으면 목록을 매번 최신 도구 결과 뒤에 다시 보여주고(요청에만 붙이고 기록에는 남기지 않음), 열린 항목을 두고 끝내려 하면 이어서 하거나 목록을 정리하라고 요청합니다.
+  - 시스템 프롬프트에 폴더별 C# 타입 지도(`# Types by folder`)를 넣어 어디를 볼지 먼저 압니다. 생성 코드와 private 타입은 빼고, 크기는 `agent.typeMapChars`(기본 3,000자, 0이면 끔)입니다. 테스트와 예제 폴더는 뒤로 밀립니다.
   - 인자 JSON이 조금 깨져 있어도 받아들이고, 도구 이름 별칭을 지원합니다. 정규식(`\s`, `\b`)이나 Windows 경로(`src\Services`)의 `\`를 JSON 규칙대로 두 번 쓰지 않아도 쓴 그대로 읽습니다.
   - 컨텍스트가 넘치면 오래된 내용을 정리하고 재시도합니다.
   - 답 없이 끝나거나 출력 한도에서 끊기면 답을 다시 요청하거나 이어 쓰게 합니다. 단계 한도나 반복 호출로 멈출 때는 한 일과 남은 일을 정리해 달라고 합니다.
@@ -487,13 +490,17 @@ vLLM에서 gpt-oss를 쓸 때 나는 오류는 [문제 해결](#문제-해결)�
 - 켜기: 데스크톱 앱 오른쪽 사이드바의 "Web lookups" 스위치나 `/web on`(콘솔도 같음). 이번 실행에만 적용되고, 계속 쓰려면 설정 파일에 `"web": { "enabled": true }`를 넣습니다.
 - 도구:
   - `web_fetch`: 페이지를 받아 마크다운 비슷한 글자로 바꿉니다. 스크립트, 메뉴, 숨긴 글은 빼고, 긴 페이지는 `web.maxChars`(기본 16,000자)씩 나눠서 `start_index`로 이어 읽습니다. GitHub 파일 페이지는 원본(raw) 파일로, `http`는 `https`로 바꿔 받습니다. 받은 페이지는 15분 동안 다시 받지 않습니다.
-  - `web_search`: `web.search`를 설정해야 생깁니다. SearXNG(사내에 띄운 것, `settings.yml`의 `search.formats`에 `json` 필요), Brave Search API, Tavily를 쓸 수 있습니다. Google 검색 API는 새 고객을 받지 않고, Bing API는 종료되어 지원하지 않습니다.
+  - `web_search`: `web.search`를 설정해야 생깁니다. SearXNG(사내에 띄운 것, `settings.yml`의 `search.formats`에 `json` 필요), Brave Search API, Tavily, Gemini(Google 검색)를 쓸 수 있습니다. Google 검색 API는 새 고객을 받지 않고, Bing API는 종료되어 지원하지 않습니다.
   ```json
   "web": {
     "enabled": true,
     "allowDomains": ["learn.microsoft.com", "*.nuget.org"],
     "search": { "provider": "searxng", "url": "http://searx.corp:8080" }
   }
+  ```
+  - Gemini(`"provider": "gemini"`): Gemini API의 Google 검색 그라운딩을 씁니다. Gemini가 검색 결과로 쓴 짧은 요약과 출처 목록을 돌려주고, 출처는 Google의 중계 주소가 아니라 실제 페이지 주소로 바꿔 줍니다. LLM을 Google AI(`generativelanguage.googleapis.com`)로 쓰고 있으면 키를 따로 적지 않아도 같은 키를 씁니다. 모델은 `web.search.model`(기본 `gemini-flash-latest`)로 바꿉니다. 검색어가 Google로 나가므로 검색마다 승인을 받습니다.
+  ```json
+  "web": { "enabled": true, "search": { "provider": "gemini" } }
   ```
 - 안전장치:
   - 페이지를 받을 때마다 승인을 받습니다(호스트 단위로 "Always" 가능). 자동 승인(`-y`, `/auto on`)도 웹은 건너뛰지 않습니다. `allowDomains`의 호스트는 묻지 않고, `denyDomains`는 차단합니다. 규칙으로도 정할 수 있습니다: `{ "action": "web", "path": "*.microsoft.com", "effect": "allow" }`(검색은 `path`가 `search`).
@@ -502,6 +509,19 @@ vLLM에서 gpt-oss를 쓸 때 나는 오류는 [문제 해결](#문제-해결)�
   - 사내망 주소(10.x, 192.168.x, localhost 등)는 받지 않습니다. 사내 위키처럼 필요한 호스트는 `web.privateHosts`에 적습니다. 다른 호스트로 넘겨주는(redirect) 페이지는 따라가지 않고 모델에게 새 주소를 알려줍니다.
   - 프록시는 기본으로 Windows 설정을 로그인한 계정으로 씁니다(`web.proxy`: `"system"`, `"none"`, `"http://proxy:8080"`).
   - 저장소의 `nexacoder.json`에 있는 `web` 설정과 `web` 허용 규칙은 무시합니다.
+
+## 프로젝트 위키 (선택)
+팀이 코드 구조, 흐름, 디버깅 방법을 마크다운 위키로 정리해 두었다면 작은 모델도 코드를 뒤지기 전에 위키부터 읽게 할 수 있습니다. 읽기만 하고 위키를 고치지는 않습니다.
+
+- 찾기: 저장소 안의 `wiki/`, `docs/wiki/`, `.wiki/`, 그리고 맨 위 폴더 아래의 `wiki/`(예: `.team-wiki/wiki`)나 이름에 wiki가 들어간 폴더 중 `index.md`가 있는 곳을 자동으로 씁니다. 다른 곳이면 `wiki.path`에 적습니다(저장소 기준 상대 경로나 절대 경로, `%USERPROFILE%` 같은 환경 변수 가능). 저장소의 `nexacoder.json`에서는 저장소 안의 상대 경로만 받습니다.
+- 프롬프트: 위키가 있다는 것과 `index.md`의 앞부분(`wiki.indexChars`, 기본 3,000자, 앞쪽 front matter는 뺌)을 시스템 프롬프트에 넣고, 코드를 찾기 전에 위키를 보라고 알립니다. 위키와 코드가 다르면 코드를 믿고 그 사실을 말하라고 합니다.
+- 도구:
+  - `wiki_search`: 페이지 이름, 제목, 태그, 본문에서 낱말을 찾아 점수순으로 보여주고, 페이지마다 가장 잘 맞는 줄 두 개를 붙입니다.
+  - `wiki_read`: `index`, `[[페이지명]]`(별칭 `|`, 제목 `#`은 무시), 경로, 제목 중 무엇으로든 페이지를 읽습니다. 긴 페이지는 나눠서 `offset`으로 이어 읽고, 끝에 이 페이지를 링크하는 페이지(`Linked from:`)를 보여줍니다.
+- 끄기: `"wiki": { "enabled": false }`. `/status`에 쓰는 위키와 페이지 수가 나옵니다.
+```json
+"wiki": { "enabled": true, "path": ".team-wiki/wiki", "indexChars": 3000 }
+```
 
 ## 참조 찾기 (find_references)
 에이전트는 멤버 이름을 바꾸거나 시그니처를 고치기 전에 `find_references`로 쓰는 곳을 모두 찾습니다. grep과 달리 컴파일러가 이름을 해석하므로 다음을 구분합니다.
