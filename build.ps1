@@ -98,6 +98,9 @@ foreach ($project in @('NexaCoder.Cli', 'NexaCoder.Desktop')) {
         $_.Extension -in @('.exe', '.dll', '.config') -or ($_.Extension -eq '.pdb' -and $_.BaseName -match '^(nexacoder|NexaCoder\.)')
     } | Copy-Item -Destination $Output -Force
 }
+# WebView2Loader.dll for each processor (runtimes\win-*\native), which the desktop app's Google search loads.
+$runtimes = "src\NexaCoder.Desktop\bin\$Configuration\runtimes"
+if (Test-Path $runtimes) { Copy-Item $runtimes $Output -Recurse -Force }
 Copy-Item nexacoder.example.json (Join-Path $Output 'nexacoder.example.json') -Force
 
 # The evaluation tasks and their sample repositories, so 'nexacoder eval' scores a model from this folder.

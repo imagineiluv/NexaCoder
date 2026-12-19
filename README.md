@@ -44,7 +44,7 @@
   - 인자 JSON이 조금 깨져 있어도 받아들이고, 도구 이름 별칭을 지원합니다. 정규식(`\s`, `\b`)이나 Windows 경로(`src\Services`)의 `\`를 JSON 규칙대로 두 번 쓰지 않아도 쓴 그대로 읽습니다.
   - 컨텍스트가 넘치면 오래된 내용을 정리하고 재시도합니다.
   - 답 없이 끝나거나 출력 한도에서 끊기면 답을 다시 요청하거나 이어 쓰게 합니다. 단계 한도나 반복 호출로 멈출 때는 한 일과 남은 일을 정리해 달라고 합니다.
-- **의존성**: `Microsoft.CodeAnalysis.CSharp`, `System.Text.Json` 두 개뿐입니다(테스트 제외).
+- **의존성**: `Microsoft.CodeAnalysis.CSharp`, `System.Text.Json`, 그리고 데스크톱 앱의 Google 검색용 `Microsoft.Web.WebView2`뿐입니다(테스트 제외).
 
 ## 빠른 시작
 처음 쓰는 경우 이 네 단계만 따라 하면 됩니다. 이미 빌드된 `dist` 폴더를 받았다면 1단계는 건너뜁니다.
@@ -490,13 +490,21 @@ vLLM에서 gpt-oss를 쓸 때 나는 오류는 [문제 해결](#문제-해결)�
 - 켜기: 데스크톱 앱 오른쪽 사이드바의 "Web lookups" 스위치나 `/web on`(콘솔도 같음). 이번 실행에만 적용되고, 계속 쓰려면 설정 파일에 `"web": { "enabled": true }`를 넣습니다.
 - 도구:
   - `web_fetch`: 페이지를 받아 마크다운 비슷한 글자로 바꿉니다. 스크립트, 메뉴, 숨긴 글은 빼고, 긴 페이지는 `web.maxChars`(기본 16,000자)씩 나눠서 `start_index`로 이어 읽습니다. GitHub 파일 페이지는 원본(raw) 파일로, `http`는 `https`로 바꿔 받습니다. 받은 페이지는 15분 동안 다시 받지 않습니다.
-  - `web_search`: `web.search`를 설정해야 생깁니다. SearXNG(사내에 띄운 것, `settings.yml`의 `search.formats`에 `json` 필요), Brave Search API, Tavily, Gemini(Google 검색)를 쓸 수 있습니다. Google 검색 API는 새 고객을 받지 않고, Bing API는 종료되어 지원하지 않습니다.
+  - `web_search`: `web.search`를 설정해야 생깁니다. Google(데스크톱 앱의 Edge, 키 없음), SearXNG(사내에 띄운 것, `settings.yml`의 `search.formats`에 `json` 필요), Google(Serper.dev), Brave Search API, Tavily, Gemini(Google 검색 그라운딩)를 쓸 수 있습니다. Bing API는 종료되어 지원하지 않습니다.
   ```json
   "web": {
     "enabled": true,
     "allowDomains": ["learn.microsoft.com", "*.nuget.org"],
     "search": { "provider": "searxng", "url": "http://searx.corp:8080" }
   }
+  ```
+  - Google(`"provider": "google"`, 데스크톱 앱 전용): 키도 외부 LLM도 쓰지 않고, Windows에 들어 있는 Edge(WebView2)로 google.com 결과 페이지를 열어 링크, 설명 글, 답변 상자를 읽습니다. Google은 JavaScript를 실행하는 브라우저에만 결과를 주므로 콘솔(`nexacoder.exe`)에서는 쓸 수 없습니다. Google이 "로봇이 아닙니다" 확인을 요구하면 브라우저 창이 화면에 나타나니 직접 답하면 검색이 이어집니다(3분 안에). 쿠키는 `%LOCALAPPDATA%\NexaCoder\WebView2`에 남아 자주 묻지 않습니다. 프록시는 Windows 설정을 따릅니다. 자동 검색을 너무 자주 하면 Google이 더 자주 확인을 요구할 수 있습니다.
+  ```json
+  "web": { "enabled": true, "search": { "provider": "google", "language": "ko" } }
+  ```
+  - Google(`"provider": "serper"`): [Serper.dev](https://serper.dev)를 거쳐 실제 Google 검색 결과(링크, 요약 문구, 답변 상자)를 받습니다. Google 자체 검색 API(Custom Search JSON API)는 새 고객을 받지 않고 2027-01-01에 종료되며, google.com 페이지는 JavaScript 없이는 결과를 주지 않아서 이 방법을 씁니다. serper.dev에서 키를 받아 환경 변수에 넣고 `${SERPER_API_KEY}`로 적으세요. `language`(예: `"ko"`)로 결과 언어를 정할 수 있습니다.
+  ```json
+  "web": { "enabled": true, "search": { "provider": "serper", "apiKey": "${SERPER_API_KEY}", "language": "ko" } }
   ```
   - Gemini(`"provider": "gemini"`): Gemini API의 Google 검색 그라운딩을 씁니다. Gemini가 검색 결과로 쓴 짧은 요약과 출처 목록을 돌려주고, 출처는 Google의 중계 주소가 아니라 실제 페이지 주소로 바꿔 줍니다. LLM을 Google AI(`generativelanguage.googleapis.com`)로 쓰고 있으면 키를 따로 적지 않아도 같은 키를 씁니다. 모델은 `web.search.model`(기본 `gemini-flash-latest`)로 바꿉니다. 검색어가 Google로 나가므로 검색마다 승인을 받습니다.
   ```json
@@ -716,6 +724,7 @@ NexaCoder 자체를 고칠 때 보는 내용입니다. **.NET Framework 4.8 + C#
 - 실행
   - `System.Text.Json` 10.0.16
   - `Microsoft.CodeAnalysis.CSharp` 5.0.0과 의존성(`Microsoft.CodeAnalysis.Common`, `System.Collections.Immutable`, `System.Reflection.Metadata`, `System.Memory` 등)
+  - `Microsoft.Web.WebView2` 1.0.3179.45 (데스크톱 앱. Edge WebView2 런타임은 Windows 10/11에 들어 있음)
 - 테스트: `Microsoft.NET.Test.Sdk` 16.11.0, `xunit` 2.4.2, `xunit.runner.visualstudio` 2.4.5
 - 선택
   - `Microsoft.Net.Compilers.Toolset` 3.11.0: `-Vs2019Check`용

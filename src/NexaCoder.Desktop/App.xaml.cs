@@ -25,6 +25,9 @@ namespace NexaCoder.Desktop
             };
             TextCopy.Register();
 
+            // web.search.provider "google" searches in Edge, which only this app has.
+            NexaCoder.Tools.WebTools.Browser = new EdgeGoogleSearch();
+
             string? folder = null;
             bool continueLatest = false;
             for (int i = 0; i < e.Args.Length; i++)

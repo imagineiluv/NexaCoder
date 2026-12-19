@@ -12,6 +12,7 @@ using NexaCoder.Core.Config;
 using NexaCoder.Core.Llm;
 using NexaCoder.Core.Permissions;
 using NexaCoder.Core.Tools;
+using NexaCoder.Tools;
 using NexaCoder.Tools.Hosting;
 
 namespace NexaCoder.Cli
@@ -448,7 +449,8 @@ namespace NexaCoder.Cli
                         _ => !app.Config.Web.Enabled,
                     };
                     ui.WriteLine(app.Config.Web.Enabled
-                        ? "Web on: web_fetch" + (app.Config.Web.Search.IsConfigured ? " and web_search" : " (web_search needs web.search in the settings)") +
+                        ? "Web on: web_fetch" + (WebTools.SearchAvailable(app.Config.Web.Search) ? " and web_search"
+                            : app.Config.Web.Search.IsConfigured ? " (Google search runs only in the desktop app)" : " (web_search needs web.search in the settings)") +
                           ". Each page asks first; after web content is read, commands ask again."
                         : "Web off: the agent has no web tools.", ConsoleColor.DarkGray);
                     break;

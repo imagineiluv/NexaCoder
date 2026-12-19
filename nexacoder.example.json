@@ -115,11 +115,14 @@
     "timeoutSeconds": 25,
     "search": {
       "provider": "none",           // "searxng" (url of your SearXNG; settings.yml must list json under search.formats),
+                                    // "google" (desktop app only: Google in the built-in Edge, no key),
+                                    // "serper" (Google's results through serper.dev: apiKey, e.g. "${SERPER_API_KEY}"),
                                     // "brave" or "tavily" (apiKey), "gemini" (Google Search through the Gemini API: apiKey,
                                     // or the llm key when the llm is Google AI)
       "url": null,
       "apiKey": null,               // ${NAME} reads the environment variable NAME, e.g. "${BRAVE_API_KEY}"
       "model": "gemini-flash-latest", // the Gemini model that searches (gemini only)
+      "language": null,             // google, serper: language of Google's results, e.g. "ko"
       "maxResults": 5
     }
   },

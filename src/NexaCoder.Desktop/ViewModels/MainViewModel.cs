@@ -18,6 +18,7 @@ using NexaCoder.Core.Tools;
 using NexaCoder.Desktop.Commands;
 using NexaCoder.Desktop.Services;
 using NexaCoder.Desktop.Text;
+using NexaCoder.Tools;
 using NexaCoder.Tools.Hosting;
 
 namespace NexaCoder.Desktop.ViewModels
@@ -339,7 +340,7 @@ namespace NexaCoder.Desktop.ViewModels
 
         public string WebText =>
             _config is null || !_config.Web.Enabled ? "Off: no internet lookups"
-            : _config.Web.Search.IsConfigured ? $"web_fetch, web_search ({_config.Web.Search.Provider.Trim().ToLowerInvariant()})"
+            : WebTools.SearchAvailable(_config.Web.Search) ? $"web_fetch, web_search ({_config.Web.Search.Provider.Trim().ToLowerInvariant()})"
             : "web_fetch only (no web.search service set)";
 
         public bool ShowSidebar

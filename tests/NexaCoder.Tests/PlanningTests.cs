@@ -257,6 +257,98 @@ namespace NexaCoder.Tests
             Assert.Contains("Run nuget restore before msbuild.\n\nSources:\n1. learn.example.com\n   https://learn.example.com/nuget/restore", result.Output);
         }
 
+        /// <summary>Serper.dev answering with Google's results.</summary>
+        sealed class Serper : HttpMessageHandler
+        {
+            public HttpRequestMessage? Request { get; private set; }
+            public string? Body { get; private set; }
+
+            protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            {
+                Request = request;
+                Body = await request.Content!.ReadAsStringAsync();
+                const string answer = "{\"searchParameters\":{\"q\":\"x\"}," +
+                                      "\"answerBox\":{\"snippet\":\"C# 7.3 is the default for .NET Framework.\",\"link\":\"https://learn.example.com/versioning\"}," +
+                                      "\"organic\":[{\"title\":\"Language versioning\",\"link\":\"https://learn.example.com/versioning\",\"snippet\":\"The compiler picks a <b>default</b>.\",\"position\":1}," +
+                                      "{\"title\":\"No link\"}]}";
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(answer, Encoding.UTF8, "application/json") };
+            }
+        }
+
+        [Fact]
+        public async Task Serper_returns_googles_results_and_answer_box()
+        {
+            using var repo = new TempRepo();
+            var config = new NexaConfig();
+            config.Web.Enabled = true;
+            config.Web.Search.Provider = "serper";
+            config.Web.Search.ApiKey = "serper-key";
+            config.Web.Search.Language = "ko";
+            var serper = new Serper();
+            using var web = new WebTools(config, serper, (host, _) => Task.FromResult(new[] { IPAddress.Parse("142.250.1.1") }));
+            var context = repo.Context(prompt: new FixedApproval(ApprovalAnswer.Yes), config: config);
+
+            var result = await web.Tools.Single(t => t.Name == "web_search").ExecuteAsync(new ToolArgs(new JsonObject { ["query"] = "c# default version" }), context, CancellationToken.None);
+
+            Assert.False(result.IsError, result.Output);
+            Assert.Equal("https://google.serper.dev/search", serper.Request!.RequestUri!.AbsoluteUri);
+            Assert.Equal("serper-key", serper.Request.Headers.GetValues("X-API-KEY").Single());
+            Assert.Contains("\"q\":\"c# default version\"", serper.Body);
+            Assert.Contains("\"hl\":\"ko\"", serper.Body);
+            Assert.Contains("Google's answer box (check it in the sources):\nC# 7.3 is the default for .NET Framework. (https://learn.example.com/versioning)\n\nSources:\n" +
+                            "1. Language versioning\n   https://learn.example.com/versioning\n   The compiler picks a default.", result.Output);
+            Assert.DoesNotContain("No link", result.Output);
+        }
+
+        sealed class FakeBrowser : NexaCoder.Tools.Web.IBrowserSearch
+        {
+            public string? Query { get; private set; }
+            public string? Language { get; private set; }
+
+            public Task<NexaCoder.Tools.Web.BrowserSearchResult> GoogleAsync(string query, string? language, CancellationToken cancellationToken)
+            {
+                Query = query;
+                Language = language;
+                var hits = new[] { new NexaCoder.Tools.Web.SearchHit("MSBuild restore", "https://learn.example.com/restore", "Use msbuild -t:restore.") };
+                return Task.FromResult(new NexaCoder.Tools.Web.BrowserSearchResult(hits, ""));
+            }
+        }
+
+        [Fact]
+        public async Task Google_search_runs_in_the_desktop_apps_browser_and_is_offered_only_there()
+        {
+            using var repo = new TempRepo();
+            var config = new NexaConfig();
+            config.Web.Enabled = true;
+            config.Web.Search.Provider = "google";
+            config.Web.Search.Language = "ko";
+            var before = WebTools.Browser;
+            try
+            {
+                WebTools.Browser = null;
+                using (var console = new WebTools(config))
+                {
+                    Assert.DoesNotContain(console.Tools, t => t.Name == "web_search");
+                }
+
+                var browser = new FakeBrowser();
+                WebTools.Browser = browser;
+                using var web = new WebTools(config);
+                var context = repo.Context(prompt: new FixedApproval(ApprovalAnswer.Yes), config: config);
+
+                var result = await web.Tools.Single(t => t.Name == "web_search").ExecuteAsync(new ToolArgs(new JsonObject { ["query"] = "nuget restore" }), context, CancellationToken.None);
+
+                Assert.False(result.IsError, result.Output);
+                Assert.Equal("nuget restore", browser.Query);
+                Assert.Equal("ko", browser.Language);
+                Assert.Contains("1. MSBuild restore\n   https://learn.example.com/restore\n   Use msbuild -t:restore.", result.Output);
+            }
+            finally
+            {
+                WebTools.Browser = before;
+            }
+        }
+
         [Fact]
         public void Gemini_search_uses_the_llm_key_when_the_llm_is_googles()
         {

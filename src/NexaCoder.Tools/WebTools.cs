@@ -37,7 +37,14 @@ namespace NexaCoder.Tools
         }
 
         public IReadOnlyList<ITool> Tools =>
-            !_config.Web.Enabled ? Array.Empty<ITool>() : _config.Web.Search.IsConfigured ? _both : _fetchOnly;
+            !_config.Web.Enabled ? Array.Empty<ITool>() : SearchAvailable(_config.Web.Search) ? _both : _fetchOnly;
+
+        /// <summary>The browser that searches Google (set by the desktop app); null in the console.</summary>
+        public static IBrowserSearch? Browser { get; set; }
+
+        /// <summary>Whether web_search can run here: the search service is set, and Google's needs the desktop app's browser.</summary>
+        public static bool SearchAvailable(WebSearchOptions search) =>
+            search.IsConfigured && (search.Provider.Trim().ToLowerInvariant() != "google" || Browser is not null);
 
         public void Dispose() => _access.Dispose();
 
@@ -191,6 +198,17 @@ namespace NexaCoder.Tools
                 {
                     (summary, results) = await GeminiAsync(search, query, cancellationToken);
                 }
+                else if (provider == "google")
+                {
+                    var browser = WebTools.Browser ?? throw new InvalidOperationException("Google search needs the desktop app (nexacoder-desktop): it searches in Edge.");
+                    var found = await browser.GoogleAsync(query, search.Language, cancellationToken);
+                    summary = found.Answer;
+                    results = found.Hits.Select(h => (h.Title, h.Url, h.Snippet)).ToList();
+                }
+                else if (provider == "serper")
+                {
+                    (summary, results) = Serper(await _access.SendJsonAsync(Request(provider, search, query, count), cancellationToken));
+                }
                 else
                 {
                     var body = await _access.SendJsonAsync(Request(provider, search, query, count), cancellationToken);
@@ -214,7 +232,7 @@ namespace NexaCoder.Tools
             var sb = new StringBuilder();
             if (summary.Length > 0)
             {
-                sb.Append("Summary written by Gemini from Google Search (check it in the sources):\n").Append(summary).Append("\n\n");
+                sb.Append(provider == "gemini" ? "Summary written by Gemini from Google Search (check it in the sources):\n" : "Google's answer box (check it in the sources):\n").Append(summary).Append("\n\n");
                 if (results.Count > 0) sb.Append("Sources:\n");
             }
 
@@ -289,6 +307,17 @@ namespace NexaCoder.Tools
                     return request;
                 }
 
+                case "serper":
+                {
+                    // Google's results through Serper.dev: POST {"q": ...} with the key in X-API-KEY.
+                    var endpoint = string.IsNullOrWhiteSpace(search.Url) ? "https://google.serper.dev/search" : search.Url!.Trim();
+                    var body = new JsonObject { ["q"] = query, ["num"] = Math.Max(count, 10) };
+                    if (!string.IsNullOrWhiteSpace(search.Language)) body["hl"] = search.Language!.Trim();
+                    var request = new HttpRequestMessage(HttpMethod.Post, endpoint) { Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json") };
+                    request.Headers.Add("X-API-KEY", search.ApiKey);
+                    return request;
+                }
+
                 case "tavily":
                 {
                     var endpoint = string.IsNullOrWhiteSpace(search.Url) ? "https://api.tavily.com/search" : search.Url!.Trim();
@@ -299,8 +328,35 @@ namespace NexaCoder.Tools
                 }
 
                 default:
-                    throw new InvalidOperationException($"web.search.provider '{provider}' is not known: use searxng, brave or tavily.");
+                    throw new InvalidOperationException($"web.search.provider '{provider}' is not known: use searxng, serper, brave, tavily or gemini.");
             }
+        }
+
+        /// <summary>Serper's Google results: the organic links, and the answer box or knowledge panel when Google shows one.</summary>
+        static (string Summary, List<(string Title, string Url, string Snippet)> Results) Serper(string body)
+        {
+            var root = JsonNode.Parse(body);
+            var list = new List<(string, string, string)>();
+            foreach (var item in root?["organic"] as JsonArray ?? new JsonArray())
+            {
+                var url = Text(item?["link"]);
+                if (url.Length > 0) list.Add((Text(item?["title"]), url, Text(item?["snippet"])));
+            }
+
+            var answer = new List<string>();
+            if (root?["answerBox"] is JsonObject box)
+            {
+                var text = Text(box["answer"]);
+                if (text.Length == 0) text = Text(box["snippet"]);
+                if (text.Length > 0) answer.Add(text + (Text(box["link"]) is { Length: > 0 } link ? $" ({link})" : ""));
+            }
+
+            if (root?["knowledgeGraph"] is JsonObject graph && Text(graph["description"]) is { Length: > 0 } description)
+            {
+                answer.Add((Text(graph["title"]) is { Length: > 0 } title ? title + ": " : "") + description);
+            }
+
+            return (string.Join("\n", answer), list);
         }
 
         static List<(string Title, string Url, string Snippet)> Parse(string provider, string body)

@@ -424,14 +424,18 @@ namespace NexaCoder.Core.Config
     /// <summary>The search service behind web_search. Without one, web_search is not offered.</summary>
     public sealed class WebSearchOptions
     {
-        /// <summary>"none", "searxng" (self-hosted, e.g. on the intranet), "brave", "tavily" or "gemini" (Google Search through the Gemini API).</summary>
+        /// <summary>
+        /// "none", "google" (Google in the desktop app's Edge: no key), "searxng" (self-hosted, e.g. on the intranet),
+        /// "serper" (Google's results through Serper.dev), "brave", "tavily"
+        /// or "gemini" (Google Search through the Gemini API).
+        /// </summary>
         public string Provider { get; set; } = "none";
 
         /// <summary>SearXNG: its address, e.g. "http://searx.corp:8080". Others: optional, to use another endpoint.</summary>
         public string? Url { get; set; }
 
         /// <summary>
-        /// Brave, Tavily, Gemini: the API key. "${NAME}" reads it from that environment variable. Gemini without one uses
+        /// Serper, Brave, Tavily, Gemini: the API key. "${NAME}" reads it from that environment variable. Gemini without one uses
         /// llm.apiKey when the LLM is Google's.
         /// </summary>
         public string? ApiKey { get; set; }
@@ -441,11 +445,15 @@ namespace NexaCoder.Core.Config
         /// <summary>Gemini: the model that searches (it needs Google Search grounding).</summary>
         public string Model { get; set; } = "gemini-flash-latest";
 
+        /// <summary>Google, Serper: the language of Google's results, e.g. "ko" or "en" (default: Google's choice).</summary>
+        public string? Language { get; set; }
+
         public bool IsConfigured =>
             Provider.Trim().ToLowerInvariant() switch
             {
+                "google" => true,
                 "searxng" => !string.IsNullOrWhiteSpace(Url),
-                "brave" or "tavily" or "gemini" => !string.IsNullOrWhiteSpace(ApiKey),
+                "serper" or "brave" or "tavily" or "gemini" => !string.IsNullOrWhiteSpace(ApiKey),
                 _ => false,
             };
     }

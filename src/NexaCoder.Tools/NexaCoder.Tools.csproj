@@ -64,6 +64,7 @@
     <Compile Include="ReadTools.cs" />
     <Compile Include="SemanticTools.cs" />
     <Compile Include="Web\HtmlText.cs" />
+    <Compile Include="Web\BrowserSearch.cs" />
     <Compile Include="Web\WebAccess.cs" />
     <Compile Include="WebTools.cs" />
     <Compile Include="PlanningTools.cs" />
