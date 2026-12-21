@@ -212,6 +212,12 @@ namespace NexaCoder.Tools.Hosting
             if (resumed is not null && session.History.Count > 0)
             {
                 agent.AddNoteForNextTurn("This session was resumed after a break. Files may have changed since; read them again before editing them.");
+
+                // Only of the last request: an older plan was left behind on purpose.
+                if (session.Todos.HasOpen && session.Todos.Turn == session.Turns)
+                {
+                    agent.AddNoteForNextTurn("Your todo list still had open items then:\n" + session.Todos.Render() + "\nIf the next request goes on with that work, write the list again with todo_write.");
+                }
             }
 
             var host = new AppHost(root, config, llm, context, agent, log, store, resumed, mcp, instructions, memory, web) { Wiki = wiki };

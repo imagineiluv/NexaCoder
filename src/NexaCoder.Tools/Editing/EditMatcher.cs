@@ -16,6 +16,9 @@ namespace NexaCoder.Tools.Editing
         public bool LineBased { get; set; }
 
         public string? Error { get; set; }
+
+        /// <summary>The line of the occurrence that near_line picked out of several.</summary>
+        public int? ChosenLine { get; set; }
     }
 
     /// <summary>
@@ -30,10 +33,35 @@ namespace NexaCoder.Tools.Editing
         static readonly Regex LineNumberPrefix = new(@"^\s*\d+(?:\| ?|: |\t|→)", RegexOptions.CultureInvariant);
         static readonly Regex Spaces = new(@"\s+", RegexOptions.CultureInvariant);
 
-        public static EditMatch Find(string content, string oldText, string newText, bool replaceAll)
+        /// <param name="nearLine">Of several places, takes the one closest to this line (unless <paramref name="replaceAll"/>).</param>
+        public static EditMatch Find(string content, string oldText, string newText, bool replaceAll, int? nearLine = null)
+        {
+            var match = FindAll(content, oldText, newText);
+            if (match.Spans.Count < 2 || replaceAll) return match;
+            var lines = match.Spans.Select(s => LineNumberAt(content, s.Start)).ToList();
+            if (nearLine is int near)
+            {
+                int best = lines.Min(l => Math.Abs(l - near));
+                var closest = Enumerable.Range(0, lines.Count).Where(i => Math.Abs(lines[i] - near) == best).ToList();
+                if (closest.Count == 1)
+                {
+                    var span = match.Spans[closest[0]];
+                    match.ChosenLine = lines[closest[0]];
+                    match.Spans.Clear();
+                    match.Spans.Add(span);
+                    return match;
+                }
+            }
+
+            match.Error = $"old_string matches {match.Spans.Count} places (lines {string.Join(", ", lines.Take(10))}). " +
+                          "Set near_line to the line you mean, include more surrounding lines to make it unique, or set replace_all=true to change every occurrence.";
+            return match;
+        }
+
+        static EditMatch FindAll(string content, string oldText, string newText)
         {
             var match = TryExact(content, oldText, newText, "exact");
-            if (match is not null) return Finish(match, content, replaceAll);
+            if (match is not null) return match;
 
             if (HasLineNumbers(oldText))
             {
@@ -41,20 +69,20 @@ namespace NexaCoder.Tools.Editing
                 var n = HasLineNumbers(newText) ? StripLineNumbers(newText) : newText;
                 match = TryExact(content, o, n, "line-numbers-removed")
                     ?? TryLines(content, o, n, TrimLine, "line-numbers-removed, trimmed");
-                if (match is not null) return Finish(match, content, replaceAll);
+                if (match is not null) return match;
             }
 
             match = TryLines(content, oldText, newText, TrimLine, "trimmed lines")
                 ?? TryLines(content, oldText, newText, CollapseSpaces, "whitespace-normalized")
                 ?? TryLines(content, oldText, newText, RemoveSpaces, "whitespace-ignored");
-            if (match is not null) return Finish(match, content, replaceAll);
+            if (match is not null) return match;
 
             if (LooksOverEscaped(oldText, content))
             {
                 var o = Unescape(oldText);
                 var n = Unescape(newText);
                 match = TryExact(content, o, n, "unescaped") ?? TryLines(content, o, n, TrimLine, "unescaped, trimmed");
-                if (match is not null) return Finish(match, content, replaceAll);
+                if (match is not null) return match;
             }
 
             return new EditMatch { Error = NotFoundMessage(content, oldText) };
@@ -71,18 +99,6 @@ namespace NexaCoder.Tools.Editing
             }
 
             return sb.ToString();
-        }
-
-        static EditMatch Finish(EditMatch match, string content, bool replaceAll)
-        {
-            if (match.Spans.Count > 1 && !replaceAll)
-            {
-                var lines = match.Spans.Take(10).Select(s => LineNumberAt(content, s.Start));
-                match.Error = $"old_string matches {match.Spans.Count} places (lines {string.Join(", ", lines)}). " +
-                              "Include more surrounding lines to make it unique, or set replace_all=true to change every occurrence.";
-            }
-
-            return match;
         }
 
         static EditMatch? TryExact(string content, string oldText, string newText, string strategy)

@@ -79,6 +79,10 @@ namespace NexaCoder.Core.Agent
                 ["promptTokens"] = session.TotalPromptTokens,
                 ["completionTokens"] = session.TotalCompletionTokens,
                 ["estimateScale"] = session.EstimateScale,
+                ["todos"] = session.Todos.HasOpen
+                    ? new JsonArray(session.Todos.Items.Select(i => (JsonNode)new JsonObject { ["content"] = i.Content, ["status"] = i.Status }).ToArray())
+                    : null,
+                ["todosTurn"] = session.Todos.Turn,
                 ["messages"] = messages,
                 ["undo"] = undo,
             };
@@ -109,6 +113,11 @@ namespace NexaCoder.Core.Agent
                     EstimateScale = (double?)o["estimateScale"] ?? 1.0,
                 };
                 session.RestoreTotals((long?)o["promptTokens"] ?? 0, (long?)o["completionTokens"] ?? 0);
+                if (o["todos"] is JsonArray todos)
+                {
+                    session.Todos.Set(todos.OfType<JsonObject>().Select(t => ((string?)t["content"] ?? "", (string?)t["status"] ?? "")), (int?)o["todosTurn"] ?? 0);
+                }
+
                 if (o["messages"] is JsonArray messages)
                 {
                     foreach (var node in messages)
