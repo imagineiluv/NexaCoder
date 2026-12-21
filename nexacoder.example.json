@@ -54,6 +54,8 @@
     "semanticCheck": "warn",        // after C# edits: compile the project in memory and report the errors the edit added, or "off"
     "selfReview": true,             // before finishing a request that changed 10+ lines or 3+ files, have the model check its
                                     // changes against the request once
+    "fixToolCalls": true,           // run calls whose tool or argument names are a little off ("file_path" for "path") and tell the model;
+                                    // tools that change something never run on a guessed name
     "locateNames": true,            // tell the model where the types, members and files named in a request are (at most 800 tokens)
     "showReasoning": false,         // print the model's thinking (otherwise only "(thinking...)")
     "doomLoopThreshold": 3,         // block a tool call repeated this many times in a row

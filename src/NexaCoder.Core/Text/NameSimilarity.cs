@@ -32,8 +32,10 @@ namespace NexaCoder.Core.Text
 
         static string Fold(string s) => s.Replace("_", "").Replace("-", "").ToLowerInvariant();
 
-        static int Distance(string a, string b)
+        /// <summary>How many letters to add, remove, change or swap with the next to turn one name into the other.</summary>
+        public static int Distance(string a, string b)
         {
+            var beforePrevious = new int[b.Length + 1];
             var previous = Enumerable.Range(0, b.Length + 1).ToArray();
             var current = new int[b.Length + 1];
             for (int i = 1; i <= a.Length; i++)
@@ -42,11 +44,13 @@ namespace NexaCoder.Core.Text
                 for (int j = 1; j <= b.Length; j++)
                 {
                     current[j] = Math.Min(Math.Min(current[j - 1], previous[j]) + 1, previous[j - 1] + (a[i - 1] == b[j - 1] ? 0 : 1));
+                    if (i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1]) current[j] = Math.Min(current[j], beforePrevious[j - 2] + 1);
                 }
 
-                var swap = previous;
+                var free = beforePrevious;
+                beforePrevious = previous;
                 previous = current;
-                current = swap;
+                current = free;
             }
 
             return previous[b.Length];

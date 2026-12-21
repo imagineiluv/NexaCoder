@@ -28,6 +28,11 @@ namespace NexaCoder.Core.Tools
         public const string CallsBadJson = "calls.badJson";
         public const string CallsMissingArgument = "calls.missingArgument";
         public const string CallsUnknownTool = "calls.unknownTool";
+
+        /// <summary>A tool or argument name that was a little off and was put right; an argument the tool does not have.</summary>
+        public const string CallsNameFixed = "calls.nameFixed";
+        public const string CallsArgumentsFixed = "calls.argumentsFixed";
+        public const string CallsUnknownArgument = "calls.unknownArgument";
         public const string CallsRepeatBlocked = "calls.repeatBlocked";
         public const string NudgeTodos = "nudge.todos";
         public const string NudgeAnnounced = "nudge.announced";

@@ -333,6 +333,12 @@ namespace NexaCoder.Core.Config
         /// </summary>
         public bool SelfReview { get; set; } = true;
 
+        /// <summary>
+        /// Run calls whose tool or argument names are a little off ("findSymbol", "file_path" for path) and say so under the
+        /// result. A tool that changes something never runs on a guessed name.
+        /// </summary>
+        public bool FixToolCalls { get; set; } = true;
+
         /// <summary>Tell the model where the types, members and files named in a request are (places and signatures, up to 800 tokens).</summary>
         public bool LocateNames { get; set; } = true;
 
