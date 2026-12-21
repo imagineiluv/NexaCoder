@@ -26,6 +26,9 @@ namespace NexaCoder.Cli
         /// <summary>eval: how many times each task runs (the score uses the pass rate).</summary>
         public int Repeat { get; private set; } = 1;
 
+        /// <summary>eval: how many runs go on at the same time.</summary>
+        public int Jobs { get; private set; } = 1;
+
         /// <summary>eval: check the tasks themselves (unsolved fails, solution passes) without a model.</summary>
         public bool CheckTasks { get; private set; }
 
@@ -60,6 +63,7 @@ namespace NexaCoder.Cli
                     case "--max-steps": o.MaxSteps = int.TryParse(Next(), out var n) && n > 0 ? n : throw new ArgumentException("--max-steps needs a positive number."); break;
                     case "--filter": o.Filter = Next(); break;
                     case "--repeat": o.Repeat = int.TryParse(Next(), out var r) && r > 0 ? r : throw new ArgumentException("--repeat needs a positive number."); break;
+                    case "--jobs": o.Jobs = int.TryParse(Next(), out var j) && j > 0 ? j : throw new ArgumentException("--jobs needs a positive number."); break;
                     case "--check-tasks": o.CheckTasks = true; break;
                     case "--compare": o.Compare = true; break;
                     case "--continue" or "-c": o.Continue = true; break;
@@ -117,6 +121,7 @@ Options:
       --max-steps <n>    tool-loop step limit
       --filter <text>    eval: only tasks whose name contains <text>; check --test: only matching tests
       --repeat <n>       eval: run every task n times; the score uses the pass rate
+      --jobs <n>         eval: n runs at the same time, for a server that handles requests in parallel (vLLM)
       --check-tasks      eval: check the tasks without a model (unsolved must fail, solution/ must pass)
       --compare          eval --compare <a.json> <b.json>: compare two reports (pass rate, tokens, failure counters)
       --test             check: run the tests instead of only building
