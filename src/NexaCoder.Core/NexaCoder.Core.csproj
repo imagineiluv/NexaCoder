@@ -85,7 +85,9 @@
     <Compile Include="Text\NameSimilarity.cs" />
     <Compile Include="Tools\AgentStats.cs" />
     <Compile Include="Tools\ToolCallFixer.cs" />
+    <Compile Include="Tools\Routing\RuleClassifier.cs" />
     <Compile Include="Tools\Routing\ToolGroups.cs" />
+    <Compile Include="Tools\Routing\ToolRouter.cs" />
     <Compile Include="Tools\ToolAbstractions.cs" />
   </ItemGroup>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />

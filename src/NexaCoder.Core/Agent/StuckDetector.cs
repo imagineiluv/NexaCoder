@@ -23,6 +23,9 @@ namespace NexaCoder.Core.Agent
         string? _failingTool;
         int _toolFailures;
 
+        /// <summary>The last advice was about one tool failing time after time, whatever it was asked to do.</summary>
+        public bool ToolKeepsFailing { get; private set; }
+
         /// <summary>How many times in a row, just before now, the same call was made.</summary>
         public int Repeats(string signature)
         {
@@ -54,6 +57,7 @@ namespace NexaCoder.Core.Agent
         /// </summary>
         public string? AfterResult(string tool, string? path, bool isError)
         {
+            ToolKeepsFailing = false;
             if (!isError)
             {
                 if (string.Equals(tool, _failingTool, StringComparison.OrdinalIgnoreCase)) _toolFailures = 0;
@@ -82,6 +86,7 @@ namespace NexaCoder.Core.Agent
 
             if (_toolFailures == ToolFailureLimit)
             {
+                ToolKeepsFailing = true;
                 return $"{tool} failed {_toolFailures} times in a row. Stop and think about why before calling it again: " +
                        "check the arguments against the tool's parameters, look at the files involved, or take another approach.";
             }
