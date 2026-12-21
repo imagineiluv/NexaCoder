@@ -1,8 +1,10 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.RegularExpressions;
 using NexaCoder.Core.Config;
 using NexaCoder.Core.Llm;
+using NexaCoder.Core.Tools;
 
 namespace NexaCoder.Core.Agent
 {
@@ -11,7 +13,8 @@ namespace NexaCoder.Core.Agent
     /// server's prompt cache (llama.cpp / vLLM prefix cache) stays valid between steps.
     /// </summary>
     /// <remarks>
-    /// Order: (1) old tool output is replaced by a marker and (2) long old assistant text is shortened; the model can
+    /// Order: (0) reads of files that were edited later, already at half of the budget: what they show is no longer true
+    /// and misleads the model when it copies old_string from them; (1) old tool output is replaced by a marker and (2) long old assistant text is shortened; the model can
     /// get both back by running the tool again. Only when that is not enough do older turns have to go: the agent
     /// then summarizes them (<see cref="Compactor"/>), or, with agent.compaction "drop" or when summarizing fails,
     /// drops them (<see cref="DropOldTurns"/>).
@@ -19,6 +22,12 @@ namespace NexaCoder.Core.Agent
     public static class ContextPruner
     {
         public const string PrunedMarker = "[old tool output removed to save context; run the tool again if you need it]";
+
+        /// <summary>Outdated reads go once the history passes this share of the budget (or agent.pruneThreshold, if lower).</summary>
+        const double OutdatedThreshold = 0.5;
+
+        /// <summary>... and only when together they are worth it: every change of old messages costs the server its prompt cache.</summary>
+        const double MinOutdatedShare = 0.05;
 
         /// <summary>The result of <see cref="Prune"/>: history tokens now in use, and the most that may stay.</summary>
         public readonly struct PruneResult
@@ -53,10 +62,27 @@ namespace NexaCoder.Core.Agent
             // When the server rejected the prompt, our budget is evidently too optimistic: aim for half of what we sent.
             int target = force ? Math.Min(budget / 2, used / 2) : budget / 2;
             int limit = force ? target : (int)(budget * 0.9);
-            if (!force && used < budget * config.Agent.PruneThreshold) return new PruneResult(0, used, limit);
+            bool full = force || used >= budget * config.Agent.PruneThreshold;
+            if (!full && used < budget * OutdatedThreshold) return new PruneResult(0, used, limit);
 
             int before = used;
             int protectFrom = ProtectFrom(history, sizes, budget, force);
+
+            // 0. Reads of files that were edited since.
+            var outdated = OutdatedReads(history, protectFrom);
+            if (!full && outdated.Sum(o => sizes[o.Index]) < budget * MinOutdatedShare) return new PruneResult(0, used, limit);
+            foreach (var (index, path) in outdated)
+            {
+                history[index].Content = OutdatedMarker(path);
+                history[index].Pruned = true;
+                used = Resize(history, sizes, index, used, scale);
+            }
+
+            if (!full)
+            {
+                observer.OnNotice($"Context pruned: ~{before - used:N0} tokens of reads from before later edits freed (~{used:N0} of {budget:N0} in use).");
+                return new PruneResult(before - used, used, limit);
+            }
 
             // 1. Replace old tool output and old attached files, oldest first.
             for (int i = 0; i < protectFrom && used > target; i++)
@@ -84,6 +110,38 @@ namespace NexaCoder.Core.Agent
             int freed = before - used;
             if (freed > 0) observer.OnNotice($"Context pruned: ~{freed:N0} tokens of old tool output freed (~{used:N0} of {budget:N0} in use).");
             return new PruneResult(freed, used, limit);
+        }
+
+        public static string OutdatedMarker(string path) => $"[outdated: {path} was edited after this read; read it again if you need it]";
+
+        // The first line of a read result, and of the result of a tool that changed a file.
+        static readonly Regex ReadHeader = new(@"^(?<path>.+?) \(lines \d+-\d+ of \d+\)", RegexOptions.CultureInvariant);
+        static readonly Regex ChangeHeader = new(@"^(?:Edited|Created) (?<path>.+?) \([+\d]", RegexOptions.CultureInvariant);
+        static readonly HashSet<string> ChangeTools = new(StringComparer.Ordinal) { "edit", "write", "replace_symbol" };
+
+        /// <summary>Read results before <paramref name="end"/> whose file a later tool call changed, oldest first.</summary>
+        internal static List<(int Index, string Path)> OutdatedReads(IReadOnlyList<ChatMessage> history, int end)
+        {
+            var changed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var result = new List<(int, string)>();
+            for (int i = history.Count - 1; i >= 0; i--)
+            {
+                var m = history[i];
+                if (m.Role != Roles.Tool || m.Pruned || m.Content is null || m.ToolName is null) continue;
+                var tool = ToolRegistry.CanonicalName(m.ToolName);
+                if (ChangeTools.Contains(tool))
+                {
+                    if (ChangeHeader.Match(m.Content) is { Success: true } change) changed.Add(change.Groups["path"].Value);
+                }
+                else if (tool == "read" && i < end && ReadHeader.Match(m.Content) is { Success: true } read)
+                {
+                    var path = read.Groups["path"].Value;
+                    if (changed.Contains(path) && m.Content.Length > OutdatedMarker(path).Length) result.Add((i, path));
+                }
+            }
+
+            result.Reverse();
+            return result;
         }
 
         /// <summary>
