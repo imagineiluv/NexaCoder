@@ -32,6 +32,8 @@ namespace NexaCoder.Core.Agent
 
         public const string CurrentRequestHeader = "[The user's current request, verbatim]";
 
+        public const string FactsHeader = "[Recorded by NexaCoder; when the summary says otherwise, this is right]";
+
         const int MaxSummaryChars = 12_000;
 
         const string SystemText = "You summarize coding sessions between a user and a coding assistant. You never call tools.";
@@ -54,7 +56,8 @@ namespace NexaCoder.Core.Agent
             int fixedTokens,
             IAgentObserver observer,
             CompactMode mode,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken,
+            Func<string?>? facts = null)
         {
             var history = session.History;
             double scale = Compat.Clamp(session.EstimateScale, 0.5, 3.0);
@@ -119,6 +122,7 @@ namespace NexaCoder.Core.Agent
             if (summary.Length > MaxSummaryChars) summary = summary.Substring(0, MaxSummaryChars) + "\n...[summary truncated]";
 
             var text = new StringBuilder(SummaryHeader).Append('\n').Append(summary);
+            if (facts?.Invoke() is { Length: > 0 } known) text.Append("\n\n").Append(FactsHeader).Append('\n').Append(known);
             bool requestKept = history.Skip(split).Any(m => m.Role == Roles.User && m.Kind == MessageKind.Normal);
             if (mode != CompactMode.Manual && !requestKept && !string.IsNullOrWhiteSpace(session.CurrentRequest))
             {
@@ -189,6 +193,15 @@ namespace NexaCoder.Core.Agent
             return text.Substring(0, head) + "\n\n...[middle of the conversation omitted]...\n\n" + text.Substring(text.Length - tail);
         }
 
+        /// <summary>An earlier summary without the facts under it: they are out of date, and new ones will follow.</summary>
+        static string? WithoutFacts(string? summary)
+        {
+            int start = summary?.IndexOf(FactsHeader, StringComparison.Ordinal) ?? -1;
+            if (start < 0) return summary;
+            int request = summary!.IndexOf(CurrentRequestHeader, start, StringComparison.Ordinal);
+            return summary.Substring(0, start).TrimEnd() + (request < 0 ? "" : "\n\n" + summary.Substring(request));
+        }
+
         static string Render(IReadOnlyList<ChatMessage> messages, int userChars, int assistantChars, int toolChars)
         {
             var sb = new StringBuilder();
@@ -211,7 +224,7 @@ namespace NexaCoder.Core.Agent
                             MessageKind.Attachment => toolChars,
                             _ => userChars,
                         };
-                        sb.Append(label).Append(": ").Append(Clip(m.Content, limit)).Append("\n\n");
+                        sb.Append(label).Append(": ").Append(Clip(m.Kind == MessageKind.Summary ? WithoutFacts(m.Content) : m.Content, limit)).Append("\n\n");
                         break;
 
                     case Roles.Assistant:

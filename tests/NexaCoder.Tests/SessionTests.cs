@@ -252,6 +252,44 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public async Task A_summary_carries_the_changed_files_the_last_build_and_the_open_todos()
+        {
+            using var repo = new TempRepo();
+            repo.Write("a.cs", "class A\n{\n}\n");
+            var context = repo.Context();
+            var session = new AgentSession();
+            var llm = new ScriptedLlm()
+                .ThenCall("read", new { path = "a.cs" })
+                .ThenCall("edit", new { path = "a.cs", old_string = "{\n}", new_string = "{\n    int x;\n    int y;\n}" })
+                .ThenCall("write", new { path = "b.txt", content = "one\n" })
+                .ThenAnswer("Done.")
+                .ThenAnswer("1. Task: something. 2. Done: nothing at all was changed.")
+                .ThenAnswer("1. Task: something, summarized a second time.");
+            var tools = new ToolRegistry().Add(new ReadTool()).Add(new EditTool()).Add(new WriteTool());
+            var agent = new CodingAgent(llm, tools, context, new SystemPromptBuilder(repo.Root, context.Config, ""), session);
+            await agent.RunAsync("change it", NullAgentObserver.Instance, CancellationToken.None);
+            context.Verification.Record(
+                new NexaCoder.Core.Build.CheckJob { IsDefaultTarget = true, Display = "x.sln" },
+                new NexaCoder.Core.Build.CheckReport(NexaCoder.Core.Build.CheckOutcome.Failed, "Build FAILED: x.sln\na.cs(1,1): error CS0001: bad"), 0);
+            session.Todos.Set(new[] { ("first", "completed"), ("second", "pending") }, session.Turns);
+
+            await agent.CompactAsync(NullAgentObserver.Instance, CancellationToken.None);
+
+            var summary = Assert.Single(session.History).Content!;
+            Assert.Contains("nothing at all was changed.\n\n" + Compactor.FactsHeader, summary);
+            Assert.Contains("- a.cs (+2 -0)\n- b.txt (new, +1 -0)\n", summary);
+            Assert.Contains("Last build (files changed since then):\n  Build FAILED: x.sln\n  a.cs(1,1): error CS0001: bad", summary);
+            Assert.Contains("- [x] first\n- [ ] second", summary);
+
+            // Old facts are not given to the next summary; new ones are added again.
+            session.History.Add(ChatMessage.User("more"));
+            await agent.CompactAsync(NullAgentObserver.Instance, CancellationToken.None);
+            Assert.DoesNotContain(Compactor.FactsHeader, llm.Requests.Last().Messages[1].Content);
+            Assert.Contains("nothing at all was changed.", llm.Requests.Last().Messages[1].Content);
+            Assert.Contains("- a.cs (+2 -0)", Assert.Single(session.History).Content);
+        }
+
+        [Fact]
         public async Task A_failed_summary_leaves_the_history_alone()
         {
             var session = LongTurn(12);

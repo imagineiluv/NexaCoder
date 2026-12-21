@@ -48,6 +48,7 @@
     <Compile Include="Agent\ProjectMemory.cs" />
     <Compile Include="Agent\ProjectScanner.cs" />
     <Compile Include="Agent\SessionStore.cs" />
+    <Compile Include="Agent\SessionFacts.cs" />
     <Compile Include="Agent\StuckDetector.cs" />
     <Compile Include="Agent\ProjectWiki.cs" />
     <Compile Include="Agent\TodoList.cs" />
