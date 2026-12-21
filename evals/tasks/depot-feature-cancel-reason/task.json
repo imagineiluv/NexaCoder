@@ -1,0 +1,10 @@
+{
+  "category": "explore",
+  "base": "depot",
+  "prompt": "주문을 취소한 이유를 남겨 주세요. Order에 CancelReason 속성(string, 기본값은 빈 문자열)을 추가하고 OrderService.Cancel이 채웁니다. 고객 명세서(CustomerStatement.Text)에는 마지막 Outstanding 줄 바로 앞에, 그 고객의 취소된 주문마다 \"Cancelled <주문 번호>: <이유>\" 한 줄씩을 주문 순서대로 넣어 주세요.",
+  "checks": [
+    { "type": "changedFiles", "allow": ["src/**", "tests/**"] },
+    { "type": "build" },
+    { "type": "test", "minPassed": 128 }
+  ]
+}

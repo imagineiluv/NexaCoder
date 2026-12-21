@@ -648,7 +648,7 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 
 **도구 라우터 비교**: `agent.router.enabled`를 켜고 끈 보고서 두 개를 `eval --repeat 3`으로 만들어 `eval --compare`로 견줍니다. 보고서의 `route`에 고른 묶음과 넓힌 이유, `cachedPromptTokens`(서버가 알려 줄 때)와 `firstStepSeconds`에 프롬프트 캐시 영향이 나옵니다.
 
-**기본 작업**: `run-program` 말고는 `evals/repos/shop`(.NET Framework 4.8, C# 9, 예전 형식 csproj, xUnit)에서 시작합니다.
+**기본 작업**: `explore` 분야와 `run-program` 말고는 `evals/repos/shop`(.NET Framework 4.8, C# 9, 예전 형식 csproj, xUnit)에서 시작합니다.
 
 | 분야 | 작업 | 보는 것 |
 |---|---|---|
@@ -660,6 +660,11 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | understand | understand-grade, understand-callers-en | 코드를 고치지 않고 질문에 답하기(한국어, 영어) |
 | run | run-program | 콘솔 프로그램을 빌드하고 실행해 출력을 답하기(자체 저장소 사용) |
 | tests | tests-customer | 경계값 테스트 쓰기. 일부러 망가뜨린 코드(뮤턴트)에서 실패해야 통과 |
+| explore | depot-understand-flow, depot-understand-credit, depot-understand-reorder-en | 여러 프로젝트를 거치는 흐름과 값의 출처를 찾아 답하기 |
+| explore | depot-bugfix-waiting-order, depot-bugfix-due-date | 증상에서 멀리 떨어진 원인 찾기 |
+| explore | depot-feature-cancel-reason, depot-feature-carrier-email, depot-refactor-ledger-take | 여러 프로젝트에 걸친 수정, 이름만 같은 메서드 구분하기 |
+
+`explore` 작업은 `evals/repos/depot`(프로젝트 9개, C# 약 6,100줄, 창고 관리)에서 시작합니다. 넓게 찾아야 하는 작업이라 도구 라우터, 서브에이전트, 대화 요약의 효과를 볼 때 씁니다. 이것만 돌리려면 `nexacoder eval --filter depot --repeat 3`.
 
 **작업 만들기**: `evals/tasks/<이름>/task.json` (주석 사용 가능)
 ```jsonc

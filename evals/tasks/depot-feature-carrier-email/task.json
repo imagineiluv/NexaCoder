@@ -1,0 +1,11 @@
+{
+  // The same kind of field exists on Supplier: entity, exchange file and validator are in three projects.
+  "category": "explore",
+  "base": "depot",
+  "prompt": "운송사(Carrier)에 이메일(Email, 비워 둘 수 있음)을 추가해 주세요. Supplier의 Email과 똑같이 검사하고, 교환 파일(CSV)에 email 열로 내보내고 가져와야 합니다.",
+  "checks": [
+    { "type": "changedFiles", "allow": ["src/**", "tests/**"] },
+    { "type": "build" },
+    { "type": "test", "minPassed": 128 }
+  ]
+}

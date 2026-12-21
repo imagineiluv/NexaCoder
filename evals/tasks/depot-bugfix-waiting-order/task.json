@@ -1,0 +1,11 @@
+{
+  // StockReserver compares product ids with case, everything else without. The symptom starts at the console.
+  "category": "explore",
+  "base": "depot",
+  "prompt": "재고가 모자라 대기(Waiting) 중인 주문은 입고되면 자동으로 진행되어야 합니다. 그런데 콘솔에서 \"receive p2 10\"처럼 상품 번호를 소문자로 입고하면 재고는 늘어나는데 주문이 계속 Waiting에 머뭅니다. 원인을 찾아 제품 코드를 고쳐 주세요.",
+  "checks": [
+    { "type": "changedFiles", "allow": ["src/**", "tests/**"] },
+    { "type": "build" },
+    { "type": "test", "minPassed": 127 }
+  ]
+}

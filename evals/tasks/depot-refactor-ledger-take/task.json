@@ -1,0 +1,14 @@
+{
+  // PickList.Take has the same name and is called next to it: a search and replace breaks the build.
+  "category": "explore",
+  "base": "depot",
+  "prompt": "StockLedger.Take 메서드 이름을 Withdraw로 바꿔 주세요. 호출하는 곳(테스트 포함)도 모두 바꾸고, 이름만 같은 다른 메서드는 그대로 두세요.",
+  "checks": [
+    { "type": "changedFiles", "allow": ["src/**", "tests/**"] },
+    { "type": "match", "files": "src/Depot.Stock/StockLedger.cs", "pattern": "public void Withdraw\\(" },
+    { "type": "match", "files": "src/Depot.Stock/PickList.cs", "pattern": "> Take\\(int count\\)" },
+    { "type": "noMatch", "files": "**/*.cs", "pattern": "[Ll]edger\\.Take\\(" },
+    { "type": "build" },
+    { "type": "test", "minPassed": 126 }
+  ]
+}

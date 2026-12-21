@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="15.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <Import Project="$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props" Condition="Exists('$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props')" />
+  <PropertyGroup>
+    <Configuration Condition=" '$(Configuration)' == '' ">Debug</Configuration>
+    <Platform Condition=" '$(Platform)' == '' ">AnyCPU</Platform>
+    <ProjectGuid>{5B8D1C20-3A64-4E0F-8F21-6C9E0A7D1001}</ProjectGuid>
+    <OutputType>Library</OutputType>
+    <RootNamespace>Depot.Core</RootNamespace>
+    <AssemblyName>Depot.Core</AssemblyName>
+    <TargetFrameworkVersion>v4.8</TargetFrameworkVersion>
+    <LangVersion>9.0</LangVersion>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Debug|AnyCPU' ">
+    <DebugSymbols>true</DebugSymbols>
+    <DebugType>portable</DebugType>
+    <Optimize>false</Optimize>
+    <OutputPath>bin\Debug\</OutputPath>
+    <DefineConstants>DEBUG;TRACE</DefineConstants>
+  </PropertyGroup>
+  <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Release|AnyCPU' ">
+    <DebugType>portable</DebugType>
+    <Optimize>true</Optimize>
+    <OutputPath>bin\Release\</OutputPath>
+    <DefineConstants>TRACE</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="System" />
+    <Reference Include="System.Core" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="Clock.cs" />
+    <Compile Include="Customer.cs" />
+    <Compile Include="DomainException.cs" />
+    <Compile Include="Entity.cs" />
+    <Compile Include="EventBus.cs" />
+    <Compile Include="Events.cs" />
+    <Compile Include="IdGenerator.cs" />
+    <Compile Include="Invoice.cs" />
+    <Compile Include="IsExternalInit.cs" />
+    <Compile Include="Master\Campaign.cs" />
+    <Compile Include="Master\Carrier.cs" />
+    <Compile Include="Master\Contract.cs" />
+    <Compile Include="Master\CostCenter.cs" />
+    <Compile Include="Master\Driver.cs" />
+    <Compile Include="Master\Employee.cs" />
+    <Compile Include="Master\Equipment.cs" />
+    <Compile Include="Master\Holiday.cs" />
+    <Compile Include="Master\Inspection.cs" />
+    <Compile Include="Master\Packaging.cs" />
+    <Compile Include="Master\Route.cs" />
+    <Compile Include="Master\Shelf.cs" />
+    <Compile Include="Master\Supplier.cs" />
+    <Compile Include="Master\Vehicle.cs" />
+    <Compile Include="Master\Warehouse.cs" />
+    <Compile Include="Master\Zone.cs" />
+    <Compile Include="Order.cs" />
+    <Compile Include="Product.cs" />
+    <Compile Include="Rounding.cs" />
+    <Compile Include="SettingDefaults.cs" />
+    <Compile Include="Settings.cs" />
+  </ItemGroup>
+  <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
+</Project>
