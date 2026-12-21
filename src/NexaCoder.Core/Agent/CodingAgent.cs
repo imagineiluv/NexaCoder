@@ -60,6 +60,8 @@ namespace NexaCoder.Core.Agent
 
         NexaConfig Config => _context.Config;
 
+        AgentStats Stats => _context.Stats;
+
         bool UseSummaries => !string.Equals((Config.Agent.Compaction ?? "").Trim(), "drop", StringComparison.OrdinalIgnoreCase);
 
         public async Task<AgentRunResult> RunAsync(string input, IAgentObserver observer, CancellationToken cancellationToken)
@@ -163,6 +165,8 @@ namespace NexaCoder.Core.Agent
                 {
                     bool empty = string.IsNullOrWhiteSpace(response.Content);
                     bool cutOff = response.FinishReason == "length";
+                    if (empty) Stats.Count(AgentStats.AnswerEmpty);
+                    if (cutOff) Stats.Count(AgentStats.AnswerCutOff);
                     if ((empty || cutOff) && answerRetries < MaxAnswerRetries)
                     {
                         // Ask again in the same turn. A blank reply is left out of the history: the model answers the request,
@@ -182,6 +186,7 @@ namespace NexaCoder.Core.Agent
                     {
                         // Small models often stop half-way through their own plan.
                         nudges++;
+                        Stats.Count(AgentStats.NudgeTodos);
                         Append(reply);
                         observer.OnNotice("The model stopped with open items on its todo list; asking it to go on.");
                         Append(ChatMessage.User("[note] Your todo list still has open items:\n" + Session.Todos.Render() + "\n" +
@@ -194,6 +199,7 @@ namespace NexaCoder.Core.Agent
                         // Small models often say what they will do next and then stop without the tool call. Ask them to go on,
                         // as OpenHands does; a finished answer that only sounds like that costs one short reply.
                         nudges++;
+                        Stats.Count(AgentStats.NudgeAnnounced);
                         Append(reply);
                         observer.OnNotice("The model described its next step without taking it; asking it to go on.");
                         Append(ChatMessage.User("[note] " + ContinueNote, MessageKind.Note));
@@ -228,6 +234,7 @@ namespace NexaCoder.Core.Agent
 
                     // Send the failure back as the next user message; the model fixes it in the same turn.
                     fixRounds++;
+                    Stats.Count(AgentStats.CheckFixRounds);
                     answer.Clear();
                     Append(ChatMessage.User(failure, MessageKind.Check));
                     Checkpoint(observer);
@@ -245,6 +252,7 @@ namespace NexaCoder.Core.Agent
                         return new AgentRunResult("", step, AgentStopReason.Cancelled);
                     }
 
+                    if (response.ToolCallsFromText) Stats.Count(AgentStats.CallsFromText);
                     var signature = Signature(call);
                     int repeats = stuck.Repeats(signature);
                     bool alternates = stuck.Alternates(signature);
@@ -254,6 +262,7 @@ namespace NexaCoder.Core.Agent
                     if (repeats + 1 >= Math.Max(2, Config.Agent.DoomLoopThreshold) || alternates)
                     {
                         blockedRepeats++;
+                        Stats.Count(AgentStats.CallsRepeatBlocked);
                         result = ToolResult.Error(
                             (alternates
                                 ? $"You are going back and forth between the same two calls ({call.Name} and another) with the same arguments; their results will not change. "
@@ -428,10 +437,16 @@ namespace NexaCoder.Core.Agent
         async Task<int> FitContextAsync(int fixedTokens, IAgentObserver observer, bool force, CancellationToken cancellationToken)
         {
             var pruned = ContextPruner.Prune(Session, Config, fixedTokens, observer, force);
+            if (pruned.Freed > 0) Stats.Count(AgentStats.ContextPruned);
             if (!pruned.OverLimit) return pruned.Freed;
 
             int freed = UseSummaries ? await CompactCoreAsync(fixedTokens, observer, force ? CompactMode.Forced : CompactMode.Auto, cancellationToken) : 0;
-            if (freed == 0) freed = ContextPruner.DropOldTurns(Session, Config, fixedTokens, pruned.Limit, observer, force);
+            if (freed == 0)
+            {
+                freed = ContextPruner.DropOldTurns(Session, Config, fixedTokens, pruned.Limit, observer, force);
+                if (freed > 0) Stats.Count(AgentStats.ContextDropped);
+            }
+
             return pruned.Freed + freed;
         }
 
@@ -447,6 +462,7 @@ namespace NexaCoder.Core.Agent
             // Saved whenever the history was replaced, also when the summary came out no smaller (freed is then 0).
             if (Session.Summaries != summaries)
             {
+                Stats.Count(AgentStats.ContextSummarized);
                 _log?.Write(Session.History[0]);
                 Checkpoint(observer);
             }
@@ -523,6 +539,7 @@ namespace NexaCoder.Core.Agent
             var tool = _tools.Find(call.Name);
             if (tool is null)
             {
+                Stats.Count(AgentStats.CallsUnknownTool);
                 var names = string.Join(", ", _tools.ForMode(Session.Mode).Select(t => t.Name));
                 var unknown = ToolResult.Error($"Unknown tool '{call.Name}'. Available tools: {names}.");
                 return Refuse(call, call.Name, unknown, observer);
@@ -541,6 +558,7 @@ namespace NexaCoder.Core.Agent
             }
             catch (JsonException ex)
             {
+                Stats.Count(AgentStats.CallsBadJson);
                 var bad = ToolResult.Error($"The arguments for {tool.Name} are not valid JSON ({ex.Message}). Send one JSON object that matches: {tool.Parameters.ToJsonString()}");
                 return Refuse(call, tool.Name, bad, observer);
             }
@@ -548,6 +566,7 @@ namespace NexaCoder.Core.Agent
             var missing = Schema.Required(tool.Parameters).Where(name => args[name] is null).ToList();
             if (missing.Count > 0)
             {
+                Stats.Count(AgentStats.CallsMissingArgument);
                 var bad = ToolResult.Error($"Missing required parameter(s) for {tool.Name}: {string.Join(", ", missing)}. Parameters: {tool.Parameters.ToJsonString()}");
                 return Refuse(call, SafeSummary(tool, new ToolArgs(args)), bad, observer);
             }

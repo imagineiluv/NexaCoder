@@ -50,8 +50,13 @@ namespace NexaCoder.Tools
 
             var file = TextFile.Read(full);
             var match = EditMatcher.Find(file.Text, oldText, newText, args.GetBool("replace_all"));
-            if (match.Error is not null) return ToolResult.Error(match.Error);
+            if (match.Error is not null)
+            {
+                context.Stats.Count(match.Spans.Count > 1 ? AgentStats.EditAmbiguous : AgentStats.EditNotFound);
+                return ToolResult.Error(match.Error);
+            }
 
+            context.Stats.Count(AgentStats.EditMatchPrefix + match.Strategy);
             var updated = EditMatcher.Apply(file.Text, match);
             var detail = match.Strategy == "exact" ? null : $"matched by {match.Strategy}";
             if (match.Spans.Count > 1) detail = (detail is null ? "" : detail + ", ") + $"{match.Spans.Count} occurrences";

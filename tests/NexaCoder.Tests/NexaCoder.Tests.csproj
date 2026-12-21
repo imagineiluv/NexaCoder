@@ -73,6 +73,7 @@
     <Compile Include="DesktopTests.cs" />
     <Compile Include="EditTests.cs" />
     <Compile Include="EditorTests.cs" />
+    <Compile Include="EvalCompareTests.cs" />
     <Compile Include="EvalTaskTests.cs" />
     <Compile Include="FileTests.cs" />
     <Compile Include="InstructionTests.cs" />
