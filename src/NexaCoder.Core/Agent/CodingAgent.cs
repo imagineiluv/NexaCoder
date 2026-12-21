@@ -108,6 +108,9 @@ namespace NexaCoder.Core.Agent
             int answerRetries = 0;
             bool roomForAnswer = false;
             bool requireTool = false;
+            bool reviewed = false;
+            ChatMessage? review = null;
+            string reviewedAnswer = "";
             var answer = new StringBuilder();
             int maxSteps = Math.Max(1, Config.Agent.MaxSteps);
 
@@ -167,6 +170,14 @@ namespace NexaCoder.Core.Agent
                 if (response.ToolCalls.Count == 0)
                 {
                     bool empty = string.IsNullOrWhiteSpace(response.Content);
+                    if (review is not null && (empty || ReviewPassed.IsMatch(response.Content)))
+                    {
+                        // Nothing to fix: the answer from before the review stands, and the review leaves the conversation.
+                        Session.History.Remove(review);
+                        return new AgentRunResult(reviewedAnswer, step, AgentStopReason.Completed);
+                    }
+
+                    review = null;
                     bool cutOff = response.FinishReason == "length";
                     if (empty) Stats.Count(AgentStats.AnswerEmpty);
                     if (cutOff) Stats.Count(AgentStats.AnswerCutOff);
@@ -226,6 +237,18 @@ namespace NexaCoder.Core.Agent
                         return new AgentRunResult(text, step, AgentStopReason.Cancelled);
                     }
 
+                    if (failure is null && !reviewed && !empty && !cutOff && step < maxSteps && ReviewRequest(input) is { } request)
+                    {
+                        reviewed = true;
+                        reviewedAnswer = text;
+                        review = ChatMessage.User(request, MessageKind.Note);
+                        answer.Clear();
+                        Stats.Count(AgentStats.ReviewAsked);
+                        observer.OnNotice("Checking the changes against the request once before finishing (agent.selfReview).");
+                        Append(review);
+                        continue;
+                    }
+
                     if (failure is null) return new AgentRunResult(text, step, AgentStopReason.Completed);
                     if (fixRounds >= Math.Max(0, Config.Build.MaxFixAttempts))
                     {
@@ -244,6 +267,12 @@ namespace NexaCoder.Core.Agent
                     Append(ChatMessage.User(failure, MessageKind.Check));
                     Checkpoint(observer);
                     continue;
+                }
+
+                if (review is not null)
+                {
+                    Stats.Count(AgentStats.ReviewContinued);
+                    review = null;
                 }
 
                 Append(reply);
@@ -316,6 +345,47 @@ namespace NexaCoder.Core.Agent
 
         /// <summary>How many times one request asks the model to take the step it announced.</summary>
         const int MaxNudges = 2;
+
+        // A smaller change is not worth another model call.
+        const int MinReviewedLines = 10;
+        const int MinReviewedFiles = 3;
+        const int MaxReviewDiffChars = 8000;
+
+        static readonly Regex ReviewPassed = new(@"^\W*(?:ok|okay|all good|no problems?|이상 없음|문제 없음)\W*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+        /// <summary>
+        /// Shows the model its own changes of this request next to the request, to catch what a build cannot: a part of the
+        /// request that was forgotten, a condition the wrong way round, leftovers. Null when there is little or nothing to review.
+        /// </summary>
+        string? ReviewRequest(string input)
+        {
+            if (!Config.Agent.SelfReview || Session.Mode != AgentMode.Build) return null;
+            var files = Undo.ChangedFiles(Session.Turns);
+            if (files.Count == 0) return null;
+            var diffs = new StringBuilder();
+            int lines = 0, omitted = 0;
+            foreach (var file in files)
+            {
+                try
+                {
+                    var diff = file.Diff(_context.Display(file.Target), maxLines: 150);
+                    lines += diff.Added + diff.Removed;
+                    if (diffs.Length + diff.Text.Length > MaxReviewDiffChars) omitted++;
+                    else diffs.Append(diff.Text.TrimEnd()).Append('\n');
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    omitted++;
+                }
+            }
+
+            if (diffs.Length == 0 || (files.Count < MinReviewedFiles && lines < MinReviewedLines)) return null;
+            if (omitted > 0) diffs.Append($"... and {omitted} more changed file{(omitted == 1 ? "" : "s")}, too long to show\n");
+            return "[review] Before you finish, check your changes against the request.\nThe request:\n" + input.Trim() +
+                   "\n\nYour changes:\n" + diffs +
+                   "\nLook for: a part of the request that is not done, a wrong condition or value, callers or tests that were not updated, leftover code. " +
+                   "If something is wrong, fix it now with the tools. If everything is right, reply with only: OK";
+        }
 
         const string ContinueNote =
             "You said what you would do next but made no tool call, so nothing ran. If there is more to do, make that tool call now. " +

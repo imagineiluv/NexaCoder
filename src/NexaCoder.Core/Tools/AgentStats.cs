@@ -34,6 +34,10 @@ namespace NexaCoder.Core.Tools
         public const string AnswerEmpty = "answer.empty";
         public const string AnswerCutOff = "answer.cutOff";
         public const string CheckFixRounds = "check.fixRounds";
+        public const string ReviewAsked = "review.asked";
+
+        /// <summary>The model went on working after the review instead of confirming.</summary>
+        public const string ReviewContinued = "review.continued";
         public const string ContextPruned = "context.pruned";
         public const string ContextSummarized = "context.summarized";
         public const string ContextDropped = "context.dropped";

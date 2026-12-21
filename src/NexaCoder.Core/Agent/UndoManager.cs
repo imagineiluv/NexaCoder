@@ -303,8 +303,13 @@ namespace NexaCoder.Core.Agent
         }
 
         /// <summary>Files changed by the requests that can still be undone, in the order they were first changed.</summary>
-        public IReadOnlyList<ChangedFile> ChangedFiles() =>
-            _context.Backups.Changes
+        public IReadOnlyList<ChangedFile> ChangedFiles() => Compare(_context.Backups.Changes);
+
+        /// <summary>The files one request changed, compared with before that request.</summary>
+        public IReadOnlyList<ChangedFile> ChangedFiles(int turn) => Compare(_context.Backups.Changes.Where(c => c.Turn == turn));
+
+        static IReadOnlyList<ChangedFile> Compare(IEnumerable<FileChange> changes) =>
+            changes
                 .GroupBy(c => c.Target, PathUtil.Comparer)
                 .Select(g => new ChangedFile(g.First().Target, g.First().Backup, g.Select(c => c.Turn).Distinct().ToList()))
                 .ToList();
