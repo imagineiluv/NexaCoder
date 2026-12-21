@@ -288,13 +288,14 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
-        public async Task Reasoning_that_used_up_the_output_limit_gets_twice_the_room_once()
+        public async Task Reasoning_that_used_up_the_output_limit_gets_more_room_and_less_thinking()
         {
             using var repo = new TempRepo();
             var config = new NexaConfig();
             config.Llm.MaxOutputTokens = 1000;
             var llm = new ScriptedLlm()
                 .Then(new ChatResponse { Content = "", Reasoning = "Let me think about this at length...", FinishReason = "length" })
+                .Then(new ChatResponse { Content = "", Reasoning = "Still thinking...", FinishReason = "length" })
                 .ThenAnswer("Done.")
                 .ThenAnswer("Again.");
             var agent = CreateAgent(repo, llm, config);
@@ -304,7 +305,9 @@ namespace NexaCoder.Tests
 
             Assert.Null(llm.Requests[0].MaxTokens);
             Assert.Equal(2000, llm.Requests[1].MaxTokens);
-            Assert.Null(llm.Requests[2].MaxTokens);
+            Assert.Equal(4000, llm.Requests[2].MaxTokens);
+            Assert.Null(llm.Requests[3].MaxTokens);
+            Assert.Equal(new[] { false, true, true, false }, llm.Requests.Select(r => r.ThinkLess));
             Assert.Contains("used up the output limit", llm.Requests[1].Messages.Last().Content);
         }
 

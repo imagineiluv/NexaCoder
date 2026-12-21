@@ -694,7 +694,8 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 **컨텍스트 길이 오류가 납니다**: `llm.contextWindow`를 서버 값과 같게 맞추세요(llama-server `-c`, Ollama `OLLAMA_CONTEXT_LENGTH`, vLLM `--max-model-len`, SGLang `--context-length`).
 
 **답이 안 나오거나 중간에 끊깁니다**
-- 모델이 답 없이 끝나면(생각만 하고 끝나거나 빈 답) NexaCoder가 답을 다시 요청합니다. 생각하다 출력 한도(`llm.maxOutputTokens`, 기본 4096, 생각하는 모델은 8192)를 다 쓴 경우에는 한도를 두 배로 늘려 다시 묻고, 답이 한도에서 끊기면 이어서 쓰게 합니다. 한 요청에 두 번까지입니다.
+- 모델이 답 없이 끝나면(생각만 하고 끝나거나 빈 답) NexaCoder가 답을 다시 요청합니다. 생각하다 출력 한도(`llm.maxOutputTokens`, 기본 4096, 생각하는 모델은 8192)를 다 쓴 경우에는 한도를 두 배, 그다음 네 배로 늘려 다시 묻고, 답이 한도에서 끊기면 이어서 쓰게 합니다. 도구를 부르지 않는 동안 두 번까지입니다.
+- 다시 물을 때는 생각을 끄거나 줄입니다: `chat_template_kwargs.enable_thinking=false`, gpt-oss와 Gemini는 `reasoning_effort=low`. 서버가 거부하면 그 값 없이 다시 보냅니다.
 - 그래도 `The model ended without an answer` 경고가 나오면, 생각이 긴 모델(gpt-oss 등)은 `llm.maxOutputTokens`를 8192~16384로 올리거나 `"reasoningEffort": "low"`로 생각을 줄이세요(`reasoning_effort`로 보냅니다). 대화에는 `contextWindow`에서 출력 한도를 뺀 만큼만 쓰입니다.
 - 단계 한도(`agent.maxSteps`, 기본 40)에 닿거나 같은 호출을 반복해 멈추면, 도구 없이 한 번 더 물어 한 일과 남은 일을 정리하게 합니다. 이어서 시키려면 `-c`로 같은 세션을 엽니다.
 

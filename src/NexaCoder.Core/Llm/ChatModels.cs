@@ -109,6 +109,12 @@ namespace NexaCoder.Core.Llm
 
         /// <summary>The reply has to be a tool call (tool_choice "required"). Left out for servers that refuse it.</summary>
         public bool RequireTool { get; init; }
+
+        /// <summary>
+        /// Think little or not at all this time: enable_thinking false for the chat template (Qwen3 and others on vLLM, SGLang,
+        /// llama.cpp) and a low reasoning_effort. Left out for servers that refuse them.
+        /// </summary>
+        public bool ThinkLess { get; init; }
     }
 
     public sealed class ChatResponse
