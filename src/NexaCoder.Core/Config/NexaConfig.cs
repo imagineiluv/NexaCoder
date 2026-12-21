@@ -598,6 +598,13 @@ namespace NexaCoder.Core.Config
         /// <summary>Only these tools (names as the server gives them); empty means all of them.</summary>
         public List<string> Tools { get; set; } = new();
 
+        /// <summary>
+        /// When the model is sent this server's tools. "auto": with agent.router on, when a request names the server or a tool
+        /// of it, otherwise always. "always": with every request. "onRequest": only when a request names it, router or not.
+        /// Tools that are not sent are named to the model, and run when it calls them.
+        /// </summary>
+        public string Offer { get; set; } = "auto";
+
         /// <summary>Seconds to wait for a tool call.</summary>
         public int TimeoutSeconds { get; set; } = 120;
 

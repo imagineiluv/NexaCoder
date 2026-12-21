@@ -210,6 +210,14 @@ namespace NexaCoder.Core.Mcp
 
         public string ToolName => _info.Name;
 
+        /// <summary>mcpServers.*.offer is "always".</summary>
+        public bool AlwaysOffered => OfferIs("always");
+
+        /// <summary>mcpServers.*.offer is "onRequest".</summary>
+        public bool OnRequestOnly => OfferIs("onRequest");
+
+        bool OfferIs(string value) => string.Equals(_server.Options.Offer?.Trim(), value, StringComparison.OrdinalIgnoreCase);
+
         public string Summarize(ToolArgs args)
         {
             var json = args.Raw.ToJsonString();
