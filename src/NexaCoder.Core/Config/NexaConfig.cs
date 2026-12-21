@@ -327,6 +327,9 @@ namespace NexaCoder.Core.Config
         /// </summary>
         public bool SelfReview { get; set; } = true;
 
+        /// <summary>Tell the model where the types, members and files named in a request are (places and signatures, up to 800 tokens).</summary>
+        public bool LocateNames { get; set; } = true;
+
         public bool ShowReasoning { get; set; }
 
         /// <summary>Identical consecutive tool calls allowed before the next one is refused.</summary>
