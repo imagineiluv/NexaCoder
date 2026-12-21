@@ -85,6 +85,7 @@
     <Compile Include="ProjectFileTests.cs" />
     <Compile Include="PruneTests.cs" />
     <Compile Include="ModelProfileTests.cs" />
+    <Compile Include="ReasoningRecoveryTests.cs" />
     <Compile Include="RequestLocatorTests.cs" />
     <Compile Include="SemanticEditCheckTests.cs" />
     <Compile Include="SemanticTests.cs" />

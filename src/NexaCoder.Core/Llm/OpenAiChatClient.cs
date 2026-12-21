@@ -190,7 +190,8 @@ namespace NexaCoder.Core.Llm
                         await ReadEventStreamAsync(stream, acc, idle, idleSpan);
                     }
 
-                    return acc.Build(request.Tools);
+                    bool thinkingOff = body["chat_template_kwargs"]?["enable_thinking"] is JsonValue on && on.TryGetValue<bool>(out var thinks) && !thinks;
+                    return acc.Build(request.Tools, thinkingOff);
                 }
                 catch (Exception ex) when (idle.IsCancellationRequested && ex is not LlmException && ex is not OperationCanceledException)
                 {
@@ -493,6 +494,7 @@ namespace NexaCoder.Core.Llm
             readonly ThinkFilter _think = new();
             readonly StringBuilder _content = new();
             readonly StringBuilder _reasoning = new();
+            bool _tagged; // the model itself wrote <think>
             readonly SortedDictionary<int, ToolCallBuilder> _calls = new();
             string? _finishReason;
             TokenUsage? _usage;
@@ -582,6 +584,7 @@ namespace NexaCoder.Core.Llm
             {
                 if (part.Reasoning.Length > 0)
                 {
+                    _tagged = true;
                     _reasoning.Append(part.Reasoning);
                     _observer.OnReasoningDelta(part.Reasoning);
                 }
@@ -635,7 +638,8 @@ namespace NexaCoder.Core.Llm
                 if (s.Length > keep) _observer.OnTextDelta(s.Substring(0, (s.Length - keep)));
             }
 
-            public ChatResponse Build(IReadOnlyList<ToolDefinition> tools)
+            /// <param name="thinkingOff">The request told the model not to think (chat_template_kwargs.enable_thinking false).</param>
+            public ChatResponse Build(IReadOnlyList<ToolDefinition> tools, bool thinkingOff)
             {
                 Emit(_think.Flush());
                 if (!_muted && _held.Length > 0) _observer.OnTextDelta(_held);
@@ -669,8 +673,31 @@ namespace NexaCoder.Core.Llm
                     }
                 }
 
+                bool recovered = false;
+                if (calls.Count == 0 && content.Length == 0 && reasoning.Trim().Length > 0)
+                {
+                    // Nothing but reasoning: the call or the answer may be in there.
+                    if (tools.Count > 0)
+                    {
+                        var found = ReasoningRecovery.Calls(reasoning, tools.Select(t => t.Name).ToList());
+                        if (found.Calls.Count > 0)
+                        {
+                            (calls, raw, reasoning) = found;
+                            fromText = recovered = true;
+                        }
+                    }
+
+                    if (calls.Count == 0 && _finishReason != "length" && ReasoningRecovery.Answer(reasoning, thinkingOff && !_tagged) is { } answer)
+                    {
+                        (content, reasoning) = answer;
+                        recovered = true;
+                        _observer.OnTextDelta(content);
+                    }
+                }
+
                 return new ChatResponse
                 {
+                    FromReasoning = recovered,
                     Content = content,
                     RawContent = raw,
                     Reasoning = reasoning.Length > 0 ? reasoning.Trim() : null,

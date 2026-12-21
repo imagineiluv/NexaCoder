@@ -118,6 +118,9 @@ namespace NexaCoder.Core.Llm
         public string? Reasoning { get; init; }
         public IReadOnlyList<ToolCall> ToolCalls { get; init; } = Array.Empty<ToolCall>();
         public bool ToolCallsFromText { get; init; }
+
+        /// <summary>The answer or the tool calls were found in the reasoning; the reply itself was empty.</summary>
+        public bool FromReasoning { get; init; }
         public string? FinishReason { get; init; }
         public TokenUsage? Usage { get; init; }
     }

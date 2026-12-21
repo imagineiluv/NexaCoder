@@ -32,6 +32,9 @@ namespace NexaCoder.Core.Tools
         public const string NudgeTodos = "nudge.todos";
         public const string NudgeAnnounced = "nudge.announced";
         public const string AnswerEmpty = "answer.empty";
+
+        /// <summary>The answer or tool call was found in the reasoning.</summary>
+        public const string AnswerFromReasoning = "answer.fromReasoning";
         public const string AnswerCutOff = "answer.cutOff";
         public const string CheckFixRounds = "check.fixRounds";
 

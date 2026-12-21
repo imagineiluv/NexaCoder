@@ -178,6 +178,7 @@ namespace NexaCoder.Core.Agent
                 }
 
                 var reply = ChatMessage.Assistant(response.Content, response.ToolCalls, response.Reasoning, response.ToolCallsFromText, response.RawContent);
+                if (response.FromReasoning) Stats.Count(AgentStats.AnswerFromReasoning);
                 if (response.ToolCalls.Count == 0)
                 {
                     bool empty = string.IsNullOrWhiteSpace(response.Content);

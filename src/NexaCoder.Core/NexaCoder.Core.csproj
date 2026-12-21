@@ -72,6 +72,7 @@
     <Compile Include="Llm\LenientJson.cs" />
     <Compile Include="Llm\LlmOptions.cs" />
     <Compile Include="Llm\OpenAiChatClient.cs" />
+    <Compile Include="Llm\ReasoningRecovery.cs" />
     <Compile Include="Llm\SamplingPresets.cs" />
     <Compile Include="Llm\TextToolCallParser.cs" />
     <Compile Include="Llm\ThinkFilter.cs" />
