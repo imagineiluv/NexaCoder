@@ -57,6 +57,7 @@
     <Compile Include="CSharp\SyntaxChecker.cs" />
     <Compile Include="EditTools.cs" />
     <Compile Include="Editing\EditMatcher.cs" />
+    <Compile Include="Editing\ElisionGuard.cs" />
     <Compile Include="Editing\FileWriter.cs" />
     <Compile Include="Hosting\AppHost.cs" />
     <Compile Include="MemoryTool.cs" />

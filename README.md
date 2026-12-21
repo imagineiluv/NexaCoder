@@ -630,6 +630,7 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 |---|---|
 | `edit.match.<방식>` | `edit`가 old_string을 찾은 방식. `exact`가 아니면 느슨하게 맞춘 것 |
 | `edit.notFound`, `edit.ambiguous` | old_string을 못 찾음, 여러 곳에서 찾음 |
+| `edit.elided`, `edit.wouldDelete` | 코드 대신 생략 주석을 써서 거절, 멤버나 많은 줄이 사라져서 확인을 요구함 |
 | `calls.fromText` | 본문 글에서 살려 낸 도구 호출 |
 | `calls.badJson`, `calls.missingArgument`, `calls.unknownTool` | 잘못된 인자 JSON, 빠진 필수 인자, 없는 도구 이름 |
 | `calls.repeatBlocked` | 같은 호출 반복을 막음 |

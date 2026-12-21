@@ -13,7 +13,7 @@ namespace NexaCoder.Core.Agent
         /// <summary>Errors in a row from one tool before the result says to change approach.</summary>
         public const int ToolFailureLimit = 3;
 
-        /// <summary>Failed edits of one file before the result suggests reading it again or writing it whole.</summary>
+        /// <summary>Failed edits of one file before the result suggests reading it again or replacing the whole member.</summary>
         public const int EditFailureLimit = 2;
 
         static readonly HashSet<string> EditTools = new(StringComparer.OrdinalIgnoreCase) { "edit", "replace_symbol" };
@@ -75,7 +75,8 @@ namespace NexaCoder.Core.Agent
                 if (edits == EditFailureLimit)
                 {
                     return $"Editing {path} failed {edits} times. Read the part you want to change again (read with offset and limit) " +
-                           "and copy old_string from that output exactly; if the file is small, write it whole with write.";
+                           "and copy old_string from that output exactly. In a C# file, replace the whole method or property with replace_symbol instead; " +
+                           "write the whole file only if it is small.";
                 }
             }
 

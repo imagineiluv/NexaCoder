@@ -23,6 +23,7 @@ namespace NexaCoder.Tools.Editing
         {
             var display = context.Display(fullPath);
             if (updated == original.Text) return ToolResult.Error("The change would leave the file unchanged.");
+            if (ElisionGuard.CheckMarkers(context, fullPath, original.Text, updated) is { } elided) return ToolResult.Error(elided);
 
             var syntaxMode = context.Config.Agent.SyntaxCheck.ToLowerInvariant();
             IReadOnlyList<SyntaxProblem> newErrors = Array.Empty<SyntaxProblem>();
