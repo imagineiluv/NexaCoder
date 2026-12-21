@@ -117,6 +117,7 @@ namespace NexaCoder.Core.Agent
             int fixRounds = 0;
             bool overflowRetried = false;
             int answerRetries = 0;
+            bool thinkLess = false;
             bool roomForAnswer = false;
             bool requireTool = false;
             bool reviewed = false;
@@ -138,11 +139,13 @@ namespace NexaCoder.Core.Agent
                 try
                 {
                     await FitContextAsync(fixedTokens, observer, force: false, cancellationToken);
-                    int? maxTokens = roomForAnswer ? LargerOutputLimit(fixedTokens) : null;
+                    int? maxTokens = roomForAnswer ? LargerOutputLimit(fixedTokens, answerRetries) : null;
                     roomForAnswer = false;
                     bool required = requireTool && Config.Llm.ForceToolOnNudge;
                     requireTool = false;
-                    response = await CompleteWithRetryAsync(system, tools, fixedTokens, maxTokens, observer, cancellationToken, required);
+                    bool less = thinkLess;
+                    thinkLess = false;
+                    response = await CompleteWithRetryAsync(system, tools, fixedTokens, maxTokens, observer, cancellationToken, required, less);
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
@@ -198,6 +201,7 @@ namespace NexaCoder.Core.Agent
                         // Ask again in the same turn. A blank reply is left out of the history: the model answers the request,
                         // not an empty turn of its own.
                         answerRetries++;
+                        thinkLess = empty;
                         if (!empty)
                         {
                             Append(reply);
@@ -289,6 +293,7 @@ namespace NexaCoder.Core.Agent
 
                 Append(reply);
                 answer.Clear();
+                answerRetries = 0; // the model works again
                 for (int i = 0; i < response.ToolCalls.Count; i++)
                 {
                     var call = response.ToolCalls[i];
@@ -460,20 +465,20 @@ namespace NexaCoder.Core.Agent
             }
 
             roomForAnswer = true;
-            observer.OnNotice("The model used the whole output limit (llm.maxOutputTokens) thinking, before it answered; asking again with more room.");
+            observer.OnNotice("The model used the whole output limit (llm.maxOutputTokens) thinking, before it answered; asking again with more room and less thinking.");
             return "Your reasoning used up the output limit before you wrote anything for the user. Think briefly, then answer or call the next tool.";
         }
 
         /// <summary>
-        /// Twice llm.maxOutputTokens for the request after the reasoning used up the limit, as far as the context window
+        /// Twice llm.maxOutputTokens for the request after the reasoning used up the limit, then four times, as far as the context window
         /// leaves room; null when there is no more room, or no limit is sent.
         /// </summary>
-        int? LargerOutputLimit(int fixedTokens)
+        int? LargerOutputLimit(int fixedTokens, int retry)
         {
             int limit = Config.Llm.MaxOutputTokens;
             if (limit <= 0) return null;
             int used = fixedTokens + (int)(TokenEstimator.Estimate(Session.History) * ContextPruner.Scale(Session));
-            int larger = Math.Min(limit * 2, Config.Llm.ContextWindow - used - 512);
+            int larger = Math.Min(limit * (retry > 1 ? 4 : 2), Config.Llm.ContextWindow - used - 512);
             return larger > limit ? larger : null;
         }
 
@@ -592,7 +597,7 @@ namespace NexaCoder.Core.Agent
             messages[messages.Count - 1] = ChatMessage.Tool(last.ToolCallId ?? "", last.ToolName ?? "", (last.Content ?? "") + "\n\n[your todo list]\n" + todos.Render());
         }
 
-        async Task<ChatResponse> CompleteWithRetryAsync(string system, IReadOnlyList<ToolDefinition> tools, int fixedTokens, int? maxTokens, IAgentObserver observer, CancellationToken cancellationToken, bool requireTool = false)
+        async Task<ChatResponse> CompleteWithRetryAsync(string system, IReadOnlyList<ToolDefinition> tools, int fixedTokens, int? maxTokens, IAgentObserver observer, CancellationToken cancellationToken, bool requireTool = false, bool thinkLess = false)
         {
             int[] delays = new int[] { 2, 5 };
             for (int attempt = 0; ; attempt++)
@@ -603,7 +608,7 @@ namespace NexaCoder.Core.Agent
                 int estimated = fixedTokens + TokenEstimator.Estimate(Session.History);
                 try
                 {
-                    var response = await _llm.CompleteAsync(new ChatRequest { Messages = messages, Tools = tools, MaxTokens = maxTokens, RequireTool = requireTool }, observer, cancellationToken);
+                    var response = await _llm.CompleteAsync(new ChatRequest { Messages = messages, Tools = tools, MaxTokens = maxTokens, RequireTool = requireTool, ThinkLess = thinkLess }, observer, cancellationToken);
                     if (response.Usage is { PromptTokens: > 0 } usage)
                     {
                         Session.AddUsage(usage);

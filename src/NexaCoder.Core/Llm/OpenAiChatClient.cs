@@ -52,6 +52,9 @@ namespace NexaCoder.Core.Llm
         /// <summary>Set once the server failed on tool_choice "required": it is left out from then on.</summary>
         bool _noRequiredTool;
 
+        /// <summary>Set once the server refused the fields of <see cref="ChatRequest.ThinkLess"/>: they are left out from then on.</summary>
+        bool _noThinkLess;
+
         /// <summary>Whether requests carry <see cref="HarmonyStopTokenIds"/> as stop_token_ids (see <see cref="LlmOptions.HarmonyStopTokens"/>).</summary>
         public bool SendsHarmonyStopTokens => _options.HarmonyStopTokens ?? SamplingPresets.IsGptOss(_options.Model);
 
@@ -62,27 +65,36 @@ namespace NexaCoder.Core.Llm
         {
             try
             {
-                try
+                while (true)
                 {
-                    return await StreamCompletionAsync(request, observer, cancellationToken);
-                }
-                catch (LlmException ex) when (!_openAiFieldsOnly && (ex.StatusCode == 400 || ex.StatusCode == 422) && SamplingFieldError.IsMatch(ex.Message))
-                {
-                    // The model's recommended top_k and repetition_penalty are not part of the OpenAI API: try once more without them.
-                    _openAiFieldsOnly = true;
-                    return await StreamCompletionAsync(request, observer, cancellationToken);
-                }
-                catch (LlmException ex) when (SendsRequiredTool(request) && RefusesField(ex))
-                {
-                    // Servers without guided decoding refuse tool_choice "required", or fail on it: the note asks for the call anyway.
-                    _noRequiredTool = true;
-                    return await StreamCompletionAsync(request, observer, cancellationToken);
+                    try
+                    {
+                        return await StreamCompletionAsync(request, observer, cancellationToken);
+                    }
+                    catch (LlmException ex) when (LeaveOutRefusedField(request, ex))
+                    {
+                        // Once more without the field; each can be left out only once, so this ends.
+                    }
                 }
             }
             catch (LlmException ex) when (HarmonyErrorPattern.IsMatch(ex.Message))
             {
                 throw HarmonyFailure(ex);
             }
+        }
+
+        /// <summary>After an error that an optional field may have caused: leaves that field out from now on. False when there is none to leave out.</summary>
+        bool LeaveOutRefusedField(ChatRequest request, LlmException ex)
+        {
+            bool invalid = ex.StatusCode is 400 or 422;
+
+            // The model's recommended top_k and repetition_penalty are not part of the OpenAI API.
+            if (!_openAiFieldsOnly && invalid && SamplingFieldError.IsMatch(ex.Message)) return _openAiFieldsOnly = true;
+            if (request.ThinkLess && !_noThinkLess && invalid && !ex.IsContextOverflow) return _noThinkLess = true;
+
+            // Servers without guided decoding refuse tool_choice "required", or fail on it: the note asks for the call anyway.
+            if (SendsRequiredTool(request) && RefusesField(ex)) return _noRequiredTool = true;
+            return false;
         }
 
         bool SendsRequiredTool(ChatRequest request) => request.RequireTool && !_noRequiredTool && request.Tools.Count > 0 && !_options.IsTextToolMode;
@@ -313,7 +325,20 @@ namespace NexaCoder.Core.Llm
                 foreach (var (key, value) in _options.ExtraBody) body[key] = value?.DeepClone();
             }
 
+            if (request.ThinkLess && !_noThinkLess) ThinkLess(body);
+
             return body;
+        }
+
+        void ThinkLess(JsonObject body)
+        {
+            // gpt-oss and Gemini cannot turn thinking off, only down. For other models an effort is lowered when one was set;
+            // on its own the field could turn thinking on, or be refused.
+            bool effortOnly = IsGoogle || SamplingPresets.IsGptOss(_options.Model);
+            if (body["reasoning_effort"] is { } set ? set.ToString() is "medium" or "high" or "xhigh" : effortOnly) body["reasoning_effort"] = "low";
+            if (effortOnly) return;
+            if (body["chat_template_kwargs"] is not JsonObject template) body["chat_template_kwargs"] = template = new JsonObject();
+            template["enable_thinking"] = false;
         }
 
         /// <summary>

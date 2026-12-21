@@ -435,6 +435,43 @@ namespace NexaCoder.Tests
             Assert.Equal(new[] { "required", null, null }, handler.RequestBodies.Select(b => (string?)JsonNode.Parse(b)!["tool_choice"]));
         }
 
+        [Theory]
+        [InlineData("qwen3-8b", null, null, false)]
+        [InlineData("qwen3-8b", "high", "low", false)]
+        [InlineData("gpt-oss-20b", null, "low", null)]
+        [InlineData("gemini-3-flash", "minimal", "minimal", false)]
+        public void Thinking_is_turned_off_or_down_when_asked(string model, string? effort, string? sentEffort, bool? sentThinking)
+        {
+            var options = new LlmOptions { Model = model, ReasoningEffort = effort, ExtraBody = new JsonObject { ["chat_template_kwargs"] = new JsonObject { ["x"] = 1 } } };
+            using var client = new OpenAiChatClient(options);
+
+            var body = client.BuildRequestBody(new ChatRequest { ThinkLess = true }, stream: true);
+            var normal = client.BuildRequestBody(new ChatRequest(), stream: true);
+
+            Assert.Equal(sentEffort, (string?)body["reasoning_effort"]);
+            Assert.Equal(sentThinking, (bool?)body["chat_template_kwargs"]!["enable_thinking"]);
+            Assert.Equal(1, (int)body["chat_template_kwargs"]!["x"]!);
+            Assert.Equal(effort, (string?)normal["reasoning_effort"]);
+            Assert.Null(normal["chat_template_kwargs"]!["enable_thinking"]);
+        }
+
+        [Fact]
+        public async Task A_server_that_refuses_less_thinking_is_asked_again_without_it()
+        {
+            const string ok = "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: [DONE]\n\n";
+            var handler = new SequenceHttpHandler(
+                (System.Net.HttpStatusCode.BadRequest, "{\"error\":{\"message\":\"Extra inputs are not permitted: chat_template_kwargs\"}}"),
+                (System.Net.HttpStatusCode.OK, ok),
+                (System.Net.HttpStatusCode.OK, ok));
+            using var client = new OpenAiChatClient(new LlmOptions(), handler);
+            var request = new ChatRequest { Messages = new[] { ChatMessage.User("go") }, ThinkLess = true };
+
+            Assert.Equal("hi", (await client.CompleteAsync(request, null, CancellationToken.None)).Content);
+            await client.CompleteAsync(request, null, CancellationToken.None);
+
+            Assert.Equal(new[] { true, false, false }, handler.RequestBodies.Select(b => b.Contains("enable_thinking")));
+        }
+
         [Fact]
         public async Task A_server_that_refuses_top_k_is_asked_again_without_it()
         {
