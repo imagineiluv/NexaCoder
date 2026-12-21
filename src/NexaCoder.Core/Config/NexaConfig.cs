@@ -459,7 +459,7 @@ namespace NexaCoder.Core.Config
     {
         public bool Enabled { get; set; }
 
-        /// <summary>"explore" (search and read) and "review" (also build and test). Models of 14B or less only get explore.</summary>
+        /// <summary>"explore" (search and read), "review" (also build and test) and "edit" (also change files). Models of 14B or less only get explore.</summary>
         public List<string> Kinds { get; set; } = new() { "explore", "review" };
 
         public SubagentSteps MaxSteps { get; set; } = new();
@@ -485,6 +485,7 @@ namespace NexaCoder.Core.Config
     {
         public int Explore { get; set; } = 15;
         public int Review { get; set; } = 20;
+        public int Edit { get; set; } = 25;
     }
 
     /// <summary>How the build, test and run_command tools run, and what is checked automatically.</summary>

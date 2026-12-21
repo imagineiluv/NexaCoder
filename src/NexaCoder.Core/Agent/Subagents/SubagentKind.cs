@@ -19,7 +19,11 @@ namespace NexaCoder.Core.Agent.Subagents
         public static readonly SubagentKind Review = new("review", new[] { ToolGroups.Core, ToolGroups.Refs, ToolGroups.Knowledge, ToolGroups.Verify }, o => o.Review,
             "You check work that was done: look at the changes with the changes tool and at the code around them, and build or test when that helps. You change nothing yourself.");
 
-        static readonly SubagentKind[] Known = { Explore, Review };
+        /// <summary>Has to be named in agent.subagent.kinds: a change made from a short task is the riskiest thing to hand over.</summary>
+        public static readonly SubagentKind Edit = new("edit", new[] { ToolGroups.Core, ToolGroups.Refs, ToolGroups.Knowledge, ToolGroups.Edit, ToolGroups.Verify }, o => o.Edit,
+            "You make the one change your task describes and nothing else. Read a file before you edit it, keep to the style around it, then build and fix the errors your change caused. In your last reply say what you changed.");
+
+        static readonly SubagentKind[] Known = { Explore, Review, Edit };
 
         readonly string[] _groups;
         readonly Func<SubagentSteps, int> _steps;
@@ -49,11 +53,17 @@ namespace NexaCoder.Core.Agent.Subagents
         /// <summary>The names in agent.subagent.kinds that mean nothing.</summary>
         public static IReadOnlyList<string> Unknown(SubagentOptions options) => options.Kinds.Where(n => Find(n) is null).ToList();
 
-        /// <summary>The parent's tools a subagent of this kind gets: read-only ones of its groups.</summary>
+        /// <summary>Whether it changes files; not in plan mode.</summary>
+        public bool ChangesFiles => this == Edit;
+
+        /// <summary>The names of all kinds, for messages.</summary>
+        public static string Names => string.Join(", ", Known.Select(k => k.Name));
+
+        /// <summary>The parent's tools a subagent of this kind gets: those of its groups, only "edit" also ones that change files.</summary>
         public ToolRegistry Tools(ToolRegistry parent)
         {
             var tools = new ToolRegistry();
-            foreach (var tool in parent.All.Where(t => t.IsReadOnly && _groups.Contains(ToolGroups.Of(t)) && !Never.Contains(t.Name))) tools.Add(tool);
+            foreach (var tool in parent.All.Where(t => (t.IsReadOnly || ChangesFiles) && _groups.Contains(ToolGroups.Of(t)) && !Never.Contains(t.Name))) tools.Add(tool);
             return tools;
         }
     }

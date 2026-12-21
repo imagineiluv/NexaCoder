@@ -67,8 +67,8 @@
     // read does not fill this conversation. Compare with 'nexacoder eval' before you turn it on.
     "subagent": {
       "enabled": false,
-      "kinds": ["explore", "review"], // explore: search and read; review: also build and test. Models of 14B or less only get explore
-      "maxSteps": { "explore": 15, "review": 20 },
+      "kinds": ["explore", "review"], // explore: search and read; review: also build and test; "edit" (not on by default): also change files. Models of 14B or less only get explore
+      "maxSteps": { "explore": 15, "review": 20, "edit": 25 },
       "maxPerTurn": 4,              // per request (at most 2 with a small model)
       "maxResultChars": 6000,       // longer reports are cut
       "timeoutSeconds": 300,        // for one subagent (0: no limit)
