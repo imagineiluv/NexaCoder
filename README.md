@@ -654,12 +654,14 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `calls.nameFixed`, `calls.argumentsFixed`, `calls.unknownArgument` | 조금 틀린 도구 이름·인자 이름을 고쳐서 실행함, 도구에 없는 인자를 보냄 |
 | `answer.fromReasoning` | 답이나 도구 호출이 생각 안에만 있어서 거기서 꺼내 씀 |
 | `router.widened`, `router.hiddenCall` | 라우터가 도구를 더 보여 줌, 그중 모델이 숨긴 도구를 부른 경우 |
-| `subagent.explore`, `subagent.review`, `subagent.steps`, `subagent.unfinished` | 서브에이전트를 부른 횟수(종류별), 그 단계 수의 합, 한도에 걸려 끝내지 못한 횟수 |
+| `subagent.explore`, `subagent.review`, `subagent.steps`, `subagent.unfinished`, `subagent.reportChars` | 서브에이전트를 부른 횟수(종류별), 그 단계 수의 합, 한도에 걸려 끝내지 못한 횟수, 보고 길이의 합 |
 | `request.located` | 요청에 나온 코드 이름을 찾아 위치를 알려 줌 |
 | `review.asked`, `review.continued` | 끝내기 전에 바꾼 내용을 다시 보게 함, 그 결과 모델이 작업을 더 함 |
 | `context.pruned`, `context.summarized`, `context.dropped` | 오래된 도구 결과 비우기, 대화 요약, 오래된 턴 버리기 |
 
 **도구 라우터 비교**: `agent.router.enabled`를 켜고 끈 보고서 두 개를 `eval --repeat 3`으로 만들어 `eval --compare`로 견줍니다. 보고서의 `route`에 고른 묶음과 넓힌 이유, `cachedPromptTokens`(서버가 알려 줄 때)와 `firstStepSeconds`에 프롬프트 캐시 영향이 나옵니다.
+
+**서브에이전트 비교**: 끔 / `"kinds": ["explore"]` / `["explore", "review"]`로 보고서를 만들어 견줍니다. `largestPrompt`(원래 대화의 가장 큰 프롬프트)가 줄고 통과율이 같거나 올라야 켤 만합니다. `subagentTokens`는 그 대가입니다. `depot` 작업에서 차이가 잘 보이고, `bugfix-total` 같은 작은 작업에서 서브에이전트를 두 번 넘게 부르면 너무 많이 맡기는 것입니다.
 
 **기본 작업**: `explore` 분야와 `run-program` 말고는 `evals/repos/shop`(.NET Framework 4.8, C# 9, 예전 형식 csproj, xUnit)에서 시작합니다.
 
