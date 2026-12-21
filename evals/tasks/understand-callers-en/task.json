@@ -1,0 +1,14 @@
+{
+  // The same kind of question as understand-grade, in English.
+  "category": "understand",
+  "base": "shop",
+  "prompt": "Which method of OrderService takes products out of stock, and in which file is it? What does it check first, and which method does it call once the stock is reduced? Do not change any code.",
+  "checks": [
+    { "type": "changedFiles", "allow": [] },
+    { "type": "responseMatches", "pattern": "(?<![A-Za-z])Pay(?![A-Za-z])" },
+    { "type": "responseMatches", "pattern": "OrderService\\.cs" },
+    { "type": "responseMatches", "pattern": "(?<![A-Za-z])[Oo]pen(?![A-Za-z])" },
+    { "type": "responseMatches", "pattern": "RecordPurchase" }
+  ],
+  "referenceAnswer": "OrderService.Pay in src/Shop/OrderService.cs. It first checks that the order is Open and throws InvalidOperationException otherwise. After removing each line from the inventory it calls CustomerService.RecordPurchase, then marks the order Paid."
+}

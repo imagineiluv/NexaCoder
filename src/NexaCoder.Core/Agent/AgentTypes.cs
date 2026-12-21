@@ -76,6 +76,9 @@ namespace NexaCoder.Core.Agent
         public long TotalPromptTokens { get; private set; }
         public long TotalCompletionTokens { get; private set; }
 
+        /// <summary>Prompt tokens served from the server's cache since the session was opened; null when the server never said.</summary>
+        public long? TotalCachedPromptTokens { get; private set; }
+
         /// <summary>Actual/estimated prompt token ratio, learned from server usage reports.</summary>
         public double EstimateScale { get; set; } = 1.0;
 
@@ -87,6 +90,7 @@ namespace NexaCoder.Core.Agent
             LastUsage = usage;
             TotalPromptTokens += usage.PromptTokens;
             TotalCompletionTokens += usage.CompletionTokens;
+            if (usage.CachedPromptTokens is int cached) TotalCachedPromptTokens = (TotalCachedPromptTokens ?? 0) + cached;
         }
 
         /// <summary>Restores the totals of a saved session.</summary>

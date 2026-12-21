@@ -778,7 +778,7 @@ namespace NexaCoder.Core.Llm
             {
                 int prompt = Int(usage["prompt_tokens"]);
                 int completion = Int(usage["completion_tokens"]);
-                return prompt == 0 && completion == 0 ? null : new TokenUsage(prompt, completion);
+                return prompt == 0 && completion == 0 ? null : new TokenUsage(prompt, completion, usage["prompt_tokens_details"]?["cached_tokens"] is JsonValue ? Int(usage["prompt_tokens_details"]!["cached_tokens"]) : null);
             }
 
             static int Int(JsonNode? n) => n is JsonValue v && v.TryGetValue<int>(out var i) ? i : 0;

@@ -89,6 +89,8 @@ namespace NexaCoder.Cli
             var sw = Stopwatch.StartNew();
             AgentRunResult agent;
             long promptTokens, completionTokens;
+            long? cachedTokens;
+            JsonObject? route;
             IReadOnlyList<KeyValuePair<string, int>> counters;
             using (var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(task.TimeoutMinutes)))
             using (var app = AppHost.Create(work, taskConfig, prompt: null))
@@ -96,6 +98,8 @@ namespace NexaCoder.Cli
                 agent = await app.Agent.RunAsync(task.Prompt, observer, timeout.Token);
                 promptTokens = app.Agent.Session.TotalPromptTokens;
                 completionTokens = app.Agent.Session.TotalCompletionTokens;
+                cachedTokens = app.Agent.Session.TotalCachedPromptTokens;
+                route = DescribeRoute(app.Agent);
                 counters = app.Context.Stats.Snapshot();
             }
 
@@ -124,6 +128,9 @@ namespace NexaCoder.Cli
                 Stop = agent.Reason.ToString(),
                 PromptTokens = promptTokens,
                 CompletionTokens = completionTokens,
+                CachedPromptTokens = cachedTokens,
+                FirstStepSeconds = observer.FirstStepSeconds,
+                Route = route,
                 ToolCalls = observer.ToolCalls,
                 ToolErrors = observer.ToolErrors,
                 AutoCheckFailures = observer.AutoCheckFailures,
@@ -291,12 +298,27 @@ namespace NexaCoder.Cli
             Console.ResetColor();
         }
 
+        /// <summary>What the router chose, and what it ended with; null when it is off.</summary>
+        internal static JsonObject? DescribeRoute(CodingAgent agent)
+        {
+            if (agent.Session.LastRoute is not { } route) return null;
+            JsonArray Names(IEnumerable<string> names) => new(names.OrderBy(n => n, StringComparer.Ordinal).Select(n => (JsonNode?)JsonValue.Create(n)).ToArray());
+            return new JsonObject
+            {
+                ["kind"] = route.Kind,
+                ["start"] = Names(route.StartGroups),
+                ["end"] = route.All ? new JsonArray("all") : Names(route.Groups),
+                ["widened"] = new JsonArray(route.Widened.Select(w => (JsonNode?)JsonValue.Create(w)).ToArray()),
+            };
+        }
+
         internal static JsonObject BuildReport(NexaConfig config, int repeat, IReadOnlyList<TaskResult> results, double score, SortedDictionary<string, double> categories) =>
             new JsonObject
             {
                 ["time"] = DateTimeOffset.Now.ToString("O"),
                 ["model"] = config.Llm.Model,
                 ["profile"] = NexaCoder.Core.Agent.ModelProfile.For(config).Name,
+                ["router"] = config.Agent.Router.Enabled,
                 ["baseUrl"] = config.Llm.BaseUrl,
                 ["toolMode"] = config.Llm.ToolMode,
                 ["contextWindow"] = config.Llm.ContextWindow,
@@ -318,6 +340,9 @@ namespace NexaCoder.Cli
                         ["stop"] = x.Stop,
                         ["promptTokens"] = x.PromptTokens,
                         ["completionTokens"] = x.CompletionTokens,
+                        ["cachedPromptTokens"] = x.CachedPromptTokens,
+                        ["firstStepSeconds"] = x.FirstStepSeconds is double first ? Round(first) : null,
+                        ["route"] = x.Route?.DeepClone(),
                         ["toolCalls"] = x.ToolCalls,
                         ["toolErrors"] = x.ToolErrors,
                         ["autoCheckFailures"] = x.AutoCheckFailures,
@@ -414,6 +439,11 @@ namespace NexaCoder.Cli
             public string Stop { get; set; } = "";
             public long PromptTokens { get; set; }
             public long CompletionTokens { get; set; }
+            public long? CachedPromptTokens { get; set; }
+
+            /// <summary>Time until the first reply was complete: shows a prompt the server had to read again.</summary>
+            public double? FirstStepSeconds { get; set; }
+            public JsonObject? Route { get; set; }
             public int ToolCalls { get; set; }
             public int ToolErrors { get; set; }
             public int AutoCheckFailures { get; set; }
@@ -427,6 +457,10 @@ namespace NexaCoder.Cli
         sealed class EvalObserver : NullAgentObserver
         {
             readonly HashSet<string> _automatic = new(StringComparer.Ordinal);
+            readonly Stopwatch _watch = Stopwatch.StartNew();
+            public double? FirstStepSeconds { get; private set; }
+
+            public override void OnUsage(TokenUsage usage) => FirstStepSeconds ??= _watch.Elapsed.TotalSeconds;
 
             public int ToolCalls { get; private set; }
             public int ToolErrors { get; private set; }
