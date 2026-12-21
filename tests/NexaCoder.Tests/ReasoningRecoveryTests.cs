@@ -70,6 +70,17 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public async Task An_empty_reply_keeps_what_was_sent_and_received_without_the_messages()
+        {
+            var empty = await SendAsync("reasoning_content", "Hmm.");
+            Assert.StartsWith("REQUEST {\"model\":\"local\",\"messages\":\"(1 left out)\"", empty.RawExchange);
+            Assert.Contains("REPLY\ndata: ", empty.RawExchange);
+            Assert.Contains("\"reasoning_content\":\"Hmm.\"", empty.RawExchange);
+            Assert.EndsWith("data: [DONE]\n", empty.RawExchange);
+            Assert.Null((await SendAsync("content", "Hi.")).RawExchange);
+        }
+
+        [Fact]
         public async Task Without_thinking_the_reasoning_field_holds_the_answer()
         {
             Assert.Equal("It returns 3.", (await SendAsync("reasoning_content", "It returns 3.", thinkingOff: true)).Content);

@@ -118,6 +118,8 @@ namespace NexaCoder.Core.Agent
             bool overflowRetried = false;
             int answerRetries = 0;
             bool thinkLess = false;
+            string? lastThoughts = null;
+            bool rawLogged = false;
             bool roomForAnswer = false;
             bool requireTool = false;
             bool reviewed = false;
@@ -194,7 +196,13 @@ namespace NexaCoder.Core.Agent
 
                     review = null;
                     bool cutOff = response.FinishReason == "length";
-                    if (empty) Stats.Count(AgentStats.AnswerEmpty);
+                    if (empty)
+                    {
+                        Stats.Count(AgentStats.AnswerEmpty);
+                        if (!string.IsNullOrWhiteSpace(response.Reasoning)) lastThoughts = response.Reasoning;
+                        if (response.RawExchange is { } raw && _log is not null) rawLogged |= _log.WriteEmptyReply(raw);
+                    }
+
                     if (cutOff) Stats.Count(AgentStats.AnswerCutOff);
                     if ((empty || cutOff) && answerRetries < MaxAnswerRetries)
                     {
@@ -238,10 +246,25 @@ namespace NexaCoder.Core.Agent
                         continue;
                     }
 
+                    var final = response.Content;
+                    if (empty)
+                    {
+                        observer.OnNotice(NoAnswerNotice + (rawLogged ? $" What the server sent is in {_log!.EmptyRepliesPath}." : ""));
+                        if (lastThoughts is not null)
+                        {
+                            // Better than nothing: the user sees how far the model came, and so does the model when asked to go on.
+                            final = "[No answer. The end of the model's thoughts:]\n" + LastPart(lastThoughts);
+                            observer.OnTextDelta(final);
+                            reply = ChatMessage.Assistant(final);
+                        }
+                    }
+                    else if (cutOff)
+                    {
+                        observer.OnNotice("The reply hit the output limit (llm.maxOutputTokens) and may be incomplete.");
+                    }
+
                     Append(reply);
-                    if (empty) observer.OnNotice(NoAnswerNotice);
-                    else if (cutOff) observer.OnNotice("The reply hit the output limit (llm.maxOutputTokens) and may be incomplete.");
-                    var text = answer.Append(response.Content).ToString();
+                    var text = answer.Append(final).ToString();
 
                     string? failure;
                     try
@@ -439,6 +462,18 @@ namespace NexaCoder.Core.Agent
             if (last.EndsWith(":", StringComparison.Ordinal) || last.EndsWith("：", StringComparison.Ordinal)) return true;
             if (OfferOrClosing.IsMatch(last)) return false;
             return EnglishIntent.IsMatch(last) || KoreanIntent.IsMatch(last);
+        }
+
+        /// <summary>The last paragraphs of a text, about 800 characters.</summary>
+        static string LastPart(string text)
+        {
+            const int Max = 800;
+            text = text.Trim();
+            if (text.Length <= Max) return text;
+            int start = text.Length - Max;
+            int line = text.IndexOf('\n', start);
+            if (line < 0 || line > text.Length - Max / 4) line = text.IndexOf(' ', start);
+            return "..." + text.Substring(line < 0 ? start : line).TrimStart();
         }
 
         const string NoAnswerNotice =
