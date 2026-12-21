@@ -774,7 +774,7 @@ namespace NexaCoder.Cli
     ""model"": ""qwen3-coder"",
     // Must match the server's real context size (llama-server -c, OLLAMA_CONTEXT_LENGTH, vLLM --max-model-len, SGLang --context-length).
     ""contextWindow"": 32768,
-    ""maxOutputTokens"": 4096,
+    // maxOutputTokens: left out, 4096, or 8192 for models known to think before they answer.
     // temperature, topP, topK, repetitionPenalty: left out, the values recommended for the model (Qwen3, gpt-oss, ...) are sent.
     // ""native"" uses the tool_calls API; ""text"" asks the model for <tool_call> blocks (see: nexacoder toolcheck).
     ""toolMode"": ""native"",

@@ -16,7 +16,17 @@ namespace NexaCoder.Core.Llm
         /// <summary>The context size the server actually runs with (llama.cpp -c, Ollama OLLAMA_CONTEXT_LENGTH, vLLM --max-model-len, SGLang --context-length).</summary>
         public int ContextWindow { get; set; } = 32768;
 
-        public int MaxOutputTokens { get; set; } = 4096;
+        /// <summary>
+        /// The longest reply, thinking included. Not set: 4096, or 8192 for a model known to think before it answers when the
+        /// context window has room for it (32768 or more).
+        /// </summary>
+        public int MaxOutputTokens
+        {
+            get => _maxOutputTokens ?? (ContextWindow >= 32768 && SamplingPresets.For(Model) is { Thinks: true } ? 8192 : 4096);
+            set => _maxOutputTokens = value;
+        }
+
+        int? _maxOutputTokens;
 
         /// <summary>
         /// Sampling temperature. Not set: the value recommended for the model (<see cref="SamplingPresets"/>), else 0.2.

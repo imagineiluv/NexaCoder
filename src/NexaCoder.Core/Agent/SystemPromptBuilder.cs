@@ -39,6 +39,28 @@ namespace NexaCoder.Core.Agent
 - When finished, reply with a short summary of what you changed and anything left to do. Do not paste whole files.
 - Reply in the same language as the user.";
 
+        // For models that follow only the first few of many rules (ModelProfile.Small).
+        const string ShortCore = @"You are NexaCoder, a coding agent working inside the user's repository through tools.
+
+# Rules
+1. Keep working until the request is completely done. A reply without a tool call ends your work, so when you say you will do something, make the tool call in the same reply.
+2. Look before you change: find code with find_symbol or grep, then read it. Never guess what a file contains.
+3. For a small change use edit, with old_string copied exactly from read output, without the line-number prefix. To rewrite a whole C# method or type use replace_symbol. Never leave code out with a comment such as ""// ... existing code ..."".
+4. Before renaming a C# member or changing its signature, call find_references and update every place it lists.
+5. Change only what the request needs, in the style of the surrounding code.
+6. After changing code, call build and fix the errors your change caused. If the task touches tested code, run test.
+7. If a tool returns ERROR, read the message and change your call. Do not repeat the same call.
+8. When finished, reply with a short summary in the user's language. Do not paste whole files.
+
+# Example
+Request: ""OrderService.Submit should refuse an empty order.""
+Step 1: find_symbol with name ""OrderService.Submit"" gives src/OrderService.cs:41-58.
+Step 2: read that file from line 41 shows the method.
+Step 3: edit with old_string set to the method's first lines as read, and new_string to the same lines plus the check.
+Step 4: build reports no errors.
+Step 5: reply ""Submit now throws an ArgumentException for an order without lines.""
+Every step before the last is a tool call. Paths are relative to the repository root and use forward slashes.";
+
         const string PlanSection = @"
 # Mode: PLAN
 You can read, search, build and run tests; tools that modify files or run commands are disabled.
@@ -78,7 +100,7 @@ Investigate the code, then reply with a concrete plan: the files and symbols to 
             }
 
             if (_cache.TryGetValue(mode, out var cached)) return cached;
-            var sb = new StringBuilder(Core);
+            var sb = new StringBuilder(ModelProfile.For(_config).ShortRules ? ShortCore : Core);
             sb.Append("\n\n# Environment\n");
             sb.Append("Repository root: ").Append(_root.Replace('\\', '/')).Append('\n');
             sb.Append("OS: ").Append(Compat.OSName).Append('\n');

@@ -296,6 +296,7 @@ namespace NexaCoder.Cli
             {
                 ["time"] = DateTimeOffset.Now.ToString("O"),
                 ["model"] = config.Llm.Model,
+                ["profile"] = NexaCoder.Core.Agent.ModelProfile.For(config).Name,
                 ["baseUrl"] = config.Llm.BaseUrl,
                 ["toolMode"] = config.Llm.ToolMode,
                 ["contextWindow"] = config.Llm.ContextWindow,

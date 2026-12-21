@@ -26,6 +26,7 @@ namespace NexaCoder.Cli
             Console.WriteLine($"Key:    {(string.IsNullOrEmpty(config.Llm.ApiKey) ? "none" : "set (llm.apiKey or NEXACODER_API_KEY)")}");
             var sampling = config.Llm.EffectiveSampling();
             Console.WriteLine($"Sampling: {sampling.Describe()}" + (sampling.Family is { } family ? $" (recommended for {family}; llm.temperature etc. override)" : ""));
+            Console.WriteLine($"Profile: {NexaCoder.Core.Agent.ModelProfile.For(config).Name} (agent.profile), replies up to {config.Llm.MaxOutputTokens:N0} tokens (llm.maxOutputTokens)");
             if (config.Llm.SendsReasoning) Console.WriteLine("        reasoning is sent back with tool calls (llm.sendReasoning)");
             if (client.SendsHarmonyStopTokens) Console.WriteLine("        gpt-oss: requests carry stop_token_ids " + string.Join(", ", OpenAiChatClient.HarmonyStopTokenIds));
 
