@@ -100,6 +100,17 @@ namespace NexaCoder.Core.Agent.Goals
         /// <summary>What the checks said after the last round, on one line.</summary>
         public string LastResult => Rounds.Count == 0 ? "" : Rounds[Rounds.Count - 1].Result;
 
+        /// <summary>"[goal] Add cancel to orders (round 2/5, last check: test failed)", to keep it before the model's eyes.</summary>
+        public string Line
+        {
+            get
+            {
+                var goal = string.Join(" ", Spec.Goal.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries));
+                if (goal.Length > 200) goal = goal.Substring(0, 197) + "...";
+                return $"[goal] {goal} (round {Round}/{LastRound}{(LastResult.Length > 0 ? ", last check: " + LastResult : "")})";
+            }
+        }
+
         public string Describe()
         {
             var sb = new StringBuilder();

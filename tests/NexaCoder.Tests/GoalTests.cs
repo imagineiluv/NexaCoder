@@ -132,6 +132,33 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public async Task The_plan_and_the_goal_stay_in_view_from_round_to_round()
+        {
+            using var repo = new TempRepo();
+            repo.Write("n.txt", "n\n");
+            var llm = new ScriptedLlm()
+                .ThenCall("todo_write", new { todos = new[] { new { content = "write b", status = "pending" } } })
+                .ThenCall("write", new { path = "a.txt", content = "x" })
+                .ThenAnswer("ok").ThenAnswer("ok").ThenAnswer("ok") // asked twice about the open item
+                .ThenCall("read", new { path = "n.txt" })
+                .ThenCall("write", new { path = "b.txt", content = "x" })
+                .ThenAnswer("ok").ThenAnswer("ok").ThenAnswer("ok")
+                .ThenCall("read", new { path = "n.txt" }).ThenAnswer("later");
+            var (agent, runner) = Create(repo, llm);
+            var state = await runner.StartAsync(GoalSpec.Parse("Write both --check file b.txt"), NullAgentObserver.Instance, CancellationToken.None);
+            Assert.Equal(GoalStatus.Done, state.Status);
+            Assert.EndsWith("[goal] Write both (round 1/5)", llm.Requests[1].Messages.Last().Content);
+            var second = llm.Requests[6].Messages.Last().Content;
+            Assert.Contains("[your todo list]\n- [ ] write b", second);
+            Assert.EndsWith("[goal] Write both (round 2/5, last check: file b.txt failed)", second);
+            Assert.DoesNotContain(agent.Session.History, m => m.Role == Roles.Tool && m.Content!.Contains("[goal]"));
+
+            await agent.RunAsync("something else", NullAgentObserver.Instance, CancellationToken.None);
+            Assert.DoesNotContain("[goal]", llm.Requests.Last().Messages.Last().Content);
+            Assert.DoesNotContain("[your todo list]", llm.Requests.Last().Messages.Last().Content);
+        }
+
+        [Fact]
         public async Task Is_saved_with_the_session_and_undone_as_a_whole()
         {
             using var repo = new TempRepo();
