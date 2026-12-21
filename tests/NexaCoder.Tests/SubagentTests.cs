@@ -125,6 +125,29 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public async Task A_subagent_can_have_a_model_of_its_own()
+        {
+            using var repo = new TempRepo();
+            var config = Config();
+            config.Llm.Model = "qwen3-coder-480b";
+            var context = repo.Context(config: config);
+            var session = new AgentSession();
+            var tools = StandardTools.Create();
+            var builder = new SystemPromptBuilder(repo.Root, config, "");
+            var parentLlm = new ScriptedLlm().ThenCall("subagent", new { task = "look" }).ThenAnswer("done");
+            var childLlm = new ScriptedLlm().ThenAnswer("found");
+            var other = config.Llm.With(new System.Text.Json.Nodes.JsonObject { ["model"] = "qwen3-8b", ["toolMode"] = "text" });
+            tools.Add(new SubagentTool(new SubagentRunner(childLlm, tools, builder, session, otherModel: other), session, config));
+
+            await new CodingAgent(parentLlm, tools, context, builder, session).RunAsync("go", NullAgentObserver.Instance, CancellationToken.None);
+
+            Assert.EndsWith("found", LastResult(parentLlm, 1));
+            Assert.DoesNotContain("outline", Names(childLlm, 0)); // the small profile
+            Assert.Contains("## find_symbol", childLlm.Requests[0].Messages[0].Content); // its text tool mode
+            Assert.Equal("qwen3-coder-480b", context.Config.Llm.Model);
+        }
+
+        [Fact]
         public async Task The_same_exploration_is_not_done_twice_unless_files_changed()
         {
             using var repo = new TempRepo();

@@ -1,4 +1,6 @@
 ﻿using System;
+using System.Linq;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 
 namespace NexaCoder.Core.Llm
@@ -133,6 +135,34 @@ namespace NexaCoder.Core.Llm
             var copy = (LlmOptions)MemberwiseClone();
             copy.ExtraBody = ExtraBody?.DeepClone() as JsonObject;
             return copy;
+        }
+
+        /// <summary>
+        /// These settings with some changed, for a second model: "agent.subagent.llm" and the like. With another model the values
+        /// that suit a model (sampling, output limit, thinking, extraBody) start over instead of being taken along, and the API
+        /// key only goes along to the same server.
+        /// </summary>
+        public LlmOptions With(JsonObject changes)
+        {
+            var given = changes.Deserialize<LlmOptions>(Config.NexaConfig.JsonOptions) ?? new LlmOptions();
+            bool Has(string name) => changes.Any(p => p.Key.Equals(name, StringComparison.OrdinalIgnoreCase));
+            var result = !Has(nameof(Model)) || given.Model == Model
+                ? Clone()
+                : new LlmOptions
+                {
+                    BaseUrl = BaseUrl,
+                    ApiKey = ApiKey,
+                    ContextWindow = ContextWindow,
+                    ToolMode = ToolMode,
+                    StreamUsage = StreamUsage,
+                    ParallelToolCalls = ParallelToolCalls,
+                    ForceToolOnNudge = ForceToolOnNudge,
+                    Proxy = Proxy,
+                    IdleTimeoutSeconds = IdleTimeoutSeconds,
+                };
+            foreach (var property in typeof(LlmOptions).GetProperties().Where(p => p.CanWrite && Has(p.Name))) property.SetValue(result, property.GetValue(given));
+            if (!Has(nameof(ApiKey)) && !Config.NexaConfig.SameServer(BaseUrl, result.BaseUrl)) result.ApiKey = null;
+            return result;
         }
 
         /// <summary>

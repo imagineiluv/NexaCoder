@@ -112,8 +112,9 @@ Investigate the code, then reply with a concrete plan: the files and symbols to 
         public ProjectInstructions? Instructions => _instructions;
 
         /// <summary>The prompt of a subagent: rules of its own, the same facts about the repository.</summary>
-        public SystemPromptBuilder ForSubagent(string rules) =>
-            new(_root, _config, _projectContext, _toolchain, _instructions, _typeMap) { _subagentRules = rules };
+        /// <param name="config">The settings with the subagent's model.</param>
+        public SystemPromptBuilder ForSubagent(string rules, NexaConfig? config = null) =>
+            new(_root, config ?? _config, _projectContext, _toolchain, _instructions, _typeMap) { _subagentRules = rules };
 
         public string Build(AgentMode mode, IReadOnlyList<ToolDefinition> tools)
         {
