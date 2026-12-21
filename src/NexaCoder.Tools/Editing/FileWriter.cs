@@ -19,7 +19,7 @@ namespace NexaCoder.Tools.Editing
     internal static class FileWriter
     {
         public static async Task<ToolResult> ApplyChangeAsync(
-            ToolContext context, string fullPath, TextFileContent original, string updated, string? detail, CancellationToken cancellationToken)
+            ToolContext context, string fullPath, TextFileContent original, string updated, string? detail, CancellationToken cancellationToken, SemanticEditCheck? semantic = null)
         {
             var display = context.Display(fullPath);
             if (updated == original.Text) return ToolResult.Error("The change would leave the file unchanged.");
@@ -50,10 +50,11 @@ namespace NexaCoder.Tools.Editing
             sb.Append(").");
             AppendSnippet(sb, updated, diff.FirstChangedNewLine, diff.LastChangedNewLine);
             AppendSyntaxWarning(sb, newErrors);
+            if (newErrors.Count == 0) await AppendCompileErrorsAsync(sb, context, fullPath, original.Text, semantic, cancellationToken);
             return ToolResult.Ok(sb.ToString());
         }
 
-        public static async Task<ToolResult> CreateAsync(ToolContext context, string fullPath, string content, CancellationToken cancellationToken)
+        public static async Task<ToolResult> CreateAsync(ToolContext context, string fullPath, string content, CancellationToken cancellationToken, SemanticEditCheck? semantic = null)
         {
             var display = context.Display(fullPath);
             var syntaxMode = context.Config.Agent.SyntaxCheck.ToLowerInvariant();
@@ -82,7 +83,19 @@ namespace NexaCoder.Tools.Editing
 
             var sb = new StringBuilder($"Created {display} ({lines.Count} lines).");
             AppendSyntaxWarning(sb, errors);
+            if (errors.Count == 0) await AppendCompileErrorsAsync(sb, context, fullPath, null, semantic, cancellationToken);
             return ToolResult.Ok(sb.ToString());
+        }
+
+        /// <summary>Compiles the project in memory and adds the errors this change brought into the file.</summary>
+        static async Task AppendCompileErrorsAsync(StringBuilder sb, ToolContext context, string fullPath, string? before, SemanticEditCheck? semantic, CancellationToken cancellationToken)
+        {
+            if (semantic is null || !SyntaxChecker.IsCSharp(fullPath) || !context.IsInsideRoot(fullPath)) return;
+            if (string.Equals(context.Config.Agent.SemanticCheck?.Trim(), "off", StringComparison.OrdinalIgnoreCase)) return;
+            var errors = await semantic.RunAsync(context.Root, context.Walker, fullPath, before, cancellationToken);
+            if (errors is null) return;
+            context.Stats.Count(AgentStats.EditCompileErrors);
+            sb.Append("\nWARNING: this change adds compile errors to the file. Fix them next, unless another edit you still have to make resolves them:\n").Append(errors);
         }
 
         /// <summary>Shows the changed lines so the model can verify the result without another read.</summary>

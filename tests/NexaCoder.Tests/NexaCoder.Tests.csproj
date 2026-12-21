@@ -83,6 +83,7 @@
     <Compile Include="McpTests.cs" />
     <Compile Include="MentionTests.cs" />
     <Compile Include="ProjectFileTests.cs" />
+    <Compile Include="SemanticEditCheckTests.cs" />
     <Compile Include="SemanticTests.cs" />
     <Compile Include="SessionTests.cs" />
     <Compile Include="TestSupport.cs" />

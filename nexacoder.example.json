@@ -45,6 +45,7 @@
   "agent": {
     "maxSteps": 40,                 // model calls per task before stopping
     "syntaxCheck": "warn",          // after C# edits: "warn" (report new errors), "reject" (refuse the edit) or "off"
+    "semanticCheck": "warn",        // after C# edits: compile the project in memory and report the errors the edit added, or "off"
     "showReasoning": false,         // print the model's thinking (otherwise only "(thinking...)")
     "doomLoopThreshold": 3,         // block a tool call repeated this many times in a row
     "pruneThreshold": 0.8,          // shrink old tool output when the prompt passes this share of the context

@@ -15,6 +15,10 @@ namespace NexaCoder.Tools
 {
     public sealed class EditTool : ITool
     {
+        readonly SemanticEditCheck? _semantic;
+
+        public EditTool(SemanticEditCheck? semantic = null) => _semantic = semantic;
+
         public string Name => "edit";
 
         public string Description =>
@@ -41,7 +45,7 @@ namespace NexaCoder.Tools
             if (oldText.Length == 0)
             {
                 if (File.Exists(full)) return ToolResult.Error("old_string is empty. Give the exact text to replace, or use write to replace the whole file.");
-                return await FileWriter.CreateAsync(context, full, newText, cancellationToken);
+                return await FileWriter.CreateAsync(context, full, newText, cancellationToken, _semantic);
             }
 
             if (!File.Exists(full)) return ToolResult.Error($"{display} does not exist. Use write to create it.{ToolHelpers.SuggestSimilar(full, context)}");
@@ -60,12 +64,16 @@ namespace NexaCoder.Tools
             var updated = EditMatcher.Apply(file.Text, match);
             var detail = match.Strategy == "exact" ? null : $"matched by {match.Strategy}";
             if (match.Spans.Count > 1) detail = (detail is null ? "" : detail + ", ") + $"{match.Spans.Count} occurrences";
-            return await FileWriter.ApplyChangeAsync(context, full, file, updated, detail, cancellationToken);
+            return await FileWriter.ApplyChangeAsync(context, full, file, updated, detail, cancellationToken, _semantic);
         }
     }
 
     public sealed class WriteTool : ITool
     {
+        readonly SemanticEditCheck? _semantic;
+
+        public WriteTool(SemanticEditCheck? semantic = null) => _semantic = semantic;
+
         public string Name => "write";
 
         public string Description =>
@@ -87,19 +95,23 @@ namespace NexaCoder.Tools
             var display = context.Display(full);
             var content = FileWriter.Normalize(args.GetString("content") ?? throw new ToolArgException("Missing required parameter 'content'."));
             if (Directory.Exists(full)) return ToolResult.Error($"{display} is a directory.");
-            if (!File.Exists(full)) return await FileWriter.CreateAsync(context, full, content, cancellationToken);
+            if (!File.Exists(full)) return await FileWriter.CreateAsync(context, full, content, cancellationToken, _semantic);
 
             if (context.Tracker.CheckBeforeWrite(full, display) is { } stale) return ToolResult.Error(stale);
             var original = TextFile.Read(full);
             if (original.Text.EndsWith('\n') && !content.EndsWith('\n')) content += "\n";
             if (ElisionGuard.CheckMarkers(context, full, original.Text, content) is { } elided) return ToolResult.Error(elided);
             if (ElisionGuard.CheckRemoval(context, args, full, original.Text, content) is { } removal) return ToolResult.Error(removal);
-            return await FileWriter.ApplyChangeAsync(context, full, original, content, "whole file", cancellationToken);
+            return await FileWriter.ApplyChangeAsync(context, full, original, content, "whole file", cancellationToken, _semantic);
         }
     }
 
     public sealed class ReplaceSymbolTool : ITool
     {
+        readonly SemanticEditCheck? _semantic;
+
+        public ReplaceSymbolTool(SemanticEditCheck? semantic = null) => _semantic = semantic;
+
         public string Name => "replace_symbol";
 
         public string Description =>
@@ -169,7 +181,7 @@ namespace NexaCoder.Tools
             var updated = text.Substring(0, lineStart) + replacement + text.Substring(lineEnd);
             if (ElisionGuard.CheckMarkers(context, full, text, updated) is { } elided) return ToolResult.Error(elided);
             if (ElisionGuard.CheckRemoval(context, args, full, text, updated, target) is { } removal) return ToolResult.Error(removal);
-            return await FileWriter.ApplyChangeAsync(context, full, file, updated, $"replaced {target.Kind} {target.QualifiedName}", cancellationToken);
+            return await FileWriter.ApplyChangeAsync(context, full, file, updated, $"replaced {target.Kind} {target.QualifiedName}", cancellationToken, _semantic);
         }
 
         /// <summary>Removes the code's own common indentation and applies the declaration's indentation.</summary>
@@ -196,18 +208,23 @@ namespace NexaCoder.Tools
     public static class StandardTools
     {
         /// <summary>The default tool set. Order is fixed so the tool list (and the prompt cache) never changes.</summary>
-        public static ToolRegistry Create() => new ToolRegistry()
-            .Add(new ReadTool())
-            .Add(new GlobTool())
-            .Add(new GrepTool())
-            .Add(new OutlineTool())
-            .Add(new FindSymbolTool(new SymbolIndex()))
-            .Add(new FindReferencesTool(new SemanticWorkspace()))
-            .Add(new EditTool())
-            .Add(new ReplaceSymbolTool())
-            .Add(new WriteTool())
-            .Add(new BuildTool())
-            .Add(new TestTool())
-            .Add(new RunCommandTool());
+        public static ToolRegistry Create()
+        {
+            var workspace = new SemanticWorkspace();
+            var check = new SemanticEditCheck(workspace);
+            return new ToolRegistry()
+                .Add(new ReadTool())
+                .Add(new GlobTool())
+                .Add(new GrepTool())
+                .Add(new OutlineTool())
+                .Add(new FindSymbolTool(new SymbolIndex()))
+                .Add(new FindReferencesTool(workspace))
+                .Add(new EditTool(check))
+                .Add(new ReplaceSymbolTool(check))
+                .Add(new WriteTool(check))
+                .Add(new BuildTool())
+                .Add(new TestTool())
+                .Add(new RunCommandTool());
+        }
     }
 }
