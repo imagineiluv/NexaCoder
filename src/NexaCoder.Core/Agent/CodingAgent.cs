@@ -393,6 +393,7 @@ namespace NexaCoder.Core.Agent
                 Append(reply);
                 answer.Clear();
                 answerRetries = 0; // the model works again
+                var alongside = new Dictionary<int, Task<ToolResult>>();
                 for (int i = 0; i < response.ToolCalls.Count; i++)
                 {
                     var asSent = response.ToolCalls[i];
@@ -400,6 +401,7 @@ namespace NexaCoder.Core.Agent
                     var call = fix?.Call ?? asSent;
                     if (cancellationToken.IsCancellationRequested)
                     {
+                        await Task.WhenAll(alongside.Values.Select(Settled));
                         AnswerRemaining(response.ToolCalls, i, "cancelled by the user before it ran.");
                         return new AgentRunResult("", step, AgentStopReason.Cancelled);
                     }
@@ -419,7 +421,21 @@ namespace NexaCoder.Core.Agent
                     stuck.Add(signature);
 
                     ToolResult result;
-                    if (repeats + 1 >= Math.Max(2, Config.Agent.DoomLoopThreshold) || alternates)
+                    if (!alongside.ContainsKey(i)) StartAlongside(response.ToolCalls, i, stuck, alongside, observer, cancellationToken);
+                    if (alongside.TryGetValue(i, out var running))
+                    {
+                        try
+                        {
+                            result = await running;
+                        }
+                        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                        {
+                            await Task.WhenAll(alongside.Values.Select(Settled));
+                            AnswerRemaining(response.ToolCalls, i, "cancelled by the user.");
+                            return new AgentRunResult("", step, AgentStopReason.Cancelled);
+                        }
+                    }
+                    else if (repeats + 1 >= Math.Max(2, Config.Agent.DoomLoopThreshold) || alternates)
                     {
                         blockedRepeats++;
                         Stats.Count(AgentStats.CallsRepeatBlocked);
@@ -481,6 +497,75 @@ namespace NexaCoder.Core.Agent
             observer.OnNotice($"Stopped after {maxSteps} steps (agent.maxSteps).");
             var last = await WrapUpAsync($"NexaCoder stopped this request after {maxSteps} steps, its limit.", maxSteps + 1, observer, cancellationToken);
             return new AgentRunResult(last, maxSteps, AgentStopReason.MaxSteps);
+        }
+
+        /// <summary>
+        /// When the call at <paramref name="first"/> and those right after it are different explorations by subagents, starts them
+        /// together, at most agent.subagent.maxParallel. Their results are still read in order. One alone is left to the loop.
+        /// </summary>
+        void StartAlongside(IReadOnlyList<ToolCall> calls, int first, StuckDetector stuck, Dictionary<int, Task<ToolResult>> started, IAgentObserver observer, CancellationToken cancellationToken)
+        {
+            int max = Config.Agent.Subagent.MaxParallel;
+            if (max < 2) return;
+            var signatures = new HashSet<string>(StringComparer.Ordinal);
+            var batch = new List<ToolCall>();
+            for (int i = first; i < calls.Count && batch.Count < max; i++)
+            {
+                var call = Config.Agent.FixToolCalls ? ToolCallFixer.Fix(calls[i], _tools).Call : calls[i];
+                if (_tools.Find(call.Name) is not Subagents.SubagentTool tool || !signatures.Add(Signature(call)) || stuck.Seen(Signature(call), exceptLast: i == first)) break;
+                try
+                {
+                    if (!tool.CanRunAlongside(new ToolArgs(ParseArguments(call.Arguments)))) break;
+                }
+                catch (JsonException)
+                {
+                    break;
+                }
+
+                batch.Add(call);
+            }
+
+            if (batch.Count < 2) return;
+            var shared = new SharedObserver(observer);
+            for (int i = 0; i < batch.Count; i++)
+            {
+                var call = batch[i];
+                started[first + i] = Task.Run(() => ExecuteToolAsync(call, shared, cancellationToken));
+            }
+        }
+
+        /// <summary>Waits for a task without its exception.</summary>
+        static async Task Settled(Task task)
+        {
+            try
+            {
+                await task;
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        /// <summary>Passes on what tools that run at the same time report, one at a time.</summary>
+        sealed class SharedObserver : IAgentObserver
+        {
+            readonly IAgentObserver _observer;
+
+            public SharedObserver(IAgentObserver observer) => _observer = observer;
+
+            void One(Action report)
+            {
+                lock (_observer) report();
+            }
+
+            public void OnTextDelta(string text) => One(() => _observer.OnTextDelta(text));
+            public void OnReasoningDelta(string text) => One(() => _observer.OnReasoningDelta(text));
+            public void OnStepStart(int step) => One(() => _observer.OnStepStart(step));
+            public void OnToolCall(ToolCall call, string summary) => One(() => _observer.OnToolCall(call, summary));
+            public void OnToolResult(ToolCall call, ToolResult result) => One(() => _observer.OnToolResult(call, result));
+            public void OnNotice(string message) => One(() => _observer.OnNotice(message));
+            public void OnUsage(TokenUsage usage) => One(() => _observer.OnUsage(usage));
+            public void OnAttachments(IReadOnlyList<AttachedFile> files) => One(() => _observer.OnAttachments(files));
         }
 
         /// <summary>How many times one request asks again for an answer that came back empty or cut off.</summary>

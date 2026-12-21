@@ -243,10 +243,13 @@ namespace NexaCoder.Tools.Hosting
                 return notices;
             }
 
+            int last = 0;
             TranscriptLog NewLog()
             {
-                int n = 1;
-                while (File.Exists(store.LogPathFor($"{session.Id}.sub-{n}"))) n++;
+                // The number is taken before the file is there: two subagents may start at the same time.
+                int n;
+                do n = Interlocked.Increment(ref last);
+                while (File.Exists(store.LogPathFor($"{session.Id}.sub-{n}")));
                 return new TranscriptLog(store.LogPathFor($"{session.Id}.sub-{n}"));
             }
 

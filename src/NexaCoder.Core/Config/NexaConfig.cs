@@ -467,6 +467,12 @@ namespace NexaCoder.Core.Config
         /// <summary>Subagents one request may use (at most 2 with a small model).</summary>
         public int MaxPerTurn { get; set; } = 4;
 
+        /// <summary>
+        /// How many explore subagents run at the same time when the model asks for several in one reply. For a server that
+        /// handles requests in parallel (vLLM); llama.cpp and Ollama usually take them one by one.
+        /// </summary>
+        public int MaxParallel { get; set; } = 1;
+
         /// <summary>The length of a report; the rest is cut off.</summary>
         public int MaxResultChars { get; set; } = 6000;
 

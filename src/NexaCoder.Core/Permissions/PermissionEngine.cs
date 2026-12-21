@@ -115,6 +115,9 @@ namespace NexaCoder.Core.Permissions
         readonly HashSet<string> _alwaysAllowed = new(StringComparer.OrdinalIgnoreCase);
         readonly IApprovalPrompt? _prompt;
 
+        /// <summary>One question at a time: subagents that run at the same time may both have one.</summary>
+        readonly SemaphoreSlim _asking = new(1, 1);
+
         /// <param name="defaults">Overrides <see cref="BuiltInDefaults"/> per action (nexacoder.json "defaultPermissions").</param>
         public PermissionEngine(IEnumerable<PermissionRule> rules, IApprovalPrompt? prompt, bool autoApprove, IReadOnlyDictionary<string, PermissionEffect>? defaults = null)
         {
@@ -216,7 +219,7 @@ namespace NexaCoder.Core.Permissions
                 request = request with { Title = "After reading web content: " + request.Title };
                 if (_prompt is null) return PermissionResult.Refused($"{request.Action} of {request.Resource} needs approval because this request read web content, but nobody can be asked.");
             }
-            else if (effect == PermissionEffect.Allow || (AutoApprove && !web) || _alwaysAllowed.Contains(alwaysKey))
+            else if (effect == PermissionEffect.Allow || (AutoApprove && !web) || IsAlwaysAllowed(alwaysKey))
             {
                 return PermissionResult.Granted;
             }
@@ -224,11 +227,26 @@ namespace NexaCoder.Core.Permissions
             if (_prompt is null) return PermissionResult.Refused($"{request.Action} of {request.Resource} needs approval, but nobody can be asked (use a permission rule or autoApprove).");
 
             if (Asker is { } asker) request = request with { Title = $"[{asker}] {request.Title}" };
-            var decision = await _prompt.AskAsync(request, cancellationToken);
+            ApprovalDecision decision;
+            await _asking.WaitAsync(cancellationToken);
+            try
+            {
+                // "Always" may have been the answer to the question before this one.
+                if (IsAlwaysAllowed(alwaysKey) && !(UntrustedInput && IsOutbound(request.Action))) return PermissionResult.Granted;
+                decision = await _prompt.AskAsync(request, cancellationToken);
+                if (decision.Answer == ApprovalAnswer.Always)
+                {
+                    lock (_alwaysAllowed) _alwaysAllowed.Add(alwaysKey);
+                }
+            }
+            finally
+            {
+                _asking.Release();
+            }
+
             switch (decision.Answer)
             {
                 case ApprovalAnswer.Always:
-                    _alwaysAllowed.Add(alwaysKey);
                     return PermissionResult.Granted;
                 case ApprovalAnswer.Yes:
                     return PermissionResult.Granted;
@@ -237,6 +255,11 @@ namespace NexaCoder.Core.Permissions
                     if (decision.Feedback is { } feedback && feedback.Trim().Length > 0) reason += " User feedback: " + feedback.Trim();
                     return PermissionResult.Refused(reason);
             }
+        }
+
+        bool IsAlwaysAllowed(string key)
+        {
+            lock (_alwaysAllowed) return _alwaysAllowed.Contains(key);
         }
 
         /// <summary>"Always" covers an action, except for commands, MCP tools and the web, where it covers that command line, tool or host.</summary>

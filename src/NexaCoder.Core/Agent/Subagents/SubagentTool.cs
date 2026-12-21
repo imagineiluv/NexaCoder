@@ -66,6 +66,10 @@ namespace NexaCoder.Core.Agent.Subagents
             return $"subagent {args.GetString("kind") ?? _kinds[0].Name}: {(task.Length > 80 ? task.Substring(0, 77) + "..." : task)}";
         }
 
+        /// <summary>Only explorations: a review builds, and two builds in one folder disturb each other.</summary>
+        public bool CanRunAlongside(ToolArgs args) =>
+            (args.GetString("kind") is { Length: > 0 } given ? given.Trim() : _kinds[0].Name).Equals(SubagentKind.Explore.Name, StringComparison.OrdinalIgnoreCase);
+
         public Task<ToolResult> ExecuteAsync(ToolArgs args, ToolContext context, CancellationToken cancellationToken) =>
             ExecuteAsync(args, context, NullAgentObserver.Instance, cancellationToken);
 
@@ -76,22 +80,30 @@ namespace NexaCoder.Core.Agent.Subagents
             var kind = _kinds.FirstOrDefault(k => k.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
             if (kind is null) return ToolResult.Error($"There is no subagent of kind '{name}'. Use one of: {string.Join(", ", _kinds.Select(k => k.Name))}.");
             if (kind.ChangesFiles && _session.Mode == AgentMode.Plan) return ToolResult.Error("A subagent of kind edit is disabled in plan mode. Describe the change in your plan instead.");
-            if (_turn != _session.Turns)
-            {
-                _turn = _session.Turns;
-                _used = 0;
-                _done.Clear();
-            }
 
             // A review looks at what changed, also by building, so it is always run again.
             var paths = args.GetString("paths");
             var key = kind == SubagentKind.Explore ? $"{context.Backups.Version}\n{paths?.Trim()}\n{task.Trim()}" : null;
-            if (key is not null && _done.TryGetValue(key, out var before)) return before with { Output = "[You gave a subagent this same task before; its report again:]\n" + before.Output };
+            lock (_done)
+            {
+                if (_turn != _session.Turns)
+                {
+                    _turn = _session.Turns;
+                    _used = 0;
+                    _done.Clear();
+                }
 
-            if (_used >= _perTurn) return ToolResult.Error($"This request already used {_used} subagents, the limit (agent.subagent.maxPerTurn). Do the rest yourself.");
-            _used++;
+                if (key is not null && _done.TryGetValue(key, out var before)) return before with { Output = "[You gave a subagent this same task before; its report again:]\n" + before.Output };
+                if (_used >= _perTurn) return ToolResult.Error($"This request already used {_used} subagents, the limit (agent.subagent.maxPerTurn). Do the rest yourself.");
+                _used++;
+            }
+
             var (result, finished) = await _runner.RunAsync(kind, task, paths, context, observer, cancellationToken);
-            if (key is not null && finished) _done[key] = result;
+            if (key is not null && finished)
+            {
+                lock (_done) _done[key] = result;
+            }
+
             return result;
         }
     }
