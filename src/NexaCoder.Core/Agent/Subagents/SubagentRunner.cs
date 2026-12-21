@@ -31,7 +31,8 @@ namespace NexaCoder.Core.Agent.Subagents
             _newLog = newLog;
         }
 
-        public async Task<ToolResult> RunAsync(SubagentKind kind, string task, string? paths, ToolContext context, IAgentObserver observer, CancellationToken cancellationToken)
+        /// <returns>The tool result, and whether the subagent finished its task.</returns>
+        public async Task<(ToolResult Result, bool Finished)> RunAsync(SubagentKind kind, string task, string? paths, ToolContext context, IAgentObserver observer, CancellationToken cancellationToken)
         {
             var options = context.Config.Agent.Subagent;
             var childContext = new ToolContext
@@ -61,13 +62,12 @@ namespace NexaCoder.Core.Agent.Subagents
 
                 // Only for this call: the value does not flow back to the caller.
                 context.Permissions.Asker = "subagent " + kind.Name;
-                var request = paths is null || paths.Trim().Length == 0 ? task : $"{task}\n\nLook here first: {paths.Trim()}";
-                run = await child.RunChildAsync(request, progress, limit.Token);
+                run = await child.RunChildAsync(Request(task, paths), progress, limit.Token);
             }
 
             cancellationToken.ThrowIfCancellationRequested();
             context.Stats.Count(AgentStats.SubagentSteps, run.Steps);
-            if (run.Reason == AgentStopReason.Error) return ToolResult.Error($"The subagent stopped after {run.Steps} step(s): {run.FinalText}");
+            if (run.Reason == AgentStopReason.Error) return (ToolResult.Error($"The subagent stopped after {run.Steps} step(s): {run.FinalText}"), false);
 
             var unfinished = run.Reason switch
             {
@@ -83,10 +83,20 @@ namespace NexaCoder.Core.Agent.Subagents
             var errors = progress.Errors == 0 ? "" : $", {progress.Errors} failed tool call{(progress.Errors == 1 ? "" : "s")}";
             var head = $"[subagent {kind.Name}: {run.Steps} step{(run.Steps == 1 ? "" : "s")}{errors}]";
             if (unfinished is not null) head += $"\nNot finished: {unfinished}. What it has so far:";
-            if (report.Length == 0) return ToolResult.Error($"{head}\nThe subagent gave no report. Do this part yourself.");
+            if (report.Length == 0) return (ToolResult.Error($"{head}\nThe subagent gave no report. Do this part yourself."), false);
             report = Cut(report, Math.Max(500, options.MaxResultChars));
             context.Stats.Count(AgentStats.SubagentReportChars, report.Length);
-            return ToolResult.Ok(head + "\n" + report);
+            return (ToolResult.Ok(head + "\n" + report), unfinished is null);
+        }
+
+        /// <summary>The task, with what the user asked for: small models leave out why they want to know.</summary>
+        string Request(string task, string? paths)
+        {
+            const int MaxGoal = 500;
+            var goal = (_parent.CurrentRequest ?? "").Trim();
+            if (goal.Length > MaxGoal) goal = goal.Substring(0, MaxGoal) + "...";
+            return (goal.Length == 0 ? "" : $"[For context only, what the user asked the other agent for]\n{goal}\n\n[Your task]\n") + task.Trim() +
+                   (paths is null || paths.Trim().Length == 0 ? "" : $"\n\nLook here first: {paths.Trim()}");
         }
 
         static string Cut(string report, int max)

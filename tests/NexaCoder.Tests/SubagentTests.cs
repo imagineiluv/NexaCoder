@@ -65,7 +65,7 @@ namespace NexaCoder.Tests
             Assert.Equal("done", run.FinalText);
             Assert.Equal("[subagent explore: 3 steps, 1 failed tool call]\nIt holds a note (a.txt:1).", LastResult(llm, 4));
             Assert.DoesNotContain(agent.Session.History, m => (m.Content ?? "").Contains("secret of the file"));
-            Assert.Equal("What is in a.txt?\n\nLook here first: a.txt", llm.Requests[1].Messages.Last().Content);
+            Assert.Equal("[For context only, what the user asked the other agent for]\nlook into it\n\n[Your task]\nWhat is in a.txt?\n\nLook here first: a.txt", llm.Requests[1].Messages.Last().Content);
             Assert.StartsWith("You are a subagent of NexaCoder", llm.Requests[1].Messages[0].Content);
             Assert.Equal(new[] { "read", "glob", "grep", "outline", "find_symbol", "find_references" }, Names(llm, 1));
             Assert.Contains("[subagent explore] read a.txt", notices.Texts);
@@ -122,6 +122,27 @@ namespace NexaCoder.Tests
             Assert.Equal(new[] { "read", "glob", "grep", "outline", "find_symbol", "find_references", "build", "test", "changes" }, Names(llm, 1));
             Assert.All(new[] { 2, 3, 4 }, i => Assert.StartsWith("ERROR: Unknown tool", LastResult(llm, i)));
             Assert.False(System.IO.File.Exists(repo.Path_("x.txt")));
+        }
+
+        [Fact]
+        public async Task The_same_exploration_is_not_done_twice_unless_files_changed()
+        {
+            using var repo = new TempRepo();
+            var llm = new ScriptedLlm()
+                .ThenCall("subagent", new { task = "look" })
+                .ThenAnswer("first")
+                .ThenCall("subagent", new { task = " look " })
+                .ThenCall("write", new { path = "a.txt", content = "a\n" })
+                .ThenCall("subagent", new { task = "look" })
+                .ThenAnswer("second")
+                .ThenAnswer("done");
+            var (agent, context) = Create(repo, llm, Config());
+            await agent.RunAsync("go", NullAgentObserver.Instance, CancellationToken.None);
+
+            Assert.Contains("same task before", LastResult(llm, 3));
+            Assert.EndsWith("first", LastResult(llm, 3));
+            Assert.EndsWith("second", LastResult(llm, 6));
+            Assert.Equal(2, context.Stats["subagent.explore"]);
         }
 
         [Fact]
