@@ -28,6 +28,8 @@
     "toolMode": "native",           // "native" (tools field) or "text" (<tool_call> blocks in the prompt)
     "streamUsage": true,            // request token usage in the stream (stream_options.include_usage)
     "parallelToolCalls": null,      // true/false sends parallel_tool_calls; null leaves it out
+    "forceToolOnNudge": true,       // when the model says what it will do next but makes no tool call, send tool_choice "required" with
+                                    // the next request (left out by itself when the server refuses it)
     "proxy": "none",                // "none", "system" or a proxy URL such as "http://proxy.local:3128"
     "idleTimeoutSeconds": 300,      // give up when the server sends nothing for this long
     "sendReasoning": null,          // send the model's reasoning back with its tool calls, within one request. null = for

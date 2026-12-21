@@ -107,6 +107,7 @@ namespace NexaCoder.Core.Agent
             bool overflowRetried = false;
             int answerRetries = 0;
             bool roomForAnswer = false;
+            bool requireTool = false;
             var answer = new StringBuilder();
             int maxSteps = Math.Max(1, Config.Agent.MaxSteps);
 
@@ -125,7 +126,9 @@ namespace NexaCoder.Core.Agent
                     await FitContextAsync(fixedTokens, observer, force: false, cancellationToken);
                     int? maxTokens = roomForAnswer ? LargerOutputLimit(fixedTokens) : null;
                     roomForAnswer = false;
-                    response = await CompleteWithRetryAsync(system, tools, fixedTokens, maxTokens, observer, cancellationToken);
+                    bool required = requireTool && Config.Llm.ForceToolOnNudge;
+                    requireTool = false;
+                    response = await CompleteWithRetryAsync(system, tools, fixedTokens, maxTokens, observer, cancellationToken, required);
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
@@ -187,6 +190,7 @@ namespace NexaCoder.Core.Agent
                         // Small models often stop half-way through their own plan.
                         nudges++;
                         Stats.Count(AgentStats.NudgeTodos);
+                        requireTool = true;
                         Append(reply);
                         observer.OnNotice("The model stopped with open items on its todo list; asking it to go on.");
                         Append(ChatMessage.User("[note] Your todo list still has open items:\n" + Session.Todos.Render() + "\n" +
@@ -200,6 +204,7 @@ namespace NexaCoder.Core.Agent
                         // as OpenHands does; a finished answer that only sounds like that costs one short reply.
                         nudges++;
                         Stats.Count(AgentStats.NudgeAnnounced);
+                        requireTool = true;
                         Append(reply);
                         observer.OnNotice("The model described its next step without taking it; asking it to go on.");
                         Append(ChatMessage.User("[note] " + ContinueNote, MessageKind.Note));
@@ -505,7 +510,7 @@ namespace NexaCoder.Core.Agent
             messages[messages.Count - 1] = ChatMessage.Tool(last.ToolCallId ?? "", last.ToolName ?? "", (last.Content ?? "") + "\n\n[your todo list]\n" + todos.Render());
         }
 
-        async Task<ChatResponse> CompleteWithRetryAsync(string system, IReadOnlyList<ToolDefinition> tools, int fixedTokens, int? maxTokens, IAgentObserver observer, CancellationToken cancellationToken)
+        async Task<ChatResponse> CompleteWithRetryAsync(string system, IReadOnlyList<ToolDefinition> tools, int fixedTokens, int? maxTokens, IAgentObserver observer, CancellationToken cancellationToken, bool requireTool = false)
         {
             int[] delays = new int[] { 2, 5 };
             for (int attempt = 0; ; attempt++)
@@ -516,7 +521,7 @@ namespace NexaCoder.Core.Agent
                 int estimated = fixedTokens + TokenEstimator.Estimate(Session.History);
                 try
                 {
-                    var response = await _llm.CompleteAsync(new ChatRequest { Messages = messages, Tools = tools, MaxTokens = maxTokens }, observer, cancellationToken);
+                    var response = await _llm.CompleteAsync(new ChatRequest { Messages = messages, Tools = tools, MaxTokens = maxTokens, RequireTool = requireTool }, observer, cancellationToken);
                     if (response.Usage is { PromptTokens: > 0 } usage)
                     {
                         Session.AddUsage(usage);

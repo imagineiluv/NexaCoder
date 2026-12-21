@@ -106,6 +106,9 @@ namespace NexaCoder.Core.Llm
         public IReadOnlyList<ChatMessage> Messages { get; init; } = Array.Empty<ChatMessage>();
         public IReadOnlyList<ToolDefinition> Tools { get; init; } = Array.Empty<ToolDefinition>();
         public int? MaxTokens { get; init; }
+
+        /// <summary>The reply has to be a tool call (tool_choice "required"). Left out for servers that refuse it.</summary>
+        public bool RequireTool { get; init; }
     }
 
     public sealed class ChatResponse

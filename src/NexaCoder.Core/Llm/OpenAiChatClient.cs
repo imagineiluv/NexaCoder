@@ -49,6 +49,9 @@ namespace NexaCoder.Core.Llm
         /// <summary>Set once the server refused top_k or repetition_penalty: they are left out from then on.</summary>
         bool _openAiFieldsOnly;
 
+        /// <summary>Set once the server failed on tool_choice "required": it is left out from then on.</summary>
+        bool _noRequiredTool;
+
         /// <summary>Whether requests carry <see cref="HarmonyStopTokenIds"/> as stop_token_ids (see <see cref="LlmOptions.HarmonyStopTokens"/>).</summary>
         public bool SendsHarmonyStopTokens => _options.HarmonyStopTokens ?? SamplingPresets.IsGptOss(_options.Model);
 
@@ -69,12 +72,23 @@ namespace NexaCoder.Core.Llm
                     _openAiFieldsOnly = true;
                     return await StreamCompletionAsync(request, observer, cancellationToken);
                 }
+                catch (LlmException ex) when (SendsRequiredTool(request) && RefusesField(ex))
+                {
+                    // Servers without guided decoding refuse tool_choice "required", or fail on it: the note asks for the call anyway.
+                    _noRequiredTool = true;
+                    return await StreamCompletionAsync(request, observer, cancellationToken);
+                }
             }
             catch (LlmException ex) when (HarmonyErrorPattern.IsMatch(ex.Message))
             {
                 throw HarmonyFailure(ex);
             }
         }
+
+        bool SendsRequiredTool(ChatRequest request) => request.RequireTool && !_noRequiredTool && request.Tools.Count > 0 && !_options.IsTextToolMode;
+
+        /// <summary>An error that a field of the request may have caused; the same request without it is worth a try.</summary>
+        static bool RefusesField(LlmException ex) => ex.StatusCode is 400 or 422 or 500 or 501 && !ex.IsContextOverflow && !HarmonyErrorPattern.IsMatch(ex.Message);
 
         /// <summary>
         /// The server could not parse gpt-oss output: the model did not stop at &lt;|call|&gt; and wrote on, which vLLM's parser
@@ -290,6 +304,7 @@ namespace NexaCoder.Core.Llm
 
                 body["tools"] = tools;
                 if (_options.ParallelToolCalls is bool p) body["parallel_tool_calls"] = p;
+                if (SendsRequiredTool(request)) body["tool_choice"] = "required";
             }
 
             if (_options.ExtraBody is not null)
