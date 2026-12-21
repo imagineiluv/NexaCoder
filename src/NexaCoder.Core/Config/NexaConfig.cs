@@ -321,6 +321,12 @@ namespace NexaCoder.Core.Config
         /// <summary>"warn": after an edit, compile the project in memory and report the errors it added to the file. "off".</summary>
         public string SemanticCheck { get; set; } = "warn";
 
+        /// <summary>
+        /// Before a request that changed 10 or more lines, or three or more files, ends: show the model its changes next to the
+        /// request once, so it can fix what it forgot. Costs one more reply.
+        /// </summary>
+        public bool SelfReview { get; set; } = true;
+
         public bool ShowReasoning { get; set; }
 
         /// <summary>Identical consecutive tool calls allowed before the next one is refused.</summary>

@@ -107,6 +107,64 @@ namespace NexaCoder.Tests
             Assert.Contains("src/Calc.cs(1,20): error CS0103", feedback.Content);
         }
 
+        static string Lines(string name, int count) => string.Join("\n", Enumerable.Range(1, count).Select(i => $"{name} {i}"));
+
+        [Fact]
+        public async Task A_larger_change_is_reviewed_once_and_the_first_answer_stands()
+        {
+            using var repo = RepoWithCalc();
+            var build = new FakeBuildTool();
+            var llm = new ScriptedLlm()
+                .ThenCall("write", new { path = "notes.txt", content = Lines("note", 12) })
+                .ThenAnswer("Wrote the notes.")
+                .ThenAnswer("OK.");
+            var agent = CreateAgent(repo, llm, build);
+
+            var result = await agent.RunAsync("write twelve notes", new Recorder(), CancellationToken.None);
+
+            Assert.Equal(AgentStopReason.Completed, result.Reason);
+            Assert.Equal("Wrote the notes.", result.FinalText);
+            var review = llm.Requests[2].Messages.Last().Content!;
+            Assert.StartsWith("[review]", review);
+            Assert.Contains("The request:\nwrite twelve notes", review);
+            Assert.Contains("+note 12", review);
+            Assert.Equal("Wrote the notes.", agent.Session.History.Last().Content);
+        }
+
+        [Fact]
+        public async Task What_the_review_finds_is_fixed_and_checked_but_not_reviewed_again()
+        {
+            using var repo = RepoWithCalc();
+            var build = new FakeBuildTool();
+            var llm = new ScriptedLlm()
+                .ThenCall("write", new { path = "a.cs", content = "class A { }\n" })
+                .ThenCall("write", new { path = "b.cs", content = "class B\n{\n" + string.Concat(Enumerable.Range(1, 9).Select(i => $"    int _{i};\n")) + "}\n" })
+                .ThenAnswer("Added A and B.")
+                .ThenCall("write", new { path = "c.cs", content = "class C { }\n" })
+                .ThenAnswer("Added A, B and C.");
+            var agent = CreateAgent(repo, llm, build);
+
+            var result = await agent.RunAsync("add classes A, B and C", new Recorder(), CancellationToken.None);
+
+            Assert.Equal("Added A, B and C.", result.FinalText);
+            Assert.Equal(2, build.Runs);
+            Assert.Equal(5, llm.Requests.Count);
+        }
+
+        [Fact]
+        public async Task Self_review_can_be_turned_off()
+        {
+            using var repo = RepoWithCalc();
+            var config = new NexaConfig();
+            config.Agent.SelfReview = false;
+            var llm = new ScriptedLlm().ThenCall("write", new { path = "notes.txt", content = Lines("note", 12) }).ThenAnswer("Done.");
+
+            var result = await CreateAgent(repo, llm, new FakeBuildTool(), config).RunAsync("notes", new Recorder(), CancellationToken.None);
+
+            Assert.Equal("Done.", result.FinalText);
+            Assert.Equal(2, llm.Requests.Count);
+        }
+
         [Fact]
         public async Task No_check_without_changes_to_build_inputs()
         {
