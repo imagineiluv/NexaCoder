@@ -98,6 +98,10 @@ namespace NexaCoder.Tools.Editing
             sb.Append("\nWARNING: this change adds compile errors to the file. Fix them next, unless another edit you still have to make resolves them:\n").Append(errors);
         }
 
+        /// <summary>A longer change shows only its first and last lines: that is where a wrong place or a lost brace shows.</summary>
+        const int MaxSnippetLines = 15;
+        const int SnippetEnds = 6;
+
         /// <summary>Shows the changed lines so the model can verify the result without another read.</summary>
         static void AppendSnippet(StringBuilder sb, string text, int firstLine, int lastLine)
         {
@@ -105,9 +109,18 @@ namespace NexaCoder.Tools.Editing
             if (lines.Count == 0) return;
             int from = Compat.Clamp(firstLine - 1, 1, lines.Count);
             int to = Compat.Clamp(lastLine + 1, from, lines.Count);
-            if (to - from + 1 > 15) return;
             sb.Append($"\nLines {from}-{to} now:\n");
-            for (int i = from; i <= to; i++) sb.Append($"{i,5}| {lines[i - 1]}\n");
+            bool cut = to - from + 1 > MaxSnippetLines;
+            for (int i = from; i <= to; i++)
+            {
+                if (cut && i == from + SnippetEnds)
+                {
+                    sb.Append("     ...\n");
+                    i = to - SnippetEnds + 1;
+                }
+
+                sb.Append($"{i,5}| {lines[i - 1]}\n");
+            }
         }
 
         static void AppendSyntaxWarning(StringBuilder sb, IReadOnlyList<SyntaxProblem> errors)

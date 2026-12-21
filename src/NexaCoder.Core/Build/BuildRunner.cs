@@ -81,7 +81,7 @@ namespace NexaCoder.Core.Build
     /// </summary>
     public sealed class BuildRunner
     {
-        const int MaxErrorsShown = 25;
+        const int MaxErrorsShown = 10;
         const int MaxSnippets = 10;
         const int MaxFailuresShown = 10;
 
@@ -267,7 +267,8 @@ namespace NexaCoder.Core.Build
                 return new CheckReport(CheckOutcome.Failed, sb.ToString().TrimEnd()) { Diagnostics = diagnostics };
             }
 
-            AppendDiagnostics(sb, errors, MaxErrorsShown, withSnippets: true);
+            if (errors.Count > 1) sb.Append("Fix from the top: the first error often causes others.\n");
+            AppendDiagnostics(sb, errors, MaxErrorsShown, withSnippets: true, changedFiles);
             bool onlySetup = errors.Count > 0 && errors.All(e => e.IsSetupProblem);
             if (onlySetup)
             {
@@ -429,11 +430,15 @@ namespace NexaCoder.Core.Build
             return f.IndexOfAny(FilterOperators) >= 0 ? f : "FullyQualifiedName~" + f;
         }
 
-        void AppendDiagnostics(StringBuilder sb, List<BuildDiagnostic> items, int max, bool withSnippets)
+        /// <summary>
+        /// Lists diagnostics by file and line, those in <paramref name="changedFiles"/> first. The same message in several
+        /// places (one missing using, one renamed member) is listed once, with the other places after it.
+        /// </summary>
+        void AppendDiagnostics(StringBuilder sb, List<BuildDiagnostic> items, int max, bool withSnippets, IReadOnlyCollection<string>? changedFiles = null)
         {
             // Group by file (in order of first appearance), then by line.
             var order = new Dictionary<string, int>(PathUtil.Comparer);
-            foreach (var d in items)
+            foreach (var d in items.OrderBy(d => changedFiles is not null && d.File is not null && changedFiles.Contains(d.File, PathUtil.Comparer) ? 0 : 1))
             {
                 var key = d.File ?? "";
                 if (!order.ContainsKey(key)) order[key] = order.Count;
@@ -441,13 +446,23 @@ namespace NexaCoder.Core.Build
 
             var sorted = items.Select((d, i) => (d, i))
                 .OrderBy(x => order[x.d.File ?? ""]).ThenBy(x => x.d.Line).ThenBy(x => x.i)
-                .Select(x => x.d).ToList();
+                .Select(x => x.d)
+                .GroupBy(d => (d.Severity, d.Code, d.Message))
+                .Select(g => g.ToList()).ToList();
 
             var cache = new Dictionary<string, IReadOnlyList<string>?>(PathUtil.Comparer);
             int snippets = 0;
-            foreach (var d in sorted.Take(max))
+            foreach (var same in sorted.Take(max))
             {
-                sb.Append(Format(d)).Append('\n');
+                var d = same[0];
+                sb.Append(Format(d));
+                if (same.Count > 1)
+                {
+                    sb.Append($" (and {Count(same.Count - 1, "more place")}: ")
+                      .Append(string.Join(", ", same.Skip(1).Take(4).Select(Location))).Append(same.Count > 5 ? ", ..." : "").Append(')');
+                }
+
+                sb.Append('\n');
                 if (!withSnippets || snippets >= MaxSnippets || d.File is null || d.Line <= 0 || !PathUtil.IsUnder(_root, d.File)) continue;
                 if (!cache.TryGetValue(d.File, out var lines))
                 {
@@ -468,16 +483,21 @@ namespace NexaCoder.Core.Build
                 sb.Append(string.Format(CultureInfo.InvariantCulture, "{0,7} | ", d.Line)).Append(Shorten(lines[d.Line - 1].TrimEnd(), 200)).Append('\n');
             }
 
-            if (sorted.Count > max) sb.Append($"... and {sorted.Count - max} more.\n");
+            if (sorted.Count > max) sb.Append($"... and {sorted.Skip(max).Sum(g => g.Count)} more.\n");
         }
 
-        string Format(BuildDiagnostic d)
+        string Location(BuildDiagnostic d)
         {
             var location = d.File is null
                 ? d.Origin ?? ""
                 : (PathUtil.IsUnder(_root, d.File) ? PathUtil.Relative(_root, d.File) : PathUtil.ToSlash(d.File))
                   + (d.Line > 0 ? d.Column > 0 ? $"({d.Line},{d.Column})" : $"({d.Line})" : "");
-            if (location.Length == 0 && d.Project is not null) location = PathUtil.Relative(_root, d.Project);
+            return location.Length == 0 && d.Project is not null ? PathUtil.Relative(_root, d.Project) : location;
+        }
+
+        string Format(BuildDiagnostic d)
+        {
+            var location = Location(d);
             var code = d.Code.Length > 0 ? " " + d.Code : "";
             return (location.Length > 0 ? location + ": " : "") + d.Severity + code + ": " + d.Message;
         }

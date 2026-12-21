@@ -177,6 +177,21 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public async Task A_long_change_shows_its_first_and_last_lines()
+        {
+            using var repo = new TempRepo();
+            repo.Write("a.txt", "top\nold\nbottom\n");
+            var ctx = repo.Context();
+            await new ReadTool().Run(ctx, new { path = "a.txt" });
+
+            var result = await new EditTool().Run(ctx, new { path = "a.txt", old_string = "old", new_string = string.Join("\n", Enumerable.Range(1, 30).Select(i => "n" + i)) });
+
+            Assert.Contains("Lines 1-32 now:\n    1| top\n    2| n1\n    3| n2\n    4| n3\n    5| n4\n    6| n5\n     ...\n   27| n26\n", result.Output);
+            Assert.EndsWith("   31| n30\n   32| bottom\n", result.Output);
+            Assert.DoesNotContain("n6\n", result.Output.Replace("n26\n", ""));
+        }
+
+        [Fact]
         public async Task Edit_reports_only_new_syntax_errors()
         {
             using var repo = new TempRepo();

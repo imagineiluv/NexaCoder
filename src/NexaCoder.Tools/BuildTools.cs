@@ -33,7 +33,9 @@ namespace NexaCoder.Tools
                 if (!permission.Allowed) return ToolResult.Error(permission.Reason ?? "Not allowed.");
             }
 
-            var changed = context.Backups.ChangedSince(0);
+            // What this request changed; before it changed anything, what the session did.
+            var changed = context.Backups.Changes.Where(c => c.Turn == context.Backups.CurrentTurn).Select(c => c.Target).Distinct(PathUtil.Comparer).ToList();
+            if (changed.Count == 0) changed = context.Backups.ChangedSince(0).ToList();
             var report = await runner.RunAsync(job, changed, cancellationToken);
             context.Verification.Record(job, report, version);
             return new ToolResult(report.Text, report.Outcome != CheckOutcome.Passed);
