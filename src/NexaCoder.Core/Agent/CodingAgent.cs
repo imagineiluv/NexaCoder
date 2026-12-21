@@ -319,7 +319,9 @@ namespace NexaCoder.Core.Agent
                 answerRetries = 0; // the model works again
                 for (int i = 0; i < response.ToolCalls.Count; i++)
                 {
-                    var call = response.ToolCalls[i];
+                    var asSent = response.ToolCalls[i];
+                    var fix = Config.Agent.FixToolCalls ? ToolCallFixer.Fix(asSent, _tools) : null;
+                    var call = fix?.Call ?? asSent;
                     if (cancellationToken.IsCancellationRequested)
                     {
                         AnswerRemaining(response.ToolCalls, i, "cancelled by the user before it ran.");
@@ -327,6 +329,13 @@ namespace NexaCoder.Core.Agent
                     }
 
                     if (response.ToolCallsFromText) Stats.Count(AgentStats.CallsFromText);
+                    if (fix is not null)
+                    {
+                        if (fix.NameFixed) Stats.Count(AgentStats.CallsNameFixed);
+                        if (fix.ArgumentsFixed) Stats.Count(AgentStats.CallsArgumentsFixed);
+                        if (fix.UnknownArguments) Stats.Count(AgentStats.CallsUnknownArgument);
+                    }
+
                     var signature = Signature(call);
                     int repeats = stuck.Repeats(signature);
                     bool alternates = stuck.Alternates(signature);
@@ -363,7 +372,8 @@ namespace NexaCoder.Core.Agent
                         result = result with { Output = result.Output + "\n\n" + advice };
                     }
 
-                    Append(ChatMessage.Tool(call.Id, call.Name, result.Output));
+                    if (fix is { Notes: { Count: > 0 } }) result = result with { Output = result.Output + "\n\n[note] " + string.Join(" ", fix.Notes) };
+                    Append(ChatMessage.Tool(call.Id, asSent.Name, result.Output));
                 }
 
                 Checkpoint(observer);
@@ -668,7 +678,9 @@ namespace NexaCoder.Core.Agent
             {
                 Stats.Count(AgentStats.CallsUnknownTool);
                 var names = string.Join(", ", _tools.ForMode(Session.Mode).Select(t => t.Name));
-                var unknown = ToolResult.Error($"Unknown tool '{call.Name}'. Available tools: {names}.");
+                var meant = Config.Agent.FixToolCalls ? ToolCallFixer.Suggest(call.Name, _tools) : null;
+                var unknown = ToolResult.Error($"Unknown tool '{call.Name}'. " +
+                    (meant is null ? "" : $"Did you mean {meant.Name}? Its parameters: {meant.Parameters.ToJsonString()} ") + $"Available tools: {names}.");
                 return Refuse(call, call.Name, unknown, observer);
             }
 
