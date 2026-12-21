@@ -602,6 +602,7 @@ nexacoder eval --filter bugfix       # 이름에 bugfix가 들어간 작업만
 nexacoder eval --repeat 3            # 작업마다 3번 실행. 점수는 통과율로 계산
 nexacoder eval -m qwen3-coder --base-url http://gpu01:8000/v1
 nexacoder eval --check-tasks         # LLM 없이 작업 자체를 점검 (그대로 두면 실패, 정답을 넣으면 통과)
+nexacoder eval --compare a.json b.json   # 보고서 두 개 비교 (작업별 통과율, 토큰, 실패 유형)
 ```
 
 **진행 순서**
@@ -610,7 +611,7 @@ nexacoder eval --check-tasks         # LLM 없이 작업 자체를 점검 (그�
    - NuGet 패키지 xunit 2.4.2, xunit.runner.visualstudio 2.4.5, Microsoft.NET.Test.Sdk 16.11.0. NexaCoder 자체 테스트와 같은 패키지라서, NexaCoder를 빌드한 미러면 됩니다.
 2. 작업마다 예제 솔루션을 `%TEMP%\nexacoder-eval`에 복사하고, 편집과 명령을 자동 승인한 채 에이전트를 실행합니다. 제한 시간은 기본 15분입니다.
 3. 채점은 이 순서로 합니다. 바꾼 파일, 텍스트 검사, 빌드, 테스트(모델이 보지 못한 숨은 테스트를 넣고 실행), 뮤턴트.
-4. 작업별 결과표, 점수(작업별 통과율의 평균), 분야별 점수를 보여주고 `evals/results/<날짜>.json`에 보고서를 저장합니다. 보고서에는 단계 수, 시간, 토큰, 도구 호출과 오류 수, 자동 빌드 실패 수, 바꾼 파일이 들어갑니다. 실패한 작업은 작업 폴더를 남깁니다.
+4. 작업별 결과표, 점수(작업별 통과율의 평균), 분야별 점수를 보여주고 `evals/results/<날짜>.json`에 보고서를 저장합니다. 보고서에는 단계 수, 시간, 토큰, 도구 호출과 오류 수, 자동 빌드 실패 수, 실패 유형별 횟수(`counters`), 바꾼 파일이 들어갑니다. 실패한 작업은 작업 폴더를 남깁니다.
 
 ```
 Summary
@@ -622,6 +623,20 @@ Summary
 
 Score: 50.0 / 100  (1/2 tasks passed every run)
 ```
+
+**설정이나 모델 비교**: 바꾸기 전과 후에 `--repeat 3`으로 한 번씩 돌리고 `--compare`로 두 보고서를 비교하세요. 두 보고서에 다 있는 작업만으로 점수와 실행당 평균을 냅니다. 보고서의 `counters`는 점수만으로 안 보이는 실패 유형입니다. 한 번도 없었던 것은 빠집니다.
+
+| 카운터 | 뜻 |
+|---|---|
+| `edit.match.<방식>` | `edit`가 old_string을 찾은 방식. `exact`가 아니면 느슨하게 맞춘 것 |
+| `edit.notFound`, `edit.ambiguous` | old_string을 못 찾음, 여러 곳에서 찾음 |
+| `calls.fromText` | 본문 글에서 살려 낸 도구 호출 |
+| `calls.badJson`, `calls.missingArgument`, `calls.unknownTool` | 잘못된 인자 JSON, 빠진 필수 인자, 없는 도구 이름 |
+| `calls.repeatBlocked` | 같은 호출 반복을 막음 |
+| `nudge.todos`, `nudge.announced` | 할 일이 남았거나 말만 하고 멈춰서 계속하라고 함 |
+| `answer.empty`, `answer.cutOff` | 빈 답, 출력 한도에서 잘린 답 |
+| `check.fixRounds` | 자동 빌드 실패를 모델에게 돌려보낸 횟수 |
+| `context.pruned`, `context.summarized`, `context.dropped` | 오래된 도구 결과 비우기, 대화 요약, 오래된 턴 버리기 |
 
 **기본 작업**: 모두 `evals/repos/shop`(.NET Framework 4.8, C# 9, 예전 형식 csproj, xUnit)에서 시작합니다.
 

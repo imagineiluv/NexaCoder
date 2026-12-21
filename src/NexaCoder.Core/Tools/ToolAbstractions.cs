@@ -159,6 +159,9 @@ namespace NexaCoder.Core.Tools
         /// <summary>When the repository was last built or tested, for the automatic check after a turn.</summary>
         public VerificationState Verification { get; } = new();
 
+        /// <summary>What went wrong or was repaired so far; the eval report lists it.</summary>
+        public AgentStats Stats { get; } = new();
+
         public ToolLimits Limits => Config.Limits;
 
         /// <summary>

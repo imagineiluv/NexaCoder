@@ -1,0 +1,58 @@
+﻿using System;
+using System.Collections.Generic;
+using System.Linq;
+
+namespace NexaCoder.Core.Tools
+{
+    /// <summary>
+    /// Counts what goes wrong, and what is repaired, while the agent works: edits that did not match, tool calls written as
+    /// text, bad arguments, nudges, blocked repeats, fix rounds, pruning. "nexacoder eval" writes the counts into its
+    /// report, so a change to NexaCoder or another model can be judged by more than the pass rate.
+    /// </summary>
+    public sealed class AgentStats
+    {
+        /// <summary>Followed by the name of the strategy that found old_string, e.g. "edit.match.exact".</summary>
+        public const string EditMatchPrefix = "edit.match.";
+        public const string EditNotFound = "edit.notFound";
+        public const string EditAmbiguous = "edit.ambiguous";
+        public const string CallsFromText = "calls.fromText";
+        public const string CallsBadJson = "calls.badJson";
+        public const string CallsMissingArgument = "calls.missingArgument";
+        public const string CallsUnknownTool = "calls.unknownTool";
+        public const string CallsRepeatBlocked = "calls.repeatBlocked";
+        public const string NudgeTodos = "nudge.todos";
+        public const string NudgeAnnounced = "nudge.announced";
+        public const string AnswerEmpty = "answer.empty";
+        public const string AnswerCutOff = "answer.cutOff";
+        public const string CheckFixRounds = "check.fixRounds";
+        public const string ContextPruned = "context.pruned";
+        public const string ContextSummarized = "context.summarized";
+        public const string ContextDropped = "context.dropped";
+
+        readonly object _lock = new();
+        readonly SortedDictionary<string, int> _counts = new(StringComparer.Ordinal);
+
+        public void Count(string name)
+        {
+            lock (_lock)
+            {
+                _counts.TryGetValue(name, out var n);
+                _counts[name] = n + 1;
+            }
+        }
+
+        public int this[string name]
+        {
+            get
+            {
+                lock (_lock) return _counts.TryGetValue(name, out var n) ? n : 0;
+            }
+        }
+
+        /// <summary>The counts so far, by name; what never happened is left out.</summary>
+        public IReadOnlyList<KeyValuePair<string, int>> Snapshot()
+        {
+            lock (_lock) return _counts.ToList();
+        }
+    }
+}

@@ -26,6 +26,7 @@ namespace NexaCoder.Cli
     {
         public static async Task<int> RunAsync(CliOptions options)
         {
+            if (options.Compare) return EvalCompare.Run(options);
             var root = CliHost.ResolveRoot(options);
             var tasksDir = FindTasksDir(options, root);
             var tasks = EvalTask.LoadAll(tasksDir, options.Filter);
@@ -88,12 +89,14 @@ namespace NexaCoder.Cli
             var sw = Stopwatch.StartNew();
             AgentRunResult agent;
             long promptTokens, completionTokens;
+            IReadOnlyList<KeyValuePair<string, int>> counters;
             using (var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(task.TimeoutMinutes)))
             using (var app = AppHost.Create(work, taskConfig, prompt: null))
             {
                 agent = await app.Agent.RunAsync(task.Prompt, observer, timeout.Token);
                 promptTokens = app.Agent.Session.TotalPromptTokens;
                 completionTokens = app.Agent.Session.TotalCompletionTokens;
+                counters = app.Context.Stats.Snapshot();
             }
 
             var agentSeconds = sw.Elapsed.TotalSeconds;
@@ -124,6 +127,7 @@ namespace NexaCoder.Cli
                 ToolCalls = observer.ToolCalls,
                 ToolErrors = observer.ToolErrors,
                 AutoCheckFailures = observer.AutoCheckFailures,
+                Counters = counters,
                 Failures = failures,
                 Changed = changed,
                 Workdir = pass ? null : work,
@@ -134,6 +138,7 @@ namespace NexaCoder.Cli
             Console.ResetColor();
             Console.WriteLine($"  {agent.Steps} steps, {agentSeconds:0}s, {Tokens(promptTokens + completionTokens)} tokens, " +
                               $"{observer.ToolCalls} tool calls ({observer.ToolErrors} errors), stop: {agent.Reason}");
+            if (counters.Count > 0) Console.WriteLine("   " + string.Join(", ", counters.Select(c => $"{c.Key} {c.Value}")));
             foreach (var f in failures) Console.WriteLine("   - " + f);
             if (pass) TryDelete(work);
             else Console.WriteLine($"   workdir: {work}");
@@ -286,9 +291,8 @@ namespace NexaCoder.Cli
             Console.ResetColor();
         }
 
-        static void WriteReport(string tasksDir, NexaConfig config, int repeat, IReadOnlyList<TaskResult> results, double score, SortedDictionary<string, double> categories)
-        {
-            var report = new JsonObject
+        internal static JsonObject BuildReport(NexaConfig config, int repeat, IReadOnlyList<TaskResult> results, double score, SortedDictionary<string, double> categories) =>
+            new JsonObject
             {
                 ["time"] = DateTimeOffset.Now.ToString("O"),
                 ["model"] = config.Llm.Model,
@@ -316,6 +320,7 @@ namespace NexaCoder.Cli
                         ["toolCalls"] = x.ToolCalls,
                         ["toolErrors"] = x.ToolErrors,
                         ["autoCheckFailures"] = x.AutoCheckFailures,
+                        ["counters"] = new JsonObject(x.Counters.Select(c => new KeyValuePair<string, JsonNode?>(c.Key, c.Value))),
                         ["failures"] = new JsonArray(x.Failures.Select(f => (JsonNode)f).ToArray()),
                         ["changed"] = new JsonArray(x.Changed.Select(f => (JsonNode)f).ToArray()),
                         ["workdir"] = x.Workdir,
@@ -323,6 +328,9 @@ namespace NexaCoder.Cli
                 }).ToArray()),
             };
 
+        static void WriteReport(string tasksDir, NexaConfig config, int repeat, IReadOnlyList<TaskResult> results, double score, SortedDictionary<string, double> categories)
+        {
+            var report = BuildReport(config, repeat, results, score, categories);
             var text = report.ToJsonString(new JsonSerializerOptions { WriteIndented = true, Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
             var name = $"{DateTime.Now:yyyyMMdd-HHmmss}.json";
             foreach (var dir in new[] { Path.Combine(Path.GetDirectoryName(tasksDir)!, "results"), Path.Combine(Path.GetTempPath(), "nexacoder-eval", "results") })
@@ -408,6 +416,7 @@ namespace NexaCoder.Cli
             public int ToolCalls { get; set; }
             public int ToolErrors { get; set; }
             public int AutoCheckFailures { get; set; }
+            public IReadOnlyList<KeyValuePair<string, int>> Counters { get; set; } = Array.Empty<KeyValuePair<string, int>>();
             public List<string> Failures { get; set; } = new();
             public List<string> Changed { get; set; } = new();
             public string? Workdir { get; set; }

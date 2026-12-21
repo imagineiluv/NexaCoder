@@ -29,6 +29,9 @@ namespace NexaCoder.Cli
         /// <summary>eval: check the tasks themselves (unsolved fails, solution passes) without a model.</summary>
         public bool CheckTasks { get; private set; }
 
+        /// <summary>eval: compare the two reports given as arguments instead of running tasks.</summary>
+        public bool Compare { get; private set; }
+
         /// <summary>-c: continue the most recently used session.</summary>
         public bool Continue { get; private set; }
 
@@ -58,6 +61,7 @@ namespace NexaCoder.Cli
                     case "--filter": o.Filter = Next(); break;
                     case "--repeat": o.Repeat = int.TryParse(Next(), out var r) && r > 0 ? r : throw new ArgumentException("--repeat needs a positive number."); break;
                     case "--check-tasks": o.CheckTasks = true; break;
+                    case "--compare": o.Compare = true; break;
                     case "--continue" or "-c": o.Continue = true; break;
                     case "--session" or "-s": o.SessionId = Next(); break;
                     case "--help" or "-h" or "/?": o.Command = "help"; commandSet = true; break;
@@ -114,6 +118,7 @@ Options:
       --filter <text>    eval: only tasks whose name contains <text>; check --test: only matching tests
       --repeat <n>       eval: run every task n times; the score uses the pass rate
       --check-tasks      eval: check the tasks without a model (unsolved must fail, solution/ must pass)
+      --compare          eval --compare <a.json> <b.json>: compare two reports (pass rate, tokens, failure counters)
       --test             check: run the tests instead of only building
 
 In a session: /help /plan /build /undo /redo /changes /diff /compact /new /sessions /resume /status /mcp /exit
