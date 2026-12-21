@@ -149,6 +149,16 @@ namespace NexaCoder.Core.Agent
             }
         }
 
+        /// <summary>Which tools a request gets, and why it got more, to find requests that were taken for the wrong kind.</summary>
+        public void WriteRoute(Tools.Routing.RouteState route, string? widened)
+        {
+            var o = new JsonObject { ["time"] = DateTimeOffset.Now.ToString("O"), ["route"] = route.Kind };
+            if (route.All) o["all"] = true;
+            o["groups"] = new JsonArray(route.Groups.OrderBy(g => g, StringComparer.Ordinal).Select(g => (JsonNode?)JsonValue.Create(g)).ToArray());
+            if (widened is not null) o["widened"] = widened;
+            Append(o);
+        }
+
         public void Write(ChatMessage m)
         {
             var o = new JsonObject
@@ -169,6 +179,11 @@ namespace NexaCoder.Core.Agent
                 if (m.TextToolCalls) o["text_tool_calls"] = true;
             }
 
+            Append(o);
+        }
+
+        void Append(JsonObject o)
+        {
             try
             {
                 lock (_gate) File.AppendAllText(_path, o.ToJsonString() + "\n");

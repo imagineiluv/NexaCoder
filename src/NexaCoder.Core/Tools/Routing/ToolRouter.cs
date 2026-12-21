@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text;
 using NexaCoder.Core.Agent;
 using NexaCoder.Core.Config;
 using NexaCoder.Core.Llm;
@@ -75,6 +76,46 @@ namespace NexaCoder.Core.Tools.Routing
 
             session.LastRoute = state;
             return state;
+        }
+
+        /// <summary>
+        /// The tools the user chose for one request: "all", or kinds of request and groups, e.g. "ask shell". Throws
+        /// ArgumentException with what can be given.
+        /// </summary>
+        public RouteState Choose(string choice)
+        {
+            var known = _tools.All.Select(ToolGroups.Of).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            var words = choice.Split(new[] { ' ', ',' }, StringSplitOptions.RemoveEmptyEntries);
+            var groups = new List<string> { ToolGroups.Core };
+            bool all = false;
+            foreach (var word in words)
+            {
+                if (word.Equals("all", StringComparison.OrdinalIgnoreCase)) all = true;
+                else if (RuleClassifier.GroupsOf(word) is { } kind) groups.AddRange(kind);
+                else if (known.Contains(word, StringComparer.OrdinalIgnoreCase)) groups.Add(word);
+                else throw new ArgumentException($"There are no tools called '{word}'. Give all, ask, change, run or research, or groups: {string.Join(", ", known)}.");
+            }
+
+            return all ? new RouteState("all", known, all: true) : new RouteState(string.Join(" ", words).ToLowerInvariant(), groups, all: false);
+        }
+
+        /// <summary>The groups and their tools, for the user: "+" was sent with the last request, "-" was not.</summary>
+        public string Describe(RouteState? state, AgentMode mode)
+        {
+            var sb = new StringBuilder(_options.Enabled ? "Tools are chosen for each request (agent.router)." : "Every request gets every tool (agent.router is off).");
+            if (state is not null)
+            {
+                sb.Append(" Last request: ").Append(state.Kind);
+                if (state.Widened.Count > 0) sb.Append(", then more: ").Append(string.Join("; ", state.Widened));
+                sb.Append('.');
+            }
+
+            foreach (var group in _tools.ForMode(mode).GroupBy(t => (Name: ToolGroups.Of(t), Sent: state is null || Offers(state, t))))
+            {
+                sb.Append(group.Key.Sent ? "\n+ " : "\n- ").Append(group.Key.Name).Append(": ").Append(string.Join(", ", group.Select(t => t.Name)));
+            }
+
+            return sb.ToString();
         }
 
         public IReadOnlyList<ITool> Offered(RouteState state, AgentMode mode) =>

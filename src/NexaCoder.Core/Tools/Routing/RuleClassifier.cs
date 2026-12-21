@@ -39,6 +39,16 @@ namespace NexaCoder.Core.Tools.Routing
         static readonly Regex Questions = new(
             @"[?？]|어디|왜|무엇|어떻게|설명|알려|요약|보여|찾아|\b(?:where|why|what|which|who|how|explain|describe|show|find|list|summari[sz]e)\b", Options);
 
+        /// <summary>The groups a kind of request usually gets; null for a name that is no kind.</summary>
+        public static IReadOnlyList<string>? GroupsOf(string kind) => kind.ToLowerInvariant() switch
+        {
+            Ask => new[] { ToolGroups.Core, ToolGroups.Refs, ToolGroups.Knowledge },
+            Change => new[] { ToolGroups.Core, ToolGroups.Refs, ToolGroups.Edit, ToolGroups.Verify },
+            Run => new[] { ToolGroups.Core, ToolGroups.Refs, ToolGroups.Edit, ToolGroups.Verify, ToolGroups.Shell },
+            Research => new[] { ToolGroups.Core, ToolGroups.Knowledge, ToolGroups.Web },
+            _ => null,
+        };
+
         public static Route Classify(string request)
         {
             var text = Negated.Replace(request, " ");

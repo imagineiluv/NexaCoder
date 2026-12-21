@@ -1321,6 +1321,9 @@ namespace NexaCoder.Desktop.ViewModels
                 case "/mcp":
                     ShowMcp();
                     break;
+                case "/tools":
+                    if (Ready()) Feed.AddNotice(_app!.Agent.RunToolsCommand(argument));
+                    break;
                 default:
                     Feed.AddNotice($"Unknown command {name}. /help lists the commands.", NoticeLevel.Warning);
                     break;

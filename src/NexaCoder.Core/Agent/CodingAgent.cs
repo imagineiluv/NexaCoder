@@ -71,6 +71,37 @@ namespace NexaCoder.Core.Agent
 
         readonly ToolRouter _router;
         RouteState _route;
+        RouteState? _chosenTools;
+
+        /// <summary>
+        /// /tools: alone, the tools and which of them the last request got; otherwise chooses those of the next request (see
+        /// ToolRouter.Choose), or takes the choice back with "auto". Returns what to show the user.
+        /// </summary>
+        public string RunToolsCommand(string argument)
+        {
+            argument = argument.Trim();
+            if (argument.Length == 0)
+            {
+                return _router.Describe(Session.LastRoute, Session.Mode) +
+                       (_chosenTools is null ? "\n/tools all, or /tools ask (change, run, research, or groups) chooses for the next request." : $"\nThe next request gets: {_chosenTools.Kind}.");
+            }
+
+            if (argument.Equals("auto", StringComparison.OrdinalIgnoreCase))
+            {
+                _chosenTools = null;
+                return "The next request gets its tools as set in agent.router.";
+            }
+
+            try
+            {
+                _chosenTools = _router.Choose(argument);
+                return $"The next request gets: {_chosenTools.Kind}. /tools auto takes this back.";
+            }
+            catch (ArgumentException ex)
+            {
+                return ex.Message;
+            }
+        }
 
         /// <summary>Finds the code a request names; what it returns goes just before the request (see RequestLocator). Null: nothing.</summary>
         public Func<string, CancellationToken, Task<string?>>? Locate { get; set; }
@@ -115,7 +146,17 @@ namespace NexaCoder.Core.Agent
             foreach (var note in _pendingNotes) Append(ChatMessage.User("[note] " + note, MessageKind.Note));
             _pendingNotes.Clear();
 
-            _route = _router.Start(input, Session);
+            if (_chosenTools is { } chosen)
+            {
+                _chosenTools = null;
+                Session.LastRoute = _route = chosen;
+            }
+            else
+            {
+                _route = _router.Start(input, Session);
+            }
+
+            if (ReferenceEquals(_route, Session.LastRoute)) _log?.WriteRoute(_route, null);
 
             // Files named with @ go just before the request, so the request is the last thing the model reads.
             string? attachments;
@@ -716,6 +757,7 @@ namespace NexaCoder.Core.Agent
             var added = _router.Widen(_route, Session.Mode, tool, reason);
             if (added.Count == 0) return "";
             Stats.Count(AgentStats.RouterWidened);
+            _log?.WriteRoute(_route, reason);
             if (reason.StartsWith("called ", StringComparison.Ordinal)) Stats.Count(AgentStats.RouterHiddenCall);
             observer.OnNotice($"Offering more tools ({reason}): {string.Join(", ", added)}.");
             return "\n\n[note] You can now also use: " + string.Join(", ", added) + ".";

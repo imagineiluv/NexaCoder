@@ -181,6 +181,48 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public async Task The_user_can_choose_the_tools_of_the_next_request()
+        {
+            using var repo = new TempRepo();
+            var llm = new ScriptedLlm().ThenAnswer("ok").ThenAnswer("ok").ThenAnswer("ok");
+            var (agent, _) = Create(repo, llm);
+            Assert.Contains("+ shell: run_command", agent.RunToolsCommand(""));
+            Assert.Contains("no tools called 'nope'", agent.RunToolsCommand("ask nope"));
+
+            agent.RunToolsCommand("all");
+            Assert.Contains("The next request gets: all.", agent.RunToolsCommand(""));
+            await agent.RunAsync("explain the settings", NullAgentObserver.Instance, CancellationToken.None);
+            Assert.Equal(AllTools, Sent(llm, 0));
+
+            // For one request only.
+            await agent.RunAsync("explain the settings", NullAgentObserver.Instance, CancellationToken.None);
+            Assert.Equal(AskTools, Sent(llm, 1));
+            Assert.Contains("Last request: ask.\n+ core: read, glob", agent.RunToolsCommand(""));
+            Assert.Contains("\n- shell: run_command", agent.RunToolsCommand(""));
+
+            agent.RunToolsCommand("ask shell");
+            await agent.RunAsync("add a settings page", NullAgentObserver.Instance, CancellationToken.None);
+            Assert.Equal(AskTools + " run_command", Sent(llm, 2));
+        }
+
+        [Fact]
+        public async Task The_transcript_says_which_tools_were_chosen()
+        {
+            using var repo = new TempRepo();
+            var config = new NexaConfig();
+            config.Agent.Router.Enabled = true;
+            var log = new TranscriptLog(repo.Path_("log/s.jsonl"));
+            var llm = new ScriptedLlm().ThenCall("run_command", new { command = "echo hi" }).ThenAnswer("ok");
+            await new CodingAgent(llm, StandardTools.Create(), repo.Context(config: config), new SystemPromptBuilder(repo.Root, config, ""), log: log)
+                .RunAsync("explain the settings", NullAgentObserver.Instance, CancellationToken.None);
+
+            var routes = repo.Read("log/s.jsonl").Split('\n').Where(l => l.Contains("\"route\"")).ToList();
+            Assert.Equal(2, routes.Count);
+            Assert.Contains("\"route\":\"ask\",\"groups\":[\"core\",\"knowledge\",\"refs\"]", routes[0]);
+            Assert.Contains("\"shell\"],\"widened\":\"called run_command\"", routes[1]);
+        }
+
+        [Fact]
         public async Task The_router_is_off_by_default()
         {
             using var repo = new TempRepo();
