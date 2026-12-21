@@ -250,6 +250,31 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public async Task The_changes_tool_shows_this_request_or_the_whole_session()
+        {
+            using var repo = new TempRepo();
+            repo.Write("src/a.txt", "one\ntwo\n");
+            var context = repo.Context();
+            var changes = new ChangesTool();
+            Assert.StartsWith("No files were changed for this request.", (await changes.Run(context, new { })).Output);
+
+            context.Backups.CurrentTurn = 1;
+            await new ReadTool().Run(context, new { path = "src/a.txt" });
+            await new EditTool().Run(context, new { path = "src/a.txt", old_string = "two", new_string = "2" });
+            context.Backups.CurrentTurn = 2;
+            await new WriteTool().Run(context, new { path = "b.txt", content = "b\n" });
+
+            var now = (await changes.Run(context, new { })).Output;
+            Assert.StartsWith("1 changed file:\n- b.txt (new, +1 -0)\n", now);
+            Assert.Contains("+b", now);
+
+            var all = (await changes.Run(context, new { all = true })).Output;
+            Assert.StartsWith("2 changed files:\n- src/a.txt (+1 -1)\n- b.txt (new, +1 -0)\n", all);
+            Assert.Contains("-two\n+2", all);
+            Assert.DoesNotContain("b.txt", (await changes.Run(context, new { all = true, path = "src" })).Output);
+        }
+
+        [Fact]
         public async Task Changed_files_compare_with_the_content_before_the_first_change()
         {
             using var repo = new TempRepo();

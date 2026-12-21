@@ -47,6 +47,7 @@
       <Link>Properties\SharedAssemblyInfo.cs</Link>
     </Compile>
     <Compile Include="BuildTools.cs" />
+    <Compile Include="ChangesTool.cs" />
     <Compile Include="CSharp\CSharpColorizer.cs" />
     <Compile Include="CSharp\CSharpStructure.cs" />
     <Compile Include="CSharp\ProjectFile.cs" />
