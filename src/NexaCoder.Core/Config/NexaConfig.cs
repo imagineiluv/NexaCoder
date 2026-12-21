@@ -380,6 +380,9 @@ namespace NexaCoder.Core.Config
         /// <summary>The subagent tool.</summary>
         public SubagentOptions Subagent { get; set; } = new();
 
+        /// <summary>Limits of /goal and run --goal.</summary>
+        public GoalOptions Goal { get; set; } = new();
+
         /// <summary>"warn": apply the edit and report new C# syntax errors. "reject": refuse such edits. "off".</summary>
         public string SyntaxCheck { get; set; } = "warn";
 
@@ -484,6 +487,22 @@ namespace NexaCoder.Core.Config
         /// LlmOptions.With). null: the same model.
         /// </summary>
         public JsonObject? Llm { get; set; }
+    }
+
+    /// <summary>When a goal (several requests until its checks pass) stops. Resuming it starts new limits.</summary>
+    public sealed class GoalOptions
+    {
+        /// <summary>Rounds; each is one request.</summary>
+        public int MaxRounds { get; set; } = 5;
+
+        /// <summary>Model calls of all rounds together. One round also has agent.maxSteps.</summary>
+        public int MaxTotalSteps { get; set; } = 150;
+
+        /// <summary>0: no limit.</summary>
+        public int MaxMinutes { get; set; } = 60;
+
+        /// <summary>Stops after this many rounds in a row that changed no file and failed the same way.</summary>
+        public int NoProgressRounds { get; set; } = 2;
     }
 
     /// <summary>How many steps a subagent of each kind may take.</summary>
