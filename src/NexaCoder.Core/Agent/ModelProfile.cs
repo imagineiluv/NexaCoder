@@ -20,8 +20,11 @@ namespace NexaCoder.Core.Agent
 
         public static readonly ModelProfile Full = new("full", false, Array.Empty<string>());
 
-        /// <summary>Without outline (find_symbol and read do) and remember (small models save what is not worth it).</summary>
-        public static readonly ModelProfile Small = new("small", true, new[] { "outline", "remember" });
+        /// <summary>
+        /// Without outline (find_symbol and read do), remember (small models save what is not worth it) and changes (the
+        /// review before finishing shows the same).
+        /// </summary>
+        public static readonly ModelProfile Small = new("small", true, new[] { "outline", "remember", "changes" });
 
         ModelProfile(string name, bool shortRules, IReadOnlyCollection<string> withoutTools)
         {
