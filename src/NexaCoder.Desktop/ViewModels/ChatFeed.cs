@@ -136,6 +136,12 @@ namespace NexaCoder.Desktop.ViewModels
             return item;
         }
 
+        /// <summary>What a running tool call is doing now, e.g. the last call of a subagent.</summary>
+        public void ReportTool(string id, string message)
+        {
+            if (_tools.TryGetValue(id, out var item)) item.Report(message);
+        }
+
         /// <summary>Fills in the result of a tool call; a result without a shown call (blocked, unknown tool) gets its own line.</summary>
         public void CompleteTool(string id, string name, string output, bool isError, IReadOnlyList<DiffLine>? diff)
         {

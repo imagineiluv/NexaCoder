@@ -546,9 +546,30 @@ namespace NexaCoder.Core.Agent
             }
         }
 
-        /// <summary>Passes on what tools that run at the same time report, one at a time.</summary>
-        sealed class SharedObserver : IAgentObserver
+        /// <summary>What a tool reports while it runs, as the progress of its call.</summary>
+        sealed class ProgressOf : NullAgentObserver
         {
+            readonly ToolCall _call;
+            readonly IToolProgressObserver _observer;
+
+            public ProgressOf(ToolCall call, IToolProgressObserver observer)
+            {
+                _call = call;
+                _observer = observer;
+            }
+
+            public override void OnNotice(string message) => _observer.OnToolProgress(_call, message);
+        }
+
+        /// <summary>Passes on what tools that run at the same time report, one at a time.</summary>
+        sealed class SharedObserver : IAgentObserver, IToolProgressObserver
+        {
+            public void OnToolProgress(ToolCall call, string message) => One(() =>
+            {
+                if (_observer is IToolProgressObserver progress) progress.OnToolProgress(call, message);
+                else _observer.OnNotice(message);
+            });
+
             readonly IAgentObserver _observer;
 
             public SharedObserver(IAgentObserver observer) => _observer = observer;
@@ -910,7 +931,7 @@ namespace NexaCoder.Core.Agent
             try
             {
                 result = tool is IObservedTool observed
-                    ? await observed.ExecuteAsync(toolArgs, _context, observer, cancellationToken)
+                    ? await observed.ExecuteAsync(toolArgs, _context, observer is IToolProgressObserver progress ? new ProgressOf(call, progress) : observer, cancellationToken)
                     : await tool.ExecuteAsync(toolArgs, _context, cancellationToken);
             }
             catch (ToolArgException ex)

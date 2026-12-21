@@ -4,6 +4,8 @@ using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using NexaCoder.Core.Agent;
+using NexaCoder.Core.Config;
 using NexaCoder.Core.Llm;
 using NexaCoder.Core.Permissions;
 using NexaCoder.Core.Text;
@@ -361,6 +363,35 @@ namespace NexaCoder.Tests
                 i => Assert.Equal("src/A.cs:1: Foo", OnlyTool(i).Output),
                 i => Assert.Equal("Found it.", Assert.IsType<AssistantItem>(i).Text),
                 i => Assert.Equal(NoticeLevel.Error, Assert.IsType<NoticeItem>(i).Level));
+        }
+
+        [Fact]
+        public async Task A_subagent_shows_what_it_does_under_its_own_call()
+        {
+            using var repo = new TempRepo();
+            repo.Write("a.txt", "a\n");
+            var config = new NexaConfig();
+            config.Agent.Subagent.Enabled = true;
+            var feed = new ChatFeed();
+            var seen = new List<string>();
+            var observer = new UiObserver(feed, a =>
+            {
+                a();
+                if (feed.Items.Count > 0 && feed.Items[0] is StepsItem s) seen.Add(s.Header + " | " + ((ToolItem)s.Steps[0]).ResultHint);
+            }, () => null);
+            var llm = new ScriptedLlm().ThenCall("subagent", new { task = "look" }).ThenCall("read", new { path = "a.txt" }).ThenAnswer("found");
+            var session = new AgentSession();
+            var context = repo.Context(config: config);
+            var tools = NexaCoder.Tools.StandardTools.Create();
+            var prompt = new SystemPromptBuilder(repo.Root, config, "");
+            tools.Add(new NexaCoder.Core.Agent.Subagents.SubagentTool(new NexaCoder.Core.Agent.Subagents.SubagentRunner(llm, tools, prompt, session), session, config));
+            llm.ThenAnswer("done");
+
+            await new CodingAgent(llm, tools, context, prompt, session).RunAsync("go", observer, CancellationToken.None);
+
+            Assert.Contains("▸ 1 tool call · [subagent explore] read a.txt | [subagent explore] read a.txt", seen);
+            Assert.StartsWith("[subagent explore: 2 steps]", ((ToolItem)((StepsItem)feed.Items[0]).Steps[0]).ResultHint);
+            Assert.DoesNotContain(feed.Items, i => i is NoticeItem n && n.Text.Contains("[subagent"));
         }
 
         [Fact]

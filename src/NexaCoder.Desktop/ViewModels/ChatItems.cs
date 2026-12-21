@@ -196,6 +196,7 @@ namespace NexaCoder.Desktop.ViewModels
                 {
                     OnPropertyChanged(nameof(HasOutput));
                     OnPropertyChanged(nameof(ResultHint));
+                    OnPropertyChanged(nameof(HasHint));
                 }
             }
         }
@@ -234,12 +235,25 @@ namespace NexaCoder.Desktop.ViewModels
 
         public bool HasDiff => _diff.Count > 0;
 
+        /// <summary>What a running call that takes long (a subagent) does now: "[subagent explore] read src/A.cs".</summary>
+        public string Progress { get; private set; } = "";
+
+        public void Report(string message)
+        {
+            Progress = message;
+            OnPropertyChanged(nameof(Progress));
+            OnPropertyChanged(nameof(ResultHint));
+            OnPropertyChanged(nameof(HasHint));
+        }
+
+        public bool HasHint => ResultHint.Length > 0;
+
         /// <summary>The first line of the result and how much more there is: "Edited A.cs (+3 -1 lines). (+12 lines)".</summary>
         public string ResultHint
         {
             get
             {
-                if (_output.Length == 0) return "";
+                if (_output.Length == 0) return IsRunning ? Progress : "";
                 var lines = _output.TrimEnd('\n').Split('\n');
                 var first = lines[0].Trim();
                 if (first.Length > 140) first = first.Substring(0, 137) + "...";
@@ -263,7 +277,12 @@ namespace NexaCoder.Desktop.ViewModels
             CommandManager.InvalidateRequerySuggested();
         }
 
-        public void Stop() => IsRunning = false;
+        public void Stop()
+        {
+            IsRunning = false;
+            OnPropertyChanged(nameof(ResultHint));
+            OnPropertyChanged(nameof(HasHint));
+        }
 
         public static string IconFor(string name) => ToolRegistry.CanonicalName(name) switch
         {
@@ -329,7 +348,7 @@ namespace NexaCoder.Desktop.ViewModels
             {
                 var tools = Tools.ToList();
                 var head = (IsExpanded ? "▾ " : "▸ ") + tools.Count + (tools.Count == 1 ? " tool call" : " tool calls");
-                if (tools.LastOrDefault(t => t.IsRunning) is { } running) return head + " · " + running.Summary;
+                if (tools.LastOrDefault(t => t.IsRunning) is { } running) return head + " · " + (running.Progress.Length > 0 ? running.Progress : running.Summary);
                 if (IsOpen) return head + " · thinking...";
 
                 var done = tools.Count == 1
@@ -351,7 +370,7 @@ namespace NexaCoder.Desktop.ViewModels
 
         void OnStepChanged(object? sender, PropertyChangedEventArgs e)
         {
-            if (e.PropertyName is nameof(ToolItem.IsRunning) or nameof(ToolItem.IsError)) Changed();
+            if (e.PropertyName is nameof(ToolItem.IsRunning) or nameof(ToolItem.IsError) or nameof(ToolItem.Progress)) Changed();
         }
 
         void Changed()

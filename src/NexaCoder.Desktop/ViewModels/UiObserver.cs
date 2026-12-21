@@ -20,7 +20,7 @@ namespace NexaCoder.Desktop.ViewModels
     /// <c>post</c>. Streamed text is merged, so a fast model does not flood the UI with one update per token.
     /// Edits get a diff whether or not they needed approval: the file is read before and after the tool runs.
     /// </summary>
-    public sealed class UiObserver : IAgentObserver, IApprovalPrompt
+    public sealed class UiObserver : IAgentObserver, IToolProgressObserver, IApprovalPrompt
     {
         readonly ChatFeed _feed;
         readonly Action<Action> _post;
@@ -86,6 +86,8 @@ namespace NexaCoder.Desktop.ViewModels
             if (_edits.TryRemove(call.Id, out var snapshot) && !result.IsError) diff = DiffAfter(snapshot);
             Enqueue(new Action(() => _feed.CompleteTool(call.Id, call.Name, result.Output, result.IsError, diff)));
         }
+
+        public void OnToolProgress(ToolCall call, string message) => Enqueue(new Action(() => _feed.ReportTool(call.Id, message)));
 
         public void OnNotice(string message)
         {

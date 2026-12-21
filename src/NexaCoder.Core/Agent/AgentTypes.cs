@@ -20,6 +20,12 @@ namespace NexaCoder.Core.Agent
         void OnAttachments(IReadOnlyList<AttachedFile> files);
     }
 
+    /// <summary>An observer that shows what a long-running tool (a subagent) is doing next to its call, instead of as notices.</summary>
+    public interface IToolProgressObserver
+    {
+        void OnToolProgress(ToolCall call, string message);
+    }
+
     public class NullAgentObserver : IAgentObserver
     {
         public static readonly NullAgentObserver Instance = new();
