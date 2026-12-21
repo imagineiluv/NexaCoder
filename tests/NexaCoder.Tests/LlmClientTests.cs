@@ -414,6 +414,28 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public async Task A_required_tool_call_is_dropped_when_the_server_refuses_it()
+        {
+            const string ok = "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: [DONE]\n\n";
+            var handler = new SequenceHttpHandler(
+                (System.Net.HttpStatusCode.BadRequest, "{\"error\":{\"message\":\"tool_choice required is not supported\"}}"),
+                (System.Net.HttpStatusCode.OK, ok),
+                (System.Net.HttpStatusCode.OK, ok));
+            using var client = new OpenAiChatClient(new LlmOptions(), handler);
+            var request = new ChatRequest
+            {
+                Messages = new[] { ChatMessage.User("go") },
+                Tools = new[] { new ToolDefinition("read", "", new JsonObject()) },
+                RequireTool = true,
+            };
+
+            Assert.Equal("hi", (await client.CompleteAsync(request, null, CancellationToken.None)).Content);
+            await client.CompleteAsync(request, null, CancellationToken.None);
+
+            Assert.Equal(new[] { "required", null, null }, handler.RequestBodies.Select(b => (string?)JsonNode.Parse(b)!["tool_choice"]));
+        }
+
+        [Fact]
         public async Task A_server_that_refuses_top_k_is_asked_again_without_it()
         {
             var handler = new SequenceHttpHandler(

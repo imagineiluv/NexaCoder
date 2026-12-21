@@ -95,6 +95,12 @@ namespace NexaCoder.Core.Llm
         /// <summary>Sent as parallel_tool_calls when set (llama.cpp needs true to emit several calls per turn).</summary>
         public bool? ParallelToolCalls { get; set; }
 
+        /// <summary>
+        /// After a reply that announced a step without taking it, send tool_choice "required" with the next request, so the
+        /// server makes the model call a tool. A server that refuses the field is asked again without it.
+        /// </summary>
+        public bool ForceToolOnNudge { get; set; } = true;
+
         /// <summary>"none" (default, a local server needs no proxy), "system", or a proxy URL.</summary>
         public string Proxy { get; set; } = "none";
 

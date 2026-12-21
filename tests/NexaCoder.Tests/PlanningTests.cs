@@ -63,6 +63,7 @@ namespace NexaCoder.Tests
             Assert.DoesNotContain(agent.Session.History, m => (m.Content ?? "").Contains("[your todo list]"));
             Assert.Contains(observer.Messages, m => m.Contains("open items on its todo list"));
             Assert.Contains("still has open items", llm.Requests[3].Messages.Last().Content);
+            Assert.Equal(new[] { false, false, false, true, false }, llm.Requests.Select(r => r.RequireTool)); // only the request after the nudge
             Assert.False(agent.Session.Todos.HasOpen);
         }
 
