@@ -52,6 +52,7 @@
     <Compile Include="CSharp\ProjectFile.cs" />
     <Compile Include="CSharp\ReferenceFinder.cs" />
     <Compile Include="CSharp\References.cs" />
+    <Compile Include="CSharp\SemanticEditCheck.cs" />
     <Compile Include="CSharp\SemanticWorkspace.cs" />
     <Compile Include="CSharp\SymbolIndex.cs" />
     <Compile Include="CSharp\SyntaxChecker.cs" />

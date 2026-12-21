@@ -318,6 +318,9 @@ namespace NexaCoder.Core.Config
         /// <summary>"warn": apply the edit and report new C# syntax errors. "reject": refuse such edits. "off".</summary>
         public string SyntaxCheck { get; set; } = "warn";
 
+        /// <summary>"warn": after an edit, compile the project in memory and report the errors it added to the file. "off".</summary>
+        public string SemanticCheck { get; set; } = "warn";
+
         public bool ShowReasoning { get; set; }
 
         /// <summary>Identical consecutive tool calls allowed before the next one is refused.</summary>

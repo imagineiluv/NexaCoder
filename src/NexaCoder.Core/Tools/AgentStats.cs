@@ -21,6 +21,9 @@ namespace NexaCoder.Core.Tools
 
         /// <summary>Refused until confirmed: members or many lines would disappear.</summary>
         public const string EditWouldDelete = "edit.wouldDelete";
+
+        /// <summary>The in-memory compilation found errors that an edit added.</summary>
+        public const string EditCompileErrors = "edit.compileErrors";
         public const string CallsFromText = "calls.fromText";
         public const string CallsBadJson = "calls.badJson";
         public const string CallsMissingArgument = "calls.missingArgument";
