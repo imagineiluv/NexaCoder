@@ -25,6 +25,134 @@ namespace NexaCoder.Tests
             Assert.All(tools.All, t => Assert.NotEqual(ToolGroups.Other, ToolGroups.Of(t)));
         }
 
+        const string AskGroups = "core knowledge refs";
+        const string ChangeGroups = "core edit refs verify";
+        const string RunGroups = "core edit refs shell verify";
+
+        [Theory]
+        // The prompts of the eval tasks.
+        [InlineData("재고보다 많은 수량을 빼면(Inventory.Remove) 재고가 음수가 되는 문제가 있습니다. 이때 InvalidOperationException을 던지고 재고는 그대로 두도록 고쳐 주세요.", "change", ChangeGroups)]
+        [InlineData("OrderServiceTests의 Total_adds_price_times_quantity 테스트가 실패합니다. 원인을 찾아 제품 코드를 고쳐 주세요. 테스트 코드는 고치지 마세요.", "change", ChangeGroups)]
+        [InlineData("솔루션이 빌드되지 않습니다. 동작은 바꾸지 말고 빌드 오류만 고쳐 주세요.", "change", ChangeGroups)]
+        [InlineData("배송비를 계산하는 클래스를 새 파일로 추가해 주세요", "change", ChangeGroups)]
+        [InlineData("주문 취소 기능을 추가해 주세요: OrderService.Cancel(Order order). 주문 수량만큼 재고를 되돌리고 상태를 Cancelled로 바꿉니다.", "change", ChangeGroups)]
+        [InlineData("OrderService.Total이 할인된 금액을 돌려주면 됩니다. 테스트도 추가해 주세요.", "change", ChangeGroups)]
+        [InlineData("재고가 적은 상품을 찾는 메서드를 추가해 주세요. 상품 이름을 이름순으로 돌려줍니다.", "change", ChangeGroups)]
+        [InlineData("OrderLine 클래스를 새 파일 src/Shop/OrderLine.cs로 옮겨 주세요. 동작은 그대로 두세요.", "change", ChangeGroups)]
+        [InlineData("OrderService.Total 메서드 이름을 CalculateTotal로 바꿔 주세요.", "change", ChangeGroups)]
+        [InlineData("CustomerService에 대한 단위 테스트를 추가해 주세요. 제품 코드는 고치지 마세요.", "change", ChangeGroups)]
+        [InlineData("고객 등급(Grade)은 언제, 어디서 바뀌나요? 그 메서드가 어디서 호출되는지 알려 주세요. 코드는 고치지 마세요.", "ask", AskGroups)]
+        // Others.
+        [InlineData("Where is Grade set, and who calls it? Do not change any code.", "ask", AskGroups)]
+        [InlineData("explain OrderService without changing it", "ask", AskGroups)]
+        [InlineData("프로그램을 실행해서 결과를 알려 줘", "run", RunGroups)]
+        [InlineData("테스트 돌려 줘. 실패하면 알려 줘.", "run", RunGroups)]
+        [InlineData("run the program and tell me what it prints, don't edit anything", "run", "core refs shell verify")]
+        [InlineData("CS0246 오류가 나요", "change", ChangeGroups)]
+        [InlineData("https://example.com/a 읽고 요약해 줘", "research", "core knowledge web")]
+        [InlineData("주문 화면이 느려요", "change", ChangeGroups)]
+        public void A_request_gets_the_groups_its_words_ask_for(string request, string kind, string groups)
+        {
+            var route = RuleClassifier.Classify(request);
+            Assert.Equal(kind, route.Kind);
+            Assert.Equal(groups, string.Join(" ", route.Groups.OrderBy(g => g, System.StringComparer.Ordinal)));
+        }
+
+        static (CodingAgent Agent, ToolContext Context) Create(TempRepo repo, ScriptedLlm llm, System.Action<RouterOptions>? set = null)
+        {
+            var config = new NexaConfig();
+            config.Agent.Router.Enabled = true;
+            config.Agent.SelfReview = false;
+            config.Build.Verify = "off";
+            set?.Invoke(config.Agent.Router);
+            var context = repo.Context(config: config);
+            return (new CodingAgent(llm, StandardTools.Create(), context, new SystemPromptBuilder(repo.Root, config, "")), context);
+        }
+
+        static string Sent(ScriptedLlm llm, int request) => string.Join(" ", llm.Requests[request].Tools.Select(t => t.Name));
+
+        const string AskTools = "read glob grep outline find_symbol find_references";
+        const string AllTools = AskTools + " edit replace_symbol write build test run_command";
+
+        [Fact]
+        public async Task A_hidden_tool_runs_when_called_and_brings_its_group_then_everything()
+        {
+            using var repo = new TempRepo();
+            var llm = new ScriptedLlm()
+                .ThenCall("write", new { path = "a.txt", content = "a\n" })
+                .ThenCall("run_command", new { command = "echo hi" })
+                .ThenAnswer("ok")
+                .ThenAnswer("ok")
+                .ThenAnswer("ok");
+            var (agent, context) = Create(repo, llm);
+
+            await agent.RunAsync("어디서 등급이 바뀌나요?", NullAgentObserver.Instance, CancellationToken.None);
+
+            Assert.Equal(AskTools, Sent(llm, 0));
+            var sent = llm.Requests[0].Messages;
+            Assert.Equal("[note] Other tools, if you need them (call them by name): edit, replace_symbol, write, build, test, run_command.", sent[1].Content);
+            Assert.Equal("어디서 등급이 바뀌나요?", sent[2].Content);
+            Assert.Equal("a\n", repo.Read("a.txt"));
+            Assert.Equal(AskTools + " edit replace_symbol write", Sent(llm, 1));
+            Assert.EndsWith("[note] You can now also use: edit, replace_symbol, write.", llm.Requests[1].Messages.Last().Content);
+            Assert.Equal(AllTools, Sent(llm, 2));
+            Assert.Equal(2, context.Stats[AgentStats.RouterWidened]);
+
+            // "Go on" keeps them; a new question starts over.
+            await agent.RunAsync("계속", NullAgentObserver.Instance, CancellationToken.None);
+            Assert.Equal(AllTools, Sent(llm, 3));
+            await agent.RunAsync("왜 그런가요? 자세히 설명해 주세요.", NullAgentObserver.Instance, CancellationToken.None);
+            Assert.Equal(AskTools, Sent(llm, 4));
+        }
+
+        [Fact]
+        public async Task A_tool_that_keeps_failing_brings_every_tool()
+        {
+            using var repo = new TempRepo();
+            var llm = new ScriptedLlm();
+            for (int i = 0; i < 3; i++) llm.ThenCall("read", new { path = $"missing{i}.txt" });
+            llm.ThenAnswer("ok");
+            var (agent, _) = Create(repo, llm);
+
+            await agent.RunAsync("explain the settings", NullAgentObserver.Instance, CancellationToken.None);
+
+            Assert.Equal(AskTools, Sent(llm, 2));
+            Assert.Equal(AllTools, Sent(llm, 3));
+            Assert.Equal("a tool kept failing", Assert.Single(agent.Session.LastRoute!.Widened));
+        }
+
+        [Fact]
+        public async Task Settings_always_or_never_offer_tools_and_plan_mode_stays_read_only()
+        {
+            using var repo = new TempRepo();
+            var llm = new ScriptedLlm().ThenAnswer("ok").ThenAnswer("ok");
+            var (agent, _) = Create(repo, llm, r =>
+            {
+                r.AlwaysOffer.Add("shell");
+                r.NeverOffer.Add("outline");
+                r.ListHiddenTools = false;
+            });
+
+            await agent.RunAsync("explain the settings", NullAgentObserver.Instance, CancellationToken.None);
+            Assert.Equal("read glob grep find_symbol find_references run_command", Sent(llm, 0));
+            Assert.Equal(2, llm.Requests[0].Messages.Count);
+
+            agent.Session.Mode = AgentMode.Plan;
+            await agent.RunAsync("add a settings page", NullAgentObserver.Instance, CancellationToken.None);
+            Assert.Equal("read glob grep find_symbol find_references build test", Sent(llm, 1));
+        }
+
+        [Fact]
+        public async Task The_router_is_off_by_default()
+        {
+            using var repo = new TempRepo();
+            var llm = new ScriptedLlm().ThenAnswer("ok");
+            var context = repo.Context();
+            await new CodingAgent(llm, StandardTools.Create(), context, new SystemPromptBuilder(repo.Root, context.Config, "")).RunAsync("왜?", NullAgentObserver.Instance, CancellationToken.None);
+            Assert.Equal(AllTools, Sent(llm, 0));
+            Assert.Equal(2, llm.Requests[0].Messages.Count);
+        }
+
         [Fact]
         public async Task A_tool_that_is_not_offered_can_still_be_called_in_text()
         {

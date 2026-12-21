@@ -640,6 +640,7 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `check.fixRounds` | 자동 빌드 실패를 모델에게 돌려보낸 횟수 |
 | `calls.nameFixed`, `calls.argumentsFixed`, `calls.unknownArgument` | 조금 틀린 도구 이름·인자 이름을 고쳐서 실행함, 도구에 없는 인자를 보냄 |
 | `answer.fromReasoning` | 답이나 도구 호출이 생각 안에만 있어서 거기서 꺼내 씀 |
+| `router.widened`, `router.hiddenCall` | 라우터가 도구를 더 보여 줌, 그중 모델이 숨긴 도구를 부른 경우 |
 | `request.located` | 요청에 나온 코드 이름을 찾아 위치를 알려 줌 |
 | `review.asked`, `review.continued` | 끝내기 전에 바꾼 내용을 다시 보게 함, 그 결과 모델이 작업을 더 함 |
 | `context.pruned`, `context.summarized`, `context.dropped` | 오래된 도구 결과 비우기, 대화 요약, 오래된 턴 버리기 |

@@ -54,6 +54,15 @@
     "semanticCheck": "warn",        // after C# edits: compile the project in memory and report the errors the edit added, or "off"
     "selfReview": true,             // before finishing a request that changed 10+ lines or 3+ files, have the model check its
                                     // changes against the request once
+    // Send each request with only the tools it seems to need, more when the model calls another one or gets stuck.
+    // For small models; compare with 'nexacoder eval' before you turn it on.
+    "router": {
+      "enabled": false,
+      "reroute": "turn",            // "turn": choose for each request, "session": never take tools away again
+      "listHiddenTools": true,      // name the tools that were left out, just before the request
+      "alwaysOffer": [],            // tools or groups: core, refs, edit, verify, shell, knowledge, web, mcp:<server>
+      "neverOffer": []              // not sent, but a call still runs (use permissions to forbid one)
+    },
     "fixToolCalls": true,           // run calls whose tool or argument names are a little off ("file_path" for "path") and tell the model;
                                     // tools that change something never run on a guessed name
     "locateNames": true,            // tell the model where the types, members and files named in a request are (at most 800 tokens)

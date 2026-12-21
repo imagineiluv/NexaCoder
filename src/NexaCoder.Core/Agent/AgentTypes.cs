@@ -69,6 +69,9 @@ namespace NexaCoder.Core.Agent
         /// <summary>The number of the newest request (turn); numbers are not reused after /undo.</summary>
         public int Turns { get; set; }
 
+        /// <summary>The tools the last request ended with, so "go on" goes on with them (not saved with the session).</summary>
+        public Tools.Routing.RouteState? LastRoute { get; set; }
+
         public TokenUsage? LastUsage { get; private set; }
         public long TotalPromptTokens { get; private set; }
         public long TotalCompletionTokens { get; private set; }

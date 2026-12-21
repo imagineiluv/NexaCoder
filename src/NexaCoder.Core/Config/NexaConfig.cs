@@ -321,6 +321,9 @@ namespace NexaCoder.Core.Config
         /// </summary>
         public string Profile { get; set; } = "auto";
 
+        /// <summary>Send only the tools a request seems to need.</summary>
+        public RouterOptions Router { get; set; } = new();
+
         /// <summary>"warn": apply the edit and report new C# syntax errors. "reject": refuse such edits. "off".</summary>
         public string SyntaxCheck { get; set; } = "warn";
 
@@ -369,6 +372,27 @@ namespace NexaCoder.Core.Config
 
         /// <summary>Code page for files that are not valid UTF-8 (default: the system ANSI code page, e.g. 949).</summary>
         public int? FallbackCodePage { get; set; }
+    }
+
+    /// <summary>
+    /// Sends each request with the tools it seems to need, and the rest when the model asks for one or gets stuck. For small
+    /// models, which pick the wrong one of many tools. Off by default: compare with 'nexacoder eval' first.
+    /// </summary>
+    public sealed class RouterOptions
+    {
+        public bool Enabled { get; set; }
+
+        /// <summary>"turn": choose for each request. "session": never take tools away again, so the server's prompt cache lasts longer.</summary>
+        public string Reroute { get; set; } = "turn";
+
+        /// <summary>Tell the model the names of the tools it was not sent, just before the request.</summary>
+        public bool ListHiddenTools { get; set; } = true;
+
+        /// <summary>Tools or groups (core, refs, edit, verify, shell, knowledge, web, mcp:server) every request gets.</summary>
+        public List<string> AlwaysOffer { get; set; } = new();
+
+        /// <summary>Tools or groups that are never sent. A call to one still runs; permissions forbid it.</summary>
+        public List<string> NeverOffer { get; set; } = new();
     }
 
     /// <summary>How the build, test and run_command tools run, and what is checked automatically.</summary>

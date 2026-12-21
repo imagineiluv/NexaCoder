@@ -12,6 +12,7 @@ using NexaCoder.Core.Build;
 using NexaCoder.Core.Config;
 using NexaCoder.Core.Llm;
 using NexaCoder.Core.Tools;
+using NexaCoder.Core.Tools.Routing;
 
 namespace NexaCoder.Core.Agent
 {
@@ -49,6 +50,8 @@ namespace NexaCoder.Core.Agent
             _store = store;
             Session = session ?? new AgentSession();
             Undo = new UndoManager(Session, context, Append);
+            _router = new ToolRouter(tools, context.Config.Agent.Router);
+            _route = new RouteState("all", Array.Empty<string>(), all: true);
         }
 
         public AgentSession Session { get; }
@@ -57,6 +60,9 @@ namespace NexaCoder.Core.Agent
         public UndoManager Undo { get; }
 
         public ToolRegistry Tools => _tools;
+
+        readonly ToolRouter _router;
+        RouteState _route;
 
         /// <summary>Finds the code a request names; what it returns goes just before the request (see RequestLocator). Null: nothing.</summary>
         public Func<string, CancellationToken, Task<string?>>? Locate { get; set; }
@@ -89,6 +95,8 @@ namespace NexaCoder.Core.Agent
             foreach (var note in _pendingNotes) Append(ChatMessage.User("[note] " + note, MessageKind.Note));
             _pendingNotes.Clear();
 
+            _route = _router.Start(input, Session);
+
             // Files named with @ go just before the request, so the request is the last thing the model reads.
             string? attachments;
             string? located;
@@ -103,6 +111,7 @@ namespace NexaCoder.Core.Agent
                 return new AgentRunResult("", 0, AgentStopReason.Cancelled);
             }
 
+            if (_router.HiddenNote(_route, Session.Mode) is { } hidden) Append(ChatMessage.User("[note] " + hidden, MessageKind.Note));
             if (attachments is not null) Append(ChatMessage.User(attachments, MessageKind.Attachment));
             if (located is not null)
             {
@@ -133,7 +142,7 @@ namespace NexaCoder.Core.Agent
                 if (cancellationToken.IsCancellationRequested) return new AgentRunResult("", step - 1, AgentStopReason.Cancelled);
                 observer.OnStepStart(step);
 
-                var tools = _tools.Definitions(Session.Mode);
+                var tools = _router.Definitions(_route, Session.Mode);
                 var system = _prompt.Build(Session.Mode, tools);
                 int fixedTokens = TokenEstimator.Estimate(system) + (Config.Llm.IsTextToolMode ? 0 : TokenEstimator.Estimate(tools));
 
@@ -242,7 +251,8 @@ namespace NexaCoder.Core.Agent
                         requireTool = true;
                         Append(reply);
                         observer.OnNotice("The model described its next step without taking it; asking it to go on.");
-                        Append(ChatMessage.User("[note] " + ContinueNote, MessageKind.Note));
+                        var added = nudges >= MaxNudges ? Widen(null, "said what it would do and stopped, twice", observer) : "";
+                        Append(ChatMessage.User("[note] " + ContinueNote + added, MessageKind.Note));
                         continue;
                     }
 
@@ -301,6 +311,7 @@ namespace NexaCoder.Core.Agent
 
                     // Send the failure back as the next user message; the model fixes it in the same turn.
                     fixRounds++;
+                    foreach (var name in new[] { "edit", "build" }) failure += Widen(_tools.Find(name), "the automatic check failed", observer);
                     Stats.Count(AgentStats.CheckFixRounds);
                     answer.Clear();
                     Append(ChatMessage.User(failure, MessageKind.Check));
@@ -372,6 +383,11 @@ namespace NexaCoder.Core.Agent
                         result = result with { Output = result.Output + "\n\n" + advice };
                     }
 
+                    var called = _tools.Find(call.Name) ?? (Config.Agent.FixToolCalls ? ToolCallFixer.Suggest(call.Name, _tools) : null);
+                    var widened = stuck.ToolKeepsFailing ? Widen(null, "a tool kept failing", observer)
+                        : blockedRepeats == 2 ? Widen(null, "the same call was repeated", observer)
+                        : called is not null ? Widen(called, "called " + called.Name, observer) : "";
+                    if (widened.Length > 0) result = result with { Output = result.Output + widened };
                     if (fix is { Notes: { Count: > 0 } }) result = result with { Output = result.Output + "\n\n[note] " + string.Join(" ", fix.Notes) };
                     Append(ChatMessage.Tool(call.Id, asSent.Name, result.Output));
                 }
@@ -541,7 +557,7 @@ namespace NexaCoder.Core.Agent
             observer.OnStepStart(step);
 
             // The same tools as before, so the prompt stays the same; a call the model makes anyway is not run.
-            var tools = _tools.Definitions(Session.Mode);
+            var tools = _router.Definitions(_route, Session.Mode);
             var system = _prompt.Build(Session.Mode, tools);
             int fixedTokens = TokenEstimator.Estimate(system) + (Config.Llm.IsTextToolMode ? 0 : TokenEstimator.Estimate(tools));
             ChatResponse response;
@@ -669,6 +685,19 @@ namespace NexaCoder.Core.Agent
                     await Task.Delay(TimeSpan.FromSeconds(delays[attempt]), cancellationToken);
                 }
             }
+        }
+
+        /// <summary>Offers a tool's group, or every tool, from the next step on; returns what to tell the model, or "".</summary>
+        string Widen(ITool? tool, string reason, IAgentObserver observer)
+        {
+            // A tool this mode blocks stays blocked, so offering it would only mislead.
+            if (tool is not null && Session.Mode == AgentMode.Plan && !tool.IsReadOnly) return "";
+            var added = _router.Widen(_route, Session.Mode, tool, reason);
+            if (added.Count == 0) return "";
+            Stats.Count(AgentStats.RouterWidened);
+            if (reason.StartsWith("called ", StringComparison.Ordinal)) Stats.Count(AgentStats.RouterHiddenCall);
+            observer.OnNotice($"Offering more tools ({reason}): {string.Join(", ", added)}.");
+            return "\n\n[note] You can now also use: " + string.Join(", ", added) + ".";
         }
 
         async Task<ToolResult> ExecuteToolAsync(ToolCall call, IAgentObserver observer, CancellationToken cancellationToken)
@@ -908,7 +937,7 @@ namespace NexaCoder.Core.Agent
             var read = mentions.Count > 0 ? _tools.Find("read") : null;
             if (read is null) return null;
 
-            var definitions = _tools.Definitions(Session.Mode);
+            var definitions = _router.Definitions(_route, Session.Mode);
             int fixedTokens = TokenEstimator.Estimate(_prompt.Build(Session.Mode, definitions)) +
                               (Config.Llm.IsTextToolMode ? 0 : TokenEstimator.Estimate(definitions));
             int room = ContextPruner.Budget(Config, fixedTokens) / 2;
