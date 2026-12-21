@@ -242,6 +242,7 @@ namespace NexaCoder.Core.Tools
 
         readonly List<ITool> _tools = new();
         readonly List<IToolProvider> _providers = new();
+        readonly HashSet<string> _hidden = new(StringComparer.OrdinalIgnoreCase);
 
         /// <summary>The built-in tools, then the providers' current tools; a provider tool never shadows a name already taken.</summary>
         public IReadOnlyList<ITool> All
@@ -263,6 +264,13 @@ namespace NexaCoder.Core.Tools
         public ToolRegistry Add(ITool tool)
         {
             _tools.Add(tool);
+            return this;
+        }
+
+        /// <summary>Tools the model is not told about. A call to one still works, when the model knows it from an older session.</summary>
+        public ToolRegistry Hide(IEnumerable<string> names)
+        {
+            _hidden.UnionWith(names);
             return this;
         }
 
@@ -296,7 +304,9 @@ namespace NexaCoder.Core.Tools
         }
 
         public IReadOnlyList<ITool> ForMode(AgentMode mode) =>
-            mode == AgentMode.Plan ? All.Where(t => t.IsReadOnly).ToList() : All;
+            mode == AgentMode.Plan || _hidden.Count > 0
+                ? All.Where(t => (mode != AgentMode.Plan || t.IsReadOnly) && !_hidden.Contains(t.Name)).ToList()
+                : All;
 
         public IReadOnlyList<ToolDefinition> Definitions(AgentMode mode) =>
             ForMode(mode).Select(t => new ToolDefinition(t.Name, t.Description, t.Parameters)).ToList();

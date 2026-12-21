@@ -27,7 +27,8 @@ namespace NexaCoder.Core.Llm
     /// </summary>
     public static class SamplingPresets
     {
-        public sealed record Preset(string Family, double? Temperature, double? TopP, int? TopK, double? RepetitionPenalty);
+        /// <param name="Thinks">The model reasons before it answers, which counts toward the output limit.</param>
+        public sealed record Preset(string Family, double? Temperature, double? TopP, int? TopK, double? RepetitionPenalty, bool Thinks = false);
 
         static readonly Regex GptOss = new(@"gpt[-_ ]?oss", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
@@ -40,10 +41,10 @@ namespace NexaCoder.Core.Llm
 
             // Qwen3: instruct (non-thinking) models 0.7 / 0.8 / 20, thinking models 0.6 / 0.95 / 20. "Do not use greedy decoding."
             (Name(@"qwen[-_ ]?3[\w.-]*instruct"), new Preset("Qwen3 instruct", 0.7, 0.8, 20, null)),
-            (Name(@"qwen[-_ ]?3|qwq"), new Preset("Qwen3 thinking", 0.6, 0.95, 20, null)),
+            (Name(@"qwen[-_ ]?3|qwq"), new Preset("Qwen3 thinking", 0.6, 0.95, 20, null, Thinks: true)),
 
             // OpenAI's gpt-oss: temperature 1.0, top_p 1.0.
-            (GptOss, new Preset("gpt-oss", 1.0, 1.0, null, null)),
+            (GptOss, new Preset("gpt-oss", 1.0, 1.0, null, null, Thinks: true)),
 
             // Mistral's Devstral model card: temperature 0.15.
             (Name(@"devstral"), new Preset("Devstral", 0.15, null, null, null)),
@@ -52,7 +53,7 @@ namespace NexaCoder.Core.Llm
             (Name(@"gemma"), new Preset("Gemma", 1.0, 0.95, 64, null)),
 
             // Gemini 3 and later: Google recommends the default (1.0); lower values can make it loop.
-            (Name(@"gemini"), new Preset("Gemini", null, null, null, null)),
+            (Name(@"gemini"), new Preset("Gemini", null, null, null, null, Thinks: true)),
         };
 
         static Regex Name(string pattern) => new(pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);

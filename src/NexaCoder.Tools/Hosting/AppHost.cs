@@ -199,6 +199,7 @@ namespace NexaCoder.Tools.Hosting
             var web = new WebTools(config);
             tools.AddProvider(web);
             if (mcp is not null) tools.AddProvider(mcp);
+            tools.Hide(ModelProfile.For(config).WithoutTools);
             var agent = new CodingAgent(llm, tools, context, promptBuilder, session, log, store);
             if (config.Agent.LocateNames) agent.Locate = new RequestLocator(context, index).LocateAsync;
 

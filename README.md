@@ -687,10 +687,13 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 - `nexacoder toolcheck`가 원인과 맞는 `toolMode`를 알려줍니다.
 - 서버의 도구 호출 옵션을 켜세요(vLLM `--enable-auto-tool-choice --tool-call-parser`, SGLang `--tool-call-parser`, llama.cpp `--jinja`). 서버를 못 바꾸면 `"toolMode": "text"`를 써 보세요.
 
+**작은 모델(14B 이하)이 규칙을 잘 따르지 않습니다**
+- 모델 이름에 크기가 있으면(`qwen3-8b`) 짧은 규칙 8줄과 예시, 더 적은 도구를 쓰는 작은 모델 프로필이 자동으로 켜집니다. 이름에 크기가 없으면 `"agent": { "profile": "small" }`로 켜고, `"full"`로 끕니다. `nexacoder ping`이 지금 프로필을 보여 줍니다.
+
 **컨텍스트 길이 오류가 납니다**: `llm.contextWindow`를 서버 값과 같게 맞추세요(llama-server `-c`, Ollama `OLLAMA_CONTEXT_LENGTH`, vLLM `--max-model-len`, SGLang `--context-length`).
 
 **답이 안 나오거나 중간에 끊깁니다**
-- 모델이 답 없이 끝나면(생각만 하고 끝나거나 빈 답) NexaCoder가 답을 다시 요청합니다. 생각하다 출력 한도(`llm.maxOutputTokens`, 기본 4096)를 다 쓴 경우에는 한도를 두 배로 늘려 다시 묻고, 답이 한도에서 끊기면 이어서 쓰게 합니다. 한 요청에 두 번까지입니다.
+- 모델이 답 없이 끝나면(생각만 하고 끝나거나 빈 답) NexaCoder가 답을 다시 요청합니다. 생각하다 출력 한도(`llm.maxOutputTokens`, 기본 4096, 생각하는 모델은 8192)를 다 쓴 경우에는 한도를 두 배로 늘려 다시 묻고, 답이 한도에서 끊기면 이어서 쓰게 합니다. 한 요청에 두 번까지입니다.
 - 그래도 `The model ended without an answer` 경고가 나오면, 생각이 긴 모델(gpt-oss 등)은 `llm.maxOutputTokens`를 8192~16384로 올리거나 `"reasoningEffort": "low"`로 생각을 줄이세요(`reasoning_effort`로 보냅니다). 대화에는 `contextWindow`에서 출력 한도를 뺀 만큼만 쓰입니다.
 - 단계 한도(`agent.maxSteps`, 기본 40)에 닿거나 같은 호출을 반복해 멈추면, 도구 없이 한 번 더 물어 한 일과 남은 일을 정리하게 합니다. 이어서 시키려면 `-c`로 같은 세션을 엽니다.
 

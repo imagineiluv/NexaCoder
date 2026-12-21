@@ -315,6 +315,12 @@ namespace NexaCoder.Core.Config
     {
         public int MaxSteps { get; set; } = 40;
 
+        /// <summary>
+        /// "small": short rules with an example and fewer tools, for models of about 14B or less. "full": everything.
+        /// "auto" (default): by the size in the model's name ("qwen3-8b"); a name without one gets "full".
+        /// </summary>
+        public string Profile { get; set; } = "auto";
+
         /// <summary>"warn": apply the edit and report new C# syntax errors. "reject": refuse such edits. "off".</summary>
         public string SyntaxCheck { get; set; } = "warn";
 
