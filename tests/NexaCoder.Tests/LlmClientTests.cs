@@ -435,6 +435,16 @@ namespace NexaCoder.Tests
             Assert.Equal(new[] { "required", null, null }, handler.RequestBodies.Select(b => (string?)JsonNode.Parse(b)!["tool_choice"]));
         }
 
+        [Fact]
+        public async Task Cached_prompt_tokens_are_read_when_the_server_gives_them()
+        {
+            const string body = "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":5,\"prompt_tokens_details\":{\"cached_tokens\":64}}}\n\n" +
+                "data: [DONE]\n\n";
+            using var client = new OpenAiChatClient(new LlmOptions(), new FakeHttpHandler(body));
+            var response = await client.CompleteAsync(new ChatRequest { Messages = new[] { ChatMessage.User("go") } }, null, CancellationToken.None);
+            Assert.Equal(new TokenUsage(100, 5, 64), response.Usage);
+        }
+
         [Theory]
         [InlineData("qwen3-8b", null, null, false)]
         [InlineData("qwen3-8b", "high", "low", false)]

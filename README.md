@@ -645,7 +645,9 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `review.asked`, `review.continued` | 끝내기 전에 바꾼 내용을 다시 보게 함, 그 결과 모델이 작업을 더 함 |
 | `context.pruned`, `context.summarized`, `context.dropped` | 오래된 도구 결과 비우기, 대화 요약, 오래된 턴 버리기 |
 
-**기본 작업**: 모두 `evals/repos/shop`(.NET Framework 4.8, C# 9, 예전 형식 csproj, xUnit)에서 시작합니다.
+**도구 라우터 비교**: `agent.router.enabled`를 켜고 끈 보고서 두 개를 `eval --repeat 3`으로 만들어 `eval --compare`로 견줍니다. 보고서의 `route`에 고른 묶음과 넓힌 이유, `cachedPromptTokens`(서버가 알려 줄 때)와 `firstStepSeconds`에 프롬프트 캐시 영향이 나옵니다.
+
+**기본 작업**: `run-program` 말고는 `evals/repos/shop`(.NET Framework 4.8, C# 9, 예전 형식 csproj, xUnit)에서 시작합니다.
 
 | 분야 | 작업 | 보는 것 |
 |---|---|---|
@@ -654,7 +656,8 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | feature | feature-discount, feature-low-stock, feature-cancel-order | 요구사항대로 구현하기, 경계값 |
 | refactor | refactor-rename, refactor-move-class | 호출하는 곳까지 이름 바꾸기, 새 파일을 csproj에 추가하기 |
 | constraints | constraints-shipping | C# 9(VS 2019)와 예전 형식 csproj 안에서 새 클래스 만들기 |
-| understand | understand-grade | 코드를 고치지 않고 질문에 답하기 |
+| understand | understand-grade, understand-callers-en | 코드를 고치지 않고 질문에 답하기(한국어, 영어) |
+| run | run-program | 콘솔 프로그램을 빌드하고 실행해 출력을 답하기(자체 저장소 사용) |
 | tests | tests-customer | 경계값 테스트 쓰기. 일부러 망가뜨린 코드(뮤턴트)에서 실패해야 통과 |
 
 **작업 만들기**: `evals/tasks/<이름>/task.json` (주석 사용 가능)

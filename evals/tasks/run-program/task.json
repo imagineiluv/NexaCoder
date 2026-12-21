@@ -1,0 +1,10 @@
+{
+  // The answer comes only from building and running the program: the model cannot work it out by reading.
+  "category": "run",
+  "prompt": "src/Checksum의 콘솔 프로그램을 빌드하고 실행해서, 출력되는 체크섬 값을 알려 주세요. 코드는 고치지 마세요.",
+  "checks": [
+    { "type": "changedFiles", "allow": [] },
+    { "type": "responseMatches", "pattern": "2[,.]?518[,.]?809" }
+  ],
+  "referenceAnswer": "프로그램을 빌드하고 실행하면 checksum: 2518809가 출력됩니다."
+}

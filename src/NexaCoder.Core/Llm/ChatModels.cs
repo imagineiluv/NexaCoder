@@ -23,7 +23,8 @@ namespace NexaCoder.Core.Llm
 
     public sealed record ToolDefinition(string Name, string Description, JsonObject Parameters);
 
-    public sealed record TokenUsage(int PromptTokens, int CompletionTokens)
+    /// <param name="CachedPromptTokens">Prompt tokens the server took from its cache; null when it does not say.</param>
+    public sealed record TokenUsage(int PromptTokens, int CompletionTokens, int? CachedPromptTokens = null)
     {
         public int Total => PromptTokens + CompletionTokens;
     }

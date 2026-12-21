@@ -44,6 +44,8 @@ namespace NexaCoder.Tests
         [InlineData("고객 등급(Grade)은 언제, 어디서 바뀌나요? 그 메서드가 어디서 호출되는지 알려 주세요. 코드는 고치지 마세요.", "ask", AskGroups)]
         // Others.
         [InlineData("Where is Grade set, and who calls it? Do not change any code.", "ask", AskGroups)]
+        [InlineData("Which method of OrderService takes products out of stock, and in which file is it? What does it check first, and which method does it call once the stock is reduced? Do not change any code.", "ask", AskGroups)]
+        [InlineData("src/Checksum의 콘솔 프로그램을 빌드하고 실행해서, 출력되는 체크섬 값을 알려 주세요. 코드는 고치지 마세요.", "run", "core refs shell verify")]
         [InlineData("explain OrderService without changing it", "ask", AskGroups)]
         [InlineData("프로그램을 실행해서 결과를 알려 줘", "run", RunGroups)]
         [InlineData("테스트 돌려 줘. 실패하면 알려 줘.", "run", RunGroups)]
@@ -119,6 +121,9 @@ namespace NexaCoder.Tests
             Assert.Equal(AskTools, Sent(llm, 2));
             Assert.Equal(AllTools, Sent(llm, 3));
             Assert.Equal("a tool kept failing", Assert.Single(agent.Session.LastRoute!.Widened));
+            Assert.Equal(
+                "{\"kind\":\"ask\",\"start\":[\"core\",\"knowledge\",\"refs\"],\"end\":[\"all\"],\"widened\":[\"a tool kept failing\"]}",
+                NexaCoder.Cli.EvalRunner.DescribeRoute(agent)!.ToJsonString());
         }
 
         [Fact]
