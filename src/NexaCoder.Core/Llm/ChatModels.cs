@@ -128,6 +128,9 @@ namespace NexaCoder.Core.Llm
         /// <summary>The answer or the tool calls were found in the reasoning; the reply itself was empty.</summary>
         public bool FromReasoning { get; init; }
         public string? FinishReason { get; init; }
+
+        /// <summary>Only for a reply without text and tool calls: the request's settings and what the server sent, to find out why.</summary>
+        public string? RawExchange { get; init; }
         public TokenUsage? Usage { get; init; }
     }
 

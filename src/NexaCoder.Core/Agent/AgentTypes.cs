@@ -110,6 +110,23 @@ namespace NexaCoder.Core.Agent
 
         public string FilePath => _path;
 
+        /// <summary>Where <see cref="WriteEmptyReply"/> writes: next to the transcript.</summary>
+        public string EmptyRepliesPath => Path.ChangeExtension(_path, ".empty-replies.log");
+
+        /// <summary>Keeps what the server sent for a reply without an answer. False when it could not be written.</summary>
+        public bool WriteEmptyReply(string exchange)
+        {
+            try
+            {
+                lock (_gate) File.AppendAllText(EmptyRepliesPath, "=== " + DateTimeOffset.Now.ToString("O") + "\n" + exchange.TrimEnd() + "\n\n");
+                return true;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return false;
+            }
+        }
+
         public void Write(ChatMessage m)
         {
             var o = new JsonObject

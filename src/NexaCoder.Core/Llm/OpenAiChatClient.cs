@@ -188,13 +188,14 @@ namespace NexaCoder.Core.Llm
                         throw new LlmException($"HTTP {(int)resp.StatusCode}: {ExtractError(error)}", (int)resp.StatusCode);
                     }
 
-                    var acc = new ResponseAccumulator(observer);
+                    var acc = new ResponseAccumulator(observer, body);
                     using var stream = await resp.Content.ReadAsStreamAsync();
                     if (resp.Content.Headers.ContentType?.MediaType == "application/json")
                     {
                         // The server ignored "stream": true.
                         using var reader = new StreamReader(stream, Encoding.UTF8);
                         var json = await reader.ReadToEndAsync();
+                        acc.AddRaw(json);
                         Dispatch(json, acc);
                     }
                     else
@@ -234,6 +235,7 @@ namespace NexaCoder.Core.Llm
                 if (line is null) return;
                 idle.CancelAfter(idleSpan);
                 if (line.Length == 0 || line[0] == ':') continue;
+                acc.AddRaw(line);
 
                 if (line.StartsWith("data:", StringComparison.Ordinal))
                 {
@@ -512,9 +514,46 @@ namespace NexaCoder.Core.Llm
 
         sealed class ResponseAccumulator
         {
-            readonly IStreamObserver _observer;
+            // The start and the end of a long reply tell the most: the first fields, and how it stopped.
+            const int MaxRawPart = 30_000;
 
-            public ResponseAccumulator(IStreamObserver observer) => _observer = observer;
+            readonly IStreamObserver _observer;
+            readonly JsonObject _request;
+            readonly StringBuilder _rawStart = new();
+            readonly StringBuilder _rawEnd = new();
+            bool _rawCut;
+
+            public ResponseAccumulator(IStreamObserver observer, JsonObject request)
+            {
+                _observer = observer;
+                _request = request;
+            }
+
+            public void AddRaw(string line)
+            {
+                if (_rawEnd.Length == 0 && _rawStart.Length + line.Length < MaxRawPart)
+                {
+                    _rawStart.Append(line).Append('\n');
+                    return;
+                }
+
+                _rawEnd.Append(line).Append('\n');
+                if (_rawEnd.Length <= MaxRawPart * 2) return;
+                _rawEnd.Remove(0, _rawEnd.Length - MaxRawPart);
+                _rawCut = true;
+            }
+
+            /// <summary>The request without its messages and tool descriptions, then the reply as it came.</summary>
+            string RawExchange()
+            {
+                var settings = new JsonObject();
+                foreach (var (key, value) in _request)
+                {
+                    settings[key] = key is "messages" or "tools" ? $"({(value as JsonArray)?.Count ?? 0} left out)" : value?.DeepClone();
+                }
+
+                return "REQUEST " + settings.ToJsonString() + "\nREPLY\n" + _rawStart + (_rawCut ? "...[middle left out]...\n" : "") + _rawEnd;
+            }
 
             readonly ThinkFilter _think = new();
             readonly StringBuilder _content = new();
@@ -722,6 +761,7 @@ namespace NexaCoder.Core.Llm
 
                 return new ChatResponse
                 {
+                    RawExchange = calls.Count == 0 && content.Length == 0 ? RawExchange() : null,
                     FromReasoning = recovered,
                     Content = content,
                     RawContent = raw,

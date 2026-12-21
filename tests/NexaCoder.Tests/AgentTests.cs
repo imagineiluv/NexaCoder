@@ -332,6 +332,29 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public async Task When_no_answer_comes_the_last_thoughts_are_shown_and_the_reply_is_logged()
+        {
+            using var repo = new TempRepo();
+            var context = repo.Context();
+            var log = new TranscriptLog(System.IO.Path.Combine(repo.Root, "log", "s1.jsonl"));
+            var llm = new ScriptedLlm()
+                .Then(new ChatResponse { Content = "", Reasoning = "first", RawExchange = "REPLY one" })
+                .Then(new ChatResponse { Content = "", Reasoning = new string('x', 2000) + "\nThe bug is in Parse." + new string('.', 400) })
+                .Then(new ChatResponse { Content = "", RawExchange = "REPLY three" });
+            var agent = new CodingAgent(llm, new ToolRegistry(), context, new SystemPromptBuilder(repo.Root, context.Config, ""), log: log);
+            var observer = new Notices();
+
+            var result = await agent.RunAsync("where is the bug?", observer, CancellationToken.None);
+
+            Assert.Equal("[No answer. The end of the model's thoughts:]\n...The bug is in Parse." + new string('.', 400), result.FinalText);
+            Assert.Equal(result.FinalText, agent.Session.History.Last().Content);
+            Assert.Contains(observer.Messages, m => m.Contains("s1.empty-replies.log"));
+            var written = System.IO.File.ReadAllText(log.EmptyRepliesPath);
+            Assert.Contains("REPLY one", written);
+            Assert.Contains("REPLY three", written);
+        }
+
+        [Fact]
         public async Task The_step_limit_ends_with_a_summary_and_runs_no_more_tools()
         {
             using var repo = new TempRepo();
