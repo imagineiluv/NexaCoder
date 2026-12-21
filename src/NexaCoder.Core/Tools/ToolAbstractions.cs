@@ -11,6 +11,7 @@ using NexaCoder.Core.Config;
 using NexaCoder.Core.Files;
 using NexaCoder.Core.Llm;
 using NexaCoder.Core.Permissions;
+using NexaCoder.Core.Tools.Routing;
 
 namespace NexaCoder.Core.Tools
 {
@@ -304,9 +305,18 @@ namespace NexaCoder.Core.Tools
         }
 
         public IReadOnlyList<ITool> ForMode(AgentMode mode) =>
-            mode == AgentMode.Plan || _hidden.Count > 0
-                ? All.Where(t => (mode != AgentMode.Plan || t.IsReadOnly) && !_hidden.Contains(t.Name)).ToList()
-                : All;
+            ToolGroups.Sort(All.Where(t => (mode != AgentMode.Plan || t.IsReadOnly) && !_hidden.Contains(t.Name)));
+
+        /// <summary>Every name a call may use, also of tools that are not offered: the tools' names and their aliases.</summary>
+        public IReadOnlyCollection<string> KnownNames
+        {
+            get
+            {
+                var names = new HashSet<string>(All.Select(t => t.Name), StringComparer.OrdinalIgnoreCase);
+                foreach (var alias in Aliases.Where(a => names.Contains(a.Value)).Select(a => a.Key).ToList()) names.Add(alias);
+                return names;
+            }
+        }
 
         public IReadOnlyList<ToolDefinition> Definitions(AgentMode mode) =>
             ForMode(mode).Select(t => new ToolDefinition(t.Name, t.Description, t.Parameters)).ToList();

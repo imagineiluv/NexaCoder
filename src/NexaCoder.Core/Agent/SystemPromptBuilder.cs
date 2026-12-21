@@ -70,7 +70,7 @@ Investigate the code, then reply with a concrete plan: the files and symbols to 
         readonly NexaConfig _config;
         readonly string _projectContext;
         readonly ProjectInstructions? _instructions;
-        readonly Dictionary<AgentMode, string> _cache = new();
+        readonly Dictionary<string, string> _cache = new();
         readonly Task<string>? _toolchain;
         readonly Task<string>? _typeMap;
         string _instructionsText = "";
@@ -99,7 +99,9 @@ Investigate the code, then reply with a concrete plan: the files and symbols to 
                 _instructionsText = instructions;
             }
 
-            if (_cache.TryGetValue(mode, out var cached)) return cached;
+            // In text mode the tools are part of the prompt.
+            var key = mode + (_config.Llm.IsTextToolMode ? "\n" + string.Join("\n", tools.Select(t => t.Name)) : "");
+            if (_cache.TryGetValue(key, out var cached)) return cached;
             var sb = new StringBuilder(ModelProfile.For(_config).ShortRules ? ShortCore : Core);
             sb.Append("\n\n# Environment\n");
             sb.Append("Repository root: ").Append(_root.Replace('\\', '/')).Append('\n');
@@ -123,7 +125,7 @@ Investigate the code, then reply with a concrete plan: the files and symbols to 
                 if (section.Length > 0) sb.Append(sb[sb.Length - 1] == '\n' ? "\n" : "\n\n").Append(section);
             }
 
-            return _cache[mode] = sb.ToString();
+            return _cache[key] = sb.ToString();
         }
 
         /// <summary>

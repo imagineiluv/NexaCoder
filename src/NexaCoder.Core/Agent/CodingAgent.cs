@@ -653,7 +653,7 @@ namespace NexaCoder.Core.Agent
                 int estimated = fixedTokens + TokenEstimator.Estimate(Session.History);
                 try
                 {
-                    var response = await _llm.CompleteAsync(new ChatRequest { Messages = messages, Tools = tools, MaxTokens = maxTokens, RequireTool = requireTool, ThinkLess = thinkLess }, observer, cancellationToken);
+                    var response = await _llm.CompleteAsync(new ChatRequest { Messages = messages, Tools = tools, KnownToolNames = _tools.KnownNames, MaxTokens = maxTokens, RequireTool = requireTool, ThinkLess = thinkLess }, observer, cancellationToken);
                     if (response.Usage is { PromptTokens: > 0 } usage)
                     {
                         Session.AddUsage(usage);

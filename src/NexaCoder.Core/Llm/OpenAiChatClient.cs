@@ -204,7 +204,7 @@ namespace NexaCoder.Core.Llm
                     }
 
                     bool thinkingOff = body["chat_template_kwargs"]?["enable_thinking"] is JsonValue on && on.TryGetValue<bool>(out var thinks) && !thinks;
-                    return acc.Build(request.Tools, thinkingOff);
+                    return acc.Build(request.Tools.Count == 0 ? Array.Empty<string>() : request.KnownToolNames ?? request.Tools.Select(t => t.Name).ToList(), thinkingOff);
                 }
                 catch (Exception ex) when (idle.IsCancellationRequested && ex is not LlmException && ex is not OperationCanceledException)
                 {
@@ -702,8 +702,9 @@ namespace NexaCoder.Core.Llm
                 if (s.Length > keep) _observer.OnTextDelta(s.Substring(0, (s.Length - keep)));
             }
 
+            /// <param name="toolNames">The tools a call written as text may name; empty when none may be called.</param>
             /// <param name="thinkingOff">The request told the model not to think (chat_template_kwargs.enable_thinking false).</param>
-            public ChatResponse Build(IReadOnlyList<ToolDefinition> tools, bool thinkingOff)
+            public ChatResponse Build(IReadOnlyCollection<string> toolNames, bool thinkingOff)
             {
                 Emit(_think.Flush());
                 if (!_muted && _held.Length > 0) _observer.OnTextDelta(_held);
@@ -725,9 +726,9 @@ namespace NexaCoder.Core.Llm
                 }
 
                 bool fromText = false;
-                if (calls.Count == 0 && tools.Count > 0)
+                if (calls.Count == 0 && toolNames.Count > 0)
                 {
-                    var (rest, parsed) = TextToolCallParser.Parse(content, tools.Select(t => t.Name).ToList());
+                    var (rest, parsed) = TextToolCallParser.Parse(content, toolNames);
                     if (parsed.Count > 0)
                     {
                         raw = content;
@@ -741,9 +742,9 @@ namespace NexaCoder.Core.Llm
                 if (calls.Count == 0 && content.Length == 0 && reasoning.Trim().Length > 0)
                 {
                     // Nothing but reasoning: the call or the answer may be in there.
-                    if (tools.Count > 0)
+                    if (toolNames.Count > 0)
                     {
-                        var found = ReasoningRecovery.Calls(reasoning, tools.Select(t => t.Name).ToList());
+                        var found = ReasoningRecovery.Calls(reasoning, toolNames);
                         if (found.Calls.Count > 0)
                         {
                             (calls, raw, reasoning) = found;
