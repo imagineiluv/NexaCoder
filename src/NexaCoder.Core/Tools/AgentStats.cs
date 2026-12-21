@@ -49,6 +49,10 @@ namespace NexaCoder.Core.Tools
         /// <summary>The router offered more tools while a request ran; the model called a tool it had not been offered.</summary>
         public const string RouterWidened = "router.widened";
         public const string RouterHiddenCall = "router.hiddenCall";
+
+        /// <summary>Steps all subagents took, and those that stopped at a limit; "subagent.explore" and so on count the calls.</summary>
+        public const string SubagentSteps = "subagent.steps";
+        public const string SubagentUnfinished = "subagent.unfinished";
         public const string ReviewAsked = "review.asked";
 
         /// <summary>The model went on working after the review instead of confirming.</summary>
@@ -60,12 +64,12 @@ namespace NexaCoder.Core.Tools
         readonly object _lock = new();
         readonly SortedDictionary<string, int> _counts = new(StringComparer.Ordinal);
 
-        public void Count(string name)
+        public void Count(string name, int by = 1)
         {
             lock (_lock)
             {
                 _counts.TryGetValue(name, out var n);
-                _counts[name] = n + 1;
+                _counts[name] = n + by;
             }
         }
 

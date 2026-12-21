@@ -594,6 +594,18 @@ MSBuildWorkspace(Roslyn의 MSBuild 연동)는 쓰지 않았습니다. 별도 빌
 - 예전 HTTP+SSE 전송(GET `/sse`로 연결하는 2024-11-05 방식)과 OAuth 로그인은 지원하지 않습니다. 토큰은 `headers`로 넘기세요.
 - MCP 도구가 바꾼 파일이나 외부 상태는 `/undo`로 되돌리지 못합니다.
 
+## 서브에이전트 (선택)
+파일을 여러 개 뒤지는 조사나 바꾼 내용의 검토를 모델이 `subagent` 도구로 다른 에이전트에게 맡깁니다. 서브에이전트는 자기 대화에서 일하고 짧은 보고(`path:line` 포함)만 돌려주므로, 읽은 파일이 원래 대화의 컨텍스트를 채우지 않습니다. 기본은 꺼짐입니다.
+```jsonc
+{ "agent": { "subagent": { "enabled": true } } }
+```
+- 종류는 `explore`(찾고 읽기)와 `review`(빌드와 테스트도)입니다. 둘 다 파일을 고치지 못하고 `run_command`, 웹, MCP 도구도 없습니다. 14B 이하 모델은 `explore`만, 요청마다 2번까지 씁니다.
+- 한 번에 하나만 실행되고, 서브에이전트가 다시 서브에이전트를 부를 수는 없습니다.
+- 권한 규칙과 "항상 허용"은 함께 쓰고, 물을 때는 제목 앞에 `[subagent explore]`가 붙습니다.
+- 서브에이전트가 읽은 파일을 고치려면 원래 에이전트가 다시 읽어야 합니다.
+- 대화는 `.nexacoder/sessions/<id>.sub-<번호>.jsonl`에 기록만 하고, 토큰은 세션 합계에 더합니다.
+- 한도는 `nexacoder.example.json`의 `agent.subagent`에 있습니다.
+
 ## 모델 평가 (eval)
 `nexacoder eval`은 설정된 모델에게 `evals/tasks`의 작업을 맡기고, 결과를 빌드와 테스트로 채점해 0~100점을 보여줍니다. 사내 서버의 모델, 양자화, 설정(`toolMode`, `contextWindow` 등)을 비교할 때 쓰세요. 배포 폴더(`dist`)에도 작업이 들어 있어서, 서버만 설정하면 어느 폴더에서든 `nexacoder eval`만 실행하면 됩니다.
 
@@ -642,6 +654,7 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `calls.nameFixed`, `calls.argumentsFixed`, `calls.unknownArgument` | 조금 틀린 도구 이름·인자 이름을 고쳐서 실행함, 도구에 없는 인자를 보냄 |
 | `answer.fromReasoning` | 답이나 도구 호출이 생각 안에만 있어서 거기서 꺼내 씀 |
 | `router.widened`, `router.hiddenCall` | 라우터가 도구를 더 보여 줌, 그중 모델이 숨긴 도구를 부른 경우 |
+| `subagent.explore`, `subagent.review`, `subagent.steps`, `subagent.unfinished` | 서브에이전트를 부른 횟수(종류별), 그 단계 수의 합, 한도에 걸려 끝내지 못한 횟수 |
 | `request.located` | 요청에 나온 코드 이름을 찾아 위치를 알려 줌 |
 | `review.asked`, `review.continued` | 끝내기 전에 바꾼 내용을 다시 보게 함, 그 결과 모델이 작업을 더 함 |
 | `context.pruned`, `context.summarized`, `context.dropped` | 오래된 도구 결과 비우기, 대화 요약, 오래된 턴 버리기 |

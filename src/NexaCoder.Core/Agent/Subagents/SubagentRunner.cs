@@ -1,0 +1,125 @@
+﻿using System;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using NexaCoder.Core.Files;
+using NexaCoder.Core.Llm;
+using NexaCoder.Core.Tools;
+
+namespace NexaCoder.Core.Agent.Subagents
+{
+    /// <summary>
+    /// Runs one subagent and turns its last answer into a tool result. It shares the parent's permissions, backups, build
+    /// state and counters; the conversation, the tools and the record of what was read are its own.
+    /// </summary>
+    public sealed class SubagentRunner
+    {
+        readonly ILlmClient _llm;
+        readonly ToolRegistry _tools;
+        readonly SystemPromptBuilder _prompt;
+        readonly AgentSession _parent;
+        readonly Func<TranscriptLog?>? _newLog;
+
+        /// <param name="tools">The parent's tools, from which each kind takes its own.</param>
+        /// <param name="newLog">Where the next subagent's conversation is written; it is not saved in any other way.</param>
+        public SubagentRunner(ILlmClient llm, ToolRegistry tools, SystemPromptBuilder prompt, AgentSession parent, Func<TranscriptLog?>? newLog = null)
+        {
+            _llm = llm;
+            _tools = tools;
+            _prompt = prompt;
+            _parent = parent;
+            _newLog = newLog;
+        }
+
+        public async Task<ToolResult> RunAsync(SubagentKind kind, string task, string? paths, ToolContext context, IAgentObserver observer, CancellationToken cancellationToken)
+        {
+            var options = context.Config.Agent.Subagent;
+            var childContext = new ToolContext
+            {
+                Root = context.Root,
+                Config = context.Config,
+                Permissions = context.Permissions,
+                Backups = context.Backups,
+                Walker = context.Walker,
+                Verification = context.Verification,
+                Stats = context.Stats,
+
+                // Its own: the parent has not seen what the subagent read, so it must still read a file before it edits it.
+                Tracker = new FileTracker(),
+            };
+            var session = new AgentSession { Mode = _parent.Mode };
+            int maxSteps = kind.MaxSteps(options);
+            var tools = kind.Tools(_tools).Hide(ModelProfile.For(context.Config).WithoutTools);
+            var child = new CodingAgent(_llm, tools, childContext, _prompt.ForSubagent(kind.Rules), session, _newLog?.Invoke(), childSteps: maxSteps);
+            var progress = new Progress($"[subagent {kind.Name}] ", _parent, observer);
+            context.Stats.Count("subagent." + kind.Name);
+
+            AgentRunResult run;
+            using (var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+            {
+                if (options.TimeoutSeconds > 0) limit.CancelAfter(TimeSpan.FromSeconds(options.TimeoutSeconds));
+
+                // Only for this call: the value does not flow back to the caller.
+                context.Permissions.Asker = "subagent " + kind.Name;
+                var request = paths is null || paths.Trim().Length == 0 ? task : $"{task}\n\nLook here first: {paths.Trim()}";
+                run = await child.RunChildAsync(request, progress, limit.Token);
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            context.Stats.Count(AgentStats.SubagentSteps, run.Steps);
+            if (run.Reason == AgentStopReason.Error) return ToolResult.Error($"The subagent stopped after {run.Steps} step(s): {run.FinalText}");
+
+            var unfinished = run.Reason switch
+            {
+                AgentStopReason.Completed => null,
+                AgentStopReason.Cancelled => $"it ran out of time ({options.TimeoutSeconds} s)",
+                AgentStopReason.MaxSteps => $"it reached its limit of {maxSteps} steps",
+                _ => "it kept repeating the same call",
+            };
+            if (unfinished is not null) context.Stats.Count(AgentStats.SubagentUnfinished);
+
+            var report = run.FinalText.Trim();
+            if (report.Length == 0) report = session.History.LastOrDefault(m => m.Role == Roles.Assistant && !string.IsNullOrWhiteSpace(m.Content))?.Content?.Trim() ?? "";
+            var errors = progress.Errors == 0 ? "" : $", {progress.Errors} failed tool call{(progress.Errors == 1 ? "" : "s")}";
+            var head = $"[subagent {kind.Name}: {run.Steps} step{(run.Steps == 1 ? "" : "s")}{errors}]";
+            if (unfinished is not null) head += $"\nNot finished: {unfinished}. What it has so far:";
+            if (report.Length == 0) return ToolResult.Error($"{head}\nThe subagent gave no report. Do this part yourself.");
+            return ToolResult.Ok(head + "\n" + Cut(report, Math.Max(500, options.MaxResultChars)));
+        }
+
+        static string Cut(string report, int max)
+        {
+            if (report.Length <= max) return report;
+            int end = report.LastIndexOf('\n', max);
+            return report.Substring(0, end > max / 2 ? end : max) + $"\n...[report cut at {max} characters (agent.subagent.maxResultChars)]";
+        }
+
+        /// <summary>Shows the subagent's calls to the user as notices, and adds its tokens to the parent's totals.</summary>
+        sealed class Progress : NullAgentObserver
+        {
+            readonly string _prefix;
+            readonly AgentSession _parent;
+            readonly IAgentObserver _observer;
+
+            public Progress(string prefix, AgentSession parent, IAgentObserver observer)
+            {
+                _prefix = prefix;
+                _parent = parent;
+                _observer = observer;
+            }
+
+            public int Errors { get; private set; }
+
+            public override void OnToolCall(ToolCall call, string summary) => _observer.OnNotice(_prefix + summary);
+
+            public override void OnToolResult(ToolCall call, ToolResult result)
+            {
+                if (result.IsError) Errors++;
+            }
+
+            public override void OnNotice(string message) => _observer.OnNotice(_prefix + message);
+
+            public override void OnUsage(TokenUsage usage) => _parent.AddSubagentUsage(usage);
+        }
+    }
+}

@@ -18,12 +18,15 @@ namespace NexaCoder.Core.Tools.Routing
         public const string Shell = "shell";
         public const string Knowledge = "knowledge";
         public const string Web = "web";
+
+        /// <summary>The subagent tool: there only when it is turned on, and then offered with every request.</summary>
+        public const string Delegate = "delegate";
         public const string McpPrefix = "mcp:";
 
         /// <summary>Tools of a provider that is not known here.</summary>
         public const string Other = "other";
 
-        static readonly string[] Order = { Core, Refs, Edit, Verify, Shell, Knowledge, Web };
+        static readonly string[] Order = { Core, Refs, Edit, Verify, Shell, Knowledge, Web, Delegate };
 
         static readonly Dictionary<string, string> Groups = new(StringComparer.OrdinalIgnoreCase)
         {
@@ -34,6 +37,7 @@ namespace NexaCoder.Core.Tools.Routing
             ["run_command"] = Shell,
             ["wiki_search"] = Knowledge, ["wiki_read"] = Knowledge, ["remember"] = Knowledge,
             ["web_fetch"] = Web, ["web_search"] = Web,
+            ["subagent"] = Delegate,
         };
 
         public static string Of(ITool tool) =>

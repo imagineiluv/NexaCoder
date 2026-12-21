@@ -63,6 +63,16 @@
       "alwaysOffer": [],            // tools or groups: core, refs, edit, verify, shell, knowledge, web, mcp:<server>
       "neverOffer": []              // not sent, but a call still runs (use permissions to forbid one)
     },
+    // The subagent tool: the model hands a wide search or a review to a second agent, which returns a short report, so what it
+    // read does not fill this conversation. Compare with 'nexacoder eval' before you turn it on.
+    "subagent": {
+      "enabled": false,
+      "kinds": ["explore", "review"], // explore: search and read; review: also build and test. Models of 14B or less only get explore
+      "maxSteps": { "explore": 15, "review": 20 },
+      "maxPerTurn": 4,              // per request (at most 2 with a small model)
+      "maxResultChars": 6000,       // longer reports are cut
+      "timeoutSeconds": 300         // for one subagent (0: no limit)
+    },
     "fixToolCalls": true,           // run calls whose tool or argument names are a little off ("file_path" for "path") and tell the model;
                                     // tools that change something never run on a guessed name
     "locateNames": true,            // tell the model where the types, members and files named in a request are (at most 800 tokens)

@@ -79,7 +79,8 @@ namespace NexaCoder.Core.Tools.Routing
         bool Offers(RouteState state, ITool tool)
         {
             if (Listed(_options.NeverOffer, tool)) return false;
-            return state.All || state.Groups.Contains(ToolGroups.Of(tool)) || Listed(_options.AlwaysOffer, tool);
+            var group = ToolGroups.Of(tool);
+            return state.All || group == ToolGroups.Delegate || state.Groups.Contains(group) || Listed(_options.AlwaysOffer, tool);
         }
 
         static bool Listed(IEnumerable<string> names, ITool tool) =>

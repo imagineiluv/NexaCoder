@@ -1,0 +1,249 @@
+﻿using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using NexaCoder.Core.Agent;
+using NexaCoder.Core.Agent.Subagents;
+using NexaCoder.Core.Config;
+using NexaCoder.Core.Llm;
+using NexaCoder.Core.Permissions;
+using NexaCoder.Core.Tools;
+using NexaCoder.Tools;
+using Xunit;
+
+namespace NexaCoder.Tests
+{
+    public class SubagentTests
+    {
+        sealed class Notices : NullAgentObserver
+        {
+            public List<string> Texts { get; } = new();
+            public override void OnNotice(string message) => Texts.Add(message);
+        }
+
+        static NexaConfig Config(Action<SubagentOptions>? set = null)
+        {
+            var config = new NexaConfig();
+            config.Agent.Subagent.Enabled = true;
+            config.Agent.SelfReview = false;
+            config.Build.Verify = "off";
+            set?.Invoke(config.Agent.Subagent);
+            return config;
+        }
+
+        static (CodingAgent Agent, ToolContext Context) Create(TempRepo repo, ILlmClient llm, NexaConfig config, IApprovalPrompt? prompt = null)
+        {
+            var context = repo.Context(prompt is null, prompt, config);
+            var session = new AgentSession();
+            var tools = StandardTools.Create().Add(new TodoWriteTool(session));
+            var builder = new SystemPromptBuilder(repo.Root, config, "");
+            tools.Add(new SubagentTool(new SubagentRunner(llm, tools, builder, session), session, config));
+            return (new CodingAgent(llm, tools, context, builder, session), context);
+        }
+
+        static string LastResult(ScriptedLlm llm, int request) => llm.Requests[request].Messages.Last(m => m.Role == Roles.Tool).Content!;
+
+        static string[] Names(ScriptedLlm llm, int request) => llm.Requests[request].Tools.Select(t => t.Name).ToArray();
+
+        [Fact]
+        public async Task Only_the_report_comes_back()
+        {
+            using var repo = new TempRepo();
+            repo.Write("a.txt", "secret of the file\n");
+            var llm = new ScriptedLlm()
+                .ThenCall("subagent", new { task = "What is in a.txt?", paths = "a.txt" })
+                .ThenCall("read", new { path = "a.txt" })
+                .ThenCall("read", new { path = "missing.txt" })
+                .Then(new ChatResponse { Content = "It holds a note (a.txt:1).", Usage = new TokenUsage(100, 10) })
+                .ThenAnswer("done");
+            var (agent, context) = Create(repo, llm, Config());
+            var notices = new Notices();
+
+            var run = await agent.RunAsync("look into it", notices, CancellationToken.None);
+
+            Assert.Equal("done", run.FinalText);
+            Assert.Equal("[subagent explore: 3 steps, 1 failed tool call]\nIt holds a note (a.txt:1).", LastResult(llm, 4));
+            Assert.DoesNotContain(agent.Session.History, m => (m.Content ?? "").Contains("secret of the file"));
+            Assert.Equal("What is in a.txt?\n\nLook here first: a.txt", llm.Requests[1].Messages.Last().Content);
+            Assert.StartsWith("You are a subagent of NexaCoder", llm.Requests[1].Messages[0].Content);
+            Assert.Equal(new[] { "read", "glob", "grep", "outline", "find_symbol", "find_references" }, Names(llm, 1));
+            Assert.Contains("[subagent explore] read a.txt", notices.Texts);
+            Assert.Equal((100L, 10L), (agent.Session.TotalPromptTokens, agent.Session.TotalCompletionTokens));
+            Assert.Null(agent.Session.LastUsage);
+            Assert.Equal((1, 3), (context.Stats["subagent.explore"], context.Stats[AgentStats.SubagentSteps]));
+        }
+
+        [Fact]
+        public async Task The_parents_turn_undo_and_read_files_are_left_alone()
+        {
+            using var repo = new TempRepo();
+            repo.Write("a.txt", "one\n");
+            repo.Write("b.txt", "two\n");
+            var llm = new ScriptedLlm()
+                .ThenAnswer("hello")
+                .ThenCall("read", new { path = "a.txt" })
+                .ThenCall("edit", new { path = "a.txt", old_string = "one", new_string = "1" })
+                .ThenCall("subagent", new { task = "read b.txt" })
+                .ThenCall("read", new { path = "b.txt" })
+                .ThenAnswer("b.txt:1 says two")
+                .ThenCall("edit", new { path = "b.txt", old_string = "two", new_string = "2" })
+                .ThenCall("write", new { path = "c.txt", content = "3\n" })
+                .ThenAnswer("done");
+            var (agent, context) = Create(repo, llm, Config());
+            await agent.RunAsync("hi", NullAgentObserver.Instance, CancellationToken.None);
+            await agent.RunAsync("change them", NullAgentObserver.Instance, CancellationToken.None);
+
+            Assert.Equal(2, context.Backups.CurrentTurn);
+            Assert.Equal(2, agent.Session.Turns);
+
+            // The subagent read b.txt, the parent did not.
+            Assert.StartsWith("ERROR", LastResult(llm, 7));
+            Assert.Equal("two\n", repo.Read("b.txt"));
+            Assert.All(context.Backups.Changes, c => Assert.Equal(2, c.Turn));
+        }
+
+        [Fact]
+        public async Task A_subagent_cannot_change_files_or_start_another()
+        {
+            using var repo = new TempRepo();
+            var llm = new ScriptedLlm()
+                .ThenCall("subagent", new { task = "check it", kind = "review" })
+                .ThenCall("write", new { path = "x.txt", content = "x" })
+                .ThenCall("run_command", new { command = "echo x> x.txt" })
+                .ThenCall("subagent", new { task = "you do it" })
+                .ThenAnswer("not possible")
+                .ThenAnswer("done");
+            var (agent, _) = Create(repo, llm, Config());
+            await agent.RunAsync("go", NullAgentObserver.Instance, CancellationToken.None);
+
+            Assert.Equal(new[] { "read", "glob", "grep", "outline", "find_symbol", "find_references", "build", "test", "changes" }, Names(llm, 1));
+            Assert.All(new[] { 2, 3, 4 }, i => Assert.StartsWith("ERROR: Unknown tool", LastResult(llm, i)));
+            Assert.False(System.IO.File.Exists(repo.Path_("x.txt")));
+        }
+
+        [Fact]
+        public async Task Limits_on_steps_reports_and_calls_hold()
+        {
+            using var repo = new TempRepo();
+            repo.Write("a.txt", "a\n");
+            var llm = new ScriptedLlm()
+                .ThenCall("subagent", new { task = "one" })
+                .ThenCall("read", new { path = "a.txt" })
+                .ThenAnswer("half of it")
+                .ThenCall("subagent", new { task = "two" })
+                .ThenAnswer(new string('x', 900))
+                .ThenCall("subagent", new { task = "three" })
+                .ThenAnswer("done");
+            var (agent, context) = Create(repo, llm, Config(o =>
+            {
+                o.MaxSteps.Explore = 1;
+                o.MaxPerTurn = 2;
+                o.MaxResultChars = 500;
+            }));
+            await agent.RunAsync("go", NullAgentObserver.Instance, CancellationToken.None);
+
+            Assert.Equal("[subagent explore: 1 step]\nNot finished: it reached its limit of 1 steps. What it has so far:\nhalf of it", LastResult(llm, 3));
+            Assert.Contains("report cut at 500 characters", LastResult(llm, 5));
+            Assert.Contains("already used 2 subagents", LastResult(llm, 6));
+            Assert.Equal(1, context.Stats[AgentStats.SubagentUnfinished]);
+        }
+
+        [Fact]
+        public async Task Plan_mode_and_kinds_that_are_not_allowed()
+        {
+            using var repo = new TempRepo();
+            var llm = new ScriptedLlm()
+                .ThenCall("subagent", new { task = "look", kind = "review" })
+                .ThenCall("task", new { task = "look" })
+                .ThenAnswer("seen")
+                .ThenAnswer("plan");
+            var (agent, context) = Create(repo, llm, Config(o => o.Kinds = new List<string> { "explore", "edit" }));
+            agent.Session.Mode = AgentMode.Plan;
+            await agent.RunAsync("plan it", NullAgentObserver.Instance, CancellationToken.None);
+
+            Assert.Contains("no subagent of kind 'review'", LastResult(llm, 1));
+            Assert.EndsWith("seen", LastResult(llm, 3));
+            Assert.DoesNotContain("PLAN", llm.Requests[2].Messages[0].Content);
+            Assert.Equal(new[] { "edit" }, SubagentKind.Unknown(context.Config.Agent.Subagent));
+        }
+
+        [Fact]
+        public async Task Questions_say_who_asks()
+        {
+            using var repo = new TempRepo();
+            repo.Write(".env", "KEY=1\n");
+            var asked = new Asked();
+            var llm = new ScriptedLlm()
+                .ThenCall("subagent", new { task = "look" })
+                .ThenCall("read", new { path = ".env" })
+                .ThenAnswer("no access")
+                .ThenCall("read", new { path = ".env" })
+                .ThenAnswer("done");
+            var (agent, _) = Create(repo, llm, Config(), asked);
+            await agent.RunAsync("go", NullAgentObserver.Instance, CancellationToken.None);
+
+            Assert.Equal(2, asked.Titles.Count);
+            Assert.StartsWith("[subagent explore] ", asked.Titles[0]);
+            Assert.False(asked.Titles[1].StartsWith("[", StringComparison.Ordinal));
+        }
+
+        sealed class Asked : IApprovalPrompt
+        {
+            public List<string> Titles { get; } = new();
+
+            public Task<ApprovalDecision> AskAsync(PermissionRequest request, CancellationToken cancellationToken)
+            {
+                Titles.Add(request.Title);
+                return Task.FromResult(new ApprovalDecision(ApprovalAnswer.No));
+            }
+        }
+
+        /// <summary>Hands the first request to a subagent; every request after that waits until it is cancelled.</summary>
+        sealed class Hanging : ILlmClient
+        {
+            readonly Action? _waiting;
+            int _requests;
+
+            public Hanging(Action? waiting = null) => _waiting = waiting;
+
+            public async Task<ChatResponse> CompleteAsync(ChatRequest request, IStreamObserver? observer, CancellationToken cancellationToken)
+            {
+                if (_requests++ == 0) return new ChatResponse { ToolCalls = new[] { new ToolCall("c1", "subagent", "{\"task\":\"look\"}") } };
+                if (_requests > 2) return new ChatResponse { Content = "went on" };
+                _waiting?.Invoke();
+                await Task.Delay(Timeout.Infinite, cancellationToken);
+                throw new InvalidOperationException("not reached");
+            }
+        }
+
+        [Fact]
+        public async Task A_subagent_out_of_time_does_not_stop_the_parent_but_the_user_stops_both()
+        {
+            using var repo = new TempRepo();
+            var (agent, _) = Create(repo, new Hanging(), Config(o => o.TimeoutSeconds = 1));
+            var run = await agent.RunAsync("go", NullAgentObserver.Instance, CancellationToken.None);
+            Assert.Equal(("went on", AgentStopReason.Completed), (run.FinalText, run.Reason));
+            Assert.Contains("ran out of time (1 s)", agent.Session.History.Single(m => m.Role == Roles.Tool).Content);
+
+            using var stop = new CancellationTokenSource();
+            var (other, _) = Create(repo, new Hanging(stop.Cancel), Config());
+            Assert.Equal(AgentStopReason.Cancelled, (await other.RunAsync("go", NullAgentObserver.Instance, stop.Token)).Reason);
+        }
+
+        [Fact]
+        public void A_small_model_only_explores_and_the_tool_is_off_by_default()
+        {
+            var config = Config();
+            config.Llm.Model = "qwen3-8b";
+            Assert.Equal(new[] { SubagentKind.Explore }, SubagentKind.Allowed(config));
+            Assert.False(new NexaConfig().Agent.Subagent.Enabled);
+            using var repo = new TempRepo();
+            using var host = NexaCoder.Tools.Hosting.AppHost.Create(repo.Root, new NexaConfig(), null);
+            Assert.Null(host.Agent.Tools.Find("subagent"));
+            using var on = NexaCoder.Tools.Hosting.AppHost.Create(repo.Root, Config(o => o.Kinds.Add("edit")), null);
+            Assert.NotNull(on.Agent.Tools.Find("delegate"));
+            Assert.Contains(on.Notices, n => n.Contains("no kind 'edit'"));
+        }
+    }
+}

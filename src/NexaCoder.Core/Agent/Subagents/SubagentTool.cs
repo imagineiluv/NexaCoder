@@ -1,0 +1,85 @@
+﻿using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text.Json.Nodes;
+using System.Threading;
+using System.Threading.Tasks;
+using NexaCoder.Core.Config;
+using NexaCoder.Core.Tools;
+
+namespace NexaCoder.Core.Agent.Subagents
+{
+    /// <summary>
+    /// subagent: hands a search or a review to an agent with a conversation of its own, so that only its report, and not the
+    /// ten files it read, stays in this one.
+    /// </summary>
+    public sealed class SubagentTool : IObservedTool
+    {
+        public const string ToolName = "subagent";
+
+        const int SmallModelPerTurn = 2;
+
+        readonly SubagentRunner _runner;
+        readonly AgentSession _session;
+        readonly IReadOnlyList<SubagentKind> _kinds;
+        readonly int _perTurn;
+        int _turn;
+        int _used;
+
+        public SubagentTool(SubagentRunner runner, AgentSession session, NexaConfig config)
+        {
+            _runner = runner;
+            _session = session;
+            _kinds = SubagentKind.Allowed(config);
+            _perTurn = Math.Max(1, config.Agent.Subagent.MaxPerTurn);
+            if (ModelProfile.For(config).ShortRules) _perTurn = Math.Min(_perTurn, SmallModelPerTurn);
+            Parameters = Schema.Object(
+                ("task", Schema.String("What to find out and what to report back, complete in itself: the subagent does not see this conversation. E.g. \"Find where Customer.Grade is changed and who calls that code; give path:line for each.\""), true),
+                ("kind", Schema.Enum(Kinds(), _kinds.Select(k => k.Name).ToArray()), false),
+                ("paths", Schema.String("Files or folders to look at first, separated by commas."), false));
+        }
+
+        public string Name => ToolName;
+
+        public string Description =>
+            "Give a separate agent a task that needs three or more files to be read, such as finding everything that touches a feature. " +
+            "It works on its own and returns a short report with path:line for what it found; what it read does not fill up your context. " +
+            "Do not use it to read one file, or for code you are about to edit: you need the exact text yourself. It cannot ask the user.";
+
+        public bool IsReadOnly => true;
+
+        public JsonObject Parameters { get; }
+
+        string Kinds() => string.Join(" ", new[]
+        {
+            _kinds.Contains(SubagentKind.Explore) ? "explore (default): search and read." : "",
+            _kinds.Contains(SubagentKind.Review) ? "review: check the changes made so far, with build and test." : "",
+        }.Where(s => s.Length > 0));
+
+        public string Summarize(ToolArgs args)
+        {
+            var task = (args.GetString("task") ?? "").Replace('\n', ' ').Trim();
+            return $"subagent {args.GetString("kind") ?? _kinds[0].Name}: {(task.Length > 80 ? task.Substring(0, 77) + "..." : task)}";
+        }
+
+        public Task<ToolResult> ExecuteAsync(ToolArgs args, ToolContext context, CancellationToken cancellationToken) =>
+            ExecuteAsync(args, context, NullAgentObserver.Instance, cancellationToken);
+
+        public async Task<ToolResult> ExecuteAsync(ToolArgs args, ToolContext context, IAgentObserver observer, CancellationToken cancellationToken)
+        {
+            var task = args.RequireString("task");
+            var name = args.GetString("kind") is { Length: > 0 } given ? given.Trim() : _kinds[0].Name;
+            var kind = _kinds.FirstOrDefault(k => k.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+            if (kind is null) return ToolResult.Error($"There is no subagent of kind '{name}'. Use one of: {string.Join(", ", _kinds.Select(k => k.Name))}.");
+            if (_turn != _session.Turns)
+            {
+                _turn = _session.Turns;
+                _used = 0;
+            }
+
+            if (_used >= _perTurn) return ToolResult.Error($"This request already used {_used} subagents, the limit (agent.subagent.maxPerTurn). Do the rest yourself.");
+            _used++;
+            return await _runner.RunAsync(kind, task, args.GetString("paths"), context, observer, cancellationToken);
+        }
+    }
+}

@@ -31,6 +31,9 @@ namespace NexaCoder.Core.Agent
         readonly SessionStore? _store;
         readonly List<string> _pendingNotes = new();
         bool _autoCheckOff;
+
+        /// <summary>The step limit of a subagent; null for the agent that talks to the user.</summary>
+        readonly int? _childSteps;
         string? _saveError;
 
         public CodingAgent(
@@ -40,7 +43,8 @@ namespace NexaCoder.Core.Agent
             SystemPromptBuilder prompt,
             AgentSession? session = null,
             TranscriptLog? log = null,
-            SessionStore? store = null)
+            SessionStore? store = null,
+            int? childSteps = null)
         {
             _llm = llm;
             _tools = tools;
@@ -50,7 +54,11 @@ namespace NexaCoder.Core.Agent
             _store = store;
             Session = session ?? new AgentSession();
             Undo = new UndoManager(Session, context, Append);
-            _router = new ToolRouter(tools, context.Config.Agent.Router);
+            _childSteps = childSteps;
+            _autoCheckOff = childSteps is not null; // the parent checks at the end of its request
+
+            // A subagent's tools were chosen for it already.
+            _router = new ToolRouter(tools, childSteps is null ? context.Config.Agent.Router : new RouterOptions());
             _route = new RouteState("all", Array.Empty<string>(), all: true);
         }
 
@@ -88,6 +96,18 @@ namespace NexaCoder.Core.Agent
             {
                 Checkpoint(observer);
             }
+        }
+
+        /// <summary>
+        /// Runs a subagent's task. Its changes belong to the parent's request, so the backups' turn number stays as it is, and
+        /// redo, saving and the automatic check are left to the parent.
+        /// </summary>
+        internal Task<AgentRunResult> RunChildAsync(string task, IAgentObserver observer, CancellationToken cancellationToken)
+        {
+            if (_childSteps is null) throw new InvalidOperationException("Only an agent created with childSteps runs as a subagent.");
+            Session.Turns++;
+            Session.CurrentRequest = task;
+            return RunTurnAsync(task, observer, cancellationToken);
         }
 
         async Task<AgentRunResult> RunTurnAsync(string input, IAgentObserver observer, CancellationToken cancellationToken)
@@ -135,7 +155,7 @@ namespace NexaCoder.Core.Agent
             ChatMessage? review = null;
             string reviewedAnswer = "";
             var answer = new StringBuilder();
-            int maxSteps = Math.Max(1, Config.Agent.MaxSteps);
+            int maxSteps = Math.Max(1, _childSteps ?? Config.Agent.MaxSteps);
 
             for (int step = 1; step <= maxSteps; step++)
             {
@@ -425,7 +445,7 @@ namespace NexaCoder.Core.Agent
         /// </summary>
         string? ReviewRequest(string input)
         {
-            if (!Config.Agent.SelfReview || Session.Mode != AgentMode.Build) return null;
+            if (!Config.Agent.SelfReview || Session.Mode != AgentMode.Build || _childSteps is not null) return null;
             var files = Undo.ChangedFiles(Session.Turns);
             if (files.Count == 0) return null;
             var diffs = new StringBuilder();
@@ -610,7 +630,8 @@ namespace NexaCoder.Core.Agent
         async Task<int> CompactCoreAsync(int fixedTokens, IAgentObserver observer, CompactMode mode, CancellationToken cancellationToken)
         {
             int summaries = Session.Summaries;
-            int freed = await Compactor.CompactAsync(Session, _llm, Config, fixedTokens, observer, mode, cancellationToken, () => SessionFacts.Build(Session, _context, Undo));
+            int freed = await Compactor.CompactAsync(Session, _llm, Config, fixedTokens, observer, mode, cancellationToken,
+                _childSteps is null ? () => SessionFacts.Build(Session, _context, Undo) : null);
 
             // Saved whenever the history was replaced, also when the summary came out no smaller (freed is then 0).
             if (Session.Summaries != summaries)
@@ -745,7 +766,9 @@ namespace NexaCoder.Core.Agent
             ToolResult result;
             try
             {
-                result = await tool.ExecuteAsync(toolArgs, _context, cancellationToken);
+                result = tool is IObservedTool observed
+                    ? await observed.ExecuteAsync(toolArgs, _context, observer, cancellationToken)
+                    : await tool.ExecuteAsync(toolArgs, _context, cancellationToken);
             }
             catch (ToolArgException ex)
             {
