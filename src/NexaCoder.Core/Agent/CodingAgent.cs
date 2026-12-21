@@ -457,7 +457,7 @@ namespace NexaCoder.Core.Agent
         async Task<int> CompactCoreAsync(int fixedTokens, IAgentObserver observer, CompactMode mode, CancellationToken cancellationToken)
         {
             int summaries = Session.Summaries;
-            int freed = await Compactor.CompactAsync(Session, _llm, Config, fixedTokens, observer, mode, cancellationToken);
+            int freed = await Compactor.CompactAsync(Session, _llm, Config, fixedTokens, observer, mode, cancellationToken, () => SessionFacts.Build(Session, _context, Undo));
 
             // Saved whenever the history was replaced, also when the summary came out no smaller (freed is then 0).
             if (Session.Summaries != summaries)
