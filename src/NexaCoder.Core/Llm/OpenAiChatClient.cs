@@ -319,7 +319,12 @@ namespace NexaCoder.Core.Llm
 
                 body["tools"] = tools;
                 if (_options.ParallelToolCalls is bool p) body["parallel_tool_calls"] = p;
-                if (SendsRequiredTool(request)) body["tool_choice"] = "required";
+                if (SendsRequiredTool(request))
+                {
+                    body["tool_choice"] = request.RequiredToolName is { } only && request.Tools.Any(t => t.Name == only)
+                        ? new JsonObject { ["type"] = "function", ["function"] = new JsonObject { ["name"] = only } }
+                        : "required";
+                }
             }
 
             if (_options.ExtraBody is not null)

@@ -106,7 +106,7 @@ namespace NexaCoder.Core.Llm
         public bool? ParallelToolCalls { get; set; }
 
         /// <summary>
-        /// After a reply that announced a step without taking it, send tool_choice "required" with the next request, so the
+        /// After a reply that announced a step without taking it, or a second call to a tool that does not exist, send tool_choice "required" with the next request, so the
         /// server makes the model call a tool. A server that refuses the field is asked again without it.
         /// </summary>
         public bool ForceToolOnNudge { get; set; } = true;

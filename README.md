@@ -654,6 +654,8 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `answer.empty`, `answer.cutOff` | 빈 답, 출력 한도에서 잘린 답 |
 | `check.fixRounds` | 자동 빌드 실패를 모델에게 돌려보낸 횟수 |
 | `calls.nameFixed`, `calls.argumentsFixed`, `calls.unknownArgument` | 조금 틀린 도구 이름·인자 이름을 고쳐서 실행함, 도구에 없는 인자를 보냄 |
+| `calls.fixed.<도구>: <쓴 이름> as <맞는 이름>` | 무엇을 고쳤는지. 도구 이름은 `calls.fixed.tool: ...`. 어떤 별칭이 실제로 쓰이는지 볼 때 |
+| `calls.toolForced` | 없는 도구를 같은 이름으로 다시 불러서, 다음 답에서 맞는 도구를 부르게 강제함(`llm.forceToolOnNudge`) |
 | `answer.fromReasoning` | 답이나 도구 호출이 생각 안에만 있어서 거기서 꺼내 씀 |
 | `router.widened`, `router.hiddenCall` | 라우터가 도구를 더 보여 줌, 그중 모델이 숨긴 도구를 부른 경우 |
 | `subagent.explore`, `subagent.review`, `subagent.steps`, `subagent.unfinished`, `subagent.reportChars` | 서브에이전트를 부른 횟수(종류별), 그 단계 수의 합, 한도에 걸려 끝내지 못한 횟수, 보고 길이의 합 |

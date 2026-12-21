@@ -33,6 +33,12 @@ namespace NexaCoder.Core.Tools
         public const string CallsNameFixed = "calls.nameFixed";
         public const string CallsArgumentsFixed = "calls.argumentsFixed";
         public const string CallsUnknownArgument = "calls.unknownArgument";
+
+        /// <summary>Followed by what was put right, e.g. "calls.fixed.read: file_path as path".</summary>
+        public const string CallsFixedPrefix = "calls.fixed.";
+
+        /// <summary>The same unknown tool was called again, so the next reply was made to call the one that was meant.</summary>
+        public const string CallsToolForced = "calls.toolForced";
         public const string CallsRepeatBlocked = "calls.repeatBlocked";
         public const string NudgeTodos = "nudge.todos";
         public const string NudgeAnnounced = "nudge.announced";

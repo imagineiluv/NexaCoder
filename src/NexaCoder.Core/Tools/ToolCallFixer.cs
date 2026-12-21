@@ -12,7 +12,11 @@ using NexaCoder.Core.Text;
 namespace NexaCoder.Core.Tools
 {
     /// <summary>A tool call after <see cref="ToolCallFixer"/>, with what to tell the model about it.</summary>
-    public sealed record FixedCall(ToolCall Call, bool NameFixed, bool ArgumentsFixed, bool UnknownArguments, IReadOnlyList<string> Notes);
+    public sealed record FixedCall(ToolCall Call, bool NameFixed, bool ArgumentsFixed, bool UnknownArguments, IReadOnlyList<string> Notes)
+    {
+        /// <summary>What was put right, for the statistics: "read: file_path as path", "tool: findSymbol as find_symbol".</summary>
+        public IReadOnlyList<string> Fixes { get; init; } = Array.Empty<string>();
+    }
 
     /// <summary>
     /// Runs calls whose tool or argument names are a little off ("findSymbol", "file_path"), instead of spending a step on
@@ -48,6 +52,7 @@ namespace NexaCoder.Core.Tools
         public static FixedCall Fix(ToolCall call, ToolRegistry tools)
         {
             var notes = new List<string>();
+            var fixes = new List<string>();
             var tool = tools.Find(call.Name);
             bool nameFixed = false;
             if (tool is null)
@@ -57,6 +62,7 @@ namespace NexaCoder.Core.Tools
                 if (tool is null) return new FixedCall(call, false, false, false, notes);
                 nameFixed = true;
                 notes.Add($"Ran {tool.Name} for '{call.Name}'.");
+                fixes.Add(Brief($"tool: {call.Name} as {tool.Name}"));
             }
 
             if (call.Name != tool.Name) call = new ToolCall(call.Id, tool.Name, call.Arguments, call.Extra);
@@ -68,12 +74,13 @@ namespace NexaCoder.Core.Tools
             }
             catch (JsonException)
             {
-                return new FixedCall(call, nameFixed, false, false, notes); // the error for bad JSON explains it
+                return new FixedCall(call, nameFixed, false, false, notes) { Fixes = fixes }; // the error for bad JSON explains it
             }
 
             var renamed = FixArguments(tool, args);
             if (renamed.Count > 0)
             {
+                fixes.AddRange(renamed.Select(r => Brief($"{tool.Name}: {r}")));
                 notes.Add("Read " + string.Join(", ", renamed) + ". Use the names on the right.");
                 call = new ToolCall(call.Id, call.Name, args.ToJsonString(), call.Extra);
             }
@@ -85,7 +92,15 @@ namespace NexaCoder.Core.Tools
                 notes.Add($"Ignored unknown parameter(s): {string.Join(", ", unknown)}. {tool.Name} takes: {string.Join(", ", Properties(tool)!.Select(p => p.Key))}.");
             }
 
-            return new FixedCall(call, nameFixed, renamed.Count > 0, unknown.Count > 0, notes);
+            return new FixedCall(call, nameFixed, renamed.Count > 0, unknown.Count > 0, notes) { Fixes = fixes };
+        }
+
+        /// <summary>The names come from the model, so they can be anything.</summary>
+        static string Brief(string text)
+        {
+            const int Max = 80;
+            text = new string(text.Select(c => char.IsControl(c) ? ' ' : c).ToArray());
+            return text.Length > Max ? text.Substring(0, Max) : text;
         }
 
         /// <summary>For a name that was not run: the tool that was probably meant, or null.</summary>
@@ -130,17 +145,20 @@ namespace NexaCoder.Core.Tools
         {
             if (Properties(tool) is not { } known) return Array.Empty<string>();
             var changes = new List<string>();
-            LineRange(known, args, changes);
+
+            // What an argument of an MCP tool means is known only to its server: there only the spelling is put right.
+            bool aliases = tool is not McpTool;
+            if (aliases) LineRange(known, args, changes);
 
             // Again after each round: once "query" is the pattern of grep, "glob" can only be its include.
-            while (RenameOnce(known, args, changes))
+            while (RenameOnce(known, args, changes, aliases))
             {
             }
 
             return changes;
         }
 
-        static bool RenameOnce(JsonObject known, JsonObject args, List<string> changes)
+        static bool RenameOnce(JsonObject known, JsonObject args, List<string> changes, bool useAliases)
         {
             int before = changes.Count;
             var wanted = new List<(string From, string To)>();
@@ -149,7 +167,7 @@ namespace NexaCoder.Core.Tools
                 if (known.ContainsKey(key) || value is null) continue;
                 var name = Normalize(key);
                 var targets = known.Select(p => p.Key).Where(p => Normalize(p) == name && args[p] is null).ToList();
-                if (targets.Count == 0)
+                if (targets.Count == 0 && useAliases)
                 {
                     targets = known.Select(p => p.Key)
                         .Where(p => args[p] is null && ArgumentAliases.TryGetValue(p, out var aliases) && aliases.Contains(name) && Fits(known[p], value))
