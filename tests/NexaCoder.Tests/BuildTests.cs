@@ -286,6 +286,29 @@ Actual:   (No exception was thrown)</Message>
         }
 
         [Fact]
+        public async Task Errors_of_changed_files_come_first_and_the_same_error_is_listed_once()
+        {
+            using var repo = new TempRepo();
+            var other = repo.Write("Other.cs", "class Other { }\n");
+            var mine = repo.Write("Mine.cs", "class Mine { }\n");
+            var output = new System.Text.StringBuilder();
+            for (int i = 1; i <= 12; i++) output.Append($"{other}({i},1): error CS0103: The name 'n{i}' does not exist\n");
+            for (int i = 1; i <= 7; i++) output.Append($"{mine}({i},1): error CS0246: The type 'Foo' could not be found\n");
+            repo.Write("errors.txt", output.ToString());
+            var runner = new BuildRunner(repo.Root, new BuildOptions { BuildCommand = "type errors.txt & exit /b 1" }, new FileWalker(repo.Root));
+
+            var report = await runner.RunAsync(await runner.PlanAsync(false, null, null, CancellationToken.None), new[] { mine }, CancellationToken.None);
+
+            Assert.Contains("19 errors", report.Text);
+            Assert.Contains("the first error often causes others", report.Text);
+            Assert.Contains("Mine.cs(1,1): error CS0246: The type 'Foo' could not be found (and 6 more places: Mine.cs(2,1), Mine.cs(3,1), Mine.cs(4,1), Mine.cs(5,1), ...)", report.Text);
+            Assert.True(report.Text.IndexOf("Mine.cs(1,1)") < report.Text.IndexOf("Other.cs(1,1)"));
+            Assert.Contains("'n9'", report.Text);
+            Assert.DoesNotContain("'n10'", report.Text);
+            Assert.Contains("... and 3 more.", report.Text);
+        }
+
+        [Fact]
         public async Task Custom_test_command_results_are_read_from_trx_files()
         {
             using var repo = new TempRepo();
