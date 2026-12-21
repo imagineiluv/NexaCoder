@@ -208,7 +208,7 @@ namespace NexaCoder.Tools
     public static class StandardTools
     {
         /// <summary>The default tool set. Order is fixed so the tool list (and the prompt cache) never changes.</summary>
-        public static ToolRegistry Create()
+        public static ToolRegistry Create(SymbolIndex? index = null)
         {
             var workspace = new SemanticWorkspace();
             var check = new SemanticEditCheck(workspace);
@@ -217,7 +217,7 @@ namespace NexaCoder.Tools
                 .Add(new GlobTool())
                 .Add(new GrepTool())
                 .Add(new OutlineTool())
-                .Add(new FindSymbolTool(new SymbolIndex()))
+                .Add(new FindSymbolTool(index ?? new SymbolIndex()))
                 .Add(new FindReferencesTool(workspace))
                 .Add(new EditTool(check))
                 .Add(new ReplaceSymbolTool(check))

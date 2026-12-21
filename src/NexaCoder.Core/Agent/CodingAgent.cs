@@ -58,6 +58,9 @@ namespace NexaCoder.Core.Agent
 
         public ToolRegistry Tools => _tools;
 
+        /// <summary>Finds the code a request names; what it returns goes just before the request (see RequestLocator). Null: nothing.</summary>
+        public Func<string, CancellationToken, Task<string?>>? Locate { get; set; }
+
         NexaConfig Config => _context.Config;
 
         AgentStats Stats => _context.Stats;
@@ -88,9 +91,11 @@ namespace NexaCoder.Core.Agent
 
             // Files named with @ go just before the request, so the request is the last thing the model reads.
             string? attachments;
+            string? located;
             try
             {
                 attachments = await ReadMentionsAsync(input, observer, cancellationToken);
+                located = Locate is null ? null : await Locate(input, cancellationToken);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -99,6 +104,12 @@ namespace NexaCoder.Core.Agent
             }
 
             if (attachments is not null) Append(ChatMessage.User(attachments, MessageKind.Attachment));
+            if (located is not null)
+            {
+                Stats.Count(AgentStats.RequestLocated);
+                Append(ChatMessage.User("[note] " + located, MessageKind.Note));
+            }
+
             Append(ChatMessage.User(input));
             var stuck = new StuckDetector();
             int blockedRepeats = 0;

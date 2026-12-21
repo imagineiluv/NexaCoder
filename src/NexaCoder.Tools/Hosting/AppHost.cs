@@ -11,6 +11,7 @@ using NexaCoder.Core.Llm;
 using NexaCoder.Core.Mcp;
 using NexaCoder.Core.Permissions;
 using NexaCoder.Core.Tools;
+using NexaCoder.Tools.CSharp;
 
 namespace NexaCoder.Tools.Hosting
 {
@@ -190,7 +191,8 @@ namespace NexaCoder.Tools.Hosting
             var promptBuilder = new SystemPromptBuilder(root, config, projectContext, _toolchain, instructions, typeMap);
             var llm = new OpenAiChatClient(config.Llm);
             var log = new TranscriptLog(store.LogPathFor(session.Id));
-            var tools = StandardTools.Create();
+            var index = new SymbolIndex();
+            var tools = StandardTools.Create(index);
             if (config.Agent.Memory) tools.Add(new RememberTool(memory));
             tools.Add(new TodoWriteTool(session));
             if (wiki is not null) tools.Add(new WikiSearchTool(wiki)).Add(new WikiReadTool(wiki));
@@ -198,6 +200,7 @@ namespace NexaCoder.Tools.Hosting
             tools.AddProvider(web);
             if (mcp is not null) tools.AddProvider(mcp);
             var agent = new CodingAgent(llm, tools, context, promptBuilder, session, log, store);
+            if (config.Agent.LocateNames) agent.Locate = new RequestLocator(context, index).LocateAsync;
 
             // Web content read before the break is still in the conversation.
             if (session.History.Any(m => m.Role == Roles.Tool && m.ToolName is "web_fetch" or "web_search")) context.Permissions.UntrustedInput = true;

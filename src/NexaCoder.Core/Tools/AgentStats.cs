@@ -34,6 +34,9 @@ namespace NexaCoder.Core.Tools
         public const string AnswerEmpty = "answer.empty";
         public const string AnswerCutOff = "answer.cutOff";
         public const string CheckFixRounds = "check.fixRounds";
+
+        /// <summary>The request named code that was found and pointed out to the model.</summary>
+        public const string RequestLocated = "request.located";
         public const string ReviewAsked = "review.asked";
 
         /// <summary>The model went on working after the review instead of confirming.</summary>
