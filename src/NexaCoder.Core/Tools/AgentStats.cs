@@ -15,6 +15,12 @@ namespace NexaCoder.Core.Tools
         public const string EditMatchPrefix = "edit.match.";
         public const string EditNotFound = "edit.notFound";
         public const string EditAmbiguous = "edit.ambiguous";
+
+        /// <summary>Refused: a placeholder comment ("// ... existing code ...") instead of code.</summary>
+        public const string EditElided = "edit.elided";
+
+        /// <summary>Refused until confirmed: members or many lines would disappear.</summary>
+        public const string EditWouldDelete = "edit.wouldDelete";
         public const string CallsFromText = "calls.fromText";
         public const string CallsBadJson = "calls.badJson";
         public const string CallsMissingArgument = "calls.missingArgument";

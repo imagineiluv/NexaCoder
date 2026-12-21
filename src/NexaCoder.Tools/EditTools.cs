@@ -76,7 +76,8 @@ namespace NexaCoder.Tools
 
         public JsonObject Parameters { get; } = Schema.Object(
             ("path", Schema.String("File to write."), true),
-            ("content", Schema.String("Complete file content."), true));
+            ("content", Schema.String("Complete file content."), true),
+            (ElisionGuard.ConfirmArgument, Schema.Boolean("true only when existing code is meant to be removed."), false));
 
         public string Summarize(ToolArgs args) => $"write {args.GetString("path")}";
 
@@ -91,6 +92,8 @@ namespace NexaCoder.Tools
             if (context.Tracker.CheckBeforeWrite(full, display) is { } stale) return ToolResult.Error(stale);
             var original = TextFile.Read(full);
             if (original.Text.EndsWith('\n') && !content.EndsWith('\n')) content += "\n";
+            if (ElisionGuard.CheckMarkers(context, full, original.Text, content) is { } elided) return ToolResult.Error(elided);
+            if (ElisionGuard.CheckRemoval(context, args, full, original.Text, content) is { } removal) return ToolResult.Error(removal);
             return await FileWriter.ApplyChangeAsync(context, full, original, content, "whole file", cancellationToken);
         }
     }
@@ -110,7 +113,8 @@ namespace NexaCoder.Tools
             ("path", Schema.String("C# file."), true),
             ("symbol", Schema.String("Declaration to replace, e.g. \"OrderService.Submit\"."), true),
             ("new_code", Schema.String("The complete new declaration."), true),
-            ("line", Schema.Integer("A line inside the declaration, to choose between overloads."), false));
+            ("line", Schema.Integer("A line inside the declaration, to choose between overloads."), false),
+            (ElisionGuard.ConfirmArgument, Schema.Boolean("true only when members of the type are meant to be removed."), false));
 
         public string Summarize(ToolArgs args) => $"replace_symbol {args.GetString("path")} [{args.GetString("symbol")}]";
 
@@ -163,6 +167,8 @@ namespace NexaCoder.Tools
 
             var replacement = Reindent(newCode, indent, indentFirstLine: startsLine);
             var updated = text.Substring(0, lineStart) + replacement + text.Substring(lineEnd);
+            if (ElisionGuard.CheckMarkers(context, full, text, updated) is { } elided) return ToolResult.Error(elided);
+            if (ElisionGuard.CheckRemoval(context, args, full, text, updated, target) is { } removal) return ToolResult.Error(removal);
             return await FileWriter.ApplyChangeAsync(context, full, file, updated, $"replaced {target.Kind} {target.QualifiedName}", cancellationToken);
         }
 
