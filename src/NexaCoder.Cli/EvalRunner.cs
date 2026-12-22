@@ -401,6 +401,7 @@ namespace NexaCoder.Cli
                 ["router"] = RouterOptions.IsOn(config),
                 ["subagents"] = config.Agent.Subagent.Enabled ? string.Join(", ", SubagentKind.Allowed(config).Select(k => k.Name)) +
                     (config.Agent.Subagent.Llm is { } other ? $" with {config.Llm.With(other).Model}" : "") : "off",
+                ["architect"] = config.Llm.Escalation is null && Architect.Mode(config) == "escalation" ? "off" : Architect.Mode(config) ?? "off",
                 ["escalation"] = config.Llm.Escalation is { } stronger ? config.Llm.With(stronger).Model : "",
                 ["baseUrl"] = config.Llm.BaseUrl,
                 ["toolMode"] = config.Llm.ToolMode,

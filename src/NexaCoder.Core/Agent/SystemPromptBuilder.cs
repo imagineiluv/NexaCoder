@@ -86,7 +86,9 @@ Every step before the last is a tool call. Paths are relative to the repository 
 - If a tool returns ERROR, read the message and change your call. Do not repeat the same call.
 - Paths are relative to the repository root and use forward slashes.
 
-# Your last reply
+";
+
+        const string SubagentReply = @"# Your last reply
 At most 300 words, in the language of the task:
 - What you found, the answer first.
 - Where: path:line for every place that matters, with the name of the type or method.
@@ -128,6 +130,7 @@ Investigate the code, then reply with a concrete plan: the files and symbols to 
 
         /// <summary>The prompt of a subagent: rules of its own, the same facts about the repository.</summary>
         /// <param name="config">The settings with the subagent's model.</param>
+        /// <param name="rules">When they start with a heading they also say what the last reply is like.</param>
         public SystemPromptBuilder ForSubagent(string rules, NexaConfig? config = null) =>
             new(_root, config ?? _config, _projectContext, _toolchain, _instructions, _typeMap) { _subagentRules = rules };
 
@@ -147,7 +150,7 @@ Investigate the code, then reply with a concrete plan: the files and symbols to 
             // In text mode the tools are part of the prompt.
             var key = mode + (_config.Llm.IsTextToolMode ? "\n" + string.Join("\n", tools.Select(t => t.Name)) : "");
             if (_cache.TryGetValue(key, out var cached)) return cached;
-            var sb = new StringBuilder(_subagentRules is not null ? SubagentCore + _subagentRules : WithEditRule(ModelProfile.For(_config).ShortRules ? ShortCore : Core, _config.Agent.EditStyle));
+            var sb = new StringBuilder(_subagentRules is not null ? SubagentCore + (_subagentRules.StartsWith("#", StringComparison.Ordinal) ? "" : SubagentReply) + _subagentRules : WithEditRule(ModelProfile.For(_config).ShortRules ? ShortCore : Core, _config.Agent.EditStyle));
             sb.Append("\n\n# Environment\n");
             sb.Append("Repository root: ").Append(_root.Replace('\\', '/')).Append('\n');
             sb.Append("OS: ").Append(Compat.OSName).Append('\n');

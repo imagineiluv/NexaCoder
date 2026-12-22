@@ -252,6 +252,15 @@ namespace NexaCoder.Core.Config
             return copy;
         }
 
+        /// <summary>These settings with agent.thinking "always".</summary>
+        internal NexaConfig ThinkingAlways()
+        {
+            var copy = (NexaConfig)MemberwiseClone();
+            copy.Agent = Agent.Clone();
+            copy.Agent.Thinking = "always";
+            return copy;
+        }
+
         /// <summary>
         /// A second model in a repository's file could send the code to a server of its choice with the user's key for it, so
         /// only the user's own files name one.
@@ -385,6 +394,15 @@ namespace NexaCoder.Core.Config
         /// first step of a request and after something went wrong; the other steps are asked to think little or not at all.
         /// </summary>
         public string Thinking { get; set; } = "always";
+
+        /// <summary>
+        /// Before a change, have a model look at the code and write instructions, which the main model then carries out. "off",
+        /// "escalation": the model of llm.escalation writes them; "same": the main model does, in a conversation of its own.
+        /// Compare with 'nexacoder eval' first.
+        /// </summary>
+        public string Architect { get; set; } = "off";
+
+        internal AgentOptions Clone() => (AgentOptions)MemberwiseClone();
 
         /// <summary>
         /// Which way of changing files the rules favour: "auto" (edit, and replace_symbol for a whole member), "edit", "symbol"
@@ -583,6 +601,9 @@ namespace NexaCoder.Core.Config
         public int Explore { get; set; } = 15;
         public int Review { get; set; } = 20;
         public int Edit { get; set; } = 25;
+
+        /// <summary>For agent.architect.</summary>
+        public int Architect { get; set; } = 15;
     }
 
     /// <summary>How the build, test and run_command tools run, and what is checked automatically.</summary>
