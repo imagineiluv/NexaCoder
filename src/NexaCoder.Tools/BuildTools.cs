@@ -11,6 +11,7 @@ using NexaCoder.Core.Build;
 using NexaCoder.Core.Files;
 using NexaCoder.Core.Permissions;
 using NexaCoder.Core.Tools;
+using NexaCoder.Tools.CSharp;
 
 namespace NexaCoder.Tools
 {
@@ -20,10 +21,30 @@ namespace NexaCoder.Tools
         /// <summary>Argument the agent passes when it runs the check itself after a turn (only changes the label).</summary>
         public const string AutomaticFlag = "automatic";
 
-        public static async Task<ToolResult> RunAsync(bool test, ToolArgs args, ToolContext context, CancellationToken cancellationToken)
+        /// <summary>The filter that stands for the tests of the code the session changed.</summary>
+        const string Related = "related";
+        static readonly TimeSpan RelatedLimit = TimeSpan.FromSeconds(60);
+
+        public static async Task<ToolResult> RunAsync(bool test, ToolArgs args, ToolContext context, CancellationToken cancellationToken, SemanticWorkspace? workspace = null)
         {
             var runner = new BuildRunner(context.Root, context.Config.Build, context.Walker);
-            var job = await runner.PlanAsync(test, args.GetString("project"), test ? args.GetString("filter") : null, cancellationToken);
+
+            // What this request changed; before it changed anything, what the session did.
+            var changed = context.Backups.Changes.Where(c => c.Turn == context.Backups.CurrentTurn).Select(c => c.Target).Distinct(PathUtil.Comparer).ToList();
+            if (changed.Count == 0) changed = context.Backups.ChangedSince(0).ToList();
+
+            var filter = test ? args.GetString("filter") : null;
+            var note = "";
+            if (workspace is not null && string.Equals(filter?.Trim(), Related, StringComparison.OrdinalIgnoreCase))
+            {
+                var classes = await RelatedAsync(workspace, context, cancellationToken);
+                filter = classes.Count == 0 ? null : string.Join("|", classes.Select(c => "FullyQualifiedName~" + c));
+                note = classes.Count == 0
+                    ? "\n[note] No tests were found for the changed code in particular, so all tests ran."
+                    : $"\n[note] Ran only the tests related to the changed files: {string.Join(", ", classes.Select(c => c.Substring(c.LastIndexOf('.') + 1)))}.";
+            }
+
+            var job = await runner.PlanAsync(test, args.GetString("project"), filter, cancellationToken);
             int version = context.Backups.Version;
             if (job.Problem is null)
             {
@@ -33,12 +54,26 @@ namespace NexaCoder.Tools
                 if (!permission.Allowed) return ToolResult.Error(permission.Reason ?? "Not allowed.");
             }
 
-            // What this request changed; before it changed anything, what the session did.
-            var changed = context.Backups.Changes.Where(c => c.Turn == context.Backups.CurrentTurn).Select(c => c.Target).Distinct(PathUtil.Comparer).ToList();
-            if (changed.Count == 0) changed = context.Backups.ChangedSince(0).ToList();
             var report = await runner.RunAsync(job, changed, cancellationToken);
             context.Verification.Record(job, report, version);
-            return new ToolResult(report.Text, report.Outcome != CheckOutcome.Passed);
+            return new ToolResult(report.Text + (job.Problem is null ? note : ""), report.Outcome != CheckOutcome.Passed);
+        }
+
+        static async Task<IReadOnlyList<string>> RelatedAsync(SemanticWorkspace workspace, ToolContext context, CancellationToken cancellationToken)
+        {
+            // Of the whole session, not of this request alone: a goal changes files over several requests.
+            var sources = context.Backups.ChangedSince(0).Where(f => f.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)).ToList();
+            if (sources.Count == 0) return Array.Empty<string>();
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            limit.CancelAfter(RelatedLimit);
+            try
+            {
+                return await RelatedTests.FindAsync(workspace, context.Root, context.Walker, sources, limit.Token);
+            }
+            catch (Exception) when (!cancellationToken.IsCancellationRequested)
+            {
+                return Array.Empty<string>(); // then all tests run
+            }
         }
 
         public static string Summarize(string verb, ToolArgs args)
@@ -75,22 +110,26 @@ namespace NexaCoder.Tools
 
     public sealed class TestTool : ITool
     {
+        readonly SemanticWorkspace? _workspace;
+
+        public TestTool(SemanticWorkspace? workspace = null) => _workspace = workspace;
+
         public string Name => "test";
 
         public string Description =>
             "Build and run the unit tests, then list failing tests with their messages and file:line locations. " +
-            "Use filter to run only the tests related to your change.";
+            "Pass filter \"related\" to run only the tests of the code you changed.";
 
         public bool IsReadOnly => true;
 
         public JsonObject Parameters { get; } = Schema.Object(
-            ("filter", Schema.String("Part of the test names to run, e.g. \"OrderServiceTests\" or \"OrderServiceTests.Submit\" (or a dotnet test filter expression). Default: all tests."), false),
+            ("filter", Schema.String("\"related\", or part of the test names to run, e.g. \"OrderServiceTests\" or \"OrderServiceTests.Submit\" (or a dotnet test filter expression). Default: all tests."), false),
             ("project", Schema.String("Test project or solution. Default: the repository's solution."), false));
 
         public string Summarize(ToolArgs args) => CheckToolRunner.Summarize("test", args);
 
         public Task<ToolResult> ExecuteAsync(ToolArgs args, ToolContext context, CancellationToken cancellationToken) =>
-            CheckToolRunner.RunAsync(test: true, args, context, cancellationToken);
+            CheckToolRunner.RunAsync(test: true, args, context, cancellationToken, _workspace);
     }
 
     public sealed class RunCommandTool : ITool

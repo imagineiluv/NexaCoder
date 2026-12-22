@@ -27,7 +27,7 @@ namespace NexaCoder.Core.Agent.Goals
     public static class GoalChecks
     {
         public const string Help =
-            "Checks: build; test; test <filter>; run <command> (exit code 0); file <path>; file <path> has <regex>; file <path> lacks <regex>; judge (ask the model whether a part is missing).";
+            "Checks: build; test; test <filter> (\"related\": of the changed code); run <command> (exit code 0); file <path>; file <path> has <regex>; file <path> lacks <regex>; judge (ask the model whether a part is missing).";
 
         static readonly Regex FileForm = new(@"^(?<path>.+?)(?:\s+(?<verb>has|lacks)\s+(?<regex>.+))?$", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
 

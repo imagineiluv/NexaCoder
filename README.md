@@ -608,7 +608,7 @@ nexacoder run --goal --check build --check "test OrderTests" "OrderService에 �
 | 조건 | 맞는 때 |
 |---|---|
 | `build` | 빌드가 됨 |
-| `test`, `test <필터>` | 테스트가 하나 이상 돌고 모두 통과 |
+| `test`, `test <필터>` | 테스트가 하나 이상 돌고 모두 통과. `test related`는 세션에서 바꾼 코드를 쓰는 테스트만(없으면 전부). 빠르지만 다른 테스트가 깨진 것은 못 봅니다 |
 | `run <명령>` | 종료 코드가 0 (`run_command`와 같은 권한 확인) |
 | `judge` | 모델이 빠진 것이 없다고 판정 (이것만 쓰면 2라운드까지) |
 | `file <경로>`, `file <경로> has <정규식>`, `file <경로> lacks <정규식>` | 파일이 있음, 내용에 있음, 내용에 없음 |

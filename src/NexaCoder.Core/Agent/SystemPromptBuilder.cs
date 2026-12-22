@@ -31,7 +31,7 @@ namespace NexaCoder.Core.Agent
 - Keep changes minimal and consistent with the surrounding code style, naming and formatting.
 - To rewrite a whole C# method, property, constructor or type, use replace_symbol. For smaller changes use edit with an old_string copied exactly from read output, without the line-number prefix.
 - Check each edit result. If it reports syntax errors, fix them before moving on.
-- After changing code, call build and fix every error your change caused before you finish. If the task touches tested code, run the related tests with test, using filter to run only those.
+- After changing code, call build and fix every error your change caused before you finish. If the task touches tested code, run its tests with test and filter ""related"".
 - Use run_command only for what the other tools cannot do, such as git or running the program. It runs in cmd.exe and cannot answer prompts.
 - When the user asks you to run the program (or to make one and run it), build it, run it with run_command and report what it printed. Do not tell the user to run it themselves. A program that reads console input gets end-of-file and one that opens a window runs until the time limit: give such a program its input from a file (app.exe < input.txt), or say why you did not run it.
 - If a tool returns ERROR, read the message and change your call. Do not repeat the same call.
@@ -48,7 +48,7 @@ namespace NexaCoder.Core.Agent
 3. For a small change use edit, with old_string copied exactly from read output, without the line-number prefix. To rewrite a whole C# method or type use replace_symbol. Never leave code out with a comment such as ""// ... existing code ..."".
 4. Before renaming a C# member or changing its signature, call find_references and update every place it lists.
 5. Change only what the request needs, in the style of the surrounding code.
-6. After changing code, call build and fix the errors your change caused. If the task touches tested code, run test.
+6. After changing code, call build and fix the errors your change caused. If the task touches tested code, run test with filter ""related"".
 7. If a tool returns ERROR, read the message and change your call. Do not repeat the same call.
 8. When finished, reply with a short summary in the user's language. Do not paste whole files.
 
