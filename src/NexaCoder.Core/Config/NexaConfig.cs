@@ -675,6 +675,29 @@ namespace NexaCoder.Core.Config
         public string Verify { get; set; } = "build";
 
         public int MaxFixAttempts { get; set; } = 3;
+
+        /// <summary>
+        /// Commands that check files the build does not read (workflow, YAML or other data files). After a turn that changed a
+        /// file a check covers, its command runs, and a failure goes back to the agent like a failing build. Verify "off" turns
+        /// them off too.
+        /// </summary>
+        public List<FileCheck> Checks { get; set; } = new();
+    }
+
+    /// <summary>One entry of build.checks, e.g. an emulator's --check for the workflow files the agent writes.</summary>
+    public sealed class FileCheck
+    {
+        /// <summary>Short name for the user and the model. Default: the command.</summary>
+        public string? Name { get; set; }
+
+        /// <summary>Globs relative to the repository root, e.g. "**/*.workflow". The check runs when a matching file changed.</summary>
+        public List<string> Files { get; set; } = new();
+
+        /// <summary>Command line for cmd.exe, run in the repository root. Exit code 0: the files are fine.</summary>
+        public string Command { get; set; } = "";
+
+        /// <summary>Time limit in seconds. Default: build.commandTimeoutSeconds.</summary>
+        public int? TimeoutSeconds { get; set; }
     }
 
     /// <summary>

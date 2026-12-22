@@ -158,6 +158,7 @@ Investigate the code, then reply with a concrete plan: the files and symbols to 
             sb.Append("OS: ").Append(Compat.OSName).Append('\n');
             var toolchain = _toolchain?.GetAwaiter().GetResult() ?? "";
             if (toolchain.Length > 0) sb.Append(toolchain.TrimEnd()).Append('\n');
+            if (_subagentRules is null) sb.Append(DescribeChecks(_config.Build));
             if (mode == AgentMode.Plan && _subagentRules is null) sb.Append(PlanSection);
             if (_config.Llm.IsTextToolMode) sb.Append("\n\n").Append(TextToolInstructions(tools));
             string typeMap;
@@ -176,6 +177,21 @@ Investigate the code, then reply with a concrete plan: the files and symbols to 
             }
 
             return _cache[key] = sb.ToString();
+        }
+
+        /// <summary>The build.checks, so the model knows what runs on the files it writes and can run it itself.</summary>
+        internal static string DescribeChecks(BuildOptions build)
+        {
+            if ((build.Verify ?? "").Trim().Equals("off", StringComparison.OrdinalIgnoreCase)) return "";
+            var sb = new StringBuilder();
+            foreach (var check in FileChecks.Usable(build))
+            {
+                sb.Append("Automatic check \"").Append(FileChecks.NameOf(check)).Append("\": after a request that changes ")
+                  .Append(string.Join(", ", FileChecks.Patterns(check))).Append(", NexaCoder runs \"").Append(check.Command.Trim())
+                  .Append("\" in the repository root and sends you what fails.\n");
+            }
+
+            return sb.ToString();
         }
 
         /// <summary>

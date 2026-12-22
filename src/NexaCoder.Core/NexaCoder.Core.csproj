@@ -79,6 +79,7 @@
     <Compile Include="Build\BuildOutputParser.cs" />
     <Compile Include="Build\BuildRunner.cs" />
     <Compile Include="Build\BuildSetup.cs" />
+    <Compile Include="Build\FileChecks.cs" />
     <Compile Include="Build\ProcessRunner.cs" />
     <Compile Include="Build\TrxReader.cs" />
     <Compile Include="Build\VerificationState.cs" />

@@ -27,6 +27,7 @@
 - **빌드·테스트와 자동 수정**:
   - `build`, `test` 도구가 dotnet 또는 Visual Studio의 MSBuild로 빌드하고, 오류를 `파일(줄,열)`과 해당 소스 줄로 요약합니다.
   - 에이전트가 코드를 고치고 빌드하지 않은 채 끝내면 자동으로 빌드하고, 실패하면 오류를 돌려줘 같은 턴에서 고치게 합니다.
+  - 워크플로우·YAML처럼 빌드가 읽지 않는 파일은 `build.checks`에 적은 검사 명령으로 같은 방식으로 확인합니다([자동 빌드와 테스트](#자동-빌드와-테스트)).
   - `run_command`로 git 같은 명령을 실행합니다. 명령마다 승인을 받습니다.
 - **세션 저장과 이어하기**:
   - 대화는 단계마다 저장되고, `nexacoder -c`로 이어서 작업할 수 있습니다. `/undo` 목록도 함께 복원됩니다.
@@ -517,6 +518,21 @@ vLLM에서 gpt-oss를 쓸 때 나는 오류는 [문제 해결](#문제-해결)�
 - 원래 있던 오류라면 에이전트가 그렇게 답하고 끝낼 수 있습니다.
 - NuGet 복원 실패처럼 빌드 환경 문제는 에이전트가 아니라 사용자에게 알립니다. 솔루션이나 빌드 도구가 없으면 한 번 알리고 그 세션에서는 끕니다.
 - `"test"`로 두면 테스트까지 실행하고, `"off"`로 두면 끕니다.
+
+**빌드가 읽지 않는 파일의 확인** (`build.checks`):
+- 워크플로우(`.workflow`)나 YAML처럼 빌드가 읽지 않는 파일은 빌드로 확인되지 않습니다. 그런 파일을 검사하는 명령을 `build.checks`에 적으면, 에이전트가 그 파일을 고친 턴이 끝날 때 NexaCoder가 실행합니다. 종료 코드가 0이 아니면 출력을 빌드 오류처럼 에이전트에게 돌려줘 같은 턴에서 고치게 합니다(`build.maxFixAttempts`까지).
+  ```jsonc
+  "build": {
+    "checks": [
+      { "name": "emulator", "files": ["*.workflow", "emulator*.yaml"], "command": "C:\\NexaEmulator\\NexaEmulator.Console.exe emulator.yaml --check --strict" }
+    ]
+  }
+  ```
+- `files`는 저장소 루트 기준 glob입니다. `/`가 없으면 어느 폴더에서든 파일 이름과 맞춥니다(`*.workflow`). 맞는 파일이 그 검사가 마지막으로 돈 뒤에 바뀌었을 때만 실행합니다. 빌드와 같이 실패하면 한 번에 돌려줍니다.
+- 명령은 cmd.exe로 저장소 루트에서 실행합니다. 제한 시간은 `timeoutSeconds`(기본 `build.commandTimeoutSeconds`)입니다. `build.buildCommand`처럼 `build` 권한으로 실행합니다(기본 허용).
+- 프로그램을 찾지 못하거나 권한 규칙이 막으면 한 번 알리고 그 세션에서는 그 검사를 끕니다. 프로그램은 전체 경로나 `.\tools\...`처럼 루트 기준 경로로 적는 것이 확실합니다.
+- 에이전트에게도 어떤 파일을 고치면 어떤 명령이 도는지 알려 줍니다. `build.verify`가 `"off"`면 이 검사도 꺼집니다.
+- NexaEmulator 워크플로우라면 `--check --strict`(형식·포트·연결 오류, MAP에 없는 태그)를 두고, 기대 시험까지 보려면 `NexaEmulator.Console.exe emulator.yaml --expect emulator.expect.yaml`을 두 번째 검사로 둡니다.
 
 **프로그램 실행**: "만들고 실행해줘"라고 하면 에이전트가 빌드한 뒤 `run_command`로 실행하고 출력을 보여줍니다. NexaCoder는 이 PC에 무엇으로 빌드할 수 있는지(.NET SDK, Visual Studio의 MSBuild)를 모델에게 알려줍니다. .NET SDK 없이 Visual Studio만 있으면 `dotnet new`/`dotnet run` 대신 옛 형식 csproj(.NET Framework)를 만들어 MSBuild로 빌드하고 `bin\*.exe`를 실행하게 합니다. 입력을 받는 프로그램은 입력 파일로 실행하고(`app.exe < input.txt`), 창을 띄우는 프로그램은 실행하지 않고 이유를 알려줍니다.
 

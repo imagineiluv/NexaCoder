@@ -143,7 +143,14 @@
     "timeoutSeconds": 900,          // per build or test run
     "commandTimeoutSeconds": 120,   // default for run_command (the model may ask for up to timeoutSeconds)
     "verify": "build",              // after a turn that changed code: "build", "test" or "off"
-    "maxFixAttempts": 3             // how often a failing automatic check is sent back to the model per turn
+    "maxFixAttempts": 3,            // how often a failing automatic check is sent back to the model per turn
+    // Checks for files the build does not read (workflows, YAML...). After a turn that changed a file in "files" (globs from
+    // the root; one without "/" matches the file name in any folder), "command" runs with cmd.exe in the root, and a non-zero
+    // exit code goes back to the model like a failing build. It runs under the build permission, like buildCommand.
+    // "verify": "off" turns these off too.
+    "checks": [
+      // { "name": "emulator", "files": ["*.workflow", "emulator*.yaml"], "command": "C:\\NexaEmulator\\NexaEmulator.Console.exe emulator.yaml --check --strict", "timeoutSeconds": 120 }
+    ]
   },
   // MCP servers whose tools the agent may call as <server>_<tool>. Check them without an LLM: nexacoder mcp
   // Each needs command (stdio) or url (Streamable HTTP). ${NAME} in any value is the environment variable NAME.
