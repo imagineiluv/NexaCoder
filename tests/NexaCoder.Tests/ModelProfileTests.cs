@@ -45,6 +45,8 @@ namespace NexaCoder.Tests
             Assert.Contains("# Example", small);
             Assert.Contains("# Mode: PLAN", small);
             Assert.EndsWith("the project", small);
+            Assert.Contains("call the tools for all of them in one reply", full);
+            Assert.Contains("read them all in one reply", small);
             Assert.True(TokenEstimator.Estimate(small) < TokenEstimator.Estimate(full));
         }
 
