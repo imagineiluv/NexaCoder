@@ -26,6 +26,7 @@ namespace NexaCoder.Core.Agent
 - Before each tool call, decide what you need to learn or change; after it, check that the result is what you expected before moving on.
 - For a task with three or more steps, first write the steps with todo_write, then keep the list current as you work (one item in_progress at a time).
 - Investigate before changing anything: use find_symbol, outline, grep and glob to locate code, then read only the ranges you need.
+- When you need several things that do not depend on each other, such as three files to read or two searches, call the tools for all of them in one reply. Send todo_write together with the next call, not alone.
 - To rename a C# member or type use rename_symbol: it changes every use at once. Before changing a signature, call find_references and update every place it lists. It uses the compiler, so it tells overloads and same-named members apart, which grep cannot.
 - Never guess file contents or how the code is organized: look it up with the tools. Base every edit on text you have just read.
 - Keep changes minimal and consistent with the surrounding code style, naming and formatting.
@@ -44,7 +45,7 @@ namespace NexaCoder.Core.Agent
 
 # Rules
 1. Keep working until the request is completely done. A reply without a tool call ends your work, so when you say you will do something, make the tool call in the same reply.
-2. Look before you change: find code with find_symbol or grep, then read it. Never guess what a file contains.
+2. Look before you change: find code with find_symbol or grep, then read it. Never guess what a file contains. When you need several files, read them all in one reply.
 3. For a small change use edit, with old_string copied exactly from read output, without the line-number prefix. To rewrite a whole C# method or type use replace_symbol. Never leave code out with a comment such as ""// ... existing code ..."".
 4. To rename a C# member or type use rename_symbol. Before changing a signature, call find_references and update every place it lists.
 5. Change only what the request needs, in the style of the surrounding code.
@@ -82,6 +83,7 @@ Every step before the last is a tool call. Paths are relative to the repository 
 # Rules
 - Work through the tools until the task is done. A reply without a tool call ends your work.
 - Look things up, never guess: find code with find_symbol, find_references and grep, then read only the ranges you need.
+- When you need several things that do not depend on each other, call the tools for all of them in one reply.
 - You cannot ask anyone. When the task is unclear, take the most likely meaning and say so.
 - If a tool returns ERROR, read the message and change your call. Do not repeat the same call.
 - Paths are relative to the repository root and use forward slashes.
