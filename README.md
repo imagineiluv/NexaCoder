@@ -807,6 +807,14 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 
 `"revertWorseEdits": true`는 빌드가 실패한 뒤의 수정이 기존 오류를 하나도 못 고치고 새 오류만 더하면 그 수정을 되돌립니다. 요청마다 두 번까지이고, 그 사이 다른 프로그램이 파일을 바꿨으면 되돌리지 않습니다. 기본은 꺼짐이니 `edit.reverted`와 통과율을 보고 켜세요.
 
+**선택 기능을 한 번에 비교**: `evals\compare-options.ps1`이 선택 기능을 모두 끈 eval을 한 번 돌리고, 하나씩만 켜서 다시 돌린 뒤 `--compare` 결과와 전체 표를 보여 줍니다. 서버와 모델은 평소 설정을 쓰고, 설정 파일은 바꾸지 않습니다. 배포 폴더(`dist\evals`)에도 들어 있습니다.
+```powershell
+powershell -ExecutionPolicy Bypass -File evals\compare-options.ps1 -Options router,pipeline -Repeat 3 -Jobs 4
+```
+- `-Options`는 `router`, `subagents`, `architect`, `similarExample`, `pipeline`, `attempts` 중에서 고릅니다. 적지 않으면 모두입니다. **하나마다 전체 eval이 한 번 더 돌므로** 한두 개부터 시작하고, `-List`로 무엇이 돌지 먼저 볼 수 있습니다.
+- `-Filter bugfix`는 일부 작업만, `-Baseline <보고서>`는 모두 끈 eval을 새로 돌리지 않고 전에 만든 보고서를 씁니다. `-Architect escalation`은 큰 모델이 설계합니다(`llm.escalation` 필요).
+- `attempts`는 목표 모드에서만 뜻이 있어 목표 모드 eval과 견줍니다. `similarExample`은 모두 끈 eval에서 통과한 기록을 씁니다.
+
 **도구 라우터 비교**: `agent.router.enabled`를 켜고 끈 보고서 두 개를 `eval --repeat 3`으로 만들어 `eval --compare`로 견줍니다. 보고서의 `route`에 고른 묶음과 넓힌 이유, `cachedPromptTokens`(서버가 알려 줄 때)와 `firstStepSeconds`에 프롬프트 캐시 영향이 나옵니다.
 
 **서브에이전트 비교**: 끔 / `"kinds": ["explore"]` / `["explore", "review"]`로 보고서를 만들어 견줍니다. `largestPrompt`(원래 대화의 가장 큰 프롬프트)가 줄고 통과율이 같거나 올라야 켤 만합니다. `subagentTokens`는 그 대가입니다. `depot` 작업에서 차이가 잘 보이고, `bugfix-total` 같은 작은 작업에서 서브에이전트를 두 번 넘게 부르면 너무 많이 맡기는 것입니다.

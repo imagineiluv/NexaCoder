@@ -116,6 +116,7 @@ foreach ($folder in @('tasks', 'repos')) {
             Copy-Item $_.FullName $destination -Force
         }
 }
+Copy-Item evals\compare-options.ps1 (Join-Path $Output 'evals\compare-options.ps1') -Force
 
 Write-Host ''
 Write-Host "Done: $((Resolve-Path $Output).Path)\nexacoder.exe" -ForegroundColor Green
