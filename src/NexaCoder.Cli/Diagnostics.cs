@@ -6,12 +6,13 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using NexaCoder.Core.Agent;
+using NexaCoder.Core.Files;
 using NexaCoder.Core.Llm;
 using NexaCoder.Core.Tools;
 
 namespace NexaCoder.Cli
 {
-    /// <summary>'ping' and 'toolcheck': verify a local server before trusting it with an agent session.</summary>
+    /// <summary>'ping', 'toolcheck' and 'imagecheck': verify a local server before trusting it with an agent session.</summary>
     internal static class Diagnostics
     {
         public static async Task<int> PingAsync(CliOptions options)
@@ -23,6 +24,7 @@ namespace NexaCoder.Cli
             Console.WriteLine($"Config: {(sources.Count > 0 ? string.Join(", ", sources) : "none (defaults)")}");
             Console.WriteLine($"Server: {config.Llm.BaseUrl}");
             Console.WriteLine($"Model:  {config.Llm.Model}");
+            Console.WriteLine($"Pictures: {(config.Llm.SeesImages ? "sent to the model" : "not sent")} ({(config.Llm.Vision is null ? "llm.vision is not set: from the model's name" : "llm.vision")}; 'nexacoder imagecheck' tries it)");
             if (config.Llm.Escalation is { } escalation) Console.WriteLine($"When stuck: {config.Llm.With(escalation).Model} (llm.escalation; this command does not call it)");
             Console.WriteLine($"Key:    {(string.IsNullOrEmpty(config.Llm.ApiKey) ? "none" : "set (llm.apiKey or NEXACODER_API_KEY)")}");
             var sampling = config.Llm.EffectiveSampling();
@@ -103,6 +105,46 @@ namespace NexaCoder.Cli
                     Console.WriteLine("  start llama.cpp with --jinja, and avoid strong KV-cache quantization (q4_0).");
                     return 1;
             }
+        }
+
+        /// <summary>Sends a picture of a number and asks for the number: a server may refuse pictures, or drop them without a word.</summary>
+        public static async Task<int> ImageCheckAsync(CliOptions options)
+        {
+            var root = CliHost.ResolveRoot(options);
+            var config = CliHost.LoadConfig(options, root);
+            var llm = config.Llm.Clone();
+            llm.Vision = true;
+            Console.WriteLine($"Server: {llm.BaseUrl}  model: {llm.Model}");
+            var number = new Random().Next(1000, 10000).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            var question = ChatMessage.User("Which number is in the picture? Answer with the number only.");
+            question.Images = new[] { ImageFile.WithText(number) };
+            Console.Write($"Sending a picture of the number {number}... ");
+            ChatResponse answer;
+            try
+            {
+                using var client = new OpenAiChatClient(llm);
+                answer = await client.CompleteAsync(new ChatRequest { Messages = new[] { question } }, null, CancellationToken.None);
+            }
+            catch (LlmException ex)
+            {
+                Console.WriteLine($"failed: {(ex.InnerException as LlmException ?? ex).Message}");
+                Console.WriteLine("Result: the server did not take the picture. " + (ex.StatusCode is null
+                    ? "Check the server first (nexacoder ping)."
+                    : "The model sees no pictures, or the server was started without them (vLLM: --limit-mm-per-prompt)."));
+                return 1;
+            }
+
+            Console.WriteLine($"\"{Shorten(answer.Content, 80)}\"");
+            if (answer.Content.IndexOf(number, StringComparison.Ordinal) < 0)
+            {
+                Console.WriteLine("Result: the number is not in the answer. The server probably drops pictures without saying so; leave llm.vision off.");
+                return 1;
+            }
+
+            Console.WriteLine("Result: the model sees pictures. " + (config.Llm.SeesImages
+                ? "Attached pictures are sent to it (@shot.png)."
+                : "Set \"vision\": true in \"llm\" (nexacoder.json) to send it the pictures attached to a request."));
+            return 0;
         }
 
         enum ToolSupport

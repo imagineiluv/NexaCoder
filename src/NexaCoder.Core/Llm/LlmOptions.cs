@@ -113,6 +113,15 @@ namespace NexaCoder.Core.Llm
         /// </summary>
         public bool ForceToolOnNudge { get; set; } = true;
 
+        /// <summary>
+        /// Whether the model sees pictures: then those attached to a request are sent to it. null (default): when its name says so
+        /// ("Qwen3-VL-32B"). 'nexacoder imagecheck' finds out.
+        /// </summary>
+        public bool? Vision { get; set; }
+
+        /// <summary>Whether pictures are sent to the model (see <see cref="Vision"/>).</summary>
+        public bool SeesImages => Vision ?? ChatImage.NameSaysVision(Model);
+
         /// <summary>"none" (default, a local server needs no proxy), "system", or a proxy URL.</summary>
         public string Proxy { get; set; } = "none";
 

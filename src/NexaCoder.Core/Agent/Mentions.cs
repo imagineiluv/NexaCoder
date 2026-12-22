@@ -112,7 +112,12 @@ namespace NexaCoder.Core.Agent
 
         static readonly Regex ReadHeader = new(@"\((?<unit>line|row)s (?<first>\d+)-(?<last>\d+) of (?<total>\d+)\)", RegexOptions.CultureInvariant);
 
-        static readonly Regex AttachedPath = new("<file path=\"(?<path>[^\"]+)\">\\n(?<header>[^\\n]*)", RegexOptions.CultureInvariant);
+        static readonly Regex AttachedPath = new("<(?:file|picture) path=\"(?<path>[^\"]+)\">\\n(?<header>[^\\n]*)", RegexOptions.CultureInvariant);
+
+        static readonly Regex PictureHeader = new(@"^Picture \d+ of this message: (?<size>.+)$", RegexOptions.CultureInvariant);
+
+        /// <summary>The first line about a picture that is sent with the message, e.g. "Picture 1 of this message: 1280x720".</summary>
+        internal static string PictureLine(int number, string size) => $"Picture {number} of this message: {size}";
 
         /// <summary>The mentions in <paramref name="text"/>, in order; none inside code (```fences``` or `backticks`).</summary>
         public static IReadOnlyList<Mention> Find(string? text)
@@ -154,6 +159,7 @@ namespace NexaCoder.Core.Agent
                     : $"{unit}s {N(first)}-{N(last)} of {N(total)}";
             }
 
+            if (PictureHeader.Match(header) is { Success: true } picture) return picture.Groups["size"].Value;
             if (header.EndsWith("/", StringComparison.Ordinal)) return "folder";
             return header.EndsWith(" is empty.", StringComparison.Ordinal) ? "empty" : "attached";
         }

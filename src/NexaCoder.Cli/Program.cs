@@ -43,6 +43,7 @@ namespace NexaCoder.Cli
                     "init" => Init(options),
                     "ping" => await Diagnostics.PingAsync(options),
                     "toolcheck" => await Diagnostics.ToolCheckAsync(options),
+                    "imagecheck" => await Diagnostics.ImageCheckAsync(options),
                     "eval" => await EvalRunner.RunAsync(options),
                     "check" => await CheckCommand.RunAsync(options),
                     "sessions" => ListSessions(options),

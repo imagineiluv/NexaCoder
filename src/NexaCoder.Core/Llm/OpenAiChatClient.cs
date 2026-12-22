@@ -74,7 +74,7 @@ namespace NexaCoder.Core.Llm
                     {
                         return await StreamCompletionAsync(request, observer, cancellationToken);
                     }
-                    catch (LlmException ex) when (LeaveOutRefusedField(request, ex))
+                    catch (LlmException ex) when (!RefusesImages(request, ex) && LeaveOutRefusedField(request, ex))
                     {
                         // Once more without the field; each can be left out only once, so this ends.
                     }
@@ -84,7 +84,20 @@ namespace NexaCoder.Core.Llm
             {
                 throw HarmonyFailure(ex);
             }
+            catch (LlmException ex) when (RefusesImages(request, ex))
+            {
+                throw new LlmException(
+                    ex.Message + $" (the conversation has a picture in it. If {_options.Model} cannot see pictures, set llm.vision to false: they are then left out. " +
+                    "'nexacoder imagecheck' tries it. A server may also limit how many pictures a request holds; vLLM: --limit-mm-per-prompt)",
+                    ex.StatusCode, ex);
+            }
         }
+
+        static readonly Regex ImageError = new(@"image|multi-?\s?modal|vision", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+        /// <summary>The server refused the request, and its message is about the pictures in it.</summary>
+        bool RefusesImages(ChatRequest request, LlmException ex) =>
+            _options.SeesImages && ex.StatusCode is 400 or 415 or 422 or 500 or 501 && ImageError.IsMatch(ex.Message) && request.Messages.Any(m => m.Images is { Count: > 0 });
 
         /// <summary>After an error that an optional field may have caused: leaves that field out from now on. False when there is none to leave out.</summary>
         bool LeaveOutRefusedField(ChatRequest request, LlmException ex)
@@ -283,7 +296,7 @@ namespace NexaCoder.Core.Llm
             var body = new JsonObject
             {
                 ["model"] = _options.Model,
-                ["messages"] = SerializeMessages(request.Messages, textMode, _options.SendsReasoning),
+                ["messages"] = SerializeMessages(request.Messages, textMode, _options.SendsReasoning, _options.SeesImages),
                 ["stream"] = stream,
             };
             if (stream && _options.StreamUsage) body["stream_options"] = new JsonObject { ["include_usage"] = true };
@@ -374,7 +387,7 @@ namespace NexaCoder.Core.Llm
             return array;
         }
 
-        internal static JsonArray SerializeMessages(IReadOnlyList<ChatMessage> messages, bool textMode, bool sendReasoning)
+        internal static JsonArray SerializeMessages(IReadOnlyList<ChatMessage> messages, bool textMode, bool sendReasoning, bool sendImages = true)
         {
             var list = new List<JsonObject>(messages.Count);
             int lastUser = -1;
@@ -457,7 +470,7 @@ namespace NexaCoder.Core.Llm
                         break;
 
                     default:
-                        list.Add(new JsonObject { ["role"] = m.Role, ["content"] = m.Content ?? "" });
+                        list.Add(new JsonObject { ["role"] = m.Role, ["content"] = m.Images is { Count: > 0 } images ? WithImages(m.Content ?? "", images, sendImages) : m.Content ?? "" });
                         break;
                 }
             }
@@ -468,7 +481,7 @@ namespace NexaCoder.Core.Llm
             {
                 if (previous is not null && IsPlainUser(previous) && IsPlainUser(item))
                 {
-                    previous["content"] = previous["content"]!.GetValue<string>() + "\n\n" + item["content"]!.GetValue<string>();
+                    previous["content"] = Join(previous["content"]!, item["content"]!);
                     continue;
                 }
 
@@ -477,6 +490,36 @@ namespace NexaCoder.Core.Llm
             }
 
             return merged;
+        }
+
+        /// <summary>The text, then each picture as image_url with the file in it. For a model that sees none (a second model, or after /model): a line that says so.</summary>
+        static JsonNode WithImages(string text, IReadOnlyList<ChatImage> images, bool send)
+        {
+            if (!send) return text + "\n\n[not shown, as this model cannot see pictures: " + string.Join(", ", images.Select(i => i.Path)) + "]";
+            var parts = new JsonArray();
+            if (text.Length > 0) parts.Add(new JsonObject { ["type"] = "text", ["text"] = text });
+            foreach (var image in images) parts.Add(new JsonObject { ["type"] = "image_url", ["image_url"] = new JsonObject { ["url"] = image.DataUrl } });
+            return parts;
+        }
+
+        /// <summary>Two contents as one: text stays text, and becomes a list of parts only when one of them has pictures.</summary>
+        static JsonNode Join(JsonNode first, JsonNode second)
+        {
+            if (first is JsonValue && second is JsonValue) return first.GetValue<string>() + "\n\n" + second.GetValue<string>();
+            var parts = new JsonArray();
+            foreach (var content in new[] { first, second })
+            {
+                if (content is JsonArray array)
+                {
+                    foreach (var part in array) parts.Add(part!.DeepClone());
+                }
+                else
+                {
+                    parts.Add(new JsonObject { ["type"] = "text", ["text"] = content.GetValue<string>() });
+                }
+            }
+
+            return parts;
         }
 
         static bool IsPlainUser(JsonObject o) => (string?)o["role"] == Roles.User;

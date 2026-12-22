@@ -86,6 +86,7 @@ PATH는 새로 연 PowerShell 창부터 적용됩니다.
 ```powershell
 nexacoder ping        # 서버 응답, 모델 목록, 응답 속도
 nexacoder toolcheck   # 모델이 도구 호출을 제대로 하는지 확인하고 native/text 모드를 추천
+nexacoder imagecheck  # 모델이 그림을 보는지 확인 (화면 캡처를 붙여 쓰려면)
 ```
 
 **4. 쓰기**
@@ -145,6 +146,7 @@ nexacoder-desktop C:\src\MyApp -c    # 가장 최근 세션 이어하기
 |---|---|---|
 | 서버에 연결되는지, 속도는 어떤지 | `nexacoder ping` | 필요 |
 | 모델이 도구 호출을 제대로 하는지 | `nexacoder toolcheck` | 필요 |
+| 모델이 그림을 보는지 | `nexacoder imagecheck` | 필요 |
 | 모델의 코딩 실력 (0~100점) | `nexacoder eval` | 필요 |
 | 저장소가 빌드되는지, 무엇으로 빌드하는지 | `nexacoder check` | 없어도 됨 |
 | 저장소 테스트가 도는지 | `nexacoder check --test --filter OrderTests` | 없어도 됨 |
@@ -240,6 +242,7 @@ Windows PowerShell 5.1은 파이프 출력 인코딩(`$OutputEncoding`)이 기�
 | `@OrderService.cs` | 저장소에 그 이름의 파일이 하나뿐이면 그 파일 |
 | `@src/OrderService.cs:40-80`, `@src/OrderService.cs:40` | 그 줄부터 (끝 줄까지) |
 | `@docs/주문.xlsx`, `@docs/주문.xlsx:5-40` | 엑셀 파일의 첫 시트를 표로 (그 행부터 끝 행까지) |
+| `@docs/화면.png` | 그림 (그림을 보는 모델일 때) |
 | `@src/Services` | 폴더의 파일 목록 |
 | `@"My Docs/설계 메모.md"` | 공백이 있는 경로 |
 
@@ -255,6 +258,13 @@ Windows PowerShell 5.1은 파이프 출력 인코딩(`$OutputEncoding`)이 기�
 - 행 번호와 열 이름은 엑셀과 같습니다. 날짜와 백분율은 보이는 대로, 수식은 저장된 값으로 보여 주고 수식 자체는 표 아래에 한 번씩 적습니다. 병합한 셀과 다른 시트(숨긴 시트 포함)도 알려 줍니다.
 - 다른 시트나 범위는 모델이 `sheet` 인자로 읽습니다(`"주문!C5:H40"`). 요청에 시트 이름을 적어 주면 됩니다.
 - 읽기만 합니다. 차트, 그림, 메모는 보이지 않고, `grep`은 엑셀 파일 안을 찾지 않습니다. 옛 형식(`.xls`, `.xlsb`)과 암호가 걸린 파일은 `.xlsx`나 `.csv`로 저장해야 합니다.
+
+**그림** (`.png`, `.jpg`, `.gif`, `.bmp`, `.tif`): 그림을 보는 모델이면 `@`로 붙인 그림을 요청과 함께 보냅니다. 화면 캡처나 오류 창, 설계 그림을 보여 줄 때 씁니다.
+- 모델 이름에 `VL`이나 `vision` 같은 말이 있으면 저절로 보내고, 아니면 `llm.vision`을 `true`로 적어야 보냅니다. 서버의 모델이 그림을 보는지 모르면 `nexacoder imagecheck`로 확인하세요. 숫자를 그린 그림을 보내서 모델이 맞게 읽는지 봅니다.
+- 그림을 보지 못하는 모델이면 보내지 않고 알려 줍니다.
+- 긴 쪽이 1600픽셀(`limits.imageMaxSide`)을 넘으면 줄여서 보냅니다. 1600x900 그림은 컨텍스트를 2,000토큰쯤 씁니다. 컨텍스트가 차면 오래된 그림부터 지웁니다.
+- 그림은 대화에 남아 단계마다 다시 보내집니다. 오래된 vLLM은 요청 하나에 그림을 한 장만 받으므로, 여러 장을 쓰려면 서버를 `--limit-mm-per-prompt`로 띄우세요(지금 버전의 기본값은 999장).
+- 모델이 `read`로 그림을 직접 열지는 못합니다. MCP 도구가 돌려준 그림도 보내지 않습니다.
 
 ## 데스크톱 앱
 `nexacoder-desktop.exe`는 콘솔판과 같은 에이전트, 같은 설정 파일(`nexacoder.json`), 같은 세션 저장소를 씁니다. 화면 구성은 OpenCode를 참고했습니다. 실행 방법은 [실행하기](#데스크톱-앱-nexacoder-desktop)에 있습니다.

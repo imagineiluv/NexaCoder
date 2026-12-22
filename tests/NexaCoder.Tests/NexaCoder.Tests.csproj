@@ -31,6 +31,7 @@
     <Reference Include="PresentationFramework" />
     <Reference Include="System" />
     <Reference Include="System.Core" />
+    <Reference Include="System.Drawing" />
     <Reference Include="System.IO.Compression" />
     <Reference Include="System.IO.Compression.FileSystem" />
     <Reference Include="System.Net.Http" />
@@ -98,6 +99,7 @@
     <Compile Include="ToolCallFixerTests.cs" />
     <Compile Include="SubagentTests.cs" />
     <Compile Include="GoalTests.cs" />
+    <Compile Include="ImageTests.cs" />
     <Compile Include="ToolRouterTests.cs" />
     <Compile Include="RecipeTests.cs" />
     <Compile Include="TrajectoryTests.cs" />

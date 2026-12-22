@@ -8,7 +8,7 @@ namespace NexaCoder.Cli
     {
         static readonly HashSet<string> Commands = new(StringComparer.OrdinalIgnoreCase)
         {
-            "chat", "run", "ping", "toolcheck", "eval", "check", "sessions", "projects", "refs", "mcp", "export-trajectories", "init", "help", "version",
+            "chat", "run", "ping", "toolcheck", "imagecheck", "eval", "check", "sessions", "projects", "refs", "mcp", "export-trajectories", "init", "help", "version",
         };
 
         public string Command { get; private set; } = "chat";
@@ -124,6 +124,7 @@ Usage:
   nexacoder run [options] ""<task>""      run one task and exit (exit code 0 when it completes)
   nexacoder ping                        check the server: list models, send a short request
   nexacoder toolcheck                   check whether the model makes tool calls correctly
+  nexacoder imagecheck                  check whether the model sees pictures (llm.vision)
   nexacoder eval [tasks-dir]            score the model on the evaluation tasks: build, tests, changed files (0-100)
   nexacoder check [project] [--test]    show how the build/test tools build this repository and run them once
   nexacoder sessions                    list the saved sessions of this repository

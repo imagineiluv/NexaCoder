@@ -32,6 +32,8 @@
     "parallelToolCalls": null,      // true/false sends parallel_tool_calls; null leaves it out
     "forceToolOnNudge": true,       // when the model says what it will do next but makes no tool call, send tool_choice "required" with
                                     // the next request (left out by itself when the server refuses it)
+    "vision": null,                 // the model sees pictures: those attached to a request (@shot.png) are sent to it. null = when its name
+                                    // says so ("Qwen3-VL-32B"); 'nexacoder imagecheck' finds out
     "proxy": "none",                // "none", "system" or a proxy URL such as "http://proxy.local:3128"
     "idleTimeoutSeconds": 300,      // give up when the server sends nothing for this long
     "sendReasoning": null,          // send the model's reasoning back with its tool calls, within one request. null = for
@@ -117,7 +119,8 @@
     "findSymbolMaxResults": 30,
     "findReferencesMaxResults": 100,
     "toolOutputMaxChars": 16000,
-    "maxFileBytes": 2000000
+    "maxFileBytes": 2000000,
+    "imageMaxSide": 1600            // attached pictures are scaled down to this many pixels on the longer side (about 1,900 tokens for 1600x900)
   },
   // The build, test and run_command tools. Check the setup without an LLM: nexacoder check [--test]
   "build": {
