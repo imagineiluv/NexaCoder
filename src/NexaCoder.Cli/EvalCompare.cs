@@ -105,6 +105,7 @@ namespace NexaCoder.Cli
             return $"{report["model"]}  {time}  (toolMode {report["toolMode"]}, contextWindow {report["contextWindow"]}, repeat {report["repeat"]}" +
                    (report["thinking"]?.ToString() is { Length: > 0 } thinking && thinking != "always" ? $", thinking {thinking}" : "") +
                    (report["editStyle"]?.ToString() is { Length: > 0 } style && style != "auto" ? $", editStyle {style}" : "") +
+                   (report["revertWorseEdits"]?.ToString() == "true" ? ", revertWorseEdits" : "") +
                    (report["router"]?.ToString() == "true" ? ", router on" : "") +
                    (report["escalation"]?.ToString() is { Length: > 0 } stronger ? $", escalation to {stronger}" : "") +
                    (report["subagents"]?.ToString() is { Length: > 0 } kinds && kinds != "off" ? $", subagents {kinds}" : "") +

@@ -24,6 +24,9 @@ namespace NexaCoder.Core.Tools
 
         /// <summary>The in-memory compilation found errors that an edit added.</summary>
         public const string EditCompileErrors = "edit.compileErrors";
+
+        /// <summary>Edits that made a failing build worse were taken back.</summary>
+        public const string EditReverted = "edit.reverted";
         public const string CallsFromText = "calls.fromText";
         public const string CallsBadJson = "calls.badJson";
         public const string CallsMissingArgument = "calls.missingArgument";
