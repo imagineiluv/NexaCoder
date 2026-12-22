@@ -11,6 +11,7 @@ using System.Threading.Tasks;
 using System.Windows.Input;
 using System.Windows.Threading;
 using NexaCoder.Core.Agent;
+using NexaCoder.Core.Agent.Goals;
 using NexaCoder.Core.Config;
 using NexaCoder.Core.Llm;
 using NexaCoder.Core.Mcp;
@@ -198,6 +199,17 @@ namespace NexaCoder.Desktop.ViewModels
 
                 OnPropertyChanged(nameof(BusyStatus));
             }
+        }
+
+        /// <summary>The running goal, its round and what its checks said last, over the prompt.</summary>
+        public string GoalText => _app?.Agent.Session.Goal is { Status: GoalStatus.Running } goal ? goal.Line.Substring("[goal] ".Length) : "";
+
+        public bool HasGoal => GoalText.Length > 0;
+
+        void GoalChanged()
+        {
+            OnPropertyChanged(nameof(GoalText));
+            OnPropertyChanged(nameof(HasGoal));
         }
 
         public string BusyText
@@ -1322,6 +1334,9 @@ namespace NexaCoder.Desktop.ViewModels
                 case "/mcp":
                     ShowMcp();
                     break;
+                case "/goal":
+                    await GoalAsync(argument.Trim());
+                    break;
                 case "/tools":
                     if (Ready()) Feed.AddNotice(_app!.Agent.RunToolsCommand(argument));
                     break;
@@ -1329,6 +1344,115 @@ namespace NexaCoder.Desktop.ViewModels
                     Feed.AddNotice($"Unknown command {name}. /help lists the commands.", NoticeLevel.Warning);
                     break;
             }
+        }
+
+        /// <summary>/goal: alone, how far the goal came; resume, undo, clear; or a new goal, with checks or with proposed ones.</summary>
+        async Task GoalAsync(string argument)
+        {
+            if (!Ready()) return;
+            var app = _app!;
+            var session = app.Agent.Session;
+            if (argument.Length == 0)
+            {
+                Feed.AddNotice(session.Goal?.Describe() ?? "No goal. Start one: /goal Add cancel to OrderService --check build --check \"test OrderTests\"\n" + GoalChecks.Help);
+                return;
+            }
+
+            if (BusyGuard()) return;
+            var runner = new GoalRunner(app.Agent, app.Config.Agent.Goal);
+            runner.Changed += _ => _post(GoalChanged);
+            switch (argument.ToLowerInvariant())
+            {
+                case "clear":
+                    session.Goal = null;
+                    app.Agent.Checkpoint(_observer);
+                    Feed.AddNotice("The goal is forgotten; its changes stay.");
+                    return;
+                case "undo":
+                    UndoGoal(app);
+                    return;
+                case "resume":
+                    await RunGoalAsync("/goal resume", ct => runner.ResumeAsync(_observer, ct));
+                    return;
+            }
+
+            GoalSpec spec;
+            try
+            {
+                if (IsPlan) throw new ArgumentException("The Plan agent cannot change files: switch to Build (tab) first.");
+                if (argument.Contains("--check")) spec = GoalSpec.Parse(argument);
+                else
+                {
+                    var (proposed, cancelled, error) = await RunTaskAsync("Choosing checks", ct => runner.ProposeChecksAsync(argument, ct));
+                    if (cancelled) return;
+                    if (error is not null) throw new ArgumentException(error.Message);
+                    spec = GoalSpec.Create(argument, proposed!);
+                    if (Confirm is not null && !Confirm("Goal", spec.Goal + "\n\nThe goal is reached when these pass:\n" + spec.ListChecks() + "\n\nStart?"))
+                    {
+                        Feed.AddNotice("Not started. Give your own with --check. " + GoalChecks.Help);
+                        return;
+                    }
+                }
+            }
+            catch (ArgumentException ex)
+            {
+                Feed.AddNotice(ex.Message, NoticeLevel.Warning);
+                return;
+            }
+
+            await RunGoalAsync(spec.Goal + "\n" + spec.ListChecks(), ct => runner.StartAsync(spec, _observer, ct));
+        }
+
+        async Task RunGoalAsync(string shown, Func<CancellationToken, Task<GoalState>> run)
+        {
+            Feed.AddUser(shown, isPlan: false);
+            _requestRunning = true; // what is typed meanwhile waits
+            try
+            {
+                var (state, _, error) = await RunTaskAsync("Working toward the goal", run);
+                if (error is not null) Feed.AddNotice(error is InvalidOperationException ? error.Message : "Error: " + error.Message + ErrorHint(error), NoticeLevel.Error);
+                if (state is not null) Feed.AddNotice(state.Describe(), state.Status == GoalStatus.Done ? NoticeLevel.Success : NoticeLevel.Warning);
+            }
+            finally
+            {
+                _requestRunning = false;
+            }
+
+            GoalChanged();
+            RestoreQueue();
+            RefreshAll();
+            _filesRead = DateTime.MinValue;
+            RequestFinished?.Invoke();
+        }
+
+        void UndoGoal(AppHost app)
+        {
+            var undo = app.Agent.Undo;
+            if (app.Agent.Session.Goal is not { } goal || undo.PlanUndo() is not { } newest || newest.Turn < goal.StartTurn)
+            {
+                Feed.AddNotice("No goal to undo.", NoticeLevel.Warning);
+                return;
+            }
+
+            int lastRound = goal.Rounds.Count == 0 ? goal.StartTurn : goal.Rounds[goal.Rounds.Count - 1].Turn;
+            var lost = undo.ConflictsSince(goal.StartTurn).Select(f => app.Context.Display(f) + "  (changed since: those changes will be lost)").ToList();
+            if (newest.Turn > lastRound) lost.Add("Requests after the goal are taken back too.");
+            if (lost.Count > 0 && Confirm is not null && !Confirm("Undo", string.Join("\n", lost) + "\n\nUndo anyway?"))
+            {
+                Feed.AddNotice("Nothing changed.", NoticeLevel.Warning);
+                return;
+            }
+
+            var outcome = undo.UndoSince(goal.StartTurn);
+            if (outcome.Failed.Count == 0) app.Agent.Session.Goal = null;
+            app.Agent.Checkpoint(_observer);
+            _contextStale = true;
+            Feed.Clear();
+            Feed.LoadHistory(app.Agent.Session.History, app.Describe, call => UiObserver.LocationOf(call, app.Context));
+            var text = $"Took back the goal: {outcome.Changed.Count} file{(outcome.Changed.Count == 1 ? "" : "s")} restored. /redo puts back one round at a time. What commands did is not undone.";
+            foreach (var failure in outcome.Failed) text += "\n  could not put back " + failure;
+            Feed.AddNotice(text, outcome.Failed.Count > 0 ? NoticeLevel.Error : NoticeLevel.Success);
+            RefreshAll();
         }
 
         /// <summary>/init: the agent looks at the repository and writes AGENTS.md, which every later request reads.</summary>
