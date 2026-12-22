@@ -26,6 +26,9 @@ namespace NexaCoder.Core.Agent.Subagents
         int _turn;
         int _used;
 
+        /// <summary>Finished explorations of this request, by task and the state of the files.</summary>
+        readonly Dictionary<string, ToolResult> _done = new(StringComparer.Ordinal);
+
         public SubagentTool(SubagentRunner runner, AgentSession session, NexaConfig config)
         {
             _runner = runner;
@@ -75,11 +78,19 @@ namespace NexaCoder.Core.Agent.Subagents
             {
                 _turn = _session.Turns;
                 _used = 0;
+                _done.Clear();
             }
+
+            // A review looks at what changed, also by building, so it is always run again.
+            var paths = args.GetString("paths");
+            var key = kind == SubagentKind.Explore ? $"{context.Backups.Version}\n{paths?.Trim()}\n{task.Trim()}" : null;
+            if (key is not null && _done.TryGetValue(key, out var before)) return before with { Output = "[You gave a subagent this same task before; its report again:]\n" + before.Output };
 
             if (_used >= _perTurn) return ToolResult.Error($"This request already used {_used} subagents, the limit (agent.subagent.maxPerTurn). Do the rest yourself.");
             _used++;
-            return await _runner.RunAsync(kind, task, args.GetString("paths"), context, observer, cancellationToken);
+            var (result, finished) = await _runner.RunAsync(kind, task, paths, context, observer, cancellationToken);
+            if (key is not null && finished) _done[key] = result;
+            return result;
         }
     }
 }
