@@ -48,6 +48,20 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public void A_small_model_gets_a_smaller_context_and_can_have_the_router_alone()
+        {
+            var config = new NexaConfig();
+            Assert.Equal(0.8, ModelProfile.For(config).PruneThreshold);
+            config.Agent.Router.Enabled = config.Agent.Router.SmallModelsOnly = true;
+            Assert.False(RouterOptions.IsOn(config));
+            config.Llm.Model = "qwen3-8b";
+            Assert.True(RouterOptions.IsOn(config));
+            Assert.Equal(0.5, ModelProfile.For(config).PruneThreshold);
+            config.Agent.Router.Enabled = false;
+            Assert.False(RouterOptions.IsOn(config));
+        }
+
+        [Fact]
         public void Hidden_tools_are_not_offered_but_still_work()
         {
             var tools = StandardTools.Create().Hide(ModelProfile.Small.WithoutTools);

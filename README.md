@@ -752,7 +752,7 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 - 서버의 도구 호출 옵션을 켜세요(vLLM `--enable-auto-tool-choice --tool-call-parser`, SGLang `--tool-call-parser`, llama.cpp `--jinja`). 서버를 못 바꾸면 `"toolMode": "text"`를 써 보세요.
 
 **작은 모델(14B 이하)이 규칙을 잘 따르지 않습니다**
-- 모델 이름에 크기가 있으면(`qwen3-8b`) 짧은 규칙 8줄과 예시, 더 적은 도구를 쓰는 작은 모델 프로필이 자동으로 켜집니다. 이름에 크기가 없으면 `"agent": { "profile": "small" }`로 켜고, `"full"`로 끕니다. `nexacoder ping`이 지금 프로필을 보여 줍니다.
+- 모델 이름에 크기가 있으면(`qwen3-8b`) 짧은 규칙 8줄과 예시, 더 적은 도구를 쓰는 작은 모델 프로필이 자동으로 켜집니다. 이 프로필은 오래된 도구 출력도 더 일찍(컨텍스트의 50%, `agent.pruneThreshold`) 정리합니다. 여러 모델이 설정 파일 하나를 쓰면 `agent.router.smallModelsOnly`로 도구 라우터를 작은 모델에만 켤 수 있습니다. 이름에 크기가 없으면 `"agent": { "profile": "small" }`로 켜고, `"full"`로 끕니다. `nexacoder ping`이 지금 프로필을 보여 줍니다.
 
 **컨텍스트 길이 오류가 납니다**: `llm.contextWindow`를 서버 값과 같게 맞추세요(llama-server `-c`, Ollama `OLLAMA_CONTEXT_LENGTH`, vLLM `--max-model-len`, SGLang `--context-length`).
 

@@ -18,16 +18,17 @@ namespace NexaCoder.Core.Agent
         // "qwen3-8b", "Qwen2.5-Coder-14B-Instruct", "gemma-3n-e4b", "qwen2.5-coder:7b"; not "4bit" or the "a3b" of "30b-a3b".
         static readonly Regex Size = new(@"(?<![a-z0-9.])e?(?<billions>\d+(?:\.\d+)?)b(?![a-z0-9])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
-        public static readonly ModelProfile Full = new("full", false, Array.Empty<string>());
+        public static readonly ModelProfile Full = new("full", false, Array.Empty<string>(), 0.8);
 
         /// <summary>
         /// Without outline (find_symbol and read do), remember (small models save what is not worth it) and changes (the
         /// review before finishing shows the same).
         /// </summary>
-        public static readonly ModelProfile Small = new("small", true, new[] { "outline", "remember", "changes" });
+        public static readonly ModelProfile Small = new("small", true, new[] { "outline", "remember", "changes" }, 0.5);
 
-        ModelProfile(string name, bool shortRules, IReadOnlyCollection<string> withoutTools)
+        ModelProfile(string name, bool shortRules, IReadOnlyCollection<string> withoutTools, double pruneThreshold)
         {
+            PruneThreshold = pruneThreshold;
             Name = name;
             ShortRules = shortRules;
             WithoutTools = withoutTools;
@@ -37,6 +38,9 @@ namespace NexaCoder.Core.Agent
 
         /// <summary>The system prompt has the 8 most important rules and an example instead of all rules.</summary>
         public bool ShortRules { get; }
+
+        /// <summary>The value of agent.pruneThreshold when it is not set.</summary>
+        public double PruneThreshold { get; }
 
         /// <summary>Tools the model is not offered.</summary>
         public IReadOnlyCollection<string> WithoutTools { get; }

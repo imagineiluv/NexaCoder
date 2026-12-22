@@ -58,7 +58,7 @@ namespace NexaCoder.Core.Agent
             _autoCheckOff = childSteps is not null; // the parent checks at the end of its request
 
             // A subagent's tools were chosen for it already.
-            _router = new ToolRouter(tools, childSteps is null ? context.Config.Agent.Router : new RouterOptions());
+            _router = new ToolRouter(tools, childSteps is not null ? new RouterOptions() : context.Config.Agent.Router, enabled: childSteps is null && RouterOptions.IsOn(context.Config));
             _route = new RouteState("all", Array.Empty<string>(), all: true);
         }
 

@@ -58,17 +58,18 @@
     // For small models; compare with 'nexacoder eval' before you turn it on.
     "router": {
       "enabled": false,
+      "smallModelsOnly": false,     // with enabled: only for models with the small profile, when several models share this file
       "reroute": "turn",            // "turn": choose for each request, "session": never take tools away again
       "listHiddenTools": true,      // name the tools that were left out, just before the request
       "alwaysOffer": [],            // tools or groups: core, refs, edit, verify, shell, knowledge, web, mcp:<server>
       "neverOffer": []              // not sent, but a call still runs (use permissions to forbid one)
     },
-    // The subagent tool: the model hands a wide search or a review to a second agent, which returns a short report, so what it
-    // read does not fill this conversation. Compare with 'nexacoder eval' before you turn it on.
     // Limits of /goal and "run --goal"; "/goal resume" starts new ones. One round is one request (agent.maxSteps still applies).
     "goal": { "maxRounds": 5, "maxTotalSteps": 150, "maxMinutes": 60, "noProgressRounds": 2,
       // Once every check passed, ask the model whether a part of the goal is missing: auto (may send the work back once) | on | off
       "judge": "auto", "judgeVotes": 3 },
+    // The subagent tool: the model hands a wide search or a review to a second agent, which returns a short report, so what it
+    // read does not fill this conversation. Compare with 'nexacoder eval' before you turn it on.
     "subagent": {
       "enabled": false,
       "kinds": ["explore", "review"], // explore: search and read; review: also build and test; "edit" (not on by default): also change files. Models of 14B or less only get explore
@@ -84,7 +85,7 @@
     "locateNames": true,            // tell the model where the types, members and files named in a request are (at most 800 tokens)
     "showReasoning": false,         // print the model's thinking (otherwise only "(thinking...)")
     "doomLoopThreshold": 3,         // block a tool call repeated this many times in a row
-    "pruneThreshold": 0.8,          // shrink old tool output when the prompt passes this share of the context
+    // "pruneThreshold": 0.8,       // shrink old tool output when the prompt passes this share of the context (not set: 0.8, or 0.5 with the small profile)
     "compaction": "summary",        // when that is not enough: "summary" (the model summarizes older turns) or "drop" (delete them)
     "memory": true,                 // the remember tool: the model saves facts about the repository (how to build it, conventions,
                                     // pitfalls) in .nexacoder/memory.md, which later sessions read; /memory shows them

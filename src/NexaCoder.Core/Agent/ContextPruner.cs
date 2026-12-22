@@ -62,7 +62,7 @@ namespace NexaCoder.Core.Agent
             // When the server rejected the prompt, our budget is evidently too optimistic: aim for half of what we sent.
             int target = force ? Math.Min(budget / 2, used / 2) : budget / 2;
             int limit = force ? target : (int)(budget * 0.9);
-            bool full = force || used >= budget * config.Agent.PruneThreshold;
+            bool full = force || used >= budget * (config.Agent.PruneThreshold ?? ModelProfile.For(config).PruneThreshold);
             if (!full && used < budget * OutdatedThreshold) return new PruneResult(0, used, limit);
 
             int before = used;
