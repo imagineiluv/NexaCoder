@@ -196,6 +196,7 @@ namespace NexaCoder.Cli
             Console.WriteLine("Preflight");
             var servers = new List<(string Name, LlmOptions Llm)> { ("server", config.Llm) };
             if (config.Agent.Subagent is { Enabled: true, Llm: { } subagent }) servers.Add(("subagent", config.Llm.With(subagent)));
+            if (config.Llm.Escalation is { } escalation) servers.Add(("escalation", config.Llm.With(escalation)));
             foreach (var (server, llm) in servers)
             using (var client = new OpenAiChatClient(llm))
             using (var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3)))
@@ -371,6 +372,7 @@ namespace NexaCoder.Cli
                 ["router"] = RouterOptions.IsOn(config),
                 ["subagents"] = config.Agent.Subagent.Enabled ? string.Join(", ", SubagentKind.Allowed(config).Select(k => k.Name)) +
                     (config.Agent.Subagent.Llm is { } other ? $" with {config.Llm.With(other).Model}" : "") : "off",
+                ["escalation"] = config.Llm.Escalation is { } stronger ? config.Llm.With(stronger).Model : "",
                 ["baseUrl"] = config.Llm.BaseUrl,
                 ["toolMode"] = config.Llm.ToolMode,
                 ["contextWindow"] = config.Llm.ContextWindow,

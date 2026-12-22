@@ -217,6 +217,7 @@ namespace NexaCoder.Core.Config
         IEnumerable<(string Name, JsonObject Llm)> OtherModels()
         {
             if (Agent.Subagent.Llm is { } subagent) yield return ("agent.subagent.llm", subagent);
+            if (Llm.Escalation is { } escalation) yield return ("llm.escalation", escalation);
         }
 
         void CheckOtherModels(string? ownServer)
@@ -257,11 +258,16 @@ namespace NexaCoder.Core.Config
         /// </summary>
         static void RestrictOtherModels(JsonObject config, string path, List<string> notices)
         {
-            if (Get(config, "agent") is not JsonObject agent || Get(agent, "subagent") is not JsonObject subagent) return;
-            var llm = subagent.FirstOrDefault(p => p.Key.Equals("llm", StringComparison.OrdinalIgnoreCase));
-            if (llm.Key is null) return;
-            subagent.Remove(llm.Key);
-            notices.Add($"{path}: agent.subagent.llm is ignored in a repository's file; set it in nexacoder.json next to nexacoder.exe or in ~/.nexacoder/config.json.");
+            if (Get(config, "agent") is JsonObject agent && Get(agent, "subagent") is JsonObject subagent) Drop(subagent, "llm", "agent.subagent.llm");
+            if (Get(config, "llm") is JsonObject main) Drop(main, "escalation", "llm.escalation");
+
+            void Drop(JsonObject parent, string name, string setting)
+            {
+                var given = parent.FirstOrDefault(p => p.Key.Equals(name, StringComparison.OrdinalIgnoreCase));
+                if (given.Key is null) return;
+                parent.Remove(given.Key);
+                notices.Add($"{path}: {setting} is ignored in a repository's file; set it in nexacoder.json next to nexacoder.exe or in ~/.nexacoder/config.json.");
+            }
         }
 
         /// <summary>A repository's wiki.path must stay inside the repository: the wiki tools read it without asking.</summary>

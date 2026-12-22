@@ -23,6 +23,7 @@ namespace NexaCoder.Cli
             Console.WriteLine($"Config: {(sources.Count > 0 ? string.Join(", ", sources) : "none (defaults)")}");
             Console.WriteLine($"Server: {config.Llm.BaseUrl}");
             Console.WriteLine($"Model:  {config.Llm.Model}");
+            if (config.Llm.Escalation is { } escalation) Console.WriteLine($"When stuck: {config.Llm.With(escalation).Model} (llm.escalation; this command does not call it)");
             Console.WriteLine($"Key:    {(string.IsNullOrEmpty(config.Llm.ApiKey) ? "none" : "set (llm.apiKey or NEXACODER_API_KEY)")}");
             var sampling = config.Llm.EffectiveSampling();
             Console.WriteLine($"Sampling: {sampling.Describe()}" + (sampling.Family is { } family ? $" (recommended for {family}; llm.temperature etc. override)" : ""));

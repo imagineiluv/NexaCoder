@@ -622,6 +622,16 @@ nexacoder run --goal --check build --check "test OrderTests" "OrderService에 �
 - 데스크톱 앱에서도 `/goal`을 씁니다. 도는 동안 입력창 위에 목표, 라운드, 마지막 확인 결과와 멈춤 버튼이 보입니다.
 - 권한은 넓어지지 않습니다. 계획 모드에서는 시작하지 않습니다.
 
+## 막혔을 때 큰 모델로 (선택)
+평소에는 작은 모델로 일하고, 막힌 요청만 큰 모델이 이어받게 할 수 있습니다. `llm`에서 다른 것만 적습니다.
+```jsonc
+{ "llm": { "model": "qwen3-8b", "escalation": { "model": "qwen3-coder-480b" } } }
+```
+- 넘어가는 때는 셋입니다: 같은 도구 호출을 반복해서 멈출 때, 자동 빌드 확인이 `build.maxFixAttempts`번 고쳐도 실패할 때, 목표 모드에서 진전 없는 라운드가 `noProgressRounds`번 이어질 때.
+- 큰 모델은 같은 대화를 이어받아 그 요청(목표 모드면 그 목표)이 끝날 때까지 일합니다. 다음 요청은 다시 원래 모델이 받습니다. 요청마다 한 번만 넘어갑니다.
+- 서버가 다르면 `baseUrl`과 `apiKey`도 적습니다. **대화와 읽은 코드가 그 서버로 갑니다.** 그래서 저장소의 `nexacoder.json`에 적은 것은 무시합니다.
+- 효과는 `escalation`을 켜고 끈 eval 보고서로 견줍니다. `escalated` 카운터가 넘어간 횟수입니다.
+
 ## 서브에이전트 (선택)
 파일을 여러 개 뒤지는 조사나 바꾼 내용의 검토를 모델이 `subagent` 도구로 다른 에이전트에게 맡깁니다. 서브에이전트는 자기 대화에서 일하고 짧은 보고(`path:line` 포함)만 돌려주므로, 읽은 파일이 원래 대화의 컨텍스트를 채우지 않습니다. 기본은 꺼짐입니다.
 ```jsonc
@@ -688,6 +698,7 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `answer.fromReasoning` | 답이나 도구 호출이 생각 안에만 있어서 거기서 꺼내 씀 |
 | `router.widened`, `router.hiddenCall` | 라우터가 도구를 더 보여 줌, 그중 모델이 숨긴 도구를 부른 경우 |
 | `subagent.explore`, `subagent.review`, `subagent.edit`, `subagent.steps`, `subagent.unfinished`, `subagent.reportChars` | 서브에이전트를 부른 횟수(종류별), 그 단계 수의 합, 한도에 걸려 끝내지 못한 횟수, 보고 길이의 합 |
+| `escalated` | 막혀서 `llm.escalation`의 모델로 넘어감 |
 | `request.located` | 요청에 나온 코드 이름을 찾아 위치를 알려 줌 |
 | `review.asked`, `review.continued` | 끝내기 전에 바꾼 내용을 다시 보게 함, 그 결과 모델이 작업을 더 함 |
 | `context.pruned`, `context.summarized`, `context.dropped` | 오래된 도구 결과 비우기, 대화 요약, 오래된 턴 버리기 |

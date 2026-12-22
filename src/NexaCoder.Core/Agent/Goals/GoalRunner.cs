@@ -167,6 +167,12 @@ namespace NexaCoder.Core.Agent.Goals
                     var failure = Digits.Replace(check.Report, "#");
                     unchanged = files > 0 ? 0 : failure == lastFailure || lastFailure is null ? unchanged + 1 : 1;
                     lastFailure = failure;
+                    if (unchanged >= Math.Max(1, _options.NoProgressRounds) && state.Round < state.LastRound && stepsLeft > 0 &&
+                        _agent.Escalate($"{unchanged} rounds without progress", observer))
+                    {
+                        unchanged = 0;
+                    }
+
                     if (unchanged >= Math.Max(1, _options.NoProgressRounds))
                     {
                         return End(state, GoalStatus.Blocked, $"{unchanged} rounds changed no file and failed the same way: {check.Summary}", observer);

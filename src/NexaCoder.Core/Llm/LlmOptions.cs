@@ -162,6 +162,7 @@ namespace NexaCoder.Core.Llm
                 };
             foreach (var property in typeof(LlmOptions).GetProperties().Where(p => p.CanWrite && Has(p.Name))) property.SetValue(result, property.GetValue(given));
             if (!Has(nameof(ApiKey)) && !Config.NexaConfig.SameServer(BaseUrl, result.BaseUrl)) result.ApiKey = null;
+            result.Escalation = null; // a second model has no second model
             return result;
         }
 
@@ -177,6 +178,12 @@ namespace NexaCoder.Core.Llm
         /// ("Unexpected token 200012 while expecting start token 200006"). false: never.
         /// </summary>
         public bool? HarmonyStopTokens { get; set; }
+
+        /// <summary>
+        /// A stronger model that takes over a request the main one is stuck in, for the rest of that request (or goal): what
+        /// differs from these settings, e.g. {"model": "qwen3-coder-480b"}. null: none.
+        /// </summary>
+        public JsonObject? Escalation { get; set; }
 
         /// <summary>Extra request body fields merged into every request, e.g. {"top_k": 20} or chat_template_kwargs.</summary>
         public JsonObject? ExtraBody { get; set; }
