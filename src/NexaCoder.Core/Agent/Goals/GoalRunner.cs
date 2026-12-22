@@ -43,6 +43,9 @@ namespace NexaCoder.Core.Agent.Goals
         /// <summary>Checks for a goal without any, to be confirmed by the user: the build, and the tests when the model says they matter.</summary>
         public Task<IReadOnlyList<IGoalCheck>> ProposeChecksAsync(string goal, CancellationToken cancellationToken) => _judge.ProposeAsync(goal, cancellationToken);
 
+        /// <summary>How the last round's request ended.</summary>
+        public AgentRunResult? LastRun { get; private set; }
+
         /// <summary>Raised when a round starts and when the goal ends.</summary>
         public event Action<GoalState>? Changed;
 
@@ -112,6 +115,7 @@ namespace NexaCoder.Core.Agent.Goals
                     if (!first) _agent.KeepTools();
                     _agent.StepLimit = stepsLeft;
                     var run = await _agent.RunAsync(request, observer, time.Token);
+                    LastRun = run;
                     stepsLeft -= run.Steps;
 
                     int files = backups.ChangedSince(version).Count();

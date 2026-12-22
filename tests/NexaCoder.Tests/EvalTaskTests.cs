@@ -169,6 +169,10 @@ namespace NexaCoder.Tests
         [Fact]
         public void The_score_is_the_mean_pass_rate_over_tasks_and_categories()
         {
+            var tasks = EvalTask.LoadAll(Path.Combine(RepoRoot(), "evals", "tasks"), null);
+            Assert.Equal(new[] { "build", "test" }, tasks.Single(t => t.Name == "bugfix-total").GoalChecks);
+            Assert.Empty(tasks.Single(t => t.Name == "understand-grade").GoalChecks);
+
             static EvalRunner.TaskResult Result(string name, string category, params bool[] passes)
             {
                 var result = new EvalRunner.TaskResult(name, category);
