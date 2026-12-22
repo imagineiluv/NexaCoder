@@ -110,7 +110,7 @@ namespace NexaCoder.Core.Agent
 
         static readonly Regex Extension = new(@"\.[A-Za-z][A-Za-z0-9_]{0,9}$", RegexOptions.CultureInvariant);
 
-        static readonly Regex ReadHeader = new(@"\(lines (?<first>\d+)-(?<last>\d+) of (?<total>\d+)\)", RegexOptions.CultureInvariant);
+        static readonly Regex ReadHeader = new(@"\((?<unit>line|row)s (?<first>\d+)-(?<last>\d+) of (?<total>\d+)\)", RegexOptions.CultureInvariant);
 
         static readonly Regex AttachedPath = new("<file path=\"(?<path>[^\"]+)\">\\n(?<header>[^\\n]*)", RegexOptions.CultureInvariant);
 
@@ -147,10 +147,11 @@ namespace NexaCoder.Core.Agent
                 int first = int.Parse(match.Groups["first"].Value, CultureInfo.InvariantCulture);
                 int last = int.Parse(match.Groups["last"].Value, CultureInfo.InvariantCulture);
                 int total = int.Parse(match.Groups["total"].Value, CultureInfo.InvariantCulture);
+                var unit = match.Groups["unit"].Value;
                 string N(int n) => n.ToString("N0", CultureInfo.InvariantCulture);
                 return first == 1 && last == total
-                    ? (total == 1 ? "1 line" : N(total) + " lines")
-                    : $"lines {N(first)}-{N(last)} of {N(total)}";
+                    ? (total == 1 ? "1 " + unit : N(total) + " " + unit + "s")
+                    : $"{unit}s {N(first)}-{N(last)} of {N(total)}";
             }
 
             if (header.EndsWith("/", StringComparison.Ordinal)) return "folder";
