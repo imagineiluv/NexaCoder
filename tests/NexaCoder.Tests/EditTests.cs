@@ -156,6 +156,26 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public async Task The_first_read_of_a_short_file_shows_all_of_it()
+        {
+            using var repo = new TempRepo();
+            string Rows(int count, int width = 0) => string.Join("\n", Enumerable.Range(1, count).Select(i => $"row {i}" + new string('x', width))) + "\n";
+            repo.Write("short.txt", Rows(120));
+            repo.Write("long.txt", Rows(201));
+            repo.Write("wide.txt", Rows(120, 200));
+            var ctx = repo.Context();
+
+            var first = (await new ReadTool().Run(ctx, new { path = "short.txt", offset = 40, limit = 20 })).Output;
+            Assert.StartsWith("short.txt (lines 1-120 of 120) [a short file: this is all of it]\n    1| row 1\n", first);
+            Assert.EndsWith("  120| row 120", first);
+
+            // From then on what is asked for, so that a look at a changed place stays small.
+            Assert.StartsWith("short.txt (lines 40-59 of 120)\n   40| row 40\n", (await new ReadTool().Run(ctx, new { path = "short.txt", offset = 40, limit = 20 })).Output);
+            Assert.StartsWith("long.txt (lines 40-59 of 201)\n", (await new ReadTool().Run(ctx, new { path = "long.txt", offset = 40, limit = 20 })).Output);
+            Assert.StartsWith("wide.txt (lines 40-59 of 120)\n", (await new ReadTool().Run(ctx, new { path = "wide.txt", offset = 40, limit = 20 })).Output);
+        }
+
+        [Fact]
         public async Task Read_suggests_the_right_path_and_lists_directories()
         {
             using var repo = new TempRepo();
