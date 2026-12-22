@@ -511,6 +511,34 @@ namespace NexaCoder.Desktop.ViewModels
             else if (PickFiles?.Invoke() is { Count: > 0 } paths) Attach(paths);
         }
 
+        /// <summary>A picture pasted from the clipboard: saved in .nexacoder/pasted, then attached like any other file.</summary>
+        public void AttachPicture(byte[] png)
+        {
+            if (_app is null)
+            {
+                Attach(Array.Empty<string>());
+                return;
+            }
+
+            string path;
+            try
+            {
+                var folder = Path.Combine(StateDirectory.Ensure(_app.Context.Root), "pasted");
+                Directory.CreateDirectory(folder);
+                var name = DateTime.Now.ToString("yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture);
+                path = Path.Combine(folder, name + ".png");
+                for (int n = 2; File.Exists(path); n++) path = Path.Combine(folder, $"{name}-{n}.png");
+                File.WriteAllBytes(path, png);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                Feed.AddNotice("The picture could not be saved: " + ex.Message, NoticeLevel.Error);
+                return;
+            }
+
+            Attach(new[] { path });
+        }
+
         /// <summary>
         /// Puts files (or folders) into the prompt as @ mentions, at the caret; they are read when the request is sent. The user
         /// chose them by hand, so one outside the repository is read without asking about the place.
@@ -551,6 +579,11 @@ namespace NexaCoder.Desktop.ViewModels
             }
 
             if (added.Count == 0) return;
+            if (paths.Any(ImageFile.IsImage) && context.Config.Llm is { SeesImages: false, VisionModel: null } llm)
+            {
+                Feed.AddNotice($"{llm.Model} is not known to see pictures, so they are not sent. If it does, set llm.vision to true in the settings ('nexacoder imagecheck' tries it); or name a model that describes them in llm.visionModel. Then /reload.", NoticeLevel.Warning);
+            }
+
             var (text, caret) = FileMentions.Insert(_prompt, _caret, added);
             _caret = caret;
             Prompt = text;
@@ -582,6 +615,7 @@ namespace NexaCoder.Desktop.ViewModels
             CloseFolder();
             Feed.Clear();
             _root = root;
+            Feed.Root = root;
             _branch = GitInfo.Branch(root);
             _settings.Remember(root);
             _settings.Save(_settingsPath);
@@ -743,6 +777,16 @@ namespace NexaCoder.Desktop.ViewModels
             {
                 NativeMethods.AllowAnyForeground();
                 using (Process.Start(new ProcessStartInfo("explorer.exe", EditorLauncher.Quote(full)) { UseShellExecute = false }))
+                {
+                }
+
+                return;
+            }
+
+            if (ImageFile.IsImage(full) && File.Exists(full))
+            {
+                // In the program Windows opens pictures with: an editor of code shows little of one.
+                using (Process.Start(new ProcessStartInfo(full) { UseShellExecute = true }))
                 {
                 }
 
@@ -1825,7 +1869,7 @@ namespace NexaCoder.Desktop.ViewModels
             var sb = new StringBuilder("Keys: enter send · shift+enter new line · tab switch Build/Plan · esc stop · up/down earlier requests\n");
             sb.Append("      ctrl+p commands · ctrl+n new session · ctrl+l sessions · ctrl+o open folder · ctrl+b sidebar\n");
             sb.Append("Files: @ and a name or path sends that file with the request (@src/A.cs, @A.cs, @src/A.cs:10-40); tab completes it\n");
-            sb.Append("       ctrl+u chooses files; files dropped on the window or copied in Explorer and pasted are attached too\n");
+            sb.Append("       ctrl+u chooses files; files dropped on the window, or files and screenshots pasted with ctrl+v, are attached too\n");
             sb.Append("Approvals: enter allow once · a always · esc reject (type a reason first to tell the model why)\n");
             sb.Append("Editor: a click on a diff's line number, a changed file's ↗ or an @ file opens it at the line; /editor chooses the editor\n\nCommands:\n");
             foreach (var command in SlashCommands.All) sb.Append("  ").Append(command.Usage.PadRight(18)).Append(command.Description).Append('\n');

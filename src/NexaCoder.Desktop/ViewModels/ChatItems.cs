@@ -2,10 +2,14 @@
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
+using System.IO;
 using System.Linq;
 using System.Text;
 using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using NexaCoder.Core.Agent;
+using NexaCoder.Core.Files;
 using NexaCoder.Core.Permissions;
 using NexaCoder.Core.Tools;
 using NexaCoder.Desktop.Text;
@@ -48,7 +52,8 @@ namespace NexaCoder.Desktop.ViewModels
     /// <summary>A file named with @ in a request, shown under it.</summary>
     public sealed class AttachmentChip
     {
-        public AttachmentChip(AttachedFile file)
+        /// <param name="root">The repository, for showing a picture; null shows none.</param>
+        public AttachmentChip(AttachedFile file, string? root = null)
         {
             Path = file.Path;
             Detail = file.Error ?? file.Summary ?? "";
@@ -58,8 +63,46 @@ namespace NexaCoder.Desktop.ViewModels
                 // "@src/A.cs:40-80": open at line 40.
                 var range = new Mention(0, 0, file.Mention, false).Candidates().FirstOrDefault(c => c.FirstLine is not null);
                 Location = new FileLocation(file.Path, range?.FirstLine ?? 0);
+                IsPicture = root is not null && ImageFile.IsImage(file.Path);
+                if (IsPicture) _picture = System.IO.Path.Combine(root!, file.Path);
             }
         }
+
+        readonly string? _picture;
+
+        /// <summary>A picture that was sent: it is shown under its name.</summary>
+        public bool IsPicture { get; }
+
+        /// <summary>The picture, made small; null when it cannot be read (any more). Read from a background thread.</summary>
+        public ImageSource? Preview
+        {
+            get
+            {
+                if (_picture is null) return null;
+                try
+                {
+                    using var file = new FileStream(_picture, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                    int height = BitmapDecoder.Create(file, BitmapCreateOptions.DelayCreation, BitmapCacheOption.None).Frames[0].PixelHeight;
+                    file.Position = 0;
+                    var small = new BitmapImage();
+                    small.BeginInit();
+                    small.CacheOption = BitmapCacheOption.OnLoad;
+                    small.CreateOptions = BitmapCreateOptions.IgnoreColorProfile;
+                    if (height > PreviewHeight) small.DecodePixelHeight = PreviewHeight;
+                    small.StreamSource = file;
+                    small.EndInit();
+                    small.Freeze();
+                    return small;
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException or System.Runtime.InteropServices.ExternalException or OverflowException)
+                {
+                    return null;
+                }
+            }
+        }
+
+        /// <summary>Twice what is shown, for screens with a high resolution.</summary>
+        const int PreviewHeight = 360;
 
         public string Path { get; }
 
@@ -71,7 +114,7 @@ namespace NexaCoder.Desktop.ViewModels
 
         public bool IsError { get; }
 
-        public string Tooltip => IsError ? "Not sent: " + Detail : "Sent with the request (" + Detail + "). Click to open it in the editor.";
+        public string Tooltip => IsError ? "Not sent: " + Detail : "Sent with the request (" + Detail + "). Click to open it" + (IsPicture ? "." : " in the editor.");
     }
 
     /// <summary>The model's answer, rendered as markdown; it grows while it streams in.</summary>
