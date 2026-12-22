@@ -96,6 +96,7 @@
     <Compile Include="SubagentTests.cs" />
     <Compile Include="GoalTests.cs" />
     <Compile Include="ToolRouterTests.cs" />
+    <Compile Include="RecipeTests.cs" />
     <Compile Include="TrajectoryTests.cs" />
     <Compile Include="UndoTests.cs" />
     <Compile Include="WebTests.cs" />

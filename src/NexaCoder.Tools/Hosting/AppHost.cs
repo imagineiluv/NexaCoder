@@ -212,6 +212,7 @@ namespace NexaCoder.Tools.Hosting
             var agent = new CodingAgent(llm, tools, context, promptBuilder, session, log, store);
             var escalationLlm = config.Llm.Escalation is { } stronger ? new OpenAiChatClient(config.Llm.With(stronger)) : null;
             if (escalationLlm is not null) agent.EscalateTo(escalationLlm, escalationLlm.Options);
+            agent.Recipes = new Recipes(instructions, wiki);
             if (config.Agent.LocateNames) agent.Locate = new RequestLocator(context, index).LocateAsync;
 
             // Web content read before the break is still in the conversation.

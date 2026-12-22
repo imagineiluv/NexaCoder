@@ -396,6 +396,7 @@ namespace NexaCoder.Cli
                 ["editStyle"] = config.Agent.EditStyle,
                 ["revertWorseEdits"] = config.Agent.RevertWorseEdits,
                 ["nextStepHints"] = NexaCoder.Core.Agent.NextStep.IsOn(config),
+                ["recipes"] = Recipes.IsOn(config),
                 ["router"] = RouterOptions.IsOn(config),
                 ["subagents"] = config.Agent.Subagent.Enabled ? string.Join(", ", SubagentKind.Allowed(config).Select(k => k.Name)) +
                     (config.Agent.Subagent.Llm is { } other ? $" with {config.Llm.With(other).Model}" : "") : "off",

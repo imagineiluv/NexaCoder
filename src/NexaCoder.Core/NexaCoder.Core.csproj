@@ -63,6 +63,7 @@
     <Compile Include="Agent\ProjectWiki.cs" />
     <Compile Include="Agent\TodoList.cs" />
     <Compile Include="Agent\SystemPromptBuilder.cs" />
+    <Compile Include="Agent\Recipes.cs" />
     <Compile Include="Agent\Trajectories.cs" />
     <Compile Include="Agent\UndoManager.cs" />
     <Compile Include="Agent\WorseEdits.cs" />

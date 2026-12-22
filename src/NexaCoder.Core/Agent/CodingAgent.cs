@@ -162,6 +162,18 @@ namespace NexaCoder.Core.Agent
         /// <summary>Finds the code a request names; what it returns goes just before the request (see RequestLocator). Null: nothing.</summary>
         public Func<string, CancellationToken, Task<string?>>? Locate { get; set; }
 
+        /// <summary>The steps for common kinds of requests (agent.recipes). Null: none.</summary>
+        public Recipes? Recipes { get; set; }
+
+        string? RecipeFor(string input)
+        {
+            if (Recipes is null || Session.Mode != AgentMode.Build || input == ProjectInstructions.InitRequest) return null;
+
+            // Of a goal the user's part; its later rounds are about what failed.
+            int goal = input.IndexOf("[goal]", StringComparison.Ordinal);
+            return goal == 0 ? null : Recipes.For(goal < 0 ? input : input.Substring(0, goal), Config);
+        }
+
         NexaConfig Config => _escalated ?? _context.Config;
 
         AgentStats Stats => _context.Stats;
@@ -243,6 +255,12 @@ namespace NexaCoder.Core.Agent
             {
                 Stats.Count(AgentStats.RequestLocated);
                 Append(ChatMessage.User("[note] " + located, MessageKind.Note));
+            }
+
+            if (RecipeFor(input) is { } recipe)
+            {
+                Stats.Count(AgentStats.RequestRecipe);
+                Append(ChatMessage.User("[note] " + recipe, MessageKind.Note));
             }
 
             Append(ChatMessage.User(input));

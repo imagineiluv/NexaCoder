@@ -58,6 +58,9 @@ namespace NexaCoder.Core.Tools
         /// <summary>The request named code that was found and pointed out to the model.</summary>
         public const string RequestLocated = "request.located";
 
+        /// <summary>A recipe went with the request.</summary>
+        public const string RequestRecipe = "request.recipe";
+
         /// <summary>The router offered more tools while a request ran; the model called a tool it had not been offered.</summary>
         public const string RouterWidened = "router.widened";
         public const string RouterHiddenCall = "router.hiddenCall";

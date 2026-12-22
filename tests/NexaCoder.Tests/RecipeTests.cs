@@ -1,0 +1,70 @@
+﻿using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using NexaCoder.Core.Agent;
+using NexaCoder.Core.Config;
+using NexaCoder.Core.Llm;
+using NexaCoder.Core.Tools;
+using NexaCoder.Tools;
+using Xunit;
+
+namespace NexaCoder.Tests
+{
+    public class RecipeTests
+    {
+        [Theory]
+        [InlineData("Order.Total 이름을 Sum으로 바꿔줘", "rename")]
+        [InlineData("rename Order.Total to Sum", "rename")]
+        [InlineData("합계가 잘못 나와요. 고쳐 주세요", "bug")]
+        [InlineData("Fix the crash when the order is empty and add a test", "bug")]
+        [InlineData("빌드 오류 고쳐줘", "build")]
+        [InlineData("CS0103 fix", "build")]
+        [InlineData("OrderService 테스트 추가해줘", "tests")]
+        [InlineData("write unit tests for Order", "tests")]
+        [InlineData("OrderService를 리팩터링해줘", "refactor")]
+        [InlineData("주문 취소 기능을 추가해줘", "feature")]
+        [InlineData("Add cancel to orders", "feature")]
+        [InlineData("왜 합계가 잘못 나오나요? 코드는 고치지 마세요", null)]
+        [InlineData("Where is the total computed?", null)]
+        [InlineData("안녕", null)]
+        public void Knows_the_kind_of_a_request(string request, string? kind) => Assert.Equal(kind, Recipes.KindOf(request));
+
+        [Fact]
+        public void The_repository_adds_and_replaces_recipes()
+        {
+            using var repo = new TempRepo();
+            repo.Write("AGENTS.md", "# Shop\n\n## Recipe: 화면 추가 (새 화면, window)\n1. Read OrderView.xaml.\n\n## Recipe: bug\n1. Ask QA.\n\n## Notes\n- other\n");
+            repo.Write("wiki/index.md", "# Wiki\n");
+            repo.Write("wiki/report.md", "---\ntitle: Reports\ntags: [recipe, 보고서]\n---\n1. Use ReportBase.\n");
+            var recipes = new Recipes(new ProjectInstructions(repo.Root), ProjectWiki.Find(repo.Root, new WikiOptions()));
+            var config = new NexaConfig();
+            config.Llm.Model = "big";
+
+            Assert.EndsWith("(화면 추가). Leave out what does not apply; the request itself comes first:\n1. Read OrderView.xaml.", recipes.For("주문 취소용 새 화면을 만들어줘", config));
+            Assert.EndsWith("\n1. Ask QA.", recipes.For("버그 고쳐줘", config));
+            Assert.EndsWith("\n1. Use ReportBase.", recipes.For("월별 보고서 만들어줘", config));
+            Assert.Null(recipes.For("Add cancel to orders", config)); // built in, and the model is not small
+            config.Agent.Recipes = "on";
+            Assert.Contains("(feature)", recipes.For("Add cancel to orders", config));
+            config.Agent.Recipes = "off";
+            Assert.Null(recipes.For("버그 고쳐줘", config));
+        }
+
+        [Fact]
+        public async Task The_recipe_goes_just_before_the_request()
+        {
+            using var repo = new TempRepo();
+            var config = new NexaConfig();
+            config.Llm.Model = "qwen3-8b";
+            var llm = new ScriptedLlm().ThenAnswer("Done.").ThenAnswer("It is here.").ThenAnswer("Done.");
+            var context = repo.Context(config: config);
+            var agent = new CodingAgent(llm, StandardTools.Create(), context, new SystemPromptBuilder(repo.Root, config, "")) { Recipes = new Recipes() };
+            await agent.RunAsync("Fix the wrong total", NullAgentObserver.Instance, CancellationToken.None);
+            await agent.RunAsync("Where is it?", NullAgentObserver.Instance, CancellationToken.None);
+            await agent.RunAsync("[goal] The goal is not reached yet. Fix the bug.", NullAgentObserver.Instance, CancellationToken.None);
+            Assert.StartsWith("[note] Steps that work well for a request of this kind (bug)", llm.Requests[0].Messages.Reverse().Skip(1).First().Content);
+            Assert.Equal("Fix the wrong total", llm.Requests[0].Messages.Last().Content);
+            Assert.Equal(1, context.Stats[AgentStats.RequestRecipe]);
+        }
+    }
+}
