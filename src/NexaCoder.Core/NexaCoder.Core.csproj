@@ -65,6 +65,7 @@
     <Compile Include="Agent\Goals\BugReproduction.cs" />
     <Compile Include="Agent\Goals\GoalRunner.cs" />
     <Compile Include="Agent\Goals\GoalSpec.cs" />
+    <Compile Include="Agent\StepBudget.cs" />
     <Compile Include="Agent\StuckDetector.cs" />
     <Compile Include="Agent\ProjectWiki.cs" />
     <Compile Include="Agent\TodoList.cs" />

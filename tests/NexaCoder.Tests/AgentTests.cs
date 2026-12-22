@@ -355,6 +355,48 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public void The_step_budget_asks_for_the_change_and_says_when_few_steps_are_left()
+        {
+            var said = new StepBudget(40, wantsChange: true);
+            var notes = Enumerable.Range(1, 40).Select(step => (Step: step, Note: said.After(step, changed: false))).Where(n => n.Note is not null).ToList();
+            Assert.Equal(new[] { 20, 30, 35 }, notes.Select(n => n.Step));
+            Assert.StartsWith("20 of 40 steps are used and nothing is changed yet.", notes[0].Note);
+            Assert.StartsWith("5 steps are left for this request, then it stops. Nothing is changed yet", notes[2].Note);
+
+            // With the change made, or for a question, only the end is worth a word; with a small limit nothing is.
+            var made = new StepBudget(40, wantsChange: true);
+            Assert.Equal(new[] { 35 }, Enumerable.Range(1, 40).Where(step => made.After(step, changed: true) is not null));
+            var question = new StepBudget(16, wantsChange: false);
+            Assert.Equal(new[] { 13 }, Enumerable.Range(1, 16).Where(step => question.After(step, changed: false) is { } n && !n.Contains("changed yet")));
+            var small = new StepBudget(6, wantsChange: true);
+            Assert.DoesNotContain(Enumerable.Range(1, 6), step => small.After(step, changed: false) is not null);
+        }
+
+        [Fact]
+        public async Task A_request_for_a_fix_that_only_reads_is_told_to_make_the_change()
+        {
+            using var repo = new TempRepo();
+            var config = new NexaConfig();
+            config.Agent.MaxSteps = 12;
+            config.Agent.SelfReview = false;
+            var llm = new ScriptedLlm();
+            for (int i = 0; i < 8; i++)
+            {
+                repo.Write($"{i}.txt", "x");
+                llm.ThenCall("read", new { path = $"{i}.txt" });
+            }
+
+            llm.ThenCall("edit", new { path = "0.txt", old_string = "x", new_string = "y" }).ThenAnswer("Fixed.");
+            var agent = CreateAgent(repo, llm, config);
+            await agent.RunAsync("0.txt의 버그를 고쳐 주세요.", NullAgentObserver.Instance, CancellationToken.None);
+
+            var results = agent.Session.History.Where(m => m.Role == Roles.Tool).Select(m => m.Content!).ToList();
+            Assert.Equal(new[] { 5 }, Enumerable.Range(0, 8).Where(i => results[i].Contains("[note] 6 of 12 steps are used and nothing is changed yet.")));
+            Assert.Contains("[note] 3 steps are left for this request, then it stops. Do only what is still missing.", results[8]);
+            Assert.Equal(2, agent.Context.Stats[AgentStats.NudgeSteps]);
+        }
+
+        [Fact]
         public async Task The_step_limit_ends_with_a_summary_and_runs_no_more_tools()
         {
             using var repo = new TempRepo();
