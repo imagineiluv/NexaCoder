@@ -392,6 +392,12 @@ namespace NexaCoder.Core.Config
         /// </summary>
         public string EditStyle { get; set; } = "auto";
 
+        /// <summary>
+        /// One line under a tool result that says what usually comes next: build after the edits, where to read after a failed
+        /// build or test. "auto": with the small profile. "on", "off".
+        /// </summary>
+        public string NextStepHints { get; set; } = "auto";
+
         /// <summary>Send only the tools a request seems to need.</summary>
         public RouterOptions Router { get; set; } = new();
 

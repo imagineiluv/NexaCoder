@@ -85,7 +85,18 @@ namespace NexaCoder.Core.Build
         const int MaxSnippets = 10;
         const int MaxFailuresShown = 10;
 
-        static readonly Regex StackLocation = new(@" in (?<path>.+?):line (?<line>\d+)\s*$", RegexOptions.Compiled);
+        // "at A.B() in C:\r\a.cs:line 42"; the .NET Framework translates "in" and "line" ("파일 C:\r\a.cs:줄 42").
+        static readonly Regex StackLocation = new(@"\s\S+\s(?<path>(?:[A-Za-z]:[\\/]|/)[^:]+):\S+?\s*(?<line>\d+)\s*$", RegexOptions.Compiled);
+
+        /// <summary>The places of a stack trace that are in repository files, the innermost first.</summary>
+        internal static IEnumerable<(string Path, int Line)> Frames(string? stackTrace, string root)
+        {
+            foreach (var line in (stackTrace ?? "").Split('\n'))
+            {
+                var m = StackLocation.Match(line);
+                if (m.Success && PathUtil.IsUnder(root, Path.GetFullPath(m.Groups["path"].Value))) yield return (Path.GetFullPath(m.Groups["path"].Value), int.Parse(m.Groups["line"].Value, CultureInfo.InvariantCulture));
+            }
+        }
         static readonly char[] FilterOperators = { '=', '~', '!', '|', '&', '(', ')' };
 
         readonly string _root;
