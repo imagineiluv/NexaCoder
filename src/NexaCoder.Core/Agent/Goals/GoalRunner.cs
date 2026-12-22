@@ -160,6 +160,7 @@ namespace NexaCoder.Core.Agent.Goals
                     }
 
                     Record(check.Passed ? "all checks passed" : check.Summary);
+                    if (check.Passed) _agent.MarkVerified();
                     if (check.Passed) return End(state, GoalStatus.Done, "", observer);
                     if (check.CannotRun) return End(state, GoalStatus.Stopped, "a check cannot run: " + check.Summary, observer);
 

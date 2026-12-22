@@ -1,0 +1,143 @@
+﻿using System.IO;
+using System.Linq;
+using System.Text.Json.Nodes;
+using System.Threading;
+using System.Threading.Tasks;
+using NexaCoder.Cli;
+using NexaCoder.Core.Agent;
+using NexaCoder.Core.Build;
+using NexaCoder.Core.Config;
+using NexaCoder.Core.Files;
+using NexaCoder.Core.Llm;
+using NexaCoder.Core.Tools;
+using NexaCoder.Tools;
+using Xunit;
+
+namespace NexaCoder.Tests
+{
+    public class TrajectoryTests
+    {
+        /// <summary>A build that fails while A.cs says "broken".</summary>
+        sealed class FileBuild : ITool
+        {
+            public string Name => "build";
+            public string Description => "fake build";
+            public JsonObject Parameters { get; } = Schema.Object();
+            public bool IsReadOnly => true;
+            public string Summarize(ToolArgs args) => "build";
+
+            public Task<ToolResult> ExecuteAsync(ToolArgs args, ToolContext context, CancellationToken cancellationToken)
+            {
+                bool passed = !File.ReadAllText(Path.Combine(context.Root, "A.cs")).Contains("broken");
+                var text = passed ? "Build succeeded" : "A.cs(1,1): error CS1002: ; expected";
+                context.Verification.Record(new CheckJob { IsDefaultTarget = true, Display = "fake" }, new CheckReport(passed ? CheckOutcome.Passed : CheckOutcome.Failed, text), context.Backups.Version);
+                return Task.FromResult(new ToolResult(text, !passed));
+            }
+        }
+
+        static (CodingAgent Agent, string Folder) Create(TempRepo repo, ILlmClient llm)
+        {
+            repo.Write("A.cs", "class A { }\n");
+            var config = new NexaConfig();
+            config.Llm.Model = "small";
+            config.Build.MaxFixAttempts = 0;
+            var folder = Path.Combine(repo.Root, ".nexacoder", "sessions");
+            var tools = new ToolRegistry().Add(new ReadTool()).Add(new WriteTool()).Add(new FileBuild());
+            var agent = new CodingAgent(llm, tools, repo.Context(config: config), new SystemPromptBuilder(repo.Root, config, ""), log: new TranscriptLog(Path.Combine(folder, "s1.jsonl")));
+            return (agent, folder);
+        }
+
+        static Task<AgentRunResult> Ask(CodingAgent agent, string request) => agent.RunAsync(request, NullAgentObserver.Instance, CancellationToken.None);
+
+        [Fact]
+        public async Task Only_requests_with_a_passed_check_are_exported()
+        {
+            using var repo = new TempRepo();
+            var llm = new ScriptedLlm()
+                .ThenCall("read", new { path = "A.cs" }).ThenAnswer("It is an empty class.")
+                .ThenCall("write", new { path = "A.cs", content = "class A { int x; }\n" }).ThenAnswer("Added x.")
+                .ThenCall("write", new { path = "A.cs", content = "class A { int broken; }\n" }).ThenAnswer("Added y.").ThenAnswer("It does not build.")
+                .ThenCall("write", new { path = "A.cs", content = "class A { int z; }\n" }).ThenAnswer("Added z.");
+            var (agent, folder) = Create(repo, llm);
+            await Ask(agent, "what is A?");
+            await Ask(agent, "add x");
+            await Ask(agent, "add y");
+            await Ask(agent, "add z");
+            agent.Undo.Undo(agent.Undo.PlanUndo()!);
+
+            var read = Trajectories.Read(Path.Combine(folder, "s1.jsonl"));
+            Assert.Equal(new[] { "what is A?", "add x", "add y", "add z" }, read.Select(t => t.Request));
+            Assert.Equal(new[] { false, true, false, false }, read.Select(t => t.Passed));
+            Assert.Equal(new[] { true, true, false, false }, read.Select(t => t.Usable));
+
+            var target = repo.Path_("out.jsonl");
+            Assert.Equal((4, 1), ExportCommand.Export(new[] { folder }, true, target));
+            var line = JsonNode.Parse(File.ReadAllLines(target).Single())!;
+            Assert.Equal(new[] { "system", "user", "assistant", "user", "assistant", "tool", "assistant" }, line["messages"]!.AsArray().Select(m => (string?)m!["role"]));
+            Assert.Equal("what is A?", (string?)line["messages"]![1]!["content"]);
+            Assert.Equal("write", (string?)line["messages"]![4]!["tool_calls"]![0]!["function"]!["name"]);
+            Assert.Equal(new[] { "build", "read", "write" }, line["tools"]!.AsArray().Select(t => (string?)t!["function"]!["name"]).OrderBy(n => n));
+            Assert.Equal("small", (string?)line["nexacoder"]!["model"]);
+            Assert.Equal("build", (string?)line["nexacoder"]!["check"]);
+
+            agent.Undo.Redo(agent.Undo.PlanRedo()!);
+            Assert.Equal((4, 2), ExportCommand.Export(new[] { folder }, true, target));
+            Assert.Equal((4, 3), ExportCommand.Export(new[] { folder }, false, target));
+        }
+
+        [Fact]
+        public async Task A_passed_eval_counts_as_the_check()
+        {
+            using var repo = new TempRepo();
+            var (agent, folder) = Create(repo, new ScriptedLlm().ThenAnswer("42"));
+            await Ask(agent, "how many?");
+            var path = Path.Combine(folder, "s1.jsonl");
+            File.WriteAllText(Path.ChangeExtension(path, ".json"), "{}");
+            EvalRunner.KeepTranscript(repo.Path_("results"), repo.Root, "count");
+            var kept = Path.Combine(repo.Path_("results"), "trajectories", "count-s1.jsonl");
+            File.AppendAllText(kept, "{\"role\":\"us"); // still being written
+            var only = Trajectories.Read(kept).Single();
+            Assert.True(only.Passed);
+            Assert.Equal("count", only.Task);
+        }
+
+        [Fact]
+        public void A_transcript_without_marks_gives_nothing()
+        {
+            using var repo = new TempRepo();
+            repo.Write("old.jsonl", "{\"role\":\"user\",\"content\":\"hi\"}\n{\"role\":\"assistant\",\"content\":\"hello\"}\n");
+            Assert.Empty(Trajectories.Read(repo.Path_("old.jsonl")));
+        }
+
+        [Fact]
+        public void A_check_counts_only_for_the_code_as_it_is_now()
+        {
+            using var repo = new TempRepo();
+            var context = repo.Context();
+            var state = context.Verification;
+            void Change(string path)
+            {
+                context.Backups.Save(repo.Path_(path));
+                repo.Write(path, "x" + context.Backups.Version);
+                context.Backups.Written(repo.Path_(path));
+            }
+
+            void Record(CheckOutcome outcome, bool test) =>
+                state.Record(new CheckJob { IsDefaultTarget = true, IsTest = test, Display = "x" }, new CheckReport(outcome, ""), context.Backups.Version);
+
+            Assert.Null(state.Verified(context.Backups));
+            Change("A.cs");
+            Record(CheckOutcome.Passed, false);
+            Assert.Equal("build", state.Verified(context.Backups));
+            Record(CheckOutcome.Passed, true);
+            Assert.Equal("test", state.Verified(context.Backups));
+            Change("notes.md");
+            Assert.Equal("test", state.Verified(context.Backups));
+            Change("A.cs");
+            Assert.Null(state.Verified(context.Backups));
+            Record(CheckOutcome.Failed, true);
+            Record(CheckOutcome.Passed, false);
+            Assert.Null(state.Verified(context.Backups)); // it builds, but a test fails
+        }
+    }
+}

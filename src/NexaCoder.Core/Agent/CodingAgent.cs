@@ -53,7 +53,7 @@ namespace NexaCoder.Core.Agent
             _log = log;
             _store = store;
             Session = session ?? new AgentSession();
-            Undo = new UndoManager(Session, context, Append);
+            Undo = new UndoManager(Session, context, Append) { Moved = (turn, redo) => _log?.WriteUndo(turn, redo) };
             _childSteps = childSteps;
             _autoCheckOff = childSteps is not null; // the parent checks at the end of its request
 
@@ -175,15 +175,22 @@ namespace NexaCoder.Core.Agent
             Undo.ClearRedo();
             Session.CurrentRequest = input;
             if (string.IsNullOrWhiteSpace(Session.Title)) Session.Title = TitleFrom(input);
+            _log?.WriteRequest(Session.Turns);
             try
             {
-                return await RunTurnAsync(input, observer, cancellationToken);
+                var result = await RunTurnAsync(input, observer, cancellationToken);
+                bool changedCode = _context.Backups.Changes.Any(c => c.Turn == Session.Turns && VerificationState.IsBuildInput(c.Target));
+                _log?.WriteOutcome(Session.Turns, result.Reason, changedCode ? _context.Verification.Verified(_context.Backups) : null);
+                return result;
             }
             finally
             {
                 Checkpoint(observer);
             }
         }
+
+        /// <summary>The checks of a goal passed after the last request.</summary>
+        internal void MarkVerified() => _log?.WriteVerified("goal");
 
         /// <summary>
         /// Runs a subagent's task. Its changes belong to the parent's request, so the backups' turn number stays as it is, and
@@ -269,6 +276,7 @@ namespace NexaCoder.Core.Agent
 
                 var tools = _router.Definitions(_route, Session.Mode);
                 var system = _prompt.Build(Session.Mode, tools);
+                if (_childSteps is null) _log?.WritePrompt(system, tools, Config.Llm);
                 int fixedTokens = TokenEstimator.Estimate(system) + (Config.Llm.IsTextToolMode ? 0 : TokenEstimator.Estimate(tools));
 
                 ChatResponse response;

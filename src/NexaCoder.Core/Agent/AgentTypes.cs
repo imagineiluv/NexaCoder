@@ -183,6 +183,41 @@ namespace NexaCoder.Core.Agent
             Append(o);
         }
 
+        /// <summary>A request of the user begins; <see cref="Trajectories"/> reads these marks.</summary>
+        public void WriteRequest(int turn) => Append(new JsonObject { ["time"] = DateTimeOffset.Now.ToString("O"), ["request"] = turn });
+
+        /// <summary>How the request ended, and which check passed on the code as it is then.</summary>
+        public void WriteOutcome(int turn, AgentStopReason reason, string? check)
+        {
+            var o = new JsonObject { ["time"] = DateTimeOffset.Now.ToString("O"), ["outcome"] = reason.ToString(), ["turn"] = turn };
+            if (check is not null) o["check"] = check;
+            Append(o);
+        }
+
+        /// <summary>A goal or an evaluation found the result of the last request right.</summary>
+        public void WriteVerified(string by, string? task = null)
+        {
+            var o = new JsonObject { ["time"] = DateTimeOffset.Now.ToString("O"), ["verified"] = by };
+            if (task is not null) o["task"] = task;
+            Append(o);
+        }
+
+        public void WriteUndo(int turn, bool redo) => Append(new JsonObject { ["time"] = DateTimeOffset.Now.ToString("O"), [redo ? "redone" : "undone"] = turn });
+
+        (string System, string Tools, string? Model) _prompt;
+
+        /// <summary>The system prompt and the tools a step was sent with; written when they differ from the last ones.</summary>
+        public void WritePrompt(string system, IReadOnlyList<ToolDefinition> tools, LlmOptions llm)
+        {
+            var now = (system, string.Join(" ", tools.Select(t => t.Name)), llm.Model);
+            if (_prompt.Equals(now)) return;
+            _prompt = now;
+            var o = new JsonObject { ["time"] = DateTimeOffset.Now.ToString("O"), ["model"] = llm.Model, ["system"] = system };
+            if (llm.IsTextToolMode) o["textMode"] = true;
+            else o["tools"] = OpenAiChatClient.SerializeTools(tools);
+            Append(o);
+        }
+
         public void Write(ChatMessage m)
         {
             var o = new JsonObject
