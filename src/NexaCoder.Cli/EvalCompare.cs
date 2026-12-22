@@ -105,6 +105,7 @@ namespace NexaCoder.Cli
             return $"{report["model"]}  {time}  (toolMode {report["toolMode"]}, contextWindow {report["contextWindow"]}, repeat {report["repeat"]}" +
                    (report["router"]?.ToString() == "true" ? ", router on" : "") +
                    (report["subagents"]?.ToString() is { Length: > 0 } kinds && kinds != "off" ? $", subagents {kinds}" : "") +
+                   (Value(report["goalRounds"]) > 0 ? $", goals of {report["goalRounds"]} rounds" : "") +
                    (Value(report["jobs"]) > 1 ? $", {report["jobs"]} at a time" : "") + ")";
         }
 
@@ -142,7 +143,7 @@ namespace NexaCoder.Cli
         static readonly string[] Measures = { "steps", "seconds", "promptTokens", "completionTokens", "toolCalls", "toolErrors", "autoCheckFailures" };
 
         /// <summary>Not in reports from before they were measured, so they are only shown where they are.</summary>
-        static readonly string[] LaterMeasures = { "largestPrompt", "subagentTokens" };
+        static readonly string[] LaterMeasures = { "largestPrompt", "subagentTokens", "rounds" };
 
         static int Order(string row)
         {

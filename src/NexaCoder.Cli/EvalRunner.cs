@@ -9,6 +9,7 @@ using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using NexaCoder.Core.Agent;
+using NexaCoder.Core.Agent.Goals;
 using NexaCoder.Core.Agent.Subagents;
 using NexaCoder.Core.Build;
 using NexaCoder.Core.Config;
@@ -35,14 +36,15 @@ namespace NexaCoder.Cli
 
             var config = CliHost.LoadConfig(options, root);
             config.AutoApprove = true;
+            if (options.GoalRounds > 0) config.Agent.Goal.MaxRounds = options.GoalRounds;
             if (options.CheckTasks) return await CheckTasksAsync(tasks, config.Build);
 
             Console.WriteLine($"Model {config.Llm.Model} @ {config.Llm.BaseUrl}");
-            Console.WriteLine($"Tasks {tasks.Count} from {tasksDir}" + (options.Repeat > 1 ? $", {options.Repeat} runs each" : "") + (options.Jobs > 1 ? $", {options.Jobs} at a time" : "") + "\n");
+            Console.WriteLine($"Tasks {tasks.Count} from {tasksDir}" + (options.Repeat > 1 ? $", {options.Repeat} runs each" : "") + (options.Jobs > 1 ? $", {options.Jobs} at a time" : "") + (options.GoalRounds > 0 ? $", as goals of up to {options.GoalRounds} rounds" : "") + "\n");
             if (!await PreflightAsync(config, tasks)) return 2;
 
             var runs = await EvalJobs.RunAsync(
-                tasks.SelectMany(task => Enumerable.Range(1, options.Repeat).Select(i => (Func<Task<RunResult>>)(() => RunOnceAsync(task, config, i, options.Repeat, options.Jobs > 1)))).ToList(),
+                tasks.SelectMany(task => Enumerable.Range(1, options.Repeat).Select(i => (Func<Task<RunResult>>)(() => RunOnceAsync(task, config, i, options.Repeat, options.Jobs > 1, options.GoalRounds > 0)))).ToList(),
                 options.Jobs);
             var results = tasks.Select((task, t) =>
             {
@@ -53,7 +55,7 @@ namespace NexaCoder.Cli
 
             var (score, categories) = Score(results);
             PrintSummary(results, score, categories);
-            WriteReport(tasksDir, config, options.Repeat, options.Jobs, results, score, categories);
+            WriteReport(tasksDir, config, options.Repeat, options.Jobs, options.GoalRounds, results, score, categories);
             return results.All(r => r.Passed == r.Runs.Count) ? 0 : 1;
         }
 
@@ -75,12 +77,12 @@ namespace NexaCoder.Cli
                    ?? throw new ArgumentException("No evaluation tasks found. Looked in:\n  " + string.Join("\n  ", candidates));
         }
 
-        static async Task<RunResult> RunOnceAsync(EvalTask task, NexaConfig config, int run, int repeat, bool parallel)
+        static async Task<RunResult> RunOnceAsync(EvalTask task, NexaConfig config, int run, int repeat, bool parallel, bool asGoal)
         {
             var output = new EvalOutput(hold: parallel);
             try
             {
-                return await RunOnceAsync(task, config, run, repeat, output);
+                return await RunOnceAsync(task, config, run, repeat, output, asGoal);
             }
             finally
             {
@@ -88,8 +90,9 @@ namespace NexaCoder.Cli
             }
         }
 
-        static async Task<RunResult> RunOnceAsync(EvalTask task, NexaConfig config, int run, int repeat, EvalOutput output)
+        static async Task<RunResult> RunOnceAsync(EvalTask task, NexaConfig config, int run, int repeat, EvalOutput output, bool asGoal)
         {
+            GoalState? goal = null;
             var work = NewWorkDir(task.Name + (repeat > 1 ? $"-{run}" : ""));
             task.Prepare(work);
             var before = EvalGrader.Snapshot(work);
@@ -112,7 +115,18 @@ namespace NexaCoder.Cli
             using (var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(task.TimeoutMinutes)))
             using (var app = AppHost.Create(work, taskConfig, prompt: null))
             {
-                agent = await app.Agent.RunAsync(task.Prompt, observer, timeout.Token);
+                if (asGoal && task.GoalChecks.Count > 0)
+                {
+                    var runner = new GoalRunner(app.Agent, taskConfig.Agent.Goal);
+                    goal = await runner.StartAsync(new GoalSpec(task.Prompt, task.GoalChecks.Select(GoalChecks.Parse)), observer, timeout.Token);
+                    var last = runner.LastRun ?? new AgentRunResult("", 0, AgentStopReason.Cancelled);
+                    agent = new AgentRunResult(last.FinalText, goal.Rounds.Sum(r => r.Steps), last.Reason);
+                }
+                else
+                {
+                    agent = await app.Agent.RunAsync(task.Prompt, observer, timeout.Token);
+                }
+
                 promptTokens = app.Agent.Session.TotalPromptTokens;
                 completionTokens = app.Agent.Session.TotalCompletionTokens;
                 cachedTokens = app.Agent.Session.TotalCachedPromptTokens;
@@ -124,7 +138,11 @@ namespace NexaCoder.Cli
             var agentSeconds = sw.Elapsed.TotalSeconds;
             var changed = EvalGrader.Changes(before, EvalGrader.Snapshot(work));
             var failures = new List<string>();
-            if (agent.Reason != AgentStopReason.Completed)
+            if (goal is not null && agent.Reason is not AgentStopReason.Cancelled and not AgentStopReason.Error)
+            {
+                if (goal.Status != GoalStatus.Done) failures.Add($"the goal was not reached ({goal.Status}): {goal.Detail}");
+            }
+            else if (agent.Reason != AgentStopReason.Completed)
             {
                 failures.Add(agent.Reason switch
                 {
@@ -143,7 +161,8 @@ namespace NexaCoder.Cli
                 Pass = pass,
                 Steps = agent.Steps,
                 Seconds = agentSeconds,
-                Stop = agent.Reason.ToString(),
+                Stop = goal is null ? agent.Reason.ToString() : "Goal" + goal.Status,
+                Rounds = goal?.Rounds.Count ?? 0,
                 PromptTokens = promptTokens,
                 CompletionTokens = completionTokens,
                 CachedPromptTokens = cachedTokens,
@@ -162,7 +181,7 @@ namespace NexaCoder.Cli
 
             output.Write(pass ? "   PASS" : "   FAIL", pass ? ConsoleColor.Green : ConsoleColor.Red);
             output.Line($"  {agent.Steps} steps, {agentSeconds:0}s, {Tokens(promptTokens + completionTokens)} tokens, " +
-                              $"{observer.ToolCalls} tool calls ({observer.ToolErrors} errors), stop: {agent.Reason}");
+                              $"{observer.ToolCalls} tool calls ({observer.ToolErrors} errors), stop: {result.Stop}" + (goal is null ? "" : $", {goal.Rounds.Count} rounds"));
             if (counters.Count > 0) output.Line("   " + string.Join(", ", counters.Select(c => $"{c.Key} {c.Value}")));
             foreach (var f in failures) output.Line("   - " + f);
             if (pass) TryDelete(work);
@@ -341,7 +360,7 @@ namespace NexaCoder.Cli
             };
         }
 
-        internal static JsonObject BuildReport(NexaConfig config, int repeat, IReadOnlyList<TaskResult> results, double score, SortedDictionary<string, double> categories, int jobs = 1) =>
+        internal static JsonObject BuildReport(NexaConfig config, int repeat, IReadOnlyList<TaskResult> results, double score, SortedDictionary<string, double> categories, int jobs = 1, int goalRounds = 0) =>
             new JsonObject
             {
                 ["time"] = DateTimeOffset.Now.ToString("O"),
@@ -355,6 +374,7 @@ namespace NexaCoder.Cli
                 ["contextWindow"] = config.Llm.ContextWindow,
                 ["repeat"] = repeat,
                 ["jobs"] = jobs,
+                ["goalRounds"] = goalRounds,
                 ["score"] = Round(score),
                 ["scoreByRun"] = new JsonArray(ScoreByRun(results).Select(s => (JsonNode?)JsonValue.Create(Round(s))).ToArray()),
                 ["categories"] = new JsonObject(categories.Select(c => new KeyValuePair<string, JsonNode?>(c.Key, Round(c.Value)))),
@@ -377,6 +397,7 @@ namespace NexaCoder.Cli
                         ["firstStepSeconds"] = x.FirstStepSeconds is double first ? Round(first) : null,
                         ["largestPrompt"] = x.LargestPrompt,
                         ["subagentTokens"] = x.SubagentTokens,
+                        ["rounds"] = x.Rounds,
                         ["route"] = x.Route?.DeepClone(),
                         ["toolCalls"] = x.ToolCalls,
                         ["toolErrors"] = x.ToolErrors,
@@ -389,9 +410,9 @@ namespace NexaCoder.Cli
                 }).ToArray()),
             };
 
-        static void WriteReport(string tasksDir, NexaConfig config, int repeat, int jobs, IReadOnlyList<TaskResult> results, double score, SortedDictionary<string, double> categories)
+        static void WriteReport(string tasksDir, NexaConfig config, int repeat, int jobs, int goalRounds, IReadOnlyList<TaskResult> results, double score, SortedDictionary<string, double> categories)
         {
-            var report = BuildReport(config, repeat, results, score, categories, jobs);
+            var report = BuildReport(config, repeat, results, score, categories, jobs, goalRounds);
             var text = report.ToJsonString(new JsonSerializerOptions { WriteIndented = true, Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
             var name = $"{DateTime.Now:yyyyMMdd-HHmmss}.json";
             foreach (var dir in new[] { Path.Combine(Path.GetDirectoryName(tasksDir)!, "results"), Path.Combine(Path.GetTempPath(), "nexacoder-eval", "results") })
@@ -483,6 +504,9 @@ namespace NexaCoder.Cli
             /// <summary>The largest prompt of the main conversation, in tokens: what subagents are meant to keep small.</summary>
             public int LargestPrompt { get; set; }
             public long SubagentTokens { get; set; }
+
+            /// <summary>Rounds of the goal; 0 when the task ran as one request.</summary>
+            public int Rounds { get; set; }
             public int ToolCalls { get; set; }
             public int ToolErrors { get; set; }
             public int AutoCheckFailures { get; set; }
@@ -496,6 +520,7 @@ namespace NexaCoder.Cli
         sealed class EvalObserver : NullAgentObserver
         {
             readonly HashSet<string> _automatic = new(StringComparer.Ordinal);
+            readonly HashSet<string> _goalChecks = new(StringComparer.Ordinal);
             readonly EvalOutput _output;
 
             public EvalObserver(EvalOutput output) => _output = output;
@@ -520,6 +545,7 @@ namespace NexaCoder.Cli
             {
                 _output.Line("   > " + summary);
                 if (summary.EndsWith("(automatic check)", StringComparison.Ordinal)) _automatic.Add(call.Id);
+                else if (summary.EndsWith("(goal check)", StringComparison.Ordinal)) _goalChecks.Add(call.Id);
                 else ToolCalls++;
             }
 
@@ -528,7 +554,7 @@ namespace NexaCoder.Cli
                 if (!result.IsError) return;
                 _output.Line("     " + FirstLine(result.Output));
                 if (_automatic.Contains(call.Id)) AutoCheckFailures++;
-                else ToolErrors++;
+                else if (!_goalChecks.Contains(call.Id)) ToolErrors++;
             }
 
             public override void OnNotice(string message) => _output.Line("   ! " + message);

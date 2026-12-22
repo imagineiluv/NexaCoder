@@ -62,6 +62,12 @@ namespace NexaCoder.Cli
         /// <summary>True when grading builds or runs tests (needs MSBuild, and vstest for tests).</summary>
         public bool NeedsBuild => Checks.OfType<JsonObject>().Any(c => c["type"]?.ToString() is "build" or "test" or "testFails");
 
+        /// <summary>
+        /// The checks of the task as a goal: the build, and the repository's own tests when tests are graded. The hidden tests are
+        /// only for grading. None for a task without either, such as a question.
+        /// </summary>
+        public IReadOnlyList<string> GoalChecks => new[] { "build", "test" }.Where(t => Checks.OfType<JsonObject>().Any(c => c["type"]?.ToString() == t)).ToList();
+
         public static EvalTask Load(string dir)
         {
             var file = Path.Combine(dir, "task.json");
