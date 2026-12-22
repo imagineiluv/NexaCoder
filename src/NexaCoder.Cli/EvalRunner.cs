@@ -38,20 +38,22 @@ namespace NexaCoder.Cli
             if (options.CheckTasks) return await CheckTasksAsync(tasks, config.Build);
 
             Console.WriteLine($"Model {config.Llm.Model} @ {config.Llm.BaseUrl}");
-            Console.WriteLine($"Tasks {tasks.Count} from {tasksDir}" + (options.Repeat > 1 ? $", {options.Repeat} runs each" : "") + "\n");
+            Console.WriteLine($"Tasks {tasks.Count} from {tasksDir}" + (options.Repeat > 1 ? $", {options.Repeat} runs each" : "") + (options.Jobs > 1 ? $", {options.Jobs} at a time" : "") + "\n");
             if (!await PreflightAsync(config, tasks)) return 2;
 
-            var results = new List<TaskResult>();
-            foreach (var task in tasks)
+            var runs = await EvalJobs.RunAsync(
+                tasks.SelectMany(task => Enumerable.Range(1, options.Repeat).Select(i => (Func<Task<RunResult>>)(() => RunOnceAsync(task, config, i, options.Repeat, options.Jobs > 1)))).ToList(),
+                options.Jobs);
+            var results = tasks.Select((task, t) =>
             {
                 var result = new TaskResult(task);
-                for (int i = 1; i <= options.Repeat; i++) result.Runs.Add(await RunOnceAsync(task, config, i, options.Repeat));
-                results.Add(result);
-            }
+                result.Runs.AddRange(runs.Skip(t * options.Repeat).Take(options.Repeat));
+                return result;
+            }).ToList();
 
             var (score, categories) = Score(results);
             PrintSummary(results, score, categories);
-            WriteReport(tasksDir, config, options.Repeat, results, score, categories);
+            WriteReport(tasksDir, config, options.Repeat, options.Jobs, results, score, categories);
             return results.All(r => r.Passed == r.Runs.Count) ? 0 : 1;
         }
 
@@ -73,7 +75,20 @@ namespace NexaCoder.Cli
                    ?? throw new ArgumentException("No evaluation tasks found. Looked in:\n  " + string.Join("\n  ", candidates));
         }
 
-        static async Task<RunResult> RunOnceAsync(EvalTask task, NexaConfig config, int run, int repeat)
+        static async Task<RunResult> RunOnceAsync(EvalTask task, NexaConfig config, int run, int repeat, bool parallel)
+        {
+            var output = new EvalOutput(hold: parallel);
+            try
+            {
+                return await RunOnceAsync(task, config, run, repeat, output);
+            }
+            finally
+            {
+                output.Flush();
+            }
+        }
+
+        static async Task<RunResult> RunOnceAsync(EvalTask task, NexaConfig config, int run, int repeat, EvalOutput output)
         {
             var work = NewWorkDir(task.Name + (repeat > 1 ? $"-{run}" : ""));
             task.Prepare(work);
@@ -85,8 +100,8 @@ namespace NexaCoder.Cli
             if (task.Verify is { } verify) taskConfig.Build.Verify = verify;
             taskConfig.Agent.Memory = false; // every run starts from the same copy: nothing should carry over
 
-            Console.WriteLine($"== {task.Name}" + (repeat > 1 ? $" ({run}/{repeat})" : "") + $"  [{task.Category}]");
-            var observer = new EvalObserver();
+            output.Line($"== {task.Name}" + (repeat > 1 ? $" ({run}/{repeat})" : "") + $"  [{task.Category}]");
+            var observer = new EvalObserver(output);
             var sw = Stopwatch.StartNew();
             AgentRunResult agent;
             long promptTokens, completionTokens;
@@ -119,7 +134,7 @@ namespace NexaCoder.Cli
                 });
             }
 
-            Console.WriteLine("   grading...");
+            output.Line("   grading...");
             failures.AddRange(await EvalGrader.GradeAsync(task, work, agent.FinalText, changed, config.Build, CancellationToken.None));
             bool pass = failures.Count == 0;
 
@@ -145,16 +160,14 @@ namespace NexaCoder.Cli
                 Workdir = pass ? null : work,
             };
 
-            Console.ForegroundColor = pass ? ConsoleColor.Green : ConsoleColor.Red;
-            Console.Write(pass ? "   PASS" : "   FAIL");
-            Console.ResetColor();
-            Console.WriteLine($"  {agent.Steps} steps, {agentSeconds:0}s, {Tokens(promptTokens + completionTokens)} tokens, " +
+            output.Write(pass ? "   PASS" : "   FAIL", pass ? ConsoleColor.Green : ConsoleColor.Red);
+            output.Line($"  {agent.Steps} steps, {agentSeconds:0}s, {Tokens(promptTokens + completionTokens)} tokens, " +
                               $"{observer.ToolCalls} tool calls ({observer.ToolErrors} errors), stop: {agent.Reason}");
-            if (counters.Count > 0) Console.WriteLine("   " + string.Join(", ", counters.Select(c => $"{c.Key} {c.Value}")));
-            foreach (var f in failures) Console.WriteLine("   - " + f);
+            if (counters.Count > 0) output.Line("   " + string.Join(", ", counters.Select(c => $"{c.Key} {c.Value}")));
+            foreach (var f in failures) output.Line("   - " + f);
             if (pass) TryDelete(work);
-            else Console.WriteLine($"   workdir: {work}");
-            Console.WriteLine();
+            else output.Line($"   workdir: {work}");
+            output.Line();
             return result;
         }
 
@@ -279,6 +292,13 @@ namespace NexaCoder.Cli
             return (results.Count == 0 ? 0 : Mean(results), categories);
         }
 
+        /// <summary>The score of the first run of every task, of the second, and so on: how far chance moves it.</summary>
+        internal static IReadOnlyList<double> ScoreByRun(IReadOnlyList<TaskResult> results)
+        {
+            int rounds = results.Count == 0 ? 0 : results.Min(r => r.Runs.Count);
+            return Enumerable.Range(0, rounds).Select(i => results.Average(r => r.Runs[i].Pass ? 100.0 : 0)).ToList();
+        }
+
         static void PrintSummary(IReadOnlyList<TaskResult> results, double score, SortedDictionary<string, double> categories)
         {
             int nameWidth = Math.Max(4, results.Max(r => r.Name.Length));
@@ -300,6 +320,7 @@ namespace NexaCoder.Cli
             int passedTasks = results.Count(r => r.Passed == r.Runs.Count);
             Console.ForegroundColor = ConsoleColor.Cyan;
             Console.WriteLine($"\nScore: {score:0.0} / 100  ({passedTasks}/{results.Count} tasks passed every run)");
+            if (EvalCompare.Range(ScoreByRun(results)) is { } range) Console.WriteLine($"Score of each round: {range}. A difference smaller than that may be chance.");
             Console.ResetColor();
         }
 
@@ -317,7 +338,7 @@ namespace NexaCoder.Cli
             };
         }
 
-        internal static JsonObject BuildReport(NexaConfig config, int repeat, IReadOnlyList<TaskResult> results, double score, SortedDictionary<string, double> categories) =>
+        internal static JsonObject BuildReport(NexaConfig config, int repeat, IReadOnlyList<TaskResult> results, double score, SortedDictionary<string, double> categories, int jobs = 1) =>
             new JsonObject
             {
                 ["time"] = DateTimeOffset.Now.ToString("O"),
@@ -329,7 +350,9 @@ namespace NexaCoder.Cli
                 ["toolMode"] = config.Llm.ToolMode,
                 ["contextWindow"] = config.Llm.ContextWindow,
                 ["repeat"] = repeat,
+                ["jobs"] = jobs,
                 ["score"] = Round(score),
+                ["scoreByRun"] = new JsonArray(ScoreByRun(results).Select(s => (JsonNode?)JsonValue.Create(Round(s))).ToArray()),
                 ["categories"] = new JsonObject(categories.Select(c => new KeyValuePair<string, JsonNode?>(c.Key, Round(c.Value)))),
                 ["passed"] = results.Count(r => r.Passed == r.Runs.Count),
                 ["total"] = results.Count,
@@ -362,9 +385,9 @@ namespace NexaCoder.Cli
                 }).ToArray()),
             };
 
-        static void WriteReport(string tasksDir, NexaConfig config, int repeat, IReadOnlyList<TaskResult> results, double score, SortedDictionary<string, double> categories)
+        static void WriteReport(string tasksDir, NexaConfig config, int repeat, int jobs, IReadOnlyList<TaskResult> results, double score, SortedDictionary<string, double> categories)
         {
-            var report = BuildReport(config, repeat, results, score, categories);
+            var report = BuildReport(config, repeat, results, score, categories, jobs);
             var text = report.ToJsonString(new JsonSerializerOptions { WriteIndented = true, Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
             var name = $"{DateTime.Now:yyyyMMdd-HHmmss}.json";
             foreach (var dir in new[] { Path.Combine(Path.GetDirectoryName(tasksDir)!, "results"), Path.Combine(Path.GetTempPath(), "nexacoder-eval", "results") })
@@ -469,6 +492,10 @@ namespace NexaCoder.Cli
         sealed class EvalObserver : NullAgentObserver
         {
             readonly HashSet<string> _automatic = new(StringComparer.Ordinal);
+            readonly EvalOutput _output;
+
+            public EvalObserver(EvalOutput output) => _output = output;
+
             readonly Stopwatch _watch = Stopwatch.StartNew();
             public double? FirstStepSeconds { get; private set; }
 
@@ -487,7 +514,7 @@ namespace NexaCoder.Cli
 
             public override void OnToolCall(ToolCall call, string summary)
             {
-                Console.WriteLine("   > " + summary);
+                _output.Line("   > " + summary);
                 if (summary.EndsWith("(automatic check)", StringComparison.Ordinal)) _automatic.Add(call.Id);
                 else ToolCalls++;
             }
@@ -495,12 +522,12 @@ namespace NexaCoder.Cli
             public override void OnToolResult(ToolCall call, ToolResult result)
             {
                 if (!result.IsError) return;
-                Console.WriteLine("     " + FirstLine(result.Output));
+                _output.Line("     " + FirstLine(result.Output));
                 if (_automatic.Contains(call.Id)) AutoCheckFailures++;
                 else ToolErrors++;
             }
 
-            public override void OnNotice(string message) => Console.WriteLine("   ! " + message);
+            public override void OnNotice(string message) => _output.Line("   ! " + message);
         }
     }
 }

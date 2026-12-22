@@ -120,6 +120,47 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public void The_score_of_each_round_shows_how_far_chance_goes()
+        {
+            var one = Report("m", ("a", new[] { true, false }, 0), ("b", new[] { true, true }, 0));
+            Assert.Equal("[100,50]", one["scoreByRun"]!.ToJsonString());
+            var two = Report("m", ("a", new[] { false, false }, 0), ("b", new[] { true, true }, 0));
+            two["jobs"] = 4;
+            var text = EvalCompare.Render(one, two);
+            Assert.Contains("Score of each round: A 50 to 100, B 50 to 50", text);
+            Assert.Contains("4 at a time)", text);
+            Assert.Contains("their seconds cannot be compared", text);
+            Assert.DoesNotContain("Score of each round", EvalCompare.Render(Report("m", ("a", new[] { true }, 0)), one));
+        }
+
+        [Fact]
+        public async Task Jobs_run_at_the_same_time_and_keep_their_order()
+        {
+            int running = 0, most = 0;
+            var gate = new object();
+            var work = Enumerable.Range(0, 8).Select(i => (System.Func<Task<int>>)(async () =>
+            {
+                lock (gate) most = System.Math.Max(most, ++running);
+                await Task.Delay(40);
+                lock (gate) running--;
+                return i;
+            })).ToList();
+            Assert.Equal(Enumerable.Range(0, 8), await EvalJobs.RunAsync(work, 3));
+            Assert.Equal(3, most);
+            await EvalJobs.RunAsync(work, 1);
+
+            int started = 0;
+            var failing = Enumerable.Range(0, 5).Select(i => (System.Func<Task<int>>)(() =>
+            {
+                started++;
+                throw new System.InvalidOperationException("no");
+            })).ToList();
+            await Assert.ThrowsAsync<System.InvalidOperationException>(() => EvalJobs.RunAsync(failing, 1));
+            Assert.Equal(1, started);
+            Assert.Equal(4, CliOptions.Parse(new[] { "eval", "--jobs", "4" }).Jobs);
+        }
+
+        [Fact]
         public void Two_reports_are_compared_over_the_tasks_they_share()
         {
             var before = Report("old", ("a", new[] { true, false, false, false }, 3), ("b", new[] { true, true, true, true }, 1), ("gone", new[] { true, true, true, true }, 9));

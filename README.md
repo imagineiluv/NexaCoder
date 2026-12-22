@@ -616,6 +616,7 @@ nexacoder eval                       # 전체 작업
 nexacoder eval --filter bugfix       # 이름에 bugfix가 들어간 작업만
 nexacoder eval --repeat 3            # 작업마다 3번 실행. 점수는 통과율로 계산
 nexacoder eval -m qwen3-coder --base-url http://gpu01:8000/v1
+nexacoder eval --jobs 4              # 4개씩 동시에 실행. 요청을 묶어 처리하는 서버(vLLM)에서 빠름
 nexacoder eval --check-tasks         # LLM 없이 작업 자체를 점검 (그대로 두면 실패, 정답을 넣으면 통과)
 nexacoder eval --compare a.json b.json   # 보고서 두 개 비교 (작업별 통과율, 토큰, 실패 유형)
 ```
@@ -662,6 +663,8 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `request.located` | 요청에 나온 코드 이름을 찾아 위치를 알려 줌 |
 | `review.asked`, `review.continued` | 끝내기 전에 바꾼 내용을 다시 보게 함, 그 결과 모델이 작업을 더 함 |
 | `context.pruned`, `context.summarized`, `context.dropped` | 오래된 도구 결과 비우기, 대화 요약, 오래된 턴 버리기 |
+
+`--repeat`를 쓰면 회차별 점수의 범위(`scoreByRun`)도 나옵니다. 두 설정의 점수 차이가 그 범위보다 작으면 우연일 수 있습니다. `--jobs`로 동시에 돌리면 실행 하나하나는 느려지므로, 시간(`seconds`)은 같은 `--jobs`끼리만 비교하고 작업 시간 제한(`timeoutMinutes`)에 걸리지 않는지 보세요. 화면에는 실행이 끝날 때마다 그 기록이 한꺼번에 나옵니다.
 
 **도구 라우터 비교**: `agent.router.enabled`를 켜고 끈 보고서 두 개를 `eval --repeat 3`으로 만들어 `eval --compare`로 견줍니다. 보고서의 `route`에 고른 묶음과 넓힌 이유, `cachedPromptTokens`(서버가 알려 줄 때)와 `firstStepSeconds`에 프롬프트 캐시 영향이 나옵니다.
 

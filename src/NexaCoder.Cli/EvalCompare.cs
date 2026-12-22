@@ -66,6 +66,11 @@ namespace NexaCoder.Cli
             double scoreB = shared.Average(n => PassRate(b[n])) * 100;
             sb.Append($"\nScore: {Number(scoreA)} -> {Number(scoreB)} ({Signed(scoreB - scoreA)})");
             if (shared.Count < names.Count) sb.Append($", over the {shared.Count} task{(shared.Count == 1 ? "" : "s")} in both reports");
+            if (Range(ScoreByRun(shared.Select(n => a[n]))) is { } rangeA && Range(ScoreByRun(shared.Select(n => b[n]))) is { } rangeB)
+            {
+                sb.Append($"\nScore of each round: A {rangeA}, B {rangeB}");
+            }
+
             sb.Append("\n\n");
 
             var runsA = shared.SelectMany(n => Runs(a[n])).ToList();
@@ -88,6 +93,7 @@ namespace NexaCoder.Cli
                 sb.Append("\nOne report has no counters (written by an older NexaCoder): its zeros there mean not measured.\n");
             }
 
+            if (Math.Max(1, Value(before["jobs"])) != Math.Max(1, Value(after["jobs"]))) sb.Append("\nThe reports ran a different number of tasks at a time (--jobs), so their seconds cannot be compared.\n");
             if (Math.Min(runsA.Count, runsB.Count) < shared.Count * 3) sb.Append("\nWith fewer than 3 runs per task a difference may be chance; use --repeat 3.\n");
             return sb.ToString().TrimEnd();
         }
@@ -98,7 +104,8 @@ namespace NexaCoder.Cli
             if (DateTimeOffset.TryParse(time, CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed)) time = parsed.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
             return $"{report["model"]}  {time}  (toolMode {report["toolMode"]}, contextWindow {report["contextWindow"]}, repeat {report["repeat"]}" +
                    (report["router"]?.ToString() == "true" ? ", router on" : "") +
-                   (report["subagents"]?.ToString() is { Length: > 0 } kinds && kinds != "off" ? $", subagents {kinds}" : "") + ")";
+                   (report["subagents"]?.ToString() is { Length: > 0 } kinds && kinds != "off" ? $", subagents {kinds}" : "") +
+                   (Value(report["jobs"]) > 1 ? $", {report["jobs"]} at a time" : "") + ")";
         }
 
         static Dictionary<string, JsonObject> Tasks(JsonObject report)
@@ -117,8 +124,20 @@ namespace NexaCoder.Cli
         static double PassRate(JsonObject task)
         {
             var runs = Runs(task).ToList();
-            return runs.Count == 0 ? 0 : (double)runs.Count(r => r["pass"] is JsonValue v && v.TryGetValue<bool>(out var pass) && pass) / runs.Count;
+            return runs.Count == 0 ? 0 : (double)runs.Count(Passed) / runs.Count;
         }
+
+        static IReadOnlyList<double> ScoreByRun(IEnumerable<JsonObject> tasks)
+        {
+            var runs = tasks.Select(t => Runs(t).Select(Passed).ToList()).ToList();
+            return Enumerable.Range(0, runs.Min(r => r.Count)).Select(i => runs.Average(r => r[i] ? 100.0 : 0)).ToList();
+        }
+
+        /// <summary>"60 to 80", or null with fewer than two rounds.</summary>
+        internal static string? Range(IReadOnlyList<double> scores) =>
+            scores.Count < 2 ? null : $"{Number(scores.Min())} to {Number(scores.Max())}";
+
+        static bool Passed(JsonObject run) => run["pass"] is JsonValue v && v.TryGetValue<bool>(out var pass) && pass;
 
         static readonly string[] Measures = { "steps", "seconds", "promptTokens", "completionTokens", "toolCalls", "toolErrors", "autoCheckFailures" };
 
