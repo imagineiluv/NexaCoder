@@ -402,6 +402,16 @@ namespace NexaCoder.Core.Config
         /// </summary>
         public string Architect { get; set; } = "off";
 
+        /// <summary>
+        /// Before a change, show the steps of one earlier request like it whose result passed a build, a test or a goal's checks, taken
+        /// from the saved sessions of the repository. Off until 'nexacoder eval' shows that it helps.
+        /// </summary>
+        public bool SimilarExample { get; set; }
+
+        /// <summary>Where <see cref="SimilarExample"/> looks instead of the saved sessions; only "eval --examples" sets it.</summary>
+        [JsonIgnore]
+        public string? ExamplesFolder { get; set; }
+
         internal AgentOptions Clone() => (AgentOptions)MemberwiseClone();
 
         /// <summary>

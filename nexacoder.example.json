@@ -61,6 +61,7 @@
                                     // failed build or test): "auto" = with the small profile, "on" or "off"
     "recipes": "auto",              // a few steps for common kinds of changes (bug, feature, rename, refactor, tests, build) before the request:
                                     // "auto" = with the small profile, "on" or "off". AGENTS.md can add its own ("## Recipe: name (words)")
+    "similarExample": false,        // before a change, show the steps of a similar earlier request whose result passed a check (from the saved sessions)
     "revertWorseEdits": false,      // take back the edits since the last failed build when they fixed none of its errors and added new ones
     "autoUsing": true,              // add the using directive to an edit that uses a type without it, when only one namespace has that type
     "semanticCheck": "warn",        // after C# edits: compile the project in memory and report the errors the edit added, or "off"

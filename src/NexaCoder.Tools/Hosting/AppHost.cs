@@ -218,6 +218,7 @@ namespace NexaCoder.Tools.Hosting
             else if (architect == "escalation" && escalationLlm is null) subagentNotices.Add("agent.architect is \"escalation\", but llm.escalation names no model; it is off.");
             else if (architect != "off") agent.Architect = new Architect(new SubagentRunner(architect == "same" ? llm : escalationLlm!, tools, promptBuilder, session, newLog, architect == "same" ? null : escalationLlm!.Options), context);
             agent.Recipes = new Recipes(instructions, wiki);
+            if (config.Agent.SimilarExample) agent.Example = new SimilarExample(config.Agent.ExamplesFolder ?? store.Folder, session.Id);
             if (config.Agent.LocateNames) agent.Locate = new RequestLocator(context, index).LocateAsync;
 
             // Web content read before the break is still in the conversation.

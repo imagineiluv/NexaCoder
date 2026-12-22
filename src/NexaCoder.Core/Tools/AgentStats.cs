@@ -64,6 +64,9 @@ namespace NexaCoder.Core.Tools
         /// <summary>A map of the files closest to the request went with it.</summary>
         public const string RequestMap = "request.map";
 
+        /// <summary>The steps of an earlier request like it went with the request.</summary>
+        public const string RequestExample = "request.example";
+
         /// <summary>A recipe went with the request.</summary>
         public const string RequestRecipe = "request.recipe";
 

@@ -29,7 +29,7 @@ namespace NexaCoder.Tests
             public Task<ToolResult> ExecuteAsync(ToolArgs args, ToolContext context, CancellationToken cancellationToken)
             {
                 bool passed = !File.ReadAllText(Path.Combine(context.Root, "A.cs")).Contains("broken");
-                var text = passed ? "Build succeeded" : "A.cs(1,1): error CS1002: ; expected";
+                var text = passed ? "Build succeeded" : "Build FAILED: A.cs(1,1): error CS1002: ; expected";
                 context.Verification.Record(new CheckJob { IsDefaultTarget = true, Display = "fake" }, new CheckReport(passed ? CheckOutcome.Passed : CheckOutcome.Failed, text), context.Backups.Version);
                 return Task.FromResult(new ToolResult(text, !passed));
             }
@@ -99,6 +99,50 @@ namespace NexaCoder.Tests
             var only = Trajectories.Read(kept).Single();
             Assert.True(only.Passed);
             Assert.Equal("count", only.Task);
+        }
+
+        [Fact]
+        public async Task A_similar_request_that_passed_is_shown_as_an_example()
+        {
+            using var repo = new TempRepo();
+            var (agent, folder) = Create(repo, new ScriptedLlm()
+                .ThenCall("read", new { path = "A.cs" }).ThenCall("read", new { path = "missing.cs" }).ThenCall("write", new { path = "A.cs", content = "class A { int broken; }\n" })
+                .ThenCall("build", new { }).ThenCall("write", new { path = "A.cs", content = "class A { int discount; }\n" }).ThenCall("build", new { }).ThenAnswer("Added.")
+                .ThenCall("write", new { path = "A.cs", content = "class A { int broken; }\n" }).ThenAnswer("Added.").ThenAnswer("It does not build."));
+            await Ask(agent, "주문에 할인 필드를 추가해 줘");
+            await Ask(agent, "주문에 할인율 필드를 추가해 줘");
+            File.Copy(Path.Combine(folder, "s1.jsonl"), Path.Combine(folder, "s1.sub-1.jsonl"));
+
+            var examples = new SimilarExample(folder, "s2");
+            var note = examples.For("주문에 배송비 필드 추가");
+            Assert.NotNull(note);
+            Assert.EndsWith("Request: 주문에 할인 필드를 추가해 줘\n1. read A.cs\n2. write A.cs\n3. build: failed\n4. write A.cs\n5. build: passed", note);
+            Assert.Null(examples.For("fix the crash in the login window"));
+            Assert.Null(examples.For("로그인 창 색을 추가"));
+            Assert.Null(new SimilarExample(folder, "s1").For("주문에 배송비 필드 추가")); // this very session
+            Assert.Null(new SimilarExample(repo.Path_("none"), "s2").For("주문에 배송비 필드 추가"));
+
+            var llm = new ScriptedLlm().ThenAnswer("ok").ThenAnswer("ok");
+            var context = repo.Context();
+            var next = new CodingAgent(llm, new ToolRegistry().Add(new ReadTool()), context, new SystemPromptBuilder(repo.Root, new NexaConfig(), "")) { Example = examples };
+            await Ask(next, "주문에 배송비 필드 추가");
+            Assert.Equal("[note] " + note, llm.Requests[0].Messages.Reverse().Skip(1).First().Content);
+            Assert.Equal(1, context.Stats[AgentStats.RequestExample]);
+            await Ask(next, "주문에 할인 필드가 왜 있어?");
+            Assert.Equal(1, context.Stats[AgentStats.RequestExample]);
+
+            // An evaluation task never sees its own solution.
+            File.WriteAllText(Path.Combine(folder, "s1.json"), "{}");
+            var eval = Path.Combine(repo.Root, "eval");
+            Directory.CreateDirectory(eval);
+            var other = Create(repo, new ScriptedLlm().ThenCall("read", new { path = "A.cs" }).ThenCall("write", new { path = "A.cs", content = "class A { int fee; }\n" }).ThenAnswer("Added."));
+            File.Delete(Path.Combine(folder, "s1.jsonl"));
+            File.Delete(Path.Combine(folder, "s1.sub-1.jsonl"));
+            await Ask(other.Agent, "주문에 배송비 필드 추가");
+            EvalRunner.KeepTranscript(eval, repo.Root, "fee");
+            var kept = new SimilarExample(Path.Combine(eval, "trajectories"), "x");
+            Assert.Null(kept.For("주문에 배송비 필드 추가"));
+            Assert.NotNull(kept.For("주문에 배송비 필드 하나 추가"));
         }
 
         [Fact]

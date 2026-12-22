@@ -32,6 +32,9 @@ namespace NexaCoder.Cli
         /// <summary>eval: tasks graded with a build or tests run as a goal of that many rounds; 0: as one request.</summary>
         public int GoalRounds { get; private set; }
 
+        /// <summary>eval: a folder of transcripts from passed runs, for agent.similarExample.</summary>
+        public string? Examples { get; private set; }
+
         /// <summary>eval: check the tasks themselves (unsolved fails, solution passes) without a model.</summary>
         public bool CheckTasks { get; private set; }
 
@@ -79,6 +82,7 @@ namespace NexaCoder.Cli
                     case "--filter": o.Filter = Next(); break;
                     case "--repeat": o.Repeat = int.TryParse(Next(), out var r) && r > 0 ? r : throw new ArgumentException("--repeat needs a positive number."); break;
                     case "--jobs": o.Jobs = int.TryParse(Next(), out var j) && j > 0 ? j : throw new ArgumentException("--jobs needs a positive number."); break;
+                    case "--examples": o.Examples = Next(); break;
                     case "--goal-rounds": o.GoalRounds = int.TryParse(Next(), out var g) && g > 0 ? g : throw new ArgumentException("--goal-rounds needs a positive number."); break;
                     case "--goal": o.Goal = true; break;
                     case "--check": o.Checks.Add(Next()); break;
@@ -143,6 +147,7 @@ Options:
       --filter <text>    eval: only tasks whose name contains <text>; check --test: only matching tests
       --repeat <n>       eval: run every task n times; the score uses the pass rate
       --jobs <n>         eval: n runs at the same time, for a server that handles requests in parallel (vLLM)
+      --examples <dir>   eval: show the steps of a similar passed run from the transcripts in this folder (agent.similarExample)
       --goal-rounds <n>  eval: run tasks that are graded with a build or tests as a goal (build, test) of at most n rounds
       --check-tasks      eval: check the tasks without a model (unsolved must fail, solution/ must pass)
       --compare          eval --compare <a.json> <b.json>: compare two reports (pass rate, tokens, failure counters)

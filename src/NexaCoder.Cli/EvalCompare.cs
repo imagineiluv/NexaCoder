@@ -109,6 +109,7 @@ namespace NexaCoder.Cli
                    (Value(report["requestMapChars"]) > 0 ? $", request map {report["requestMapChars"]}" : "") +
                    (report["recipes"]?.ToString() == "true" ? ", recipes" : "") +
                    (report["router"]?.ToString() == "true" ? ", router on" : "") +
+                   (report["similarExample"]?.ToString() == "true" ? ", similar example" : "") +
                    (report["architect"]?.ToString() is { Length: > 0 } architect && architect != "off" ? $", architect {architect}" : "") +
                    (report["escalation"]?.ToString() is { Length: > 0 } stronger ? $", escalation to {stronger}" : "") +
                    (report["subagents"]?.ToString() is { Length: > 0 } kinds && kinds != "off" ? $", subagents {kinds}" : "") +

@@ -467,6 +467,11 @@ vLLM에서 gpt-oss를 쓸 때 나는 오류는 [문제 해결](#문제-해결)�
 ```
 위키에 적기: `tags: recipe, 새 화면, 새 창`처럼 `recipe` 태그를 단 페이지가 레시피가 되고, 나머지 태그가 낱말입니다. `AGENTS.md`는 늘 시스템 프롬프트에 들어가지만 위키 페이지는 맞는 요청에만 붙으므로, 레시피가 여럿이면 위키가 낫습니다. 레시피는 1500자까지, 요청마다 하나만 붙습니다.
 
+### 비슷한 성공 사례 (선택)
+`"agent": { "similarExample": true }`로 켜면, 수정 요청을 받을 때 이 저장소의 저장된 세션에서 같은 종류이고 낱말이 비슷한 요청을 하나 찾아 그때의 도구 호출 순서를 12단계까지 요청 앞에 붙입니다. 마지막 수정 뒤에 빌드·테스트·목표 조건 중 하나가 통과했고 되돌리지 않은 요청만 씁니다. 코드와 답은 넣지 않습니다. 비슷한 것이 없으면 아무것도 붙이지 않습니다.
+
+효과를 재려면 먼저 eval을 한 번 돌리고, `evals/results/trajectories`를 다른 폴더로 복사한 뒤 `nexacoder eval --examples <그 폴더>`의 보고서를 처음 것과 `--compare`로 비교하세요. 답을 미리 보여 주지 않도록 똑같은 작업의 기록은 쓰지 않습니다.
+
 ## 자동 빌드와 테스트
 새 PC나 새 저장소에서는 먼저 `nexacoder check`(테스트까지 보려면 `--test`)로 빌드가 되는지 확인하세요. 에이전트가 보는 결과를 그대로 출력합니다.
 
@@ -680,6 +685,7 @@ nexacoder eval --repeat 3            # 작업마다 3번 실행. 점수는 통�
 nexacoder eval -m qwen3-coder --base-url http://gpu01:8000/v1
 nexacoder eval --jobs 4              # 4개씩 동시에 실행. 요청을 묶어 처리하는 서버(vLLM)에서 빠름
 nexacoder eval --goal-rounds 3       # 빌드나 테스트로 채점하는 작업을 목표 모드(최대 3라운드)로 실행
+nexacoder eval --examples good       # good 폴더의 통과 기록에서 비슷한 사례를 골라 요청 앞에 붙임
 nexacoder eval --check-tasks         # LLM 없이 작업 자체를 점검 (그대로 두면 실패, 정답을 넣으면 통과)
 nexacoder eval --compare a.json b.json   # 보고서 두 개 비교 (작업별 통과율, 토큰, 실패 유형)
 ```
@@ -729,6 +735,7 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `request.located` | 요청에 나온 코드 이름을 찾아 위치를 알려 줌 |
 | `goal.reproduced` | 버그 목표에서 고치기 전에 실패하는 테스트가 나와 그 테스트를 조건에 더함(`agent.goal.reproduceFirst`) |
 | `request.map` | 요청과 가까운 파일 목록을 앞에 붙임(`agent.requestMapChars`) |
+| `request.example` | 비슷한 성공 사례를 앞에 붙임(`agent.similarExample`) |
 | `request.recipe` | 요청 앞에 작업 레시피를 붙임(`agent.recipes`) |
 | `review.asked`, `review.continued` | 끝내기 전에 바꾼 내용을 다시 보게 함, 그 결과 모델이 작업을 더 함 |
 | `context.pruned`, `context.summarized`, `context.dropped` | 오래된 도구 결과 비우기, 대화 요약, 오래된 턴 버리기 |
