@@ -130,6 +130,9 @@ namespace NexaCoder.Tests
             Assert.Equal("첫 줄을 건너뛰었습니다.", s.History[3].Content);
             Assert.Contains("[note] The change is made. The build and the tests passed.", s.Asked(2));
             Assert.Equal(new string?[] { "related" }, s.Test.Filters);
+
+            // Gemini refuses calls it did not make when they come after the last user message.
+            Assert.Equal((Roles.User, MessageKind.Note), (s.Llm.Requests[2].Messages.Last().Role, s.Llm.Requests[2].Messages.Last().Kind));
             Assert.Equal((1, 1, 1), (s.Stats[AgentStats.PipelineStarted], s.Stats[AgentStats.PipelineFinished], s.Stats[AgentStats.PipelineTries]));
 
             s.Agent.Undo.UndoSince(1);

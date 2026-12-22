@@ -140,7 +140,7 @@ namespace NexaCoder.Core.Agent
             /// <summary>Model calls so far.</summary>
             public int Steps { get; private set; }
 
-            /// <summary>The calls that led to the change with their results, as if the model had made them.</summary>
+            /// <summary>The calls that led to the change with their results, as if the model had made them, and a note that it is made.</summary>
             public IReadOnlyList<ChatMessage> Messages => _messages;
 
             /// <summary>Not finished: what the model should know when it starts; null when there is nothing to tell.</summary>
@@ -158,9 +158,10 @@ namespace NexaCoder.Core.Agent
                 {
                     Finished = true;
                     Context.Stats.Count(AgentStats.PipelineFinished);
-                    var last = _messages[_messages.Count - 1];
-                    _messages[_messages.Count - 1] = ChatMessage.Tool(last.ToolCallId!, last.ToolName!, last.Content +
-                        $"\n\n[note] The change is made. {_checked}If the request asks for nothing else, give your final answer now: the cause, what was changed, and how it was checked.");
+                    // A message of its own: Gemini refuses calls it did not make itself (they have no thought signature), but only
+                    // looks at those after the last user message.
+                    _messages.Add(ChatMessage.User(
+                        $"[note] The change is made. {_checked}If the request asks for nothing else, give your final answer now: the cause, what was changed, and how it was checked.", MessageKind.Note));
                     return;
                 }
 
