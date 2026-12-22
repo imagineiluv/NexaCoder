@@ -629,6 +629,7 @@ nexacoder run --goal --check build --check "test OrderTests" "OrderService에 �
 
 - 라운드 하나가 요청 하나입니다. 끝날 때마다 조건을 돌리고, 실패한 내용을 다음 라운드의 요청으로 보냅니다.
 - 대화에서 `--check` 없이 `/goal <목표>`만 쓰면 조건(`build`, 필요하면 `test`)을 제안하고 시작할지 묻습니다.
+- 목표가 버그 수정이면("합계가 잘못 나와요, 고쳐 줘") 고치기 전에 실패하는 테스트부터 쓰라고 합니다. 테스트 말고 다른 코드를 고치기 전에 그 테스트가 실패하면 버그를 재현한 것으로 보고 목표의 조건에 자동으로 더합니다. 나중에 그 테스트를 지우면 조건이 맞지 않습니다. 재현한 테스트 없이 끝나면 그렇다고 알려 줍니다. `agent.goal.reproduceFirst`를 `false`로 하면 꺼집니다.
 - 조건이 모두 맞으면 모델에게 목표에서 빠뜨린 것이 있는지 물어(3번 물어 다수결) 있으면 한 번만 되돌려 보냅니다. `agent.goal.judge`를 `"off"`로 하면 묻지 않고, `"on"`이면 매번 묻습니다. 이런 내부 질문은 서버가 지원하면 JSON 스키마 출력(`response_format`)으로 받습니다.
 - 멈추는 때: 조건이 모두 맞음, 한도(`agent.goal`: 5라운드, 150단계, 60분), 파일 변경 없이 같은 실패가 2라운드 이어짐, 모델이 `BLOCKED:`로 사용자 도움을 청함, 조건을 돌릴 수 없음(권한 거절 등), Ctrl+C.
 - `/goal`은 라운드별 결과를 보여 주고, `/goal resume`은 새 한도로 이어 갑니다(`nexacoder -c`로 다시 연 세션에서도). `/undo`는 라운드 하나, `/goal undo`는 목표 전체를 되돌립니다. `/goal clear`는 목표만 지웁니다.
@@ -716,6 +717,7 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `subagent.explore`, `subagent.review`, `subagent.edit`, `subagent.steps`, `subagent.unfinished`, `subagent.reportChars` | 서브에이전트를 부른 횟수(종류별), 그 단계 수의 합, 한도에 걸려 끝내지 못한 횟수, 보고 길이의 합 |
 | `escalated` | 막혀서 `llm.escalation`의 모델로 넘어감 |
 | `request.located` | 요청에 나온 코드 이름을 찾아 위치를 알려 줌 |
+| `goal.reproduced` | 버그 목표에서 고치기 전에 실패하는 테스트가 나와 그 테스트를 조건에 더함(`agent.goal.reproduceFirst`) |
 | `request.recipe` | 요청 앞에 작업 레시피를 붙임(`agent.recipes`) |
 | `review.asked`, `review.continued` | 끝내기 전에 바꾼 내용을 다시 보게 함, 그 결과 모델이 작업을 더 함 |
 | `context.pruned`, `context.summarized`, `context.dropped` | 오래된 도구 결과 비우기, 대화 요약, 오래된 턴 버리기 |

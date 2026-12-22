@@ -68,6 +68,70 @@ namespace NexaCoder.Tests
             Assert.Single(agent.Session.History, m => m.Kind == MessageKind.Attachment);
         }
 
+        /// <summary>Tests that fail while Total.cs is wrong and there is a test for it.</summary>
+        sealed class FakeTests : ITool
+        {
+            public System.Collections.Generic.List<string?> Filters { get; } = new();
+            public string Name => "test";
+            public string Description => "fake tests";
+            public System.Text.Json.Nodes.JsonObject Parameters { get; } = Schema.Object(("filter", Schema.String("x"), false));
+            public bool IsReadOnly => true;
+            public string Summarize(ToolArgs args) => "test";
+
+            public Task<ToolResult> ExecuteAsync(ToolArgs args, ToolContext context, CancellationToken cancellationToken)
+            {
+                Filters.Add(args.GetString("filter"));
+                bool failed = File.Exists(context.ResolvePath("Shop.Tests/TotalTests.cs")) && File.ReadAllText(context.ResolvePath("Shop/Total.cs")).Contains("wrong");
+                var tests = new NexaCoder.Core.Build.TestRunSummary { Failed = failed ? 2 : 0 };
+                if (failed)
+                {
+                    tests.Failures.Add(new NexaCoder.Core.Build.TestCaseResult("Shop.Tests.TotalTests.Adds_all(n: 2)", "Failed", "m", "", null));
+                    tests.Failures.Add(new NexaCoder.Core.Build.TestCaseResult("Shop.Tests.OldTests.Was_red", "Failed", "m", "", null));
+                }
+
+                var report = new NexaCoder.Core.Build.CheckReport(failed ? NexaCoder.Core.Build.CheckOutcome.Failed : NexaCoder.Core.Build.CheckOutcome.Passed, failed ? "1 failed" : "Tests passed") { Tests = tests };
+                context.Verification.Record(new NexaCoder.Core.Build.CheckJob { IsTest = true }, report, context.Backups.Version);
+                return Task.FromResult(new ToolResult(report.Text, failed));
+            }
+        }
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task The_test_that_showed_the_bug_becomes_a_check(bool testFirst)
+        {
+            using var repo = new TempRepo();
+            repo.Write("Shop/Total.cs", "wrong");
+            var test = new { path = "Shop.Tests/TotalTests.cs", content = "class TotalTests { void Adds_all(int n) { } }\n" };
+            var fix = new { path = "Shop/Total.cs", content = "class Total { }\n" };
+            var llm = new ScriptedLlm();
+            if (testFirst) llm.ThenCall("write", test).ThenCall("test", new { filter = "Adds_all" }).ThenCall("read", new { path = "Shop/Total.cs" }).ThenCall("write", fix).ThenAnswer("Fixed.");
+            else llm.ThenCall("read", new { path = "Shop/Total.cs" }).ThenCall("write", fix).ThenCall("write", test).ThenCall("test", new { filter = "Adds_all" }).ThenAnswer("Fixed.");
+            var config = new NexaConfig();
+            config.Agent.SelfReview = false;
+            config.Build.Verify = "off";
+            config.Agent.Goal.Judge = "off";
+            var tests = new FakeTests();
+            var agent = new CodingAgent(llm, new ToolRegistry().Add(new ReadTool()).Add(new WriteTool()).Add(tests), repo.Context(config: config), new SystemPromptBuilder(repo.Root, config, ""));
+            var state = await new GoalRunner(agent, config.Agent.Goal).StartAsync(GoalSpec.Parse("The total is wrong, fix it --check file Shop/Total.cs has class"), NullAgentObserver.Instance, CancellationToken.None);
+
+            Assert.Equal(GoalStatus.Done, state.Status);
+            Assert.Contains("write a test that fails because of it", Request(llm, 0));
+            Assert.Equal(testFirst ? new[] { "file Shop/Total.cs has class", "test FullyQualifiedName~Shop.Tests.TotalTests.Adds_all" } : new[] { "file Shop/Total.cs has class" }, state.Spec.Checks.Select(c => c.Text));
+            Assert.Equal(testFirst ? new[] { "Adds_all", "FullyQualifiedName~Shop.Tests.TotalTests.Adds_all" } : new[] { "Adds_all" }, tests.Filters);
+            Assert.Equal(state.Spec.Checks.Count, GoalState.FromJson(state.ToJson())!.Spec.Checks.Count);
+        }
+
+        [Theory]
+        [InlineData("tests/Helper.cs", true)]
+        [InlineData("Shop.Tests/Shop.Tests.csproj", true)]
+        [InlineData("src/UnitTest1.cs", true)]
+        [InlineData("src/OrderTests.cs", true)]
+        [InlineData("src/Latest.cs", false)]
+        [InlineData("src/Contest/A.cs", false)]
+        [InlineData("src/Testing.cs", false)]
+        public void Knows_test_files(string path, bool expected) => Assert.Equal(expected, BugReproduction.IsTestFile(path));
+
         [Fact]
         public async Task A_stronger_model_takes_over_a_goal_without_progress_and_keeps_it()
         {

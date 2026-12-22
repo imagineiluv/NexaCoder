@@ -46,6 +46,8 @@ namespace NexaCoder.Core.Agent.Goals
             return new GoalSpec(goal, checks);
         }
 
+        public GoalSpec With(IGoalCheck check) => new(Goal, Checks.Concat(new[] { check }));
+
         /// <summary>The checks, one per line, as the user writes them.</summary>
         public string ListChecks() => string.Join("\n", Checks.Select(c => "- " + c.Text));
     }
@@ -79,7 +81,7 @@ namespace NexaCoder.Core.Agent.Goals
             StartTurn = startTurn;
         }
 
-        public GoalSpec Spec { get; }
+        public GoalSpec Spec { get; internal set; }
 
         /// <summary>The first request (session turn) of the goal; /goal undo goes back to before it.</summary>
         public int StartTurn { get; }

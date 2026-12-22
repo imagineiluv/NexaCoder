@@ -562,6 +562,11 @@ namespace NexaCoder.Core.Config
         /// </summary>
         public string Judge { get; set; } = "auto";
 
+        /// <summary>
+        /// When the goal is a bug, ask for a failing test before the fix, and make that test one of the goal's checks.
+        /// </summary>
+        public bool ReproduceFirst { get; set; } = true;
+
         /// <summary>How often the model is asked for that; the majority counts.</summary>
         public int JudgeVotes { get; set; } = 3;
     }
