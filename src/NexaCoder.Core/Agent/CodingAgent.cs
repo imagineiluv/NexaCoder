@@ -24,6 +24,9 @@ namespace NexaCoder.Core.Agent
     /// </summary>
     public sealed class CodingAgent
     {
+        /// <summary>Describes attached pictures when the model cannot see them (llm.visionModel); null: they are not sent then.</summary>
+        public PictureReader? Pictures { get; set; }
+
         ILlmClient _llm;
         readonly ToolRegistry _tools;
         readonly ToolContext _context;
@@ -1298,6 +1301,25 @@ namespace NexaCoder.Core.Agent
                 if (ImageFile.IsImage(full) && File.Exists(full))
                 {
                     var (image, size, error) = await ReadImageAsync(full, display, cancellationToken);
+                    if (image is not null && !Config.Llm.SeesImages)
+                    {
+                        // In words, from a model that sees it.
+                        var (words, failure) = room - used < 200 ? (null, "no room left in the context window") : await DescribeAsync(image, input, observer, cancellationToken);
+                        if (words is null)
+                        {
+                            files.Add(new AttachedFile(mention.Text, display, null, failure));
+                            continue;
+                        }
+
+                        int wordTokens = TokenEstimator.Estimate(words);
+                        if (used + wordTokens > room) words = CutToFit(words, wordTokens, room - used);
+                        used += TokenEstimator.Estimate(words);
+                        var line = Mentions.DescribedLine(Pictures!.Model, size);
+                        body.Append("<picture path=\"").Append(display).Append("\">\n").Append(line).Append('\n').Append(words).Append("\n</picture>\n\n");
+                        files.Add(new AttachedFile(mention.Text, display, Mentions.Describe(line), null));
+                        continue;
+                    }
+
                     if (image is not null && used + image.Tokens > room) error = "no room left in the context window (limits.imageMaxSide makes pictures smaller)";
                     if (image is null || error is not null)
                     {
@@ -1362,10 +1384,30 @@ namespace NexaCoder.Core.Agent
             return body.Length == 0 ? null : Mentions.MessageHeader + "\n\n" + body.ToString().TrimEnd();
         }
 
+        /// <summary>What the model of llm.visionModel sees in a picture, or why there is no description.</summary>
+        async Task<(string? Words, string? Error)> DescribeAsync(ChatImage image, string request, IAgentObserver observer, CancellationToken cancellationToken)
+        {
+            observer.OnNotice($"{Pictures!.Model} describes {image.Path}...");
+            try
+            {
+                var words = await Pictures.DescribeAsync(image, request, Session, cancellationToken);
+                Stats.Count(AgentStats.PictureDescribed);
+                return (words, null);
+            }
+            catch (LlmException ex)
+            {
+                return (null, $"{Pictures.Model} (llm.visionModel) could not describe it: {ex.Message}");
+            }
+        }
+
         /// <summary>A picture named with @, or why it is not sent.</summary>
         async Task<(ChatImage? Image, string Size, string? Error)> ReadImageAsync(string full, string display, CancellationToken cancellationToken)
         {
-            if (!Config.Llm.SeesImages) return (null, "", $"{Config.Llm.Model} is not known to see pictures; if it does, set llm.vision to true ('nexacoder imagecheck' tries it)");
+            if (!Config.Llm.SeesImages && Pictures is null)
+            {
+                return (null, "", $"{Config.Llm.Model} is not known to see pictures; if it does, set llm.vision to true ('nexacoder imagecheck' tries it), or name a model that describes them in llm.visionModel");
+            }
+
             if (await _context.AuthorizeAsync("read", full, $"Read {display}", null, cancellationToken) is { } denied) return (null, "", denied);
             try
             {

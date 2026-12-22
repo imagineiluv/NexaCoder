@@ -261,7 +261,12 @@ Windows PowerShell 5.1은 파이프 출력 인코딩(`$OutputEncoding`)이 기�
 
 **그림** (`.png`, `.jpg`, `.gif`, `.bmp`, `.tif`): 그림을 보는 모델이면 `@`로 붙인 그림을 요청과 함께 보냅니다. 화면 캡처나 오류 창, 설계 그림을 보여 줄 때 씁니다.
 - 모델 이름에 `VL`이나 `vision` 같은 말이 있으면 저절로 보내고, 아니면 `llm.vision`을 `true`로 적어야 보냅니다. 서버의 모델이 그림을 보는지 모르면 `nexacoder imagecheck`로 확인하세요. 숫자를 그린 그림을 보내서 모델이 맞게 읽는지 봅니다.
-- 그림을 보지 못하는 모델이면 보내지 않고 알려 줍니다.
+- 그림을 보지 못하는 모델이면 보내지 않고 알려 줍니다. 그림을 보는 모델이 서버에 따로 있으면 `llm.visionModel`에 적으세요. 그 모델이 요청에 비추어 그림을 글로 설명하고, 그 글이 원래 모델에게 갑니다.
+  ```jsonc
+  { "llm": { "model": "qwen3-coder-30b", "visionModel": { "model": "qwen3-vl-8b" } } }
+  ```
+  - `llm`에서 다른 것만 적습니다. 서버가 다르면 `baseUrl`과 `apiKey`도 적습니다. **그림과 요청이 그 서버로 갑니다.** 그래서 저장소의 `nexacoder.json`에 적은 것은 무시합니다.
+  - 작은 글씨나 색처럼 설명에서 빠지는 것이 있을 수 있습니다. 더 알아야 하면 무엇을 볼지 적어서 그림을 다시 붙이세요. 원래 모델이 그림을 보면(`llm.vision`) 이 모델은 쓰지 않습니다.
 - 긴 쪽이 1600픽셀(`limits.imageMaxSide`)을 넘으면 줄여서 보냅니다. 1600x900 그림은 컨텍스트를 2,000토큰쯤 씁니다. 컨텍스트가 차면 오래된 그림부터 지웁니다.
 - 그림은 대화에 남아 단계마다 다시 보내집니다. 오래된 vLLM은 요청 하나에 그림을 한 장만 받으므로, 여러 장을 쓰려면 서버를 `--limit-mm-per-prompt`로 띄우세요(지금 버전의 기본값은 999장).
 - 모델이 `read`로 그림을 직접 열지는 못합니다. MCP 도구가 돌려준 그림도 보내지 않습니다.
@@ -756,6 +761,7 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `goal.reproduced` | 버그 목표에서 고치기 전에 실패하는 테스트가 나와 그 테스트를 조건에 더함(`agent.goal.reproduceFirst`) |
 | `request.map` | 요청과 가까운 파일 목록을 앞에 붙임(`agent.requestMapChars`) |
 | `request.example` | 비슷한 성공 사례를 앞에 붙임(`agent.similarExample`) |
+| `picture.described` | 붙인 그림을 `llm.visionModel`의 모델이 글로 설명 |
 | `request.recipe` | 요청 앞에 작업 레시피를 붙임(`agent.recipes`) |
 | `review.asked`, `review.continued` | 끝내기 전에 바꾼 내용을 다시 보게 함, 그 결과 모델이 작업을 더 함 |
 | `context.pruned`, `context.summarized`, `context.dropped` | 오래된 도구 결과 비우기, 대화 요약, 오래된 턴 버리기 |

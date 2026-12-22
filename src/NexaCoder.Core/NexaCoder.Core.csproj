@@ -45,6 +45,7 @@
     <Compile Include="Agent\Compactor.cs" />
     <Compile Include="Agent\ContextPruner.cs" />
     <Compile Include="Agent\Mentions.cs" />
+    <Compile Include="Agent\PictureReader.cs" />
     <Compile Include="Agent\ProjectInstructions.cs" />
     <Compile Include="Agent\ProjectMemory.cs" />
     <Compile Include="Agent\ProjectScanner.cs" />

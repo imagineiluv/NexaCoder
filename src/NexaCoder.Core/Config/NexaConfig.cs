@@ -218,6 +218,7 @@ namespace NexaCoder.Core.Config
         {
             if (Agent.Subagent.Llm is { } subagent) yield return ("agent.subagent.llm", subagent);
             if (Llm.Escalation is { } escalation) yield return ("llm.escalation", escalation);
+            if (Llm.VisionModel is { } vision) yield return ("llm.visionModel", vision);
         }
 
         void CheckOtherModels(string? ownServer)
@@ -268,7 +269,11 @@ namespace NexaCoder.Core.Config
         static void RestrictOtherModels(JsonObject config, string path, List<string> notices)
         {
             if (Get(config, "agent") is JsonObject agent && Get(agent, "subagent") is JsonObject subagent) Drop(subagent, "llm", "agent.subagent.llm");
-            if (Get(config, "llm") is JsonObject main) Drop(main, "escalation", "llm.escalation");
+            if (Get(config, "llm") is JsonObject main)
+            {
+                Drop(main, "escalation", "llm.escalation");
+                Drop(main, "visionModel", "llm.visionModel");
+            }
 
             void Drop(JsonObject parent, string name, string setting)
             {
