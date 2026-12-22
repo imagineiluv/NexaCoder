@@ -61,6 +61,40 @@ namespace NexaCoder.Tests
             Assert.False(RouterOptions.IsOn(config));
         }
 
+        [Theory]
+        [InlineData("edit", "several small edits")]
+        [InlineData("symbol", "with the complete new member")]
+        [InlineData("write", "write it as a whole")]
+        public void The_edit_style_replaces_one_rule(string style, string expected)
+        {
+            using var repo = new TempRepo();
+            foreach (var profile in new[] { "full", "small" })
+            {
+                var config = new NexaConfig();
+                config.Agent.Profile = profile;
+                var normal = new SystemPromptBuilder(repo.Root, config, "").Build(AgentMode.Build, new ToolDefinition[0]);
+                Assert.Contains("To rewrite a whole C# method", normal);
+                config.Agent.EditStyle = style;
+                var changed = new SystemPromptBuilder(repo.Root, config, "").Build(AgentMode.Build, new ToolDefinition[0]);
+                Assert.Contains(expected, changed);
+                Assert.DoesNotContain("To rewrite a whole C# method", changed);
+            }
+        }
+
+        [Fact]
+        public async System.Threading.Tasks.Task Adaptive_thinking_is_for_the_first_step_and_after_an_error()
+        {
+            using var repo = new TempRepo();
+            repo.Write("a.txt", "a\n");
+            var config = new NexaConfig();
+            config.Agent.Thinking = "adaptive";
+            var llm = new ScriptedLlm()
+                .ThenCall("read", new { path = "a.txt" }).ThenCall("read", new { path = "none.txt" }).ThenCall("glob", new { pattern = "*" }).ThenAnswer("Let me check it.").ThenAnswer("done");
+            var agent = new CodingAgent(llm, StandardTools.Create(), repo.Context(config: config), new SystemPromptBuilder(repo.Root, config, ""));
+            await agent.RunAsync("go", NullAgentObserver.Instance, System.Threading.CancellationToken.None);
+            Assert.Equal(new[] { false, true, false, true, false }, llm.Requests.Select(r => r.ThinkLess));
+        }
+
         [Fact]
         public void Hidden_tools_are_not_offered_but_still_work()
         {

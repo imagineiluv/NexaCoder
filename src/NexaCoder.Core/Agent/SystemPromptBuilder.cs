@@ -61,6 +61,21 @@ Step 4: build reports no errors.
 Step 5: reply ""Submit now throws an ArgumentException for an order without lines.""
 Every step before the last is a tool call. Paths are relative to the repository root and use forward slashes.";
 
+        // What agent.editStyle puts in place of the sentences of Core and ShortCore about the edit tools.
+        const string CoreEditRule = "- To rewrite a whole C# method, property, constructor or type, use replace_symbol. For smaller changes use edit with an old_string copied exactly from read output, without the line-number prefix.";
+        const string ShortEditRule = "For a small change use edit, with old_string copied exactly from read output, without the line-number prefix. To rewrite a whole C# method or type use replace_symbol.";
+
+        static string? EditRule(string? style) => (style ?? "").Trim().ToLowerInvariant() switch
+        {
+            "edit" => "To change a file use edit, with old_string copied exactly from read output, without the line-number prefix. Make several small edits rather than one large one.",
+            "symbol" => "To change C# code inside a method, property, constructor or type use replace_symbol with the complete new member. Use edit only for other files and for lines outside members, with old_string copied exactly from read output, without the line-number prefix.",
+            "write" => "To change a file of up to about 150 lines, read all of it and write it as a whole with write, every line included. In a longer file use edit, with old_string copied exactly from read output, without the line-number prefix.",
+            _ => null,
+        };
+
+        static string WithEditRule(string rules, string? style) =>
+            EditRule(style) is { } rule ? rules.Replace(CoreEditRule, "- " + rule).Replace(ShortEditRule, rule) : rules;
+
         // For a subagent; the rules of its kind follow.
         const string SubagentCore = @"You are a subagent of NexaCoder, a coding agent. Another agent gave you one task in the user's repository. It sees nothing of your work except your last reply.
 
@@ -128,7 +143,7 @@ Investigate the code, then reply with a concrete plan: the files and symbols to 
             // In text mode the tools are part of the prompt.
             var key = mode + (_config.Llm.IsTextToolMode ? "\n" + string.Join("\n", tools.Select(t => t.Name)) : "");
             if (_cache.TryGetValue(key, out var cached)) return cached;
-            var sb = new StringBuilder(_subagentRules is not null ? SubagentCore + _subagentRules : ModelProfile.For(_config).ShortRules ? ShortCore : Core);
+            var sb = new StringBuilder(_subagentRules is not null ? SubagentCore + _subagentRules : WithEditRule(ModelProfile.For(_config).ShortRules ? ShortCore : Core, _config.Agent.EditStyle));
             sb.Append("\n\n# Environment\n");
             sb.Append("Repository root: ").Append(_root.Replace('\\', '/')).Append('\n');
             sb.Append("OS: ").Append(Compat.OSName).Append('\n');

@@ -103,6 +103,8 @@ namespace NexaCoder.Cli
             var time = report["time"]?.ToString() ?? "";
             if (DateTimeOffset.TryParse(time, CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed)) time = parsed.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
             return $"{report["model"]}  {time}  (toolMode {report["toolMode"]}, contextWindow {report["contextWindow"]}, repeat {report["repeat"]}" +
+                   (report["thinking"]?.ToString() is { Length: > 0 } thinking && thinking != "always" ? $", thinking {thinking}" : "") +
+                   (report["editStyle"]?.ToString() is { Length: > 0 } style && style != "auto" ? $", editStyle {style}" : "") +
                    (report["router"]?.ToString() == "true" ? ", router on" : "") +
                    (report["subagents"]?.ToString() is { Length: > 0 } kinds && kinds != "off" ? $", subagents {kinds}" : "") +
                    (Value(report["goalRounds"]) > 0 ? $", goals of {report["goalRounds"]} rounds" : "") +

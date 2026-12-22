@@ -203,6 +203,8 @@ namespace NexaCoder.Core.Agent
             bool roomForAnswer = false;
             bool requireTool = false;
             string? forceTool = null;
+            bool adaptive = string.Equals((Config.Agent.Thinking ?? "").Trim(), "adaptive", StringComparison.OrdinalIgnoreCase);
+            bool wentWrong = false;
             var unknownNames = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
             bool reviewed = false;
             ChatMessage? review = null;
@@ -229,7 +231,8 @@ namespace NexaCoder.Core.Agent
                     var onlyTool = forceTool;
                     requireTool = false;
                     forceTool = null;
-                    bool less = thinkLess;
+                    // A note or a failed check is the newest message then: something to think about.
+                    bool less = thinkLess || (adaptive && step > 1 && !wentWrong && Session.History[Session.History.Count - 1].Role == Roles.Tool);
                     thinkLess = false;
                     response = await CompleteWithRetryAsync(system, tools, fixedTokens, maxTokens, observer, cancellationToken, required, less, onlyTool);
                 }
@@ -403,6 +406,7 @@ namespace NexaCoder.Core.Agent
                 Append(reply);
                 answer.Clear();
                 answerRetries = 0; // the model works again
+                wentWrong = false;
                 var alongside = new Dictionary<int, Task<ToolResult>>();
                 for (int i = 0; i < response.ToolCalls.Count; i++)
                 {
@@ -469,6 +473,7 @@ namespace NexaCoder.Core.Agent
                         }
                     }
 
+                    wentWrong |= result.IsError;
                     var toolName = _tools.Find(call.Name)?.Name ?? call.Name;
                     if (stuck.AfterResult(toolName, PathArgument(call), result.IsError && !OutcomeTools.Contains(toolName)) is { } advice)
                     {
