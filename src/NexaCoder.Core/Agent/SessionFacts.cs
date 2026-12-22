@@ -40,7 +40,7 @@ namespace NexaCoder.Core.Agent
                 }
             }
 
-            if (session.Todos.HasOpen && session.Todos.Turn == session.Turns) sb.Append("Your todo list:\n").Append(session.Todos.Render()).Append('\n');
+            if (session.PlanInUse) sb.Append("Your todo list:\n").Append(session.Todos.Render()).Append('\n');
             return sb.Length == 0 ? null : sb.ToString().TrimEnd();
         }
 

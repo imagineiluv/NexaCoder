@@ -302,7 +302,7 @@ namespace NexaCoder.Core.Agent
                         continue;
                     }
 
-                    if (!empty && !cutOff && nudges < MaxNudges && Session.Todos.Turn == Session.Turns && Session.Todos.HasOpen)
+                    if (!empty && !cutOff && nudges < MaxNudges && Session.PlanInUse)
                     {
                         // Small models often stop half-way through their own plan.
                         nudges++;
@@ -843,11 +843,12 @@ namespace NexaCoder.Core.Agent
         /// </summary>
         void RepeatTodos(List<ChatMessage> messages)
         {
-            var todos = Session.Todos;
-            if (todos.Turn != Session.Turns || !todos.HasOpen) return;
             var last = messages[messages.Count - 1];
-            if (last.Role != Roles.Tool || last.ToolName == "todo_write") return;
-            messages[messages.Count - 1] = ChatMessage.Tool(last.ToolCallId ?? "", last.ToolName ?? "", (last.Content ?? "") + "\n\n[your todo list]\n" + todos.Render());
+            if (last.Role != Roles.Tool) return;
+            var added = "";
+            if (Session.PlanInUse && last.ToolName != "todo_write") added += "\n\n[your todo list]\n" + Session.Todos.Render();
+            if (Session.Goal is { Status: Goals.GoalStatus.Running } goal) added += "\n\n" + goal.Line;
+            if (added.Length > 0) messages[messages.Count - 1] = ChatMessage.Tool(last.ToolCallId ?? "", last.ToolName ?? "", (last.Content ?? "") + added);
         }
 
         async Task<ChatResponse> CompleteWithRetryAsync(string system, IReadOnlyList<ToolDefinition> tools, int fixedTokens, int? maxTokens, IAgentObserver observer, CancellationToken cancellationToken, bool requireTool = false, bool thinkLess = false, string? requiredToolName = null)
