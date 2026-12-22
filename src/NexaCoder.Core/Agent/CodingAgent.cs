@@ -240,6 +240,7 @@ namespace NexaCoder.Core.Agent
 
             Append(ChatMessage.User(input));
             var stuck = new StuckDetector();
+            var next = NextStep.IsOn(Config) ? new NextStep(_context) : null;
             int blockedRepeats = 0;
             int nudges = 0;
             int fixRounds = 0;
@@ -442,6 +443,7 @@ namespace NexaCoder.Core.Agent
 
                     // Send the failure back as the next user message; the model fixes it in the same turn.
                     fixRounds++;
+                    if (next?.AfterCheck() is { } where) failure += "\n\n" + where;
                     foreach (var name in new[] { "edit", "build" }) failure += Widen(_tools.Find(name), "the automatic check failed", observer);
                     Stats.Count(AgentStats.CheckFixRounds);
                     answer.Clear();
@@ -550,6 +552,7 @@ namespace NexaCoder.Core.Agent
                         : called is not null ? Widen(called, "called " + called.Name, observer) : "";
                     if (widened.Length > 0) result = result with { Output = result.Output + widened };
                     if (fix is { Notes: { Count: > 0 } }) result = result with { Output = result.Output + "\n\n[note] " + string.Join(" ", fix.Notes) };
+                    if (next?.After(toolName, PathArgument(call), result) is { } hint) result = result with { Output = result.Output + "\n\n" + hint };
                     Append(ChatMessage.Tool(call.Id, asSent.Name, result.Output));
                 }
 

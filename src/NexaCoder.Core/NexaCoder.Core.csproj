@@ -49,6 +49,7 @@
     <Compile Include="Agent\ProjectScanner.cs" />
     <Compile Include="Agent\SessionStore.cs" />
     <Compile Include="Agent\ModelProfile.cs" />
+    <Compile Include="Agent\NextStep.cs" />
     <Compile Include="Agent\SessionFacts.cs" />
     <Compile Include="Agent\Subagents\SubagentKind.cs" />
     <Compile Include="Agent\Subagents\SubagentRunner.cs" />

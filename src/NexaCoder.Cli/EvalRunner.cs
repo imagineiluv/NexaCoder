@@ -369,6 +369,7 @@ namespace NexaCoder.Cli
                 ["profile"] = NexaCoder.Core.Agent.ModelProfile.For(config).Name,
                 ["thinking"] = config.Agent.Thinking,
                 ["editStyle"] = config.Agent.EditStyle,
+                ["nextStepHints"] = NexaCoder.Core.Agent.NextStep.IsOn(config),
                 ["router"] = RouterOptions.IsOn(config),
                 ["subagents"] = config.Agent.Subagent.Enabled ? string.Join(", ", SubagentKind.Allowed(config).Select(k => k.Name)) +
                     (config.Agent.Subagent.Llm is { } other ? $" with {config.Llm.With(other).Model}" : "") : "off",

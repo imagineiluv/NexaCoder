@@ -1,5 +1,6 @@
 ﻿using System.Linq;
 using NexaCoder.Core.Agent;
+using NexaCoder.Core.Build;
 using NexaCoder.Core.Config;
 using NexaCoder.Core.Llm;
 using NexaCoder.Core.Tools;
@@ -93,6 +94,36 @@ namespace NexaCoder.Tests
             var agent = new CodingAgent(llm, StandardTools.Create(), repo.Context(config: config), new SystemPromptBuilder(repo.Root, config, ""));
             await agent.RunAsync("go", NullAgentObserver.Instance, System.Threading.CancellationToken.None);
             Assert.Equal(new[] { false, true, false, true, false }, llm.Requests.Select(r => r.ThinkLess));
+        }
+
+        [Fact]
+        public void Says_what_comes_next_after_edits_and_failed_checks()
+        {
+            using var repo = new TempRepo();
+            repo.Write("src/A.cs", "class A { }\n");
+            var context = repo.Context();
+            var next = new NextStep(context);
+            var edited = ToolResult.Ok("Edited src/A.cs (+1 -1 lines).");
+            Assert.Null(next.After("edit", "src/A.cs", ToolResult.Ok("Edited.\nWARNING: this change adds compile errors")));
+            Assert.Null(next.After("edit", "notes.md", edited));
+            Assert.Contains("call build", next.After("edit", "src/A.cs", edited));
+            Assert.Null(next.After("edit", "src/A.cs", edited)); // once for all edits of a change
+
+            void Checked(CheckReport report) => context.Verification.Record(new CheckJob { IsDefaultTarget = true }, report, 0);
+            Checked(new CheckReport(CheckOutcome.Failed, "") { Diagnostics = new[]
+            {
+                new BuildDiagnostic("error", "CS0103", "x", repo.Path_("src/B.cs"), 42, 1, null, null),
+                new BuildDiagnostic("error", "CS0103", "y", repo.Path_("src/A.cs"), 3, 1, null, null),
+            } });
+            Assert.Contains("read src/B.cs with offset 32 and limit 30", next.After("build", null, ToolResult.Error("failed")));
+            Assert.Null(next.After("build", null, ToolResult.Error("Not allowed."))); // did not run
+
+            var tests = new TestRunSummary { Failed = 1 };
+            tests.Failures.Add(new TestCaseResult("T", "Failed", "m", "   위치: Xunit.Assert.Equal() 파일 /_/src/Asserts.cs:줄 9\r\n   위치: T.M() 파일 " + repo.Path_("tests/T.cs") + ":줄 5\r\n", null));
+            Checked(new CheckReport(CheckOutcome.Failed, "") { Tests = tests });
+            Assert.Contains("read tests/T.cs with offset 1 and limit 30", next.After("test", null, ToolResult.Error("failed")));
+            Checked(new CheckReport(CheckOutcome.Passed, ""));
+            Assert.Null(next.After("build", null, ToolResult.Ok("Build succeeded")));
         }
 
         [Fact]
