@@ -51,6 +51,9 @@ namespace NexaCoder.Core.Agent
 
         public void Add(string signature) => _signatures.Add(signature);
 
+        /// <summary>Whether this call was made before in this request; <paramref name="exceptLast"/> leaves out the newest one.</summary>
+        public bool Seen(string signature, bool exceptLast) => _signatures.IndexOf(signature) is int at && at >= 0 && at < _signatures.Count - (exceptLast ? 1 : 0);
+
         /// <summary>
         /// Counts a tool's result, and returns advice to add to it when the model is going round in circles, or null.
         /// <paramref name="path"/> is the file an edit tool was given.

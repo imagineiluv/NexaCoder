@@ -156,6 +156,83 @@ namespace NexaCoder.Tests
             Assert.Contains("disabled in plan mode", LastResult(llm, 9));
         }
 
+        /// <summary>Asks for subagents in its first reply; each subagent's answer waits until all of them have asked.</summary>
+        sealed class Together : ILlmClient
+        {
+            readonly string[] _tasks;
+            readonly int _expected;
+            readonly TaskCompletionSource<bool> _all = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            int _requests, _running;
+
+            public Together(int expected, params string[] tasks)
+            {
+                _expected = expected;
+                _tasks = tasks;
+            }
+
+            public int Most { get; private set; }
+
+            public async Task<ChatResponse> CompleteAsync(ChatRequest request, IStreamObserver? observer, CancellationToken cancellationToken)
+            {
+                if (Interlocked.Increment(ref _requests) == 1)
+                {
+                    return new ChatResponse { ToolCalls = _tasks.Select((t, i) => new ToolCall("c" + i, "subagent", "{\"task\":\"" + t + "\"}")).ToArray() };
+                }
+
+                var text = request.Messages.Last().Content!;
+                if (!request.Messages[0].Content!.StartsWith("You are a subagent", StringComparison.Ordinal)) return new ChatResponse { Content = "done" };
+                lock (_all) Most = Math.Max(Most, ++_running);
+                if (Most == _expected) _all.TrySetResult(true);
+                await Task.WhenAny(_all.Task, Task.Delay(10000, cancellationToken));
+                lock (_all) _running--;
+                return new ChatResponse { Content = "report on " + text.Split('\n').Last(), Usage = new TokenUsage(10, 1) };
+            }
+        }
+
+        [Fact]
+        public async Task Several_explorations_of_one_reply_run_at_the_same_time_and_keep_their_order()
+        {
+            using var repo = new TempRepo();
+            var llm = new Together(2, "one", "two", "three", "one");
+            var (agent, context) = Create(repo, llm, Config(o => o.MaxParallel = 2));
+            var run = await agent.RunAsync("go", NullAgentObserver.Instance, CancellationToken.None);
+
+            Assert.Equal("done", run.FinalText);
+            Assert.Equal(2, llm.Most);
+            var reports = agent.Session.History.Where(m => m.Role == Roles.Tool).ToList();
+            Assert.Equal(new[] { "c0", "c1", "c2", "c3" }, reports.Select(r => r.ToolCallId));
+            Assert.Equal(new[] { "report on one", "report on two", "report on three", "report on one" }, reports.Select(r => r.Content!.Split('\n').Last()));
+            Assert.Contains("same task before", reports[3].Content);
+            Assert.Equal(3, context.Stats["subagent.explore"]);
+            Assert.Equal(33L, agent.Session.SubagentTokens);
+        }
+
+        [Fact]
+        public async Task Questions_come_one_at_a_time_and_always_holds_for_the_next()
+        {
+            var prompt = new Slow();
+            var engine = new PermissionEngine(new PermissionRule[0], prompt, autoApprove: false);
+            var results = await Task.WhenAll(Enumerable.Range(0, 4).Select(i => Task.Run(() => engine.RequestAsync(new PermissionRequest("edit", i + ".txt", "Edit", null), CancellationToken.None))));
+            Assert.All(results, r => Assert.True(r.Allowed));
+            Assert.Equal((1, 1), (prompt.Asked, prompt.Most));
+        }
+
+        sealed class Slow : IApprovalPrompt
+        {
+            int _now;
+            public int Asked { get; private set; }
+            public int Most { get; private set; }
+
+            public async Task<ApprovalDecision> AskAsync(PermissionRequest request, CancellationToken cancellationToken)
+            {
+                Asked++;
+                Most = Math.Max(Most, Interlocked.Increment(ref _now));
+                await Task.Delay(50, cancellationToken);
+                Interlocked.Decrement(ref _now);
+                return new ApprovalDecision(ApprovalAnswer.Always);
+            }
+        }
+
         [Fact]
         public async Task A_subagent_can_have_a_model_of_its_own()
         {
