@@ -5,6 +5,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using NexaCoder.Core.Agent;
+using NexaCoder.Core.Agent.Subagents;
 using NexaCoder.Core.Config;
 using NexaCoder.Core.Files;
 using NexaCoder.Core.Llm;
@@ -200,6 +201,7 @@ namespace NexaCoder.Tools.Hosting
             tools.AddProvider(web);
             if (mcp is not null) tools.AddProvider(mcp);
             tools.Hide(ModelProfile.For(config).WithoutTools);
+            var subagentNotices = AddSubagents(tools, config, llm, promptBuilder, session, store);
             var agent = new CodingAgent(llm, tools, context, promptBuilder, session, log, store);
             if (config.Agent.LocateNames) agent.Locate = new RequestLocator(context, index).LocateAsync;
 
@@ -214,7 +216,32 @@ namespace NexaCoder.Tools.Hosting
 
             var host = new AppHost(root, config, llm, context, agent, log, store, resumed, mcp, instructions, memory, web) { Wiki = wiki };
             host.Notices.AddRange(wikiNotices);
+            host.Notices.AddRange(subagentNotices);
             return host;
+        }
+
+        /// <summary>Adds the subagent tool when it is turned on. Returns what is wrong with its settings.</summary>
+        static List<string> AddSubagents(ToolRegistry tools, NexaConfig config, ILlmClient llm, SystemPromptBuilder prompt, AgentSession session, SessionStore store)
+        {
+            var notices = new List<string>();
+            var options = config.Agent.Subagent;
+            if (!options.Enabled) return notices;
+            foreach (var name in SubagentKind.Unknown(options)) notices.Add($"agent.subagent.kinds: there is no kind '{name}' (explore, review).");
+            if (SubagentKind.Allowed(config).Count == 0)
+            {
+                notices.Add("agent.subagent is on, but no kind in agent.subagent.kinds can be used with this model; the subagent tool is off.");
+                return notices;
+            }
+
+            TranscriptLog NewLog()
+            {
+                int n = 1;
+                while (File.Exists(store.LogPathFor($"{session.Id}.sub-{n}"))) n++;
+                return new TranscriptLog(store.LogPathFor($"{session.Id}.sub-{n}"));
+            }
+
+            tools.Add(new SubagentTool(new SubagentRunner(llm, tools, prompt, session, NewLog), session, config));
+            return notices;
         }
 
         /// <summary>

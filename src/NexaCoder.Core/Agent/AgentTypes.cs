@@ -88,6 +88,14 @@ namespace NexaCoder.Core.Agent
         public void AddUsage(TokenUsage usage)
         {
             LastUsage = usage;
+            AddTotals(usage);
+        }
+
+        /// <summary>Tokens a subagent used: they count, but say nothing about the size of this conversation.</summary>
+        public void AddSubagentUsage(TokenUsage usage) => AddTotals(usage);
+
+        void AddTotals(TokenUsage usage)
+        {
             TotalPromptTokens += usage.PromptTokens;
             TotalCompletionTokens += usage.CompletionTokens;
             if (usage.CachedPromptTokens is int cached) TotalCachedPromptTokens = (TotalCachedPromptTokens ?? 0) + cached;

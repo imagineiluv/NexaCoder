@@ -324,6 +324,9 @@ namespace NexaCoder.Core.Config
         /// <summary>Send only the tools a request seems to need.</summary>
         public RouterOptions Router { get; set; } = new();
 
+        /// <summary>The subagent tool.</summary>
+        public SubagentOptions Subagent { get; set; } = new();
+
         /// <summary>"warn": apply the edit and report new C# syntax errors. "reject": refuse such edits. "off".</summary>
         public string SyntaxCheck { get; set; } = "warn";
 
@@ -393,6 +396,36 @@ namespace NexaCoder.Core.Config
 
         /// <summary>Tools or groups that are never sent. A call to one still runs; permissions forbid it.</summary>
         public List<string> NeverOffer { get; set; } = new();
+    }
+
+    /// <summary>
+    /// The subagent tool: the model hands a search or a review to a second agent with a conversation of its own and gets a
+    /// short report back. One at a time, and a subagent has no subagents. Off by default: compare with 'nexacoder eval' first.
+    /// </summary>
+    public sealed class SubagentOptions
+    {
+        public bool Enabled { get; set; }
+
+        /// <summary>"explore" (search and read) and "review" (also build and test). Models of 14B or less only get explore.</summary>
+        public List<string> Kinds { get; set; } = new() { "explore", "review" };
+
+        public SubagentSteps MaxSteps { get; set; } = new();
+
+        /// <summary>Subagents one request may use (at most 2 with a small model).</summary>
+        public int MaxPerTurn { get; set; } = 4;
+
+        /// <summary>The length of a report; the rest is cut off.</summary>
+        public int MaxResultChars { get; set; } = 6000;
+
+        /// <summary>Time for one subagent; 0: no limit.</summary>
+        public int TimeoutSeconds { get; set; } = 300;
+    }
+
+    /// <summary>How many steps a subagent of each kind may take.</summary>
+    public sealed class SubagentSteps
+    {
+        public int Explore { get; set; } = 15;
+        public int Review { get; set; } = 20;
     }
 
     /// <summary>How the build, test and run_command tools run, and what is checked automatically.</summary>

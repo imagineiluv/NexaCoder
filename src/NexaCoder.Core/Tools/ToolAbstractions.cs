@@ -6,6 +6,7 @@ using System.Linq;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
+using NexaCoder.Core.Agent;
 using NexaCoder.Core.Build;
 using NexaCoder.Core.Config;
 using NexaCoder.Core.Files;
@@ -35,6 +36,12 @@ namespace NexaCoder.Core.Tools
         string Summarize(ToolArgs args);
 
         Task<ToolResult> ExecuteAsync(ToolArgs args, ToolContext context, CancellationToken cancellationToken);
+    }
+
+    /// <summary>A tool that takes long enough to show the user what it is doing.</summary>
+    public interface IObservedTool : ITool
+    {
+        Task<ToolResult> ExecuteAsync(ToolArgs args, ToolContext context, IAgentObserver observer, CancellationToken cancellationToken);
     }
 
     /// <summary>A source of tools that may change over time; read on every request.</summary>
@@ -158,10 +165,10 @@ namespace NexaCoder.Core.Tools
         public FileWalker Walker { get; init; } = null!;
 
         /// <summary>When the repository was last built or tested, for the automatic check after a turn.</summary>
-        public VerificationState Verification { get; } = new();
+        public VerificationState Verification { get; init; } = new();
 
         /// <summary>What went wrong or was repaired so far; the eval report lists it.</summary>
-        public AgentStats Stats { get; } = new();
+        public AgentStats Stats { get; init; } = new();
 
         public ToolLimits Limits => Config.Limits;
 
@@ -240,6 +247,7 @@ namespace NexaCoder.Core.Tools
             ["bash"] = "run_command", ["shell"] = "run_command", ["cmd"] = "run_command", ["execute_command"] = "run_command",
             ["run_shell_command"] = "run_command", ["run_terminal_cmd"] = "run_command", ["exec"] = "run_command",
             ["save_memory"] = "remember", ["memorize"] = "remember", ["memory"] = "remember", ["add_memory"] = "remember",
+            ["task"] = "subagent", ["delegate"] = "subagent", ["agent"] = "subagent", ["dispatch_agent"] = "subagent", ["spawn_agent"] = "subagent",
         };
 
         readonly List<ITool> _tools = new();

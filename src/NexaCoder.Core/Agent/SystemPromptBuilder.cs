@@ -61,6 +61,26 @@ Step 4: build reports no errors.
 Step 5: reply ""Submit now throws an ArgumentException for an order without lines.""
 Every step before the last is a tool call. Paths are relative to the repository root and use forward slashes.";
 
+        // For a subagent; the rules of its kind follow.
+        const string SubagentCore = @"You are a subagent of NexaCoder, a coding agent. Another agent gave you one task in the user's repository. It sees nothing of your work except your last reply.
+
+# Rules
+- Work through the tools until the task is done. A reply without a tool call ends your work.
+- Look things up, never guess: find code with find_symbol, find_references and grep, then read only the ranges you need.
+- You cannot ask anyone. When the task is unclear, take the most likely meaning and say so.
+- If a tool returns ERROR, read the message and change your call. Do not repeat the same call.
+- Paths are relative to the repository root and use forward slashes.
+
+# Your last reply
+At most 300 words, in the language of the task:
+- What you found, the answer first.
+- Where: path:line for every place that matters, with the name of the type or method.
+- What is still open or uncertain, if anything.
+Do not paste whole files, and do not describe how you searched.
+
+# Your part
+";
+
         const string PlanSection = @"
 # Mode: PLAN
 You can read, search, build and run tests; tools that modify files or run commands are disabled.
@@ -74,6 +94,7 @@ Investigate the code, then reply with a concrete plan: the files and symbols to 
         readonly Task<string>? _toolchain;
         readonly Task<string>? _typeMap;
         string _instructionsText = "";
+        string? _subagentRules;
 
         /// <param name="toolchain">From <see cref="DescribeToolchainAsync"/>; started early, awaited by the first prompt.</param>
         /// <param name="instructions">AGENTS.md and the like, read again when they change; the prompt changes with them.</param>
@@ -90,6 +111,10 @@ Investigate the code, then reply with a concrete plan: the files and symbols to 
 
         public ProjectInstructions? Instructions => _instructions;
 
+        /// <summary>The prompt of a subagent: rules of its own, the same facts about the repository.</summary>
+        public SystemPromptBuilder ForSubagent(string rules) =>
+            new(_root, _config, _projectContext, _toolchain, _instructions, _typeMap) { _subagentRules = rules };
+
         public string Build(AgentMode mode, IReadOnlyList<ToolDefinition> tools)
         {
             var instructions = _instructions?.Text ?? "";
@@ -102,13 +127,13 @@ Investigate the code, then reply with a concrete plan: the files and symbols to 
             // In text mode the tools are part of the prompt.
             var key = mode + (_config.Llm.IsTextToolMode ? "\n" + string.Join("\n", tools.Select(t => t.Name)) : "");
             if (_cache.TryGetValue(key, out var cached)) return cached;
-            var sb = new StringBuilder(ModelProfile.For(_config).ShortRules ? ShortCore : Core);
+            var sb = new StringBuilder(_subagentRules is not null ? SubagentCore + _subagentRules : ModelProfile.For(_config).ShortRules ? ShortCore : Core);
             sb.Append("\n\n# Environment\n");
             sb.Append("Repository root: ").Append(_root.Replace('\\', '/')).Append('\n');
             sb.Append("OS: ").Append(Compat.OSName).Append('\n');
             var toolchain = _toolchain?.GetAwaiter().GetResult() ?? "";
             if (toolchain.Length > 0) sb.Append(toolchain.TrimEnd()).Append('\n');
-            if (mode == AgentMode.Plan) sb.Append(PlanSection);
+            if (mode == AgentMode.Plan && _subagentRules is null) sb.Append(PlanSection);
             if (_config.Llm.IsTextToolMode) sb.Append("\n\n").Append(TextToolInstructions(tools));
             string typeMap;
             try

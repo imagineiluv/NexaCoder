@@ -136,6 +136,18 @@ namespace NexaCoder.Core.Permissions
 
         public bool AutoApprove { get; set; }
 
+        readonly AsyncLocal<string?> _asker = new();
+
+        /// <summary>
+        /// Who asks, shown in front of each question, e.g. "subagent explore"; null for the agent itself. Setting it holds for
+        /// the async method that sets it and what that calls.
+        /// </summary>
+        public string? Asker
+        {
+            get => _asker.Value;
+            set => _asker.Value = value;
+        }
+
         /// <summary>
         /// Set once text from the web entered this session; it stays set, as the text stays in the conversation. Web pages can
         /// carry instructions meant for the model, so from then on commands and MCP tools ask first, even with auto-approve, a
@@ -211,6 +223,7 @@ namespace NexaCoder.Core.Permissions
 
             if (_prompt is null) return PermissionResult.Refused($"{request.Action} of {request.Resource} needs approval, but nobody can be asked (use a permission rule or autoApprove).");
 
+            if (Asker is { } asker) request = request with { Title = $"[{asker}] {request.Title}" };
             var decision = await _prompt.AskAsync(request, cancellationToken);
             switch (decision.Answer)
             {
