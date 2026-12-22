@@ -313,12 +313,22 @@ namespace NexaCoder.Desktop
             var shift = (Keyboard.Modifiers & ModifierKeys.Shift) != 0;
             var plain = Keyboard.Modifiers == ModifierKeys.None;
 
-            // Files copied in Explorer: attached. Text is left to the text box.
-            if (e.Key == Key.V && Keyboard.Modifiers == ModifierKeys.Control && CopiedFiles() is { } copied)
+            // Files copied in Explorer and pictures (a screenshot): attached. Text is left to the text box.
+            if (e.Key == Key.V && Keyboard.Modifiers == ModifierKeys.Control)
             {
-                e.Handled = true;
-                _vm.Attach(copied);
-                return;
+                if (CopiedFiles() is { } copied)
+                {
+                    e.Handled = true;
+                    _vm.Attach(copied);
+                    return;
+                }
+
+                if (ClipboardPicture.Read() is { } picture)
+                {
+                    e.Handled = true;
+                    _vm.AttachPicture(picture);
+                    return;
+                }
             }
 
             // Enter while an IME (Korean, Japanese, Chinese) composes arrives as ImeProcessed: it still means send.
@@ -581,7 +591,7 @@ namespace NexaCoder.Desktop
                 Title = "Attach files to the request",
                 Multiselect = true,
                 InitialDirectory = _vm.Root,
-                Filter = "All files|*.*|Excel workbooks|*.xlsx;*.xlsm;*.xltx;*.xltm",
+                Filter = "All files|*.*|Pictures|*.png;*.jpg;*.jpeg;*.gif;*.bmp;*.tif;*.tiff|Excel workbooks|*.xlsx;*.xlsm;*.xltx;*.xltm",
             };
             return dialog.ShowDialog(this) == true ? dialog.FileNames : null;
         }

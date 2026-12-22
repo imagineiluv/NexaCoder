@@ -52,11 +52,14 @@ namespace NexaCoder.Desktop.ViewModels
             Add(new UserItem(text, isPlan));
         }
 
+        /// <summary>The open repository: pictures attached from it are shown.</summary>
+        public string? Root { get; set; }
+
         /// <summary>Shows the files named with @ under the latest request.</summary>
         public void SetAttachments(IReadOnlyList<AttachedFile> files)
         {
             if (files.Count == 0) return;
-            if (Items.OfType<UserItem>().LastOrDefault() is { } request) request.Attachments = files.Select(f => new AttachmentChip(f)).ToList();
+            if (Items.OfType<UserItem>().LastOrDefault() is { } request) request.Attachments = files.Select(f => new AttachmentChip(f, Root)).ToList();
         }
 
         public void AppendText(string text)

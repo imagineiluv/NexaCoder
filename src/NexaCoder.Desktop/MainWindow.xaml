@@ -92,14 +92,19 @@
                         <ItemsControl.ItemTemplate>
                             <DataTemplate>
                                 <!-- A click opens the file in the editor (not one that was not found: it keeps its tooltip). -->
-                                <Border x:Name="Chip" Background="{StaticResource ElementBrush}" Padding="8,2" Margin="0,2,6,0" ToolTip="{Binding Tooltip}" Cursor="Hand">
+                                <Border x:Name="Chip" Background="{StaticResource ElementBrush}" Padding="8,2" Margin="0,2,6,0" VerticalAlignment="Top" ToolTip="{Binding Tooltip}" Cursor="Hand">
                                     <Border.InputBindings>
                                         <MouseBinding Gesture="LeftClick" Command="{x:Static c:EditorCommands.Open}" CommandParameter="{Binding Location}" />
                                     </Border.InputBindings>
-                                    <StackPanel Orientation="Horizontal">
-                                        <TextBlock Text="@ " Foreground="{StaticResource AccentBrush}" />
-                                        <TextBlock x:Name="Name" Text="{Binding Path}" />
-                                        <TextBlock x:Name="Detail" Text="{Binding Detail}" Margin="8,0,0,0" Foreground="{StaticResource MutedBrush}" />
+                                    <StackPanel>
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock Text="@ " Foreground="{StaticResource AccentBrush}" />
+                                            <TextBlock x:Name="Name" Text="{Binding Path}" />
+                                            <TextBlock x:Name="Detail" Text="{Binding Detail}" Margin="8,0,0,0" Foreground="{StaticResource MutedBrush}" />
+                                        </StackPanel>
+                                        <!-- A picture shows itself, read in the background. -->
+                                        <Image Source="{Binding Preview, IsAsync=True}" MaxHeight="180" MaxWidth="420" HorizontalAlignment="Left" Margin="0,4,0,4"
+                                               StretchDirection="DownOnly" Visibility="{Binding IsPicture, Converter={StaticResource Vis}}" />
                                     </StackPanel>
                                 </Border>
                                 <DataTemplate.Triggers>

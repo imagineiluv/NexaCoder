@@ -87,6 +87,7 @@
     <Compile Include="Controls\EditorCommands.cs" />
     <Compile Include="Controls\MarkdownBox.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
+    <Compile Include="Services\ClipboardPicture.cs" />
     <Compile Include="Services\DesktopSettings.cs" />
     <Compile Include="Services\EdgeGoogleSearch.cs" />
     <Compile Include="Services\EditorLauncher.cs" />

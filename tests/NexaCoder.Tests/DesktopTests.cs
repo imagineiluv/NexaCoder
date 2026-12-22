@@ -535,6 +535,62 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public void A_picture_on_the_clipboard_is_read_as_png()
+        {
+            var pixels = new byte[4 * 4 * 4]; // transparent throughout, as many programs leave it
+            var bitmap = System.Windows.Media.Imaging.BitmapSource.Create(4, 4, 96, 96, System.Windows.Media.PixelFormats.Bgra32, null, pixels, 16);
+            var data = new System.Windows.DataObject();
+            Assert.Null(ClipboardPicture.From(data));
+            data.SetData(System.Windows.DataFormats.Bitmap, bitmap);
+            var png = ClipboardPicture.From(data)!;
+            using (var picture = new System.Drawing.Bitmap(new MemoryStream(png)))
+            {
+                Assert.Equal((4, 4, 255), (picture.Width, picture.Height, picture.GetPixel(1, 1).A));
+            }
+
+            // The file itself when it is offered, unless it is something else.
+            var file = png.Concat(new byte[] { 1 }).ToArray();
+            data.SetData("PNG", new MemoryStream(file));
+            Assert.Equal(file, ClipboardPicture.From(data));
+            data.SetData("PNG", new MemoryStream(new byte[] { 1, 2, 3, 4, 5 }));
+            Assert.Equal(png, ClipboardPicture.From(data));
+        }
+
+        [Fact]
+        public async Task A_pasted_picture_is_saved_attached_and_shown()
+        {
+            using var repo = new TempRepo();
+            using var server = new LocalServer("A number.");
+            string Settings(string more) => "{ \"llm\": { \"baseUrl\": \"" + server.Url + "\", \"model\": \"m\"" + more + " }, \"agent\": { \"typeMapChars\": 0 } }";
+            repo.Write("nexacoder.json", Settings(""));
+            var png = ImageFile.WithText("42").Data;
+            var model = new MainViewModel(a => a(), new DesktopSettings(), repo.Path_("desktop.json"));
+            model.AttachPicture(png);
+            Assert.Equal("", model.Prompt);
+            await model.OpenFolderAsync(repo.Root);
+
+            // Said at once, not only after the request was sent.
+            model.AttachPicture(png);
+            Assert.Contains("m is not known to see pictures", model.Feed.Items.OfType<NoticeItem>().Last().Text);
+
+            repo.Write("nexacoder.json", Settings(", \"vision\": true"));
+            await model.ReloadAsync();
+            model.Prompt = "";
+            model.AttachPicture(png);
+            model.AttachPicture(png);
+            Assert.Equal(3, Directory.GetFiles(repo.Path_(".nexacoder/pasted"), "*.png").Length);
+            Assert.Matches(@"^@\.nexacoder/pasted/\d{8}-\d{6}(-\d)?\.png @\.nexacoder/pasted/\d{8}-\d{6}(-\d)?\.png $", model.Prompt);
+
+            await model.SubmitAsync();
+            var chips = model.Feed.Items.OfType<UserItem>().Single().Attachments;
+            Assert.Equal(2, chips.Count);
+            Assert.All(chips, c => Assert.Equal(("448x224", true, false), (c.Detail, c.IsPicture, c.IsError)));
+            Assert.Equal(224, Assert.IsAssignableFrom<System.Windows.Media.Imaging.BitmapSource>(chips[0].Preview).PixelHeight);
+            Assert.Null(new AttachmentChip(new AttachedFile("gone.png", "gone.png", "1x1", null), repo.Root).Preview);
+            Assert.False(new AttachmentChip(new AttachedFile("a.cs", "a.cs", "1 line", null), repo.Root).IsPicture);
+        }
+
+        [Fact]
         public async Task Observer_shows_the_diff_of_an_edit()
         {
             using var repo = new TempRepo();
