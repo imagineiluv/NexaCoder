@@ -55,13 +55,14 @@ namespace NexaCoder.Core.Agent
         internal const int MaxTries = 3;
 
         /// <summary>How often the model may ask for other code instead.</summary>
-        const int MaxMore = 2;
+        const int MaxMore = 3;
 
         /// <summary>The model calls this takes at most.</summary>
         internal const int MaxSteps = MaxTries + MaxMore + 3;
 
         const int MaxFiles = 4;
         const int MaxMembers = 8;
+        const int MaxListed = 20;
         const int MaxEvidenceChars = 2500;
         const int MaxRulesChars = 4000;
 
@@ -114,6 +115,7 @@ namespace NexaCoder.Core.Agent
             readonly List<(string Tried, string Result)> _tries = new();
             string _evidence = "";
             string _cause = "";
+            string _hint = "";
             HashSet<string>? _failedBefore;
             string _checked = "";
 
@@ -395,17 +397,21 @@ namespace NexaCoder.Core.Agent
             {
                 _observer.OnNotice("Looking at " + string.Join(", ", Merged().Select(p => p.End == 0 ? p.Path : $"{p.Path}:{p.Start}-{p.End}").Take(8)));
                 int more = 0, unanswered = 0;
+                string problem = "";
                 while (_tries.Count < MaxTries)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     Steps++;
                     Shown();
-                    var text = await InternalQuery.AskTextAsync(_llm, _session, ChangeRules, ChangeQuestion(more < MaxMore), cancellationToken);
+                    var text = await InternalQuery.AskTextAsync(_llm, _session, ChangeRules, ChangeQuestion(more < MaxMore), cancellationToken, why => problem = why);
                     if (text is null)
                     {
-                        if (++unanswered == 2) return false;
-                        continue;
+                        if (++unanswered < 2) continue;
+                        _observer.OnNotice("The model did not answer: " + problem);
+                        return false;
                     }
+
+                    _hint = "";
 
                     var answer = EditBlocks.Parse(text, _places.Select(p => p.Path).Distinct(PathUtil.Comparer).ToList());
                     if (answer.Edits.Count == 0 && answer.More.Count > 0 && more < MaxMore)
@@ -418,7 +424,7 @@ namespace NexaCoder.Core.Agent
                         }
 
                         if (_places.Count > before && await ReadAsync(cancellationToken)) continue;
-                        _tries.Add(("(asked for " + string.Join(", ", answer.More.Take(MaxMembers)) + ")", "There is no such code, or no room to show it. Work with the code above."));
+                        _hint = await NearAsync(answer.More.Take(MaxMembers).ToList(), cancellationToken);
                         continue;
                     }
 
@@ -434,6 +440,17 @@ namespace NexaCoder.Core.Agent
                 }
 
                 return false;
+            }
+
+            /// <summary>The model guessed names that are not there: what there is instead, for its next answer.</summary>
+            async Task<string> NearAsync(IReadOnlyList<string> wanted, CancellationToken cancellationToken)
+            {
+                var files = await Task.Run(() => _p._map.Files(_request + "\n" + string.Join(" ", wanted), Array.Empty<string>(), cancellationToken), cancellationToken);
+                var sb = new StringBuilder($"You asked for {string.Join(", ", wanted)}: there is no such code besides what is shown, or no room for it.");
+                var others = files.Where(f => !_places.Any(p => p.End == 0 && PathUtil.Comparer.Equals(p.Path, f.Path))).Take(MaxListed).ToList();
+                if (others.Count > 0) sb.Append(" Files that come closest, with what they declare:");
+                foreach (var f in others) sb.Append($"\n- {f.Path}: {f.Summary}");
+                return sb.ToString();
             }
 
             /// <summary>Makes one change and checks it; takes it back when it does not work.</summary>
@@ -590,6 +607,7 @@ namespace NexaCoder.Core.Agent
                 }
 
                 if (_tries.Count > 0) sb.Append("\n\nWrite the whole change again, corrected, or a different one if the cause is another.");
+                if (_hint.Length > 0) sb.Append("\n\n").Append(_hint);
                 if (mayAskForMore) sb.Append("\n\nWhen the cause is not in the code shown, answer only with a line \"MORE: \" and the names of the types or members to show (Type.Member, separated by commas).");
                 return sb.ToString();
             }

@@ -43,20 +43,24 @@ namespace NexaCoder.Core.Agent
         }
 
         /// <summary>The answer as text, for what does not go well into JSON (code); null when the server failed or it is empty.</summary>
-        public static async Task<string?> AskTextAsync(ILlmClient llm, AgentSession session, string system, string question, CancellationToken cancellationToken)
+        /// <param name="failed">Gets the reason when there is no answer.</param>
+        public static async Task<string?> AskTextAsync(ILlmClient llm, AgentSession session, string system, string question, CancellationToken cancellationToken, Action<string>? failed = null)
         {
             ChatResponse response;
             try
             {
                 response = await llm.CompleteAsync(new ChatRequest { Messages = new[] { ChatMessage.System(system), ChatMessage.User(question) } }, null, cancellationToken);
             }
-            catch (LlmException)
+            catch (LlmException ex)
             {
+                failed?.Invoke(ex.Message);
                 return null;
             }
 
             if (response.Usage is { } usage) session.AddSideUsage(usage);
-            return string.IsNullOrWhiteSpace(response.Content) ? null : response.Content;
+            if (!string.IsNullOrWhiteSpace(response.Content)) return response.Content;
+            failed?.Invoke("the answer was empty" + (response.FinishReason is { Length: > 0 } reason ? $" (finish_reason {reason})" : "") + ".");
+            return null;
         }
 
         /// <summary>
