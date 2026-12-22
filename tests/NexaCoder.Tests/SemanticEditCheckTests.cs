@@ -52,6 +52,35 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public async Task A_missing_using_is_added_when_only_one_namespace_has_the_type()
+        {
+            var (repo, context) = await OpenAsync("// header\n" + User);
+            using (repo)
+            {
+                repo.Write("Shop/Own.cs", "namespace Shop.Parts { public class Wheel { } }\n");
+                var check = new SemanticEditCheck(new SemanticWorkspace());
+                var result = await EditAsync(context, "return 0;", "var all = new List<Wheel>();\n            return Path.Combine(\"a\", \"b\").Length + all.Count;", check);
+                Assert.Contains("using System.Collections.Generic; using Shop.Parts; using System.IO;", result.Output);
+                Assert.DoesNotContain("WARNING", result.Output);
+                Assert.StartsWith("// header\nusing System.Collections.Generic;\nusing System.IO;\nusing Shop.Parts;\n\nnamespace Shop\n", repo.Read("Shop/User.cs"));
+                Assert.Matches(@"\n +12\| +var all = new List<Wheel>\(\);", result.Output);
+                Assert.Equal(3, context.Stats[AgentStats.EditUsingAdded]);
+
+                // Two namespaces have a Timer: the model has to say which.
+                result = await EditAsync(context, "return Path", "Timer t = null;\n            return Path", check);
+                Assert.Contains("A type of that name is in System.Threading, System.Timers", result.Output);
+
+                var created = await new WriteTool(check).Run(context, new { path = "Shop/New.cs", content = "namespace Shop\n{\n    /// <summary>x</summary>\n    class New { StringBuilder b; [Obsolete] void M() { Nope.X(); } }\n}\n" });
+                Assert.StartsWith("using System;\nusing System.Text;\n\nnamespace Shop\n", repo.Read("Shop/New.cs"));
+                Assert.Contains("Nope", created.Output);
+
+                context.Config.Agent.AutoUsing = false;
+                result = await EditAsync(context, "Timer t = null;", "Regex r = null;", check);
+                Assert.Contains("A type of that name is in System.Text.RegularExpressions", result.Output);
+            }
+        }
+
+        [Fact]
         public async Task Only_errors_the_edit_added_are_reported_and_the_next_edit_starts_from_them()
         {
             var (repo, context) = await OpenAsync(User.Replace("return 0;", "Missing();\n            return 0;"));

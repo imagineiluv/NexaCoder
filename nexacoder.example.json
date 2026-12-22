@@ -58,6 +58,7 @@
     "nextStepHints": "auto",        // a line under tool results that says what usually comes next (build after edits, where to read after a
                                     // failed build or test): "auto" = with the small profile, "on" or "off"
     "revertWorseEdits": false,      // take back the edits since the last failed build when they fixed none of its errors and added new ones
+    "autoUsing": true,              // add the using directive to an edit that uses a type without it, when only one namespace has that type
     "semanticCheck": "warn",        // after C# edits: compile the project in memory and report the errors the edit added, or "off"
     "selfReview": true,             // before finishing a request that changed 10+ lines or 3+ files, have the model check its
                                     // changes against the request once
