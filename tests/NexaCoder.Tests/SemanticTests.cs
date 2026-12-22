@@ -50,6 +50,27 @@ namespace NexaCoder.Tests
 }
 ";
 
+        [Fact]
+        public async Task Finds_the_test_classes_of_changed_code()
+        {
+            using var repo = new TempRepo();
+            repo.Write("App/App.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net48</TargetFramework></PropertyGroup></Project>");
+            repo.Write("App/Price.cs", "namespace App { public class Price { public int Of() { return 1; } } public class Other { } }");
+            repo.Write("App/Cart.cs", "namespace App { public class Cart { public int Sum() { return new Price().Of(); } } }");
+            repo.Write("App/Alone.cs", "namespace App { public class Alone { } }");
+            repo.Write("Tests/Tests.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net48</TargetFramework></PropertyGroup><ItemGroup><ProjectReference Include=\"../App/App.csproj\" /></ItemGroup></Project>");
+            repo.Write("Tests/T.cs", "namespace T { class FactAttribute : System.Attribute { } public class CartTests { [Fact] public void Sums() { new App.Cart().Sum(); } } }");
+            repo.Write("Tests/U.cs", "namespace T { public class UnitTests { [Fact] public void Other() { object o = 1; } } }");
+
+            Task<IReadOnlyList<string>> Find(params string[] files) =>
+                RelatedTests.FindAsync(new SemanticWorkspace(), repo.Root, repo.Context().Walker, files.Select(f => PathUtil.Normalize(repo.Path_(f))).ToList(), CancellationToken.None);
+
+            Assert.Equal(new[] { "T.CartTests" }, await Find("App/Cart.cs"));
+            Assert.Equal(new[] { "T.CartTests" }, await Find("App/Price.cs")); // through Cart
+            Assert.Equal(new[] { "T.CartTests", "T.UnitTests" }, await Find("App/Cart.cs", "Tests/U.cs"));
+            Assert.Empty(await Find("App/Alone.cs"));
+        }
+
         static async Task<(string Output, bool IsError)> Refs(TempRepo repo, object args, FindReferencesTool? tool = null)
         {
             var result = await (tool ?? new FindReferencesTool(new SemanticWorkspace())).Run(repo.Context(), args);

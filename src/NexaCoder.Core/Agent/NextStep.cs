@@ -20,6 +20,7 @@ namespace NexaCoder.Core.Agent
         readonly ToolContext _context;
         CheckReport? _seen;
         bool _saidBuild;
+        bool _saidTest;
 
         public NextStep(ToolContext context)
         {
@@ -53,10 +54,16 @@ namespace NexaCoder.Core.Agent
             if (report is null || ReferenceEquals(report, _seen)) return null;
             _seen = report;
             _saidBuild = false;
+            var changed = _context.Backups.Changes.Where(c => c.Turn == _context.Backups.CurrentTurn).Select(c => c.Target).ToList();
+            if (report.Outcome == CheckOutcome.Passed && _context.Verification.LastJob is { IsTest: false } && !_saidTest && changed.Any(VerificationState.IsBuildInput))
+            {
+                _saidTest = true;
+                return "[next] If the change can break something, call test with filter \"related\". Otherwise give your answer.";
+            }
+
             if (report.Outcome != CheckOutcome.Failed || report.OnlySetupErrors) return null;
 
             // The order in which the report lists them: the files this request changed first.
-            var changed = _context.Backups.Changes.Where(c => c.Turn == _context.Backups.CurrentTurn).Select(c => c.Target).ToList();
             var error = report.Diagnostics
                 .Where(d => d.IsError && d.File is not null && d.Line > 0 && PathUtil.IsUnder(_context.Root, d.File))
                 .OrderBy(d => changed.Contains(d.File!, PathUtil.Comparer) ? 0 : 1).FirstOrDefault();

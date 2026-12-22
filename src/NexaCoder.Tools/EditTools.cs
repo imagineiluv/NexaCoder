@@ -225,7 +225,7 @@ namespace NexaCoder.Tools
                 .Add(new ReplaceSymbolTool(check))
                 .Add(new WriteTool(check))
                 .Add(new BuildTool())
-                .Add(new TestTool())
+                .Add(new TestTool(workspace))
                 .Add(new ChangesTool())
                 .Add(new RunCommandTool());
         }
