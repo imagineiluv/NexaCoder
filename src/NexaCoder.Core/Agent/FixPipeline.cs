@@ -45,6 +45,13 @@ namespace NexaCoder.Core.Agent
         /// <summary>The types with exactly these names, in the order of the names.</summary>
         IReadOnlyList<CodeMember> Types(IReadOnlyList<string> names);
 
+        /// <summary>
+        /// The members that set a property or field with one of these names, in the order of the names. Not tests, and not code
+        /// that only fills a new object, unless nothing else sets it.
+        /// </summary>
+        /// <param name="isTest">Whether a file (relative path) is a test.</param>
+        IReadOnlyList<(string Name, CodeMember Member)> Setters(IReadOnlyList<string> names, Func<string, bool> isTest);
+
         /// <summary>The classes with tests in these files, in their order.</summary>
         IReadOnlyList<TestClass> TestClasses(IReadOnlyList<CodeFile> files);
 
@@ -69,16 +76,21 @@ namespace NexaCoder.Core.Agent
         /// <summary>How often the model may ask for other code instead.</summary>
         const int MaxMore = 3;
 
+        /// <summary>How many answers that could not be used are not counted as a try.</summary>
+        const int MaxSlips = 2;
+
         /// <summary>The model calls this takes at most.</summary>
-        internal const int MaxSteps = MaxTries + MaxMore + MaxTests + 4;
+        internal const int MaxSteps = MaxTries + MaxSlips + MaxMore + MaxTests + 4;
 
         const int MaxFiles = 4;
         const int MaxMembers = 8;
         const int MaxListed = 20;
+        const int MaxSetters = 4;
         const int MaxEvidenceChars = 2500;
         const int MaxRulesChars = 4000;
 
         static readonly Regex TypeName = new(@"(?<![\w.])[A-Z]\w*", RegexOptions.CultureInvariant);
+        static readonly Regex AnyName = new(@"(?<![A-Za-z0-9_])[A-Z][A-Za-z0-9_]*", RegexOptions.CultureInvariant);
         static readonly Regex QuotedName = new(@"['‘""](?<name>[A-Z]\w*)", RegexOptions.CultureInvariant);
 
         // "OrderServiceTests가", "the tests fail"; not "the latest".
@@ -122,12 +134,15 @@ namespace NexaCoder.Core.Agent
             readonly Func<ToolCall, Task<ToolResult>> _execute;
             readonly IAgentObserver _observer;
             readonly string _before;
-            readonly int _codeTokens;
+            int _codeTokens;
 
             readonly List<ChatMessage> _messages = new();
             readonly List<Place> _places = new();
             readonly HashSet<string> _read = new(PathUtil.Comparer);
             readonly List<(string Tried, string Result)> _tries = new();
+            (string Answer, string Why)? _slip;
+            int _slips;
+            bool _settersShown;
             string _evidence = "";
             string _cause = "";
             string _hint = "";
@@ -455,7 +470,9 @@ namespace NexaCoder.Core.Agent
                     }
 
                     _hint = "";
-                    var answer = WithPaths(EditBlocks.Parse(text, _places.Select(p => p.Path).Distinct(PathUtil.Comparer).ToList()));
+                    _slip = null;
+                    var said = EditBlocks.Parse(text, _places.Select(p => p.Path).Distinct(PathUtil.Comparer).ToList());
+                    var answer = Repaired(said);
                     if (answer.Edits.Count == 0 && answer.More.Count > 0 && more < MaxMore)
                     {
                         more++;
@@ -476,11 +493,11 @@ namespace NexaCoder.Core.Agent
 
                     if (answer.Edits.Count == 0)
                     {
-                        _tries.Add((Clip(text, 600), "That was not a change in the form asked for."));
+                        Unusable(Clip(text, 600), said.Edits.Count == 0 ? "That was not a change in the form asked for." : "It puts back the lines it takes out, so it changes nothing.");
+                        if (said.Edits.Count > 0) await ShowSettersAsync(said, cancellationToken);
                         continue;
                     }
 
-                    Context.Stats.Count(AgentStats.PipelineTries);
                     _cause = answer.Cause;
                     if (await TryAsync(answer, cancellationToken)) return true;
                 }
@@ -488,15 +505,66 @@ namespace NexaCoder.Core.Agent
                 return false;
             }
 
-            /// <summary>A block that does not say which file it is for belongs to the one that has the lines.</summary>
-            EditBlocks.Answer WithPaths(EditBlocks.Answer answer) =>
-                answer.Edits.All(e => e.Path is not null) ? answer : answer with { Edits = answer.Edits.Select(e => e.Path is null ? e with { Path = OnlyFileWith(e.Old) } : e).ToList() };
+            /// <summary>
+            /// The blocks that change something, each once. One whose FILE line is missing, or names a file without these lines,
+            /// belongs to the file that has them.
+            /// </summary>
+            EditBlocks.Answer Repaired(EditBlocks.Answer answer) => answer with
+            {
+                Edits = answer.Edits.Where(e => e.Old != e.New).Select(e => e.Path is null || !Has(e.Path, e.Old) ? e with { Path = OnlyFileWith(e.Old) ?? e.Path } : e).Distinct().ToList(),
+            };
 
             string? OnlyFileWith(string code)
             {
-                var files = _places.Select(p => p.Path).Distinct(PathUtil.Comparer).Where(f => string.Join("\n", Lines(f)).IndexOf(code, StringComparison.Ordinal) >= 0).Take(2).ToList();
+                var files = _places.Select(p => p.Path).Distinct(PathUtil.Comparer).Where(f => Has(f, code)).Take(2).ToList();
                 return files.Count == 1 ? files[0] : null;
             }
+
+            /// <summary>Whatever the indentation: the edit tool finds the lines then too.</summary>
+            bool Has(string path, string code) => Trimmed(Lines(path)).IndexOf(Trimmed(code.Split('\n')), StringComparison.Ordinal) >= 0;
+
+            static string Trimmed(IEnumerable<string> lines) => string.Join("\n", lines.Select(l => l.Trim()));
+
+            /// <summary>An answer that changed nothing says nothing about the cause: it costs no try, unless it goes on like that.</summary>
+            void Unusable(string answer, string why)
+            {
+                if (++_slips > MaxSlips) _tries.Add((answer, why));
+                else _slip = (answer, why);
+            }
+
+            /// <summary>
+            /// The cause was another one. Often the answer names the value that is wrong, but the code that sets it was never shown:
+            /// here it is.
+            /// </summary>
+            async Task ShowSettersAsync(EditBlocks.Answer answer, CancellationToken cancellationToken)
+            {
+                if (!_settersShown) _codeTokens += _codeTokens / 4; // the room may be used up by what was chosen first
+                _settersShown = true;
+                var added = new List<string>();
+
+                // What the change itself names is only a guess at it, for when the cause names nothing.
+                foreach (var text in new[] { answer.Cause, string.Join("\n", answer.Edits.Select(e => e.Old + "\n" + e.New)) })
+                {
+                    var names = AnyName.Matches(text).Cast<Match>().Select(m => m.Value).Distinct().ToList();
+                    foreach (var (name, member) in await Task.Run(() => _p._map.Setters(names, BugReproduction.IsTestFile), cancellationToken))
+                    {
+                        if (added.Count == MaxSetters) break;
+                        if (_places.Any(p => Covers(p, member))) continue;
+                        AddMember(member);
+                        if (_places.Any(p => Covers(p, member))) added.Add($"{member.Name} (sets {name})");
+                    }
+
+                    if (added.Count > 0) break;
+                }
+
+                if (added.Count == 0) return;
+                await ReadAsync(cancellationToken);
+                _observer.OnNotice("Showing what sets the values it is about: " + string.Join(", ", added));
+                _hint = "New in the code above: " + string.Join(", ", added) + ". Is the cause there?";
+            }
+
+            static bool Covers(Place place, CodeMember member) =>
+                PathUtil.Comparer.Equals(place.Path, member.Path) && (place.End == 0 || (place.Start <= member.Line && place.End >= member.EndLine));
 
             /// <summary>The model guessed names that are not there: what there is instead, for its next answer.</summary>
             async Task<string> NearAsync(IReadOnlyList<string> wanted, CancellationToken cancellationToken)
@@ -514,8 +582,9 @@ namespace NexaCoder.Core.Agent
             {
                 int start = Context.Backups.Count, messages = _messages.Count;
                 var tried = EditBlocks.Write(answer);
-                string? problem = await EditAsync(answer, cancellationToken);
+                var (problem, slip) = await EditAsync(answer, cancellationToken);
                 List<string>? failing = null;
+                if (!slip) Context.Stats.Count(AgentStats.PipelineTries);
                 if (!Checks) _checked = "It was not built or tested (build.verify is off). ";
                 else if (problem is null) (problem, failing) = await ProblemAsync();
                 if (problem is null) return true;
@@ -539,11 +608,13 @@ namespace NexaCoder.Core.Agent
                     {
                         _checked = $"The build passed with it. {ShownBy}These tests fail with and without it: {string.Join(", ", failing.Take(5))}. Say so in your answer, or go on if the request is about them. ";
                         Shown();
-                        if (await EditAsync(answer, cancellationToken) is null) return true;
+                        if ((await EditAsync(answer, cancellationToken)).Problem is null) return true;
                     }
                 }
 
-                _tries.Add((tried, problem));
+                if (slip) Unusable(tried, problem);
+                else _tries.Add((tried, problem));
+                if (failing is not null) await ShowSettersAsync(answer, cancellationToken);
                 return false;
             }
 
@@ -553,20 +624,29 @@ namespace NexaCoder.Core.Agent
                 foreach (var full in _read.Select(p => Context.ResolvePath(p)).Where(File.Exists)) Context.Tracker.Record(full);
             }
 
-            async Task<string?> EditAsync(EditBlocks.Answer answer, CancellationToken cancellationToken)
+            /// <summary>Null when all of it is made, or else why not; Slip: the blocks do not fit the code.</summary>
+            async Task<(string? Problem, bool Slip)> EditAsync(EditBlocks.Answer answer, CancellationToken cancellationToken)
             {
                 var said = answer.Cause;
                 foreach (var edit in answer.Edits)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    if (edit.Path is null) return "One of the blocks has no FILE line with a file that was shown.";
-                    if (_test is not null && PathUtil.Comparer.Equals(edit.Path, _testPath)) return "The test that shows the bug stays as it is. Change the code it tests.";
+                    if (edit.Path is null) return ("One of the blocks has no FILE line with a file that was shown.", true);
+                    if (_test is not null && PathUtil.Comparer.Equals(edit.Path, _testPath)) return ("The test that shows the bug stays as it is. Change the code it tests.", true);
+                    bool fits = Once(edit.Path, edit.Old);
                     var result = await CallAsync("edit", new JsonObject { ["path"] = edit.Path, ["old_string"] = edit.Old, ["new_string"] = edit.New }, said);
                     said = "";
-                    if (result.IsError) return $"The change of {edit.Path} could not be made: {Clip(result.Output, MaxEvidenceChars)}";
+                    if (result.IsError) return ($"The change of {edit.Path} could not be made: {Clip(result.Output, MaxEvidenceChars)}", !fits);
                 }
 
-                return null;
+                return (null, false);
+            }
+
+            bool Once(string path, string code)
+            {
+                var text = string.Join("\n", Lines(path));
+                int at = text.IndexOf(code, StringComparison.Ordinal);
+                return at >= 0 && text.IndexOf(code, at + 1, StringComparison.Ordinal) < 0;
             }
 
             /// <summary>Builds and runs the related tests. Returns what is wrong, and the failing tests.</summary>
@@ -668,7 +748,8 @@ namespace NexaCoder.Core.Agent
                     sb.Append("\n\nThis was tried and taken back; the code above is without it:\n").Append(Clip(tried, 3000)).Append("\nWhat came of it:\n").Append(result);
                 }
 
-                if (_tries.Count > 0) sb.Append("\n\nWrite the whole change again, corrected, or a different one if the cause is another.");
+                if (_slip is var (unused, why)) sb.Append("\n\nYour last answer could not be used; nothing was changed:\n").Append(Clip(unused, 3000)).Append("\nWhy:\n").Append(why);
+                if (_tries.Count > 0 || _slip is not null) sb.Append("\n\nWrite the whole change again, corrected, or a different one if the cause is another.");
                 if (_hint.Length > 0) sb.Append("\n\n").Append(_hint);
                 if (mayAskForMore) sb.Append("\n\nWhen the cause is not in the code shown, answer only with a line \"MORE: \" and the names of the types or members to show (Type.Member, separated by commas).");
                 return sb.ToString();

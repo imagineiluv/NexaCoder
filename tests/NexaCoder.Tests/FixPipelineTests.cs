@@ -165,16 +165,16 @@ namespace NexaCoder.Tests
         public async Task What_it_cannot_fix_goes_on_as_usual_from_the_code_that_was_read()
         {
             var wrong = Block("i = 1;", "i = 2;");
-            using var s = new Setup(Files("OrderService.cs").ThenAnswer(wrong).ThenAnswer("I would change the loop.").ThenAnswer(wrong).ThenAnswer("Which total?"), test: (r, _) => r.Read("src/OrderService.cs") == Service ? null : "Adds");
+            using var s = new Setup(Files("OrderService.cs").ThenAnswer(wrong).ThenAnswer("I would change the loop.").ThenAnswer(wrong).ThenAnswer(wrong).ThenAnswer("Which total?"), test: (r, _) => r.Read("src/OrderService.cs") == Service ? null : "Adds");
             var result = await s.Run();
 
-            Assert.Equal(("Which total?", 5), (result.FinalText, result.Steps));
+            Assert.Equal(("Which total?", 6), (result.FinalText, result.Steps));
             Assert.Equal(Service, s.Repo.Read("src/OrderService.cs"));
             Assert.Empty(s.Agent.Context.Backups.Changes);
             Assert.Contains("not a change in the form asked for", s.Asked(3));
             Assert.Equal("read", s.Tools);
             var notes = s.History.Where(m => m.Kind == MessageKind.Note).Select(m => m.Content!).ToList();
-            Assert.Contains("did not get it fixed", s.Asked(4));
+            Assert.Contains("did not get it fixed", s.Asked(5));
             Assert.Contains(notes, n => n.Contains("did not get it fixed") && n.Contains("- src/OrderService.cs") && n.Contains("i = 2;"));
             Assert.Contains(notes, n => n.Contains("(bug)"));
 
@@ -183,6 +183,87 @@ namespace NexaCoder.Tests
             Assert.Equal(Request, s.History[s.History.Count - 5].Content);
             Assert.True(s.Agent.Context.Tracker.HasRead(s.Repo.Path_("src/OrderService.cs")));
             Assert.Equal(0, s.Stats[AgentStats.PipelineFinished]);
+        }
+
+        [Fact]
+        public async Task An_answer_that_cannot_be_used_costs_no_try_unless_it_goes_on()
+        {
+            var same = Block("i = 1;", "i = 1;");
+            var gone = Block("i = 7;", "i = 0;");
+            var wrong = Block("i = 1;", "i = 2;");
+            Func<TempRepo, string?, string?> test = (r, _) => r.Read("src/OrderService.cs").Contains("i = 2;") ? "Adds" : null;
+            using (var s = new Setup(Files("src/OrderService.cs").ThenAnswer(same).ThenAnswer(gone).ThenAnswer(wrong).ThenAnswer(wrong).ThenAnswer(Right).ThenAnswer("Done."), test: test))
+            {
+                await s.Run();
+                Assert.Contains("Your last answer could not be used; nothing was changed:", s.Asked(2));
+                Assert.Contains("It puts back the lines it takes out", s.Asked(2));
+                Assert.Contains("The change of src/OrderService.cs could not be made: ERROR:", s.Asked(3));
+                Assert.DoesNotContain("It puts back the lines it takes out", s.Asked(3));
+                Assert.DoesNotContain("could not be used", s.Asked(4));
+                Assert.Contains("i = 0;", s.Repo.Read("src/OrderService.cs"));
+                Assert.Equal((3, 1), (s.Stats[AgentStats.PipelineTries], s.Stats[AgentStats.PipelineFinished]));
+            }
+
+            using (var s = new Setup(Files("src/OrderService.cs").ThenAnswer(same).ThenAnswer(same).ThenAnswer(same).ThenAnswer(same).ThenAnswer(same).ThenAnswer("What now?")))
+            {
+                Assert.Equal(("What now?", 7), ((await s.Run()).FinalText, s.Llm.Requests.Count));
+                Assert.Contains("did not get it fixed", s.Asked(6));
+            }
+        }
+
+        [Fact]
+        public async Task A_block_with_the_wrong_file_goes_where_its_lines_are()
+        {
+            using var s = new Setup(Files("src/OrderService.cs", "src/Stock.cs").ThenAnswer(Right.Replace("src/OrderService.cs", "src/Stock.cs") + Right).ThenAnswer("Done."));
+            await s.Run();
+            Assert.Contains("i = 0;", s.Repo.Read("src/OrderService.cs"));
+            Assert.Equal("read read edit build test", s.Tools);
+        }
+
+        const string Refunds = "namespace Shop\n{\n    public class Refunds\n    {\n        readonly Stock _stock;\n\n        public void Cancel()\n        {\n            if (_stock.Count == 0) _stock.Due = 0;\n        }\n\n" +
+                               "        public void Other() { }\n    }\n}\n";
+
+        [Fact]
+        public async Task After_a_wrong_change_the_code_that_sets_the_value_is_shown()
+        {
+            var fix = "CAUSE: Cancel keeps it.\nFILE: src/Refunds.cs\n<<<<<<< SEARCH\n            if (_stock.Count == 0) _stock.Due = 0;\n=======\n            _stock.Due = 0;\n>>>>>>> REPLACE\n";
+            using var s = new Setup(Files("src/OrderService.cs").ThenAnswer(Block("i = 1;", "i = 2;", cause: "취소해도 `stock.Due`가 그대로입니다.")).ThenAnswer(fix).ThenAnswer("Done."),
+                test: (r, _) => r.Read("src/OrderService.cs").Contains("i = 2;") ? "Adds" : null);
+            s.Repo.Write("src/Stock.cs", "namespace Shop\n{\n    public class Stock\n    {\n        public int Count;\n        public int Due { get; set; }\n    }\n}\n");
+            s.Repo.Write("src/Refunds.cs", Refunds);
+            await s.Run();
+
+            Assert.DoesNotContain("FILE: src/Refunds.cs", s.Asked(1));
+            Assert.Contains("FILE: src/Refunds.cs (lines 5-10)", s.Asked(2));
+            Assert.Contains("New in the code above: Refunds.Cancel (sets Due). Is the cause there?", s.Asked(2));
+            Assert.Contains("            _stock.Due = 0;", s.Repo.Read("src/Refunds.cs"));
+            Assert.Equal("read read edit build test", s.Tools);
+
+            // The cause names nothing: then what the change names.
+            using var other = new Setup(Files("src/OrderService.cs").ThenAnswer(Block("i = 1;", "i = 2 + _stock.Due;")).ThenAnswer(fix).ThenAnswer("Done."),
+                test: (r, _) => r.Read("src/OrderService.cs").Contains("i = 2") ? "Adds" : null);
+            other.Repo.Write("src/Stock.cs", s.Repo.Read("src/Stock.cs"));
+            other.Repo.Write("src/Refunds.cs", Refunds);
+            await other.Run();
+            Assert.Contains("Refunds.Cancel (sets Due)", other.Asked(2));
+        }
+
+        [Fact]
+        public void What_sets_a_value_is_found()
+        {
+            using var repo = new TempRepo();
+            repo.Write("src/Stock.cs", "class Stock\n{\n    public int Due { get; set; }\n    public int Made { get; set; }\n    public int Many { get; set; }\n    public int Count;\n    public Stock() { Due = 1; }\n}\n");
+            repo.Write("src/A.cs", "class A\n{\n    void Set(Stock s) { s.Due ??= 2; s.Due = 3; }\n    void Up(Stock s) => s.Count++;\n    int Read(Stock s) => s.Due == 1 ? s.Count : 0;\n    Stock New() => new Stock { Due = 4, Made = 5 };\n" +
+                                   string.Concat(Enumerable.Range(1, 7).Select(i => $"    void Many{i}(Stock s) {{ s.Many = {i}; }}\n")) + "}\n");
+            repo.Write("tests/ATests.cs", "class ATests\n{\n    void T(Stock s) { s.Due = 9; }\n}\n");
+            var context = repo.Context();
+            var map = new CodeMap(context, new SymbolIndex());
+            map.Files("Stock", Array.Empty<string>(), CancellationToken.None);
+
+            // Not where it is only read, or given to a new object; not where it is set all over the place.
+            string Found(params string[] names) => string.Join(" ", map.Setters(names, p => p.StartsWith("tests/", StringComparison.Ordinal)).Select(x => x.Name + ":" + x.Member.Name));
+            Assert.Equal("Count:A.Up Due:A.Set", Found("Count", "Due", "Stock", "Many", "Nothing"));
+            Assert.Equal("Made:A.New", Found("Made"));
         }
 
         [Fact]
