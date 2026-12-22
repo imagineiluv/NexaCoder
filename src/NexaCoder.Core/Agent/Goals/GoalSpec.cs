@@ -129,7 +129,8 @@ namespace NexaCoder.Core.Agent.Goals
             for (int i = 0; i < Rounds.Count; i++)
             {
                 var r = Rounds[i];
-                sb.Append($"\n  round {i + 1}: {r.Steps} steps, {r.Tokens:N0} tokens, {r.FilesChanged} changed file{(r.FilesChanged == 1 ? "" : "s")}: {r.Result}");
+                var cost = $"{r.Steps} steps, {r.Tokens:N0} tokens, {r.FilesChanged} changed file{(r.FilesChanged == 1 ? "" : "s")}";
+                sb.Append(r.Result.StartsWith("attempt ", StringComparison.Ordinal) ? $"\n  {r.Result} ({cost})" : $"\n  round {i + 1}: {cost}: {r.Result}");
             }
 
             return sb.ToString();

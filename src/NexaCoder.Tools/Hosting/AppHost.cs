@@ -5,6 +5,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using NexaCoder.Core.Agent;
+using NexaCoder.Core.Agent.Goals;
 using NexaCoder.Core.Agent.Subagents;
 using NexaCoder.Core.Config;
 using NexaCoder.Core.Files;
@@ -222,6 +223,12 @@ namespace NexaCoder.Tools.Hosting
             if (architect is null) subagentNotices.Add($"agent.architect: '{config.Agent.Architect}' is not off, escalation or same; it is off.");
             else if (architect == "escalation" && escalationLlm is null) subagentNotices.Add("agent.architect is \"escalation\", but llm.escalation names no model; it is off.");
             else if (architect != "off") agent.Architect = new Architect(new SubagentRunner(architect == "same" ? llm : escalationLlm!, tools, promptBuilder, session, newLog, architect == "same" ? null : escalationLlm!.Options), context);
+            agent.GoalAttempts = new GoalAttempts(agent, (copy, settings, asking, id) =>
+            {
+                // MCP servers stay with the repository they were started for.
+                var host = Create(copy, settings, asking, resumeId: id);
+                return (host.Agent, host);
+            });
             agent.Recipes = new Recipes(instructions, wiki);
             if (config.Agent.SimilarExample) agent.Example = new SimilarExample(config.Agent.ExamplesFolder ?? store.Folder, session.Id);
             if (config.Agent.LocateNames) agent.Locate = new RequestLocator(context, index).LocateAsync;

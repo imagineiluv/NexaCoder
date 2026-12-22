@@ -114,6 +114,7 @@ namespace NexaCoder.Cli
                    (report["escalation"]?.ToString() is { Length: > 0 } stronger ? $", escalation to {stronger}" : "") +
                    (report["subagents"]?.ToString() is { Length: > 0 } kinds && kinds != "off" ? $", subagents {kinds}" : "") +
                    (Value(report["goalRounds"]) > 0 ? $", goals of {report["goalRounds"]} rounds" : "") +
+                   (Value(report["goalAttempts"]) > 1 ? $", {report["goalAttempts"]} attempts" : "") +
                    (Value(report["jobs"]) > 1 ? $", {report["jobs"]} at a time" : "") + ")";
         }
 

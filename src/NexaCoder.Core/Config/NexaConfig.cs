@@ -608,6 +608,16 @@ namespace NexaCoder.Core.Config
 
         /// <summary>How often the model is asked for that; the majority counts.</summary>
         public int JudgeVotes { get; set; } = 3;
+
+        /// <summary>
+        /// More than 1: work toward the goal this many times (at most 8), each time in a copy of the repository in the temp folder,
+        /// and take over the smallest change that passes every check. Costs that many times the tokens. Each attempt has the limits
+        /// above. When none passes, the repository stays as it is.
+        /// </summary>
+        public int Attempts { get; set; } = 1;
+
+        /// <summary>Attempts at the same time; 0: all. Fewer for a server that handles one request at a time.</summary>
+        public int AttemptsAtOnce { get; set; }
     }
 
     /// <summary>How many steps a subagent of each kind may take.</summary>

@@ -27,6 +27,9 @@ namespace NexaCoder.Core.Agent
         /// <summary>Describes attached pictures when the model cannot see them (llm.visionModel); null: they are not sent then.</summary>
         public PictureReader? Pictures { get; set; }
 
+        /// <summary>Tries a goal several times in copies of the repository, when agent.goal.attempts says so. Null: it cannot.</summary>
+        public Goals.GoalAttempts? GoalAttempts { get; set; }
+
         ILlmClient _llm;
         readonly ToolRegistry _tools;
         readonly ToolContext _context;
@@ -76,6 +79,11 @@ namespace NexaCoder.Core.Agent
         internal ToolContext Context => _context;
 
         internal ILlmClient Llm => _llm;
+
+        internal SessionStore? Store => _store;
+
+        /// <summary>Notes for the next request.</summary>
+        internal IReadOnlyList<string> PendingNotes => _pendingNotes;
 
         /// <summary>The model that works now, and the one that takes over when it is stuck (llm.escalation).</summary>
         (ILlmClient Llm, NexaConfig Config, SystemPromptBuilder Prompt) _main;
@@ -189,7 +197,7 @@ namespace NexaCoder.Core.Agent
 
         bool UseSummaries => !string.Equals((Config.Agent.Compaction ?? "").Trim(), "drop", StringComparison.OrdinalIgnoreCase);
 
-        public async Task<AgentRunResult> RunAsync(string input, IAgentObserver observer, CancellationToken cancellationToken)
+        void BeginTurn(string input)
         {
             Session.Turns++;
             _context.Backups.CurrentTurn = Session.Turns;
@@ -197,6 +205,46 @@ namespace NexaCoder.Core.Agent
             Session.CurrentRequest = input;
             if (string.IsNullOrWhiteSpace(Session.Title)) Session.Title = TitleFrom(input);
             _log?.WriteRequest(Session.Turns);
+        }
+
+        /// <summary>
+        /// Adds a request whose work was done elsewhere (an attempt at a goal, in a copy). <paramref name="finish"/> changes the
+        /// files and returns the answer. The transcript gets no outcome: there are no steps in it to learn from.
+        /// </summary>
+        internal void AddTurn(string input, Func<string> finish)
+        {
+            BeginTurn(input);
+            AppendPendingNotes();
+            Append(ChatMessage.User(input));
+            Append(ChatMessage.Assistant(finish()));
+        }
+
+        void AppendPendingNotes()
+        {
+            foreach (var note in _pendingNotes) Append(ChatMessage.User("[note] " + note, MessageKind.Note));
+            _pendingNotes.Clear();
+        }
+
+        /// <summary>Copies the transcript of an agent that worked for this one, and whose folder goes away, next to this session's.</summary>
+        internal void KeepTranscript(CodingAgent other, string name)
+        {
+            if (_store is null || other._log is null) return;
+            try
+            {
+                var path = _store.LogPathFor($"{Session.Id}.{name}");
+                for (int n = 2; File.Exists(path); n++) path = _store.LogPathFor($"{Session.Id}.{name}-{n}");
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                if (File.Exists(other._log.FilePath)) File.Copy(other._log.FilePath, path);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Only for looking at later.
+            }
+        }
+
+        public async Task<AgentRunResult> RunAsync(string input, IAgentObserver observer, CancellationToken cancellationToken)
+        {
+            BeginTurn(input);
             try
             {
                 var result = await RunTurnAsync(input, observer, cancellationToken);
@@ -229,8 +277,7 @@ namespace NexaCoder.Core.Agent
         {
             if (!_sameWork) BackToMainModel();
             _sameWork = false;
-            foreach (var note in _pendingNotes) Append(ChatMessage.User("[note] " + note, MessageKind.Note));
-            _pendingNotes.Clear();
+            AppendPendingNotes();
 
             if (_chosenTools is { } chosen)
             {

@@ -98,6 +98,7 @@
     <Compile Include="TextCopyTests.cs" />
     <Compile Include="ToolCallFixerTests.cs" />
     <Compile Include="SubagentTests.cs" />
+    <Compile Include="GoalAttemptsTests.cs" />
     <Compile Include="GoalTests.cs" />
     <Compile Include="ImageTests.cs" />
     <Compile Include="ToolRouterTests.cs" />
