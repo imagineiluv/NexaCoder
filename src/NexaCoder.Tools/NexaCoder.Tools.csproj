@@ -64,6 +64,7 @@
     <Compile Include="CSharp\SemanticWorkspace.cs" />
     <Compile Include="CSharp\SymbolIndex.cs" />
     <Compile Include="CSharp\SyntaxChecker.cs" />
+    <Compile Include="CSharp\TestWriter.cs" />
     <Compile Include="EditTools.cs" />
     <Compile Include="Editing\EditMatcher.cs" />
     <Compile Include="Editing\ElisionGuard.cs" />

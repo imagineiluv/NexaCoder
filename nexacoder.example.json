@@ -60,7 +60,7 @@
     "thinking": "always",           // "adaptive": let the model think on the first step of a request and after an error, not on every step
     "architect": "off",             // before a change another model reads the code and writes instructions, which the main model carries out:
                                     // "escalation" (the model of llm.escalation) or "same" (the main model, in a conversation of its own)
-    "pipeline": "off",              // "bugfix": for a request to fix a bug in C# code NexaCoder itself goes find, change, build and test, and asks the
+    "pipeline": "off",              // "bugfix": for a request to fix a bug in C# code NexaCoder itself goes find, write a failing test, change, build and test, and asks the
                                     // model one narrow question in each step. What it cannot fix so goes on as usual
     "editStyle": "auto",            // how the rules ask for changes: "auto" (edit; replace_symbol for a whole member), "edit", "symbol" or "write" (small files whole)
     "nextStepHints": "auto",        // a line under tool results that says what usually comes next (build after edits, where to read after a

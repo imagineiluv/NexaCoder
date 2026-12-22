@@ -20,7 +20,7 @@ namespace NexaCoder.Tools.CSharp
         const int MaxSteps = 3;
         const int MaxReferences = 100_000;
 
-        static readonly HashSet<string> TestAttributes = new(StringComparer.Ordinal)
+        internal static readonly HashSet<string> TestAttributes = new(StringComparer.Ordinal)
         {
             "Fact", "Theory", "Test", "TestCase", "TestCaseSource", "TestMethod", "DataTestMethod",
         };
@@ -67,11 +67,13 @@ namespace NexaCoder.Tools.CSharp
 
         static IEnumerable<string> TestClasses(SemanticModel model, CancellationToken token) =>
             model.SyntaxTree.GetRoot(token).DescendantNodes().OfType<MethodDeclarationSyntax>()
-                .Where(m => m.AttributeLists.SelectMany(l => l.Attributes).Any(a => TestAttributes.Contains(NameOf(a))))
+                .Where(IsTest)
                 .Select(m => m.Ancestors().OfType<TypeDeclarationSyntax>().LastOrDefault())
                 .Where(t => t is not null)
                 .Select(t => model.GetDeclaredSymbol(t!, token)?.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat.WithGenericsOptions(SymbolDisplayGenericsOptions.None)) ?? "")
                 .Where(n => n.Length > 0).Distinct();
+
+        internal static bool IsTest(MethodDeclarationSyntax method) => method.AttributeLists.SelectMany(l => l.Attributes).Any(a => TestAttributes.Contains(NameOf(a)));
 
         static string NameOf(AttributeSyntax attribute)
         {
