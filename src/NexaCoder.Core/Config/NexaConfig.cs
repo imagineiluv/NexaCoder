@@ -756,6 +756,9 @@ namespace NexaCoder.Core.Config
         public int FindReferencesMaxResults { get; set; } = 100;
         public int ToolOutputMaxChars { get; set; } = 16_000;
         public long MaxFileBytes { get; set; } = 2_000_000;
+
+        /// <summary>Attached pictures are scaled down to this many pixels on their longer side. Larger ones show more and take more context.</summary>
+        public int ImageMaxSide { get; set; } = 1600;
     }
 
     /// <summary>

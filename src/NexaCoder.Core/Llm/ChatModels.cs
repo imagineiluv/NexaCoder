@@ -52,6 +52,9 @@ namespace NexaCoder.Core.Llm
         public string Role { get; init; } = Roles.User;
         public string? Content { get; set; }
 
+        /// <summary>Pictures that go with a user message, after its text; null when there are none.</summary>
+        public IReadOnlyList<ChatImage>? Images { get; set; }
+
         /// <summary>The text exactly as the model wrote it, when tool calls were parsed out of it.</summary>
         public string? RawContent { get; init; }
 

@@ -230,6 +230,7 @@ namespace NexaCoder.Core.Agent
             if (m.RawContent is not null) o["raw"] = m.RawContent;
             if (m.ToolCallId is not null) o["tool_call_id"] = m.ToolCallId;
             if (m.Kind != MessageKind.Normal) o["kind"] = m.Kind.ToString().ToLowerInvariant();
+            if (m.Images is { Count: > 0 }) o["images"] = new JsonArray(m.Images.Select(i => (JsonNode)$"{i.Path} ({i.Width}x{i.Height})").ToArray());
             if (m.ToolCalls is { Count: > 0 })
             {
                 var calls = new JsonArray();
@@ -277,6 +278,8 @@ namespace NexaCoder.Core.Agent
             {
                 foreach (var c in m.ToolCalls) n += 8 + Estimate(c.Name) + Estimate(c.Arguments);
             }
+
+            if (m.Images is not null) n += m.Images.Sum(i => i.Tokens);
 
             return n;
         }

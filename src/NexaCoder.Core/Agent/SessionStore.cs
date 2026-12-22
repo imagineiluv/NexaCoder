@@ -22,7 +22,8 @@ namespace NexaCoder.Core.Agent
     /// <summary>
     /// Saves sessions to .nexacoder/sessions/&lt;id&gt;.json so they can be continued later (nexacoder -c). The file holds
     /// the conversation as the model sees it (after pruning and summaries) and is replaced after every step; the
-    /// .jsonl transcript next to it keeps every message ever sent, for debugging.
+    /// .jsonl transcript next to it keeps every message ever sent, for debugging. Pictures are files of their own in the folder
+    /// images, named after what is in them, so the session file stays small.
     /// </summary>
     public sealed class SessionStore
     {
@@ -260,9 +261,54 @@ namespace NexaCoder.Core.Agent
             }
         }
 
-        static JsonObject ToJson(ChatMessage m)
+        string ImageFolder => Path.Combine(Folder, "images");
+
+        JsonObject ToJson(ChatImage image)
+        {
+            string name;
+            using (var sha = System.Security.Cryptography.SHA256.Create())
+            {
+                name = BitConverter.ToString(sha.ComputeHash(image.Data), 0, 12).Replace("-", "").ToLowerInvariant() + (image.MediaType == "image/jpeg" ? ".jpg" : ".png");
+            }
+
+            var file = Path.Combine(ImageFolder, name);
+            if (!File.Exists(file))
+            {
+                Directory.CreateDirectory(ImageFolder);
+                File.WriteAllBytes(file + ".tmp", image.Data);
+                ReplaceFile(file + ".tmp", file);
+            }
+
+            return new JsonObject { ["path"] = image.Path, ["file"] = name, ["width"] = image.Width, ["height"] = image.Height };
+        }
+
+        /// <summary>The pictures of a saved message; one whose file is gone is left out, and the message says so.</summary>
+        List<ChatImage>? ImagesFrom(JsonArray? saved, ref string? content)
+        {
+            if (saved is null) return null;
+            var images = new List<ChatImage>();
+            foreach (var o in saved.OfType<JsonObject>())
+            {
+                var path = (string?)o["path"] ?? "";
+                var name = Path.GetFileName((string?)o["file"] ?? "");
+                try
+                {
+                    var data = File.ReadAllBytes(Path.Combine(ImageFolder, name));
+                    images.Add(new ChatImage(path, name.EndsWith(".jpg", StringComparison.Ordinal) ? "image/jpeg" : "image/png", (int?)o["width"] ?? 0, (int?)o["height"] ?? 0, data));
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    content += $"\n[the picture {path} is no longer there]";
+                }
+            }
+
+            return images.Count > 0 ? images : null;
+        }
+
+        JsonObject ToJson(ChatMessage m)
         {
             var o = new JsonObject { ["role"] = m.Role, ["content"] = m.Content };
+            if (m.Images is { Count: > 0 }) o["images"] = new JsonArray(m.Images.Select(i => (JsonNode)ToJson(i)).ToArray());
             if (m.Kind != MessageKind.Normal) o["kind"] = m.Kind.ToString().ToLowerInvariant();
             if (m.Turn != 0) o["turn"] = m.Turn;
             if (m.RawContent is not null) o["raw"] = m.RawContent;
@@ -287,8 +333,10 @@ namespace NexaCoder.Core.Agent
             return o;
         }
 
-        static ChatMessage FromJson(JsonObject o)
+        ChatMessage FromJson(JsonObject o)
         {
+            var content = (string?)o["content"];
+            var images = ImagesFrom(o["images"] as JsonArray, ref content);
             List<ToolCall>? calls = null;
             if (o["toolCalls"] is JsonArray array)
             {
@@ -304,7 +352,8 @@ namespace NexaCoder.Core.Agent
             return new ChatMessage
             {
                 Role = (string?)o["role"] ?? Roles.User,
-                Content = (string?)o["content"],
+                Content = content,
+                Images = images,
                 Kind = Enum.TryParse<MessageKind>((string?)o["kind"], ignoreCase: true, out var kind) ? kind : MessageKind.Normal,
                 RawContent = (string?)o["raw"],
                 Reasoning = (string?)o["reasoning"],

@@ -63,6 +63,8 @@ namespace NexaCoder.Tools
                 return WorkbookText.Read(full, display, where, args.GetInt("offset"), args.GetInt("limit"), context.Limits, cancellationToken);
             }
 
+            if (ImageFile.IsImage(full)) return ToolResult.Error($"{display} is a picture, and this tool reads text. The user can attach it to a request with @{display}.");
+
             var info = new FileInfo(full);
             if (info.Length > context.Limits.MaxFileBytes)
             {

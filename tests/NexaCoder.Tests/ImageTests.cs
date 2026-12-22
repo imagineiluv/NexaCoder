@@ -1,0 +1,238 @@
+﻿using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Text.Json.Nodes;
+using System.Threading;
+using System.Threading.Tasks;
+using NexaCoder.Core.Agent;
+using NexaCoder.Core.Config;
+using NexaCoder.Core.Files;
+using NexaCoder.Core.Llm;
+using NexaCoder.Core.Tools;
+using NexaCoder.Tools;
+using Xunit;
+
+namespace NexaCoder.Tests
+{
+    /// <summary>Pictures attached to a request: read, scaled, sent to a model that sees them, saved with the session.</summary>
+    public class ImageTests
+    {
+        sealed class Recorder : NullAgentObserver
+        {
+            public List<AttachedFile> Files { get; } = new();
+            public override void OnAttachments(IReadOnlyList<AttachedFile> files) => Files.AddRange(files);
+        }
+
+        static string Picture(TempRepo repo, string name, int width, int height, ImageFormat? format = null, bool noise = false)
+        {
+            var path = repo.Path_(name);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            using var bitmap = new Bitmap(width, height, PixelFormat.Format24bppRgb);
+            if (noise)
+            {
+                var data = bitmap.LockBits(new Rectangle(0, 0, width, height), ImageLockMode.WriteOnly, bitmap.PixelFormat);
+                var bytes = new byte[data.Stride * height];
+                new Random(1).NextBytes(bytes);
+                System.Runtime.InteropServices.Marshal.Copy(bytes, 0, data.Scan0, bytes.Length);
+                bitmap.UnlockBits(data);
+            }
+
+            bitmap.Save(path, format ?? ImageFormat.Png);
+            return path;
+        }
+
+        static (CodingAgent Agent, ToolContext Context) CreateAgent(TempRepo repo, ILlmClient llm, NexaConfig config)
+        {
+            var context = repo.Context(config: config);
+            return (new CodingAgent(llm, StandardTools.Create(), context, new SystemPromptBuilder(repo.Root, config, "")), context);
+        }
+
+        static NexaConfig Vision(bool on = true) => new() { Llm = new LlmOptions { Vision = on } };
+
+        [Fact]
+        public void A_picture_is_sent_as_it_is_or_made_to_fit()
+        {
+            using var repo = new TempRepo();
+            var small = Picture(repo, "small.png", 300, 200);
+            var image = ImageFile.Read(small, "small.png", 1600, out var size);
+            Assert.Equal("300x200", size);
+            Assert.Equal(File.ReadAllBytes(small), image.Data);
+            Assert.Equal(11 * 8 + 4, image.Tokens);
+
+            image = ImageFile.Read(Picture(repo, "large.png", 3840, 2160), "large.png", 1600, out size);
+            Assert.Equal("1600x900, scaled down from 3840x2160", size);
+            Assert.Equal((1600, 900, "image/png"), (image.Width, image.Height, image.MediaType));
+
+            // Other formats become PNG, and a PNG that is still large (a photo) JPEG.
+            Assert.Equal("image/png", ImageFile.Read(Picture(repo, "old.bmp", 100, 100, ImageFormat.Bmp), "old.bmp", 1600, out _).MediaType);
+            Assert.Equal("image/jpeg", ImageFile.Read(Picture(repo, "photo.jpg", 100, 100, ImageFormat.Jpeg), "photo.jpg", 1600, out _).MediaType);
+            var noise = Picture(repo, "noise.png", 1000, 1000, noise: true);
+            Assert.True(new FileInfo(noise).Length > 2_000_000);
+            Assert.Equal("image/jpeg", ImageFile.Read(noise, "noise.png", 1600, out _).MediaType);
+
+            // A tiny one gets white around it: models refuse pictures smaller than a tile.
+            image = ImageFile.Read(Picture(repo, "icon.png", 16, 16), "icon.png", 1600, out size);
+            Assert.Equal(("16x16", 64, 64), (size, image.Width, image.Height));
+
+            var damaged = repo.Path_("damaged.png");
+            File.WriteAllBytes(damaged, File.ReadAllBytes(small).Take(60).ToArray());
+            Assert.Contains("cannot be read as a picture", Assert.Throws<InvalidDataException>(() => ImageFile.Read(damaged, "damaged.png", 1600, out _)).Message);
+            Assert.Throws<InvalidDataException>(() => ImageFile.Read(repo.Write("text.png", "not a picture"), "text.png", 1600, out _));
+        }
+
+        [Fact]
+        public void A_photo_is_turned_upright()
+        {
+            using var repo = new TempRepo();
+            var path = repo.Path_("phone.jpg");
+            using (var bitmap = new Bitmap(200, 100, PixelFormat.Format24bppRgb))
+            {
+                var orientation = (PropertyItem)System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(PropertyItem));
+                orientation.Id = 0x0112;
+                orientation.Type = 3;
+                orientation.Len = 2;
+                orientation.Value = BitConverter.GetBytes((ushort)6);
+                bitmap.SetPropertyItem(orientation);
+                bitmap.Save(path, ImageFormat.Jpeg);
+            }
+
+            var image = ImageFile.Read(path, "phone.jpg", 1600, out var size);
+            Assert.Equal(("100x200", 100, 200), (size, image.Width, image.Height));
+        }
+
+        [Theory]
+        [InlineData("Qwen3-VL-32B-Instruct", true)]
+        [InlineData("qwen2.5vl:7b", true)]
+        [InlineData("OpenGVLab/InternVL3-8B", true)]
+        [InlineData("llama-3.2-11b-vision", true)]
+        [InlineData("gemini-2.5-flash", true)]
+        [InlineData("Qwen3-Coder-30B", false)]
+        [InlineData("gpt-oss-120b", false)]
+        [InlineData("provision-7b", false)]
+        [InlineData("local", false)]
+        public void The_name_of_a_model_may_say_that_it_sees(string model, bool sees)
+        {
+            Assert.Equal(sees, new LlmOptions { Model = model }.SeesImages);
+            Assert.True(new LlmOptions { Model = model, Vision = true }.SeesImages);
+            Assert.False(new LlmOptions { Model = model, Vision = false }.SeesImages);
+        }
+
+        [Fact]
+        public async Task An_attached_picture_goes_to_the_server_between_the_files_and_the_request()
+        {
+            using var repo = new TempRepo();
+            repo.Write("src/A.cs", "class A { }");
+            var data = File.ReadAllBytes(Picture(repo, "docs/shot.png", 280, 140));
+            var llm = new ScriptedLlm().ThenAnswer("A blank picture.");
+            var config = Vision();
+            var (agent, _) = CreateAgent(repo, llm, config);
+            var observer = new Recorder();
+
+            await agent.RunAsync("Why does @docs/shot.png look wrong? See @src/A.cs", observer, CancellationToken.None);
+
+            Assert.Equal(new[] { ("docs/shot.png", "280x140", (string?)null), ("src/A.cs", "1 line", null) }, observer.Files.Select(f => (f.Path, f.Summary!, f.Error)));
+            var attachment = agent.Session.History.Single(m => m.Kind == MessageKind.Attachment);
+            Assert.Contains("<picture path=\"docs/shot.png\">\nPicture 1 of this message: 280x140\n</picture>", attachment.Content);
+            Assert.True(TokenEstimator.Estimate(attachment) > 50);
+
+            // Read back for a saved conversation, the chip says the same.
+            Assert.Equal("280x140", Mentions.ReadMessage(attachment.Content)[0].Summary);
+
+            var sent = OpenAiChatClient.SerializeMessages(llm.Requests[0].Messages, textMode: false, sendReasoning: false);
+            var parts = Assert.IsType<JsonArray>(sent.Last()!["content"]);
+            Assert.Equal(new[] { "text", "image_url", "text" }, parts.Select(p => (string)p!["type"]!));
+            Assert.Equal("data:image/png;base64," + Convert.ToBase64String(data), (string)parts[1]!["image_url"]!["url"]!);
+            Assert.EndsWith("See @src/A.cs", (string)parts[2]!["text"]!);
+
+            // Another model that sees none, such as the one of llm.escalation, is told instead.
+            sent = OpenAiChatClient.SerializeMessages(llm.Requests[0].Messages, textMode: false, sendReasoning: false, sendImages: false);
+            Assert.Contains("[not shown, as this model cannot see pictures: docs/shot.png]", (string)sent.Last()!["content"]!);
+        }
+
+        [Fact]
+        public async Task A_model_that_sees_no_pictures_is_sent_none()
+        {
+            using var repo = new TempRepo();
+            Picture(repo, "shot.png", 100, 100);
+            var llm = new ScriptedLlm().ThenAnswer("I cannot see it.");
+            var (agent, context) = CreateAgent(repo, llm, Vision(false));
+            var observer = new Recorder();
+
+            await agent.RunAsync("Look at @shot.png", observer, CancellationToken.None);
+
+            var file = Assert.Single(observer.Files);
+            Assert.Contains("llm.vision", file.Error);
+            Assert.DoesNotContain(agent.Session.History, m => m.Images is not null || m.Kind == MessageKind.Attachment);
+
+            var read = await new ReadTool().Run(context, new { path = "shot.png" });
+            Assert.True(read.IsError);
+            Assert.Contains("@shot.png", read.Output);
+        }
+
+        [Fact]
+        public void A_picture_is_saved_once_and_read_back_with_the_session()
+        {
+            using var repo = new TempRepo();
+            var image = ImageFile.Read(Picture(repo, "shot.png", 90, 80), "shot.png", 1600, out _);
+            var session = new AgentSession();
+            for (int i = 0; i < 2; i++)
+            {
+                var message = ChatMessage.User("see", MessageKind.Attachment);
+                message.Images = new[] { image };
+                session.History.Add(message);
+            }
+
+            var store = SessionStore.ForRepository(repo.Root);
+            store.Save(session);
+            store.Save(session);
+            var file = Assert.Single(Directory.GetFiles(Path.Combine(store.Folder, "images")));
+            Assert.DoesNotContain(Convert.ToBase64String(image.Data), File.ReadAllText(store.PathFor(session.Id)));
+
+            var loaded = store.Load(session.Id).Session.History[1].Images!.Single();
+            Assert.Equal(("shot.png", "image/png", 90, 80), (loaded.Path, loaded.MediaType, loaded.Width, loaded.Height));
+            Assert.Equal(image.Data, loaded.Data);
+
+            File.Delete(file);
+            var without = store.Load(session.Id).Session.History[0];
+            Assert.Null(without.Images);
+            Assert.Contains("the picture shot.png is no longer there", without.Content);
+        }
+
+        [Fact]
+        public void An_old_picture_makes_room_when_the_context_is_full()
+        {
+            var config = new NexaConfig { Llm = new LlmOptions { ContextWindow = 8000, MaxOutputTokens = 1000 } };
+            var session = new AgentSession();
+            var message = ChatMessage.User(Mentions.MessageHeader + "\n\n<picture path=\"shot.png\">\nPicture 1 of this message: 1600x900\n</picture>", MessageKind.Attachment);
+            message.Images = new[] { new ChatImage("shot.png", "image/png", 1600, 900, new byte[10]) };
+            session.History.Add(message);
+            for (int i = 0; i < 8; i++) session.History.Add(i % 2 == 0 ? ChatMessage.User(new string('a', 3200)) : ChatMessage.Assistant(new string('b', 1000)));
+
+            var result = ContextPruner.Prune(session, config, 0, new NullAgentObserver());
+
+            Assert.Null(message.Images);
+            Assert.Contains("shot.png", message.Content);
+            Assert.True(result.Freed > 1500);
+        }
+
+        [Fact]
+        public async Task A_server_that_refuses_the_picture_is_explained()
+        {
+            var question = ChatMessage.User("What is this?");
+            question.Images = new[] { ImageFile.WithText("7") };
+            var handler = new SequenceHttpHandler((HttpStatusCode.BadRequest, "{\"message\":\"At most 0 image(s) may be provided in one prompt.\"}"));
+            using var client = new OpenAiChatClient(new LlmOptions { Model = "coder", Vision = true }, handler);
+
+            // The answer is not to leave out another field and to try again.
+            var ex = await Assert.ThrowsAsync<LlmException>(() => client.CompleteAsync(new ChatRequest { Messages = new[] { question }, ThinkLess = true }, null, CancellationToken.None));
+            Assert.StartsWith("HTTP 400: At most 0 image(s)", ex.Message);
+            Assert.Contains("set llm.vision to false", ex.Message);
+            Assert.Single(handler.RequestBodies);
+            Assert.Contains("image_url", handler.RequestBodies[0]);
+        }
+    }
+}

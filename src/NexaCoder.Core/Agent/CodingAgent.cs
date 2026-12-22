@@ -10,6 +10,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using NexaCoder.Core.Build;
 using NexaCoder.Core.Config;
+using NexaCoder.Core.Files;
 using NexaCoder.Core.Llm;
 using NexaCoder.Core.Tools;
 using NexaCoder.Core.Tools.Routing;
@@ -242,13 +243,15 @@ namespace NexaCoder.Core.Agent
 
             // Files named with @ go just before the request, so the request is the last thing the model reads.
             string? attachments;
+            var images = new List<ChatImage>();
             string? located;
             string? plan;
             try
             {
-                attachments = await ReadMentionsAsync(input, observer, cancellationToken);
+                attachments = await ReadMentionsAsync(input, images, observer, cancellationToken);
                 located = Locate is null ? null : await Locate(input, cancellationToken);
-                plan = Architect is not null && ChangeRequest(input) is { } change && Subagents.Architect.Fits(change)
+                // The model that plans gets the request as text: not one that is about a picture.
+                plan = Architect is not null && images.Count == 0 && ChangeRequest(input) is { } change && Subagents.Architect.Fits(change)
                     ? await Architect.PlanAsync(input, located, observer, cancellationToken)
                     : null;
             }
@@ -259,7 +262,13 @@ namespace NexaCoder.Core.Agent
             }
 
             if (_router.HiddenNote(_route, Session.Mode) is { } hidden) Append(ChatMessage.User("[note] " + hidden, MessageKind.Note));
-            if (attachments is not null) Append(ChatMessage.User(attachments, MessageKind.Attachment));
+            if (attachments is not null)
+            {
+                var message = ChatMessage.User(attachments, MessageKind.Attachment);
+                if (images.Count > 0) message.Images = images;
+                Append(message);
+            }
+
             if (located is not null)
             {
                 Stats.Count(AgentStats.RequestLocated);
@@ -1253,9 +1262,10 @@ namespace NexaCoder.Core.Agent
         /// Reads the files and folders the request names with @ ("@src/OrderService.cs", "@OrderService.cs",
         /// "@src/A.cs:10-40") with the read tool: the same permissions, limits and format as when the model reads them,
         /// and the model may then edit them without reading them first. Together they take at most half of the room
-        /// left for the conversation. Returns the message that carries them, or null when nothing was attached.
+        /// left for the conversation. Returns the message that carries them, or null when nothing was attached. Pictures are added
+        /// to <paramref name="images"/>, for a model that sees them.
         /// </summary>
-        async Task<string?> ReadMentionsAsync(string input, IAgentObserver observer, CancellationToken cancellationToken)
+        async Task<string?> ReadMentionsAsync(string input, List<ChatImage> images, IAgentObserver observer, CancellationToken cancellationToken)
         {
             var mentions = Mentions.Find(input);
             var read = mentions.Count > 0 ? _tools.Find("read") : null;
@@ -1284,6 +1294,23 @@ namespace NexaCoder.Core.Agent
 
                 var display = _context.Display(full);
                 if (!done.Add(full + ":" + target.FirstLine + "-" + target.LastLine)) continue;
+
+                if (ImageFile.IsImage(full) && File.Exists(full))
+                {
+                    var (image, size, error) = await ReadImageAsync(full, display, cancellationToken);
+                    if (image is not null && used + image.Tokens > room) error = "no room left in the context window (limits.imageMaxSide makes pictures smaller)";
+                    if (image is null || error is not null)
+                    {
+                        files.Add(new AttachedFile(mention.Text, display, null, error));
+                        continue;
+                    }
+
+                    images.Add(image);
+                    used += image.Tokens;
+                    body.Append("<picture path=\"").Append(display).Append("\">\n").Append(Mentions.PictureLine(images.Count, size)).Append("\n</picture>\n\n");
+                    files.Add(new AttachedFile(mention.Text, display, size, null));
+                    continue;
+                }
 
                 var args = new JsonObject { ["path"] = full };
                 if (target.FirstLine is int first)
@@ -1333,6 +1360,23 @@ namespace NexaCoder.Core.Agent
 
             if (files.Count > 0) observer.OnAttachments(files);
             return body.Length == 0 ? null : Mentions.MessageHeader + "\n\n" + body.ToString().TrimEnd();
+        }
+
+        /// <summary>A picture named with @, or why it is not sent.</summary>
+        async Task<(ChatImage? Image, string Size, string? Error)> ReadImageAsync(string full, string display, CancellationToken cancellationToken)
+        {
+            if (!Config.Llm.SeesImages) return (null, "", $"{Config.Llm.Model} is not known to see pictures; if it does, set llm.vision to true ('nexacoder imagecheck' tries it)");
+            if (await _context.AuthorizeAsync("read", full, $"Read {display}", null, cancellationToken) is { } denied) return (null, "", denied);
+            try
+            {
+                var size = "";
+                var image = await Task.Run(() => ImageFile.Read(full, display, Config.Limits.ImageMaxSide, out size), cancellationToken);
+                return (image, size, null);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+            {
+                return (null, "", ex.Message);
+            }
         }
 
         /// <summary>The file or folder a mention names: the first of its readings that exists, else a file of that name.</summary>
