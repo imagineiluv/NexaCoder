@@ -165,13 +165,15 @@ namespace NexaCoder.Core.Agent
         /// <summary>The steps for common kinds of requests (agent.recipes). Null: none.</summary>
         public Recipes? Recipes { get; set; }
 
-        string? RecipeFor(string input)
-        {
-            if (Recipes is null || Session.Mode != AgentMode.Build || input == ProjectInstructions.InitRequest) return null;
+        /// <summary>Writes instructions for a change before the model starts (agent.architect). Null: none.</summary>
+        public Subagents.Architect? Architect { get; set; }
 
-            // Of a goal the user's part; its later rounds are about what failed.
+        /// <summary>What the user wrote, when it is a request that may change something; null for the later rounds of a goal and /init.</summary>
+        string? ChangeRequest(string input)
+        {
+            if (Session.Mode != AgentMode.Build || input == ProjectInstructions.InitRequest) return null;
             int goal = input.IndexOf("[goal]", StringComparison.Ordinal);
-            return goal == 0 ? null : Recipes.For(goal < 0 ? input : input.Substring(0, goal), Config);
+            return goal == 0 ? null : goal < 0 ? input : input.Substring(0, goal);
         }
 
         NexaConfig Config => _escalated ?? _context.Config;
@@ -238,10 +240,14 @@ namespace NexaCoder.Core.Agent
             // Files named with @ go just before the request, so the request is the last thing the model reads.
             string? attachments;
             string? located;
+            string? plan;
             try
             {
                 attachments = await ReadMentionsAsync(input, observer, cancellationToken);
                 located = Locate is null ? null : await Locate(input, cancellationToken);
+                plan = Architect is not null && ChangeRequest(input) is { } change && Subagents.Architect.Fits(change)
+                    ? await Architect.PlanAsync(input, located, observer, cancellationToken)
+                    : null;
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -257,7 +263,9 @@ namespace NexaCoder.Core.Agent
                 Append(ChatMessage.User("[note] " + located, MessageKind.Note));
             }
 
-            if (RecipeFor(input) is { } recipe)
+            // Instructions for this very request say more than the steps for its kind.
+            if (plan is not null) Append(ChatMessage.User("[note] " + plan, MessageKind.Note));
+            else if (ChangeRequest(input) is { } wanted && Recipes?.For(wanted, Config) is { } recipe)
             {
                 Stats.Count(AgentStats.RequestRecipe);
                 Append(ChatMessage.User("[note] " + recipe, MessageKind.Note));

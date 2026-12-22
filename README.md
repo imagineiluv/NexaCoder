@@ -647,6 +647,16 @@ nexacoder run --goal --check build --check "test OrderTests" "OrderService에 �
 - 서버가 다르면 `baseUrl`과 `apiKey`도 적습니다. **대화와 읽은 코드가 그 서버로 갑니다.** 그래서 저장소의 `nexacoder.json`에 적은 것은 무시합니다.
 - 효과는 `escalation`을 켜고 끈 eval 보고서로 견줍니다. `escalated` 카운터가 넘어간 횟수입니다.
 
+## 설계와 수정을 나누기 (선택)
+수정 요청을 받으면 먼저 한 모델이 코드를 읽고 무엇을 어떻게 고칠지 지시를 쓰고, 원래 모델이 그 지시대로 고칩니다(aider의 architect 방식). 기본은 꺼짐입니다.
+```jsonc
+{ "agent": { "architect": "escalation" } }   // llm.escalation의 큰 모델이 설계. "same"이면 같은 모델이 따로 생각해서 설계
+```
+- 설계하는 모델은 읽기와 찾기만 합니다. 쓴 지시는 요청 바로 앞에 들어가고, 원래 모델은 그 자리를 다시 읽고 고칩니다.
+- 질문, 이름 바꾸기, `/init`, 목표 모드의 두 번째 라운드부터는 설계를 거치지 않습니다. 설계가 끝나지 않으면 없이 진행합니다.
+- 단계 한도는 `agent.subagent.maxSteps.architect`(15), 시간 한도는 `agent.subagent.timeoutSeconds`입니다. `subagent.enabled`는 켜지 않아도 됩니다.
+- 요청마다 토큰과 시간이 더 듭니다. 켠 것과 끈 것을 `eval --compare`로 견줘 보고 정하세요. `subagent.architect` 카운터가 설계한 횟수입니다.
+
 ## 서브에이전트 (선택)
 파일을 여러 개 뒤지는 조사나 바꾼 내용의 검토를 모델이 `subagent` 도구로 다른 에이전트에게 맡깁니다. 서브에이전트는 자기 대화에서 일하고 짧은 보고(`path:line` 포함)만 돌려주므로, 읽은 파일이 원래 대화의 컨텍스트를 채우지 않습니다. 기본은 꺼짐입니다.
 ```jsonc

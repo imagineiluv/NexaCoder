@@ -39,6 +39,7 @@ namespace NexaCoder.Core.Agent.Subagents
         {
             var options = context.Config.Agent.Subagent;
             var config = _otherModel is null ? context.Config : context.Config.WithLlm(_otherModel);
+            if (kind == SubagentKind.Architect) config = config.ThinkingAlways();
             var childContext = new ToolContext
             {
                 Root = context.Root,
@@ -67,7 +68,7 @@ namespace NexaCoder.Core.Agent.Subagents
 
                 // Only for this call: the value does not flow back to the caller.
                 context.Permissions.Asker = "subagent " + kind.Name;
-                run = await child.RunChildAsync(Request(task, paths), progress, limit.Token);
+                run = await child.RunChildAsync(kind == SubagentKind.Architect ? task : Request(task, paths), progress, limit.Token);
             }
 
             cancellationToken.ThrowIfCancellationRequested();

@@ -208,10 +208,15 @@ namespace NexaCoder.Tools.Hosting
             if (mcp is not null) tools.AddProvider(mcp);
             tools.Hide(ModelProfile.For(config).WithoutTools);
             var subagentLlm = config.Agent.Subagent is { Enabled: true, Llm: { } other } ? new OpenAiChatClient(config.Llm.With(other)) : null;
-            var subagentNotices = AddSubagents(tools, config, subagentLlm ?? llm, promptBuilder, session, store, subagentLlm?.Options);
+            var newLog = SubagentLogs(store, session);
+            var subagentNotices = AddSubagents(tools, config, subagentLlm ?? llm, promptBuilder, session, newLog, subagentLlm?.Options);
             var agent = new CodingAgent(llm, tools, context, promptBuilder, session, log, store);
             var escalationLlm = config.Llm.Escalation is { } stronger ? new OpenAiChatClient(config.Llm.With(stronger)) : null;
             if (escalationLlm is not null) agent.EscalateTo(escalationLlm, escalationLlm.Options);
+            var architect = Architect.Mode(config);
+            if (architect is null) subagentNotices.Add($"agent.architect: '{config.Agent.Architect}' is not off, escalation or same; it is off.");
+            else if (architect == "escalation" && escalationLlm is null) subagentNotices.Add("agent.architect is \"escalation\", but llm.escalation names no model; it is off.");
+            else if (architect != "off") agent.Architect = new Architect(new SubagentRunner(architect == "same" ? llm : escalationLlm!, tools, promptBuilder, session, newLog, architect == "same" ? null : escalationLlm!.Options), context);
             agent.Recipes = new Recipes(instructions, wiki);
             if (config.Agent.LocateNames) agent.Locate = new RequestLocator(context, index).LocateAsync;
 
@@ -236,8 +241,22 @@ namespace NexaCoder.Tools.Hosting
             return host;
         }
 
+        /// <summary>A transcript for each subagent of a session, next to the session's own.</summary>
+        static Func<TranscriptLog?> SubagentLogs(SessionStore store, AgentSession session)
+        {
+            int last = 0;
+            return () =>
+            {
+                // The number is taken before the file is there: two subagents may start at the same time.
+                int n;
+                do n = Interlocked.Increment(ref last);
+                while (File.Exists(store.LogPathFor($"{session.Id}.sub-{n}")));
+                return new TranscriptLog(store.LogPathFor($"{session.Id}.sub-{n}"));
+            };
+        }
+
         /// <summary>Adds the subagent tool when it is turned on. Returns what is wrong with its settings.</summary>
-        static List<string> AddSubagents(ToolRegistry tools, NexaConfig config, ILlmClient llm, SystemPromptBuilder prompt, AgentSession session, SessionStore store, LlmOptions? otherModel)
+        static List<string> AddSubagents(ToolRegistry tools, NexaConfig config, ILlmClient llm, SystemPromptBuilder prompt, AgentSession session, Func<TranscriptLog?> newLog, LlmOptions? otherModel)
         {
             var notices = new List<string>();
             var options = config.Agent.Subagent;
@@ -249,17 +268,7 @@ namespace NexaCoder.Tools.Hosting
                 return notices;
             }
 
-            int last = 0;
-            TranscriptLog NewLog()
-            {
-                // The number is taken before the file is there: two subagents may start at the same time.
-                int n;
-                do n = Interlocked.Increment(ref last);
-                while (File.Exists(store.LogPathFor($"{session.Id}.sub-{n}")));
-                return new TranscriptLog(store.LogPathFor($"{session.Id}.sub-{n}"));
-            }
-
-            tools.Add(new SubagentTool(new SubagentRunner(llm, tools, prompt, session, NewLog, otherModel), session, config));
+            tools.Add(new SubagentTool(new SubagentRunner(llm, tools, prompt, session, newLog, otherModel), session, config));
             return notices;
         }
 

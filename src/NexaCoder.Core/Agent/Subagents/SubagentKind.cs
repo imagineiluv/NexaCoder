@@ -23,6 +23,9 @@ namespace NexaCoder.Core.Agent.Subagents
         public static readonly SubagentKind Edit = new("edit", new[] { ToolGroups.Core, ToolGroups.Refs, ToolGroups.Knowledge, ToolGroups.Edit, ToolGroups.Verify }, o => o.Edit,
             "You make the one change your task describes and nothing else. Read a file before you edit it, keep to the style around it, then build and fix the errors your change caused. In your last reply say what you changed.");
 
+        /// <summary>Not for the model to call: NexaCoder runs it before a change (agent.architect).</summary>
+        internal static readonly SubagentKind Architect = new("architect", new[] { ToolGroups.Core, ToolGroups.Refs, ToolGroups.Knowledge }, o => o.Architect, Subagents.Architect.Rules);
+
         static readonly SubagentKind[] Known = { Explore, Review, Edit };
 
         readonly string[] _groups;

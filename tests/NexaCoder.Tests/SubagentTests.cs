@@ -125,6 +125,51 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public async Task An_architect_writes_the_instructions_and_the_main_model_carries_them_out()
+        {
+            using var repo = new TempRepo();
+            repo.Write("a.txt", "one\n");
+            var config = new NexaConfig();
+            config.Agent.Thinking = "adaptive";
+            config.Agent.SelfReview = false;
+            var context = repo.Context(config: config);
+            var session = new AgentSession();
+            var tools = StandardTools.Create();
+            var prompt = new SystemPromptBuilder(repo.Root, config, "");
+            var big = new ScriptedLlm().ThenCall("read", new { path = "a.txt" }).ThenCall("edit", new { path = "a.txt", old_string = "one", new_string = "x" }).ThenAnswer("1. a.txt:1 replace one with two.").ThenAnswer("**NO CHANGE**");
+            var small = new ScriptedLlm()
+                .ThenCall("read", new { path = "a.txt" }).ThenCall("edit", new { path = "a.txt", old_string = "one", new_string = "two" }).ThenAnswer("Done.")
+                .ThenAnswer("It is a file.").ThenAnswer("Renamed.").ThenAnswer("Nothing to do.");
+            var other = config.Llm.With(new System.Text.Json.Nodes.JsonObject { ["model"] = "big" });
+            var agent = new CodingAgent(small, tools, context, prompt, session) { Architect = new Architect(new SubagentRunner(big, tools, prompt, session, otherModel: other), context), Recipes = new Recipes() };
+            config.Agent.Recipes = "on";
+            Task Ask(string request) => agent.RunAsync(request, NullAgentObserver.Instance, CancellationToken.None);
+
+            await Ask("Fix a.txt: it should say two");
+            Assert.Equal("two\n", repo.Read("a.txt"));
+            var asked = big.Requests[0];
+            Assert.Equal("Fix a.txt: it should say two", asked.Messages.Last().Content);
+            Assert.Contains("Instructions of at most 800 words", asked.Messages[0].Content);
+            Assert.DoesNotContain("At most 300 words", asked.Messages[0].Content);
+            Assert.DoesNotContain(asked.Tools, t => t.Name is "edit" or "write" or "run_command" or "build");
+            Assert.All(big.Requests, r => Assert.False(r.ThinkLess));
+            Assert.Contains("unknown tool", big.Requests[2].Messages.Last().Content!, System.StringComparison.OrdinalIgnoreCase);
+
+            var note = small.Requests[0].Messages.Reverse().Skip(1).First().Content!;
+            Assert.StartsWith("[note] Another model looked at the code", note);
+            Assert.EndsWith("\n\n1. a.txt:1 replace one with two.", note);
+            Assert.DoesNotContain(small.Requests[0].Messages, m => m.Content!.Contains("Steps that work well"));
+
+            await Ask("What is a.txt?");
+            await Ask("rename Foo to Bar");
+            Assert.Equal(3, big.Requests.Count);
+            await Ask("Fix it again if needed");
+            Assert.Equal(4, big.Requests.Count);
+            Assert.Equal(2, context.Stats["subagent.architect"]);
+            Assert.Contains("Steps that work well", small.Requests.Last().Messages.Reverse().Skip(1).First().Content); // no instructions: the recipe
+        }
+
+        [Fact]
         public async Task An_edit_subagent_changes_files_as_part_of_the_parents_request()
         {
             using var repo = new TempRepo();

@@ -51,6 +51,7 @@
     <Compile Include="Agent\ModelProfile.cs" />
     <Compile Include="Agent\NextStep.cs" />
     <Compile Include="Agent\SessionFacts.cs" />
+    <Compile Include="Agent\Subagents\Architect.cs" />
     <Compile Include="Agent\Subagents\SubagentKind.cs" />
     <Compile Include="Agent\Subagents\SubagentRunner.cs" />
     <Compile Include="Agent\Subagents\SubagentTool.cs" />
