@@ -57,6 +57,7 @@ namespace NexaCoder.Core.Agent.Subagents
         {
             _kinds.Contains(SubagentKind.Explore) ? "explore (default): search and read." : "",
             _kinds.Contains(SubagentKind.Review) ? "review: check the changes made so far, with build and test." : "",
+            _kinds.Contains(SubagentKind.Edit) ? "edit: make one change that is fully described in task." : "",
         }.Where(s => s.Length > 0));
 
         public string Summarize(ToolArgs args)
@@ -74,6 +75,7 @@ namespace NexaCoder.Core.Agent.Subagents
             var name = args.GetString("kind") is { Length: > 0 } given ? given.Trim() : _kinds[0].Name;
             var kind = _kinds.FirstOrDefault(k => k.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
             if (kind is null) return ToolResult.Error($"There is no subagent of kind '{name}'. Use one of: {string.Join(", ", _kinds.Select(k => k.Name))}.");
+            if (kind.ChangesFiles && _session.Mode == AgentMode.Plan) return ToolResult.Error("A subagent of kind edit is disabled in plan mode. Describe the change in your plan instead.");
             if (_turn != _session.Turns)
             {
                 _turn = _session.Turns;

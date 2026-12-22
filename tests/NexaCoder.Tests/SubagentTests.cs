@@ -125,6 +125,38 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public async Task An_edit_subagent_changes_files_as_part_of_the_parents_request()
+        {
+            using var repo = new TempRepo();
+            repo.Write("a.txt", "one\n");
+            var llm = new ScriptedLlm()
+                .ThenAnswer("hello")
+                .ThenCall("read", new { path = "a.txt" })
+                .ThenCall("subagent", new { task = "write 1 instead of one in a.txt", kind = "edit" })
+                .ThenCall("read", new { path = "a.txt" })
+                .ThenCall("edit", new { path = "a.txt", old_string = "one", new_string = "1" })
+                .ThenAnswer("changed a.txt:1")
+                .ThenCall("edit", new { path = "a.txt", old_string = "1", new_string = "2" })
+                .ThenAnswer("done")
+                .ThenCall("subagent", new { task = "change it", kind = "edit" })
+                .ThenAnswer("plan");
+            var (agent, context) = Create(repo, llm, Config(o => o.Kinds.Add("edit")));
+            await agent.RunAsync("hi", NullAgentObserver.Instance, CancellationToken.None);
+            await agent.RunAsync("change it", NullAgentObserver.Instance, CancellationToken.None);
+
+            Assert.Equal(new[] { "read", "glob", "grep", "outline", "find_symbol", "find_references", "edit", "replace_symbol", "write", "build", "test", "changes" }, Names(llm, 3));
+            Assert.Equal("[subagent edit: 3 steps]\nchanged a.txt:1\n\n[note] It changed: a.txt. Read these files again before you edit them.", LastResult(llm, 6));
+            Assert.StartsWith("ERROR", LastResult(llm, 7)); // the parent read it before the change
+            Assert.Equal(2, Assert.Single(context.Backups.Changes).Turn);
+            agent.Undo.Undo(agent.Undo.PlanUndo()!);
+            Assert.Equal("one\n", repo.Read("a.txt"));
+
+            agent.Session.Mode = AgentMode.Plan;
+            await agent.RunAsync("plan it", NullAgentObserver.Instance, CancellationToken.None);
+            Assert.Contains("disabled in plan mode", LastResult(llm, 9));
+        }
+
+        [Fact]
         public async Task A_subagent_can_have_a_model_of_its_own()
         {
             using var repo = new TempRepo();
@@ -204,14 +236,14 @@ namespace NexaCoder.Tests
                 .ThenCall("task", new { task = "look" })
                 .ThenAnswer("seen")
                 .ThenAnswer("plan");
-            var (agent, context) = Create(repo, llm, Config(o => o.Kinds = new List<string> { "explore", "edit" }));
+            var (agent, context) = Create(repo, llm, Config(o => o.Kinds = new List<string> { "explore", "fix" }));
             agent.Session.Mode = AgentMode.Plan;
             await agent.RunAsync("plan it", NullAgentObserver.Instance, CancellationToken.None);
 
             Assert.Contains("no subagent of kind 'review'", LastResult(llm, 1));
             Assert.EndsWith("seen", LastResult(llm, 3));
             Assert.DoesNotContain("PLAN", llm.Requests[2].Messages[0].Content);
-            Assert.Equal(new[] { "edit" }, SubagentKind.Unknown(context.Config.Agent.Subagent));
+            Assert.Equal(new[] { "fix" }, SubagentKind.Unknown(context.Config.Agent.Subagent));
         }
 
         [Fact]
@@ -287,9 +319,9 @@ namespace NexaCoder.Tests
             using var repo = new TempRepo();
             using var host = NexaCoder.Tools.Hosting.AppHost.Create(repo.Root, new NexaConfig(), null);
             Assert.Null(host.Agent.Tools.Find("subagent"));
-            using var on = NexaCoder.Tools.Hosting.AppHost.Create(repo.Root, Config(o => o.Kinds.Add("edit")), null);
+            using var on = NexaCoder.Tools.Hosting.AppHost.Create(repo.Root, Config(o => o.Kinds.Add("fix")), null);
             Assert.NotNull(on.Agent.Tools.Find("delegate"));
-            Assert.Contains(on.Notices, n => n.Contains("no kind 'edit'"));
+            Assert.Contains(on.Notices, n => n.Contains("no kind 'fix'"));
         }
     }
 }

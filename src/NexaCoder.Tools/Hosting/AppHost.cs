@@ -236,7 +236,7 @@ namespace NexaCoder.Tools.Hosting
             var notices = new List<string>();
             var options = config.Agent.Subagent;
             if (!options.Enabled) return notices;
-            foreach (var name in SubagentKind.Unknown(options)) notices.Add($"agent.subagent.kinds: there is no kind '{name}' (explore, review).");
+            foreach (var name in SubagentKind.Unknown(options)) notices.Add($"agent.subagent.kinds: there is no kind '{name}' ({SubagentKind.Names}).");
             if (SubagentKind.Allowed(config).Count == 0)
             {
                 notices.Add("agent.subagent is on, but no kind in agent.subagent.kinds can be used with this model; the subagent tool is off.");

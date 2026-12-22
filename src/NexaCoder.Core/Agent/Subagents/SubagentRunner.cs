@@ -58,6 +58,7 @@ namespace NexaCoder.Core.Agent.Subagents
             var child = new CodingAgent(_llm, tools, childContext, _prompt.ForSubagent(kind.Rules, config), session, _newLog?.Invoke(), childSteps: maxSteps);
             var progress = new Progress($"[subagent {kind.Name}] ", _parent, observer);
             context.Stats.Count("subagent." + kind.Name);
+            int before = context.Backups.Version;
 
             AgentRunResult run;
             using (var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
@@ -71,7 +72,9 @@ namespace NexaCoder.Core.Agent.Subagents
 
             cancellationToken.ThrowIfCancellationRequested();
             context.Stats.Count(AgentStats.SubagentSteps, run.Steps);
-            if (run.Reason == AgentStopReason.Error) return (ToolResult.Error($"The subagent stopped after {run.Steps} step(s): {run.FinalText}"), false);
+            var changed = context.Backups.ChangedSince(before).Select(context.Display).ToList();
+            var changes = changed.Count == 0 ? "" : $"\n\n[note] It changed: {string.Join(", ", changed)}. Read these files again before you edit them.";
+            if (run.Reason == AgentStopReason.Error) return (ToolResult.Error($"The subagent stopped after {run.Steps} step(s): {run.FinalText}{changes}"), false);
 
             var unfinished = run.Reason switch
             {
@@ -87,10 +90,10 @@ namespace NexaCoder.Core.Agent.Subagents
             var errors = progress.Errors == 0 ? "" : $", {progress.Errors} failed tool call{(progress.Errors == 1 ? "" : "s")}";
             var head = $"[subagent {kind.Name}: {run.Steps} step{(run.Steps == 1 ? "" : "s")}{errors}]";
             if (unfinished is not null) head += $"\nNot finished: {unfinished}. What it has so far:";
-            if (report.Length == 0) return (ToolResult.Error($"{head}\nThe subagent gave no report. Do this part yourself."), false);
+            if (report.Length == 0) return (ToolResult.Error($"{head}\nThe subagent gave no report. {(changed.Count == 0 ? "Do this part yourself." : "Check what it changed, and do the rest yourself.")}{changes}"), false);
             report = Cut(report, Math.Max(500, options.MaxResultChars));
             context.Stats.Count(AgentStats.SubagentReportChars, report.Length);
-            return (ToolResult.Ok(head + "\n" + report), unfinished is null);
+            return (ToolResult.Ok(head + "\n" + report + changes), unfinished is null);
         }
 
         /// <summary>The task, with what the user asked for: small models leave out why they want to know.</summary>

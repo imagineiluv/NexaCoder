@@ -601,7 +601,7 @@ MSBuildWorkspace(Roslyn의 MSBuild 연동)는 쓰지 않았습니다. 별도 빌
 ```jsonc
 { "agent": { "subagent": { "enabled": true } } }
 ```
-- 종류는 `explore`(찾고 읽기)와 `review`(빌드와 테스트도)입니다. 둘 다 파일을 고치지 못하고 `run_command`, 웹, MCP 도구도 없습니다. 14B 이하 모델은 `explore`만, 요청마다 2번까지 씁니다.
+- 종류는 `explore`(찾고 읽기)와 `review`(빌드와 테스트도)입니다. 둘 다 파일을 고치지 못합니다. `kinds`에 `"edit"`을 더하면 좁은 수정도 맡길 수 있습니다(기본 꺼짐, 계획 모드에서는 거절). 바꾼 파일 목록이 보고에 붙고, 수정은 `/undo` 한 번에 함께 되돌아갑니다. `explore`와 `review`만 쓸 때보다 나은지 eval로 확인한 뒤 켜세요. 어느 종류도 `run_command`, 웹, MCP 도구는 없습니다. 14B 이하 모델은 `explore`만, 요청마다 2번까지 씁니다.
 - `"llm": { "model": "qwen3-8b" }`처럼 서브에이전트만 다른 모델을 쓸 수 있습니다(예: 큰 모델이 시키고 빠른 작은 모델이 조사). `llm` 설정에서 다른 것만 적습니다. 모델이 다르면 샘플링 값, 출력 한도, 생각 설정, `extraBody`는 그 모델의 기본값에서 시작하고, 서버가 다르면 `apiKey`도 따로 적어야 합니다. 저장소의 `nexacoder.json`에 적은 것은 무시합니다.
 - 한 번에 하나만 실행되고, 서브에이전트가 다시 서브에이전트를 부를 수는 없습니다.
 - 권한 규칙과 "항상 허용"은 함께 쓰고, 물을 때는 제목 앞에 `[subagent explore]`가 붙습니다.
@@ -660,7 +660,7 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `calls.toolForced` | 없는 도구를 같은 이름으로 다시 불러서, 다음 답에서 맞는 도구를 부르게 강제함(`llm.forceToolOnNudge`) |
 | `answer.fromReasoning` | 답이나 도구 호출이 생각 안에만 있어서 거기서 꺼내 씀 |
 | `router.widened`, `router.hiddenCall` | 라우터가 도구를 더 보여 줌, 그중 모델이 숨긴 도구를 부른 경우 |
-| `subagent.explore`, `subagent.review`, `subagent.steps`, `subagent.unfinished`, `subagent.reportChars` | 서브에이전트를 부른 횟수(종류별), 그 단계 수의 합, 한도에 걸려 끝내지 못한 횟수, 보고 길이의 합 |
+| `subagent.explore`, `subagent.review`, `subagent.edit`, `subagent.steps`, `subagent.unfinished`, `subagent.reportChars` | 서브에이전트를 부른 횟수(종류별), 그 단계 수의 합, 한도에 걸려 끝내지 못한 횟수, 보고 길이의 합 |
 | `request.located` | 요청에 나온 코드 이름을 찾아 위치를 알려 줌 |
 | `review.asked`, `review.continued` | 끝내기 전에 바꾼 내용을 다시 보게 함, 그 결과 모델이 작업을 더 함 |
 | `context.pruned`, `context.summarized`, `context.dropped` | 오래된 도구 결과 비우기, 대화 요약, 오래된 턴 버리기 |
