@@ -4,6 +4,9 @@ using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
 using System.Threading;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using NexaCoder.Core.Agent;
 using NexaCoder.Core.Files;
 using NexaCoder.Core.Permissions;
@@ -16,6 +19,7 @@ namespace NexaCoder.Tools.CSharp
     {
         const int MaxPerName = 3;
         const int MaxTypes = 3;
+        const int MaxSetters = 6;
 
         /// <summary>A message quoted in a bug report is usually a string in the code.</summary>
         static readonly Regex Quoted = new("[\"“‘'`「](?<text>[^\"”’'`」\r\n]{4,120})[\"”’'`」]", RegexOptions.CultureInvariant);
@@ -104,6 +108,51 @@ namespace NexaCoder.Tools.CSharp
             var found = _sources.SelectMany(f => _index.Entries(f).Where(e => e.IsType && wanted.Contains(e.Name)).Select(e => (File: f, Entry: e))).ToLookup(x => x.Entry.Name, StringComparer.Ordinal);
             return names.Distinct(StringComparer.Ordinal).SelectMany(n => found[n].Take(MaxPerName)).Select(x => Member(x.File, x.Entry)).ToList();
         }
+
+        public IReadOnlyList<(string Name, CodeMember Member)> Setters(IReadOnlyList<string> names, Func<string, bool> isTest)
+        {
+            var result = new List<(string, CodeMember)>();
+            var code = _sources.Where(f => !isTest(_context.Display(f))).ToList();
+            var trees = new Dictionary<string, SyntaxNode>(PathUtil.Comparer);
+            foreach (var name in names.Distinct(StringComparer.Ordinal))
+            {
+                if (!code.Any(f => _index.Entries(f).Any(e => e.Name == name && e.Kind is "property" or "field"))) continue;
+                var found = new List<(CodeMember Member, bool Creates)>();
+                foreach (var file in code.Where(f => _index.Names(f).Contains(name)))
+                {
+                    if (!trees.TryGetValue(file, out var root)) trees[file] = root = CSharpStructure.Parse(Text(file)).GetRoot();
+                    foreach (var target in root.DescendantNodes().Select(Target).Where(t => t is not null && NameOf(t) == name))
+                    {
+                        int line = root.SyntaxTree.GetLineSpan(target!.Span).StartLinePosition.Line + 1;
+                        var member = _index.Entries(file).Where(e => !e.IsType && e.Line <= line && e.EndLine >= line).OrderBy(e => e.EndLine - e.Line).FirstOrDefault();
+                        if (member is not null) found.Add((Member(file, member), member.Kind == "ctor" || target.Parent?.Parent is InitializerExpressionSyntax));
+                    }
+                }
+
+                var members = (found.Any(f => !f.Creates) ? found.Where(f => !f.Creates) : found).Select(f => f.Member).Distinct().ToList();
+
+                // What is set everywhere shows no place to look at.
+                if (members.Count <= MaxSetters) result.AddRange(members.Select(m => (name, m)));
+            }
+
+            return result;
+        }
+
+        /// <summary>What an assignment, ++ or -- changes.</summary>
+        static SyntaxNode? Target(SyntaxNode node) => node switch
+        {
+            AssignmentExpressionSyntax a => a.Left,
+            PostfixUnaryExpressionSyntax p when p.IsKind(SyntaxKind.PostIncrementExpression) || p.IsKind(SyntaxKind.PostDecrementExpression) => p.Operand,
+            PrefixUnaryExpressionSyntax p when p.IsKind(SyntaxKind.PreIncrementExpression) || p.IsKind(SyntaxKind.PreDecrementExpression) => p.Operand,
+            _ => null,
+        };
+
+        static string? NameOf(SyntaxNode? target) => target switch
+        {
+            IdentifierNameSyntax n => n.Identifier.ValueText,
+            MemberAccessExpressionSyntax m => m.Name.Identifier.ValueText,
+            _ => null,
+        };
 
         public IReadOnlyList<TestClass> TestClasses(IReadOnlyList<CodeFile> files) =>
             files.Where(f => _index.Names(_context.ResolvePath(f.Path)).Any(RelatedTests.TestAttributes.Contains)).SelectMany(f => TestWriter.Classes(f.Path, Text(f.Path))).ToList();
