@@ -6,7 +6,10 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
+using NexaCoder.Core.Config;
 using NexaCoder.Core.Files;
+using NexaCoder.Core.Permissions;
+using NexaCoder.Core.Tools;
 using NexaCoder.Tools;
 using NexaCoder.Tools.CSharp;
 using Xunit;
@@ -49,6 +52,111 @@ namespace NexaCoder.Tests
     }
 }
 ";
+
+        static TempRepo RenameRepo()
+        {
+            var repo = new TempRepo();
+            repo.Write("App/App.csproj", SdkNet48);
+            repo.Write("App/Shapes.cs", @"using System;
+namespace App
+{
+    public interface IShape { double Area(); }
+    public abstract class Shape : IShape
+    {
+        /// <summary>See <see cref=""Area""/> and Area.</summary>
+        public abstract double Area();
+        public override string ToString() => nameof(Area) + Area();
+    }
+    public class Box : Shape
+    {
+        readonly double _side;
+        public Box(double side) { _side = side; }
+        public override double Area() => _side * _side;
+        public double Volume(int height = 1) { int Size = height; return Area() * Size; }
+    }
+    public class MarkAttribute : Attribute { }
+    [Mark] public class Field { public string Area() => ""Area""; }
+}
+");
+            repo.Write("Tests/Tests.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net48</TargetFramework></PropertyGroup><ItemGroup><ProjectReference Include=\"../App/App.csproj\" /></ItemGroup></Project>");
+            repo.Write("Tests/Use.cs", "using App;\nclass Use\n{\n    double A(IShape s) { return s.Area() + new Box(2).Area() + new Box(side: 3).Volume(height: 2); }\n    string B(Field f) { return f.Area(); }\n}\n");
+            return repo;
+        }
+
+        static Task<ToolResult> Rename(ToolContext context, object args) => new RenameSymbolTool(new SemanticWorkspace()).Run(context, args);
+
+        [Fact]
+        public async Task Renames_a_member_with_its_overrides_and_every_use()
+        {
+            using var repo = RenameRepo();
+            var context = repo.Context();
+            var result = await Rename(context, new { name = "Box.Area", new_name = "Surface" });
+            Assert.False(result.IsError, result.Output);
+            var app = repo.Read("App/Shapes.cs");
+            Assert.Contains("interface IShape { double Surface(); }", app);
+            Assert.Contains("cref=\"Surface\"/> and Area.", app);
+            Assert.Contains("public abstract double Surface();", app);
+            Assert.Contains("nameof(Surface) + Surface()", app);
+            Assert.Contains("override double Surface()", app);
+            Assert.Contains("return Surface() * Size", app);
+            Assert.Contains("class Field { public string Area() => \"Area\"; }", app);
+            Assert.Contains("s.Surface() + new Box(2).Surface()", repo.Read("Tests/Use.cs"));
+            Assert.Contains("f.Area()", repo.Read("Tests/Use.cs"));
+            Assert.Contains("compile in memory without new errors", result.Output);
+            Assert.Contains("App/Shapes.cs:7: /// <summary>", result.Output); // the comment
+            Assert.Equal(2, context.Backups.Count);
+        }
+
+        [Fact]
+        public async Task Renames_types_with_constructors_attributes_and_parameters()
+        {
+            using var repo = RenameRepo();
+            var context = repo.Context();
+            Assert.False((await Rename(context, new { name = "Box", new_name = "Cube" })).IsError);
+            Assert.False((await Rename(context, new { name = "MarkAttribute", new_name = "TagAttribute" })).IsError);
+            Assert.False((await Rename(context, new { path = "App/Shapes.cs", line = 16, name = "height", new_name = "tall" })).IsError);
+            var app = repo.Read("App/Shapes.cs");
+            Assert.Contains("class Cube : Shape", app);
+            Assert.Contains("public Cube(double side)", app);
+            Assert.Contains("class TagAttribute : Attribute", app);
+            Assert.Contains("[Tag] public class Field", app);
+            Assert.Contains("Volume(int tall = 1) { int Size = tall;", app);
+            Assert.Contains("new Cube(side: 3).Volume(tall: 2)", repo.Read("Tests/Use.cs"));
+        }
+
+        [Theory]
+        [InlineData("Shape.ToString", "Text", "declared in a library")]
+        [InlineData("Box.Area", "Volume", "already a method")]
+        [InlineData("Box._side", "Size", null)] // the local Size is in another method
+        [InlineData("Box.Area", "Size", "already means the local")]
+        [InlineData("Box", "class", "not a valid C# name")]
+        [InlineData("Nothing", "X", "Nothing")]
+        public async Task A_rename_that_would_change_what_the_code_does_changes_nothing(string name, string newName, string? problem)
+        {
+            using var repo = RenameRepo();
+            var before = repo.Read("App/Shapes.cs");
+            var result = await Rename(repo.Context(), new { name, new_name = newName });
+            Assert.Equal(problem is not null, result.IsError);
+            if (problem is null) return;
+            Assert.Contains(problem, result.Output);
+            Assert.Equal(before, repo.Read("App/Shapes.cs"));
+        }
+
+        [Fact]
+        public async Task A_rename_asks_once_and_a_protected_file_stops_it()
+        {
+            using var repo = RenameRepo();
+            var no = new FixedApproval(ApprovalAnswer.No);
+            Assert.True((await Rename(repo.Context(false, no), new { name = "Box", new_name = "Cube" })).IsError);
+            Assert.Single(no.Requests);
+            Assert.Contains("+", no.Requests[0].Preview);
+
+            var config = new NexaConfig();
+            config.Permissions.Add(new PermissionRule("edit", "Tests/**", PermissionEffect.Deny));
+            var result = await Rename(repo.Context(true, null, config), new { name = "Box", new_name = "Cube" });
+            Assert.Contains("blocked by a permission rule", result.Output);
+            Assert.Contains("class Box", repo.Read("App/Shapes.cs"));
+        }
 
         [Fact]
         public async Task Finds_the_test_classes_of_changed_code()

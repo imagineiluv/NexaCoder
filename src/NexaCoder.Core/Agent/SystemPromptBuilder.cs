@@ -26,7 +26,7 @@ namespace NexaCoder.Core.Agent
 - Before each tool call, decide what you need to learn or change; after it, check that the result is what you expected before moving on.
 - For a task with three or more steps, first write the steps with todo_write, then keep the list current as you work (one item in_progress at a time).
 - Investigate before changing anything: use find_symbol, outline, grep and glob to locate code, then read only the ranges you need.
-- Before renaming a C# member or type or changing its signature, call find_references and update every place it lists. It uses the compiler, so it tells overloads and same-named members apart, which grep cannot.
+- To rename a C# member or type use rename_symbol: it changes every use at once. Before changing a signature, call find_references and update every place it lists. It uses the compiler, so it tells overloads and same-named members apart, which grep cannot.
 - Never guess file contents or how the code is organized: look it up with the tools. Base every edit on text you have just read.
 - Keep changes minimal and consistent with the surrounding code style, naming and formatting.
 - To rewrite a whole C# method, property, constructor or type, use replace_symbol. For smaller changes use edit with an old_string copied exactly from read output, without the line-number prefix.
@@ -46,7 +46,7 @@ namespace NexaCoder.Core.Agent
 1. Keep working until the request is completely done. A reply without a tool call ends your work, so when you say you will do something, make the tool call in the same reply.
 2. Look before you change: find code with find_symbol or grep, then read it. Never guess what a file contains.
 3. For a small change use edit, with old_string copied exactly from read output, without the line-number prefix. To rewrite a whole C# method or type use replace_symbol. Never leave code out with a comment such as ""// ... existing code ..."".
-4. Before renaming a C# member or changing its signature, call find_references and update every place it lists.
+4. To rename a C# member or type use rename_symbol. Before changing a signature, call find_references and update every place it lists.
 5. Change only what the request needs, in the style of the surrounding code.
 6. After changing code, call build and fix the errors your change caused. If the task touches tested code, run test with filter ""related"".
 7. If a tool returns ERROR, read the message and change your call. Do not repeat the same call.
