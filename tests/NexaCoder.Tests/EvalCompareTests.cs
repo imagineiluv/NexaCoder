@@ -133,6 +133,73 @@ namespace NexaCoder.Tests
             Assert.DoesNotContain("Score of each round", EvalCompare.Render(Report("m", ("a", new[] { true }, 0)), one));
         }
 
+        sealed class RefusingLlm : ILlmClient
+        {
+            readonly int _status;
+            public RefusingLlm(int status) => _status = status;
+            public int Calls { get; private set; }
+
+            public Task<ChatResponse> CompleteAsync(ChatRequest request, IStreamObserver? observer, CancellationToken cancellationToken)
+            {
+                Calls++;
+                throw new LlmException($"HTTP {_status}: no", _status);
+            }
+        }
+
+        [Theory]
+        [InlineData(401, true)]
+        [InlineData(402, true)]
+        [InlineData(403, true)]
+        [InlineData(400, false)]
+        [InlineData(404, false)]
+        public async Task A_server_that_takes_no_more_requests_is_told_from_other_errors(int status, bool refused)
+        {
+            using var repo = new TempRepo();
+            var config = new NexaConfig();
+            var llm = new RefusingLlm(status);
+            var agent = new CodingAgent(llm, new ToolRegistry().Add(new ReadTool()), repo.Context(config: config), new SystemPromptBuilder(repo.Root, config, ""));
+
+            var run = await agent.RunAsync("go", new NullAgentObserver(), CancellationToken.None);
+
+            Assert.Equal(AgentStopReason.Error, run.Reason);
+            Assert.Equal(refused, run.Refused);
+            Assert.Equal(1, llm.Calls);
+        }
+
+        [Fact]
+        public void Runs_that_the_server_cut_off_do_not_count()
+        {
+            var pass = new EvalRunner.RunResult { Pass = true, Stop = "Completed" };
+            var fail = new EvalRunner.RunResult { Pass = false, Stop = "Completed" };
+            var tasks = new[] { "a", "b", "c" }.Select(n => new EvalRunner.TaskResult(n, "bugfix"));
+
+            var results = EvalRunner.Collect(tasks, new[] { pass, fail, pass, null, null, null }, 2);
+
+            Assert.Equal(new[] { "a", "b" }, results.Select(r => r.Name));
+            Assert.Equal(new[] { 2, 1 }, results.Select(r => r.Runs.Count));
+            var (score, categories) = EvalRunner.Score(results);
+            Assert.Equal(75, score);
+
+            var report = EvalRunner.BuildReport(new NexaConfig(), 2, results, score, categories, stopped: "HTTP 402: no credit", missingRuns: 3);
+            Assert.Equal("HTTP 402: no credit", report["stopped"]!.ToString());
+            var whole = Report("m", ("a", new[] { true, true }, 0), ("b", new[] { true, true }, 0), ("c", new[] { true, true }, 0));
+            var text = EvalCompare.Render(whole, report);
+            Assert.Contains("stopped early, 3 runs missing)", text);
+            Assert.Contains("over the 2 tasks in both reports", text);
+            Assert.Matches(@"c +100% +-", text);
+            Assert.DoesNotContain("stopped early", EvalCompare.Render(whole, whole));
+        }
+
+        [Fact]
+        public void The_first_reason_to_stop_is_kept()
+        {
+            var stop = new EvalRunner.EvalStop();
+            Assert.Null(stop.Reason);
+            stop.Set("first");
+            stop.Set("second");
+            Assert.Equal("first", stop.Reason);
+        }
+
         [Fact]
         public async Task Jobs_run_at_the_same_time_and_keep_their_order()
         {

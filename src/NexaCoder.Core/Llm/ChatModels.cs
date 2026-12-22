@@ -179,6 +179,9 @@ namespace NexaCoder.Core.Llm
         /// <summary>Connection failures, timeouts, 5xx and 429 are worth retrying.</summary>
         public bool IsTransient => StatusCode is null or >= 500 or 429;
 
+        /// <summary>No credit left, or not let in: the next request gets the same answer.</summary>
+        public bool IsRefusal => StatusCode is 401 or 402 or 403;
+
         public bool IsContextOverflow => StatusCode is 400 or 413 && OverflowPattern.IsMatch(Message);
     }
 

@@ -26,6 +26,19 @@ namespace NexaCoder.Cli
     /// </summary>
     internal static class EvalRunner
     {
+        /// <summary>Exit code when the server took no more requests: the report has the runs that ended before.</summary>
+        internal const int StoppedEarly = 3;
+
+        /// <summary>Why no more runs start; shared by the runs of one eval.</summary>
+        internal sealed class EvalStop
+        {
+            volatile string? _reason;
+
+            public string? Reason => _reason;
+
+            public void Set(string reason) => _reason ??= reason;
+        }
+
         public static async Task<int> RunAsync(CliOptions options)
         {
             if (options.Compare) return EvalCompare.Run(options);
@@ -52,21 +65,34 @@ namespace NexaCoder.Cli
             Console.WriteLine($"Tasks {tasks.Count} from {tasksDir}" + (options.Repeat > 1 ? $", {options.Repeat} runs each" : "") + (options.Jobs > 1 ? $", {options.Jobs} at a time" : "") + (asGoals ? $", as goals of up to {config.Agent.Goal.MaxRounds} rounds" + (config.Agent.Goal.Attempts > 1 ? $" and {config.Agent.Goal.Attempts} attempts" : "") : "") + "\n");
             if (!await PreflightAsync(config, tasks)) return 2;
 
+            var stop = new EvalStop();
             var runs = await EvalJobs.RunAsync(
-                tasks.SelectMany(task => Enumerable.Range(1, options.Repeat).Select(i => (Func<Task<RunResult>>)(() => RunOnceAsync(task, config, i, options.Repeat, options.Jobs > 1, asGoals, ResultsDir(tasksDir))))).ToList(),
+                tasks.SelectMany(task => Enumerable.Range(1, options.Repeat).Select(i => (Func<Task<RunResult?>>)(() => RunOnceAsync(task, config, i, options.Repeat, options.Jobs > 1, asGoals, ResultsDir(tasksDir), stop)))).ToList(),
                 options.Jobs);
-            var results = tasks.Select((task, t) =>
+            var results = Collect(tasks.Select(t => new TaskResult(t)), runs, options.Repeat);
+            int missing = runs.Count(r => r is null);
+            if (stop.Reason is { } reason)
             {
-                var result = new TaskResult(task);
-                result.Runs.AddRange(runs.Skip(t * options.Repeat).Take(options.Repeat));
-                return result;
-            }).ToList();
+                Console.ForegroundColor = ConsoleColor.Red;
+                Console.WriteLine("Stopped early: the server takes no more requests. " + reason);
+                Console.ResetColor();
+                Console.WriteLine($"  {runs.Length - missing} of {runs.Length} runs ended before that and count. The others are left out: they say nothing about the model.\n");
+                if (results.Count == 0) return StoppedEarly;
+            }
 
             var (score, categories) = Score(results);
             PrintSummary(results, score, categories);
-            WriteReport(tasksDir, config, options.Repeat, options.Jobs, asGoals ? config.Agent.Goal.MaxRounds : 0, results, score, categories);
-            return results.All(r => r.Passed == r.Runs.Count) ? 0 : 1;
+            WriteReport(tasksDir, BuildReport(config, options.Repeat, results, score, categories, options.Jobs, asGoals ? config.Agent.Goal.MaxRounds : 0, stop.Reason, missing));
+            return stop.Reason is not null ? StoppedEarly : results.All(r => r.Passed == r.Runs.Count) ? 0 : 1;
         }
+
+        /// <summary>The runs by task, in the order they were started. A run that was cut off (null) does not count, nor a task without any.</summary>
+        internal static List<TaskResult> Collect(IEnumerable<TaskResult> tasks, IReadOnlyList<RunResult?> runs, int repeat) =>
+            tasks.Select((task, t) =>
+            {
+                task.Runs.AddRange(runs.Skip(t * repeat).Take(repeat).OfType<RunResult>());
+                return task;
+            }).Where(t => t.Runs.Count > 0).ToList();
 
         /// <summary>The tasks folder: the argument, else evals/tasks in the repository, else evals/tasks next to nexacoder.exe.</summary>
         static string FindTasksDir(CliOptions options, string root)
@@ -86,12 +112,14 @@ namespace NexaCoder.Cli
                    ?? throw new ArgumentException("No evaluation tasks found. Looked in:\n  " + string.Join("\n  ", candidates));
         }
 
-        static async Task<RunResult> RunOnceAsync(EvalTask task, NexaConfig config, int run, int repeat, bool parallel, bool asGoal, string resultsDir)
+        /// <summary>One run; null when the server took no more requests, before it or during it.</summary>
+        static async Task<RunResult?> RunOnceAsync(EvalTask task, NexaConfig config, int run, int repeat, bool parallel, bool asGoal, string resultsDir, EvalStop stop)
         {
+            if (stop.Reason is not null) return null;
             var output = new EvalOutput(hold: parallel);
             try
             {
-                return await RunOnceAsync(task, config, run, repeat, output, asGoal, resultsDir);
+                return await RunOnceAsync(task, config, run, repeat, output, asGoal, resultsDir, stop);
             }
             finally
             {
@@ -99,7 +127,7 @@ namespace NexaCoder.Cli
             }
         }
 
-        static async Task<RunResult> RunOnceAsync(EvalTask task, NexaConfig config, int run, int repeat, EvalOutput output, bool asGoal, string resultsDir)
+        static async Task<RunResult?> RunOnceAsync(EvalTask task, NexaConfig config, int run, int repeat, EvalOutput output, bool asGoal, string resultsDir, EvalStop stop)
         {
             GoalState? goal = null;
             var work = NewWorkDir(task.Name + (repeat > 1 ? $"-{run}" : ""));
@@ -129,7 +157,7 @@ namespace NexaCoder.Cli
                     var runner = new GoalRunner(app.Agent, taskConfig.Agent.Goal);
                     goal = await runner.StartAsync(new GoalSpec(task.Prompt, task.GoalChecks.Select(GoalChecks.Parse)), observer, timeout.Token);
                     var last = runner.LastRun ?? new AgentRunResult("", 0, AgentStopReason.Cancelled);
-                    agent = new AgentRunResult(last.FinalText, goal.Rounds.Sum(r => r.Steps), last.Reason);
+                    agent = last with { Steps = goal.Rounds.Sum(r => r.Steps) };
                 }
                 else
                 {
@@ -145,6 +173,15 @@ namespace NexaCoder.Cli
             }
 
             var agentSeconds = sw.Elapsed.TotalSeconds;
+            if (agent.Refused)
+            {
+                stop.Set(FirstLine(agent.FinalText));
+                output.Write("   CUT OFF", ConsoleColor.Yellow);
+                output.Line($"  {agent.Steps} steps, {agentSeconds:0}s, {Tokens(promptTokens + completionTokens)} tokens. The server takes no more requests, so this run does not count.");
+                output.Line($"   workdir: {work}\n");
+                return null;
+            }
+
             var changed = EvalGrader.Changes(before, EvalGrader.Snapshot(work));
             var failures = new List<string>();
             if (goal is not null && agent.Reason is not AgentStopReason.Cancelled and not AgentStopReason.Error)
@@ -395,7 +432,7 @@ namespace NexaCoder.Cli
             };
         }
 
-        internal static JsonObject BuildReport(NexaConfig config, int repeat, IReadOnlyList<TaskResult> results, double score, SortedDictionary<string, double> categories, int jobs = 1, int goalRounds = 0) =>
+        internal static JsonObject BuildReport(NexaConfig config, int repeat, IReadOnlyList<TaskResult> results, double score, SortedDictionary<string, double> categories, int jobs = 1, int goalRounds = 0, string? stopped = null, int missingRuns = 0) =>
             new JsonObject
             {
                 ["time"] = DateTimeOffset.Now.ToString("O"),
@@ -420,6 +457,8 @@ namespace NexaCoder.Cli
                 ["repeat"] = repeat,
                 ["jobs"] = jobs,
                 ["goalRounds"] = goalRounds,
+                ["stopped"] = stopped ?? "",
+                ["missingRuns"] = missingRuns,
                 ["goalAttempts"] = goalRounds > 0 ? Math.Max(1, config.Agent.Goal.Attempts) : 0,
                 ["score"] = Round(score),
                 ["scoreByRun"] = new JsonArray(ScoreByRun(results).Select(s => (JsonNode?)JsonValue.Create(Round(s))).ToArray()),
@@ -456,9 +495,8 @@ namespace NexaCoder.Cli
                 }).ToArray()),
             };
 
-        static void WriteReport(string tasksDir, NexaConfig config, int repeat, int jobs, int goalRounds, IReadOnlyList<TaskResult> results, double score, SortedDictionary<string, double> categories)
+        static void WriteReport(string tasksDir, JsonObject report)
         {
-            var report = BuildReport(config, repeat, results, score, categories, jobs, goalRounds);
             var text = report.ToJsonString(new JsonSerializerOptions { WriteIndented = true, Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
             var name = $"{DateTime.Now:yyyyMMdd-HHmmss}.json";
             foreach (var dir in new[] { ResultsDir(tasksDir), Path.Combine(Path.GetTempPath(), "nexacoder-eval", "results") })
