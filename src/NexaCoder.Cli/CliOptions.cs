@@ -35,6 +35,12 @@ namespace NexaCoder.Cli
         /// <summary>eval: compare the two reports given as arguments instead of running tasks.</summary>
         public bool Compare { get; private set; }
 
+        /// <summary>run: go on over several requests until every --check passes.</summary>
+        public bool Goal { get; private set; }
+
+        /// <summary>run --goal: the checks (see GoalChecks).</summary>
+        public List<string> Checks { get; } = new();
+
         /// <summary>-c: continue the most recently used session.</summary>
         public bool Continue { get; private set; }
 
@@ -64,6 +70,8 @@ namespace NexaCoder.Cli
                     case "--filter": o.Filter = Next(); break;
                     case "--repeat": o.Repeat = int.TryParse(Next(), out var r) && r > 0 ? r : throw new ArgumentException("--repeat needs a positive number."); break;
                     case "--jobs": o.Jobs = int.TryParse(Next(), out var j) && j > 0 ? j : throw new ArgumentException("--jobs needs a positive number."); break;
+                    case "--goal": o.Goal = true; break;
+                    case "--check": o.Checks.Add(Next()); break;
                     case "--check-tasks": o.CheckTasks = true; break;
                     case "--compare": o.Compare = true; break;
                     case "--continue" or "-c": o.Continue = true; break;
@@ -124,9 +132,11 @@ Options:
       --jobs <n>         eval: n runs at the same time, for a server that handles requests in parallel (vLLM)
       --check-tasks      eval: check the tasks without a model (unsolved must fail, solution/ must pass)
       --compare          eval --compare <a.json> <b.json>: compare two reports (pass rate, tokens, failure counters)
+      --goal             run: go on until every --check passes, at most agent.goal.maxRounds requests (exit code 0 when they pass)
+      --check <check>    run --goal: build | test | ""test <filter>"" | ""run <command>"" | ""file <path> has <regex>"" (repeatable)
       --test             check: run the tests instead of only building
 
-In a session: /help /plan /build /undo /redo /changes /diff /compact /new /sessions /resume /status /mcp /tools /exit
+In a session: /help /plan /build /undo /redo /changes /diff /compact /new /sessions /resume /status /mcp /tools /goal /exit
 Environment: NEXACODER_BASE_URL, NEXACODER_MODEL, NEXACODER_API_KEY, NEXACODER_CONTEXT_WINDOW";
     }
 }

@@ -8,6 +8,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using NexaCoder.Core.Agent;
+using NexaCoder.Core.Agent.Goals;
 using NexaCoder.Core.Config;
 using NexaCoder.Core.Llm;
 using NexaCoder.Core.Permissions;
@@ -120,6 +121,10 @@ namespace NexaCoder.Cli
             if (prompt.Length == 0) throw new ArgumentException("run needs a task, e.g. nexacoder run \"add null checks to OrderService\"");
             if (prompt.Equals("/init", StringComparison.OrdinalIgnoreCase)) prompt = ProjectInstructions.InitRequest;
 
+            if (options.Checks.Count > 0 && !options.Goal) throw new ArgumentException("--check goes with --goal.");
+            if (options.Goal && options.Plan) throw new ArgumentException("--goal changes files: it does not go with --plan.");
+            var goal = options.Goal ? GoalSpec.Create(prompt, options.Checks.Select(GoalChecks.Parse).ToList()) : null;
+
             var root = CliHost.ResolveRoot(options);
             var config = CliHost.LoadConfig(options, root);
             var resumeId = CliHost.ResumeId(options, root);
@@ -134,6 +139,15 @@ namespace NexaCoder.Cli
                 e.Cancel = true;
                 cts.Cancel();
             };
+
+            if (goal is not null)
+            {
+                var state = await new GoalRunner(app.Agent, config.Agent.Goal).StartAsync(goal, ui, cts.Token);
+                ui.EnsureNewLine();
+                PrintGoal(ui, state);
+                ui.WriteLine($"[session {app.Agent.Session.Id} (continue with -c)]", ConsoleColor.DarkGray);
+                return state.Status == GoalStatus.Done ? 0 : 1;
+            }
 
             var result = await app.Agent.RunAsync(prompt, ui, cts.Token);
             ui.EnsureNewLine();
@@ -444,6 +458,9 @@ namespace NexaCoder.Cli
                 case "/tools":
                     ui.WriteLine(app.Agent.RunToolsCommand(argument), ConsoleColor.DarkGray);
                     break;
+                case "/goal":
+                    await RunGoalAsync(app, ui, argument, cancellationToken);
+                    break;
                 case "/web":
                     app.Config.Web.Enabled = argument.Trim().ToLowerInvariant() switch
                     {
@@ -491,6 +508,8 @@ namespace NexaCoder.Cli
                         "/status        session, mode, context use, files\n" +
                         "/mcp           MCP servers and their tools\n" +
                         "/tools         which tools the last request got; /tools all (or ask, change, run, research) chooses for the next one\n" +
+                        "/goal <what> --check <check> ...  go on until every check passes (build; test [filter]; run <command>; file <path> has <regex>)\n" +
+                        "/goal          how far it came; /goal resume goes on, /goal undo takes back all its rounds, /goal clear forgets it\n" +
                         "/permissions   what runs without asking; /permissions <action> <allow|ask|deny> changes it\n" +
                         "/web [on|off]  let the agent fetch web pages and search (web.search); off by default\n" +
                         "/exit          quit (the session stays saved: nexacoder -c continues it)",
@@ -682,6 +701,71 @@ namespace NexaCoder.Cli
             foreach (var failure in outcome.Failed) ui.WriteLine("  could not put back " + failure, ConsoleColor.Red);
             var done = outcome.Changed.Count == 0 ? "Done" : $"{(redo ? "Re-applied" : "Restored")} {Count(outcome.Changed.Count, "file")}";
             ui.WriteLine(done + (redo ? "." : ". /redo puts it back."), ConsoleColor.Yellow);
+            app.Agent.Checkpoint(ui);
+        }
+
+        static async Task RunGoalAsync(AppHost app, ConsoleUi ui, string argument, CancellationToken cancellationToken)
+        {
+            var session = app.Agent.Session;
+            var runner = new GoalRunner(app.Agent, app.Config.Agent.Goal);
+            try
+            {
+                switch (argument.ToLowerInvariant())
+                {
+                    case "":
+                        ui.WriteLine(session.Goal?.Describe() ?? "No goal. Start one: /goal Add cancel to OrderService --check build --check \"test OrderTests\"\n" + GoalChecks.Help, ConsoleColor.DarkGray);
+                        return;
+                    case "clear":
+                        session.Goal = null;
+                        app.Agent.Checkpoint(ui);
+                        ui.WriteLine("The goal is forgotten; its changes stay.", ConsoleColor.Yellow);
+                        return;
+                    case "undo":
+                        UndoGoal(app, ui);
+                        return;
+                    case "resume":
+                        PrintGoal(ui, await runner.ResumeAsync(ui, cancellationToken));
+                        return;
+                    default:
+                        PrintGoal(ui, await runner.StartAsync(GoalSpec.Parse(argument), ui, cancellationToken));
+                        return;
+                }
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+            {
+                ui.WriteLine(ex.Message, ConsoleColor.Yellow);
+            }
+        }
+
+        static void PrintGoal(ConsoleUi ui, GoalState state)
+        {
+            ui.EnsureNewLine();
+            ui.WriteLine(state.Describe(), state.Status == GoalStatus.Done ? ConsoleColor.Green : ConsoleColor.Yellow);
+        }
+
+        static void UndoGoal(AppHost app, ConsoleUi ui)
+        {
+            var undo = app.Agent.Undo;
+            if (app.Agent.Session.Goal is not { } goal || undo.PlanUndo() is not { } newest || newest.Turn < goal.StartTurn)
+            {
+                ui.WriteLine("No goal to undo.", ConsoleColor.Yellow);
+                return;
+            }
+
+            int lastRound = goal.Rounds.Count == 0 ? goal.StartTurn : goal.Rounds[goal.Rounds.Count - 1].Turn;
+            var conflicts = undo.ConflictsSince(goal.StartTurn);
+            if (newest.Turn > lastRound) ui.WriteLine("  Requests after the goal are taken back too.", ConsoleColor.Yellow);
+            foreach (var file in conflicts) ui.WriteLine($"  {app.Context.Display(file)} changed after NexaCoder wrote it: those changes will be lost", ConsoleColor.Red);
+            if ((conflicts.Count > 0 || newest.Turn > lastRound) && !ui.Confirm("Undo anyway?"))
+            {
+                ui.WriteLine("Nothing changed.", ConsoleColor.Yellow);
+                return;
+            }
+
+            var outcome = undo.UndoSince(goal.StartTurn);
+            foreach (var failure in outcome.Failed) ui.WriteLine("  could not put back " + failure, ConsoleColor.Red);
+            if (outcome.Failed.Count == 0) app.Agent.Session.Goal = null;
+            ui.WriteLine($"Restored {Count(outcome.Changed.Count, "file")}. /redo puts back one round at a time. What commands did is not undone.", ConsoleColor.Yellow);
             app.Agent.Checkpoint(ui);
         }
 

@@ -123,6 +123,7 @@ nexacoder help            # 전체 도움말
 | `-c`, `--continue` / `-s`, `--session <id>` | 최근 세션 / 지정한 세션 이어하기 |
 | `--plan` | 계획 모드(읽기 전용)로 시작 |
 | `-y`, `--yes` | 수정과 명령을 묻지 않고 실행 (거부 규칙은 그대로) |
+| `--goal`, `--check <조건>` | `run`에서 조건이 모두 맞을 때까지 이어 감. 맞으면 종료 코드 0 ([목표 모드](#목표-모드-goal)) |
 | `--max-steps <n>` | 한 요청에서 모델을 부르는 최대 횟수 |
 
 서버 주소와 모델은 환경 변수 `NEXACODER_BASE_URL`, `NEXACODER_MODEL`, `NEXACODER_API_KEY`, `NEXACODER_CONTEXT_WINDOW`로도 줄 수 있습니다.
@@ -220,6 +221,7 @@ Visual Studio에서는 **테스트 > 테스트 탐색기**에서 실행하고 �
 | `/status` | 세션, 모드, 컨텍스트 사용량, 저장 파일 위치 |
 | `/mcp` | MCP 서버 상태와 도구 목록 |
 | `/tools` | 마지막 요청에 보낸 도구와 보내지 않은 도구. `/tools all`이나 `/tools ask`(`change`, `run`, `research`, 묶음 이름)는 다음 요청 하나의 도구를 직접 고르고, `/tools auto`는 되돌림 |
+| `/goal <목표> --check <조건>` | 조건이 모두 맞을 때까지 요청을 이어 감 ([목표 모드](#목표-모드-goal)) |
 | `/exit` | 종료 |
 
 데스크톱 앱에는 `/auto`, `/model`, `/editor`, `/open`, `/settings`, `/reload`가 더 있습니다([데스크톱 앱](#데스크톱-앱)).
@@ -595,6 +597,25 @@ MSBuildWorkspace(Roslyn의 MSBuild 연동)는 쓰지 않았습니다. 별도 빌
 - 도구만 지원합니다. 리소스, 프롬프트, 샘플링, elicitation은 지원하지 않습니다.
 - 예전 HTTP+SSE 전송(GET `/sse`로 연결하는 2024-11-05 방식)과 OAuth 로그인은 지원하지 않습니다. 토큰은 `headers`로 넘기세요.
 - MCP 도구가 바꾼 파일이나 외부 상태는 `/undo`로 되돌리지 못합니다.
+
+## 목표 모드 (goal)
+한 요청으로 끝내지 않고, 정해 둔 조건이 모두 맞을 때까지 요청을 이어 갑니다. 끝났는지는 모델이 아니라 NexaCoder가 조건을 직접 돌려서 정합니다.
+```powershell
+nexacoder run --goal --check build --check "test OrderTests" "OrderService에 주문 취소를 추가해 줘"
+```
+대화에서는 `/goal OrderService에 주문 취소를 추가해 줘 --check build --check "test OrderTests"`입니다.
+
+| 조건 | 맞는 때 |
+|---|---|
+| `build` | 빌드가 됨 |
+| `test`, `test <필터>` | 테스트가 하나 이상 돌고 모두 통과 |
+| `run <명령>` | 종료 코드가 0 (`run_command`와 같은 권한 확인) |
+| `file <경로>`, `file <경로> has <정규식>`, `file <경로> lacks <정규식>` | 파일이 있음, 내용에 있음, 내용에 없음 |
+
+- 라운드 하나가 요청 하나입니다. 끝날 때마다 조건을 돌리고, 실패한 내용을 다음 라운드의 요청으로 보냅니다.
+- 멈추는 때: 조건이 모두 맞음, 한도(`agent.goal`: 5라운드, 150단계, 60분), 파일 변경 없이 같은 실패가 2라운드 이어짐, 모델이 `BLOCKED:`로 사용자 도움을 청함, 조건을 돌릴 수 없음(권한 거절 등), Ctrl+C.
+- `/goal`은 라운드별 결과를 보여 주고, `/goal resume`은 새 한도로 이어 갑니다(`nexacoder -c`로 다시 연 세션에서도). `/undo`는 라운드 하나, `/goal undo`는 목표 전체를 되돌립니다. `/goal clear`는 목표만 지웁니다.
+- 권한은 넓어지지 않습니다. 계획 모드에서는 시작하지 않습니다.
 
 ## 서브에이전트 (선택)
 파일을 여러 개 뒤지는 조사나 바꾼 내용의 검토를 모델이 `subagent` 도구로 다른 에이전트에게 맡깁니다. 서브에이전트는 자기 대화에서 일하고 짧은 보고(`path:line` 포함)만 돌려주므로, 읽은 파일이 원래 대화의 컨텍스트를 채우지 않습니다. 기본은 꺼짐입니다.

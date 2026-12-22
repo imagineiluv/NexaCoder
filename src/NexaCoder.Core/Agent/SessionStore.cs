@@ -83,6 +83,7 @@ namespace NexaCoder.Core.Agent
                     ? new JsonArray(session.Todos.Items.Select(i => (JsonNode)new JsonObject { ["content"] = i.Content, ["status"] = i.Status }).ToArray())
                     : null,
                 ["todosTurn"] = session.Todos.Turn,
+                ["goal"] = session.Goal?.ToJson(),
                 ["messages"] = messages,
                 ["undo"] = undo,
             };
@@ -111,6 +112,7 @@ namespace NexaCoder.Core.Agent
                     Summaries = (int?)o["summaries"] ?? 0,
                     Turns = (int?)o["turns"] ?? 0,
                     EstimateScale = (double?)o["estimateScale"] ?? 1.0,
+                    Goal = Goals.GoalState.FromJson(o["goal"]),
                 };
                 session.RestoreTotals((long?)o["promptTokens"] ?? 0, (long?)o["completionTokens"] ?? 0);
                 if (o["todos"] is JsonArray todos)

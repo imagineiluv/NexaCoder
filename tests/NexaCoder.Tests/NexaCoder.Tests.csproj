@@ -94,6 +94,7 @@
     <Compile Include="TextCopyTests.cs" />
     <Compile Include="ToolCallFixerTests.cs" />
     <Compile Include="SubagentTests.cs" />
+    <Compile Include="GoalTests.cs" />
     <Compile Include="ToolRouterTests.cs" />
     <Compile Include="UndoTests.cs" />
     <Compile Include="WebTests.cs" />

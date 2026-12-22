@@ -69,6 +69,14 @@ namespace NexaCoder.Core.Agent
 
         public ToolRegistry Tools => _tools;
 
+        internal ToolContext Context => _context;
+
+        /// <summary>Fewer steps than agent.maxSteps for the next requests: what is left of a goal's total.</summary>
+        internal int? StepLimit { get; set; }
+
+        /// <summary>The next request keeps the tools of the last one, unless the user chose others: it goes on with the same work.</summary>
+        internal void KeepTools() => _chosenTools ??= Session.LastRoute;
+
         readonly ToolRouter _router;
         RouteState _route;
         RouteState? _chosenTools;
@@ -198,7 +206,7 @@ namespace NexaCoder.Core.Agent
             ChatMessage? review = null;
             string reviewedAnswer = "";
             var answer = new StringBuilder();
-            int maxSteps = Math.Max(1, _childSteps ?? Config.Agent.MaxSteps);
+            int maxSteps = Math.Max(1, _childSteps ?? Math.Min(StepLimit ?? int.MaxValue, Config.Agent.MaxSteps));
 
             for (int step = 1; step <= maxSteps; step++)
             {

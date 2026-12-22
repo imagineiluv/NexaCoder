@@ -88,6 +88,9 @@ namespace NexaCoder.Core.Agent
         /// <summary>Actual/estimated prompt token ratio, learned from server usage reports.</summary>
         public double EstimateScale { get; set; } = 1.0;
 
+        /// <summary>The goal of /goal, running or ended; saved with the session. Null: none was set.</summary>
+        public Goals.GoalState? Goal { get; set; }
+
         /// <summary>The plan the model keeps with todo_write; saved with the session while items are open.</summary>
         public TodoList Todos { get; } = new();
 

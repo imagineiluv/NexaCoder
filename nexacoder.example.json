@@ -65,6 +65,8 @@
     },
     // The subagent tool: the model hands a wide search or a review to a second agent, which returns a short report, so what it
     // read does not fill this conversation. Compare with 'nexacoder eval' before you turn it on.
+    // Limits of /goal and "run --goal"; "/goal resume" starts new ones. One round is one request (agent.maxSteps still applies).
+    "goal": { "maxRounds": 5, "maxTotalSteps": 150, "maxMinutes": 60, "noProgressRounds": 2 },
     "subagent": {
       "enabled": false,
       "kinds": ["explore", "review"], // explore: search and read; review: also build and test; "edit" (not on by default): also change files. Models of 14B or less only get explore

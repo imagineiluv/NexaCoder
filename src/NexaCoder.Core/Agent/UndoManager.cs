@@ -316,6 +316,31 @@ namespace NexaCoder.Core.Agent
         /// <summary>The files one request changed, compared with before that request.</summary>
         public IReadOnlyList<ChangedFile> ChangedFiles(int turn) => ChangedFile.In(_context.Backups, turn);
 
+        /// <summary>Files that someone changed after the last of the requests from <paramref name="turn"/> on: undoing them loses that.</summary>
+        public IReadOnlyList<string> ConflictsSince(int turn) =>
+            _context.Backups.Changes.Where(c => c.Turn >= turn).GroupBy(c => c.Target, PathUtil.Comparer).Select(g => g.Last())
+                .Where(c => c.AfterHash is not null && BackupStore.Differs(c.Target, c.AfterHash)).Select(c => c.Target).ToList();
+
+        /// <summary>Takes back every request from <paramref name="turn"/> on, newest first; /redo puts them back one by one.</summary>
+        public UndoOutcome UndoSince(int turn)
+        {
+            var changed = new List<string>();
+            var failed = new List<string>();
+            int last = int.MaxValue;
+            while (PlanUndo() is { } plan && plan.Turn >= turn && plan.Turn < last)
+            {
+                last = plan.Turn;
+                var outcome = Undo(plan);
+                changed.AddRange(outcome.Changed);
+                failed.AddRange(outcome.Failed);
+
+                // An older version of that file must not be put under the newer one that could not be replaced.
+                if (outcome.Failed.Count > 0) break;
+            }
+
+            return new UndoOutcome(changed.Distinct(PathUtil.Comparer).ToList(), failed);
+        }
+
         bool CanRewind(int turn)
         {
             if (turn <= 0) return false;

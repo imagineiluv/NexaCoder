@@ -1,0 +1,164 @@
+﻿using System;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using NexaCoder.Core.Agent;
+using NexaCoder.Core.Agent.Goals;
+using NexaCoder.Core.Config;
+using NexaCoder.Core.Files;
+using NexaCoder.Core.Llm;
+using NexaCoder.Core.Permissions;
+using NexaCoder.Core.Tools;
+using NexaCoder.Tools;
+using Xunit;
+
+namespace NexaCoder.Tests
+{
+    public class GoalTests
+    {
+        static (CodingAgent Agent, GoalRunner Runner) Create(TempRepo repo, ILlmClient llm, Action<GoalOptions>? set = null, SessionStore? store = null, IApprovalPrompt? prompt = null, AgentSession? session = null)
+        {
+            var config = new NexaConfig();
+            config.Agent.SelfReview = false;
+            config.Build.Verify = "off";
+            set?.Invoke(config.Agent.Goal);
+            session ??= new AgentSession();
+            var tools = StandardTools.Create().Add(new TodoWriteTool(session));
+            var agent = new CodingAgent(llm, tools, repo.Context(prompt is null, prompt, config), new SystemPromptBuilder(repo.Root, config, ""), session, store: store);
+            return (agent, new GoalRunner(agent, config.Agent.Goal));
+        }
+
+        static string Request(ScriptedLlm llm, int i) => llm.Requests[i].Messages.Last(m => m.Role == Roles.User).Content!;
+
+        [Fact]
+        public void Reads_a_goal_with_its_checks()
+        {
+            var spec = GoalSpec.Parse("Add cancel --check build --check \"test Order Tests\" --check run git diff --exit-code --check file a.txt lacks TODO");
+            Assert.Equal("Add cancel", spec.Goal);
+            Assert.Equal(new[] { "build", "test Order Tests", "run git diff --exit-code", "file a.txt lacks TODO" }, spec.Checks.Select(c => c.Text));
+            foreach (var check in spec.Checks) Assert.Equal(check.Text, GoalChecks.Parse(check.Text).Text);
+
+            Assert.Contains("at least one check", Assert.Throws<ArgumentException>(() => GoalSpec.Parse("Add cancel")).Message);
+            Assert.Contains("what the goal is", Assert.Throws<ArgumentException>(() => GoalSpec.Parse("--check build")).Message);
+            Assert.Throws<ArgumentException>(() => GoalSpec.Parse("x --check looks good"));
+            Assert.Throws<ArgumentException>(() => GoalSpec.Parse("x --check file a has ("));
+        }
+
+        [Fact]
+        public async Task Goes_on_with_what_failed_until_every_check_passes()
+        {
+            using var repo = new TempRepo();
+            repo.Write("note.txt", "x\n");
+            var llm = new ScriptedLlm()
+                .ThenCall("write", new { path = "a.txt", content = "one\n" }).ThenAnswer("Finished.")
+                .ThenCall("write", new { path = "b.txt", content = "two\n" }).ThenAnswer("Now it is.");
+            var (agent, runner) = Create(repo, llm);
+            var state = await runner.StartAsync(GoalSpec.Parse("Write both, see @note.txt --check file a.txt has one --check file b.txt has two --check run exit 0"), NullAgentObserver.Instance, CancellationToken.None);
+
+            Assert.Equal(GoalStatus.Done, state.Status);
+            Assert.Equal(new[] { "file b.txt has two failed", "all checks passed" }, state.Rounds.Select(r => r.Result));
+            Assert.Equal(new[] { (1, 2, 1), (2, 2, 1) }, state.Rounds.Select(r => (r.Turn, r.Steps, r.FilesChanged)));
+            Assert.Contains("- file a.txt has one", Request(llm, 0));
+            var second = Request(llm, 2);
+            Assert.Contains("Write both, see note.txt", second); // the file is not attached again
+            Assert.Contains("b.txt does not exist", second);
+            Assert.DoesNotContain("a.txt has", second);
+            Assert.Single(agent.Session.History, m => m.Kind == MessageKind.Attachment);
+        }
+
+        [Fact]
+        public async Task Stops_when_nothing_changes_or_the_model_needs_the_user()
+        {
+            using var repo = new TempRepo();
+            var llm = new ScriptedLlm().ThenAnswer("All good.").ThenAnswer("Still good.").ThenAnswer("**BLOCKED:** which name?");
+            var (agent, runner) = Create(repo, llm);
+            var spec = GoalSpec.Parse("Write it --check file a.txt");
+            var state = await runner.StartAsync(spec, NullAgentObserver.Instance, CancellationToken.None);
+            Assert.Equal((GoalStatus.Blocked, 2), (state.Status, state.Rounds.Count));
+            Assert.Contains("2 rounds changed no file", state.Detail);
+
+            state = await runner.ResumeAsync(NullAgentObserver.Instance, CancellationToken.None);
+            Assert.Equal((GoalStatus.Blocked, "which name?", 3), (state.Status, state.Detail, state.Rounds.Count));
+
+            // Fixed by hand: resuming sees it without asking the model.
+            repo.Write("a.txt", "");
+            Assert.Equal(GoalStatus.Done, (await runner.ResumeAsync(NullAgentObserver.Instance, CancellationToken.None)).Status);
+            Assert.Equal(3, llm.Requests.Count);
+        }
+
+        [Fact]
+        public async Task Keeps_to_its_limits()
+        {
+            using var repo = new TempRepo();
+            ScriptedLlm Busy()
+            {
+                var llm = new ScriptedLlm();
+                for (int i = 0; i < 6; i++) llm.ThenCall("write", new { path = $"f{i}.txt", content = "x" }).ThenAnswer("ok");
+                return llm;
+            }
+
+            var spec = GoalSpec.Parse("Write it --check file a.txt");
+            var (_, rounds) = Create(repo, Busy(), o => o.MaxRounds = 3);
+            var state = await rounds.StartAsync(spec, NullAgentObserver.Instance, CancellationToken.None);
+            Assert.Equal((GoalStatus.LimitReached, 3), (state.Status, state.Rounds.Count));
+            Assert.Contains("maxRounds", state.Detail);
+
+            using var other = new TempRepo();
+            var (_, steps) = Create(other, Busy(), o => o.MaxTotalSteps = 4);
+            state = await steps.StartAsync(spec, NullAgentObserver.Instance, CancellationToken.None);
+            Assert.Equal((GoalStatus.LimitReached, 4), (state.Status, state.Rounds.Sum(r => r.Steps)));
+            Assert.Contains("maxTotalSteps", state.Detail);
+        }
+
+        [Fact]
+        public async Task A_refused_command_stops_it_and_plan_mode_does_not_start_it()
+        {
+            using var repo = new TempRepo();
+            var llm = new ScriptedLlm().ThenAnswer("done");
+            var (agent, runner) = Create(repo, llm, prompt: new FixedApproval(ApprovalAnswer.No));
+            var state = await runner.StartAsync(GoalSpec.Parse("x --check run exit 0"), NullAgentObserver.Instance, CancellationToken.None);
+            Assert.Equal(GoalStatus.Stopped, state.Status);
+            Assert.Contains("a check cannot run", state.Detail);
+
+            agent.Session.Mode = AgentMode.Plan;
+            await Assert.ThrowsAsync<InvalidOperationException>(() => runner.StartAsync(state.Spec, NullAgentObserver.Instance, CancellationToken.None));
+
+            using var stop = new CancellationTokenSource();
+            stop.Cancel();
+            agent.Session.Mode = AgentMode.Build;
+            state = await runner.StartAsync(state.Spec, NullAgentObserver.Instance, stop.Token);
+            Assert.Equal((GoalStatus.Stopped, "stopped by the user."), (state.Status, state.Detail));
+        }
+
+        [Fact]
+        public async Task Is_saved_with_the_session_and_undone_as_a_whole()
+        {
+            using var repo = new TempRepo();
+            repo.Write("a.txt", "zero\n");
+            var store = new SessionStore(repo.Root, Path.Combine(repo.Root, ".nexacoder", "sessions"));
+            var llm = new ScriptedLlm()
+                .ThenAnswer("hello")
+                .ThenCall("write", new { path = "b.txt", content = "one\n" }).ThenAnswer("ok")
+                .ThenCall("write", new { path = "b.txt", content = "two\n" }).ThenAnswer("ok");
+            var (agent, runner) = Create(repo, llm, o => o.MaxRounds = 2, store);
+            await agent.RunAsync("hi", NullAgentObserver.Instance, CancellationToken.None);
+            await runner.StartAsync(GoalSpec.Parse("Write three --check file b.txt has three"), NullAgentObserver.Instance, CancellationToken.None);
+
+            var saved = store.Load(agent.Session.Id).Session.Goal!;
+            Assert.Equal(agent.Session.Goal!.Describe(), saved.Describe());
+            Assert.Equal((GoalStatus.LimitReached, 2, 2), (saved.Status, saved.StartTurn, saved.Rounds.Count));
+
+            Assert.Empty(agent.Undo.ConflictsSince(saved.StartTurn));
+            repo.Write("b.txt", "mine\n");
+            Assert.Single(agent.Undo.ConflictsSince(saved.StartTurn));
+            Assert.Empty(agent.Undo.UndoSince(saved.StartTurn).Failed);
+            Assert.False(File.Exists(repo.Path_("b.txt")));
+            Assert.Equal("hello", agent.Session.History.Last().Content);
+
+            agent.Session.Goal.Status = GoalStatus.Running;
+            store.Save(agent.Session);
+            Assert.Equal(GoalStatus.Stopped, store.Load(agent.Session.Id).Session.Goal!.Status);
+        }
+    }
+}
