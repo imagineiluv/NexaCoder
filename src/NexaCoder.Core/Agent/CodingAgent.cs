@@ -39,6 +39,13 @@ namespace NexaCoder.Core.Agent
         readonly List<string> _pendingNotes = new();
         bool _autoCheckOff;
 
+        // The build check could not run (refused, or nothing to build): it stays off; build.checks go on.
+        bool _buildCheckOff;
+
+        // build.checks: the change version when each last ran, and those that cannot run in this session.
+        readonly Dictionary<string, int> _fileCheckVersions = new(StringComparer.Ordinal);
+        readonly HashSet<string> _fileChecksOff = new(StringComparer.Ordinal);
+
         /// <summary>The step limit of a subagent; null for the agent that talks to the user.</summary>
         readonly int? _childSteps;
         string? _saveError;
@@ -1184,18 +1191,85 @@ namespace NexaCoder.Core.Agent
             return result;
         }
 
+        const string FixRequest =
+            "Fix the problems your change caused, then reply again. If a problem was there before your change and is " +
+            "unrelated to the task, leave it and say so in your reply.";
+
         /// <summary>
-        /// After a turn that changed build inputs (source, project or resource files) and was not built since, runs
-        /// the build (or the tests, per build.verify) like the model would. Returns a message for the model when the
-        /// check fails because of the code, or null when it passed or could not run (the user gets a notice).
+        /// After a turn, runs the build (or the tests, per build.verify) like the model would when build inputs (source,
+        /// project or resource files) changed since the last one, and each of build.checks that covers a file changed since
+        /// it last ran. Returns a message for the model when a check fails because of the change, or null when they passed
+        /// or could not run (the user gets a notice).
         /// </summary>
         async Task<string?> AutoCheckAsync(IAgentObserver observer, CancellationToken cancellationToken)
         {
             if (Session.Mode != AgentMode.Build || _autoCheckOff) return null;
             var mode = (Config.Build.Verify ?? "").Trim().ToLowerInvariant();
-            bool test = mode == "test";
-            if (!test && mode != "build") return null;
+            if (mode == "off") return null;
 
+            var failures = new List<string>();
+            if ((mode == "build" || mode == "test") && !_buildCheckOff && await BuildCheckAsync(mode == "test", observer, cancellationToken) is { } build) failures.Add(build);
+            failures.AddRange(await FileChecksAsync(observer, cancellationToken));
+            return failures.Count == 0 ? null : string.Join("\n\n", failures) + "\n\n" + FixRequest;
+        }
+
+        /// <summary>Runs each of build.checks that covers a file changed since it last ran; returns its failure for the model.</summary>
+        async Task<List<string>> FileChecksAsync(IAgentObserver observer, CancellationToken cancellationToken)
+        {
+            var failures = new List<string>();
+            foreach (var check in FileChecks.Usable(Config.Build))
+            {
+                var name = FileChecks.NameOf(check);
+                var command = check.Command.Trim();
+                var key = name + "\n" + command;
+                if (_fileChecksOff.Contains(key)) continue;
+                _fileCheckVersions.TryGetValue(key, out var since);
+                var covered = FileChecks.Covered(check, _context.Root, _context.Backups.ChangedSince(since));
+                if (covered.Count == 0) continue;
+
+                var call = new ToolCall("auto-check-" + ToolCallIds.New(), "check", new JsonObject { ["name"] = name, ["automatic"] = true }.ToJsonString());
+                observer.OnToolCall(call, $"check {name} (automatic check)");
+
+                // Like build.buildCommand: a command from the settings, under the build permission.
+                var permission = await _context.Permissions.RequestAsync(
+                    new Permissions.PermissionRequest("build", command, $"Run the check {name}: {command}", null), cancellationToken);
+                if (!permission.Allowed)
+                {
+                    var reason = permission.Reason ?? "Not allowed.";
+                    _fileChecksOff.Add(key);
+                    observer.OnToolResult(call, ToolResult.Error(reason));
+                    observer.OnNotice($"The automatic check {name} did not run, and is off for this session: {FirstLine(reason)}");
+                    continue;
+                }
+
+                int version = _context.Backups.Version;
+                int seconds = check.TimeoutSeconds is int limit && limit > 0 ? limit : Config.Build.CommandTimeoutSeconds;
+                var report = await FileChecks.RunAsync(check, _context.Root, TimeSpan.FromSeconds(Math.Max(1, seconds)), Config.Limits.ToolOutputMaxChars, cancellationToken);
+                _fileCheckVersions[key] = version;
+                switch (report.Outcome)
+                {
+                    case CheckOutcome.Passed:
+                        observer.OnToolResult(call, new ToolResult(report.Text, false));
+                        break;
+                    case CheckOutcome.Unavailable:
+                        // As for the build: the notice says it, the result is not shown as an error.
+                        if (report.ProblemIsPermanent) _fileChecksOff.Add(key);
+                        observer.OnNotice("Automatic check skipped: " + FirstLine(report.Text) + (report.ProblemIsPermanent ? " (off for this session)" : ""));
+                        break;
+                    default:
+                        observer.OnToolResult(call, new ToolResult(report.Text, true));
+                        var files = string.Join(", ", covered.Take(5)) + (covered.Count > 5 ? $" and {covered.Count - 5} more" : "");
+                        failures.Add($"[automatic check] You changed {files}, so the check \"{name}\" (build.checks) ran automatically and failed:\n{report.Text}");
+                        break;
+                }
+            }
+
+            return failures;
+        }
+
+        /// <summary>The build or the tests, when build inputs changed since they last ran; returns the failure for the model.</summary>
+        async Task<string?> BuildCheckAsync(bool test, IAgentObserver observer, CancellationToken cancellationToken)
+        {
             var state = _context.Verification;
             var changed = _context.Backups.ChangedSince(test ? state.TestedVersion : state.BuiltVersion);
             if (!changed.Any(VerificationState.IsBuildInput)) return null;
@@ -1228,7 +1302,7 @@ namespace NexaCoder.Core.Agent
             if (!ran)
             {
                 // Refused by the user or a rule, or the tool failed before running: do not ask again this session.
-                _autoCheckOff = true;
+                _buildCheckOff = true;
                 observer.OnNotice("The automatic check did not run, and is off for this session: " + FirstLine(result.Output));
                 return null;
             }
@@ -1238,7 +1312,7 @@ namespace NexaCoder.Core.Agent
                 case CheckOutcome.Passed:
                     return null;
                 case CheckOutcome.Unavailable:
-                    if (report.ProblemIsPermanent) _autoCheckOff = true;
+                    if (report.ProblemIsPermanent) _buildCheckOff = true;
                     observer.OnNotice("Automatic check skipped: " + FirstLine(report.Text) + (report.ProblemIsPermanent ? " (off for this session)" : ""));
                     return null;
             }
@@ -1252,9 +1326,7 @@ namespace NexaCoder.Core.Agent
             var text = report.Text;
             int max = Math.Max(1000, Config.Limits.ToolOutputMaxChars);
             if (text.Length > max) text = text.Substring(0, max) + "\n...[truncated]";
-            return $"[automatic check] You changed code, so the {(test ? "tests" : "build")} ran automatically and failed:\n{text}\n\n" +
-                   "Fix the problems your change caused, then reply again. If a problem was there before your change and is " +
-                   "unrelated to the task, leave it and say so in your reply.";
+            return $"[automatic check] You changed code, so the {(test ? "tests" : "build")} ran automatically and failed:\n{text}";
         }
 
         static string FirstLine(string text)
