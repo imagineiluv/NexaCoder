@@ -2,12 +2,14 @@
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using NexaCoder.Core.Agent;
 using NexaCoder.Core.Build;
 using NexaCoder.Core.Config;
 using NexaCoder.Core.Llm;
+using NexaCoder.Core.Permissions;
 using NexaCoder.Core.Tools;
 using NexaCoder.Tools;
 using Xunit;
@@ -388,6 +390,202 @@ namespace NexaCoder.Tests
             await agent.RunAsync("swap", NullAgentObserver.Instance, CancellationToken.None);
 
             Assert.Equal(0, build.Runs);
+        }
+
+        /// <summary>A checker like an emulator's --check: a workflow with the port "yes" fails, with a message.</summary>
+        const string Checker =
+            "@echo off\r\n" +
+            "findstr /c:\".yes\" flow.workflow >nul\r\n" +
+            "if %errorlevel%==0 (\r\n" +
+            "  echo flow.workflow: node 'check' has no port 'yes' ^(ports: true, false^)\r\n" +
+            "  exit /b 2\r\n" +
+            ")\r\n" +
+            "echo flow.workflow is fine\r\n" +
+            "exit /b 0\r\n";
+
+        static NexaConfig WithCheck(string command = @".\check.cmd", string name = "workflows", params string[] files)
+        {
+            var config = new NexaConfig();
+            config.Build.Checks.Add(new FileCheck { Name = name, Files = files.Length > 0 ? files.ToList() : new List<string> { "*.workflow" }, Command = command });
+            return config;
+        }
+
+        static TempRepo RepoWithChecker()
+        {
+            var repo = RepoWithCalc();
+            repo.Write("check.cmd", Checker);
+            return repo;
+        }
+
+        [Fact]
+        public async Task A_check_for_files_the_build_does_not_read_sends_its_failure_back_until_it_passes()
+        {
+            using var repo = RepoWithChecker();
+            var build = new FakeBuildTool();
+            var llm = new ScriptedLlm()
+                .ThenCall("write", new { path = "flow.workflow", content = "check.yes -> done\n" })
+                .ThenAnswer("Wrote the workflow.")
+                .ThenCall("edit", new { path = "flow.workflow", old_string = "check.yes", new_string = "check.true" })
+                .ThenAnswer("Fixed the port.");
+            var agent = CreateAgent(repo, llm, build, WithCheck());
+            var observer = new Recorder();
+
+            var result = await agent.RunAsync("write the workflow", observer, CancellationToken.None);
+
+            Assert.Equal((AgentStopReason.Completed, "Fixed the port."), (result.Reason, result.FinalText));
+            Assert.Equal(0, build.Runs); // a workflow is not a build input
+            Assert.Equal(2, observer.Calls.Count(c => c == "check workflows (automatic check)"));
+
+            var feedback = llm.Requests[2].Messages.Last();
+            Assert.Equal(Roles.User, feedback.Role);
+            Assert.StartsWith("[automatic check] You changed flow.workflow, so the check \"workflows\" (build.checks) ran automatically and failed:\nworkflows failed: exit code 2", feedback.Content);
+            Assert.Contains("flow.workflow: node 'check' has no port 'yes' (ports: true, false)", feedback.Content);
+            Assert.EndsWith("leave it and say so in your reply.", feedback.Content);
+
+            // The model is told what runs on the files it writes.
+            Assert.Contains("Automatic check \"workflows\": after a request that changes *.workflow, NexaCoder runs \".\\check.cmd\"", llm.Requests[0].Messages[0].Content);
+        }
+
+        [Fact]
+        public async Task The_build_and_a_check_that_fail_together_come_back_in_one_message()
+        {
+            using var repo = RepoWithChecker();
+            var build = new FakeBuildTool().Then(CheckOutcome.Failed);
+            var config = WithCheck();
+            config.Build.MaxFixAttempts = 0;
+            var llm = new ScriptedLlm()
+                .ThenCall("read", new { path = "src/Calc.cs" })
+                .ThenCall("edit", new { path = "src/Calc.cs", old_string = "a + b", new_string = "a + c" })
+                .ThenCall("write", new { path = "flow.workflow", content = "check.yes -> done\n" })
+                .ThenAnswer("Done.")
+                .ThenAnswer("Both still fail.");
+            var agent = CreateAgent(repo, llm, build, config);
+
+            var result = await agent.RunAsync("change both", new Recorder(), CancellationToken.None);
+
+            Assert.Equal(AgentStopReason.CheckFailed, result.Reason);
+            var failure = llm.Requests.Last().Messages.First(m => m.Content?.StartsWith("[automatic check]", StringComparison.Ordinal) == true).Content!;
+            Assert.StartsWith("[automatic check] You changed code, so the build ran automatically and failed:", failure);
+            Assert.Contains("\n\n[automatic check] You changed flow.workflow, so the check \"workflows\"", failure);
+            Assert.Equal(1, Regex.Matches(failure, "Fix the problems your change caused").Count);
+        }
+
+        [Fact]
+        public async Task Checks_run_only_for_the_files_they_cover_and_not_when_verify_is_off()
+        {
+            using var repo = RepoWithChecker();
+            var llm = new ScriptedLlm()
+                .ThenCall("write", new { path = "notes/flow.txt", content = "check.yes\n" })
+                .ThenCall("write", new { path = "flow.workflow.bak", content = "check.yes\n" })
+                .ThenAnswer("Wrote notes.");
+            var observer = new Recorder();
+            await CreateAgent(repo, llm, new FakeBuildTool(), WithCheck()).RunAsync("notes", observer, CancellationToken.None);
+            Assert.DoesNotContain(observer.Calls, c => c.StartsWith("check ", StringComparison.Ordinal));
+
+            var off = WithCheck();
+            off.Build.Verify = "off";
+            llm = new ScriptedLlm()
+                .ThenCall("write", new { path = "flow.workflow", content = "check.yes -> done\n" })
+                .ThenAnswer("Wrote the workflow.");
+            observer = new Recorder();
+            var result = await CreateAgent(repo, llm, new FakeBuildTool(), off).RunAsync("workflow", observer, CancellationToken.None);
+            Assert.Equal((AgentStopReason.Completed, "Wrote the workflow."), (result.Reason, result.FinalText));
+            Assert.Empty(observer.Calls.Where(c => c.StartsWith("check ", StringComparison.Ordinal)));
+            Assert.DoesNotContain("Automatic check", llm.Requests[0].Messages[0].Content);
+        }
+
+        [Fact]
+        public async Task A_check_whose_program_is_missing_is_reported_once_and_switched_off()
+        {
+            using var repo = RepoWithChecker();
+            var llm = new ScriptedLlm()
+                .ThenCall("write", new { path = "flow.workflow", content = "check.yes -> done\n" })
+                .ThenAnswer("Wrote it.")
+                .ThenCall("write", new { path = "other.workflow", content = "a.true -> b\n" })
+                .ThenAnswer("Wrote another.");
+            var agent = CreateAgent(repo, llm, new FakeBuildTool(), WithCheck("no-such-checker-5f2c.exe --check", "emulator"));
+            var observer = new Recorder();
+
+            var result = await agent.RunAsync("one", observer, CancellationToken.None);
+            Assert.Equal((AgentStopReason.Completed, "Wrote it."), (result.Reason, result.FinalText));
+            result = await agent.RunAsync("two", observer, CancellationToken.None);
+            Assert.Equal((AgentStopReason.Completed, "Wrote another."), (result.Reason, result.FinalText));
+
+            Assert.Equal(1, observer.Calls.Count(c => c == "check emulator (automatic check)"));
+            var notice = Assert.Single(observer.Notices, n => n.StartsWith("Automatic check skipped:", StringComparison.Ordinal));
+            Assert.Contains("emulator: the program \"no-such-checker-5f2c.exe\" was not found (build.checks command: no-such-checker-5f2c.exe --check).", notice);
+            Assert.EndsWith("(off for this session)", notice);
+        }
+
+        [Fact]
+        public async Task A_check_that_a_rule_refuses_does_not_run_and_is_not_asked_again()
+        {
+            using var repo = RepoWithChecker();
+            var config = WithCheck();
+            var context = repo.Context(config: config, rules: new[] { new PermissionRule("build", "**/check.cmd", PermissionEffect.Deny) });
+            var tools = new ToolRegistry().Add(new ReadTool()).Add(new EditTool()).Add(new WriteTool()).Add(new FakeBuildTool());
+            var llm = new ScriptedLlm()
+                .ThenCall("write", new { path = "flow.workflow", content = "check.yes -> done\n" })
+                .ThenAnswer("Wrote it.")
+                .ThenCall("write", new { path = "other.workflow", content = "check.yes -> done\n" })
+                .ThenAnswer("Wrote another.");
+            var agent = new CodingAgent(llm, tools, context, new SystemPromptBuilder(repo.Root, config, ""));
+            var observer = new Recorder();
+
+            await agent.RunAsync("one", observer, CancellationToken.None);
+            var result = await agent.RunAsync("two", observer, CancellationToken.None);
+
+            Assert.Equal((AgentStopReason.Completed, "Wrote another."), (result.Reason, result.FinalText));
+            Assert.Equal(1, observer.Calls.Count(c => c.StartsWith("check ", StringComparison.Ordinal)));
+            Assert.Contains(observer.Notices, n => n.StartsWith("The automatic check workflows did not run, and is off for this session:", StringComparison.Ordinal));
+        }
+
+        [Fact]
+        public void Check_patterns_match_paths_from_the_root_or_file_names_anywhere()
+        {
+            using var repo = new TempRepo();
+            var check = new FileCheck { Command = "x", Files = { "*.workflow", "config/emulator.yaml", "./flows/**/*.expect.yaml", "  " } };
+            var changed = new[] { "a/b/x.workflow", "config/emulator.yaml", "other/emulator.yaml", "flows/q/r.expect.yaml", "flows/r.yaml" }
+                .Select(repo.Path_)
+                .Concat(new[] { System.IO.Path.Combine(System.IO.Path.GetTempPath(), "outside.workflow") });
+
+            Assert.Equal(new[] { "a/b/x.workflow", "config/emulator.yaml", "flows/q/r.expect.yaml" }, FileChecks.Covered(check, repo.Root, changed));
+
+            var build = new BuildOptions();
+            build.Checks.Add(check);
+            build.Checks.Add(new FileCheck { Command = "  ", Files = { "*.yaml" } });
+            build.Checks.Add(new FileCheck { Command = "y" });
+            build.Checks.Add(null!);
+            Assert.Same(check, Assert.Single(FileChecks.Usable(build)));
+            Assert.Equal("x", FileChecks.NameOf(check));
+        }
+
+        [Fact]
+        public void A_missing_check_program_is_found_out_before_it_runs()
+        {
+            using var repo = RepoWithChecker();
+            Assert.Null(FileChecks.MissingProgram(@".\check.cmd --strict", repo.Root));
+            Assert.Null(FileChecks.MissingProgram("cmd /c exit 1", repo.Root)); // on PATH, with PATHEXT
+            Assert.Null(FileChecks.MissingProgram("echo checked & exit /b 0", repo.Root)); // built into cmd.exe
+            Assert.Null(FileChecks.MissingProgram(@"%TOOLS%\emu.exe --check", repo.Root)); // cannot be told
+            Assert.Equal(@".\missing.cmd", FileChecks.MissingProgram(@".\missing.cmd", repo.Root));
+            Assert.Equal(@"C:\No Such Folder 5f2c\emu.exe", FileChecks.MissingProgram(@"""C:\No Such Folder 5f2c\emu.exe"" emulator.yaml --check", repo.Root));
+            Assert.Equal("no-such-checker-5f2c", FileChecks.MissingProgram("no-such-checker-5f2c --check", repo.Root));
+        }
+
+        [Fact]
+        public void Checks_are_read_from_nexacoder_json()
+        {
+            using var repo = new TempRepo();
+            repo.Write("nexacoder.json", "{ \"build\": { \"checks\": [ { \"name\": \"emulator\", \"files\": [\"*.workflow\", \"emulator.yaml\"], \"command\": \"emu.exe emulator.yaml --check --strict\", \"timeoutSeconds\": 60 } ] } }");
+
+            var config = NexaConfig.Load(repo.Root);
+
+            var check = Assert.Single(config.Build.Checks);
+            Assert.Equal("emulator", check.Name);
+            Assert.Equal("emu.exe emulator.yaml --check --strict", check.Command);
+            Assert.Equal(60, check.TimeoutSeconds);
+            Assert.Equal(new[] { "*.workflow", "emulator.yaml" }, check.Files);
         }
 
         [Fact]
