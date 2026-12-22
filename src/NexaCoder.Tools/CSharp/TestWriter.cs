@@ -1,0 +1,137 @@
+﻿using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text;
+using System.Text.RegularExpressions;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+using NexaCoder.Core.Agent;
+using NexaCoder.Core.Files;
+using NexaCoder.Core.Llm;
+
+namespace NexaCoder.Tools.CSharp
+{
+    /// <summary>Test classes a new test can go into, and the test method in a model's answer made ready for one of them.</summary>
+    internal static class TestWriter
+    {
+        const int MaxHelperLines = 40;
+
+        static readonly Regex Fenced = new(@"^[ \t]*```[^\n`]*\n(?<code>.*?)^[ \t]*```", RegexOptions.CultureInvariant | RegexOptions.Multiline | RegexOptions.Singleline);
+        static readonly Regex UsingLine = new(@"^[ \t]*using\s+[\w.= ]+;[ \t]*$", RegexOptions.CultureInvariant | RegexOptions.Multiline);
+
+        /// <summary>The classes with tests that end before the class does, so that one more can follow.</summary>
+        public static IEnumerable<TestClass> Classes(string path, string text)
+        {
+            foreach (var type in Types(text))
+            {
+                var tests = Tests(type.Node).ToList();
+                if (tests.Count > 0 && Line(type.Node.CloseBraceToken.SpanStart, type.Node) > EndLine(tests[tests.Count - 1])) yield return new TestClass(path, type.Name, tests.Select(t => t.Identifier.Text).ToList());
+            }
+        }
+
+        /// <summary>The file of the class; when that is too much, how the class starts, its helpers, and as many tests as fit.</summary>
+        public static string Excerpt(TestClass target, string text, int tokens)
+        {
+            text = Normalized(text);
+            if (TokenEstimator.Estimate(text) <= tokens) return text.TrimEnd('\n') + "\n";
+            var lines = TextFile.SplitLines(text);
+            if (Find(text, target.Name) is not { } type) return "";
+            var show = new SortedSet<int>(Enumerable.Range(1, Math.Min(lines.Count, Line(type.OpenBraceToken.SpanStart, type))));
+            show.Add(EndLine(type));
+            int room = tokens - TokenEstimator.Estimate(string.Join("\n", show.Select(l => lines[l - 1])));
+            foreach (var member in type.Members.OrderBy(m => m is MethodDeclarationSyntax method && RelatedTests.IsTest(method)))
+            {
+                int start = CSharpStructure.ExtendedStartLine(member), end = EndLine(member);
+                bool test = member is MethodDeclarationSyntax method && RelatedTests.IsTest(method);
+                if (!test && end - start >= MaxHelperLines) continue;
+                int size = TokenEstimator.Estimate(string.Join("\n", lines.Skip(start - 1).Take(end - start + 1)));
+                if (size > room) continue;
+                room -= size;
+                show.UnionWith(Enumerable.Range(start, end - start + 1));
+            }
+
+            var sb = new StringBuilder();
+            int last = 0;
+            foreach (int line in show)
+            {
+                if (line > last + 1 && lines.Skip(last).Take(line - last - 1).Any(l => l.Trim().Length > 0)) sb.Append("        // ...\n");
+                sb.Append(lines[line - 1]).Append('\n');
+                last = line;
+            }
+
+            return sb.ToString();
+        }
+
+        /// <summary>The first new test in the answer, to go after the last test of the class.</summary>
+        public static (NewTest? Test, string Problem) Read(TestClass target, string text, string answer)
+        {
+            text = Normalized(text);
+            answer = Normalized(answer);
+            if (Find(text, target.Name) is not { } type) return (null, "The test class is gone.");
+            var blocks = Fenced.Matches(answer).Cast<Match>().Select(m => m.Groups["code"].Value).DefaultIfEmpty(answer);
+            var methods = blocks.SelectMany(MethodsIn).ToList();
+            if (methods.Count == 0) return (null, "There was no test method with its attribute in a ```csharp block.");
+            var taken = new HashSet<string>(CSharpStructure.Collect(type.SyntaxTree).Select(s => s.Name), StringComparer.Ordinal);
+            if (methods.FirstOrDefault(m => !taken.Contains(m.Identifier.Text)) is not { } method) return (null, $"The class has {methods[0].Identifier.Text} already. Write a new test, with a name of its own.");
+            if (method.GetDiagnostics().FirstOrDefault(d => d.Severity == DiagnosticSeverity.Error) is { } error) return (null, "It is not valid C#: " + error.GetMessage(System.Globalization.CultureInfo.InvariantCulture));
+
+            var last = Tests(type).Last();
+            var lines = text.Split('\n');
+            int first = Line(last.SpanStart, last), end = EndLine(last);
+            for (int start = end; start >= first; start--)
+            {
+                var anchor = string.Join("\n", lines.Skip(start - 1).Take(end - start + 1));
+                int at = text.IndexOf(anchor, StringComparison.Ordinal);
+                if (anchor.Trim().Length == 0 || text.IndexOf(anchor, at + 1, StringComparison.Ordinal) >= 0) continue;
+                var line = lines[first - 1];
+                var code = Indented(method, line.Substring(0, line.Length - line.TrimStart().Length));
+                return (new NewTest(target.Name + "." + method.Identifier.Text, code, anchor, anchor + "\n\n" + code, first, end), "");
+            }
+
+            return (null, "The test class has no place for it.");
+        }
+
+        /// <summary>The test methods in code that may be a whole file, a class, or only the method.</summary>
+        static IEnumerable<MethodDeclarationSyntax> MethodsIn(string code)
+        {
+            var found = Methods(code);
+            return found.Count > 0 ? found : Methods("class Answer\n{\n" + UsingLine.Replace(code, "") + "\n}\n");
+        }
+
+        static List<MethodDeclarationSyntax> Methods(string code) =>
+            CSharpStructure.Parse(code).GetRoot().DescendantNodes().OfType<MethodDeclarationSyntax>().Where(RelatedTests.IsTest).ToList();
+
+        /// <summary>The method with this indentation. Lines inside a string stay as they are.</summary>
+        static string Indented(MethodDeclarationSyntax method, string indent)
+        {
+            var tree = method.SyntaxTree;
+            var from = tree.GetLineSpan(method.Span).StartLinePosition;
+            var inString = new HashSet<int>(method.DescendantTokens().Where(t => t.Text.IndexOf('\n') >= 0)
+                .Select(t => tree.GetLineSpan(t.Span)).SelectMany(s => Enumerable.Range(s.StartLinePosition.Line + 1, s.EndLinePosition.Line - s.StartLinePosition.Line)));
+            var lines = method.ToString().Split('\n');
+            for (int i = 0; i < lines.Length; i++)
+            {
+                if (inString.Contains(from.Line + i)) continue;
+                int strip = i == 0 ? 0 : lines[i].TakeWhile(char.IsWhiteSpace).Take(from.Character).Count();
+                var line = lines[i].Substring(strip).TrimEnd();
+                lines[i] = line.Length == 0 ? "" : indent + line;
+            }
+
+            return string.Join("\n", lines);
+        }
+
+        static IEnumerable<(string Name, ClassDeclarationSyntax Node)> Types(string text) =>
+            CSharpStructure.Collect(CSharpStructure.Parse(text)).Where(s => s.Node is ClassDeclarationSyntax { Parent: not TypeDeclarationSyntax, TypeParameterList: null } c && c.Modifiers.All(m => m.Text != "abstract"))
+                .Select(s => (s.QualifiedName, (ClassDeclarationSyntax)s.Node));
+
+        static ClassDeclarationSyntax? Find(string text, string name) => Types(text).FirstOrDefault(t => t.Name == name).Node;
+
+        static IEnumerable<MethodDeclarationSyntax> Tests(ClassDeclarationSyntax type) => type.Members.OfType<MethodDeclarationSyntax>().Where(RelatedTests.IsTest);
+
+        static int Line(int position, SyntaxNode node) => node.SyntaxTree.GetText().Lines.GetLineFromPosition(position).LineNumber + 1;
+
+        static int EndLine(SyntaxNode node) => Line(node.Span.End, node);
+
+        static string Normalized(string text) => text.Replace("\r\n", "\n");
+    }
+}

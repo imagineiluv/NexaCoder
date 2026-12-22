@@ -105,6 +105,25 @@ namespace NexaCoder.Tools.CSharp
             return names.Distinct(StringComparer.Ordinal).SelectMany(n => found[n].Take(MaxPerName)).Select(x => Member(x.File, x.Entry)).ToList();
         }
 
+        public IReadOnlyList<TestClass> TestClasses(IReadOnlyList<CodeFile> files) =>
+            files.Where(f => _index.Names(_context.ResolvePath(f.Path)).Any(RelatedTests.TestAttributes.Contains)).SelectMany(f => TestWriter.Classes(f.Path, Text(f.Path))).ToList();
+
+        public string Excerpt(TestClass test, int tokens) => TestWriter.Excerpt(test, Text(test.Path), tokens);
+
+        public (NewTest? Test, string Problem) ReadTest(TestClass target, string answer) => TestWriter.Read(target, Text(target.Path), answer);
+
+        string Text(string path)
+        {
+            try
+            {
+                return TextFile.Read(_context.ResolvePath(path)).Text;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return "";
+            }
+        }
+
         /// <summary>The name as a caller writes it: with its types, without the namespace.</summary>
         CodeMember Member(string file, SymbolIndex.Entry e)
         {

@@ -55,7 +55,7 @@ namespace NexaCoder.Tests
                 if (Name == "test" && problem is not null)
                 {
                     report.Tests = new TestRunSummary();
-                    foreach (var name in problem.Split(' ')) report.Tests.Failures.Add(new TestCaseResult(name, "Failed", null, $"   at X.Y() in {_repo.Path_("tests/OrderServiceTests.cs")}:line 5", null));
+                    foreach (var name in problem.Split(' ')) report.Tests.Failures.Add(new TestCaseResult(name, "Failed", "Assert.Equal() Failure", $"   at X.Y() in {_repo.Path_("tests/OrderServiceTests.cs")}:line 5", null));
                 }
 
                 context.Verification.Record(new CheckJob { IsTest = Name == "test", Display = "fake" }, report, context.Backups.Version);
@@ -134,7 +134,7 @@ namespace NexaCoder.Tests
             Assert.Equal("read edit build test", s.Tools);
             Assert.Equal(Request, s.History[0].Content);
             Assert.Equal("첫 줄을 건너뛰었습니다.", s.History[3].Content);
-            Assert.Contains("[note] The change is made. The build and the tests passed.", s.Asked(2));
+            Assert.Contains("[note] The change is made. The build and the tests passed. But no test shows the bug, and they passed with it too", s.Asked(2));
             Assert.Equal(new string?[] { "related" }, s.Test.Filters);
 
             // Gemini refuses calls it did not make when they come after the last user message.
@@ -238,6 +238,136 @@ namespace NexaCoder.Tests
             Assert.Contains("FILE: src/Stock.cs", s.Asked(3));
             Assert.DoesNotContain("You asked for", s.Asked(3));
             Assert.Contains("i = 0;", s.Repo.Read("src/OrderService.cs"));
+        }
+
+        const string TestFile = "tests/OrderServiceTests.cs";
+
+        const string Tests = "using Xunit;\n\nnamespace Shop.Tests\n{\n    public class OrderServiceTests\n    {\n        static OrderService New() => new OrderService();\n\n" +
+                             "        [Fact]\n        public void Adds()\n        {\n            Assert.NotNull(New());\n        }\n    }\n}\n";
+
+        const string Showing = "Here it is:\n```csharp\n[Fact]\npublic void The_first_line_counts()\n{\n    Assert.Equal(3, New().Total(new[] { 1, 2 }));\n}\n```\n";
+
+        /// <summary>A repository with a test class; its new test fails as long as the loop starts at 1.</summary>
+        static Setup WithTests(ScriptedLlm llm, Func<TempRepo, string?, string?>? test = null)
+        {
+            var s = new Setup(llm, test: test ?? ((r, _) => r.Read(TestFile).Contains("The_first_line_counts") && !r.Read("src/OrderService.cs").Contains("i = 0;") ? "Shop.Tests.OrderServiceTests.The_first_line_counts" : null));
+            s.Repo.Write(TestFile, Tests);
+            return s;
+        }
+
+        [Fact]
+        public async Task A_test_that_fails_because_of_the_bug_comes_before_the_change()
+        {
+            using var s = WithTests(Files("src/OrderService.cs").ThenAnswer(Showing).ThenAnswer(Right).ThenAnswer("고쳤습니다."));
+            var result = await s.Run();
+
+            Assert.Equal(("고쳤습니다.", 4), (result.FinalText, result.Steps));
+            Assert.Contains("The test class, tests/OrderServiceTests.cs:\n```csharp\nusing Xunit;\n", s.Asked(1));
+            Assert.Contains("FILE: src/OrderService.cs\n", s.Asked(1));
+            Assert.Contains("This test shows the bug. It was added to tests/OrderServiceTests.cs and fails", s.Asked(2));
+            Assert.Contains("int i = 0;", s.Repo.Read("src/OrderService.cs"));
+            Assert.Equal(Tests.Replace("New());\n        }\n", "New());\n        }\n\n        [Fact]\n        public void The_first_line_counts()\n        {\n            Assert.Equal(3, New().Total(new[] { 1, 2 }));\n        }\n"), s.Repo.Read(TestFile));
+
+            Assert.Equal("read read edit test edit build test", s.Tools);
+            Assert.Equal(new[] { "FullyQualifiedName~Shop.Tests.OrderServiceTests.The_first_line_counts", "related" }, s.Test.Filters);
+            Assert.Contains("The new test Shop.Tests.OrderServiceTests.The_first_line_counts failed before the change and passes now. If the request asks for nothing else", s.Asked(3));
+            Assert.Equal((1, 1), (s.Stats[AgentStats.PipelineReproduced], s.Stats[AgentStats.PipelineFinished]));
+        }
+
+        [Fact]
+        public async Task A_change_the_test_still_fails_with_is_taken_back()
+        {
+            using var s = WithTests(Files("src/OrderService.cs", TestFile).ThenAnswer(Showing).ThenAnswer(Block("i = 1;", "i = 2;"))
+                .ThenAnswer("CAUSE: the test\nFILE: tests/OrderServiceTests.cs\n<<<<<<< SEARCH\n            Assert.Equal(3, New().Total(new[] { 1, 2 }));\n=======\n>>>>>>> REPLACE\n").ThenAnswer(Right).ThenAnswer("Done."));
+            await s.Run();
+            Assert.Contains("the test that shows the bug still fails: this was not the cause, or not all of it.", s.Asked(3));
+            Assert.Contains("The test that shows the bug stays as it is.", s.Asked(4));
+            Assert.Contains("int i = 0;", s.Repo.Read("src/OrderService.cs"));
+            Assert.Contains("The_first_line_counts", s.Repo.Read(TestFile));
+
+            // That it fails without the change too is what it is for: no run to find that out.
+            Assert.Equal(3, s.Test.Filters.Count);
+        }
+
+        [Fact]
+        public async Task A_test_that_does_not_show_the_bug_is_written_again_or_left_out()
+        {
+            var passing = Showing.Replace("The_first_line_counts", "Something_else");
+            using (var s = WithTests(Files("src/OrderService.cs").ThenAnswer(passing).ThenAnswer(Showing).ThenAnswer(Right).ThenAnswer("Done.")))
+            {
+                await s.Run();
+                Assert.Contains("What is wrong with it:\nIt passes although the bug is there", s.Asked(2));
+                Assert.DoesNotContain("Something_else", s.Repo.Read(TestFile));
+                Assert.Contains("The_first_line_counts", s.Repo.Read(TestFile));
+                Assert.Equal("read read edit test edit build test", s.Tools);
+            }
+
+            using (var s = WithTests(Files("src/OrderService.cs").ThenAnswer(passing).ThenAnswer("I would call Total.").ThenAnswer(Right).ThenAnswer("Done.")))
+            {
+                await s.Run();
+                Assert.Equal(Tests, s.Repo.Read(TestFile));
+                Assert.Contains("no test shows the bug", s.Asked(4));
+                Assert.Equal(0, s.Stats[AgentStats.PipelineReproduced]);
+            }
+
+            using (var s = WithTests(Files("src/OrderService.cs").ThenAnswer("NONE. What should come out is not said.").ThenAnswer(Right).ThenAnswer("Done.")))
+            {
+                await s.Run();
+                Assert.Equal("read edit build test", s.Tools);
+            }
+        }
+
+        [Theory]
+        [InlineData("OrderService의 합계가 잘못 나와요. 테스트는 추가하지 말고 고쳐 주세요.")]
+        [InlineData("OrderService.Total returns the wrong sum. Fix the bug without adding tests.")]
+        public async Task No_test_is_written_when_the_request_wants_none(string request)
+        {
+            using var s = WithTests(Files("src/OrderService.cs").ThenAnswer(Right).ThenAnswer("Done."));
+            await s.Run(request);
+            Assert.Equal(Tests, s.Repo.Read(TestFile));
+            Assert.Contains("int i = 0;", s.Repo.Read("src/OrderService.cs"));
+        }
+
+        [Fact]
+        public async Task The_test_stays_when_the_bug_is_not_fixed()
+        {
+            using var s = WithTests(Files("src/OrderService.cs").ThenAnswer(Showing).ThenAnswer(Block("i = 1;", "i = 2;")).ThenAnswer(Block("i = 1;", "i = 3;")).ThenAnswer(Block("i = 1;", "i = 4;")).ThenAnswer("Not fixed."));
+            await s.Run();
+            Assert.Contains("int i = 1;", s.Repo.Read("src/OrderService.cs"));
+            Assert.Contains("The_first_line_counts", s.Repo.Read(TestFile));
+            Assert.Contains("Only the test Shop.Tests.OrderServiceTests.The_first_line_counts was added: it shows the bug", s.Asked(5));
+            Assert.Equal("read read edit test", s.Tools);
+            Assert.Equal(0, s.Stats[AgentStats.PipelineFinished]);
+        }
+
+        [Fact]
+        public void A_test_is_taken_from_a_whole_class_and_long_test_classes_are_shown_in_part()
+        {
+            using var repo = new TempRepo();
+            var many = string.Concat(Enumerable.Range(1, 60).Select(i => "\n        [Fact]\n        public void Case_#()\n        {\n            Assert.Equal(#, New().Total(new[] { # }));\n        }\n".Replace("#", i.ToString())));
+            repo.Write(TestFile, Tests.Replace("New());\n        }\n", "New());\n        }\n" + many));
+            var map = new CodeMap(repo.Context(), new SymbolIndex());
+            var target = Assert.Single(map.TestClasses(map.Files("orders", Array.Empty<string>(), CancellationToken.None)));
+            Assert.Equal(("Shop.Tests.OrderServiceTests", 61), (target.Name, target.Tests.Count));
+
+            var part = map.Excerpt(target, 400);
+            Assert.StartsWith("using Xunit;\n", part);
+            Assert.Contains("static OrderService New()", part);
+            Assert.Contains("public void Adds()", part);
+            Assert.Contains("        // ...\n    }\n", part);
+            Assert.DoesNotContain("Case_60", part);
+
+            // Only the new one, at the end, with the indentation of the class.
+            var answer = "```csharp\nusing Xunit;\npublic class OrderServiceTests\n{\n  [Fact]\n  public void Adds() { }\n\n  [Fact]\n  public void New_one()\n  {\n    var text = @\"a\n  b\";\n  }\n}\n```";
+            var (test, _) = map.ReadTest(target, answer);
+            Assert.Equal("Shop.Tests.OrderServiceTests.New_one", test!.Name);
+            Assert.Equal("        [Fact]\n        public void New_one()\n        {\n          var text = @\"a\n  b\";\n        }", test.Code);
+            Assert.Contains("public void Case_60()", test.Old + repo.Read(TestFile).Split('\n')[test.Line]);
+            Assert.StartsWith(test.Old + "\n\n        [Fact]", test.New);
+
+            Assert.Contains("has Adds already", map.ReadTest(target, "```csharp\n[Fact]\npublic void Adds() { }\n```").Problem);
+            Assert.Contains("not valid C#", map.ReadTest(target, "```csharp\n[Fact]\npublic void Broken() { var x = ; }\n```").Problem);
+            Assert.Contains("no test method", map.ReadTest(target, "Call Total.").Problem);
         }
 
         [Fact]

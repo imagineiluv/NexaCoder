@@ -44,15 +44,24 @@ namespace NexaCoder.Core.Agent
 
         /// <summary>The types with exactly these names, in the order of the names.</summary>
         IReadOnlyList<CodeMember> Types(IReadOnlyList<string> names);
+
+        /// <summary>The classes with tests in these files, in their order.</summary>
+        IReadOnlyList<TestClass> TestClasses(IReadOnlyList<CodeFile> files);
+
+        /// <summary>The file of a test class, or as much of it as fits: how it starts, its helpers, some tests.</summary>
+        string Excerpt(TestClass test, int tokens);
+
+        /// <summary>The new test in a model's answer, ready to go into the class; null with what is wrong with it.</summary>
+        (NewTest? Test, string Problem) ReadTest(TestClass target, string answer);
     }
 
     /// <summary>
-    /// Fixes a bug in fixed steps (agent.pipeline), as Agentless does: which files, which members, what change, then build and
-    /// tests. NexaCoder takes the steps; the model only answers one narrow question in each, so it needs no skill in choosing
+    /// Fixes a bug in fixed steps (agent.pipeline), as Agentless does: which files, which members, a test that fails because of
+    /// it, what change, then build and tests. NexaCoder takes the steps; the model only answers one narrow question in each, so it needs no skill in choosing
     /// tools. Every try starts from the original code. What comes out goes on in the ordinary loop: with the change made and
     /// checked the model only has to say what it did, without one it goes on as usual from the code that was read.
     /// </summary>
-    public sealed class FixPipeline
+    public sealed partial class FixPipeline
     {
         /// <summary>Changes that are tried before the ordinary loop takes over.</summary>
         internal const int MaxTries = 3;
@@ -61,7 +70,7 @@ namespace NexaCoder.Core.Agent
         const int MaxMore = 3;
 
         /// <summary>The model calls this takes at most.</summary>
-        internal const int MaxSteps = MaxTries + MaxMore + 3;
+        internal const int MaxSteps = MaxTries + MaxMore + MaxTests + 4;
 
         const int MaxFiles = 4;
         const int MaxMembers = 8;
@@ -102,7 +111,7 @@ namespace NexaCoder.Core.Agent
             new(this, request, attachments, llm, options, session, execute, observer);
 
         /// <summary>The steps for one request.</summary>
-        internal sealed class Run
+        internal sealed partial class Run
         {
             readonly FixPipeline _p;
             readonly string _request;
@@ -126,6 +135,7 @@ namespace NexaCoder.Core.Agent
             readonly List<string> _typesInErrors = new();
             HashSet<string>? _failedBefore;
             string _checked = "";
+            bool _passed;
 
             /// <summary>Lines of a file to show; End 0: all of it.</summary>
             sealed record Place(string Path, int Start, int End);
@@ -164,18 +174,23 @@ namespace NexaCoder.Core.Agent
             {
                 Context.Stats.Count(AgentStats.PipelineStarted);
                 _observer.OnNotice("Fixing this in fixed steps: find the place, change it, check it (agent.pipeline).");
-                if (await FindAsync(cancellationToken) && await ChangeAsync(cancellationToken))
+                bool found = await FindAsync(cancellationToken);
+                if (found) await ReproduceAsync(cancellationToken);
+                if (found && await ChangeAsync(cancellationToken))
                 {
                     Finished = true;
                     Context.Stats.Count(AgentStats.PipelineFinished);
                     // A message of its own: Gemini refuses calls it did not make itself (they have no thought signature), but only
                     // looks at those after the last user message.
-                    _messages.Add(ChatMessage.User(
-                        $"[note] The change is made. {_checked}If the request asks for nothing else, give your final answer now: the cause, what was changed, and how it was checked.", MessageKind.Note));
+                    bool proven = !_passed || _test is not null || _evidence.Length > 0;
+                    _messages.Add(ChatMessage.User("[note] The change is made. " + _checked + (proven
+                        ? "If the request asks for nothing else, give your final answer now: the cause, what was changed, and how it was checked."
+                        : "But no test shows the bug, and they passed with it too: nothing proves yet that this was the cause. Before you answer, look at the code that sets what the request is about. " +
+                          "When the cause is there, correct the change. Then give your answer: the cause, what was changed, and that the bug was not reproduced with a test."), MessageKind.Note));
                     return;
                 }
 
-                if (_places.Count == 0) _messages.Clear();
+                if (_places.Count == 0 && _test is null) _messages.Clear();
                 else
                 {
                     Shown();
@@ -514,7 +529,7 @@ namespace NexaCoder.Core.Agent
                 }
 
                 _messages.RemoveRange(messages, _messages.Count - messages);
-                if (failing is { Count: > 0 } && _failedBefore is null)
+                if (failing is { Count: > 0 } && _failedBefore is null && !failing.Any(ShowsBug))
                 {
                     // Tests that failed without the change too say nothing against it.
                     var report = await CheckAsync("test", string.Join("|", failing.Take(20).Select(n => "FullyQualifiedName~" + n.Split('(')[0].Trim())));
@@ -522,7 +537,7 @@ namespace NexaCoder.Core.Agent
                     _failedBefore = new HashSet<string>(report?.Tests?.Failures.Select(f => f.Name) ?? Enumerable.Empty<string>(), StringComparer.Ordinal);
                     if (failing.All(_failedBefore.Contains))
                     {
-                        _checked = $"The build passed with it. These tests fail with and without it: {string.Join(", ", failing.Take(5))}. Say so in your answer, or go on if the request is about them. ";
+                        _checked = $"The build passed with it. {ShownBy}These tests fail with and without it: {string.Join(", ", failing.Take(5))}. Say so in your answer, or go on if the request is about them. ";
                         Shown();
                         if (await EditAsync(answer, cancellationToken) is null) return true;
                     }
@@ -545,6 +560,7 @@ namespace NexaCoder.Core.Agent
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     if (edit.Path is null) return "One of the blocks has no FILE line with a file that was shown.";
+                    if (_test is not null && PathUtil.Comparer.Equals(edit.Path, _testPath)) return "The test that shows the bug stays as it is. Change the code it tests.";
                     var result = await CallAsync("edit", new JsonObject { ["path"] = edit.Path, ["old_string"] = edit.Old, ["new_string"] = edit.New }, said);
                     said = "";
                     if (result.IsError) return $"The change of {edit.Path} could not be made: {Clip(result.Output, MaxEvidenceChars)}";
@@ -559,7 +575,7 @@ namespace NexaCoder.Core.Agent
                 var build = await CheckAsync("build", null);
                 if (build is { Outcome: CheckOutcome.Failed, OnlySetupErrors: false })
                 {
-                    _typesInErrors.InsertRange(0, build.Diagnostics.Where(d => d.IsError).SelectMany(d => QuotedName.Matches(d.Message).Cast<Match>()).Select(m => m.Groups["name"].Value));
+                    NoteTypes(build);
                     return ("The build failed:\n" + Clip(build.Text, MaxEvidenceChars), null);
                 }
 
@@ -580,11 +596,13 @@ namespace NexaCoder.Core.Agent
 
                 if (test.Outcome == CheckOutcome.Passed)
                 {
-                    _checked = "The build and the tests passed. ";
+                    _checked = "The build and the tests passed. " + ShownBy;
+                    _passed = true;
                     return (null, null);
                 }
 
                 var failing = test.Tests?.Failures.Select(f => f.Name).ToList() ?? new List<string>();
+                if (failing.Any(ShowsBug)) return ("The build passed, but the test that shows the bug still fails: this was not the cause, or not all of it.\n" + Clip(test.Text, MaxEvidenceChars), failing);
                 if (failing.Count > 0 && _failedBefore is { } before && failing.Count < before.Count && failing.All(before.Contains))
                 {
                     _checked = $"The build passed, and fewer tests fail than before. Still failing: {string.Join(", ", failing.Take(5))}. If the request is about them too, go on. ";
@@ -593,6 +611,12 @@ namespace NexaCoder.Core.Agent
 
                 return ("The build passed, but tests fail:\n" + Clip(test.Text, MaxEvidenceChars), failing);
             }
+
+            string ShownBy => _test is null ? "" : $"The new test {_test.Name} failed before the change and passes now. ";
+
+            /// <summary>The types in the errors of a build are those to show next.</summary>
+            void NoteTypes(CheckReport build) =>
+                _typesInErrors.InsertRange(0, build.Diagnostics.Where(d => d.IsError).SelectMany(d => QuotedName.Matches(d.Message).Cast<Match>()).Select(m => m.Groups["name"].Value));
 
             /// <summary>The report of a build or test run; null when it did not run (refused, or the tool failed).</summary>
             async Task<CheckReport?> CheckAsync(string tool, string? filter)
@@ -637,16 +661,7 @@ namespace NexaCoder.Core.Agent
             string ChangeQuestion(bool mayAskForMore)
             {
                 var sb = new StringBuilder();
-                if (_p._rules?.Invoke() is { Length: > 0 } rules) sb.Append("Rules of this repository:\n").Append(Clip(rules, MaxRulesChars)).Append("\n\n");
-                sb.Append("The code:\n");
-                foreach (var p in Merged())
-                {
-                    sb.Append("\nFILE: ").Append(p.Path).Append(p.End == 0 ? "" : $" (lines {p.Start}-{p.End})").Append("\n```csharp\n");
-                    foreach (var line in Slice(p)) sb.Append(line).Append('\n');
-                    sb.Append("```\n");
-                }
-
-                if (UsedTypes() is { Length: > 0 } types) sb.Append("\nWhat types used there declare for other code (signatures only; use no member of them that is not listed):\n").Append(types);
+                WriteCode(sb);
                 sb.Append('\n').Append(About());
                 foreach (var (tried, result) in _tries.Skip(_tries.Count - 2))
                 {
@@ -659,13 +674,29 @@ namespace NexaCoder.Core.Agent
                 return sb.ToString();
             }
 
+            /// <summary>The rules of the repository, the code that was found, and what the types it uses offer.</summary>
+            /// <param name="more">Code the question shows besides; the types it uses come first.</param>
+            void WriteCode(StringBuilder sb, string more = "", string moreFrom = "")
+            {
+                if (_p._rules?.Invoke() is { Length: > 0 } rules) sb.Append("Rules of this repository:\n").Append(Clip(rules, MaxRulesChars)).Append("\n\n");
+                sb.Append("The code:\n");
+                foreach (var p in Merged())
+                {
+                    sb.Append("\nFILE: ").Append(p.Path).Append(p.End == 0 ? "" : $" (lines {p.Start}-{p.End})").Append("\n```csharp\n");
+                    foreach (var line in Slice(p)) sb.Append(line).Append('\n');
+                    sb.Append("```\n");
+                }
+
+                if (UsedTypes(more, moreFrom) is { Length: > 0 } types) sb.Append("\nWhat types used there declare for other code (signatures only; use no member of them that is not listed):\n").Append(types);
+            }
+
             /// <summary>
             /// The signatures of the types the code works with, those the last build errors name first. A model that does not see
             /// them makes up members that sound right.
             /// </summary>
-            string UsedTypes()
+            string UsedTypes(string more, string moreFrom)
             {
-                var names = _typesInErrors.ToList();
+                var names = _typesInErrors.Concat(TypeName.Matches(more).Cast<Match>().Select(m => m.Value)).ToList();
                 foreach (var p in Merged().Where(p => !BugReproduction.IsTestFile(p.Path))) names.AddRange(TypeName.Matches(string.Join("\n", Slice(p))).Cast<Match>().Select(m => m.Value));
                 var sb = new StringBuilder();
                 var done = new HashSet<string>(StringComparer.Ordinal);
@@ -674,7 +705,7 @@ namespace NexaCoder.Core.Agent
                 for (int i = 0; i < types.Count && room > 50; i++)
                 {
                     var type = types[i];
-                    if (!done.Add(type.Path + "|" + type.Name) || _places.Any(p => PathUtil.Comparer.Equals(p.Path, type.Path) && (p.End == 0 || (p.Start <= type.Line && p.End >= type.EndLine)))) continue;
+                    if (!done.Add(type.Path + "|" + type.Name) || PathUtil.Comparer.Equals(type.Path, moreFrom) || _places.Any(p => PathUtil.Comparer.Equals(p.Path, type.Path) && (p.End == 0 || (p.Start <= type.Line && p.End >= type.EndLine)))) continue;
                     var members = _p._map.Members(type.Path).Where(m => m.Line >= type.Line && m.EndLine <= type.EndLine && m.Name.StartsWith(type.Name + ".", StringComparison.Ordinal) &&
                                                                         m.Name.IndexOf('.', type.Name.Length + 1) < 0 && !m.IsType && (type.Kind == "interface" || m.Signature.StartsWith("public ", StringComparison.Ordinal) || m.Signature.StartsWith("internal ", StringComparison.Ordinal)));
                     var text = type.Signature + (type.Kind == "enum" ? "" : " { " + string.Concat(members.Select(m => m.Signature.Replace("public ", "") + "; ")) + "}") + "\n";
@@ -730,7 +761,9 @@ namespace NexaCoder.Core.Agent
 
             string Describe()
             {
-                var sb = new StringBuilder("NexaCoder looked for the cause first and did not get it fixed. No file is changed, and the code above is as it is now: do not read it again. The places that looked closest:");
+                var sb = new StringBuilder("NexaCoder looked for the cause first and did not get it fixed. " +
+                    (_test is null ? "No file is changed" : $"Only the test {_test.Name} was added: it shows the bug and has to pass in the end (when it expects the wrong thing, correct it)") +
+                    ", and the code above is as it is now: do not read it again. The places that looked closest:");
                 foreach (var p in Merged().Take(8)) sb.Append("\n- ").Append(p.Path).Append(p.End == 0 ? "" : $":{p.Start}-{p.End}");
                 foreach (var (tried, result) in _tries) sb.Append("\nTried and taken back:\n").Append(Clip(tried, 700)).Append("\nWhat came of it: ").Append(Clip(result, 500));
                 return sb.Append("\nThe cause may be somewhere else. Go on with the request from here.").ToString();
