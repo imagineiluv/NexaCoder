@@ -1,0 +1,15 @@
+{
+  "category": "explore",
+  "base": "depot",
+  "prompt": "When the stock of a product gets low, purchasing receives an email. Which classes are involved, from the change in stock to the email, and how is the quantity to order worked out? Which setting turns the email off? Do not change any code.",
+  "checks": [
+    { "type": "changedFiles", "allow": [] },
+    { "type": "responseMatches", "pattern": "StockLedger" },
+    { "type": "responseMatches", "pattern": "ReorderWatcher" },
+    { "type": "responseMatches", "pattern": "PurchasePlanner" },
+    { "type": "responseMatches", "pattern": "StaffNotifier" },
+    { "type": "responseMatches", "pattern": "reorderCover" },
+    { "type": "responseMatches", "pattern": "notify\\.lowStock|DEPOT_NOTIFY_LOWSTOCK" }
+  ],
+  "referenceAnswer": "StockLedger publishes StockLevelChanged. ReorderWatcher sees that the stock is below the reorder point and publishes StockBelowReorderPoint. PurchasePlanner asks for the reorder point times stock.reorderCover (2) minus what is on hand and publishes PurchaseRequested, and StaffNotifier writes the email. notify.lowStock = false turns it off."
+}

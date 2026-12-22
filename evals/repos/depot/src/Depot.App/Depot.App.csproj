@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="15.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <Import Project="$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props" Condition="Exists('$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props')" />
+  <PropertyGroup>
+    <Configuration Condition=" '$(Configuration)' == '' ">Debug</Configuration>
+    <Platform Condition=" '$(Platform)' == '' ">AnyCPU</Platform>
+    <ProjectGuid>{5B8D1C20-3A64-4E0F-8F21-6C9E0A7D1008}</ProjectGuid>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>Depot.App</RootNamespace>
+    <AssemblyName>Depot.App</AssemblyName>
+    <TargetFrameworkVersion>v4.8</TargetFrameworkVersion>
+    <LangVersion>9.0</LangVersion>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Debug|AnyCPU' ">
+    <DebugSymbols>true</DebugSymbols>
+    <DebugType>portable</DebugType>
+    <Optimize>false</Optimize>
+    <OutputPath>bin\Debug\</OutputPath>
+    <DefineConstants>DEBUG;TRACE</DefineConstants>
+  </PropertyGroup>
+  <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Release|AnyCPU' ">
+    <DebugType>portable</DebugType>
+    <Optimize>true</Optimize>
+    <OutputPath>bin\Release\</OutputPath>
+    <DefineConstants>TRACE</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="System" />
+    <Reference Include="System.Core" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="Commands.cs" />
+    <Compile Include="DepotHost.cs" />
+    <Compile Include="Program.cs" />
+    <Compile Include="SampleData.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Depot.Core\Depot.Core.csproj">
+      <Project>{5B8D1C20-3A64-4E0F-8F21-6C9E0A7D1001}</Project>
+      <Name>Depot.Core</Name>
+    </ProjectReference>
+    <ProjectReference Include="..\Depot.Data\Depot.Data.csproj">
+      <Project>{5B8D1C20-3A64-4E0F-8F21-6C9E0A7D1002}</Project>
+      <Name>Depot.Data</Name>
+    </ProjectReference>
+    <ProjectReference Include="..\Depot.Stock\Depot.Stock.csproj">
+      <Project>{5B8D1C20-3A64-4E0F-8F21-6C9E0A7D1003}</Project>
+      <Name>Depot.Stock</Name>
+    </ProjectReference>
+    <ProjectReference Include="..\Depot.Orders\Depot.Orders.csproj">
+      <Project>{5B8D1C20-3A64-4E0F-8F21-6C9E0A7D1004}</Project>
+      <Name>Depot.Orders</Name>
+    </ProjectReference>
+    <ProjectReference Include="..\Depot.Notifications\Depot.Notifications.csproj">
+      <Project>{5B8D1C20-3A64-4E0F-8F21-6C9E0A7D1005}</Project>
+      <Name>Depot.Notifications</Name>
+    </ProjectReference>
+    <ProjectReference Include="..\Depot.Reports\Depot.Reports.csproj">
+      <Project>{5B8D1C20-3A64-4E0F-8F21-6C9E0A7D1006}</Project>
+      <Name>Depot.Reports</Name>
+    </ProjectReference>
+    <ProjectReference Include="..\Depot.Master\Depot.Master.csproj">
+      <Project>{5B8D1C20-3A64-4E0F-8F21-6C9E0A7D1007}</Project>
+      <Name>Depot.Master</Name>
+    </ProjectReference>
+  </ItemGroup>
+  <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
+</Project>

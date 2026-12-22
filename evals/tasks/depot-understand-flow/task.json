@@ -1,0 +1,19 @@
+{
+  // A flow through seven files of five projects, joined only by an event bus: a search for callers does not find it.
+  "category": "explore",
+  "base": "depot",
+  "prompt": "OrderService.Place로 주문이 들어온 뒤 결제가 끝나고 고객에게 알림이 갈 때까지, 어떤 이벤트가 어떤 클래스의 어떤 메서드로 이어지는지 순서대로 설명해 주세요. 이 연결은 어느 파일에서 정해지나요? 코드는 고치지 마세요.",
+  "checks": [
+    { "type": "changedFiles", "allow": [] },
+    { "type": "responseMatches", "pattern": "StockReserver" },
+    { "type": "responseMatches", "pattern": "StockReserved" },
+    { "type": "responseMatches", "pattern": "InvoiceIssuer" },
+    { "type": "responseMatches", "pattern": "InvoiceIssued" },
+    { "type": "responseMatches", "pattern": "PaymentProcessor" },
+    { "type": "responseMatches", "pattern": "PaymentCaptured" },
+    { "type": "responseMatches", "pattern": "LoyaltyPoints" },
+    { "type": "responseMatches", "pattern": "CustomerNotifier" },
+    { "type": "responseMatches", "pattern": "DepotHost" }
+  ],
+  "referenceAnswer": "연결은 src/Depot.App/DepotHost.cs의 Connect에서 정해집니다. OrderService.Place가 OrderPlaced를 알리면 StockReserver.OnOrderPlaced가 재고를 잡고 StockReserved를 알립니다. InvoiceIssuer.OnStockReserved가 금액과 외상 한도를 확인해 청구서를 만들고 InvoiceIssued를 알립니다. PaymentProcessor.OnInvoiceIssued가 결제하고 PaymentCaptured를 알리면 LoyaltyPoints.OnPaymentCaptured가 포인트를 적립하고 CustomerNotifier.OnPaymentCaptured가 알림을 보냅니다."
+}

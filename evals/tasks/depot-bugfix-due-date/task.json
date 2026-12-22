@@ -1,0 +1,11 @@
+{
+  // RefundService leaves OldestDueDate alone while other invoices are open.
+  "category": "explore",
+  "base": "depot",
+  "prompt": "외상(Credit) 주문을 두 번 한 고객이 먼저 한 주문을 취소했습니다. 그런데 연체 여부가 계속 취소한 주문의 결제일로 계산되어, 남은 주문의 결제일에서 30일이 지나기 전에 외상 한도가 0이 됩니다. 원인을 찾아 제품 코드를 고쳐 주세요.",
+  "checks": [
+    { "type": "changedFiles", "allow": ["src/**", "tests/**"] },
+    { "type": "build" },
+    { "type": "test", "minPassed": 128 }
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  // The value is found through a key put together in code, a table of defaults and the order of look-up.
+  "category": "explore",
+  "base": "depot",
+  "prompt": "따로 합의한 한도가 없는 Gold 고객의 외상 한도는 얼마이고, 어디서 정해지나요? 한도가 0이 되는 경우는 언제인가요? 코드를 고치지 않고 이 한도만 바꾸려면 어떤 환경 변수를 쓰면 되나요? 코드는 고치지 마세요.",
+  "checks": [
+    { "type": "changedFiles", "allow": [] },
+    { "type": "responseMatches", "pattern": "CreditPolicy" },
+    { "type": "responseMatches", "pattern": "5[,.]?000[,.]?000|500\\s*만" },
+    { "type": "responseMatches", "pattern": "(?<!\\d)30\\s*일" },
+    { "type": "responseMatches", "pattern": "DEPOT_CREDIT_LIMIT_GOLD" }
+  ],
+  "referenceAnswer": "CreditPolicy.LimitFor가 정합니다. credit.limit.gold의 기본값(SettingDefaults)이 5,000,000원입니다. 가장 오래된 미납 청구서의 결제일이 30일 넘게 지나면(credit.overdueDays) 0이 됩니다. 환경 변수 DEPOT_CREDIT_LIMIT_GOLD로 바꿀 수 있습니다."
+}
