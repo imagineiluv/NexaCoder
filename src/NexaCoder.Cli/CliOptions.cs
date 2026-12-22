@@ -121,7 +121,7 @@ Options:
       --compare          eval --compare <a.json> <b.json>: compare two reports (pass rate, tokens, failure counters)
       --test             check: run the tests instead of only building
 
-In a session: /help /plan /build /undo /redo /changes /diff /compact /new /sessions /resume /status /mcp /exit
+In a session: /help /plan /build /undo /redo /changes /diff /compact /new /sessions /resume /status /mcp /tools /exit
 Environment: NEXACODER_BASE_URL, NEXACODER_MODEL, NEXACODER_API_KEY, NEXACODER_CONTEXT_WINDOW";
     }
 }

@@ -219,6 +219,7 @@ Visual Studio에서는 **테스트 > 테스트 탐색기**에서 실행하고 �
 | `/web on`, `/web off` | 웹 조회(`web_fetch`, `web_search`) 켜기/끄기 ([웹 조회](#웹-조회-선택)) |
 | `/status` | 세션, 모드, 컨텍스트 사용량, 저장 파일 위치 |
 | `/mcp` | MCP 서버 상태와 도구 목록 |
+| `/tools` | 마지막 요청에 보낸 도구와 보내지 않은 도구. `/tools all`이나 `/tools ask`(`change`, `run`, `research`, 묶음 이름)는 다음 요청 하나의 도구를 직접 고르고, `/tools auto`는 되돌림 |
 | `/exit` | 종료 |
 
 데스크톱 앱에는 `/auto`, `/model`, `/editor`, `/open`, `/settings`, `/reload`가 더 있습니다([데스크톱 앱](#데스크톱-앱)).

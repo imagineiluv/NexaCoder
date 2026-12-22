@@ -441,6 +441,9 @@ namespace NexaCoder.Cli
                 case "/mcp":
                     McpCommands.PrintStatus(app.Mcp, ui);
                     break;
+                case "/tools":
+                    ui.WriteLine(app.Agent.RunToolsCommand(argument), ConsoleColor.DarkGray);
+                    break;
                 case "/web":
                     app.Config.Web.Enabled = argument.Trim().ToLowerInvariant() switch
                     {
@@ -487,6 +490,7 @@ namespace NexaCoder.Cli
                         "/memory        what the model saved for later sessions (.nexacoder/memory.md); /memory clear deletes it\n" +
                         "/status        session, mode, context use, files\n" +
                         "/mcp           MCP servers and their tools\n" +
+                        "/tools         which tools the last request got; /tools all (or ask, change, run, research) chooses for the next one\n" +
                         "/permissions   what runs without asking; /permissions <action> <allow|ask|deny> changes it\n" +
                         "/web [on|off]  let the agent fetch web pages and search (web.search); off by default\n" +
                         "/exit          quit (the session stays saved: nexacoder -c continues it)",
