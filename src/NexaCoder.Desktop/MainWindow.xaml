@@ -470,6 +470,10 @@
                             <TextBlock DockPanel.Dock="Right" Foreground="{StaticResource MutedBrush}" Margin="16,0,0,0" Visibility="{Binding IsBusy, Converter={StaticResource Vis}, ConverterParameter=not}">
                                 <Run Text="@ " /><Run Text="files" Foreground="{StaticResource TextBrush}" /><Run Text="   tab " /><Run Text="agents" Foreground="{StaticResource TextBrush}" /><Run Text="   ctrl+p " /><Run Text="commands" Foreground="{StaticResource TextBrush}" />
                             </TextBlock>
+                            <Button DockPanel.Dock="Right" Style="{StaticResource Link}" Command="{Binding AttachCommand}" Focusable="False" Padding="0" Margin="16,0,0,0"
+                                    ToolTip="Attach files to the request (or drop them on the window)">
+                                <TextBlock Foreground="{StaticResource MutedBrush}"><Run Text="ctrl+u " /><Run Text="attach" Foreground="{StaticResource TextBrush}" /></TextBlock>
+                            </Button>
                             <TextBlock DockPanel.Dock="Left" Text="{Binding AgentName}" Style="{StaticResource AgentText}" FontWeight="Bold" />
                             <!-- Fills what is left; trimmed rather than running under the keys on the right. -->
                             <TextBlock Foreground="{StaticResource MutedBrush}" TextTrimming="CharacterEllipsis" Visibility="{Binding ModelName, Converter={StaticResource Vis}}">

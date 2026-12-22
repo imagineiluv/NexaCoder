@@ -172,6 +172,23 @@ namespace NexaCoder.Core.Tools
 
         public ToolLimits Limits => Config.Limits;
 
+        readonly HashSet<string> _handedOver = new(PathUtil.Comparer);
+
+        /// <summary>
+        /// The user put this very file into the request by hand (dropped it on the window, chose it in a dialog): reading it is
+        /// not asked about for being outside the repository. Changing it is, and a rule that denies the place still does.
+        /// </summary>
+        public void HandOver(string fullPath)
+        {
+            lock (_handedOver) _handedOver.Add(PathUtil.Normalize(fullPath));
+        }
+
+        bool IsHandedOver(string fullPath)
+        {
+            lock (_handedOver) if (!_handedOver.Contains(fullPath)) return false;
+            return Permissions.Evaluate("external_directory", PathUtil.ToSlash(fullPath)) != PermissionEffect.Deny;
+        }
+
         /// <summary>
         /// Resolves a model-supplied path against the repository root. On Windows a leading "/" means the
         /// repository root, because models often write repository paths that way.
@@ -217,7 +234,7 @@ namespace NexaCoder.Core.Tools
         /// <summary>Checks external-directory and action permissions. Returns an error message, or null when allowed.</summary>
         public async Task<string?> AuthorizeAsync(string action, string fullPath, string title, string? preview, CancellationToken cancellationToken)
         {
-            if (!IsInsideRoot(fullPath))
+            if (!IsInsideRoot(fullPath) && !(action == "read" && IsHandedOver(fullPath)))
             {
                 var external = await Permissions.RequestAsync(
                     new PermissionRequest("external_directory", PathUtil.ToSlash(fullPath), $"Access outside the repository: {fullPath}", null),

@@ -13,6 +13,7 @@ using System.Windows.Threading;
 using NexaCoder.Core.Agent;
 using NexaCoder.Core.Agent.Goals;
 using NexaCoder.Core.Config;
+using NexaCoder.Core.Files;
 using NexaCoder.Core.Llm;
 using NexaCoder.Core.Mcp;
 using NexaCoder.Core.Tools;
@@ -111,6 +112,7 @@ namespace NexaCoder.Desktop.ViewModels
             ToggleModeCommand = new RelayCommand(ToggleMode, () => HasFolder && !IsBusy);
             SettingsCommand = new RelayCommand(OpenSettingsFile);
             ModelCommand = new RelayCommand(() => RunSafely(ShowModelsAsync), () => HasFolder);
+            AttachCommand = new RelayCommand(PickAndAttach, () => HasFolder);
             EditQueueCommand = new RelayCommand(RestoreQueue, () => _queued.Count > 0);
             RefreshRecentFolders();
         }
@@ -129,6 +131,9 @@ namespace NexaCoder.Desktop.ViewModels
 
         /// <summary>Shows the folder dialog; null when cancelled.</summary>
         public Func<string?>? PickFolder { get; set; }
+
+        /// <summary>Shows the dialog that chooses files to attach; null or empty when cancelled.</summary>
+        public Func<IReadOnlyList<string>?>? PickFiles { get; set; }
 
         /// <summary>Asks a yes/no question (title, message).</summary>
         public Func<string, string, bool>? Confirm { get; set; }
@@ -160,6 +165,7 @@ namespace NexaCoder.Desktop.ViewModels
         public ICommand SettingsCommand { get; }
         public ICommand ModelCommand { get; }
         public ICommand EditQueueCommand { get; }
+        public ICommand AttachCommand { get; }
 
         public static string Version =>
             typeof(MainViewModel).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "?";
@@ -482,6 +488,73 @@ namespace NexaCoder.Desktop.ViewModels
             if (BusyGuard()) return;
             var path = PickFolder?.Invoke();
             if (path is not null) await OpenFolderAsync(path);
+        }
+
+        /// <summary>
+        /// What was dropped on the window: a folder is opened as the project, files go into the request with @. With no project
+        /// open yet there is no request to put a file in: then its folder is opened.
+        /// </summary>
+        public async Task DropAsync(IReadOnlyList<string> paths)
+        {
+            if (paths.Count == 1 && (Directory.Exists(paths[0]) || (!HasFolder && File.Exists(paths[0]))))
+            {
+                await OpenFolderAsync(Directory.Exists(paths[0]) ? paths[0] : Path.GetDirectoryName(paths[0])!);
+                return;
+            }
+
+            Attach(paths);
+        }
+
+        public void PickAndAttach()
+        {
+            if (_app is null) Attach(Array.Empty<string>());
+            else if (PickFiles?.Invoke() is { Count: > 0 } paths) Attach(paths);
+        }
+
+        /// <summary>
+        /// Puts files (or folders) into the prompt as @ mentions, at the caret; they are read when the request is sent. The user
+        /// chose them by hand, so one outside the repository is read without asking about the place.
+        /// </summary>
+        public void Attach(IReadOnlyList<string> paths)
+        {
+            if (_app is null)
+            {
+                Feed.AddNotice("Open a project folder first (ctrl+o); then files can be attached.", NoticeLevel.Warning);
+                return;
+            }
+
+            var context = _app.Context;
+            var added = new List<string>();
+            var named = Mentions.Find(_prompt);
+            int room = Mentions.MaxPerRequest - named.Count;
+            int left = 0;
+            foreach (var path in paths)
+            {
+                if (!File.Exists(path) && !Directory.Exists(path)) continue;
+                var full = PathUtil.Normalize(path);
+                var display = context.Display(full);
+                var mention = FileMentions.For(display);
+                if (added.Contains(mention) || named.Any(m => m.Text == display)) continue;
+                if (added.Count >= room)
+                {
+                    left++;
+                    continue;
+                }
+
+                if (File.Exists(full)) context.HandOver(full);
+                added.Add(mention);
+            }
+
+            if (left > 0)
+            {
+                Feed.AddNotice($"A request takes {Mentions.MaxPerRequest} files at most: {left} {(left == 1 ? "was" : "were")} left out.", NoticeLevel.Warning);
+            }
+
+            if (added.Count == 0) return;
+            var (text, caret) = FileMentions.Insert(_prompt, _caret, added);
+            _caret = caret;
+            Prompt = text;
+            PromptCaretRequested?.Invoke(caret);
         }
 
         /// <summary>Opens a project: reads its settings, starts its MCP servers and starts a session (or continues one).</summary>
@@ -1264,6 +1337,10 @@ namespace NexaCoder.Desktop.ViewModels
                     if (argument.Length > 0) await OpenFolderAsync(argument.Trim('"'));
                     else await PickAndOpenFolderAsync();
                     break;
+                case "/attach":
+                    if (argument.Length > 0 && _app is not null) Attach(new[] { _app.Context.ResolvePath(argument) });
+                    else PickAndAttach();
+                    break;
                 case "/settings":
                     OpenSettingsFile();
                     break;
@@ -1748,6 +1825,7 @@ namespace NexaCoder.Desktop.ViewModels
             var sb = new StringBuilder("Keys: enter send · shift+enter new line · tab switch Build/Plan · esc stop · up/down earlier requests\n");
             sb.Append("      ctrl+p commands · ctrl+n new session · ctrl+l sessions · ctrl+o open folder · ctrl+b sidebar\n");
             sb.Append("Files: @ and a name or path sends that file with the request (@src/A.cs, @A.cs, @src/A.cs:10-40); tab completes it\n");
+            sb.Append("       ctrl+u chooses files; files dropped on the window or copied in Explorer and pasted are attached too\n");
             sb.Append("Approvals: enter allow once · a always · esc reject (type a reason first to tell the model why)\n");
             sb.Append("Editor: a click on a diff's line number, a changed file's ↗ or an @ file opens it at the line; /editor chooses the editor\n\nCommands:\n");
             foreach (var command in SlashCommands.All) sb.Append("  ").Append(command.Usage.PadRight(18)).Append(command.Description).Append('\n');

@@ -36,6 +36,7 @@ namespace NexaCoder.Desktop
             _vm = new MainViewModel(action => Dispatcher.BeginInvoke(action, DispatcherPriority.Background), _settings, _settingsPath)
             {
                 PickFolder = () => NativeMethods.PickFolder(this, _vm!.HasFolder ? _vm.Root : null),
+                PickFiles = PickFiles,
                 Confirm = (title, message) => MessageBox.Show(this, message, title, MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes,
                 CloseWindow = Close,
             };
@@ -218,6 +219,11 @@ namespace NexaCoder.Desktop
                         _vm.RunSafely(_vm.PickAndOpenFolderAsync);
                         e.Handled = true;
                         return;
+                    case Key.U:
+                        _vm.ClosePicker();
+                        _vm.PickAndAttach();
+                        e.Handled = true;
+                        return;
                     case Key.L:
                         if (_vm.Picker is null) _vm.ShowSessions();
                         else _vm.ClosePicker();
@@ -306,6 +312,14 @@ namespace NexaCoder.Desktop
             _lastPromptKey = DateTime.UtcNow;
             var shift = (Keyboard.Modifiers & ModifierKeys.Shift) != 0;
             var plain = Keyboard.Modifiers == ModifierKeys.None;
+
+            // Files copied in Explorer: attached. Text is left to the text box.
+            if (e.Key == Key.V && Keyboard.Modifiers == ModifierKeys.Control && CopiedFiles() is { } copied)
+            {
+                e.Handled = true;
+                _vm.Attach(copied);
+                return;
+            }
 
             // Enter while an IME (Korean, Japanese, Chinese) composes arrives as ImeProcessed: it still means send.
             if (e.Key == Key.ImeProcessed && e.ImeProcessedKey == Key.Enter && !shift && Keyboard.Modifiers != ModifierKeys.Control && _vm.Suggestions.Count == 0)
@@ -512,25 +526,64 @@ namespace NexaCoder.Desktop
             BusyShift.BeginAnimation(TranslateTransform.XProperty, sweep);
         }
 
-        // ---- drop a folder to open it ----------------------------------------------------------
+        // ---- files: dropped, pasted or chosen -------------------------------------------------------
+
+        // Before the text boxes see it (Preview): they take a drag over them for themselves and refuse files.
+        protected override void OnPreviewDragEnter(DragEventArgs e) => ShowDropEffect(e);
+
+        protected override void OnPreviewDragOver(DragEventArgs e) => ShowDropEffect(e);
+
+        void ShowDropEffect(DragEventArgs e)
+        {
+            if (DroppedPaths(e) is not { } paths) return;
+            bool open = paths.Length == 1 && (Directory.Exists(paths[0]) || !_vm.HasFolder);
+            e.Effects = (open ? DragDropEffects.Link : DragDropEffects.Copy) & e.AllowedEffects;
+            if (e.Effects == DragDropEffects.None) e.Effects = e.AllowedEffects & (DragDropEffects.Copy | DragDropEffects.Link);
+            e.Handled = true;
+        }
+
+        protected override void OnPreviewDrop(DragEventArgs e)
+        {
+            if (DroppedPaths(e) is not { } paths) return;
+            ShowDropEffect(e); // the answer to Explorer: never "moved", which would let it remove the files
+            Activate();
+
+            // Explorer waits until this returns: opening a project or showing a message comes after it.
+            Dispatcher.BeginInvoke(new Action(() => _vm.RunSafely(() => _vm.DropAsync(paths))), DispatcherPriority.Input);
+        }
 
         protected override void OnDragOver(DragEventArgs e)
         {
-            e.Effects = DroppedFolder(e) is not null ? DragDropEffects.Link : DragDropEffects.None;
+            e.Effects = DragDropEffects.None;
             e.Handled = true;
         }
 
-        protected override void OnDrop(DragEventArgs e)
+        static string[]? DroppedPaths(DragEventArgs e) =>
+            e.Data.GetDataPresent(DataFormats.FileDrop) && e.Data.GetData(DataFormats.FileDrop) is string[] { Length: > 0 } paths ? paths : null;
+
+        /// <summary>The files copied in Explorer; null when the clipboard holds something else or another program has it open.</summary>
+        static string[]? CopiedFiles()
         {
-            if (DroppedFolder(e) is { } folder) _vm.RunSafely(() => _vm.OpenFolderAsync(folder));
-            e.Handled = true;
+            try
+            {
+                return Clipboard.ContainsFileDropList() ? Clipboard.GetFileDropList().Cast<string>().ToArray() : null;
+            }
+            catch (System.Runtime.InteropServices.ExternalException)
+            {
+                return null;
+            }
         }
 
-        static string? DroppedFolder(DragEventArgs e)
+        string[]? PickFiles()
         {
-            if (e.Data.GetData(DataFormats.FileDrop) is not string[] paths || paths.Length != 1) return null;
-            var path = paths[0];
-            return Directory.Exists(path) ? path : File.Exists(path) ? Path.GetDirectoryName(path) : null;
+            var dialog = new Microsoft.Win32.OpenFileDialog
+            {
+                Title = "Attach files to the request",
+                Multiselect = true,
+                InitialDirectory = _vm.Root,
+                Filter = "All files|*.*|Excel workbooks|*.xlsx;*.xlsm;*.xltx;*.xltm",
+            };
+            return dialog.ShowDialog(this) == true ? dialog.FileNames : null;
         }
     }
 }
