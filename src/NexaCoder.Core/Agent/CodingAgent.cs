@@ -165,6 +165,9 @@ namespace NexaCoder.Core.Agent
         /// <summary>The steps for common kinds of requests (agent.recipes). Null: none.</summary>
         public Recipes? Recipes { get; set; }
 
+        /// <summary>Finds an earlier request like the new one (agent.similarExample). Null: no example.</summary>
+        public SimilarExample? Example { get; set; }
+
         /// <summary>Writes instructions for a change before the model starts (agent.architect). Null: none.</summary>
         public Subagents.Architect? Architect { get; set; }
 
@@ -261,6 +264,13 @@ namespace NexaCoder.Core.Agent
             {
                 Stats.Count(AgentStats.RequestLocated);
                 Append(ChatMessage.User("[note] " + located, MessageKind.Note));
+            }
+
+            if (plan is null && Example is { } examples && ChangeRequest(input) is { } like && Subagents.Architect.Fits(like) &&
+                await Task.Run(() => examples.For(like)) is { } example)
+            {
+                Stats.Count(AgentStats.RequestExample);
+                Append(ChatMessage.User("[note] " + example, MessageKind.Note));
             }
 
             // Instructions for this very request say more than the steps for its kind.

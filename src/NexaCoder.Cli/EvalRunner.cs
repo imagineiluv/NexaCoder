@@ -37,6 +37,13 @@ namespace NexaCoder.Cli
             var config = CliHost.LoadConfig(options, root);
             config.AutoApprove = true;
             if (options.GoalRounds > 0) config.Agent.Goal.MaxRounds = options.GoalRounds;
+            if (options.Examples is { } examples)
+            {
+                config.Agent.ExamplesFolder = Path.GetFullPath(examples);
+                if (!Directory.Exists(config.Agent.ExamplesFolder)) throw new ArgumentException($"--examples: there is no folder {config.Agent.ExamplesFolder}.");
+                config.Agent.SimilarExample = true;
+            }
+
             if (options.CheckTasks) return await CheckTasksAsync(tasks, config.Build);
 
             Console.WriteLine($"Model {config.Llm.Model} @ {config.Llm.BaseUrl}");
@@ -401,6 +408,7 @@ namespace NexaCoder.Cli
                 ["router"] = RouterOptions.IsOn(config),
                 ["subagents"] = config.Agent.Subagent.Enabled ? string.Join(", ", SubagentKind.Allowed(config).Select(k => k.Name)) +
                     (config.Agent.Subagent.Llm is { } other ? $" with {config.Llm.With(other).Model}" : "") : "off",
+                ["similarExample"] = config.Agent.SimilarExample && config.Agent.ExamplesFolder is not null,
                 ["architect"] = config.Llm.Escalation is null && Architect.Mode(config) == "escalation" ? "off" : Architect.Mode(config) ?? "off",
                 ["escalation"] = config.Llm.Escalation is { } stronger ? config.Llm.With(stronger).Model : "",
                 ["baseUrl"] = config.Llm.BaseUrl,
