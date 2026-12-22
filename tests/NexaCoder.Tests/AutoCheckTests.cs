@@ -204,6 +204,36 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public async Task A_stronger_model_takes_over_when_the_check_keeps_failing_or_a_call_is_repeated()
+        {
+            using var repo = RepoWithCalc();
+            var build = new FakeBuildTool().Then(CheckOutcome.Failed).Then(CheckOutcome.Passed);
+            var config = new NexaConfig();
+            config.Build.MaxFixAttempts = 0;
+            var weak = new ScriptedLlm()
+                .ThenCall("read", new { path = "src/Calc.cs" })
+                .ThenCall("edit", new { path = "src/Calc.cs", old_string = "a + b", new_string = "a + c" })
+                .ThenAnswer("Done.");
+            for (int i = 0; i < 5; i++) weak.ThenCall("read", new { path = "src/Calc.cs" });
+            var strong = new ScriptedLlm()
+                .ThenCall("edit", new { path = "src/Calc.cs", old_string = "a + c", new_string = "b + a" })
+                .ThenAnswer("Fixed.")
+                .ThenAnswer("It adds.");
+            var agent = CreateAgent(repo, weak, build, config);
+            agent.EscalateTo(strong, new LlmOptions { Model = "big" });
+            var observer = new Recorder();
+
+            var result = await agent.RunAsync("change Add", observer, CancellationToken.None);
+            Assert.Equal((AgentStopReason.Completed, "Fixed."), (result.Reason, result.FinalText));
+            Assert.Contains(observer.Notices, n => n.StartsWith("Handing over to big (llm.escalation)"));
+            Assert.Contains("You take over", strong.Requests[0].Messages.Last().Content);
+
+            result = await agent.RunAsync("what does it do?", observer, CancellationToken.None);
+            Assert.Equal((AgentStopReason.Completed, "It adds."), (result.Reason, result.FinalText));
+            Assert.Equal(8, weak.Requests.Count);
+        }
+
+        [Fact]
         public async Task Gives_up_after_max_fix_attempts()
         {
             using var repo = RepoWithCalc();

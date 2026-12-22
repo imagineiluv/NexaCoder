@@ -131,6 +131,10 @@ Investigate the code, then reply with a concrete plan: the files and symbols to 
         public SystemPromptBuilder ForSubagent(string rules, NexaConfig? config = null) =>
             new(_root, config ?? _config, _projectContext, _toolchain, _instructions, _typeMap) { _subagentRules = rules };
 
+        /// <summary>The same prompt for another model: its profile and tool format.</summary>
+        internal SystemPromptBuilder ForModel(NexaConfig config) =>
+            new(_root, config, _projectContext, _toolchain, _instructions, _typeMap) { _subagentRules = _subagentRules };
+
         public string Build(AgentMode mode, IReadOnlyList<ToolDefinition> tools)
         {
             var instructions = _instructions?.Text ?? "";

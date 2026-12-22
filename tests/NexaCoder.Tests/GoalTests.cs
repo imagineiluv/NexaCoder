@@ -69,6 +69,24 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public async Task A_stronger_model_takes_over_a_goal_without_progress_and_keeps_it()
+        {
+            using var repo = new TempRepo();
+            var weak = new ScriptedLlm().ThenAnswer("All good.").ThenAnswer("Still good.").ThenAnswer("Hello.");
+            var strong = new ScriptedLlm()
+                .ThenCall("write", new { path = "a.txt", content = "one\n" }).ThenAnswer("Half.")
+                .ThenCall("write", new { path = "b.txt", content = "two\n" }).ThenAnswer("Done.");
+            var (agent, runner) = Create(repo, weak);
+            agent.EscalateTo(strong, new LlmOptions { Model = "big" });
+            var state = await runner.StartAsync(GoalSpec.Parse("Write both --check file a.txt has one --check file b.txt has two"), NullAgentObserver.Instance, CancellationToken.None);
+            Assert.Equal((GoalStatus.Done, 4), (state.Status, state.Rounds.Count));
+            Assert.Equal((2, 4), (weak.Requests.Count, strong.Requests.Count));
+
+            // The next request is the main model's again.
+            Assert.Equal("Hello.", (await agent.RunAsync("hi", NullAgentObserver.Instance, CancellationToken.None)).FinalText);
+        }
+
+        [Fact]
         public async Task Stops_when_nothing_changes_or_the_model_needs_the_user()
         {
             using var repo = new TempRepo();

@@ -38,6 +38,8 @@
                                     // gpt-oss, which needs it between tool calls; false = never
     "reasoningEffort": null,        // "low", "medium" or "high", sent as reasoning_effort (gpt-oss on vLLM or SGLang). Lower thinks
                                     // less and leaves more of maxOutputTokens for the answer; null leaves it out
+    "escalation": null,             // a stronger model that takes over a request the main one is stuck in: what differs from this section,
+                                    // e.g. { "model": "qwen3-coder-480b" } (another server needs its own apiKey). Ignored in a repository's file
     "harmonyStopTokens": null,      // gpt-oss: send its end tokens as stop_token_ids (vLLM, SGLang). null = when the model name
                                     // contains gpt-oss, or after the server failed to parse gpt-oss output; false = never
     "extraBody": {                  // merged into every request body, for server-specific options

@@ -23,10 +23,10 @@ namespace NexaCoder.Core.Agent
     /// </summary>
     public sealed class CodingAgent
     {
-        readonly ILlmClient _llm;
+        ILlmClient _llm;
         readonly ToolRegistry _tools;
         readonly ToolContext _context;
-        readonly SystemPromptBuilder _prompt;
+        SystemPromptBuilder _prompt;
         readonly TranscriptLog? _log;
         readonly SessionStore? _store;
         readonly List<string> _pendingNotes = new();
@@ -73,11 +73,57 @@ namespace NexaCoder.Core.Agent
 
         internal ILlmClient Llm => _llm;
 
+        /// <summary>The model that works now, and the one that takes over when it is stuck (llm.escalation).</summary>
+        (ILlmClient Llm, NexaConfig Config, SystemPromptBuilder Prompt) _main;
+        (ILlmClient Llm, NexaConfig Config, SystemPromptBuilder Prompt)? _escalation;
+        NexaConfig? _escalated;
+        bool _sameWork;
+
+        /// <summary>Sets the model that takes over when the main one is stuck.</summary>
+        /// <param name="options">The settings <paramref name="llm"/> was made with.</param>
+        public void EscalateTo(ILlmClient llm, LlmOptions options)
+        {
+            var config = _context.Config.WithLlm(options);
+            _main = (_llm, _context.Config, _prompt);
+            _escalation = (llm, config, _prompt.ForModel(config));
+        }
+
+        /// <summary>
+        /// Hands the work to the stronger model until the request, or the goal it belongs to, ends. False when there is none or it
+        /// works already.
+        /// </summary>
+        internal bool Escalate(string reason, IAgentObserver observer)
+        {
+            if (_escalation is not { } next || _escalated is not null) return false;
+            _escalated = next.Config;
+            _llm = next.Llm;
+            _prompt = next.Prompt;
+            Session.EstimateScale = 1; // measured with the other model's tokens
+            Stats.Count(AgentStats.Escalated);
+            observer.OnNotice($"Handing over to {next.Config.Llm.Model} (llm.escalation): {reason}.");
+            return true;
+        }
+
+        void BackToMainModel()
+        {
+            if (_escalated is null) return;
+            _escalated = null;
+            _llm = _main.Llm;
+            _prompt = _main.Prompt;
+            Session.EstimateScale = 1;
+        }
+
+        const string TakeOverNote = "You take over this request from another model that got stuck. What it did is above and may be wrong: look at the current state of the files, find out why it did not work, and finish the request.";
+
         /// <summary>Fewer steps than agent.maxSteps for the next requests: what is left of a goal's total.</summary>
         internal int? StepLimit { get; set; }
 
-        /// <summary>The next request keeps the tools of the last one, unless the user chose others: it goes on with the same work.</summary>
-        internal void KeepTools() => _chosenTools ??= Session.LastRoute;
+        /// <summary>The next request goes on with the same work: it keeps the tools of the last one, unless the user chose others, and the model.</summary>
+        internal void KeepTools()
+        {
+            _chosenTools ??= Session.LastRoute;
+            _sameWork = true;
+        }
 
         readonly ToolRouter _router;
         RouteState _route;
@@ -116,7 +162,7 @@ namespace NexaCoder.Core.Agent
         /// <summary>Finds the code a request names; what it returns goes just before the request (see RequestLocator). Null: nothing.</summary>
         public Func<string, CancellationToken, Task<string?>>? Locate { get; set; }
 
-        NexaConfig Config => _context.Config;
+        NexaConfig Config => _escalated ?? _context.Config;
 
         AgentStats Stats => _context.Stats;
 
@@ -153,6 +199,8 @@ namespace NexaCoder.Core.Agent
 
         async Task<AgentRunResult> RunTurnAsync(string input, IAgentObserver observer, CancellationToken cancellationToken)
         {
+            if (!_sameWork) BackToMainModel();
+            _sameWork = false;
             foreach (var note in _pendingNotes) Append(ChatMessage.User("[note] " + note, MessageKind.Note));
             _pendingNotes.Clear();
 
@@ -377,7 +425,12 @@ namespace NexaCoder.Core.Agent
                     }
 
                     if (failure is null) return new AgentRunResult(text, step, AgentStopReason.Completed);
-                    if (fixRounds >= Math.Max(0, Config.Build.MaxFixAttempts))
+                    if (fixRounds >= Math.Max(0, Config.Build.MaxFixAttempts) && step < maxSteps && Escalate($"the automatic check still fails after {fixRounds} fix attempt(s)", observer))
+                    {
+                        fixRounds = 0;
+                        failure += "\n\n[note] " + TakeOverNote;
+                    }
+                    else if (fixRounds >= Math.Max(0, Config.Build.MaxFixAttempts))
                     {
                         observer.OnNotice($"The automatic check still fails after {fixRounds} fix attempt(s) (build.maxFixAttempts).");
                         Append(ChatMessage.User(failure, MessageKind.Check));
@@ -501,7 +554,13 @@ namespace NexaCoder.Core.Agent
                 }
 
                 Checkpoint(observer);
-                if (blockedRepeats >= 3)
+                if (blockedRepeats >= 3 && step < maxSteps && Escalate("the model keeps repeating the same tool call", observer))
+                {
+                    blockedRepeats = 0;
+                    stuck = new StuckDetector();
+                    Append(ChatMessage.User("[note] " + TakeOverNote, MessageKind.Note));
+                }
+                else if (blockedRepeats >= 3)
                 {
                     observer.OnNotice("Stopping: the model keeps repeating the same tool call.");
                     var summary = await WrapUpAsync("NexaCoder stopped this request because you kept repeating the same tool call.", step + 1, observer, cancellationToken);
@@ -828,7 +887,7 @@ namespace NexaCoder.Core.Agent
             if (_store is null || Session.History.Count == 0) return;
             try
             {
-                _store.Save(Session, _context.Backups, Config.Llm.Model);
+                _store.Save(Session, _context.Backups, _context.Config.Llm.Model);
                 _saveError = null;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
