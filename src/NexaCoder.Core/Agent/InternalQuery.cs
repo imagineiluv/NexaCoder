@@ -44,12 +44,12 @@ namespace NexaCoder.Core.Agent
 
         /// <summary>The answer as text, for what does not go well into JSON (code); null when the server failed or it is empty.</summary>
         /// <param name="failed">Gets the reason when there is no answer.</param>
-        public static async Task<string?> AskTextAsync(ILlmClient llm, AgentSession session, string system, string question, CancellationToken cancellationToken, Action<string>? failed = null)
+        public static async Task<string?> AskTextAsync(ILlmClient llm, AgentSession session, string system, string question, CancellationToken cancellationToken, Action<string>? failed = null, bool thinkLess = false)
         {
             ChatResponse response;
             try
             {
-                response = await llm.CompleteAsync(new ChatRequest { Messages = new[] { ChatMessage.System(system), ChatMessage.User(question) } }, null, cancellationToken);
+                response = await llm.CompleteAsync(new ChatRequest { Messages = new[] { ChatMessage.System(system), ChatMessage.User(question) }, ThinkLess = thinkLess }, null, cancellationToken);
             }
             catch (LlmException ex)
             {

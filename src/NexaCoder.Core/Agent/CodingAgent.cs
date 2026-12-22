@@ -354,11 +354,10 @@ namespace NexaCoder.Core.Agent
                 Append(ChatMessage.User("[note] " + recipe, MessageKind.Note));
             }
 
-            if (pipeline?.Note is { } looked) Append(ChatMessage.User("[note] " + looked, MessageKind.Note));
             Append(ChatMessage.User(input));
-            if (made)
+            if (pipeline is { Messages: { Count: > 0 } looked })
             {
-                foreach (var message in pipeline!.Messages) Append(message);
+                foreach (var message in looked) Append(message);
                 Checkpoint(observer);
             }
 

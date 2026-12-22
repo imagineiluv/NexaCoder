@@ -162,7 +162,7 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
-        public async Task What_it_cannot_fix_goes_on_as_usual_with_a_note()
+        public async Task What_it_cannot_fix_goes_on_as_usual_from_the_code_that_was_read()
         {
             var wrong = Block("i = 1;", "i = 2;");
             using var s = new Setup(Files("OrderService.cs").ThenAnswer(wrong).ThenAnswer("I would change the loop.").ThenAnswer(wrong).ThenAnswer("Which total?"), test: (r, _) => r.Read("src/OrderService.cs") == Service ? null : "Adds");
@@ -172,12 +172,16 @@ namespace NexaCoder.Tests
             Assert.Equal(Service, s.Repo.Read("src/OrderService.cs"));
             Assert.Empty(s.Agent.Context.Backups.Changes);
             Assert.Contains("not a change in the form asked for", s.Asked(3));
-            Assert.Equal("", s.Tools);
+            Assert.Equal("read", s.Tools);
             var notes = s.History.Where(m => m.Kind == MessageKind.Note).Select(m => m.Content!).ToList();
+            Assert.Contains("did not get it fixed", s.Asked(4));
             Assert.Contains(notes, n => n.Contains("did not get it fixed") && n.Contains("- src/OrderService.cs") && n.Contains("i = 2;"));
             Assert.Contains(notes, n => n.Contains("(bug)"));
-            Assert.Equal(Request, s.History[s.History.Count - 2].Content);
-            Assert.False(s.Agent.Context.Tracker.HasRead(s.Repo.Path_("src/OrderService.cs")));
+
+            // The request, what was read, the note: the model can edit without reading again.
+            Assert.Equal(new[] { Roles.User, Roles.Assistant, Roles.Tool, Roles.User, Roles.Assistant }, s.History.Skip(s.History.Count - 5).Select(m => m.Role));
+            Assert.Equal(Request, s.History[s.History.Count - 5].Content);
+            Assert.True(s.Agent.Context.Tracker.HasRead(s.Repo.Path_("src/OrderService.cs")));
             Assert.Equal(0, s.Stats[AgentStats.PipelineFinished]);
         }
 
@@ -237,6 +241,32 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public async Task The_members_of_the_types_the_code_uses_are_shown()
+        {
+            using var s = new Setup(Files("src/OrderService.cs").ThenAnswer(Right.Replace("i = 0;", "i = _stock.First();")).ThenAnswer(Right).ThenAnswer("Done."),
+                build: (r, _) => r.Read("src/OrderService.cs").Contains("First()") ? "error" : null);
+            s.Repo.Write("src/Stock.cs", "namespace Shop\n{\n    public class Stock : Store<int>\n    {\n        int _hidden;\n        public int Count;\n        public int Of(string id) => 0;\n    }\n}\n");
+            s.Repo.Write("src/Store.cs", "namespace Shop\n{\n    public class Store<T>\n    {\n        public T Get(string id) => default;\n    }\n}\n");
+            await s.Run();
+            Assert.Contains("(signatures only; use no member of them that is not listed):\npublic class Stock : Store<int> { int Count; int Of(string id); }\npublic class Store<T> { T Get(string id); }\n", s.Asked(1));
+
+            // Not of what is shown anyway.
+            Assert.DoesNotContain("class OrderService {", s.Asked(1));
+        }
+
+        [Fact]
+        public async Task A_file_asked_for_in_words_is_shown_and_a_block_without_a_file_goes_where_its_lines_are()
+        {
+            var noFile = Right.Replace("FILE: src/OrderService.cs\n", "");
+            using var s = new Setup(Files("src/Stock.cs").ThenAnswer("I need the code of `src/OrderService.cs`. Please provide it.").ThenAnswer(noFile).ThenAnswer("Done."));
+            await s.Run();
+            Assert.DoesNotContain("FILE: src/OrderService.cs", s.Asked(1));
+            Assert.Contains("FILE: src/OrderService.cs\n", s.Asked(2));
+            Assert.Contains("i = 0;", s.Repo.Read("src/OrderService.cs"));
+            Assert.Equal("read read edit build test", s.Tools);
+        }
+
+        [Fact]
         public async Task It_says_why_when_the_model_does_not_answer()
         {
             var llm = Files("src/OrderService.cs").Then(new ChatResponse { Content = "", FinishReason = "length" }).Then(new ChatResponse { Content = "", FinishReason = "length" }).ThenAnswer("Which total?");
@@ -244,6 +274,7 @@ namespace NexaCoder.Tests
             var notices = new Notices();
             var result = await s.Agent.RunAsync(Request, notices, CancellationToken.None);
             Assert.Equal("Which total?", result.FinalText);
+            Assert.Equal(new[] { false, false, true, false }, llm.Requests.Select(r => r.ThinkLess));
             Assert.Contains("The model did not answer: the answer was empty (finish_reason length).", notices.All);
         }
 
