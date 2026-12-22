@@ -12,6 +12,7 @@ using NexaCoder.Core.Files;
 using NexaCoder.Core.Permissions;
 using NexaCoder.Core.Tools;
 using NexaCoder.Tools.CSharp;
+using NexaCoder.Tools.Excel;
 
 namespace NexaCoder.Tools
 {
@@ -21,7 +22,7 @@ namespace NexaCoder.Tools
 
         public string Description =>
             "Read a text file with line numbers, or list a directory. For large files use offset/limit, " +
-            "or symbol to read one C# type or member (e.g. \"OrderService.Submit\").";
+            "or symbol to read one C# type or member (e.g. \"OrderService.Submit\"). An Excel workbook (.xlsx) is shown as a table.";
 
         public bool IsReadOnly => true;
 
@@ -29,12 +30,13 @@ namespace NexaCoder.Tools
             ("path", Schema.String("File or directory path, relative to the repository root."), true),
             ("offset", Schema.Integer("First line to read (1-based)."), false),
             ("limit", Schema.Integer("Maximum number of lines to read."), false),
-            ("symbol", Schema.String("C# type or member to read instead of a line range."), false));
+            ("symbol", Schema.String("C# type or member to read instead of a line range."), false),
+            ("sheet", Schema.String("Excel only: sheet or range, e.g. \"Orders\" or \"Orders!C5:H40\". Default: the first sheet."), false));
 
         public string Summarize(ToolArgs args)
         {
             var path = args.GetString("path");
-            if (args.GetString("symbol") is { Length: > 0 } symbol) return $"read {path} [{symbol}]";
+            if ((args.GetString("symbol") is { Length: > 0 } s ? s : args.GetString("sheet")) is { Length: > 0 } symbol) return $"read {path} [{symbol}]";
             var offset = args.GetInt("offset");
             var limit = args.GetInt("limit");
             return offset is null && limit is null ? $"read {path}" : $"read {path}:{offset ?? 1}+{limit?.ToString() ?? "..."}";
@@ -55,6 +57,11 @@ namespace NexaCoder.Tools
 
             var denied = await context.AuthorizeAsync("read", full, $"Read {display}", null, cancellationToken);
             if (denied is not null) return ToolResult.Error(denied);
+            if (Workbook.IsWorkbook(full))
+            {
+                var where = args.GetString("sheet") is { Length: > 0 } sheet ? sheet : args.GetString("symbol");
+                return WorkbookText.Read(full, display, where, args.GetInt("offset"), args.GetInt("limit"), context.Limits, cancellationToken);
+            }
 
             var info = new FileInfo(full);
             if (info.Length > context.Limits.MaxFileBytes)

@@ -175,6 +175,7 @@ Visual Studio에서는 **테스트 > 테스트 탐색기**에서 실행하고 �
 | `BuildTests` | 빌드 도구 찾기, 빌드 출력과 테스트 결과 해석 |
 | `LlmClientTests` | 서버 응답(스트림, 도구 호출, 추론) 해석 |
 | `MentionTests`, `SessionTests`, `McpTests` | `@` 첨부, 세션 저장, MCP |
+| `ExcelTests` | 엑셀 파일 읽기 |
 | `DesktopTests`, `EditorTests` | 데스크톱 화면 상태, 에디터로 열기 |
 | `EvalTaskTests` | eval 작업과 채점 |
 | `ProjectFileTests` | `.csproj`에 빠진 `.cs` 파일 |
@@ -238,6 +239,7 @@ Windows PowerShell 5.1은 파이프 출력 인코딩(`$OutputEncoding`)이 기�
 | `@src/OrderService.cs` | 파일 (`read` 도구와 같은 형식, 줄 번호 포함) |
 | `@OrderService.cs` | 저장소에 그 이름의 파일이 하나뿐이면 그 파일 |
 | `@src/OrderService.cs:40-80`, `@src/OrderService.cs:40` | 그 줄부터 (끝 줄까지) |
+| `@docs/주문.xlsx`, `@docs/주문.xlsx:5-40` | 엑셀 파일의 첫 시트를 표로 (그 행부터 끝 행까지) |
 | `@src/Services` | 폴더의 파일 목록 |
 | `@"My Docs/설계 메모.md"` | 공백이 있는 경로 |
 
@@ -247,6 +249,11 @@ Windows PowerShell 5.1은 파이프 출력 인코딩(`$OutputEncoding`)이 기�
 - 첨부는 한 요청에 10개까지이고, 모두 합쳐 남은 컨텍스트의 절반까지만 보냅니다. 넘치는 부분은 잘라서 보내고, 나머지는 모델이 `offset`으로 읽을 수 있다고 알려줍니다.
 - 읽기 권한 규칙은 그대로 적용됩니다(`.env` 확인, 저장소 밖 폴더 확인 등).
 - 컨텍스트가 차면 오래된 첨부부터 지웁니다. 도구 출력을 지울 때와 같은 방식입니다.
+
+**엑셀 파일** (`.xlsx`, `.xlsm`, `.xltx`, `.xltm`): 엑셀이 없어도 읽고, 엑셀에서 열어 둔 파일도 읽습니다(저장된 내용까지). `@`로 붙이거나 모델이 `read`로 읽습니다.
+- 행 번호와 열 이름은 엑셀과 같습니다. 날짜와 백분율은 보이는 대로, 수식은 저장된 값으로 보여 주고 수식 자체는 표 아래에 한 번씩 적습니다. 병합한 셀과 다른 시트(숨긴 시트 포함)도 알려 줍니다.
+- 다른 시트나 범위는 모델이 `sheet` 인자로 읽습니다(`"주문!C5:H40"`). 요청에 시트 이름을 적어 주면 됩니다.
+- 읽기만 합니다. 차트, 그림, 메모는 보이지 않고, `grep`은 엑셀 파일 안을 찾지 않습니다. 옛 형식(`.xls`, `.xlsb`)과 암호가 걸린 파일은 `.xlsx`나 `.csv`로 저장해야 합니다.
 
 ## 데스크톱 앱
 `nexacoder-desktop.exe`는 콘솔판과 같은 에이전트, 같은 설정 파일(`nexacoder.json`), 같은 세션 저장소를 씁니다. 화면 구성은 OpenCode를 참고했습니다. 실행 방법은 [실행하기](#데스크톱-앱-nexacoder-desktop)에 있습니다.
