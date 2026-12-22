@@ -503,6 +503,15 @@ namespace NexaCoder.Core.Config
 
         /// <summary>Stops after this many rounds in a row that changed no file and failed the same way.</summary>
         public int NoProgressRounds { get; set; } = 2;
+
+        /// <summary>
+        /// Asking the model, once every check passed, whether a part of the goal is missing. "auto": it can send the work back once;
+        /// "on": every time; "off": only when "judge" is one of the goal's checks.
+        /// </summary>
+        public string Judge { get; set; } = "auto";
+
+        /// <summary>How often the model is asked for that; the majority counts.</summary>
+        public int JudgeVotes { get; set; } = 3;
     }
 
     /// <summary>How many steps a subagent of each kind may take.</summary>

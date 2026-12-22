@@ -22,6 +22,7 @@ namespace NexaCoder.Tests
             var config = new NexaConfig();
             config.Agent.SelfReview = false;
             config.Build.Verify = "off";
+            config.Agent.Goal.Judge = "off";
             set?.Invoke(config.Agent.Goal);
             session ??= new AgentSession();
             var tools = StandardTools.Create().Add(new TodoWriteTool(session));
@@ -156,6 +157,60 @@ namespace NexaCoder.Tests
             await agent.RunAsync("something else", NullAgentObserver.Instance, CancellationToken.None);
             Assert.DoesNotContain("[goal]", llm.Requests.Last().Messages.Last().Content);
             Assert.DoesNotContain("[your todo list]", llm.Requests.Last().Messages.Last().Content);
+        }
+
+        [Fact]
+        public async Task The_majority_of_verdicts_sends_the_work_back_once()
+        {
+            using var repo = new TempRepo();
+            var llm = new ScriptedLlm()
+                .ThenCall("write", new { path = "a.txt", content = "x" }).ThenAnswer("done")
+                .ThenAnswer("{\"done\": true, \"missing\": []}")
+                .ThenAnswer("Here: {\"done\": \"no\", \"missing\": [\"the second file\"]}")
+                .ThenAnswer("{\"done\": false, \"missing\": [\"b.txt\"]}")
+                .ThenAnswer("ok, done");
+            var (agent, runner) = Create(repo, llm, o => o.Judge = "auto");
+            var state = await runner.StartAsync(GoalSpec.Parse("Write two files --check file a.txt"), NullAgentObserver.Instance, CancellationToken.None);
+
+            Assert.Equal(GoalStatus.Done, state.Status);
+            Assert.Equal(new[] { "judge: still missing: the second file", "all checks passed" }, state.Rounds.Select(r => r.Result));
+            Assert.Equal(6, llm.Requests.Count); // no second verdict
+            Assert.Equal("object", llm.Requests[2].JsonSchema!["type"]!.ToString());
+            Assert.Contains("+x", Request(llm, 2));
+            Assert.Contains("still missing: the second file", Request(llm, 5));
+        }
+
+        [Fact]
+        public async Task A_goal_that_only_the_model_judges_gets_two_rounds()
+        {
+            using var repo = new TempRepo();
+            var llm = new ScriptedLlm();
+            for (int i = 0; i < 2; i++)
+            {
+                llm.ThenCall("write", new { path = i + ".txt", content = "x" }).ThenAnswer("done")
+                    .ThenAnswer("{\"done\":false,\"missing\":[\"more\"]}").ThenAnswer("{\"done\":false,\"missing\":[\"more\"]}");
+            }
+
+            var (_, runner) = Create(repo, llm);
+            var state = await runner.StartAsync(GoalSpec.Parse("Tidy up --check judge"), NullAgentObserver.Instance, CancellationToken.None);
+            Assert.Equal((GoalStatus.LimitReached, 2), (state.Status, state.Rounds.Count));
+        }
+
+        [Theory]
+        [InlineData("{\"test\":true,\"test_filter\":\"OrderTests\"}", "test OrderTests")]
+        [InlineData("{\"test\":true,\"test_filter\":\"MadeUpTests\"}", "test")]
+        [InlineData("{\"test\":false,\"test_filter\":\"\"}", null)]
+        [InlineData("I do not know", null)]
+        public async Task Proposes_checks_for_a_goal_without_any(string answer, string? test)
+        {
+            using var repo = new TempRepo();
+            var (_, nothing) = Create(repo, new ScriptedLlm());
+            Assert.Empty(await nothing.ProposeChecksAsync("Fix OrderTests", CancellationToken.None));
+
+            repo.Write("App.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\" />\n");
+            var (_, runner) = Create(repo, new ScriptedLlm().ThenAnswer(answer));
+            var checks = await runner.ProposeChecksAsync("Fix OrderTests", CancellationToken.None);
+            Assert.Equal(test is null ? new[] { "build" } : new[] { "build", test }, checks.Select(c => c.Text));
         }
 
         [Fact]

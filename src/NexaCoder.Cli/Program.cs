@@ -727,13 +727,31 @@ namespace NexaCoder.Cli
                         PrintGoal(ui, await runner.ResumeAsync(ui, cancellationToken));
                         return;
                     default:
-                        PrintGoal(ui, await runner.StartAsync(GoalSpec.Parse(argument), ui, cancellationToken));
+                        GoalSpec spec;
+                        if (argument.Contains("--check")) spec = GoalSpec.Parse(argument);
+                        else
+                        {
+                            var proposed = await runner.ProposeChecksAsync(argument, cancellationToken);
+                            spec = GoalSpec.Create(argument, proposed);
+                            ui.WriteLine("The goal is reached when these pass:\n" + spec.ListChecks(), ConsoleColor.Yellow);
+                            if (!ui.Confirm("Start?"))
+                            {
+                                ui.WriteLine("Not started. Give your own with --check. " + GoalChecks.Help, ConsoleColor.Yellow);
+                                return;
+                            }
+                        }
+
+                        PrintGoal(ui, await runner.StartAsync(spec, ui, cancellationToken));
                         return;
                 }
             }
             catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
             {
                 ui.WriteLine(ex.Message, ConsoleColor.Yellow);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                ui.WriteLine("Cancelled.", ConsoleColor.Yellow);
             }
         }
 

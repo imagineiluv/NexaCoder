@@ -71,6 +71,8 @@ namespace NexaCoder.Core.Agent
 
         internal ToolContext Context => _context;
 
+        internal ILlmClient Llm => _llm;
+
         /// <summary>Fewer steps than agent.maxSteps for the next requests: what is left of a goal's total.</summary>
         internal int? StepLimit { get; set; }
 

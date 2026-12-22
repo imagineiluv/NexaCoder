@@ -53,7 +53,9 @@
     <Compile Include="Agent\Subagents\SubagentKind.cs" />
     <Compile Include="Agent\Subagents\SubagentRunner.cs" />
     <Compile Include="Agent\Subagents\SubagentTool.cs" />
+    <Compile Include="Agent\InternalQuery.cs" />
     <Compile Include="Agent\Goals\GoalChecks.cs" />
+    <Compile Include="Agent\Goals\GoalJudge.cs" />
     <Compile Include="Agent\Goals\GoalRunner.cs" />
     <Compile Include="Agent\Goals\GoalSpec.cs" />
     <Compile Include="Agent\StuckDetector.cs" />

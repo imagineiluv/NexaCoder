@@ -52,6 +52,9 @@ namespace NexaCoder.Core.Llm
         /// <summary>Set once the server failed on tool_choice "required": it is left out from then on.</summary>
         bool _noRequiredTool;
 
+        /// <summary>Set once the server failed on response_format: it is left out from then on.</summary>
+        bool _noJsonSchema;
+
         /// <summary>Set once the server refused the fields of <see cref="ChatRequest.ThinkLess"/>: they are left out from then on.</summary>
         bool _noThinkLess;
 
@@ -91,6 +94,8 @@ namespace NexaCoder.Core.Llm
             // The model's recommended top_k and repetition_penalty are not part of the OpenAI API.
             if (!_openAiFieldsOnly && invalid && SamplingFieldError.IsMatch(ex.Message)) return _openAiFieldsOnly = true;
             if (request.ThinkLess && !_noThinkLess && invalid && !ex.IsContextOverflow) return _noThinkLess = true;
+
+            if (request.JsonSchema is not null && !_noJsonSchema && RefusesField(ex)) return _noJsonSchema = true;
 
             // Servers without guided decoding refuse tool_choice "required", or fail on it: the note asks for the call anyway.
             if (SendsRequiredTool(request) && RefusesField(ex)) return _noRequiredTool = true;
@@ -325,6 +330,15 @@ namespace NexaCoder.Core.Llm
                         ? new JsonObject { ["type"] = "function", ["function"] = new JsonObject { ["name"] = only } }
                         : "required";
                 }
+            }
+
+            if (request.JsonSchema is not null && !_noJsonSchema)
+            {
+                body["response_format"] = new JsonObject
+                {
+                    ["type"] = "json_schema",
+                    ["json_schema"] = new JsonObject { ["name"] = "answer", ["strict"] = true, ["schema"] = request.JsonSchema.DeepClone() },
+                };
             }
 
             if (_options.ExtraBody is not null)

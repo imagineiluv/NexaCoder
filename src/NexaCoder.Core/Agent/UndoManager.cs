@@ -96,9 +96,13 @@ namespace NexaCoder.Core.Agent
         public bool Exists => File.Exists(Target);
 
         /// <summary>The files changed since the session began, or by one request, in the order they were first changed.</summary>
-        public static IReadOnlyList<ChangedFile> In(BackupStore backups, int? turn = null) =>
-            backups.Changes
-                .Where(c => turn is null || c.Turn == turn)
+        public static IReadOnlyList<ChangedFile> In(BackupStore backups, int? turn = null) => Of(backups.Changes.Where(c => turn is null || c.Turn == turn));
+
+        /// <summary>The files changed by the requests from <paramref name="turn"/> on, compared with before them.</summary>
+        public static IReadOnlyList<ChangedFile> Since(BackupStore backups, int turn) => Of(backups.Changes.Where(c => c.Turn >= turn));
+
+        static IReadOnlyList<ChangedFile> Of(IEnumerable<FileChange> changes) =>
+            changes
                 .GroupBy(c => c.Target, PathUtil.Comparer)
                 .Select(g => new ChangedFile(g.First().Target, g.First().Backup, g.Select(c => c.Turn).Distinct().ToList()))
                 .ToList();
