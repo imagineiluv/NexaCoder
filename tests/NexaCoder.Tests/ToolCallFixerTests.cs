@@ -3,7 +3,9 @@ using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using NexaCoder.Core.Agent;
+using NexaCoder.Core.Config;
 using NexaCoder.Core.Llm;
+using NexaCoder.Core.Mcp;
 using NexaCoder.Core.Tools;
 using NexaCoder.Tools;
 using Xunit;
@@ -80,6 +82,51 @@ namespace NexaCoder.Tests
             Assert.Equal("hello\n", repo.Read("a.txt"));
             Assert.Equal(1, context.Stats[AgentStats.CallsArgumentsFixed]);
             Assert.Equal(1, context.Stats[AgentStats.CallsUnknownTool]);
+        }
+
+        [Fact]
+        public async Task An_unknown_name_used_twice_makes_the_next_reply_call_the_tool_that_was_meant()
+        {
+            using var repo = new TempRepo();
+            repo.Write("a.txt", "hello\n");
+            var context = repo.Context();
+            var llm = new ScriptedLlm()
+                .ThenCall("edti", new { path = "a.txt", old_string = "hello", new_string = "bye" })
+                .ThenCall("edti", new { path = "a.txt", old_string = "hello", new_string = "bye!" })
+                .ThenCall("read", new { file_path = "a.txt" })
+                .ThenAnswer("ok");
+            var agent = new CodingAgent(llm, StandardTools.Create(), context, new SystemPromptBuilder(repo.Root, context.Config, ""));
+
+            await agent.RunAsync("go", NullAgentObserver.Instance, CancellationToken.None);
+
+            Assert.Equal(new[] { null, null, "edit", null }, llm.Requests.Select(r => r.RequiredToolName));
+            Assert.Equal(new[] { false, false, true, false }, llm.Requests.Select(r => r.RequireTool));
+            Assert.Equal(1, context.Stats[AgentStats.CallsToolForced]);
+            Assert.Equal(1, context.Stats["calls.fixed.read: file_path as path"]);
+        }
+
+        [Fact]
+        public async Task The_arguments_of_an_mcp_tool_are_only_fixed_in_spelling()
+        {
+            using var repo = new TempRepo();
+            var config = new NexaConfig();
+            config.McpServers["srv"] = new McpServerOptions { Command = "unused" };
+            using var manager = new McpManager(config, repo.Root, c => new FakeMcpTransport((m, p) => m == "tools/list"
+                ? new JsonObject
+                {
+                    ["tools"] = new JsonArray(new JsonObject
+                    {
+                        ["name"] = "open",
+                        ["inputSchema"] = new JsonObject { ["type"] = "object", ["properties"] = new JsonObject { ["path"] = new JsonObject { ["type"] = "string" }, ["user_name"] = new JsonObject { ["type"] = "string" } } },
+                    }),
+                }
+                : FakeMcpTransport.DefaultHandler(m, p)));
+            await manager.StartAsync(null, CancellationToken.None);
+
+            var fix = ToolCallFixer.Fix(new ToolCall("c1", "srv_open", "{\"file\":\"a\",\"userName\":\"b\"}"), StandardTools.Create().AddProvider(manager));
+
+            Assert.Equal("{\"file\":\"a\",\"user_name\":\"b\"}", fix.Call.Arguments);
+            Assert.Equal("srv_open: userName as user_name", Assert.Single(fix.Fixes));
         }
 
         [Fact]

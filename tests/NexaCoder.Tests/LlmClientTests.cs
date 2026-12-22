@@ -414,6 +414,28 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public async Task A_required_tool_is_named_only_when_it_is_offered()
+        {
+            const string ok = "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: [DONE]\n\n";
+            var handler = new SequenceHttpHandler((System.Net.HttpStatusCode.OK, ok), (System.Net.HttpStatusCode.OK, ok));
+            using var client = new OpenAiChatClient(new LlmOptions(), handler);
+            foreach (var name in new[] { "read", "edit" })
+            {
+                await client.CompleteAsync(new ChatRequest
+                {
+                    Messages = new[] { ChatMessage.User("go") },
+                    Tools = new[] { new ToolDefinition("read", "", new JsonObject()) },
+                    RequireTool = true,
+                    RequiredToolName = name,
+                }, null, CancellationToken.None);
+            }
+
+            Assert.Equal(
+                new[] { "{\"type\":\"function\",\"function\":{\"name\":\"read\"}}", "\"required\"" },
+                handler.RequestBodies.Select(b => JsonNode.Parse(b)!["tool_choice"]!.ToJsonString()));
+        }
+
+        [Fact]
         public async Task A_required_tool_call_is_dropped_when_the_server_refuses_it()
         {
             const string ok = "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: [DONE]\n\n";

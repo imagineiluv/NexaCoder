@@ -192,6 +192,8 @@ namespace NexaCoder.Core.Agent
             bool rawLogged = false;
             bool roomForAnswer = false;
             bool requireTool = false;
+            string? forceTool = null;
+            var unknownNames = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
             bool reviewed = false;
             ChatMessage? review = null;
             string reviewedAnswer = "";
@@ -213,11 +215,13 @@ namespace NexaCoder.Core.Agent
                     await FitContextAsync(fixedTokens, observer, force: false, cancellationToken);
                     int? maxTokens = roomForAnswer ? LargerOutputLimit(fixedTokens, answerRetries) : null;
                     roomForAnswer = false;
-                    bool required = requireTool && Config.Llm.ForceToolOnNudge;
+                    bool required = (requireTool || forceTool is not null) && Config.Llm.ForceToolOnNudge;
+                    var onlyTool = forceTool;
                     requireTool = false;
+                    forceTool = null;
                     bool less = thinkLess;
                     thinkLess = false;
-                    response = await CompleteWithRetryAsync(system, tools, fixedTokens, maxTokens, observer, cancellationToken, required, less);
+                    response = await CompleteWithRetryAsync(system, tools, fixedTokens, maxTokens, observer, cancellationToken, required, less, onlyTool);
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
@@ -406,6 +410,7 @@ namespace NexaCoder.Core.Agent
                         if (fix.NameFixed) Stats.Count(AgentStats.CallsNameFixed);
                         if (fix.ArgumentsFixed) Stats.Count(AgentStats.CallsArgumentsFixed);
                         if (fix.UnknownArguments) Stats.Count(AgentStats.CallsUnknownArgument);
+                        foreach (var rename in fix.Fixes) Stats.Count(AgentStats.CallsFixedPrefix + rename);
                     }
 
                     var signature = Signature(call);
@@ -445,6 +450,17 @@ namespace NexaCoder.Core.Agent
                     }
 
                     var called = _tools.Find(call.Name) ?? (Config.Agent.FixToolCalls ? ToolCallFixer.Suggest(call.Name, _tools) : null);
+                    if (called is not null && _tools.Find(call.Name) is null && (called.IsReadOnly || Session.Mode != AgentMode.Plan))
+                    {
+                        // Told once what the tool is called, a small model may still write the wrong name again and again.
+                        unknownNames[call.Name] = unknownNames.TryGetValue(call.Name, out var times) ? times + 1 : 1;
+                        if (unknownNames[call.Name] == 2)
+                        {
+                            forceTool = called.Name;
+                            Stats.Count(AgentStats.CallsToolForced);
+                        }
+                    }
+
                     var widened = stuck.ToolKeepsFailing ? Widen(null, "a tool kept failing", observer)
                         : blockedRepeats == 2 ? Widen(null, "the same call was repeated", observer)
                         : called is not null ? Widen(called, "called " + called.Name, observer) : "";
@@ -720,7 +736,7 @@ namespace NexaCoder.Core.Agent
             messages[messages.Count - 1] = ChatMessage.Tool(last.ToolCallId ?? "", last.ToolName ?? "", (last.Content ?? "") + "\n\n[your todo list]\n" + todos.Render());
         }
 
-        async Task<ChatResponse> CompleteWithRetryAsync(string system, IReadOnlyList<ToolDefinition> tools, int fixedTokens, int? maxTokens, IAgentObserver observer, CancellationToken cancellationToken, bool requireTool = false, bool thinkLess = false)
+        async Task<ChatResponse> CompleteWithRetryAsync(string system, IReadOnlyList<ToolDefinition> tools, int fixedTokens, int? maxTokens, IAgentObserver observer, CancellationToken cancellationToken, bool requireTool = false, bool thinkLess = false, string? requiredToolName = null)
         {
             int[] delays = new int[] { 2, 5 };
             for (int attempt = 0; ; attempt++)
@@ -731,7 +747,7 @@ namespace NexaCoder.Core.Agent
                 int estimated = fixedTokens + TokenEstimator.Estimate(Session.History);
                 try
                 {
-                    var response = await _llm.CompleteAsync(new ChatRequest { Messages = messages, Tools = tools, KnownToolNames = _tools.KnownNames, MaxTokens = maxTokens, RequireTool = requireTool, ThinkLess = thinkLess }, observer, cancellationToken);
+                    var response = await _llm.CompleteAsync(new ChatRequest { Messages = messages, Tools = tools, KnownToolNames = _tools.KnownNames, MaxTokens = maxTokens, RequireTool = requireTool, RequiredToolName = requiredToolName, ThinkLess = thinkLess }, observer, cancellationToken);
                     if (response.Usage is { PromptTokens: > 0 } usage)
                     {
                         Session.AddUsage(usage);
