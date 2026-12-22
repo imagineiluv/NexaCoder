@@ -180,7 +180,7 @@
                             <TextBlock x:Name="Icon" Text="{Binding Icon}" Foreground="{StaticResource MutedBrush}" />
                             <TextBlock Grid.Column="1" Text="{Binding Summary}" TextTrimming="CharacterEllipsis" />
                             <TextBlock x:Name="Hint" Grid.Row="1" Grid.Column="1" Text="{Binding ResultHint}" Foreground="{StaticResource MutedBrush}"
-                                       TextTrimming="CharacterEllipsis" Visibility="{Binding HasOutput, Converter={StaticResource Vis}}" />
+                                       TextTrimming="CharacterEllipsis" Visibility="{Binding HasHint, Converter={StaticResource Vis}}" />
                         </Grid>
                     </Button>
                 </DockPanel>
