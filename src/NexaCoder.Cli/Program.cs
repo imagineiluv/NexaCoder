@@ -129,6 +129,7 @@ namespace NexaCoder.Cli
 
             var root = CliHost.ResolveRoot(options);
             var config = CliHost.LoadConfig(options, root);
+            if (options.Attempts > 0) config.Agent.Goal.Attempts = goal is null ? throw new ArgumentException("--attempts goes with --goal.") : options.Attempts;
             var resumeId = CliHost.ResumeId(options, root);
             var ui = new ConsoleUi(config.Agent.ShowReasoning);
             using var mcp = await McpCommands.StartAsync(config, root, ui, CancellationToken.None);

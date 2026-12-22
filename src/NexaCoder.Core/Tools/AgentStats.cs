@@ -67,6 +67,10 @@ namespace NexaCoder.Core.Tools
         /// <summary>The steps of an earlier request like it went with the request.</summary>
         public const string RequestExample = "request.example";
 
+        /// <summary>Tries of a goal in copies of the repository (agent.goal.attempts), and how many of them passed.</summary>
+        public const string GoalAttempts = "goal.attempts";
+        public const string GoalAttemptsPassed = "goal.attemptsPassed";
+
         /// <summary>A picture attached to a request was described by the model of llm.visionModel.</summary>
         public const string PictureDescribed = "picture.described";
 

@@ -37,6 +37,8 @@ namespace NexaCoder.Cli
             var config = CliHost.LoadConfig(options, root);
             config.AutoApprove = true;
             if (options.GoalRounds > 0) config.Agent.Goal.MaxRounds = options.GoalRounds;
+            if (options.Attempts > 0) config.Agent.Goal.Attempts = options.Attempts;
+            bool asGoals = options.GoalRounds > 0 || options.Attempts > 1;
             if (options.Examples is { } examples)
             {
                 config.Agent.ExamplesFolder = Path.GetFullPath(examples);
@@ -47,11 +49,11 @@ namespace NexaCoder.Cli
             if (options.CheckTasks) return await CheckTasksAsync(tasks, config.Build);
 
             Console.WriteLine($"Model {config.Llm.Model} @ {config.Llm.BaseUrl}");
-            Console.WriteLine($"Tasks {tasks.Count} from {tasksDir}" + (options.Repeat > 1 ? $", {options.Repeat} runs each" : "") + (options.Jobs > 1 ? $", {options.Jobs} at a time" : "") + (options.GoalRounds > 0 ? $", as goals of up to {options.GoalRounds} rounds" : "") + "\n");
+            Console.WriteLine($"Tasks {tasks.Count} from {tasksDir}" + (options.Repeat > 1 ? $", {options.Repeat} runs each" : "") + (options.Jobs > 1 ? $", {options.Jobs} at a time" : "") + (asGoals ? $", as goals of up to {config.Agent.Goal.MaxRounds} rounds" + (config.Agent.Goal.Attempts > 1 ? $" and {config.Agent.Goal.Attempts} attempts" : "") : "") + "\n");
             if (!await PreflightAsync(config, tasks)) return 2;
 
             var runs = await EvalJobs.RunAsync(
-                tasks.SelectMany(task => Enumerable.Range(1, options.Repeat).Select(i => (Func<Task<RunResult>>)(() => RunOnceAsync(task, config, i, options.Repeat, options.Jobs > 1, options.GoalRounds > 0, ResultsDir(tasksDir))))).ToList(),
+                tasks.SelectMany(task => Enumerable.Range(1, options.Repeat).Select(i => (Func<Task<RunResult>>)(() => RunOnceAsync(task, config, i, options.Repeat, options.Jobs > 1, asGoals, ResultsDir(tasksDir))))).ToList(),
                 options.Jobs);
             var results = tasks.Select((task, t) =>
             {
@@ -62,7 +64,7 @@ namespace NexaCoder.Cli
 
             var (score, categories) = Score(results);
             PrintSummary(results, score, categories);
-            WriteReport(tasksDir, config, options.Repeat, options.Jobs, options.GoalRounds, results, score, categories);
+            WriteReport(tasksDir, config, options.Repeat, options.Jobs, asGoals ? config.Agent.Goal.MaxRounds : 0, results, score, categories);
             return results.All(r => r.Passed == r.Runs.Count) ? 0 : 1;
         }
 
@@ -417,6 +419,7 @@ namespace NexaCoder.Cli
                 ["repeat"] = repeat,
                 ["jobs"] = jobs,
                 ["goalRounds"] = goalRounds,
+                ["goalAttempts"] = goalRounds > 0 ? Math.Max(1, config.Agent.Goal.Attempts) : 0,
                 ["score"] = Round(score),
                 ["scoreByRun"] = new JsonArray(ScoreByRun(results).Select(s => (JsonNode?)JsonValue.Create(Round(s))).ToArray()),
                 ["categories"] = new JsonObject(categories.Select(c => new KeyValuePair<string, JsonNode?>(c.Key, Round(c.Value)))),

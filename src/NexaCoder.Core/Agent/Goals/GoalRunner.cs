@@ -55,7 +55,74 @@ namespace NexaCoder.Core.Agent.Goals
             CheckMode();
             var state = new GoalState(spec, _agent.Session.Turns + 1);
             _agent.Session.Goal = state;
-            return RunAsync(state, FirstRequest(spec, IsBug(spec)), observer, cancellationToken);
+
+            // What only the model judges cannot tell a good attempt from a bad one.
+            return _options.Attempts > 1 && _agent.GoalAttempts is { } attempts && spec.Checks.Any(c => c is not JudgeCheck)
+                ? RunAttemptsAsync(attempts, state, observer, cancellationToken)
+                : RunAsync(state, FirstRequest(spec, IsBug(spec)), observer, cancellationToken);
+        }
+
+        /// <summary>Works in copies of the repository first (agent.goal.attempts), and takes over the best result.</summary>
+        async Task<GoalState> RunAttemptsAsync(GoalAttempts attempts, GoalState state, IAgentObserver observer, CancellationToken cancellationToken)
+        {
+            var spec = state.Spec;
+            state.Round = state.LastRound = 1;
+            Changed?.Invoke(state);
+            try
+            {
+                using var outcome = await attempts.RunAsync(spec, _options, observer, cancellationToken);
+                if (outcome.NotStarted is { } reason)
+                {
+                    observer.OnNotice($"[goal] Not tried in copies: {reason}. Working in the repository itself.");
+                    return await RunAsync(state, FirstRequest(spec, IsBug(spec)), observer, cancellationToken);
+                }
+
+                // The one taken over comes last: it is where the goal stands.
+                int count = outcome.Attempts.Count;
+                var best = outcome.Best;
+                foreach (var a in outcome.Attempts.OrderBy(a => a == best ? 1 : 0))
+                {
+                    state.Rounds.Add(new GoalRound(state.StartTurn, a.Steps, a.Tokens, a.Changes.Files.Count, a.Result));
+                }
+
+                state.Round = state.LastRound = state.Rounds.Count;
+                var request = spec.Goal + "\n\n[goal] This is done when every check passes:\n" + spec.ListChecks();
+                if (best is null)
+                {
+                    LastRun = outcome.Attempts.Select(a => a.LastRun).FirstOrDefault(r => r is not null);
+                    _agent.AddTurn(request, () => $"None of {count} attempts, each in a copy of the repository, reached the goal. The repository was not changed.\n" +
+                                                  string.Join("\n", outcome.Attempts.Select(a => "- " + a.Result)));
+                    return End(state, GoalStatus.LimitReached, $"none of {count} attempts passed, and the repository was not changed. /goal resume works in the repository itself.", observer);
+                }
+
+                LastRun = best.LastRun;
+                var answer = best.Copy.RebaseBack(best.LastRun?.FinalText ?? "");
+                if (await attempts.ApplyAsync(best, count, request, answer, cancellationToken) is { } problem)
+                {
+                    return End(state, GoalStatus.Stopped, $"attempt {best.Number} passed, but was not taken over: {problem}", observer);
+                }
+
+                observer.OnTextDelta(answer);
+                foreach (var check in best.State!.Spec.Checks.Skip(spec.Checks.Count)) state.Spec = state.Spec.With(check); // the test that showed the bug
+                var files = best.Changes.Files;
+                observer.OnNotice(files.Count == 0
+                    ? "[goal] The attempts pass without a change to the repository. Do the checks say enough?"
+                    : $"[goal] Took over attempt {best.Number} of {count}: {string.Join(", ", files.Select(f => f.Path))} (+{files.Sum(f => f.LinesAdded)} -{files.Sum(f => f.LinesRemoved)}).");
+                if (best.Changes.LeftOut.Count > 0)
+                {
+                    observer.OnNotice("[goal] Also changed in the copy, by a command or a build, and not taken over: " + string.Join(", ", best.Changes.LeftOut.Take(5)) + (best.Changes.LeftOut.Count > 5 ? ", ..." : ""));
+                }
+
+                var result = await CheckAsync(state.Spec, observer, cancellationToken);
+                if (result.Passed) return End(state, GoalStatus.Done, "", observer);
+                if (result.CannotRun) return End(state, GoalStatus.Stopped, "a check cannot run: " + result.Summary, observer);
+                observer.OnNotice("[goal] What passed in the copy does not pass in the repository; going on here.");
+                return await RunAsync(state, NextRequest(state.Spec, result.Report), observer, cancellationToken);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                return End(state, GoalStatus.Stopped, "stopped by the user.", observer);
+            }
         }
 
         /// <summary>Goes on with the session's goal, with new limits. The checks run first: the user may have fixed it by hand.</summary>

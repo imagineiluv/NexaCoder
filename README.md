@@ -668,6 +668,18 @@ nexacoder run --goal --check build --check "test OrderTests" "OrderService에 �
 - 데스크톱 앱에서도 `/goal`을 씁니다. 도는 동안 입력창 위에 목표, 라운드, 마지막 확인 결과와 멈춤 버튼이 보입니다.
 - 권한은 넓어지지 않습니다. 계획 모드에서는 시작하지 않습니다.
 
+**여러 번 풀어서 고르기 (선택)**: `agent.goal.attempts`를 2~8로 하거나 `nexacoder run --goal --attempts 3`으로 실행하면, 같은 목표를 저장소 사본에서 각각 따로 풀고 조건을 모두 통과한 것 중 바꾼 줄이 가장 적은 것을 저장소에 적용합니다. 기본은 1(끔)입니다.
+```powershell
+nexacoder run --goal --attempts 3 --check build --check test "Total 테스트가 실패합니다. 고쳐 주세요."
+```
+- **토큰은 시도한 횟수만큼 듭니다.** 요청을 묶어 처리하는 서버(vLLM)에서는 시간이 그만큼 늘지 않습니다. 한 번에 하나씩 처리하는 서버(llama.cpp, Ollama 기본 설정)면 `attemptsAtOnce`를 1로 하세요.
+- 첫 시도는 설정 그대로, 다음부터는 temperature를 0.15씩 높여(1까지) 서로 다르게 풉니다. 하나가 통과하면 나머지는 그때까지 걸린 시간에 30초를 더한 만큼만 더 기다립니다.
+- 기존 테스트에서 줄을 지운 것과 아무것도 바꾸지 않은 것은 다른 통과한 것이 없을 때만 고릅니다. 조건이 느슨하면 엉뚱한 답도 통과하므로, 고치려는 동작을 확인하는 테스트를 조건에 넣으세요. `judge`만 있는 목표는 한 번만 풉니다.
+- 통과한 것이 없으면 저장소는 그대로입니다. `/goal resume`은 저장소에서 바로 이어 갑니다.
+- 사본에서 고칠 때는 묻지 않고, 적용하기 전에 전체 diff를 보여 주고 한 번 묻습니다(`edit`를 묻게 했을 때). 명령은 평소처럼 묻습니다. 적용한 뒤 저장소에서 조건을 다시 돌리고, `/undo` 한 번으로 되돌립니다. 그사이 사용자가 바꾼 파일이 겹치면 적용하지 않습니다.
+- 사본은 임시 폴더(`%TEMP%\nexacoder-attempts`)에 만들고 끝나면 지웁니다. 아직 커밋하지 않은 파일과 `packages`도 복사하고 `.git`과 `obj`는 뺍니다. 저장소가 2GB를 넘거나 디스크가 모자라면 저장소에서 한 번만 풉니다.
+- 사본에서는 MCP 도구와 git 기록을 쓸 수 없고, 저장소 밖의 프로젝트를 상대 경로로 참조하면 빌드되지 않습니다.
+
 ## 막혔을 때 큰 모델로 (선택)
 평소에는 작은 모델로 일하고, 막힌 요청만 큰 모델이 이어받게 할 수 있습니다. `llm`에서 다른 것만 적습니다.
 ```jsonc
@@ -759,6 +771,7 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `subagent.explore`, `subagent.review`, `subagent.edit`, `subagent.steps`, `subagent.unfinished`, `subagent.reportChars` | 서브에이전트를 부른 횟수(종류별), 그 단계 수의 합, 한도에 걸려 끝내지 못한 횟수, 보고 길이의 합 |
 | `escalated` | 막혀서 `llm.escalation`의 모델로 넘어감 |
 | `request.located` | 요청에 나온 코드 이름을 찾아 위치를 알려 줌 |
+| `goal.attempts`, `goal.attemptsPassed` | 목표를 사본에서 푼 횟수, 그중 통과한 횟수(`agent.goal.attempts`). 다른 카운터는 모든 시도의 합 |
 | `goal.reproduced` | 버그 목표에서 고치기 전에 실패하는 테스트가 나와 그 테스트를 조건에 더함(`agent.goal.reproduceFirst`) |
 | `request.map` | 요청과 가까운 파일 목록을 앞에 붙임(`agent.requestMapChars`) |
 | `request.example` | 비슷한 성공 사례를 앞에 붙임(`agent.similarExample`) |
@@ -766,6 +779,8 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `request.recipe` | 요청 앞에 작업 레시피를 붙임(`agent.recipes`) |
 | `review.asked`, `review.continued` | 끝내기 전에 바꾼 내용을 다시 보게 함, 그 결과 모델이 작업을 더 함 |
 | `context.pruned`, `context.summarized`, `context.dropped` | 오래된 도구 결과 비우기, 대화 요약, 오래된 턴 버리기 |
+
+**여러 번 풀기 비교**: `eval --goal-rounds 3`과 `eval --goal-rounds 3 --attempts 3`의 보고서를 견줍니다. `goal.attemptsPassed / goal.attempts`가 한 번에 통과하는 비율이고, 점수가 그보다 얼마나 높은지가 이득입니다. 대가는 토큰입니다. 작업 시간 제한(`timeoutMinutes`)은 시도 전체에 걸립니다.
 
 목표 모드가 도움이 되는지는 `--goal-rounds 3`으로 돌린 보고서와 그냥 돌린 보고서를 `--compare`로 비교해 보세요. 조건은 저장소에 있는 빌드와 테스트뿐이고, 채점용 숨은 테스트는 에이전트에게 보이지 않습니다. 통과율과 함께 전체 토큰, `rounds`(평균 라운드 수), `stop.GoalBlocked`(진전 없이 멈춤)를 보세요. 질문 작업은 그대로 한 번 요청합니다.
 

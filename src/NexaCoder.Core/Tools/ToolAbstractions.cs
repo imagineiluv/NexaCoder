@@ -183,6 +183,14 @@ namespace NexaCoder.Core.Tools
             lock (_handedOver) _handedOver.Add(PathUtil.Normalize(fullPath));
         }
 
+        internal IReadOnlyList<string> HandedOver
+        {
+            get
+            {
+                lock (_handedOver) return _handedOver.ToList();
+            }
+        }
+
         bool IsHandedOver(string fullPath)
         {
             lock (_handedOver) if (!_handedOver.Contains(fullPath)) return false;

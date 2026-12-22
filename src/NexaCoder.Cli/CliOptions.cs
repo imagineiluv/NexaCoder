@@ -32,6 +32,9 @@ namespace NexaCoder.Cli
         /// <summary>eval: tasks graded with a build or tests run as a goal of that many rounds; 0: as one request.</summary>
         public int GoalRounds { get; private set; }
 
+        /// <summary>--attempts: agent.goal.attempts for this run; 0: as set.</summary>
+        public int Attempts { get; private set; }
+
         /// <summary>eval: a folder of transcripts from passed runs, for agent.similarExample.</summary>
         public string? Examples { get; private set; }
 
@@ -84,6 +87,7 @@ namespace NexaCoder.Cli
                     case "--jobs": o.Jobs = int.TryParse(Next(), out var j) && j > 0 ? j : throw new ArgumentException("--jobs needs a positive number."); break;
                     case "--examples": o.Examples = Next(); break;
                     case "--goal-rounds": o.GoalRounds = int.TryParse(Next(), out var g) && g > 0 ? g : throw new ArgumentException("--goal-rounds needs a positive number."); break;
+                    case "--attempts": o.Attempts = int.TryParse(Next(), out var t) && t > 0 ? t : throw new ArgumentException("--attempts needs a positive number."); break;
                     case "--goal": o.Goal = true; break;
                     case "--check": o.Checks.Add(Next()); break;
                     case "--check-tasks": o.CheckTasks = true; break;
@@ -156,6 +160,7 @@ Options:
       --out <file>       export-trajectories: the file to write (default: .nexacoder/trajectories.jsonl)
       --goal             run: go on until every --check passes, at most agent.goal.maxRounds requests (exit code 0 when they pass)
       --check <check>    run --goal: build | test | ""test <filter>"" | ""run <command>"" | ""file <path> has <regex>"" (repeatable)
+      --attempts <n>     run --goal, eval: try n times in copies of the repository and take over the smallest change that passes (agent.goal.attempts)
       --test             check: run the tests instead of only building
 
 In a session: /help /plan /build /undo /redo /changes /diff /compact /new /sessions /resume /status /mcp /tools /goal /exit

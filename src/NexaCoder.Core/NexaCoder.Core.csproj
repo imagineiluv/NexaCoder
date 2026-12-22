@@ -58,6 +58,7 @@
     <Compile Include="Agent\Subagents\SubagentRunner.cs" />
     <Compile Include="Agent\Subagents\SubagentTool.cs" />
     <Compile Include="Agent\InternalQuery.cs" />
+    <Compile Include="Agent\Goals\GoalAttempts.cs" />
     <Compile Include="Agent\Goals\GoalChecks.cs" />
     <Compile Include="Agent\Goals\GoalJudge.cs" />
     <Compile Include="Agent\Goals\BugReproduction.cs" />
@@ -85,6 +86,7 @@
     <Compile Include="Files\Glob.cs" />
     <Compile Include="Files\ImageFile.cs" />
     <Compile Include="Files\PathUtil.cs" />
+    <Compile Include="Files\RepositoryCopy.cs" />
     <Compile Include="Files\TextFile.cs" />
     <Compile Include="Llm\ChatImage.cs" />
     <Compile Include="Llm\ChatModels.cs" />
