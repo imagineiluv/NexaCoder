@@ -288,7 +288,7 @@ namespace NexaCoder.Desktop.ViewModels
         {
             "read" or "outline" => "→",
             "glob" or "grep" or "find_symbol" or "find_references" => "✱",
-            "edit" or "write" or "replace_symbol" => "←",
+            "edit" or "write" or "replace_symbol" or "rename_symbol" => "←",
             "run_command" => "$",
             "build" or "test" => "⚙",
             _ => "◇",

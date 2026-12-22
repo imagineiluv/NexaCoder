@@ -224,6 +224,7 @@ namespace NexaCoder.Tools
                 .Add(new EditTool(check))
                 .Add(new ReplaceSymbolTool(check))
                 .Add(new WriteTool(check))
+                .Add(new RenameSymbolTool(workspace))
                 .Add(new BuildTool())
                 .Add(new TestTool(workspace))
                 .Add(new ChangesTool())

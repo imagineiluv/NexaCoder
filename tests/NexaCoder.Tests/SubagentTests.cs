@@ -144,7 +144,7 @@ namespace NexaCoder.Tests
             await agent.RunAsync("hi", NullAgentObserver.Instance, CancellationToken.None);
             await agent.RunAsync("change it", NullAgentObserver.Instance, CancellationToken.None);
 
-            Assert.Equal(new[] { "read", "glob", "grep", "outline", "find_symbol", "find_references", "edit", "replace_symbol", "write", "build", "test", "changes" }, Names(llm, 3));
+            Assert.Equal(new[] { "read", "glob", "grep", "outline", "find_symbol", "find_references", "edit", "replace_symbol", "write", "rename_symbol", "build", "test", "changes" }, Names(llm, 3));
             Assert.Equal("[subagent edit: 3 steps]\nchanged a.txt:1\n\n[note] It changed: a.txt. Read these files again before you edit them.", LastResult(llm, 6));
             Assert.StartsWith("ERROR", LastResult(llm, 7)); // the parent read it before the change
             Assert.Equal(2, Assert.Single(context.Backups.Changes).Turn);

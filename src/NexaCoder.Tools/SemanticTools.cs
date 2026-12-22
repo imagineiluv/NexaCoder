@@ -77,6 +77,15 @@ namespace NexaCoder.Tools
 
         static (string Text, bool IsError) Run(SemanticWorkspace.Snapshot snapshot, ToolContext context, string? name, string? file, int? line, int? column, int max)
         {
+            var (targets, problem, isError) = Resolve(snapshot, context, name, file, line, column);
+            if (targets is null) return (problem, isError);
+            var search = ReferenceFinder.Find(snapshot, targets, max);
+            return (Format(search, context, max), false);
+        }
+
+        /// <summary>The symbol, or the overloads of one method, that a name or a place stands for; null with the reason.</summary>
+        internal static (List<ISymbol>? Targets, string Problem, bool IsError) Resolve(SemanticWorkspace.Snapshot snapshot, ToolContext context, string? name, string? file, int? line, int? column)
+        {
             var cancellationToken = snapshot.CancellationToken;
             List<ISymbol> targets;
             if (file is not null && line is not null)
@@ -85,14 +94,14 @@ namespace NexaCoder.Tools
                 if (projects.Count == 0)
                 {
                     var names = string.Join(", ", snapshot.Projects.Take(8).Select(p => p.Name));
-                    return ($"{context.Display(file)} is not compiled by any project ({snapshot.Projects.Count} found: {names}). Use grep for it.", true);
+                    return (null, $"{context.Display(file)} is not compiled by any project ({snapshot.Projects.Count} found: {names}). Use grep for it.", true);
                 }
 
                 var compilation = snapshot.Compile(projects[0]);
                 var tree = compilation.SyntaxTrees.FirstOrDefault(t => PathUtil.Comparer.Equals(t.FilePath, file));
-                if (tree is null) return ($"{context.Display(file)} could not be read (too large?).", true);
+                if (tree is null) return (null, $"{context.Display(file)} could not be read (too large?).", true);
                 targets = ReferenceFinder.SymbolsAt(compilation.GetSemanticModel(tree), line.Value, column, name, out var problem, cancellationToken);
-                if (targets.Count == 0) return ($"No symbol found: {problem}.", true);
+                if (targets.Count == 0) return (null, $"No symbol found: {problem}.", true);
                 targets = ReferenceFinder.Distinct(targets);
                 if (targets.Count > 1 && !ReferenceFinder.AreOverloads(targets)) targets = targets.Take(1).ToList();
             }
@@ -100,23 +109,22 @@ namespace NexaCoder.Tools
             {
                 var (_, simple) = CSharpStructure.SplitQuery(name!);
                 var mentioning = snapshot.Projects.Where(p => snapshot.Mentions(p, new[] { simple })).ToList();
-                if (mentioning.Count == 0) return ($"No C# file in {snapshot.Projects.Count} project(s) mentions '{simple}'.", false);
+                if (mentioning.Count == 0) return (null, $"No C# file in {snapshot.Projects.Count} project(s) mentions '{simple}'.", false);
                 targets = ReferenceFinder.SymbolsNamed(mentioning.Select(snapshot.Compile), name!, cancellationToken);
                 if (targets.Count == 0)
                 {
-                    return ($"No declaration named '{name}' was found by the compiler. Check the spelling with find_symbol or grep, or give path and line of a use.", true);
+                    return (null, $"No declaration named '{name}' was found by the compiler. Check the spelling with find_symbol or grep, or give path and line of a use.", true);
                 }
 
                 if (targets.Count > 1 && !ReferenceFinder.AreOverloads(targets))
                 {
                     var sb = new StringBuilder($"'{name}' is ambiguous: {targets.Count} symbols. Call again with a qualified name, or with path and line:\n");
                     foreach (var t in targets.Take(15)) sb.Append("  ").Append(Describe(t, context)).Append('\n');
-                    return (sb.ToString().TrimEnd(), true);
+                    return (null, sb.ToString().TrimEnd(), true);
                 }
             }
 
-            var search = ReferenceFinder.Find(snapshot, targets, max);
-            return (Format(search, context, max), false);
+            return (targets, "", false);
         }
 
         static string Describe(ISymbol symbol, ToolContext context)

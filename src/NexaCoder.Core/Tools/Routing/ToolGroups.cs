@@ -32,7 +32,7 @@ namespace NexaCoder.Core.Tools.Routing
         {
             ["read"] = Core, ["glob"] = Core, ["grep"] = Core, ["outline"] = Core, ["find_symbol"] = Core, ["todo_write"] = Core,
             ["find_references"] = Refs,
-            ["edit"] = Edit, ["write"] = Edit, ["replace_symbol"] = Edit,
+            ["edit"] = Edit, ["write"] = Edit, ["replace_symbol"] = Edit, ["rename_symbol"] = Edit,
             ["build"] = Verify, ["test"] = Verify, ["changes"] = Verify,
             ["run_command"] = Shell,
             ["wiki_search"] = Knowledge, ["wiki_read"] = Knowledge, ["remember"] = Knowledge,

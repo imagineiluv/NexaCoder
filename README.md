@@ -12,6 +12,7 @@
   - `<think>` 블록과 `reasoning_content`는 본문과 분리해서 처리합니다.
 - **C# 특화 (Roslyn)**:
   - `find_symbol`, `outline`, `read`의 `symbol` 옵션, `replace_symbol`
+  - `rename_symbol`: 컴파일러가 찾은 모든 사용처(재정의, 인터페이스 구현, 생성자, `nameof`, `cref`)의 이름을 한 번에 바꿉니다. 바꾼 뒤 컴파일되지 않거나 다른 이름과 겹치면 아무것도 바꾸지 않습니다. 문자열, 주석, XAML은 바꾸지 않고 위치만 알려 줍니다
   - `find_references`: 컴파일러의 의미 분석으로 참조를 찾습니다. 오버로드와 이름만 같은 다른 멤버를 구분하고, 재정의와 인터페이스 구현도 함께 보여줍니다.
   - `changes`: 이번 요청(또는 세션 전체)에서 바꾼 파일과 diff를 모델이 스스로 확인합니다. git이 없어도 됩니다.
   - 수정할 때마다 문법을 검사하고, 새로 생긴 오류만 보고합니다.
@@ -837,7 +838,7 @@ NexaCoder 자체를 고칠 때 보는 내용입니다. **.NET Framework 4.8 + C#
 - `src/NexaCoder.Core`: LLM 클라이언트, 에이전트 루프, 권한, 파일 처리, 설정
   - `Build/`: 프로세스 실행, dotnet/MSBuild/vstest 찾기, 빌드 출력과 TRX 결과 해석
   - `Mcp/`: MCP 클라이언트(JSON-RPC, stdio·HTTP 전송), MCP 도구와 서버 관리
-- `src/NexaCoder.Tools`: read/glob/grep/outline/find_symbol/find_references/edit/replace_symbol/write/build/test/changes/run_command/remember, Roslyn
+- `src/NexaCoder.Tools`: read/glob/grep/outline/find_symbol/find_references/edit/replace_symbol/write/rename_symbol/build/test/changes/run_command/remember, Roslyn
   - `CSharp/`: 구문 분석, `.csproj` 읽기와 참조 어셈블리 찾기, 메모리 컴파일과 참조 찾기
   - `Hosting/`: 설정 읽기와 에이전트·세션 준비 (콘솔과 데스크톱 앱이 함께 씀)
 - `src/NexaCoder.Cli`: 콘솔 UI와 명령 (실행 파일 `nexacoder`)
