@@ -177,6 +177,37 @@ namespace NexaCoder.Core.Llm
             }
         }
 
+        /// <summary>
+        /// The context size the server runs the model with, or null when it does not say. Ollama tells it only for a model in memory,
+        /// so ask after a request.
+        /// </summary>
+        public async Task<ServerContext?> ServerContextAsync(CancellationToken cancellationToken)
+        {
+            if (IsGoogle) return null;
+            var root = _options.BaseUrl.TrimEnd('/');
+            if (root.EndsWith("/v1", StringComparison.OrdinalIgnoreCase)) root = root.Substring(0, root.Length - "/v1".Length);
+            foreach (var place in ServerContext.Places)
+            {
+                using var req = new HttpRequestMessage(HttpMethod.Get, new Uri(root + place.Path));
+                AddAuth(req);
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                timeout.CancelAfter(TimeSpan.FromSeconds(10));
+                try
+                {
+                    using var resp = await _http.SendAsync(req, timeout.Token);
+                    using var abort = timeout.Token.Register(() => resp.Dispose());
+                    if (!resp.IsSuccessStatusCode) continue;
+                    if (place.Read(await resp.Content.ReadAsStringAsync(), _options.Model) is { } found) return found;
+                }
+                catch (Exception) when (!cancellationToken.IsCancellationRequested)
+                {
+                    // Not an address of this server: another one may tell.
+                }
+            }
+
+            return null;
+        }
+
         async Task<ChatResponse> StreamCompletionAsync(ChatRequest request, IStreamObserver? observer, CancellationToken cancellationToken)
         {
             observer ??= NullStreamObserver.Instance;

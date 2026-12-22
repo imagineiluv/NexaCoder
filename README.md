@@ -157,7 +157,7 @@ nexacoder-desktop C:\src\MyApp -c    # 가장 최근 세션 이어하기
 | MCP 서버 연결과 도구 목록 | `nexacoder mcp` | 없어도 됨 |
 | eval 작업 자체가 맞는지 | `nexacoder eval --check-tasks` | 없어도 됨 |
 
-- `ping`은 서버의 모델 목록, 짧은 요청의 응답 시간과 속도(tok/s), 실제로 읽은 설정 파일(`Config:` 줄)을 보여줍니다.
+- `ping`은 서버의 모델 목록, 짧은 요청의 응답 시간과 속도(tok/s), 실제로 읽은 설정 파일(`Config:` 줄)을 보여줍니다. 서버가 실제로 쓰는 컨텍스트 크기도 물어보고, `llm.contextWindow`보다 작으면 경고합니다(`Context:` 줄. vLLM, SGLang, Ollama, LM Studio, llama-server).
 - `check`는 에이전트의 `build`/`test` 도구가 보는 결과를 그대로 출력합니다. 새 PC나 새 저장소에서는 먼저 이것으로 빌드가 되는지 확인하세요.
 - `eval`의 옵션과 채점 방식은 [모델 평가](#모델-평가-eval)에 있습니다.
 
@@ -902,7 +902,7 @@ powershell -ExecutionPolicy Bypass -File evals\compare-options.ps1 -Options rout
 **작은 모델(14B 이하)이 규칙을 잘 따르지 않습니다**
 - 모델 이름에 크기가 있으면(`qwen3-8b`) 짧은 규칙 8줄과 예시, 더 적은 도구를 쓰는 작은 모델 프로필이 자동으로 켜집니다. 이 프로필은 도구 결과 끝에 다음 할 일을 한 줄 붙이고(`agent.nextStepHints`, 예: 빌드 실패 뒤 "이 파일의 몇 번째 줄부터 읽으세요"), 흔한 작업(버그 수정, 기능 추가, 이름 바꾸기, 리팩터링, 테스트 추가, 빌드 오류)이면 짧은 절차를 요청 앞에 붙이고([작업 레시피](#작업-레시피)), C# 파일이 20개 이상인 저장소에서는 요청에 나온 이름에서 시작해 참조 관계로 가까운 파일을 골라 목록(1500자)을 요청 앞에 붙이며(`agent.requestMapChars`, 다른 모델은 이 값을 적으면 켜짐), 오래된 도구 출력도 더 일찍(컨텍스트의 50%, `agent.pruneThreshold`) 정리합니다. 여러 모델이 설정 파일 하나를 쓰면 `agent.router.smallModelsOnly`로 도구 라우터를 작은 모델에만 켤 수 있습니다. 이름에 크기가 없으면 `"agent": { "profile": "small" }`로 켜고, `"full"`로 끕니다. `nexacoder ping`이 지금 프로필을 보여 줍니다.
 
-**컨텍스트 길이 오류가 납니다**: `llm.contextWindow`를 서버 값과 같게 맞추세요(llama-server `-c`, Ollama `OLLAMA_CONTEXT_LENGTH`, vLLM `--max-model-len`, SGLang `--context-length`).
+**컨텍스트 길이 오류가 나거나, 모델이 규칙과 요청을 잊은 듯이 답합니다**: `llm.contextWindow`를 서버 값과 같게 맞추세요(llama-server `-c`, Ollama `OLLAMA_CONTEXT_LENGTH`, vLLM `--max-model-len`, SGLang `--context-length`). 서버의 실제 값은 `nexacoder ping`의 `Context:` 줄에 나옵니다. Ollama는 기본값이 작고(4,096일 수 있음), 넘치는 요청의 앞부분을 오류 없이 잘라 낼 수 있습니다.
 
 **답이 안 나오거나 중간에 끊깁니다**
 - 모델이 답 없이 끝나면(생각만 하고 끝나거나 빈 답) NexaCoder가 답을 다시 요청합니다. 생각하다 출력 한도(`llm.maxOutputTokens`, 기본 4096, 생각하는 모델은 8192)를 다 쓴 경우에는 한도를 두 배, 그다음 네 배로 늘려 다시 묻고, 답이 한도에서 끊기면 이어서 쓰게 합니다. 도구를 부르지 않는 동안 두 번까지입니다.

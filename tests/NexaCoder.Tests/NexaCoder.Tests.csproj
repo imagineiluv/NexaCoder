@@ -78,6 +78,7 @@
     <Compile Include="EditorTests.cs" />
     <Compile Include="ElisionTests.cs" />
     <Compile Include="EvalCompareTests.cs" />
+    <Compile Include="ServerContextTests.cs" />
     <Compile Include="EvalTaskTests.cs" />
     <Compile Include="FileTests.cs" />
     <Compile Include="InstructionTests.cs" />
