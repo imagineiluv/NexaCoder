@@ -41,10 +41,13 @@ namespace NexaCoder.Core.Build
             return Current(_failed) ? null : Current(_testsPassed) ? "test" : Current(_buildPassed) ? "build" : null;
         }
 
+        internal event Action<CheckJob, CheckReport>? Recorded;
+
         public void Record(CheckJob job, CheckReport report, int version)
         {
             LastJob = job;
             LastReport = report;
+            Recorded?.Invoke(job, report);
             if (report.Outcome == CheckOutcome.Failed) _failed = version;
             if (!job.IsDefaultTarget) return;
             if (report.Outcome == CheckOutcome.Passed && job.IsTest) _testsPassed = version;

@@ -55,7 +55,7 @@ namespace NexaCoder.Core.Agent.Goals
             CheckMode();
             var state = new GoalState(spec, _agent.Session.Turns + 1);
             _agent.Session.Goal = state;
-            return RunAsync(state, FirstRequest(spec), observer, cancellationToken);
+            return RunAsync(state, FirstRequest(spec, IsBug(spec)), observer, cancellationToken);
         }
 
         /// <summary>Goes on with the session's goal, with new limits. The checks run first: the user may have fixed it by hand.</summary>
@@ -81,6 +81,8 @@ namespace NexaCoder.Core.Agent.Goals
             return await RunAsync(state, NextRequest(state.Spec, check.Report), observer, cancellationToken);
         }
 
+        bool IsBug(GoalSpec spec) => _options.ReproduceFirst && Recipes.KindOf(spec.Goal) == Recipes.Bug;
+
         void CheckMode()
         {
             if (_agent.Session.Mode == AgentMode.Plan) throw new InvalidOperationException("Plan mode cannot change files: switch to build mode first.");
@@ -97,6 +99,8 @@ namespace NexaCoder.Core.Agent.Goals
             if (state.Spec.Checks.All(c => c is JudgeCheck)) maxRounds = Math.Min(maxRounds, MaxJudgedRounds);
             state.LastRound = state.Rounds.Count + maxRounds;
             bool judged = false;
+            using var bug = IsBug(state.Spec) && state.Rounds.Count == 0 ? new BugReproduction(_agent.Context, state.StartTurn) : null;
+            bool reproduced = false;
             var clock = Stopwatch.StartNew();
             using var time = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             if (_options.MaxMinutes > 0) time.CancelAfter(TimeSpan.FromMinutes(_options.MaxMinutes));
@@ -139,6 +143,14 @@ namespace NexaCoder.Core.Agent.Goals
                         return End(state, GoalStatus.Blocked, OneLine(run.FinalText.Substring(blocked.Length)), observer);
                     }
 
+                    if (bug?.Check is { } test && !reproduced)
+                    {
+                        reproduced = true;
+                        _agent.Context.Stats.Count(AgentStats.GoalReproduced);
+                        if (state.Spec.Checks.All(c => c.Text != test)) state.Spec = state.Spec.With(GoalChecks.Parse(test));
+                        observer.OnNotice("[goal] A new test showed the bug; it is a check of the goal now: " + test);
+                    }
+
                     (bool Passed, bool CannotRun, string Summary, string Report) check;
                     try
                     {
@@ -161,6 +173,7 @@ namespace NexaCoder.Core.Agent.Goals
 
                     Record(check.Passed ? "all checks passed" : check.Summary);
                     if (check.Passed) _agent.MarkVerified();
+                    if (check.Passed && bug is not null && !reproduced) observer.OnNotice("[goal] No new test failed before the fix, so nothing shows that this was the bug.");
                     if (check.Passed) return End(state, GoalStatus.Done, "", observer);
                     if (check.CannotRun) return End(state, GoalStatus.Stopped, "a check cannot run: " + check.Summary, observer);
 
@@ -231,8 +244,8 @@ namespace NexaCoder.Core.Agent.Goals
             return (failed.Count == 0, false, string.Join(", ", failed) + " failed", report.ToString().TrimEnd());
         }
 
-        static string FirstRequest(GoalSpec spec) =>
-            spec.Goal + "\n\n[goal] This is done when every check passes. NexaCoder runs them after your answer:\n" + spec.ListChecks() + "\n" + BlockedHint;
+        static string FirstRequest(GoalSpec spec, bool bug) =>
+            spec.Goal + "\n\n[goal] This is done when every check passes. NexaCoder runs them after your answer:\n" + spec.ListChecks() + "\n" + (bug ? BugReproduction.Hint + "\n" : "") + BlockedHint;
 
         static string NextRequest(GoalSpec spec, string report) =>
             "[goal] The goal is not reached yet. The goal:\n" + Mention.Replace(spec.Goal, "") + "\n\nThese checks fail:\n" + report +

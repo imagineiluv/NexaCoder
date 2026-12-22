@@ -77,7 +77,9 @@
     // Limits of /goal and "run --goal"; "/goal resume" starts new ones. One round is one request (agent.maxSteps still applies).
     "goal": { "maxRounds": 5, "maxTotalSteps": 150, "maxMinutes": 60, "noProgressRounds": 2,
       // Once every check passed, ask the model whether a part of the goal is missing: auto (may send the work back once) | on | off
-      "judge": "auto", "judgeVotes": 3 },
+      "judge": "auto", "judgeVotes": 3,
+      // When the goal is a bug: ask for a failing test before the fix, and check that test too
+      "reproduceFirst": true },
     // The subagent tool: the model hands a wide search or a review to a second agent, which returns a short report, so what it
     // read does not fill this conversation. Compare with 'nexacoder eval' before you turn it on.
     "subagent": {
