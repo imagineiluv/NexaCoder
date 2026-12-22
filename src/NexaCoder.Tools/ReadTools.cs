@@ -220,7 +220,7 @@ namespace NexaCoder.Tools
 
         public string Description =>
             "Search file contents with a .NET regular expression; respects .gitignore. Returns path:line: text. " +
-            "Use include to filter file names (e.g. \"*.cs\").";
+            "Use include to filter file names (e.g. \"*.cs\"), files_only for a wide search, context to see the lines around each match.";
 
         public bool IsReadOnly => true;
 
@@ -228,7 +228,11 @@ namespace NexaCoder.Tools
             ("pattern", Schema.String("Regular expression to search for."), true),
             ("path", Schema.String("File or directory to search (default: repository root)."), false),
             ("include", Schema.String("Glob for file names or paths to search, e.g. \"*.cs\" or \"src/**/*.ts\"."), false),
-            ("ignore_case", Schema.Boolean("Case-insensitive search."), false));
+            ("ignore_case", Schema.Boolean("Case-insensitive search."), false),
+            ("context", Schema.Integer("Lines to show before and after each match, 0 to 3."), false),
+            ("files_only", Schema.Boolean("Only the names of the files with a match, and how many."), false));
+
+        const int MaxContext = 3;
 
         public string Summarize(ToolArgs args)
         {
@@ -279,6 +283,9 @@ namespace NexaCoder.Tools
             }
 
             int max = Math.Max(1, context.Limits.GrepMaxResults);
+            bool filesOnly = args.GetBool("files_only");
+            int around = filesOnly ? 0 : Math.Max(0, Math.Min(MaxContext, args.GetInt("context") ?? 0));
+            var contents = new ConcurrentDictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
             var results = new ConcurrentBag<(string File, int Line, string Text)>();
             int total = 0;
             int skippedByPermission = 0;
@@ -307,6 +314,7 @@ namespace NexaCoder.Tools
                     for (int i = 0; i < lines.Count; i++)
                     {
                         if (!regex.IsMatch(lines[i])) continue;
+                        if (around > 0) contents[file] = lines;
                         Interlocked.Increment(ref total);
                         results.Add((file, i + 1, lines[i]));
                     }
@@ -319,16 +327,61 @@ namespace NexaCoder.Tools
             if (results.IsEmpty) return ToolResult.Ok(note + $"No matches for '{pattern}'." + (skippedByPermission > 0 ? $" ({skippedByPermission} protected files not searched)" : ""));
 
             var sb = new StringBuilder(note);
-            foreach (var r in results.OrderBy(r => context.Display(r.File), StringComparer.OrdinalIgnoreCase).ThenBy(r => r.Line).Take(max))
+            var ordered = results.OrderBy(r => context.Display(r.File), StringComparer.OrdinalIgnoreCase).ThenBy(r => r.Line);
+            if (filesOnly)
             {
-                var text = r.Text.Trim();
-                if (text.Length > 200) text = text.Substring(0, 200) + "...";
-                sb.Append(context.Display(r.File)).Append(':').Append(r.Line).Append(": ").Append(text).Append('\n');
+                var byFile = ordered.GroupBy(r => r.File).ToList();
+                foreach (var g in byFile.Take(max)) sb.Append(context.Display(g.Key)).Append(" (").Append(g.Count()).Append(")\n");
+                if (byFile.Count > max) sb.Append($"... showing {max} of {byFile.Count} files; narrow with path or include.\n");
+                if (total > max * 20) sb.Append("(the search stopped early: there are more matches)\n");
+            }
+            else if (around > 0)
+            {
+                AppendWithContext(sb, ordered.Take(max).ToList(), contents, around, context);
+            }
+            else
+            {
+                foreach (var r in ordered.Take(max))
+                {
+                    sb.Append(context.Display(r.File)).Append(':').Append(r.Line).Append(": ").Append(Shorten(r.Text.Trim())).Append('\n');
+                }
             }
 
-            if (total > max) sb.Append($"... showing {max} of {total}{(total > max * 20 ? "+" : "")} matches; narrow with path or include.");
+            if (total > max && !filesOnly) sb.Append($"... showing {max} of {total}{(total > max * 20 ? "+" : "")} matches; narrow with path or include.");
             if (skippedByPermission > 0) sb.Append($"\n({skippedByPermission} protected files were not searched)");
             return ToolResult.Ok(sb.ToString().TrimEnd());
+        }
+
+        static string Shorten(string text) => text.Length > 200 ? text.Substring(0, 200) + "..." : text;
+
+        /// <summary>
+        /// "path:line: text" for a match and "path-line- text" for the lines around it, as grep -C prints them; "--" between parts.
+        /// Indentation is kept: these lines are read as code.
+        /// </summary>
+        static void AppendWithContext(StringBuilder sb, IReadOnlyList<(string File, int Line, string Text)> matches,
+            ConcurrentDictionary<string, IReadOnlyList<string>> contents, int around, ToolContext context)
+        {
+            bool first = true;
+            foreach (var group in matches.GroupBy(m => m.File))
+            {
+                var lines = contents[group.Key];
+                var display = context.Display(group.Key);
+                var hits = new HashSet<int>(group.Select(m => m.Line));
+                int last = 0;
+                foreach (var hit in group.Select(m => m.Line))
+                {
+                    int from = Math.Max(last + 1, hit - around), to = Math.Min(lines.Count, hit + around);
+                    if (!first && (last == 0 || from > last + 1)) sb.Append("--\n");
+                    first = false;
+                    for (int n = from; n <= to; n++)
+                    {
+                        char mark = hits.Contains(n) ? ':' : '-';
+                        sb.Append(display).Append(mark).Append(n).Append(mark).Append(' ').Append(Shorten(lines[n - 1].TrimEnd())).Append('\n');
+                    }
+
+                    last = Math.Max(last, to);
+                }
+            }
         }
     }
 

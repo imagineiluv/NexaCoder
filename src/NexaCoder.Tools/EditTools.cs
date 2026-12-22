@@ -31,7 +31,8 @@ namespace NexaCoder.Tools
             ("path", Schema.String("File to edit."), true),
             ("old_string", Schema.String("Exact text to replace, with enough surrounding lines to be unique."), true),
             ("new_string", Schema.String("Replacement text."), true),
-            ("replace_all", Schema.Boolean("Replace every occurrence of old_string."), false));
+            ("replace_all", Schema.Boolean("Replace every occurrence of old_string."), false),
+            ("near_line", Schema.Integer("When old_string occurs more than once: change only the one closest to this line."), false));
 
         public string Summarize(ToolArgs args) => $"edit {args.GetString("path")}";
 
@@ -53,7 +54,7 @@ namespace NexaCoder.Tools
             if (context.Tracker.CheckBeforeWrite(full, display) is { } stale) return ToolResult.Error(stale);
 
             var file = TextFile.Read(full);
-            var match = EditMatcher.Find(file.Text, oldText, newText, args.GetBool("replace_all"));
+            var match = EditMatcher.Find(file.Text, oldText, newText, args.GetBool("replace_all"), args.GetInt("near_line"));
             if (match.Error is not null)
             {
                 context.Stats.Count(match.Spans.Count > 1 ? AgentStats.EditAmbiguous : AgentStats.EditNotFound);
@@ -63,6 +64,7 @@ namespace NexaCoder.Tools
             context.Stats.Count(AgentStats.EditMatchPrefix + match.Strategy);
             var updated = EditMatcher.Apply(file.Text, match);
             var detail = match.Strategy == "exact" ? null : $"matched by {match.Strategy}";
+            if (match.ChosenLine is int chosen) detail = (detail is null ? "" : detail + ", ") + $"the occurrence at line {chosen}";
             if (match.Spans.Count > 1) detail = (detail is null ? "" : detail + ", ") + $"{match.Spans.Count} occurrences";
             return await FileWriter.ApplyChangeAsync(context, full, file, updated, detail, cancellationToken, _semantic);
         }

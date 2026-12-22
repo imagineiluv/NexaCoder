@@ -23,6 +23,24 @@ namespace NexaCoder.Tests
         static ToolCall Call(string id, string name = "read") => new(id, name, "{\"path\":\"src/A.cs\"}");
 
         [Fact]
+        public void An_open_todo_list_is_saved_and_a_finished_one_is_not()
+        {
+            using var repo = new TempRepo();
+            var store = Store(repo);
+            var backups = new BackupStore(repo.Path_("backups"));
+            var session = new AgentSession { Turns = 2 };
+            session.History.Add(ChatMessage.User("go"));
+            session.Todos.Set(new[] { ("first", "completed"), ("second", "in_progress") }, 2);
+            store.Save(session, backups, "m");
+            var loaded = store.Load(session.Id).Session.Todos;
+            Assert.Equal(("- [x] first\n- [>] second", 2), (loaded.Render(), loaded.Turn));
+
+            session.Todos.Set(new[] { ("first", "completed") }, 2);
+            store.Save(session, backups, "m");
+            Assert.Empty(store.Load(session.Id).Session.Todos.Items);
+        }
+
+        [Fact]
         public void Saves_and_loads_the_conversation_and_the_undo_entries()
         {
             using var repo = new TempRepo();

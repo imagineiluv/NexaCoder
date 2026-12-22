@@ -11,6 +11,39 @@ using Xunit;
 
 namespace NexaCoder.Tests
 {
+    public class SearchAndEditOptionTests
+    {
+        [Fact]
+        public async Task Grep_shows_lines_around_a_match_or_only_the_files()
+        {
+            using var repo = new TempRepo();
+            repo.Write("a.cs", "l1\nl2\n  hit\nl4\nhit\nl6\nl7\nl8\nl9\nhit\n");
+            repo.Write("b.cs", "hit\n");
+            var context = repo.Context();
+            Assert.Equal(
+                "a.cs-2- l2\na.cs:3:   hit\na.cs-4- l4\na.cs:5: hit\na.cs-6- l6\n--\na.cs-9- l9\na.cs:10: hit\n--\nb.cs:1: hit",
+                (await new GrepTool().Run(context, new { pattern = "hit", context = 1 })).Output);
+            Assert.Equal("a.cs (3)\nb.cs (1)", (await new GrepTool().Run(context, new { pattern = "hit", files_only = true, context = 2 })).Output);
+        }
+
+        [Fact]
+        public async Task Near_line_picks_one_of_several_places()
+        {
+            using var repo = new TempRepo();
+            repo.Write("a.txt", "x\na\na\na\nx\nb\n");
+            var context = repo.Context();
+            await new ReadTool().Run(context, new { path = "a.txt" });
+            var unclear = await new EditTool().Run(context, new { path = "a.txt", old_string = "x", new_string = "y" });
+            Assert.Contains("(lines 1, 5). Set near_line", unclear.Output);
+
+            // Line 3 is as far from 1 as from 5.
+            Assert.True((await new EditTool().Run(context, new { path = "a.txt", old_string = "x", new_string = "y", near_line = 3 })).IsError);
+            var done = await new EditTool().Run(context, new { path = "a.txt", old_string = "x", new_string = "y", near_line = 4 });
+            Assert.Contains("the occurrence at line 5", done.Output);
+            Assert.Equal("x\na\na\na\ny\nb\n", repo.Read("a.txt"));
+        }
+    }
+
     public class EditMatcherTests
     {
         const string Code = @"class A
