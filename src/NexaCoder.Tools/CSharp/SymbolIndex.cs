@@ -5,6 +5,8 @@ using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using NexaCoder.Core.Files;
 
 namespace NexaCoder.Tools.CSharp
@@ -19,9 +21,15 @@ namespace NexaCoder.Tools.CSharp
 
         public sealed record Hit(string File, Entry Entry, int Score);
 
-        readonly ConcurrentDictionary<string, (DateTime WriteTime, long Length, Entry[] Entries)> _files = new(PathUtil.Comparer);
+        readonly ConcurrentDictionary<string, (DateTime WriteTime, long Length, Entry[] Entries, string[] Names)> _files = new(PathUtil.Comparer);
 
         public int FileCount => _files.Count;
+
+        /// <summary>The declarations of a file; empty when it was not indexed.</summary>
+        internal IReadOnlyList<Entry> Entries(string file) => _files.TryGetValue(file, out var data) ? data.Entries : Array.Empty<Entry>();
+
+        /// <summary>The names in a file that start with a capital letter: the types it may use are among them.</summary>
+        internal IReadOnlyList<string> Names(string file) => _files.TryGetValue(file, out var data) ? data.Names : Array.Empty<string>();
 
         public void Refresh(IReadOnlyList<string> files, long maxFileBytes, CancellationToken cancellationToken)
         {
@@ -43,11 +51,14 @@ namespace NexaCoder.Tools.CSharp
                 try
                 {
                     var text = TextFile.Read(file).Text;
-                    var entries = CSharpStructure.Collect(CSharpStructure.Parse(text))
+                    var tree = CSharpStructure.Parse(text);
+                    var names = tree.GetRoot(cancellationToken).DescendantTokens().Where(t => t.IsKind(SyntaxKind.IdentifierToken)).Select(t => t.ValueText)
+                        .Where(n => n.Length > 0 && char.IsUpper(n[0])).Distinct().ToArray();
+                    var entries = CSharpStructure.Collect(tree)
                         .Where(s => s.Kind != "namespace")
                         .Select(s => new Entry(s.Kind, s.Name, s.Container, s.Signature, s.StartLine, s.EndLine))
                         .ToArray();
-                    _files[file] = (info.LastWriteTimeUtc, info.Length, entries);
+                    _files[file] = (info.LastWriteTimeUtc, info.Length, entries, names);
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {

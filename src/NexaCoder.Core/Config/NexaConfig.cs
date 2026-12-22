@@ -446,6 +446,12 @@ namespace NexaCoder.Core.Config
         /// <summary>Tell the model where the types, members and files named in a request are (places and signatures, up to 800 tokens).</summary>
         public bool LocateNames { get; set; } = true;
 
+        /// <summary>
+        /// Before a request, list the C# files closest to what it names, ranked by what uses what, in at most this many characters
+        /// (0: off). Not set: 1500 with the small profile, else off. Needs <see cref="LocateNames"/>.
+        /// </summary>
+        public int? RequestMapChars { get; set; }
+
         public bool ShowReasoning { get; set; }
 
         /// <summary>Identical consecutive tool calls allowed before the next one is refused.</summary>

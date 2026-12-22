@@ -106,6 +106,7 @@ namespace NexaCoder.Cli
                    (report["thinking"]?.ToString() is { Length: > 0 } thinking && thinking != "always" ? $", thinking {thinking}" : "") +
                    (report["editStyle"]?.ToString() is { Length: > 0 } style && style != "auto" ? $", editStyle {style}" : "") +
                    (report["revertWorseEdits"]?.ToString() == "true" ? ", revertWorseEdits" : "") +
+                   (Value(report["requestMapChars"]) > 0 ? $", request map {report["requestMapChars"]}" : "") +
                    (report["recipes"]?.ToString() == "true" ? ", recipes" : "") +
                    (report["router"]?.ToString() == "true" ? ", router on" : "") +
                    (report["escalation"]?.ToString() is { Length: > 0 } stronger ? $", escalation to {stronger}" : "") +
