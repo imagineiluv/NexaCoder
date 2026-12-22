@@ -98,6 +98,13 @@ namespace NexaCoder.Tools.CSharp
         public IReadOnlyList<CodeMember> Find(string name) =>
             _index.Search(_sources, name, null, 20).Where(h => h.Score >= 90).Select(h => Member(h.File, h.Entry)).ToList();
 
+        public IReadOnlyList<CodeMember> Types(IReadOnlyList<string> names)
+        {
+            var wanted = new HashSet<string>(names, StringComparer.Ordinal);
+            var found = _sources.SelectMany(f => _index.Entries(f).Where(e => e.IsType && wanted.Contains(e.Name)).Select(e => (File: f, Entry: e))).ToLookup(x => x.Entry.Name, StringComparer.Ordinal);
+            return names.Distinct(StringComparer.Ordinal).SelectMany(n => found[n].Take(MaxPerName)).Select(x => Member(x.File, x.Entry)).ToList();
+        }
+
         /// <summary>The name as a caller writes it: with its types, without the namespace.</summary>
         CodeMember Member(string file, SymbolIndex.Entry e)
         {

@@ -41,13 +41,16 @@ namespace NexaCoder.Core.Agent
 
         /// <summary>The declarations with this name, as "Total", "OrderService.Total" or "OrderService".</summary>
         IReadOnlyList<CodeMember> Find(string name);
+
+        /// <summary>The types with exactly these names, in the order of the names.</summary>
+        IReadOnlyList<CodeMember> Types(IReadOnlyList<string> names);
     }
 
     /// <summary>
     /// Fixes a bug in fixed steps (agent.pipeline), as Agentless does: which files, which members, what change, then build and
     /// tests. NexaCoder takes the steps; the model only answers one narrow question in each, so it needs no skill in choosing
     /// tools. Every try starts from the original code. What comes out goes on in the ordinary loop: with the change made and
-    /// checked the model only has to say what it did, without one it starts as usual, with a note of what was looked at.
+    /// checked the model only has to say what it did, without one it goes on as usual from the code that was read.
     /// </summary>
     public sealed class FixPipeline
     {
@@ -65,6 +68,9 @@ namespace NexaCoder.Core.Agent
         const int MaxListed = 20;
         const int MaxEvidenceChars = 2500;
         const int MaxRulesChars = 4000;
+
+        static readonly Regex TypeName = new(@"(?<![\w.])[A-Z]\w*", RegexOptions.CultureInvariant);
+        static readonly Regex QuotedName = new(@"['‘""](?<name>[A-Z]\w*)", RegexOptions.CultureInvariant);
 
         // "OrderServiceTests가", "the tests fail"; not "the latest".
         static readonly Regex AboutTests = new(@"테스트|(?<![A-Za-z])[Tt]ests?(?![A-Za-z])|[a-z0-9]Tests?(?![a-z])", RegexOptions.CultureInvariant);
@@ -116,6 +122,8 @@ namespace NexaCoder.Core.Agent
             string _evidence = "";
             string _cause = "";
             string _hint = "";
+            IReadOnlyList<CodeFile> _files = Array.Empty<CodeFile>();
+            readonly List<string> _typesInErrors = new();
             HashSet<string>? _failedBefore;
             string _checked = "";
 
@@ -142,11 +150,11 @@ namespace NexaCoder.Core.Agent
             /// <summary>Model calls so far.</summary>
             public int Steps { get; private set; }
 
-            /// <summary>The calls that led to the change with their results, as if the model had made them, and a note that it is made.</summary>
+            /// <summary>
+            /// What goes into the conversation after the request: the calls that led to the change with their results, as if the model
+            /// had made them, and a note that it is made. Not finished: what was read, and a note of what was tried.
+            /// </summary>
             public IReadOnlyList<ChatMessage> Messages => _messages;
-
-            /// <summary>Not finished: what the model should know when it starts; null when there is nothing to tell.</summary>
-            public string? Note { get; private set; }
 
             ToolContext Context => _p._context;
 
@@ -167,10 +175,13 @@ namespace NexaCoder.Core.Agent
                     return;
                 }
 
-                // The model never saw what was read here: it has to read before it edits.
-                foreach (var path in _read) Context.Tracker.Forget(Context.ResolvePath(path));
-                _messages.Clear();
-                Note = Describe();
+                if (_places.Count == 0) _messages.Clear();
+                else
+                {
+                    Shown();
+                    _messages.Add(ChatMessage.User("[note] " + Describe(), MessageKind.Note));
+                }
+
                 _observer.OnNotice("The fixed steps did not get it done; going on without them.");
             }
 
@@ -193,6 +204,7 @@ namespace NexaCoder.Core.Agent
 
                 var chosen = await ChooseFilesAsync(files, room, cancellationToken);
                 if (chosen.Count == 0) return false;
+                _files = files;
                 return await ChooseMembersAsync(chosen, cancellationToken) && await ReadAsync(cancellationToken);
             }
 
@@ -310,6 +322,17 @@ namespace NexaCoder.Core.Agent
                 _places.Add(new Place(file, 1, 0));
             }
 
+            /// <summary>Adds all of a file, or as many of its members as there is room for.</summary>
+            void AddFile(string file)
+            {
+                var before = _places.ToList();
+                AddWhole(file);
+                if (PlacesTokens() <= _codeTokens) return;
+                _places.Clear();
+                _places.AddRange(before);
+                foreach (var m in _p._map.Members(file).Where(m => !m.IsType && !IsState(m))) AddMember(m);
+            }
+
             /// <summary>Adds a member with the state it works on, as far as there is room; a type when all of it fits.</summary>
             void AddMember(CodeMember member)
             {
@@ -403,27 +426,31 @@ namespace NexaCoder.Core.Agent
                     cancellationToken.ThrowIfCancellationRequested();
                     Steps++;
                     Shown();
-                    var text = await InternalQuery.AskTextAsync(_llm, _session, ChangeRules, ChangeQuestion(more < MaxMore), cancellationToken, why => problem = why);
+                    var text = await InternalQuery.AskTextAsync(_llm, _session, ChangeRules, ChangeQuestion(more < MaxMore), cancellationToken, why => problem = why, thinkLess: unanswered > 0);
                     if (text is null)
                     {
+                        // Often it thought until there was no room for the answer: less of that the next time.
                         if (++unanswered < 2) continue;
                         _observer.OnNotice("The model did not answer: " + problem);
                         return false;
                     }
 
                     _hint = "";
-
-                    var answer = EditBlocks.Parse(text, _places.Select(p => p.Path).Distinct(PathUtil.Comparer).ToList());
+                    var answer = WithPaths(EditBlocks.Parse(text, _places.Select(p => p.Path).Distinct(PathUtil.Comparer).ToList()));
                     if (answer.Edits.Count == 0 && answer.More.Count > 0 && more < MaxMore)
                     {
                         more++;
-                        int before = _places.Count;
+                        var before = _places.ToList();
                         foreach (var name in answer.More.Take(MaxMembers))
                         {
-                            foreach (var m in _p._map.Find(name).Take(3)) AddMember(m);
+                            if (!name.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
+                            {
+                                foreach (var m in _p._map.Find(name).Take(3)) AddMember(m);
+                            }
+                            else if (Match(_files, name) is { } file) AddFile(file);
                         }
 
-                        if (_places.Count > before && await ReadAsync(cancellationToken)) continue;
+                        if (!_places.SequenceEqual(before) && await ReadAsync(cancellationToken)) continue;
                         _hint = await NearAsync(answer.More.Take(MaxMembers).ToList(), cancellationToken);
                         continue;
                     }
@@ -440,6 +467,16 @@ namespace NexaCoder.Core.Agent
                 }
 
                 return false;
+            }
+
+            /// <summary>A block that does not say which file it is for belongs to the one that has the lines.</summary>
+            EditBlocks.Answer WithPaths(EditBlocks.Answer answer) =>
+                answer.Edits.All(e => e.Path is not null) ? answer : answer with { Edits = answer.Edits.Select(e => e.Path is null ? e with { Path = OnlyFileWith(e.Old) } : e).ToList() };
+
+            string? OnlyFileWith(string code)
+            {
+                var files = _places.Select(p => p.Path).Distinct(PathUtil.Comparer).Where(f => string.Join("\n", Lines(f)).IndexOf(code, StringComparison.Ordinal) >= 0).Take(2).ToList();
+                return files.Count == 1 ? files[0] : null;
             }
 
             /// <summary>The model guessed names that are not there: what there is instead, for its next answer.</summary>
@@ -516,7 +553,12 @@ namespace NexaCoder.Core.Agent
             async Task<(string? Problem, List<string>? Failing)> ProblemAsync()
             {
                 var build = await CheckAsync("build", null);
-                if (build is { Outcome: CheckOutcome.Failed, OnlySetupErrors: false }) return ("The build failed:\n" + Clip(build.Text, MaxEvidenceChars), null);
+                if (build is { Outcome: CheckOutcome.Failed, OnlySetupErrors: false })
+                {
+                    _typesInErrors.InsertRange(0, build.Diagnostics.Where(d => d.IsError).SelectMany(d => QuotedName.Matches(d.Message).Cast<Match>()).Select(m => m.Groups["name"].Value));
+                    return ("The build failed:\n" + Clip(build.Text, MaxEvidenceChars), null);
+                }
+
                 if (build is not { Outcome: CheckOutcome.Passed })
                 {
                     DropLastCall();
@@ -600,6 +642,7 @@ namespace NexaCoder.Core.Agent
                     sb.Append("```\n");
                 }
 
+                if (UsedTypes() is { Length: > 0 } types) sb.Append("\nWhat types used there declare for other code (signatures only; use no member of them that is not listed):\n").Append(types);
                 sb.Append('\n').Append(About());
                 foreach (var (tried, result) in _tries.Skip(_tries.Count - 2))
                 {
@@ -609,6 +652,38 @@ namespace NexaCoder.Core.Agent
                 if (_tries.Count > 0) sb.Append("\n\nWrite the whole change again, corrected, or a different one if the cause is another.");
                 if (_hint.Length > 0) sb.Append("\n\n").Append(_hint);
                 if (mayAskForMore) sb.Append("\n\nWhen the cause is not in the code shown, answer only with a line \"MORE: \" and the names of the types or members to show (Type.Member, separated by commas).");
+                return sb.ToString();
+            }
+
+            /// <summary>
+            /// The signatures of the types the code works with, those the last build errors name first. A model that does not see
+            /// them makes up members that sound right.
+            /// </summary>
+            string UsedTypes()
+            {
+                var names = _typesInErrors.ToList();
+                foreach (var p in Merged().Where(p => !BugReproduction.IsTestFile(p.Path))) names.AddRange(TypeName.Matches(string.Join("\n", Slice(p))).Cast<Match>().Select(m => m.Value));
+                var sb = new StringBuilder();
+                var done = new HashSet<string>(StringComparer.Ordinal);
+                int room = _codeTokens / 4;
+                var types = new List<CodeMember>(_p._map.Types(names));
+                for (int i = 0; i < types.Count && room > 50; i++)
+                {
+                    var type = types[i];
+                    if (!done.Add(type.Path + "|" + type.Name) || _places.Any(p => PathUtil.Comparer.Equals(p.Path, type.Path) && (p.End == 0 || (p.Start <= type.Line && p.End >= type.EndLine)))) continue;
+                    var members = _p._map.Members(type.Path).Where(m => m.Line >= type.Line && m.EndLine <= type.EndLine && m.Name.StartsWith(type.Name + ".", StringComparison.Ordinal) &&
+                                                                        m.Name.IndexOf('.', type.Name.Length + 1) < 0 && !m.IsType && (type.Kind == "interface" || m.Signature.StartsWith("public ", StringComparison.Ordinal) || m.Signature.StartsWith("internal ", StringComparison.Ordinal)));
+                    var text = type.Signature + (type.Kind == "enum" ? "" : " { " + string.Concat(members.Select(m => m.Signature.Replace("public ", "") + "; ")) + "}") + "\n";
+                    int size = TokenEstimator.Estimate(text);
+                    if (size > room) continue;
+                    room -= size;
+                    sb.Append(text);
+
+                    // What it inherits can be used too.
+                    int bases = type.Signature.IndexOf(" : ", StringComparison.Ordinal);
+                    if (bases > 0) types.InsertRange(i + 1, _p._map.Types(TypeName.Matches(type.Signature.Substring(bases)).Cast<Match>().Select(m => m.Value).ToList()));
+                }
+
                 return sb.ToString();
             }
 
@@ -649,13 +724,12 @@ namespace NexaCoder.Core.Agent
                 return (asked is null ? "" : "User: " + Clip(asked.Content ?? "", 500) + "\n") + "Assistant: " + Clip(session.History[said].Content!, 1500);
             }
 
-            string? Describe()
+            string Describe()
             {
-                if (_places.Count == 0) return null;
-                var sb = new StringBuilder("NexaCoder looked for the cause of the request that follows first, and did not get it fixed. No file is changed. The places that looked closest:");
+                var sb = new StringBuilder("NexaCoder looked for the cause first and did not get it fixed. No file is changed, and the code above is as it is now: do not read it again. The places that looked closest:");
                 foreach (var p in Merged().Take(8)) sb.Append("\n- ").Append(p.Path).Append(p.End == 0 ? "" : $":{p.Start}-{p.End}");
                 foreach (var (tried, result) in _tries) sb.Append("\nTried and taken back:\n").Append(Clip(tried, 700)).Append("\nWhat came of it: ").Append(Clip(result, 500));
-                return sb.Append("\nThe cause may be somewhere else. Read the code before you change it.").ToString();
+                return sb.Append("\nThe cause may be somewhere else. Go on with the request from here.").ToString();
             }
 
             static string Clip(string text, int max) => text.Length <= max ? text : text.Substring(0, max) + "\n...[cut]";
@@ -677,6 +751,7 @@ namespace NexaCoder.Core.Agent
         static readonly Regex End = new(@"^\s*>{5,}\s*(?:REPLACE|UPDATED)?\s*$", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
         static readonly Regex Cause = new(@"^[\s#*`]*(?:CAUSE|원인)[\s*`]*:[\s*`]*(?<text>.*)$", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
         static readonly Regex More = new(@"^[\s#*`]*MORE[\s*`]*:(?<names>.+)$", RegexOptions.CultureInvariant);
+        static readonly Regex CodePath = new(@"[\w.\-]+(?:[/\\][\w.\-]+)*\.cs(?!\w)", RegexOptions.CultureInvariant);
         static readonly Regex Fence = new(@"^\s*```", RegexOptions.CultureInvariant);
 
         /// <param name="shown">The files the model saw; a block may only change one of them.</param>
@@ -742,6 +817,8 @@ namespace NexaCoder.Core.Agent
                 }
             }
 
+            // "Please show me src/Orders/RefundService.cs": asked for in words of its own.
+            if (edits.Count == 0 && more.Count == 0) more.AddRange(CodePath.Matches(text).Cast<Match>().Select(m => m.Value).Where(p => Shown(shown, p) is null).Distinct());
             return new Answer(cause.ToString(), more, edits);
         }
 
