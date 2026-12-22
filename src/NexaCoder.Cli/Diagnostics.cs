@@ -60,6 +60,7 @@ namespace NexaCoder.Cli
                 Console.WriteLine($"Chat: \"{Shorten(response.Content, 80)}\" in {sw.Elapsed.TotalSeconds:0.0}s" +
                                   (response.Reasoning is null ? "" : " (with reasoning)") +
                                   (response.Usage is { } u ? $", {u.PromptTokens} prompt + {u.CompletionTokens} output tokens, {u.CompletionTokens / Math.Max(0.1, sw.Elapsed.TotalSeconds):0.0} tok/s" : ", no usage reported"));
+                Console.WriteLine(ServerContext.Describe(await client.ServerContextAsync(CancellationToken.None), config.Llm.ContextWindow));
                 return 0;
             }
             catch (LlmException ex)
