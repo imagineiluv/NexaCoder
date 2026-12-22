@@ -718,6 +718,7 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `escalated` | 막혀서 `llm.escalation`의 모델로 넘어감 |
 | `request.located` | 요청에 나온 코드 이름을 찾아 위치를 알려 줌 |
 | `goal.reproduced` | 버그 목표에서 고치기 전에 실패하는 테스트가 나와 그 테스트를 조건에 더함(`agent.goal.reproduceFirst`) |
+| `request.map` | 요청과 가까운 파일 목록을 앞에 붙임(`agent.requestMapChars`) |
 | `request.recipe` | 요청 앞에 작업 레시피를 붙임(`agent.recipes`) |
 | `review.asked`, `review.continued` | 끝내기 전에 바꾼 내용을 다시 보게 함, 그 결과 모델이 작업을 더 함 |
 | `context.pruned`, `context.summarized`, `context.dropped` | 오래된 도구 결과 비우기, 대화 요약, 오래된 턴 버리기 |
@@ -792,7 +793,7 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 - 서버의 도구 호출 옵션을 켜세요(vLLM `--enable-auto-tool-choice --tool-call-parser`, SGLang `--tool-call-parser`, llama.cpp `--jinja`). 서버를 못 바꾸면 `"toolMode": "text"`를 써 보세요.
 
 **작은 모델(14B 이하)이 규칙을 잘 따르지 않습니다**
-- 모델 이름에 크기가 있으면(`qwen3-8b`) 짧은 규칙 8줄과 예시, 더 적은 도구를 쓰는 작은 모델 프로필이 자동으로 켜집니다. 이 프로필은 도구 결과 끝에 다음 할 일을 한 줄 붙이고(`agent.nextStepHints`, 예: 빌드 실패 뒤 "이 파일의 몇 번째 줄부터 읽으세요"), 흔한 작업(버그 수정, 기능 추가, 이름 바꾸기, 리팩터링, 테스트 추가, 빌드 오류)이면 짧은 절차를 요청 앞에 붙이며([작업 레시피](#작업-레시피)), 오래된 도구 출력도 더 일찍(컨텍스트의 50%, `agent.pruneThreshold`) 정리합니다. 여러 모델이 설정 파일 하나를 쓰면 `agent.router.smallModelsOnly`로 도구 라우터를 작은 모델에만 켤 수 있습니다. 이름에 크기가 없으면 `"agent": { "profile": "small" }`로 켜고, `"full"`로 끕니다. `nexacoder ping`이 지금 프로필을 보여 줍니다.
+- 모델 이름에 크기가 있으면(`qwen3-8b`) 짧은 규칙 8줄과 예시, 더 적은 도구를 쓰는 작은 모델 프로필이 자동으로 켜집니다. 이 프로필은 도구 결과 끝에 다음 할 일을 한 줄 붙이고(`agent.nextStepHints`, 예: 빌드 실패 뒤 "이 파일의 몇 번째 줄부터 읽으세요"), 흔한 작업(버그 수정, 기능 추가, 이름 바꾸기, 리팩터링, 테스트 추가, 빌드 오류)이면 짧은 절차를 요청 앞에 붙이고([작업 레시피](#작업-레시피)), C# 파일이 20개 이상인 저장소에서는 요청에 나온 이름에서 시작해 참조 관계로 가까운 파일을 골라 목록(1500자)을 요청 앞에 붙이며(`agent.requestMapChars`, 다른 모델은 이 값을 적으면 켜짐), 오래된 도구 출력도 더 일찍(컨텍스트의 50%, `agent.pruneThreshold`) 정리합니다. 여러 모델이 설정 파일 하나를 쓰면 `agent.router.smallModelsOnly`로 도구 라우터를 작은 모델에만 켤 수 있습니다. 이름에 크기가 없으면 `"agent": { "profile": "small" }`로 켜고, `"full"`로 끕니다. `nexacoder ping`이 지금 프로필을 보여 줍니다.
 
 **컨텍스트 길이 오류가 납니다**: `llm.contextWindow`를 서버 값과 같게 맞추세요(llama-server `-c`, Ollama `OLLAMA_CONTEXT_LENGTH`, vLLM `--max-model-len`, SGLang `--context-length`).
 

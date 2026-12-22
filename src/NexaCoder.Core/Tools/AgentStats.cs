@@ -61,6 +61,9 @@ namespace NexaCoder.Core.Tools
         /// <summary>A failing test showed the bug of a goal before the fix, and became one of its checks.</summary>
         public const string GoalReproduced = "goal.reproduced";
 
+        /// <summary>A map of the files closest to the request went with it.</summary>
+        public const string RequestMap = "request.map";
+
         /// <summary>A recipe went with the request.</summary>
         public const string RequestRecipe = "request.recipe";
 

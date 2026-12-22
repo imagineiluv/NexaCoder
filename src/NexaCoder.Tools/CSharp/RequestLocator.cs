@@ -38,6 +38,7 @@ namespace NexaCoder.Tools.CSharp
 
         readonly ToolContext _context;
         readonly SymbolIndex _index;
+        string? _lastMap;
 
         public RequestLocator(ToolContext context, SymbolIndex index)
         {
@@ -52,14 +53,15 @@ namespace NexaCoder.Tools.CSharp
         public async Task<string?> LocateAsync(string request, CancellationToken cancellationToken)
         {
             var (files, names) = Extract(request);
-            if (files.Count == 0 && names.Count == 0) return null;
+            int mapChars = _context.Config.Agent.RequestMapChars ?? ModelProfile.For(_context.Config).RequestMapChars;
+            if (files.Count == 0 && names.Count == 0 && mapChars <= 0) return null;
             if (_context.Permissions.Evaluate("read", ".") != PermissionEffect.Allow) return null;
 
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             limit.CancelAfter(TimeLimit);
             try
             {
-                return await Task.Run(() => Locate(files, names, limit.Token), limit.Token).ConfigureAwait(false);
+                return await Task.Run(() => Locate(request, files, names, mapChars, limit.Token), limit.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
@@ -71,8 +73,9 @@ namespace NexaCoder.Tools.CSharp
             }
         }
 
-        string? Locate(List<string> files, List<(string Name, bool Sure)> names, CancellationToken cancellationToken)
+        string? Locate(string request, List<string> files, List<(string Name, bool Sure)> names, int mapChars, CancellationToken cancellationToken)
         {
+            var named = new HashSet<string>(PathUtil.Comparer);
             var all = _context.Walker.EnumerateFiles(_context.Root).Take(50_000).ToList();
             var lines = new List<string>();
             foreach (var name in files)
@@ -81,13 +84,14 @@ namespace NexaCoder.Tools.CSharp
                 var wanted = "/" + name.Replace('\\', '/').TrimStart('.', '/');
                 var found = all.Where(f => ("/" + _context.Display(f)).EndsWith(wanted, StringComparison.OrdinalIgnoreCase)).Take(MaxPerName + 1).ToList();
                 foreach (var f in found.Take(MaxPerName)) lines.Add("- " + _context.Display(f));
+                named.UnionWith(found.Take(MaxPerName));
                 if (found.Count > MaxPerName) lines.Add($"- ... and more files named {name}");
             }
 
+            var sources = all.Where(SyntaxChecker.IsCSharp).ToList();
+            if (names.Count > 0 || mapChars > 0) _index.Refresh(sources, _context.Limits.MaxFileBytes, cancellationToken);
             if (names.Count > 0)
             {
-                var sources = all.Where(SyntaxChecker.IsCSharp).ToList();
-                _index.Refresh(sources, _context.Limits.MaxFileBytes, cancellationToken);
                 foreach (var (name, sure) in names)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
@@ -98,6 +102,7 @@ namespace NexaCoder.Tools.CSharp
                     foreach (var h in hits.Take(MaxPerName))
                     {
                         var e = h.Entry;
+                        named.Add(h.File);
                         var signature = e.Signature.Length > 160 ? e.Signature.Substring(0, 160) + "..." : e.Signature;
                         lines.Add($"- {_context.Display(h.File)}:{e.Line}-{e.EndLine}  {signature}" + (e.Container.Length > 0 && !e.IsType ? $"   (in {e.Container})" : ""));
                     }
@@ -106,7 +111,11 @@ namespace NexaCoder.Tools.CSharp
                 }
             }
 
-            if (lines.Count == 0) return null;
+            var map = RequestMap.Build(_index, sources.Where(f => !ProjectScanner.IsGenerated(f)).ToList(), request, named, _context.Tracker.HasRead, _context.Display, mapChars, cancellationToken);
+            if (map == _lastMap) map = null; // it is in the conversation already
+            else _lastMap = map ?? _lastMap;
+            if (map is not null) _context.Stats.Count(AgentStats.RequestMap);
+            if (lines.Count == 0) return map;
             var sb = new StringBuilder(Header);
             int used = TokenEstimator.Estimate(Header);
             foreach (var line in lines.Distinct(StringComparer.Ordinal))
@@ -116,7 +125,7 @@ namespace NexaCoder.Tools.CSharp
                 sb.Append('\n').Append(line);
             }
 
-            return sb.ToString();
+            return map is null ? sb.ToString() : sb.Append("\n\n").Append(map).ToString();
         }
 
         /// <summary>File names, and names that look like C#; "sure" for those that are not just a capitalized word.</summary>

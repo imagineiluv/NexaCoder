@@ -95,6 +95,7 @@
     "fixToolCalls": true,           // run calls whose tool or argument names are a little off ("file_path" for "path") and tell the model;
                                     // tools that change something never run on a guessed name
     "locateNames": true,            // tell the model where the types, members and files named in a request are (at most 800 tokens)
+    // "requestMapChars": 1500,     // and list the files closest to them, by what uses what (0: off; default: 1500 with the small profile, else off)
     "showReasoning": false,         // print the model's thinking (otherwise only "(thinking...)")
     "doomLoopThreshold": 3,         // block a tool call repeated this many times in a row
     // "pruneThreshold": 0.8,       // shrink old tool output when the prompt passes this share of the context (not set: 0.8, or 0.5 with the small profile)

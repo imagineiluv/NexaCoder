@@ -138,7 +138,7 @@ namespace NexaCoder.Core.Agent
             return map;
         }
 
-        static bool IsGenerated(string file)
+        public static bool IsGenerated(string file)
         {
             var name = Path.GetFileName(file);
             var path = file.Replace('\\', '/');

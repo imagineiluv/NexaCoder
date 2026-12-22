@@ -55,6 +55,36 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public async Task The_map_starts_at_the_request_and_follows_what_uses_what()
+        {
+            using var repo = new TempRepo();
+            repo.Write("src/OrderService.cs", "public class OrderService\n{\n    readonly StockLedger _stock;\n    public void Submit(int id) { _stock.Take(id); }\n    private void Log() { }\n}\n");
+            repo.Write("src/StockLedger.cs", "public class StockLedger\n{\n    public void Take(int id) { new LedgerStore(); }\n}\n");
+            repo.Write("src/LedgerStore.cs", "public class LedgerStore { }\n");
+            repo.Write("src/OrderPage.cs", "public class OrderPage\n{\n    OrderService _s;\n}\n");
+            repo.Write("tests/OrderServiceTests.cs", "public class OrderServiceTests\n{\n    OrderService _s;\n}\n");
+            for (int i = 0; i < 25; i++) repo.Write($"src/Other{i}.cs", $"public class Other{(char)('A' + i)} {{ Other{(char)('A' + (i + 1) % 25)} next; }}\n");
+            var context = repo.Context();
+            context.Config.Agent.RequestMapChars = 1000;
+            var locator = new RequestLocator(context, new SymbolIndex());
+
+            var note = await locator.LocateAsync("OrderService.Submit이 재고를 두 번 빼요", CancellationToken.None);
+            var map = note!.Substring(note.IndexOf("\n\n", StringComparison.Ordinal) + 2).Split('\n').Skip(1).ToList();
+            Assert.Equal("- src/OrderService.cs: class OrderService (Submit)", map[0]);
+            Assert.Equal(new[] { "src/LedgerStore.cs", "src/OrderPage.cs", "src/OrderService.cs", "src/StockLedger.cs", "tests/OrderServiceTests.cs" }, map.Select(l => l.Split(':')[0].Substring(2)).OrderBy(p => p, StringComparer.Ordinal));
+            Assert.True(map.FindIndex(l => l.Contains("StockLedger")) < map.FindIndex(l => l.Contains("LedgerStore.cs")));
+            Assert.Equal(1, context.Stats[AgentStats.RequestMap]);
+
+            // The same again adds nothing; words of the request count too; no hint, no map.
+            Assert.DoesNotContain("Files closest", await locator.LocateAsync("OrderService.Submit이 또 이상해요", CancellationToken.None));
+            Assert.StartsWith("Files closest to this request", await locator.LocateAsync("the ledger loses items", CancellationToken.None));
+            Assert.Null(await locator.LocateAsync("뭔가 이상해요", CancellationToken.None));
+
+            context.Config.Agent.RequestMapChars = null;
+            Assert.DoesNotContain("Files closest", await new RequestLocator(context, new SymbolIndex()).LocateAsync("OrderService 고쳐 줘", CancellationToken.None));
+        }
+
+        [Fact]
         public async Task Nothing_is_said_when_nothing_matches_or_reading_needs_approval()
         {
             using var repo = Repo();
