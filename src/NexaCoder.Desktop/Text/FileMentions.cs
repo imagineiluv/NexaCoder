@@ -176,6 +176,26 @@ namespace NexaCoder.Desktop.Text
             return (text.Substring(0, token.Start) + mention + rest, caret);
         }
 
+        /// <summary>What to type for a file or folder: <c>@src/A.cs</c>, or <c>@"My Docs/A.cs"</c> when the path has a space or a quote.</summary>
+        public static string For(string path)
+        {
+            bool quote = path.Any(c => char.IsWhiteSpace(c) || c is '\'' or '`');
+            return "@" + (quote ? "\"" + path + "\"" : path);
+        }
+
+        /// <summary>The prompt with the mentions put in at the caret, set apart from the text around them, and where the caret goes.</summary>
+        public static (string Text, int Caret) Insert(string text, int caret, IEnumerable<string> mentions)
+        {
+            caret = Math.Max(0, Math.Min(caret, text.Length));
+            var added = string.Join(" ", mentions);
+            if (added.Length == 0) return (text, caret);
+            var before = text.Substring(0, caret);
+            var after = text.Substring(caret);
+            if (before.Length > 0 && !char.IsWhiteSpace(before[before.Length - 1])) before += " ";
+            if (after.Length == 0 || !char.IsWhiteSpace(after[0])) added += " ";
+            return (before + added + after, before.Length + added.Length);
+        }
+
         /// <summary>True when the query names exactly this file: nothing left to complete.</summary>
         public static bool IsComplete(FileEntry entry, string query) =>
             !entry.IsDirectory && entry.Path.Equals(query.Replace('\\', '/').Trim(), StringComparison.OrdinalIgnoreCase);

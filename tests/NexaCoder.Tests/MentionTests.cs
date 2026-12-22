@@ -7,6 +7,7 @@ using System.Threading.Tasks;
 using NexaCoder.Core.Agent;
 using NexaCoder.Core.Config;
 using NexaCoder.Core.Llm;
+using NexaCoder.Core.Permissions;
 using NexaCoder.Core.Tools;
 using NexaCoder.Desktop.Text;
 using NexaCoder.Desktop.ViewModels;
@@ -24,6 +25,30 @@ namespace NexaCoder.Tests
             public List<ToolResult> Results { get; } = new();
             public override void OnAttachments(IReadOnlyList<AttachedFile> files) => Files.AddRange(files);
             public override void OnToolResult(ToolCall call, ToolResult result) => Results.Add(result);
+        }
+
+        [Fact]
+        public async Task A_file_the_user_handed_over_is_read_without_asking_but_not_changed()
+        {
+            using var repo = new TempRepo();
+            using var other = new TempRepo();
+            var file = other.Write("orders.txt", "one\n");
+
+            // Nobody can be asked: what needs a question is refused.
+            var context = repo.Context(autoApprove: false);
+            Assert.NotNull(await context.AuthorizeAsync("read", file, "Read", null, CancellationToken.None));
+            context.HandOver(file);
+            Assert.Null(await context.AuthorizeAsync("read", file, "Read", null, CancellationToken.None));
+            Assert.NotNull(await context.AuthorizeAsync("edit", file, "Edit", null, CancellationToken.None));
+            Assert.NotNull(await context.AuthorizeAsync("read", other.Path_("other.txt"), "Read", null, CancellationToken.None));
+
+            // Secrets are still asked about, and a rule that denies the place still holds.
+            var secret = other.Write(".env", "KEY=1\n");
+            context.HandOver(secret);
+            Assert.NotNull(await context.AuthorizeAsync("read", secret, "Read", null, CancellationToken.None));
+            var denied = repo.Context(autoApprove: false, rules: new[] { new PermissionRule("external_directory", "**", PermissionEffect.Deny) });
+            denied.HandOver(file);
+            Assert.Contains("blocked", await denied.AuthorizeAsync("read", file, "Read", null, CancellationToken.None));
         }
 
         static CodingAgent CreateAgent(TempRepo repo, ILlmClient llm, NexaConfig? config = null)

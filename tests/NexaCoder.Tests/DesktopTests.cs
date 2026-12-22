@@ -6,6 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using NexaCoder.Core.Agent;
 using NexaCoder.Core.Config;
+using NexaCoder.Core.Files;
 using NexaCoder.Core.Llm;
 using NexaCoder.Core.Permissions;
 using NexaCoder.Core.Text;
@@ -466,6 +467,71 @@ namespace NexaCoder.Tests
             Assert.StartsWith("Took back the goal", model.Feed.Items.OfType<NoticeItem>().Last().Text);
             await model.ExecuteCommandAsync("/goal Look");
             Assert.Contains("at least one check", model.Feed.Items.OfType<NoticeItem>().Last().Text);
+        }
+
+        [Theory]
+        [InlineData("src/A.cs", "@src/A.cs")]
+        [InlineData("C:/My Docs/주문.xlsx", "@\"C:/My Docs/주문.xlsx\"")]
+        [InlineData("it's.txt", "@\"it's.txt\"")]
+        public void A_file_is_named_as_the_prompt_reads_it(string path, string typed)
+        {
+            Assert.Equal(typed, FileMentions.For(path));
+            Assert.Equal(path, Assert.Single(Mentions.Find("look at " + typed + " please")).Text);
+        }
+
+        [Theory]
+        [InlineData("", 0, "@a.cs @b.cs |")]
+        [InlineData("fix", 3, "fix @a.cs @b.cs |")]
+        [InlineData("fix  now", 4, "fix @a.cs @b.cs| now")]
+        [InlineData("fix now", 4, "fix @a.cs @b.cs |now")]
+        public void Files_go_in_at_the_caret(string text, int caret, string expected)
+        {
+            var (result, end) = FileMentions.Insert(text, caret, new[] { "@a.cs", "@b.cs" });
+            Assert.Equal(expected, result.Insert(end, "|"));
+        }
+
+        [Fact]
+        public async Task Dropped_files_go_into_the_request_and_a_folder_is_opened()
+        {
+            using var repo = new TempRepo();
+            using var other = new TempRepo();
+            using var server = new LocalServer("Done.");
+            repo.Write("nexacoder.json", "{ \"llm\": { \"baseUrl\": \"" + server.Url + "\", \"model\": \"m\" }, \"agent\": { \"typeMapChars\": 0 } }");
+            repo.Write("src/A.cs", "class A { }\n");
+            var note = other.Write("my notes.txt", "remember the milk\n");
+            var model = new MainViewModel(a => a(), new DesktopSettings(), repo.Path_("desktop.json"));
+
+            // Nothing is open yet: there is no request to put a file in, so its folder is the project.
+            await model.DropAsync(new[] { repo.Path_("nexacoder.json") });
+            Assert.Equal(repo.Root, model.Root);
+
+            int caret = -1;
+            model.PromptCaretRequested += c => caret = c;
+            model.Prompt = "Explain";
+            model.PromptCaret = 7;
+            await model.DropAsync(new[] { repo.Path_("src/A.cs"), note, repo.Path_("gone.txt") });
+            Assert.Equal("Explain @src/A.cs " + FileMentions.For(PathUtil.ToSlash(note)) + " ", model.Prompt);
+            Assert.Equal(model.Prompt.Length, caret);
+            Assert.Empty(model.Suggestions);
+
+            // Already there: not twice.
+            await model.DropAsync(new[] { note });
+            Assert.Equal(2, Mentions.Find(model.Prompt).Count);
+
+            // The file outside the repository was chosen by hand: it is read without a question.
+            await model.SubmitAsync();
+            var sent = model.Feed.Items.OfType<UserItem>().Single().Attachments;
+            Assert.Equal(new[] { "src/A.cs", PathUtil.ToSlash(note) }, sent.Select(f => f.Path));
+            Assert.DoesNotContain(model.Feed.Items, i => i is PermissionItem);
+
+            // Eleven files: a request takes ten.
+            var many = Enumerable.Range(1, 11).Select(n => repo.Write($"f{n}.txt", "x\n")).ToList();
+            await model.DropAsync(many);
+            Assert.Equal(Mentions.MaxPerRequest, Mentions.Find(model.Prompt).Count);
+            Assert.Contains("1 was left out", model.Feed.Items.OfType<NoticeItem>().Last().Text);
+
+            await model.DropAsync(new[] { other.Root });
+            Assert.Equal(other.Root, model.Root);
         }
 
         [Fact]
