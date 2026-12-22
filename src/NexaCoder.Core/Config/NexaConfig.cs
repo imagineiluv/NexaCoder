@@ -404,6 +404,12 @@ namespace NexaCoder.Core.Config
         /// </summary>
         public string NextStepHints { get; set; } = "auto";
 
+        /// <summary>
+        /// A few steps for the common kinds of change (fix a bug, add a feature, rename...) just before the request. "auto": with
+        /// the small profile. "on", "off". Recipes the repository adds itself are used unless "off".
+        /// </summary>
+        public string Recipes { get; set; } = "auto";
+
         /// <summary>Send only the tools a request seems to need.</summary>
         public RouterOptions Router { get; set; } = new();
 

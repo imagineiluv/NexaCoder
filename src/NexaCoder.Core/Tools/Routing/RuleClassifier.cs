@@ -49,9 +49,12 @@ namespace NexaCoder.Core.Tools.Routing
             _ => null,
         };
 
+        /// <summary>The request without what it says not to do.</summary>
+        public static string WithoutNegated(string request) => Negated.Replace(request, " ");
+
         public static Route Classify(string request)
         {
-            var text = Negated.Replace(request, " ");
+            var text = WithoutNegated(request);
             bool negated = text.Length != request.Length;
             bool edit = Edits.IsMatch(text), run = Runs.IsMatch(text), build = Builds.IsMatch(text);
             bool web = Webs.IsMatch(text), notes = Notes.IsMatch(text), question = Questions.IsMatch(text);
