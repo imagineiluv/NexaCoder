@@ -420,6 +420,12 @@ namespace NexaCoder.Core.Config
         public string SemanticCheck { get; set; } = "warn";
 
         /// <summary>
+        /// When C# code the model writes uses a type without its using directive, and only one namespace has a type of that name,
+        /// add the directive to the edit. Needs <see cref="SemanticCheck"/>.
+        /// </summary>
+        public bool AutoUsing { get; set; } = true;
+
+        /// <summary>
         /// Before a request that changed 10 or more lines, or three or more files, ends: show the model its changes next to the
         /// request once, so it can fix what it forgot. Costs one more reply.
         /// </summary>

@@ -687,6 +687,7 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `edit.notFound`, `edit.ambiguous` | old_string을 못 찾음, 여러 곳에서 찾음 |
 | `edit.elided`, `edit.wouldDelete` | 코드 대신 생략 주석을 써서 거절, 멤버나 많은 줄이 사라져서 확인을 요구함 |
 | `edit.compileErrors` | 수정 직후 메모리 컴파일에서 새 오류를 찾음 |
+| `edit.usingAdded` | 빠진 `using`을 수정에 자동으로 더함(`agent.autoUsing`) |
 | `edit.reverted` | 빌드를 더 나쁘게 만든 수정을 되돌림 |
 | `calls.fromText` | 본문 글에서 살려 낸 도구 호출 |
 | `calls.badJson`, `calls.missingArgument`, `calls.unknownTool` | 잘못된 인자 JSON, 빠진 필수 인자, 없는 도구 이름 |

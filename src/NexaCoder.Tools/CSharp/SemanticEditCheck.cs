@@ -58,6 +58,85 @@ namespace NexaCoder.Tools.CSharp
             }
         }
 
+        /// <summary>
+        /// The new text of a file that is about to be written, with the using directives it lacks: those of types that only one
+        /// namespace has, and that make no new error. Never throws; when it cannot tell, the text stays as it is.
+        /// </summary>
+        public async Task<(string Text, IReadOnlyList<string> Added)> AddUsingsAsync(string root, FileWalker walker, string file, string? before, string updated, CancellationToken cancellationToken)
+        {
+            var none = (updated, (IReadOnlyList<string>)Array.Empty<string>());
+            if (_slowRuns >= MaxSlowRuns) return none;
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            limit.CancelAfter(TimeLimit);
+            try
+            {
+                return await _workspace.UseAsync(root, walker, snapshot => AddUsings(snapshot, file, before, updated), limit.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                _slowRuns++;
+                return none;
+            }
+            catch (Exception)
+            {
+                return none;
+            }
+        }
+
+        static (string, IReadOnlyList<string>) AddUsings(SemanticWorkspace.Snapshot snapshot, string file, string? before, string updated)
+        {
+            const int MaxAdded = 5;
+            var added = new List<string>();
+            var token = snapshot.CancellationToken;
+
+            // A new file is in no project yet: the nearest one above it.
+            var project = snapshot.ProjectsContaining(file).FirstOrDefault()
+                ?? snapshot.Projects.Where(p => PathUtil.IsUnder(p.Directory, file)).OrderByDescending(p => p.Directory.Length).FirstOrDefault();
+            if (project is null || !IsComplete(snapshot, project)) return (updated, added);
+            var compilation = snapshot.Compile(project);
+            if (compilation.SyntaxTrees.FirstOrDefault() is not { } sample) return (updated, added);
+            var options = (CSharpParseOptions)sample.Options;
+            if (compilation.SyntaxTrees.FirstOrDefault(t => PathUtil.Comparer.Equals(t.FilePath, file)) is { } old) compilation = compilation.RemoveSyntaxTrees(old);
+
+            List<Diagnostic> ErrorsOf(string text, out SyntaxTree tree, out CSharpCompilation with)
+            {
+                tree = CSharpSyntaxTree.ParseText(SourceText.From(text), options, file, token);
+                with = compilation.AddSyntaxTrees(tree);
+                return Errors(with.GetSemanticModel(tree), token);
+            }
+
+            var known = new HashSet<string>(before is null ? Enumerable.Empty<string>() : ErrorsOf(before, out _, out _).Select(Key), StringComparer.Ordinal);
+            var errors = ErrorsOf(updated, out var now, out var compiled);
+            var tried = new HashSet<string>(StringComparer.Ordinal);
+            while (added.Count < MaxAdded)
+            {
+                token.ThrowIfCancellationRequested();
+                var root = now.GetRoot(token);
+                string? space = null;
+                foreach (var error in errors.Where(e => e.Id is "CS0246" or "CS0103" && !known.Contains(Key(e))))
+                {
+                    if (!tried.Add(Key(error))) continue;
+                    var spaces = MissingUsings.Candidates(compiled, root.FindNode(error.Location.SourceSpan, getInnermostNodeForTie: true), error, token);
+                    if (spaces.Count != 1) continue;
+                    space = spaces[0];
+                    break;
+                }
+
+                if (space is null) break;
+                var text = MissingUsings.Insert(updated, (CompilationUnitSyntax)root, space);
+                var left = ErrorsOf(text, out var tree, out var with);
+                var had = new HashSet<string>(errors.Select(Key), StringComparer.Ordinal);
+
+                // Knowing the type may show a wrong use of it, which is the model's error; an ambiguous name is ours.
+                if (left.Any(e => e.Id is "CS0104" or "CS0121" or "CS1022" or "CS1529" && !had.Contains(Key(e)))) continue;
+                (updated, errors, now, compiled) = (text, left, tree, with);
+                added.Add(space);
+            }
+
+            return (updated, added);
+        }
+
         static string? Check(SemanticWorkspace.Snapshot snapshot, string file, string? before)
         {
             var token = snapshot.CancellationToken;
@@ -171,8 +250,13 @@ namespace NexaCoder.Tools.CSharp
 
         static string? Suggestion(SemanticModel model, Diagnostic d, CancellationToken token)
         {
-            if (!IsMissingMember(d)) return null;
             var node = NodeAt(model, d, token);
+            if (d.Id is "CS0246" or "CS0103" && MissingUsings.Candidates((CSharpCompilation)model.Compilation, node, d, token) is { Count: > 0 } spaces)
+            {
+                return $"A type of that name is in {string.Join(", ", spaces.Take(5))}: add the using directive you mean.";
+            }
+
+            if (!IsMissingMember(d)) return null;
             var name = node switch
             {
                 MemberAccessExpressionSyntax m => m.Name.Identifier.ValueText,

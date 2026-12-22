@@ -36,7 +36,12 @@ namespace NexaCoder.Tools.Editing
                 }
             }
 
-            var diff = LineDiff.Unified(original.Text, updated, display);
+            // Where the model's own change is, for the snippet; directives added above it only move it down.
+            var own = LineDiff.Unified(original.Text, updated, display);
+            int ownLines = TextFile.SplitLines(updated).Count;
+            var usings = (IReadOnlyList<string>)Array.Empty<string>();
+            if (newErrors.Count == 0 && AddsUsings(context, fullPath, semantic)) (updated, usings) = await semantic!.AddUsingsAsync(context.Root, context.Walker, fullPath, original.Text, updated, cancellationToken);
+            var diff = usings.Count == 0 ? own : LineDiff.Unified(original.Text, updated, display);
             var denied = await context.AuthorizeAsync("edit", fullPath, $"Edit {display}", diff.Text, cancellationToken);
             if (denied is not null) return ToolResult.Error(denied);
 
@@ -48,7 +53,9 @@ namespace NexaCoder.Tools.Editing
             var sb = new StringBuilder($"Edited {display} (+{diff.Added} -{diff.Removed} lines");
             if (detail is not null) sb.Append("; ").Append(detail);
             sb.Append(").");
-            AppendSnippet(sb, updated, diff.FirstChangedNewLine, diff.LastChangedNewLine);
+            int moved = usings.Count == 0 ? 0 : TextFile.SplitLines(updated).Count - ownLines;
+            AppendUsings(sb, context, usings);
+            AppendSnippet(sb, updated, own.FirstChangedNewLine + moved, own.LastChangedNewLine + moved);
             AppendSyntaxWarning(sb, newErrors);
             if (newErrors.Count == 0) await AppendCompileErrorsAsync(sb, context, fullPath, original.Text, semantic, cancellationToken);
             return ToolResult.Ok(sb.ToString());
@@ -68,6 +75,8 @@ namespace NexaCoder.Tools.Editing
                 }
             }
 
+            var usings = (IReadOnlyList<string>)Array.Empty<string>();
+            if (errors.Count == 0 && AddsUsings(context, fullPath, semantic)) (content, usings) = await semantic!.AddUsingsAsync(context.Root, context.Walker, fullPath, null, content, cancellationToken);
             var lines = TextFile.SplitLines(content);
             var preview = new StringBuilder($"new file {display} ({lines.Count} lines)\n");
             foreach (var line in lines.Take(60)) preview.Append('+').Append(line).Append('\n');
@@ -82,9 +91,21 @@ namespace NexaCoder.Tools.Editing
             context.Tracker.Record(fullPath);
 
             var sb = new StringBuilder($"Created {display} ({lines.Count} lines).");
+            AppendUsings(sb, context, usings);
             AppendSyntaxWarning(sb, errors);
             if (errors.Count == 0) await AppendCompileErrorsAsync(sb, context, fullPath, null, semantic, cancellationToken);
             return ToolResult.Ok(sb.ToString());
+        }
+
+        static bool AddsUsings(ToolContext context, string fullPath, SemanticEditCheck? semantic) =>
+            semantic is not null && context.Config.Agent.AutoUsing && SyntaxChecker.IsCSharp(fullPath) && context.IsInsideRoot(fullPath) &&
+            !string.Equals(context.Config.Agent.SemanticCheck?.Trim(), "off", StringComparison.OrdinalIgnoreCase);
+
+        static void AppendUsings(StringBuilder sb, ToolContext context, IReadOnlyList<string> usings)
+        {
+            if (usings.Count == 0) return;
+            context.Stats.Count(AgentStats.EditUsingAdded, usings.Count);
+            sb.Append("\nNexaCoder also added what was missing at the top: ").Append(string.Join(" ", usings.Select(u => $"using {u};")));
         }
 
         /// <summary>Compiles the project in memory and adds the errors this change brought into the file.</summary>
