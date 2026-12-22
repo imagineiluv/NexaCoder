@@ -24,7 +24,9 @@ namespace NexaCoder.Cli
             Console.WriteLine($"Config: {(sources.Count > 0 ? string.Join(", ", sources) : "none (defaults)")}");
             Console.WriteLine($"Server: {config.Llm.BaseUrl}");
             Console.WriteLine($"Model:  {config.Llm.Model}");
-            Console.WriteLine($"Pictures: {(config.Llm.SeesImages ? "sent to the model" : "not sent")} ({(config.Llm.Vision is null ? "llm.vision is not set: from the model's name" : "llm.vision")}; 'nexacoder imagecheck' tries it)");
+            var why = config.Llm.Vision is null ? "llm.vision is not set: from the model's name" : "llm.vision";
+            Console.WriteLine("Pictures: " + (config.Llm.SeesImages ? $"sent to the model ({why}"
+                : config.Llm.ForPictures() is { } describes ? $"described by {describes.Model} (llm.visionModel" : $"not sent ({why}") + "; 'nexacoder imagecheck' tries it)");
             if (config.Llm.Escalation is { } escalation) Console.WriteLine($"When stuck: {config.Llm.With(escalation).Model} (llm.escalation; this command does not call it)");
             Console.WriteLine($"Key:    {(string.IsNullOrEmpty(config.Llm.ApiKey) ? "none" : "set (llm.apiKey or NEXACODER_API_KEY)")}");
             var sampling = config.Llm.EffectiveSampling();
@@ -112,9 +114,12 @@ namespace NexaCoder.Cli
         {
             var root = CliHost.ResolveRoot(options);
             var config = CliHost.LoadConfig(options, root);
-            var llm = config.Llm.Clone();
+
+            // The model that would get the picture: the main one, unless another describes pictures for it.
+            var describes = config.Llm.SeesImages ? null : config.Llm.ForPictures();
+            var llm = describes ?? config.Llm.Clone();
             llm.Vision = true;
-            Console.WriteLine($"Server: {llm.BaseUrl}  model: {llm.Model}");
+            Console.WriteLine($"Server: {llm.BaseUrl}  model: {llm.Model}{(describes is null ? "" : " (llm.visionModel)")}");
             var number = new Random().Next(1000, 10000).ToString(System.Globalization.CultureInfo.InvariantCulture);
             var question = ChatMessage.User("Which number is in the picture? Answer with the number only.");
             question.Images = new[] { ImageFile.WithText(number) };
@@ -137,11 +142,13 @@ namespace NexaCoder.Cli
             Console.WriteLine($"\"{Shorten(answer.Content, 80)}\"");
             if (answer.Content.IndexOf(number, StringComparison.Ordinal) < 0)
             {
-                Console.WriteLine("Result: the number is not in the answer. The server probably drops pictures without saying so; leave llm.vision off.");
+                Console.WriteLine("Result: the number is not in the answer. The server probably drops pictures without saying so; " + (describes is null ? "leave llm.vision off." : "name another model in llm.visionModel."));
                 return 1;
             }
 
-            Console.WriteLine("Result: the model sees pictures. " + (config.Llm.SeesImages
+            Console.WriteLine("Result: the model sees pictures. " + (describes is not null
+                ? $"It describes attached pictures (@shot.png) for {config.Llm.Model}."
+                : config.Llm.SeesImages
                 ? "Attached pictures are sent to it (@shot.png)."
                 : "Set \"vision\": true in \"llm\" (nexacoder.json) to send it the pictures attached to a request."));
             return 0;

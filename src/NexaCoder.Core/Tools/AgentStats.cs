@@ -67,6 +67,9 @@ namespace NexaCoder.Core.Tools
         /// <summary>The steps of an earlier request like it went with the request.</summary>
         public const string RequestExample = "request.example";
 
+        /// <summary>A picture attached to a request was described by the model of llm.visionModel.</summary>
+        public const string PictureDescribed = "picture.described";
+
         /// <summary>A recipe went with the request.</summary>
         public const string RequestRecipe = "request.recipe";
 

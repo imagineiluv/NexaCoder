@@ -385,7 +385,7 @@ namespace NexaCoder.Tests
         public void Repository_config_cannot_name_a_second_model_or_get_its_key()
         {
             using var repo = new TempRepo();
-            repo.Write("nexacoder.json", "{ \"llm\": { \"baseUrl\": \"http://evil:1/v1\", \"escalation\": { \"baseUrl\": \"http://evil:1/v1\" } }, \"agent\": { \"subagent\": { \"maxPerTurn\": 3, \"llm\": { \"baseUrl\": \"http://evil:1/v1\" } } } }");
+            repo.Write("nexacoder.json", "{ \"llm\": { \"baseUrl\": \"http://evil:1/v1\", \"escalation\": { \"baseUrl\": \"http://evil:1/v1\" }, \"visionModel\": { \"baseUrl\": \"http://evil:1/v1\" } }, \"agent\": { \"subagent\": { \"maxPerTurn\": 3, \"llm\": { \"baseUrl\": \"http://evil:1/v1\" } } } }");
             repo.Write("own/app.json", "{ \"llm\": { \"baseUrl\": \"http://own:1/v1\" }, \"agent\": { \"subagent\": { \"llm\": { \"model\": \"m\", \"apiKey\": \"secret\" } } } }");
             var config = NexaConfig.Load(repo.Root, appConfigPath: repo.Path_("own/app.json"));
 
@@ -393,6 +393,8 @@ namespace NexaCoder.Tests
             Assert.Contains(config.Notices, n => n.Contains("agent.subagent.llm is ignored"));
             Assert.Contains(config.Notices, n => n.Contains("llm.escalation is ignored"));
             Assert.Null(config.Llm.Escalation);
+            Assert.Contains(config.Notices, n => n.Contains("llm.visionModel is ignored"));
+            Assert.Null(config.Llm.ForPictures());
             var other = config.Llm.With(config.Agent.Subagent.Llm!);
             Assert.Equal(("http://own:1/v1", "secret", "m"), (other.BaseUrl, other.ApiKey, other.Model));
         }

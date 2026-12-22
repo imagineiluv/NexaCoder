@@ -174,6 +174,59 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public async Task Another_model_puts_the_picture_into_words()
+        {
+            using var repo = new TempRepo();
+            Picture(repo, "shot.png", 100, 50);
+            Picture(repo, "second.png", 100, 50);
+            var llm = new ScriptedLlm().ThenAnswer("The button is cut off.").ThenAnswer("I see.");
+            var eyes = new ScriptedLlm().ThenAnswer("An error dialog.\n\"파일을 찾을 수 없습니다\"");
+            var config = Vision(false);
+            var (agent, context) = CreateAgent(repo, llm, config);
+            agent.Pictures = new PictureReader(eyes, "qwen3-vl-8b");
+            var observer = new Recorder();
+
+            await agent.RunAsync("Why is this shown? @shot.png", observer, CancellationToken.None);
+
+            // The model that sees gets the picture and the request ...
+            var question = eyes.Requests.Single().Messages.Last();
+            Assert.Contains("Why is this shown?", question.Content);
+            Assert.Equal("shot.png", question.Images!.Single().Path);
+
+            // ... and the main one the words, without the picture.
+            var attachment = agent.Session.History.Single(m => m.Kind == MessageKind.Attachment);
+            Assert.Null(attachment.Images);
+            Assert.Contains("파일을 찾을 수 없습니다", attachment.Content);
+            Assert.Equal("100x50, described by qwen3-vl-8b", observer.Files.Single().Summary);
+            Assert.Equal("100x50, described by qwen3-vl-8b", Mentions.ReadMessage(attachment.Content).Single().Summary);
+            Assert.Equal(1, context.Stats[AgentStats.PictureDescribed]);
+
+            // No answer: the user is told, and the request goes on without the picture.
+            observer.Files.Clear();
+            eyes.ThenAnswer("  ");
+            await agent.RunAsync("And @second.png?", observer, CancellationToken.None);
+            Assert.Contains("qwen3-vl-8b (llm.visionModel) could not describe it", observer.Files.Single().Error);
+
+            // A main model that sees gets the picture itself.
+            config.Llm.Vision = true;
+            llm.ThenAnswer("Yes.");
+            await agent.RunAsync("Look at @shot.png again", observer, CancellationToken.None);
+            Assert.NotNull(agent.Session.History.Last(m => m.Kind == MessageKind.Attachment).Images);
+            Assert.Equal(2, eyes.Requests.Count);
+        }
+
+        [Fact]
+        public void The_settings_of_the_model_for_pictures_build_on_those_of_the_main_one()
+        {
+            var main = new LlmOptions { BaseUrl = "http://a:1/v1", ApiKey = "k", Model = "coder", Vision = false, VisionModel = new JsonObject { ["model"] = "eyes" }, Escalation = new JsonObject { ["model"] = "big" } };
+            var eyes = main.ForPictures()!;
+            Assert.Equal(("http://a:1/v1", "k", "eyes", true), (eyes.BaseUrl, eyes.ApiKey, eyes.Model, eyes.SeesImages));
+            Assert.Null(eyes.VisionModel);
+            Assert.False(main.With(main.Escalation!).SeesImages);
+            Assert.Null(new LlmOptions().ForPictures());
+        }
+
+        [Fact]
         public void A_picture_is_saved_once_and_read_back_with_the_session()
         {
             using var repo = new TempRepo();

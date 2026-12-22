@@ -47,6 +47,9 @@ namespace NexaCoder.Tools.Hosting
 
         /// <summary>The model of llm.escalation, or null.</summary>
         OpenAiChatClient? EscalationLlm { get; set; }
+
+        /// <summary>The model of llm.visionModel, or null.</summary>
+        OpenAiChatClient? VisionLlm { get; set; }
         public ToolContext Context { get; }
         public CodingAgent Agent { get; }
         public TranscriptLog Log { get; }
@@ -213,6 +216,8 @@ namespace NexaCoder.Tools.Hosting
             var agent = new CodingAgent(llm, tools, context, promptBuilder, session, log, store);
             var escalationLlm = config.Llm.Escalation is { } stronger ? new OpenAiChatClient(config.Llm.With(stronger)) : null;
             if (escalationLlm is not null) agent.EscalateTo(escalationLlm, escalationLlm.Options);
+            var visionLlm = config.Llm.ForPictures() is { } sees ? new OpenAiChatClient(sees) : null;
+            if (visionLlm is not null) agent.Pictures = new PictureReader(visionLlm, visionLlm.Options.Model);
             var architect = Architect.Mode(config);
             if (architect is null) subagentNotices.Add($"agent.architect: '{config.Agent.Architect}' is not off, escalation or same; it is off.");
             else if (architect == "escalation" && escalationLlm is null) subagentNotices.Add("agent.architect is \"escalation\", but llm.escalation names no model; it is off.");
@@ -236,7 +241,7 @@ namespace NexaCoder.Tools.Hosting
                 }
             }
 
-            var host = new AppHost(root, config, llm, context, agent, log, store, resumed, mcp, instructions, memory, web) { Wiki = wiki, SubagentLlm = subagentLlm, EscalationLlm = escalationLlm };
+            var host = new AppHost(root, config, llm, context, agent, log, store, resumed, mcp, instructions, memory, web) { Wiki = wiki, SubagentLlm = subagentLlm, EscalationLlm = escalationLlm, VisionLlm = visionLlm };
             host.Notices.AddRange(wikiNotices);
             host.Notices.AddRange(subagentNotices);
             return host;
@@ -309,6 +314,7 @@ namespace NexaCoder.Tools.Hosting
             Llm.Dispose();
             SubagentLlm?.Dispose();
             EscalationLlm?.Dispose();
+            VisionLlm?.Dispose();
             Web.Dispose();
         }
     }

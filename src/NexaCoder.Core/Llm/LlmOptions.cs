@@ -172,6 +172,7 @@ namespace NexaCoder.Core.Llm
             foreach (var property in typeof(LlmOptions).GetProperties().Where(p => p.CanWrite && Has(p.Name))) property.SetValue(result, property.GetValue(given));
             if (!Has(nameof(ApiKey)) && !Config.NexaConfig.SameServer(BaseUrl, result.BaseUrl)) result.ApiKey = null;
             result.Escalation = null; // a second model has no second model
+            result.VisionModel = null;
             return result;
         }
 
@@ -193,6 +194,21 @@ namespace NexaCoder.Core.Llm
         /// differs from these settings, e.g. {"model": "qwen3-coder-480b"}. null: none.
         /// </summary>
         public JsonObject? Escalation { get; set; }
+
+        /// <summary>
+        /// A model that sees pictures and describes those attached to a request, when the main one cannot see them: what differs
+        /// from these settings, e.g. {"model": "qwen3-vl-8b"}. null: none.
+        /// </summary>
+        public JsonObject? VisionModel { get; set; }
+
+        /// <summary>These settings for <see cref="VisionModel"/>, or null without one.</summary>
+        public LlmOptions? ForPictures()
+        {
+            if (VisionModel is null) return null;
+            var options = With(VisionModel);
+            options.Vision = true; // that is what it is for
+            return options;
+        }
 
         /// <summary>Extra request body fields merged into every request, e.g. {"top_k": 20} or chat_template_kwargs.</summary>
         public JsonObject? ExtraBody { get; set; }
