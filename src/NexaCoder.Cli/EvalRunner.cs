@@ -44,7 +44,7 @@ namespace NexaCoder.Cli
             if (!await PreflightAsync(config, tasks)) return 2;
 
             var runs = await EvalJobs.RunAsync(
-                tasks.SelectMany(task => Enumerable.Range(1, options.Repeat).Select(i => (Func<Task<RunResult>>)(() => RunOnceAsync(task, config, i, options.Repeat, options.Jobs > 1, options.GoalRounds > 0)))).ToList(),
+                tasks.SelectMany(task => Enumerable.Range(1, options.Repeat).Select(i => (Func<Task<RunResult>>)(() => RunOnceAsync(task, config, i, options.Repeat, options.Jobs > 1, options.GoalRounds > 0, ResultsDir(tasksDir))))).ToList(),
                 options.Jobs);
             var results = tasks.Select((task, t) =>
             {
@@ -77,12 +77,12 @@ namespace NexaCoder.Cli
                    ?? throw new ArgumentException("No evaluation tasks found. Looked in:\n  " + string.Join("\n  ", candidates));
         }
 
-        static async Task<RunResult> RunOnceAsync(EvalTask task, NexaConfig config, int run, int repeat, bool parallel, bool asGoal)
+        static async Task<RunResult> RunOnceAsync(EvalTask task, NexaConfig config, int run, int repeat, bool parallel, bool asGoal, string resultsDir)
         {
             var output = new EvalOutput(hold: parallel);
             try
             {
-                return await RunOnceAsync(task, config, run, repeat, output, asGoal);
+                return await RunOnceAsync(task, config, run, repeat, output, asGoal, resultsDir);
             }
             finally
             {
@@ -90,7 +90,7 @@ namespace NexaCoder.Cli
             }
         }
 
-        static async Task<RunResult> RunOnceAsync(EvalTask task, NexaConfig config, int run, int repeat, EvalOutput output, bool asGoal)
+        static async Task<RunResult> RunOnceAsync(EvalTask task, NexaConfig config, int run, int repeat, EvalOutput output, bool asGoal, string resultsDir)
         {
             GoalState? goal = null;
             var work = NewWorkDir(task.Name + (repeat > 1 ? $"-{run}" : ""));
@@ -184,11 +184,36 @@ namespace NexaCoder.Cli
                               $"{observer.ToolCalls} tool calls ({observer.ToolErrors} errors), stop: {result.Stop}" + (goal is null ? "" : $", {goal.Rounds.Count} rounds"));
             if (counters.Count > 0) output.Line("   " + string.Join(", ", counters.Select(c => $"{c.Key} {c.Value}")));
             foreach (var f in failures) output.Line("   - " + f);
+            if (pass) KeepTranscript(resultsDir, work, task.Name);
             if (pass) TryDelete(work);
             else output.Line($"   workdir: {work}");
             output.Line();
             return result;
         }
+
+        /// <summary>Keeps what the model did in a run that passed, for "nexacoder export-trajectories".</summary>
+        internal static void KeepTranscript(string resultsDir, string work, string task)
+        {
+            var folder = SessionStore.ForRepository(work, create: false).Folder;
+            if (!Directory.Exists(folder)) return;
+            try
+            {
+                // Subagents have transcripts too; the one with the user's request has a session file next to it.
+                foreach (var file in Directory.GetFiles(folder, "*.jsonl").Where(f => File.Exists(Path.ChangeExtension(f, ".json"))))
+                {
+                    new TranscriptLog(file).WriteVerified("eval", task);
+                    var target = Path.Combine(resultsDir, ExportCommand.EvalFolder, task + "-" + Path.GetFileName(file));
+                    Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                    File.Copy(file, target, overwrite: true);
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // A read-only install folder: the run counts all the same.
+            }
+        }
+
+        static string ResultsDir(string tasksDir) => Path.Combine(Path.GetDirectoryName(tasksDir)!, "results");
 
         /// <summary>Checks the server and, when tasks build, the build and test tools on each sample repository.</summary>
         static async Task<bool> PreflightAsync(NexaConfig config, IReadOnlyList<EvalTask> tasks)
@@ -421,7 +446,7 @@ namespace NexaCoder.Cli
             var report = BuildReport(config, repeat, results, score, categories, jobs, goalRounds);
             var text = report.ToJsonString(new JsonSerializerOptions { WriteIndented = true, Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
             var name = $"{DateTime.Now:yyyyMMdd-HHmmss}.json";
-            foreach (var dir in new[] { Path.Combine(Path.GetDirectoryName(tasksDir)!, "results"), Path.Combine(Path.GetTempPath(), "nexacoder-eval", "results") })
+            foreach (var dir in new[] { ResultsDir(tasksDir), Path.Combine(Path.GetTempPath(), "nexacoder-eval", "results") })
             {
                 try
                 {

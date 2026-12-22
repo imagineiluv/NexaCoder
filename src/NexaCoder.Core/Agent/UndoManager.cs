@@ -151,6 +151,9 @@ namespace NexaCoder.Core.Agent
             _append = append ?? session.History.Add;
         }
 
+        /// <summary>Told the number of a request that was undone (false) or put back (true).</summary>
+        internal Action<int, bool>? Moved { get; set; }
+
         public bool CanRedo => _redo.Count > 0;
 
         /// <summary>A new request makes the undone ones impossible to put back.</summary>
@@ -247,6 +250,7 @@ namespace NexaCoder.Core.Agent
 
             record.HistoryCountAfter = history.Count;
             _redo.Push(record);
+            Moved?.Invoke(plan.Turn, false);
             return new UndoOutcome(changed, failed);
         }
 
@@ -283,6 +287,7 @@ namespace NexaCoder.Core.Agent
             }
 
             _context.Backups.Restore(r.Changes);
+            Moved?.Invoke(r.Turn, true);
 
             var history = _session.History;
             bool untouched = history.Count == r.HistoryCountAfter;

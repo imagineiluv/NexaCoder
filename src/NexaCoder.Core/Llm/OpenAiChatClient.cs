@@ -307,22 +307,7 @@ namespace NexaCoder.Core.Llm
 
             if (!textMode && request.Tools.Count > 0)
             {
-                var tools = new JsonArray();
-                foreach (var tool in request.Tools)
-                {
-                    tools.Add(new JsonObject
-                    {
-                        ["type"] = "function",
-                        ["function"] = new JsonObject
-                        {
-                            ["name"] = tool.Name,
-                            ["description"] = tool.Description,
-                            ["parameters"] = tool.Parameters.DeepClone(),
-                        },
-                    });
-                }
-
-                body["tools"] = tools;
+                body["tools"] = SerializeTools(request.Tools);
                 if (_options.ParallelToolCalls is bool p) body["parallel_tool_calls"] = p;
                 if (SendsRequiredTool(request))
                 {
@@ -369,6 +354,26 @@ namespace NexaCoder.Core.Llm
         /// With <paramref name="sendReasoning"/>, the model's reasoning goes back on its messages since the last user message:
         /// gpt-oss needs it between tool calls, while reasoning from earlier requests only takes room (OpenAI, Qwen3).
         /// </summary>
+        internal static JsonArray SerializeTools(IReadOnlyList<ToolDefinition> tools)
+        {
+            var array = new JsonArray();
+            foreach (var tool in tools)
+            {
+                array.Add(new JsonObject
+                {
+                    ["type"] = "function",
+                    ["function"] = new JsonObject
+                    {
+                        ["name"] = tool.Name,
+                        ["description"] = tool.Description,
+                        ["parameters"] = tool.Parameters.DeepClone(),
+                    },
+                });
+            }
+
+            return array;
+        }
+
         internal static JsonArray SerializeMessages(IReadOnlyList<ChatMessage> messages, bool textMode, bool sendReasoning)
         {
             var list = new List<JsonObject>(messages.Count);

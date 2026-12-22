@@ -8,7 +8,7 @@ namespace NexaCoder.Cli
     {
         static readonly HashSet<string> Commands = new(StringComparer.OrdinalIgnoreCase)
         {
-            "chat", "run", "ping", "toolcheck", "eval", "check", "sessions", "projects", "refs", "mcp", "init", "help", "version",
+            "chat", "run", "ping", "toolcheck", "eval", "check", "sessions", "projects", "refs", "mcp", "export-trajectories", "init", "help", "version",
         };
 
         public string Command { get; private set; } = "chat";
@@ -37,6 +37,12 @@ namespace NexaCoder.Cli
 
         /// <summary>eval: compare the two reports given as arguments instead of running tasks.</summary>
         public bool Compare { get; private set; }
+
+        /// <summary>export-trajectories: only requests whose result a build, test, goal or eval check found right.</summary>
+        public bool Passed { get; private set; }
+
+        /// <summary>export-trajectories: the file to write.</summary>
+        public string? Out { get; private set; }
 
         /// <summary>run: go on over several requests until every --check passes.</summary>
         public bool Goal { get; private set; }
@@ -77,6 +83,8 @@ namespace NexaCoder.Cli
                     case "--goal": o.Goal = true; break;
                     case "--check": o.Checks.Add(Next()); break;
                     case "--check-tasks": o.CheckTasks = true; break;
+                    case "--passed": o.Passed = true; break;
+                    case "--out": o.Out = Next(); break;
                     case "--compare": o.Compare = true; break;
                     case "--continue" or "-c": o.Continue = true; break;
                     case "--session" or "-s": o.SessionId = Next(); break;
@@ -118,6 +126,7 @@ Usage:
   nexacoder projects                    show how the C# projects compile in memory (for find_references)
   nexacoder refs <name>|<file>:<line>   find the references of a C# symbol, as the find_references tool does
   nexacoder mcp                         start the configured MCP servers and list their tools
+  nexacoder export-trajectories [dirs]  write finished requests of the saved sessions and of passed eval runs as training data (JSONL)
   nexacoder init                        write a nexacoder.json template in the repository
   nexacoder help | version
 
@@ -137,6 +146,8 @@ Options:
       --goal-rounds <n>  eval: run tasks that are graded with a build or tests as a goal (build, test) of at most n rounds
       --check-tasks      eval: check the tasks without a model (unsolved must fail, solution/ must pass)
       --compare          eval --compare <a.json> <b.json>: compare two reports (pass rate, tokens, failure counters)
+      --passed           export-trajectories: only requests with a passed build, test, goal or eval check
+      --out <file>       export-trajectories: the file to write (default: .nexacoder/trajectories.jsonl)
       --goal             run: go on until every --check passes, at most agent.goal.maxRounds requests (exit code 0 when they pass)
       --check <check>    run --goal: build | test | ""test <filter>"" | ""run <command>"" | ""file <path> has <regex>"" (repeatable)
       --test             check: run the tests instead of only building

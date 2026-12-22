@@ -28,11 +28,27 @@ namespace NexaCoder.Core.Build
         public CheckReport? LastReport { get; private set; }
         public CheckJob? LastJob { get; private set; }
 
+        int _buildPassed = -1;
+        int _testsPassed = -1;
+        int _failed = -1;
+
+        /// <summary>
+        /// "test" or "build": what passed on the code as it is now. Null when nothing did, or when a check failed on this code.
+        /// </summary>
+        public string? Verified(Files.BackupStore backups)
+        {
+            bool Current(int version) => version >= 0 && !backups.ChangedSince(version).Any(IsBuildInput);
+            return Current(_failed) ? null : Current(_testsPassed) ? "test" : Current(_buildPassed) ? "build" : null;
+        }
+
         public void Record(CheckJob job, CheckReport report, int version)
         {
             LastJob = job;
             LastReport = report;
+            if (report.Outcome == CheckOutcome.Failed) _failed = version;
             if (!job.IsDefaultTarget) return;
+            if (report.Outcome == CheckOutcome.Passed && job.IsTest) _testsPassed = version;
+            else if (report.Outcome == CheckOutcome.Passed) _buildPassed = version;
             BuiltVersion = version;
             if (job.IsTest) TestedVersion = version;
         }

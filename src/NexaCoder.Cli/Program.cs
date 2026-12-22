@@ -49,6 +49,7 @@ namespace NexaCoder.Cli
                     "projects" => await CodeCommands.ProjectsAsync(options),
                     "refs" => await CodeCommands.RefsAsync(options),
                     "mcp" => await McpCommands.RunAsync(options),
+                    "export-trajectories" => ExportCommand.Run(options),
                     "run" => await RunOnceAsync(options),
                     _ => await ChatAsync(options),
                 };

@@ -112,6 +112,7 @@ nexacoder -s 3f2a         # 저장된 세션 이어하기 (id 일부만 써도 �
 nexacoder run "요청"       # 한 번 실행하고 종료. 끝까지 마치면 종료 코드 0 (run -c 로 이어서도 가능)
 nexacoder init            # 저장소에 nexacoder.json 만들기
 nexacoder sessions        # 저장된 세션 목록
+nexacoder export-trajectories --passed   # 통과한 요청의 기록을 학습용 JSONL로 내보내기
 nexacoder help            # 전체 도움말
 ```
 
@@ -717,6 +718,12 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 **도구 라우터 비교**: `agent.router.enabled`를 켜고 끈 보고서 두 개를 `eval --repeat 3`으로 만들어 `eval --compare`로 견줍니다. 보고서의 `route`에 고른 묶음과 넓힌 이유, `cachedPromptTokens`(서버가 알려 줄 때)와 `firstStepSeconds`에 프롬프트 캐시 영향이 나옵니다.
 
 **서브에이전트 비교**: 끔 / `"kinds": ["explore"]` / `["explore", "review"]`로 보고서를 만들어 견줍니다. `largestPrompt`(원래 대화의 가장 큰 프롬프트)가 줄고 통과율이 같거나 올라야 켤 만합니다. `subagentTokens`는 그 대가입니다. `depot` 작업에서 차이가 잘 보이고, `bugfix-total` 같은 작은 작업에서 서브에이전트를 두 번 넘게 부르면 너무 많이 맡기는 것입니다.
+
+**통과한 기록 내보내기 (LoRA 학습용)**: `nexacoder export-trajectories --passed`는 저장된 세션과 통과한 eval 실행에서, 마지막 수정 뒤에 빌드·테스트·목표 조건·채점 중 하나가 통과한 요청만 골라 `.nexacoder/trajectories.jsonl`(`--out`으로 바꿈)에 한 줄에 하나씩 씁니다. 되돌린(`/undo`) 요청, 끝나지 않은 요청, 도중에 대화가 요약된 요청은 빠집니다. `--passed`가 없으면 확인 없이 끝난 요청도 들어갑니다.
+- 각 줄은 OpenAI 채팅 형식의 `messages`와 `tools`, 출처인 `nexacoder`(세션, 모델, 확인 방법, eval 작업 이름)입니다. 같은 대화의 앞선 요청은 질문과 답만 들어갑니다.
+- 이 버전부터의 세션만 내보낼 수 있습니다. 파일에는 소스 코드와 요청이 그대로 들어 있으니 저장소처럼 다루세요.
+- 학습은 NexaCoder 밖에서 합니다. 어댑터는 vLLM에 `--enable-lora --lora-modules nexa=<경로>`로 올리고 `llm.model`에 `nexa`를 적습니다.
+- eval 기록으로 학습한 모델을 같은 eval 작업으로 재면 점수가 부풀려집니다. 비교할 때는 `nexacoder.task`가 있는 줄을 빼고 학습하세요.
 
 **기본 작업**: `explore` 분야와 `run-program` 말고는 `evals/repos/shop`(.NET Framework 4.8, C# 9, 예전 형식 csproj, xUnit)에서 시작합니다.
 

@@ -59,6 +59,7 @@
     <Compile Include="EvalGrader.cs" />
     <Compile Include="EvalRunner.cs" />
     <Compile Include="EvalTask.cs" />
+    <Compile Include="ExportCommand.cs" />
     <Compile Include="McpCommands.cs" />
     <Compile Include="Program.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
