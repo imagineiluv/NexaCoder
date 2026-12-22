@@ -696,6 +696,8 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 
 `--repeat`를 쓰면 회차별 점수의 범위(`scoreByRun`)도 나옵니다. 두 설정의 점수 차이가 그 범위보다 작으면 우연일 수 있습니다. `--jobs`로 동시에 돌리면 실행 하나하나는 느려지므로, 시간(`seconds`)은 같은 `--jobs`끼리만 비교하고 작업 시간 제한(`timeoutMinutes`)에 걸리지 않는지 보세요. 화면에는 실행이 끝날 때마다 그 기록이 한꺼번에 나옵니다.
 
+**모델별로 재 볼 설정**: `agent.editStyle`(`"auto"`, `"edit"`, `"symbol"`, `"write"`)은 규칙이 권하는 수정 방식입니다. 모델마다 잘 맞는 방식이 달라서 `edit.*` 카운터와 통과율로 고르세요. 생각하는 모델이면 `"thinking": "adaptive"`(요청의 첫 단계와 실패 직후에만 생각)가 시간과 토큰을 줄이면서 통과율을 지키는지 보세요.
+
 **도구 라우터 비교**: `agent.router.enabled`를 켜고 끈 보고서 두 개를 `eval --repeat 3`으로 만들어 `eval --compare`로 견줍니다. 보고서의 `route`에 고른 묶음과 넓힌 이유, `cachedPromptTokens`(서버가 알려 줄 때)와 `firstStepSeconds`에 프롬프트 캐시 영향이 나옵니다.
 
 **서브에이전트 비교**: 끔 / `"kinds": ["explore"]` / `["explore", "review"]`로 보고서를 만들어 견줍니다. `largestPrompt`(원래 대화의 가장 큰 프롬프트)가 줄고 통과율이 같거나 올라야 켤 만합니다. `subagentTokens`는 그 대가입니다. `depot` 작업에서 차이가 잘 보이고, `bugfix-total` 같은 작은 작업에서 서브에이전트를 두 번 넘게 부르면 너무 많이 맡기는 것입니다.

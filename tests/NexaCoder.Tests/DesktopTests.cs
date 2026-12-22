@@ -397,17 +397,30 @@ namespace NexaCoder.Tests
         /// <summary>A server on this machine that answers every chat request with the next of the given texts.</summary>
         sealed class LocalServer : IDisposable
         {
-            readonly System.Net.HttpListener _listener = new();
+            readonly System.Net.HttpListener _listener;
 
             public LocalServer(params string[] answers)
             {
-                var probe = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
-                probe.Start();
-                int port = ((System.Net.IPEndPoint)probe.LocalEndpoint).Port;
-                probe.Stop();
-                Url = $"http://localhost:{port}/v1";
-                _listener.Prefixes.Add($"http://localhost:{port}/");
-                _listener.Start();
+                // Another program or test may take the free port before the listener does: then the next one.
+                for (int attempt = 0; ; attempt++)
+                {
+                    var probe = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+                    probe.Start();
+                    int port = ((System.Net.IPEndPoint)probe.LocalEndpoint).Port;
+                    probe.Stop();
+                    Url = $"http://localhost:{port}/v1";
+                    _listener = new System.Net.HttpListener();
+                    _listener.Prefixes.Add($"http://localhost:{port}/");
+                    try
+                    {
+                        _listener.Start();
+                        break;
+                    }
+                    catch (System.Net.HttpListenerException) when (attempt < 20)
+                    {
+                    }
+                }
+
                 _ = Task.Run(async () =>
                 {
                     int next = 0;

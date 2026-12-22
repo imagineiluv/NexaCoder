@@ -374,6 +374,18 @@ namespace NexaCoder.Core.Config
         /// </summary>
         public string Profile { get; set; } = "auto";
 
+        /// <summary>
+        /// When a model that can think does so. "always": as llm.reasoningEffort and the server say, on every step. "adaptive": on the
+        /// first step of a request and after something went wrong; the other steps are asked to think little or not at all.
+        /// </summary>
+        public string Thinking { get; set; } = "always";
+
+        /// <summary>
+        /// Which way of changing files the rules favour: "auto" (edit, and replace_symbol for a whole member), "edit", "symbol"
+        /// (replace_symbol wherever it can be used) or "write" (small files as a whole). Models differ: compare with 'nexacoder eval'.
+        /// </summary>
+        public string EditStyle { get; set; } = "auto";
+
         /// <summary>Send only the tools a request seems to need.</summary>
         public RouterOptions Router { get; set; } = new();
 
