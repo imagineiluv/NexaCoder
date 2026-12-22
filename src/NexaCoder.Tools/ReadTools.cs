@@ -18,6 +18,9 @@ namespace NexaCoder.Tools
 {
     public sealed class ReadTool : ITool
     {
+        /// <summary>A file up to this long is shown whole the first time (not in the tracker yet): in parts it takes several calls to see it.</summary>
+        const int ShortFileLines = 200;
+
         public string Name => "read";
 
         public string Description =>
@@ -75,6 +78,7 @@ namespace NexaCoder.Tools
             var bytes = File.ReadAllBytes(full);
             if (TextFile.LooksBinary(bytes)) return ToolResult.Error($"{display} is a binary file.");
             var text = TextFile.Decode(bytes).Text;
+            bool first = !context.Tracker.HasRead(full);
             context.Tracker.Record(full);
 
             var lines = TextFile.SplitLines(text);
@@ -105,6 +109,13 @@ namespace NexaCoder.Tools
             {
                 start = Math.Max(1, args.GetInt("offset") ?? 1);
                 count = args.GetInt("limit") is int l && l > 0 ? l : maxLines;
+                if (first && (start > 1 || count < lines.Count) && lines.Count <= Math.Min(ShortFileLines, maxLines) &&
+                    lines.Sum(x => Math.Min(x.Length, context.Limits.LineMaxChars) + 30) <= context.Limits.ReadMaxBytes)
+                {
+                    start = 1;
+                    count = lines.Count;
+                    note = " [a short file: this is all of it]";
+                }
             }
 
             count = Math.Min(count, maxLines);

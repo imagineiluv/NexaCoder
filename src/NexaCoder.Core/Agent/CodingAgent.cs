@@ -1412,6 +1412,9 @@ namespace NexaCoder.Core.Agent
                 {
                     args["offset"] = first;
                     if (target.LastLine is int last) args["limit"] = last - first + 1;
+
+                    // The user named these lines: not all of a short file, which is what a first read shows.
+                    _context.Tracker.Record(full);
                 }
 
                 ToolResult result;
@@ -1426,6 +1429,7 @@ namespace NexaCoder.Core.Agent
 
                 if (result.IsError)
                 {
+                    if (target.FirstLine is not null) _context.Tracker.Forget(full);
                     var error = result.Output.StartsWith("ERROR: ", StringComparison.Ordinal) ? result.Output.Substring(7) : result.Output;
                     files.Add(new AttachedFile(mention.Text, display, null, error));
                     continue;

@@ -398,9 +398,13 @@ namespace NexaCoder.Core.Agent
                     {
                         args["offset"] = p.Start;
                         args["limit"] = p.End - p.Start + 1;
+
+                        // These lines were chosen: not all of a short file, which is what a first read shows.
+                        Context.Tracker.Record(Context.ResolvePath(p.Path));
                     }
 
                     if (AlreadyRead(args) || !(await CallAsync("read", args)).IsError) continue;
+                    Context.Tracker.Forget(Context.ResolvePath(p.Path));
                     _places.RemoveAll(x => PathUtil.Comparer.Equals(x.Path, p.Path));
                     DropLastCall();
                 }
