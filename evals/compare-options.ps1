@@ -29,6 +29,8 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+# nexacoder writes UTF-8; read as anything else, messages that are not in English are garbled here and in a redirected log.
+try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false } catch { } # no console, as in the ISE
 
 $all = [ordered]@{
     router         = @{ Set = @{ router = @{ enabled = $true } } }
