@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using NexaCoder.Core.Agent;
 using NexaCoder.Core.Config;
 using NexaCoder.Core.Llm;
+using NexaCoder.Core.Mcp;
 using NexaCoder.Core.Tools;
 using NexaCoder.Core.Tools.Routing;
 using NexaCoder.Tools;
@@ -145,6 +146,38 @@ namespace NexaCoder.Tests
             agent.Session.Mode = AgentMode.Plan;
             await agent.RunAsync("add a settings page", NullAgentObserver.Instance, CancellationToken.None);
             Assert.Equal("read glob grep find_symbol find_references build test changes", Sent(llm, 1));
+        }
+
+        [Theory]
+        // The router off: only "onRequest" is held back.
+        [InlineData(false, "auto", "왜 이런가요? 자세히 설명해 주세요.", true)]
+        [InlineData(false, "onRequest", "왜 이런가요? 자세히 설명해 주세요.", false)]
+        [InlineData(false, "onRequest", "srv에서 찾아 주세요", true)]
+        [InlineData(true, "auto", "왜 이런가요? 자세히 설명해 주세요.", false)]
+        [InlineData(true, "auto", "echo 도구로 확인해 주세요", true)]
+        [InlineData(true, "always", "왜 이런가요? 자세히 설명해 주세요.", true)]
+        [InlineData(true, "onRequest", "왜 이런가요? 자세히 설명해 주세요.", false)]
+        public async Task An_mcp_server_is_offered_as_its_setting_says(bool router, string offer, string request, bool offered)
+        {
+            using var repo = new TempRepo();
+            var config = new NexaConfig();
+            config.Agent.Router.Enabled = router;
+            config.McpServers["srv"] = new McpServerOptions { Command = "unused", Offer = offer };
+            using var manager = new McpManager(config, repo.Root, c => new FakeMcpTransport(FakeMcpTransport.DefaultHandler));
+            await manager.StartAsync(null, CancellationToken.None);
+            var llm = new ScriptedLlm().ThenCall("srv_echo", new { text = "hi" }).ThenAnswer("ok").ThenAnswer("ok");
+            var agent = new CodingAgent(llm, StandardTools.Create().AddProvider(manager), repo.Context(config: config), new SystemPromptBuilder(repo.Root, config, ""));
+
+            await agent.RunAsync(request, NullAgentObserver.Instance, CancellationToken.None);
+
+            Assert.Equal(offered, Sent(llm, 0).Contains("srv_echo"));
+            Assert.Equal(!offered, llm.Requests[0].Messages.Any(m => m.Content.Contains("Other tools") && m.Content.Contains("srv_echo")));
+
+            // A call runs either way and brings the server's tools, which "go on" keeps.
+            Assert.Contains("echo: hi", llm.Requests[1].Messages.Last().Content);
+            Assert.Contains("srv_echo", Sent(llm, 1));
+            await agent.RunAsync("계속", NullAgentObserver.Instance, CancellationToken.None);
+            Assert.Contains("srv_echo", Sent(llm, 2));
         }
 
         [Fact]

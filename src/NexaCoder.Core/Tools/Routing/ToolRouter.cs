@@ -26,7 +26,7 @@ namespace NexaCoder.Core.Tools.Routing
 
         public HashSet<string> Groups { get; }
 
-        /// <summary>Every tool is offered.</summary>
+        /// <summary>Every tool is offered, but for MCP servers with offer "onRequest", which are in <see cref="Groups"/> when they are.</summary>
         public bool All { get; internal set; }
 
         /// <summary>Why more tools were offered, once for each time.</summary>
@@ -55,10 +55,17 @@ namespace NexaCoder.Core.Tools.Routing
 
         public RouteState Start(string request, AgentSession session)
         {
-            if (!_options.Enabled) return new RouteState("all", Array.Empty<string>(), all: true);
-            var route = RuleClassifier.Classify(request);
             var last = session.LastRoute;
             RouteState state;
+            if (!_options.Enabled)
+            {
+                if (!_tools.All.OfType<McpTool>().Any(t => t.OnRequestOnly)) return new RouteState("all", Array.Empty<string>(), all: true);
+                var named = NamedServers(request).ToList();
+                bool goesOn = named.Count == 0 && last is not null && request.Trim().Length < ShortRequest;
+                return session.LastRoute = new RouteState("all", goesOn ? last!.Groups : named, all: true);
+            }
+
+            var route = RuleClassifier.Classify(request);
             if (!route.Found && last is not null && request.Trim().Length < ShortRequest) state = new RouteState(last.Kind, last.Groups, last.All);
             else
             {
@@ -80,7 +87,8 @@ namespace NexaCoder.Core.Tools.Routing
         {
             if (Listed(_options.NeverOffer, tool)) return false;
             var group = ToolGroups.Of(tool);
-            return state.All || group == ToolGroups.Delegate || state.Groups.Contains(group) || Listed(_options.AlwaysOffer, tool);
+            if (tool is McpTool { OnRequestOnly: true }) return state.Groups.Contains(group) || Listed(_options.AlwaysOffer, tool);
+            return state.All || tool is McpTool { AlwaysOffered: true } || group == ToolGroups.Delegate || state.Groups.Contains(group) || Listed(_options.AlwaysOffer, tool);
         }
 
         static bool Listed(IEnumerable<string> names, ITool tool) =>
@@ -92,10 +100,10 @@ namespace NexaCoder.Core.Tools.Routing
         /// </summary>
         public IReadOnlyList<string> Widen(RouteState state, AgentMode mode, ITool? tool, string reason)
         {
-            if (state.All || (tool is not null && Offers(state, tool))) return Array.Empty<string>();
+            if (tool is null ? state.All : Offers(state, tool)) return Array.Empty<string>();
             var before = new HashSet<string>(Offered(state, mode).Select(t => t.Name));
             if (tool is null || state.Widened.Count > 0) state.All = true;
-            else state.Groups.Add(ToolGroups.Of(tool));
+            if (tool is not null) state.Groups.Add(ToolGroups.Of(tool));
             var added = Offered(state, mode).Select(t => t.Name).Where(n => !before.Contains(n)).ToList();
             if (added.Count > 0) state.Widened.Add(reason);
             return added;
@@ -104,7 +112,7 @@ namespace NexaCoder.Core.Tools.Routing
         /// <summary>The note that names the tools that are not offered, or null.</summary>
         public string? HiddenNote(RouteState state, AgentMode mode)
         {
-            if (state.All || !_options.ListHiddenTools) return null;
+            if (!_options.ListHiddenTools) return null;
             var names = new List<string>();
             foreach (var group in _tools.ForMode(mode).Where(t => !Offers(state, t) && !Listed(_options.NeverOffer, t)).GroupBy(ToolGroups.Of))
             {

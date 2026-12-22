@@ -123,6 +123,7 @@
     //   "cwd": null,                             // working folder, relative to the repository (default: its root)
     //   "tools": [],                             // offer only these tools (default: all)
     //   "enabled": true,
+    //   "offer": "auto",                         // "auto": as agent.router decides, "always": with every request, "onRequest": only when a request names the server
     //   "timeoutSeconds": 120,                   // per tool call
     //   "startupTimeoutSeconds": 30              // connecting and listing the tools
     // },
