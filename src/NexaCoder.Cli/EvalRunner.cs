@@ -366,7 +366,7 @@ namespace NexaCoder.Cli
                 ["time"] = DateTimeOffset.Now.ToString("O"),
                 ["model"] = config.Llm.Model,
                 ["profile"] = NexaCoder.Core.Agent.ModelProfile.For(config).Name,
-                ["router"] = config.Agent.Router.Enabled,
+                ["router"] = RouterOptions.IsOn(config),
                 ["subagents"] = config.Agent.Subagent.Enabled ? string.Join(", ", SubagentKind.Allowed(config).Select(k => k.Name)) +
                     (config.Agent.Subagent.Llm is { } other ? $" with {config.Llm.With(other).Model}" : "") : "off",
                 ["baseUrl"] = config.Llm.BaseUrl,

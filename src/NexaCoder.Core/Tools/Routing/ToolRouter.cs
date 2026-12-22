@@ -48,8 +48,12 @@ namespace NexaCoder.Core.Tools.Routing
         readonly ToolRegistry _tools;
         readonly RouterOptions _options;
 
-        public ToolRouter(ToolRegistry tools, RouterOptions options)
+        readonly bool _enabled;
+
+        /// <param name="enabled">Instead of the option itself: whether it is on for this model (RouterOptions.IsOn).</param>
+        public ToolRouter(ToolRegistry tools, RouterOptions options, bool? enabled = null)
         {
+            _enabled = enabled ?? options.Enabled;
             _tools = tools;
             _options = options;
         }
@@ -58,7 +62,7 @@ namespace NexaCoder.Core.Tools.Routing
         {
             var last = session.LastRoute;
             RouteState state;
-            if (!_options.Enabled)
+            if (!_enabled)
             {
                 if (!_tools.All.OfType<McpTool>().Any(t => t.OnRequestOnly)) return new RouteState("all", Array.Empty<string>(), all: true);
                 var named = NamedServers(request).ToList();
@@ -102,7 +106,7 @@ namespace NexaCoder.Core.Tools.Routing
         /// <summary>The groups and their tools, for the user: "+" was sent with the last request, "-" was not.</summary>
         public string Describe(RouteState? state, AgentMode mode)
         {
-            var sb = new StringBuilder(_options.Enabled ? "Tools are chosen for each request (agent.router)." : "Every request gets every tool (agent.router is off).");
+            var sb = new StringBuilder(_enabled ? "Tools are chosen for each request (agent.router)." : "Every request gets every tool (agent.router is off for this model).");
             if (state is not null)
             {
                 sb.Append(" Last request: ").Append(state.Kind);

@@ -409,8 +409,11 @@ namespace NexaCoder.Core.Config
         /// <summary>Identical consecutive tool calls allowed before the next one is refused.</summary>
         public int DoomLoopThreshold { get; set; } = 3;
 
-        /// <summary>Prune old tool output when the estimated prompt reaches this share of the context budget.</summary>
-        public double PruneThreshold { get; set; } = 0.8;
+        /// <summary>
+        /// Prune old tool output when the estimated prompt reaches this share of the context budget. Not set: 0.8, or 0.5 with the
+        /// small profile, because small models lose the thread in a long prompt well before the window is full.
+        /// </summary>
+        public double? PruneThreshold { get; set; }
 
         /// <summary>
         /// When removing old tool output is not enough: "summary" has the model summarize the older conversation,
@@ -440,6 +443,13 @@ namespace NexaCoder.Core.Config
     public sealed class RouterOptions
     {
         public bool Enabled { get; set; }
+
+        /// <summary>With <see cref="Enabled"/>: only for models with the small profile, for a config that several models share.</summary>
+        public bool SmallModelsOnly { get; set; }
+
+        /// <summary>Whether requests of this configuration's model are routed.</summary>
+        public static bool IsOn(NexaConfig config) =>
+            config.Agent.Router.Enabled && (!config.Agent.Router.SmallModelsOnly || Agent.ModelProfile.For(config) == Agent.ModelProfile.Small);
 
         /// <summary>"turn": choose for each request. "session": never take tools away again, so the server's prompt cache lasts longer.</summary>
         public string Reroute { get; set; } = "turn";

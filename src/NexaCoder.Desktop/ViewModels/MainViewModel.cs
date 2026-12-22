@@ -1104,7 +1104,7 @@ namespace NexaCoder.Desktop.ViewModels
         {
             var parts = new List<string> { isPlan ? "Plan" : "Build", app.Config.Llm.Model, Seconds(elapsed), $"{result.Steps} step{(result.Steps == 1 ? "" : "s")}" };
             if (app.Agent.Session.LastUsage is { } usage) parts.Add($"{usage.PromptTokens:N0} / {app.Config.Llm.ContextWindow:N0} tokens");
-            if (app.Config.Agent.Router.Enabled && app.Agent.Session.LastRoute is { } route) parts.Add($"tools: {route.Kind}{(route.All && route.Widened.Count > 0 ? ", then all" : route.Widened.Count > 0 ? ", then more" : "")}");
+            if (RouterOptions.IsOn(app.Config) && app.Agent.Session.LastRoute is { } route) parts.Add($"tools: {route.Kind}{(route.All && route.Widened.Count > 0 ? ", then all" : route.Widened.Count > 0 ? ", then more" : "")}");
             var problem = result.Reason switch
             {
                 AgentStopReason.Completed => null,
