@@ -144,6 +144,9 @@ namespace NexaCoder.Core.Files
             return copy;
         }
 
+        /// <summary>Forgets the changes after the first <paramref name="count"/>; the caller has put the files back.</summary>
+        public void RemoveAfter(int count) => _changes.RemoveRange(count, _changes.Count - count);
+
         /// <summary>Removes and returns the changes made in a turn, oldest first.</summary>
         public IReadOnlyList<FileChange> RemoveTurn(int turn)
         {

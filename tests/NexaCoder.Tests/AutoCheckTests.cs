@@ -234,6 +234,57 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public void Edits_that_only_add_errors_are_taken_back()
+        {
+            using var repo = new TempRepo();
+            repo.Write("A.cs", "0");
+            var context = repo.Context();
+            var a = repo.Path_("A.cs");
+            var worse = new WorseEdits(context);
+
+            void Edit(string path, string text)
+            {
+                context.Backups.Save(path);
+                System.IO.File.WriteAllText(path, text);
+                context.Backups.Written(path);
+                context.Tracker.Record(path);
+            }
+
+            string? Build(params string[] errors)
+            {
+                context.Verification.Record(new CheckJob(), new CheckReport(errors.Length == 0 ? CheckOutcome.Passed : CheckOutcome.Failed, "")
+                {
+                    Diagnostics = errors.Select(e => new BuildDiagnostic("error", "CS1", e, a, 1, 1, null, null)).ToList(),
+                }, context.Backups.Version);
+                return worse.AfterCheck();
+            }
+
+            // Errors from before the first edit say nothing about the edits.
+            Assert.Null(Build("old"));
+            Edit(a, "1");
+            Assert.Null(Build("old", "x"));
+
+            // One error went and others came up: that may be progress.
+            Edit(a, "2");
+            Assert.Null(Build("old", "y", "z"));
+
+            Edit(a, "3");
+            Edit(a, "4");
+            Edit(repo.Path_("B.cs"), "new");
+            Assert.Contains("3 error(s) before, 5 now", Build("old", "y", "z", "p", "q"));
+            Assert.Equal("2", repo.Read("A.cs"));
+            Assert.False(System.IO.File.Exists(repo.Path_("B.cs")));
+            Assert.False(context.Tracker.HasRead(a));
+            Assert.Equal(2, context.Backups.Count);
+
+            // Not when someone else changed the file since.
+            Edit(a, "5");
+            System.IO.File.WriteAllText(a, "mine");
+            Assert.Null(Build("old", "y", "z", "p"));
+            Assert.Equal("mine", repo.Read("A.cs"));
+        }
+
+        [Fact]
         public async Task Gives_up_after_max_fix_attempts()
         {
             using var repo = RepoWithCalc();

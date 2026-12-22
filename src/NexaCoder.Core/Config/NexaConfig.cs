@@ -393,6 +393,12 @@ namespace NexaCoder.Core.Config
         public string EditStyle { get; set; } = "auto";
 
         /// <summary>
+        /// Take back the edits since the last build when that build failed and now every earlier error is still there and new ones
+        /// came. Off by default: compare with 'nexacoder eval' first.
+        /// </summary>
+        public bool RevertWorseEdits { get; set; }
+
+        /// <summary>
         /// One line under a tool result that says what usually comes next: build after the edits, where to read after a failed
         /// build or test. "auto": with the small profile. "on", "off".
         /// </summary>

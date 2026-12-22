@@ -64,6 +64,7 @@
     <Compile Include="Agent\TodoList.cs" />
     <Compile Include="Agent\SystemPromptBuilder.cs" />
     <Compile Include="Agent\UndoManager.cs" />
+    <Compile Include="Agent\WorseEdits.cs" />
     <Compile Include="Build\BuildOutputParser.cs" />
     <Compile Include="Build\BuildRunner.cs" />
     <Compile Include="Build\BuildSetup.cs" />
