@@ -700,6 +700,22 @@ nexacoder run --goal --attempts 3 --check build --check test "Total 테스트가
 - 단계 한도는 `agent.subagent.maxSteps.architect`(15), 시간 한도는 `agent.subagent.timeoutSeconds`입니다. `subagent.enabled`는 켜지 않아도 됩니다.
 - 요청마다 토큰과 시간이 더 듭니다. 켠 것과 끈 것을 `eval --compare`로 견줘 보고 정하세요. `subagent.architect` 카운터가 설계한 횟수입니다.
 
+## 버그 수정을 정해진 단계로 (선택)
+도구를 고르는 데 약한 모델을 위한 방식입니다. C# 버그 수정 요청이면 모델이 다음 행동을 고르지 않고, NexaCoder가 순서대로 진행하면서 단계마다 좁은 질문 하나만 합니다(Agentless 방식). 기본은 꺼짐입니다.
+```jsonc
+{ "agent": { "pipeline": "bugfix" } }
+```
+1. **찾기**: 요청이 테스트 얘기면 먼저 테스트를 돌려 실패한 자리를 봅니다. 요청에 가까운 순서로 파일 목록을 주고 볼 파일을 고르게 합니다. 파일이 길면 멤버도 고르게 합니다.
+2. **고치기**: 고른 코드만 보여 주고 바꿀 부분을 받아 적용합니다. 모델이 다른 코드를 보여 달라고 하면 두 번까지 더 보여 줍니다.
+3. **확인**: 빌드하고 관련 테스트를 돌립니다. 실패하면 **되돌리고** 결과를 알려 준 뒤 원래 코드에서 다시 시도합니다(3번까지).
+
+- 끝나면 모델은 무엇을 고쳤는지만 답합니다. 대화에는 성공한 읽기, 수정, 확인만 남고, `/undo`로 되돌릴 수 있습니다.
+- 못 고치면 바꾼 것을 모두 되돌리고, 살펴본 곳과 실패한 시도를 메모로 붙여 평소 방식으로 이어 갑니다. 그만큼 토큰과 시간이 더 듭니다.
+- 원래부터 실패하던 테스트는 탓하지 않습니다. 바꾸기 전에도 실패했는지 확인하고 답에 적게 합니다.
+- `build.verify`가 `"off"`면 빌드와 테스트 없이 고치기까지만 합니다. 질문, 기능 추가, 빌드 오류 수정, 그림이 있는 요청, 목표 모드의 두 번째 라운드부터는 평소 방식입니다.
+- 재현 테스트는 새로 쓰지 않습니다. 목표 모드의 `reproduceFirst`는 이 방식을 켜면 쓰지 않습니다.
+- 켠 것과 끈 것을 `eval --filter bugfix`로 견줘 보고 정하세요. `pipeline.finished / pipeline.started`가 이 방식만으로 끝난 비율입니다. `--attempts`와 함께 쓰면 여러 번 풀어 테스트로 고릅니다.
+
 ## 서브에이전트 (선택)
 파일을 여러 개 뒤지는 조사나 바꾼 내용의 검토를 모델이 `subagent` 도구로 다른 에이전트에게 맡깁니다. 서브에이전트는 자기 대화에서 일하고 짧은 보고(`path:line` 포함)만 돌려주므로, 읽은 파일이 원래 대화의 컨텍스트를 채우지 않습니다. 기본은 꺼짐입니다.
 ```jsonc
@@ -771,6 +787,7 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `subagent.explore`, `subagent.review`, `subagent.edit`, `subagent.steps`, `subagent.unfinished`, `subagent.reportChars` | 서브에이전트를 부른 횟수(종류별), 그 단계 수의 합, 한도에 걸려 끝내지 못한 횟수, 보고 길이의 합 |
 | `escalated` | 막혀서 `llm.escalation`의 모델로 넘어감 |
 | `request.located` | 요청에 나온 코드 이름을 찾아 위치를 알려 줌 |
+| `pipeline.started`, `pipeline.finished`, `pipeline.tries` | 정해진 단계로 시작한 버그 수정, 그중 그대로 끝난 것, 시도한 수정의 수(`agent.pipeline`) |
 | `goal.attempts`, `goal.attemptsPassed` | 목표를 사본에서 푼 횟수, 그중 통과한 횟수(`agent.goal.attempts`). 다른 카운터는 모든 시도의 합 |
 | `goal.reproduced` | 버그 목표에서 고치기 전에 실패하는 테스트가 나와 그 테스트를 조건에 더함(`agent.goal.reproduceFirst`) |
 | `request.map` | 요청과 가까운 파일 목록을 앞에 붙임(`agent.requestMapChars`) |

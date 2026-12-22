@@ -67,6 +67,11 @@ namespace NexaCoder.Core.Tools
         /// <summary>The steps of an earlier request like it went with the request.</summary>
         public const string RequestExample = "request.example";
 
+        /// <summary>Bug requests that went through the fixed steps (agent.pipeline), those they finished, and the changes they tried.</summary>
+        public const string PipelineStarted = "pipeline.started";
+        public const string PipelineFinished = "pipeline.finished";
+        public const string PipelineTries = "pipeline.tries";
+
         /// <summary>Tries of a goal in copies of the repository (agent.goal.attempts), and how many of them passed.</summary>
         public const string GoalAttempts = "goal.attempts";
         public const string GoalAttemptsPassed = "goal.attemptsPassed";

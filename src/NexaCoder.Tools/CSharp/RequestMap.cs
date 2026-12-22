@@ -50,12 +50,7 @@ namespace NexaCoder.Tools.CSharp
             if (start is null) return null;
 
             var users = new Dictionary<string, int>(StringComparer.Ordinal);
-            var edges = Edges(index, sources, types, users, cancellationToken);
-            var rank = Rank(sources.Count, edges, start, cancellationToken);
-
-            // What everything uses is near to every request: weigh against the rank a file has without one.
-            var usual = Rank(sources.Count, edges, Enumerable.Repeat(1.0 / sources.Count, sources.Count).ToArray(), cancellationToken);
-            for (int i = 0; i < rank.Length; i++) rank[i] /= Math.Sqrt(usual[i] * sources.Count);
+            var rank = Rank(index, sources, types, users, start, cancellationToken);
             var sb = new StringBuilder(Header);
             int shown = 0;
             foreach (int i in Enumerable.Range(0, sources.Count).Where(i => rank[i] > 0 && types[i].Count > 0)
@@ -71,20 +66,59 @@ namespace NexaCoder.Tools.CSharp
             return shown == 0 ? null : sb.ToString();
         }
 
+        static double[] Rank(SymbolIndex index, IReadOnlyList<string> sources, List<List<SymbolIndex.Entry>> types, Dictionary<string, int> users, double[] start, CancellationToken cancellationToken)
+        {
+            var edges = Edges(index, sources, types, users, cancellationToken);
+            var rank = Rank(sources.Count, edges, start, cancellationToken);
+
+            // What everything uses is near to every request: weigh against the rank a file has without one.
+            var usual = Rank(sources.Count, edges, Enumerable.Repeat(1.0 / sources.Count, sources.Count).ToArray(), cancellationToken);
+            for (int i = 0; i < rank.Length; i++) rank[i] /= Math.Sqrt(usual[i] * sources.Count);
+            return rank;
+        }
+
+        /// <summary>
+        /// How close each file is to a request, by the graph and by the words in the names it declares and uses. Null when nothing in the
+        /// request points into the code.
+        /// </summary>
+        internal static double[]? Ranks(SymbolIndex index, IReadOnlyList<string> sources, string request, IReadOnlyCollection<string> named, CancellationToken cancellationToken)
+        {
+            if (sources.Count == 0) return null;
+            var types = sources.Select(f => index.Entries(f).Where(e => e.IsType).ToList()).ToList();
+            var start = Start(sources, types, request, named);
+            var rank = start is null ? new double[sources.Count] : sources.Count > MaxSources ? start : Rank(index, sources, types, new Dictionary<string, int>(StringComparer.Ordinal), start, cancellationToken);
+            double most = rank.Max();
+            if (most > 0) for (int i = 0; i < rank.Length; i++) rank[i] /= most;
+
+            var words = Words(request);
+            var members = sources.Select(f => new HashSet<string>(index.Entries(f).Where(e => !e.IsType).Select(e => e.Name).Concat(index.Names(f)).SelectMany(Parts).Where(words.Contains), StringComparer.OrdinalIgnoreCase)).ToList();
+            RemoveUsual(words, members);
+            var shared = members.Select(m => (double)m.Count(words.Contains)).ToList();
+            double mostShared = shared.Max();
+            if (mostShared > 0) for (int i = 0; i < rank.Length; i++) rank[i] += shared[i] / mostShared / 2;
+            return most > 0 || mostShared > 0 ? rank : null;
+        }
+
+        static HashSet<string> Words(string request) =>
+            new(Word.Matches(request).Cast<Match>().SelectMany(m => Parts(m.Value)).Where(w => w.Length >= 4 && !Common.Contains(w)), StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>A word half of the files have ("shop" in a shop) says nothing.</summary>
+        static void RemoveUsual(HashSet<string> words, List<HashSet<string>> matches)
+        {
+            foreach (var word in words.ToList())
+            {
+                int files = matches.Count(m => m.Contains(word));
+                if (files == 0 || files > Math.Max(5, matches.Count / 10)) words.Remove(word);
+            }
+        }
+
         /// <summary>Where the rank comes from: 10 for a file the request names, 1 for one whose types share a word with it.</summary>
         static double[]? Start(IReadOnlyList<string> sources, List<List<SymbolIndex.Entry>> types, string request, IReadOnlyCollection<string> named)
         {
             var start = new double[sources.Count];
-            var words = new HashSet<string>(Word.Matches(request).Cast<Match>().SelectMany(m => Parts(m.Value)).Where(w => w.Length >= 4 && !Common.Contains(w)), StringComparer.OrdinalIgnoreCase);
+            var words = Words(request);
             var matches = Enumerable.Range(0, sources.Count).Select(i => new HashSet<string>(types[i].SelectMany(t => Parts(t.Name)).Where(words.Contains), StringComparer.OrdinalIgnoreCase)).ToList();
-
-            // A word half of the files have ("shop" in a shop) says nothing.
-            foreach (var word in words.ToList())
-            {
-                int files = matches.Count(m => m.Contains(word));
-                if (files == 0 || files > Math.Max(5, sources.Count / 10)) words.Remove(word);
-            }
-
+            RemoveUsual(words, matches);
             for (int i = 0; i < sources.Count; i++) start[i] = matches[i].Count(words.Contains) + (named.Contains(sources[i]) ? 10 : 0);
             double sum = start.Sum();
             if (sum == 0) return null;
@@ -157,7 +191,14 @@ namespace NexaCoder.Tools.CSharp
             return rank;
         }
 
-        static bool IsAside(string path) => path.IndexOf("test", StringComparison.OrdinalIgnoreCase) >= 0 || path.IndexOf("sample", StringComparison.OrdinalIgnoreCase) >= 0;
+        internal static bool IsAside(string path) => path.IndexOf("test", StringComparison.OrdinalIgnoreCase) >= 0 || path.IndexOf("sample", StringComparison.OrdinalIgnoreCase) >= 0;
+
+        /// <summary>The types of a file with their main members, on one line.</summary>
+        internal static string Describe(IReadOnlyList<SymbolIndex.Entry> entries, int maxTypes)
+        {
+            var types = entries.Where(e => e.IsType).ToList();
+            return string.Join("; ", types.Take(maxTypes).Select(t => Describe(t, entries))) + (types.Count > maxTypes ? $"; +{types.Count - maxTypes} types" : "");
+        }
 
         static string Describe(SymbolIndex.Entry type, IReadOnlyList<SymbolIndex.Entry> entries)
         {

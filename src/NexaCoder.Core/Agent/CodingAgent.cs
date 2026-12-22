@@ -183,6 +183,9 @@ namespace NexaCoder.Core.Agent
         /// <summary>Writes instructions for a change before the model starts (agent.architect). Null: none.</summary>
         public Subagents.Architect? Architect { get; set; }
 
+        /// <summary>Fixes bugs in fixed steps before the model gets to choose its own (agent.pipeline). Null: it does not.</summary>
+        public FixPipeline? Pipeline { get; set; }
+
         /// <summary>What the user wrote, when it is a request that may change something; null for the later rounds of a goal and /init.</summary>
         string? ChangeRequest(string input)
         {
@@ -296,20 +299,31 @@ namespace NexaCoder.Core.Agent
             var images = new List<ChatImage>();
             string? located;
             string? plan;
+            FixPipeline.Run? pipeline = null;
+            int maxSteps = Math.Max(1, _childSteps ?? Math.Min(StepLimit ?? int.MaxValue, Config.Agent.MaxSteps));
             try
             {
                 attachments = await ReadMentionsAsync(input, images, observer, cancellationToken);
                 located = Locate is null ? null : await Locate(input, cancellationToken);
+                if (Pipeline is not null && images.Count == 0 && maxSteps > FixPipeline.MaxSteps && ChangeRequest(input) is { } bug && FixPipeline.Fits(bug))
+                {
+                    pipeline = Pipeline.Start(bug, attachments, _llm, Config.Llm, Session, call => ExecuteToolAsync(call, observer, cancellationToken), observer);
+                    await pipeline.ExecuteAsync(cancellationToken);
+                }
+
                 // The model that plans gets the request as text: not one that is about a picture.
-                plan = Architect is not null && images.Count == 0 && ChangeRequest(input) is { } change && Subagents.Architect.Fits(change)
+                plan = pipeline is not { Finished: true } && Architect is not null && images.Count == 0 && ChangeRequest(input) is { } change && Subagents.Architect.Fits(change)
                     ? await Architect.PlanAsync(input, located, observer, cancellationToken)
                     : null;
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
                 Append(ChatMessage.User(input));
-                return new AgentRunResult("", 0, AgentStopReason.Cancelled);
+                foreach (var message in pipeline?.Messages ?? Array.Empty<ChatMessage>()) Append(message); // it may have changed files
+                return new AgentRunResult("", pipeline?.Steps ?? 0, AgentStopReason.Cancelled);
             }
+
+            bool made = pipeline is { Finished: true };
 
             if (_router.HiddenNote(_route, Session.Mode) is { } hidden) Append(ChatMessage.User("[note] " + hidden, MessageKind.Note));
             if (attachments is not null)
@@ -319,13 +333,13 @@ namespace NexaCoder.Core.Agent
                 Append(message);
             }
 
-            if (located is not null)
+            if (located is not null && !made)
             {
                 Stats.Count(AgentStats.RequestLocated);
                 Append(ChatMessage.User("[note] " + located, MessageKind.Note));
             }
 
-            if (plan is null && Example is { } examples && ChangeRequest(input) is { } like && Subagents.Architect.Fits(like) &&
+            if (!made && plan is null && Example is { } examples && ChangeRequest(input) is { } like && Subagents.Architect.Fits(like) &&
                 await Task.Run(() => examples.For(like)) is { } example)
             {
                 Stats.Count(AgentStats.RequestExample);
@@ -334,13 +348,20 @@ namespace NexaCoder.Core.Agent
 
             // Instructions for this very request say more than the steps for its kind.
             if (plan is not null) Append(ChatMessage.User("[note] " + plan, MessageKind.Note));
-            else if (ChangeRequest(input) is { } wanted && Recipes?.For(wanted, Config) is { } recipe)
+            else if (!made && ChangeRequest(input) is { } wanted && Recipes?.For(wanted, Config) is { } recipe)
             {
                 Stats.Count(AgentStats.RequestRecipe);
                 Append(ChatMessage.User("[note] " + recipe, MessageKind.Note));
             }
 
+            if (pipeline?.Note is { } looked) Append(ChatMessage.User("[note] " + looked, MessageKind.Note));
             Append(ChatMessage.User(input));
+            if (made)
+            {
+                foreach (var message in pipeline!.Messages) Append(message);
+                Checkpoint(observer);
+            }
+
             var stuck = new StuckDetector();
             var next = NextStep.IsOn(Config) ? new NextStep(_context) : null;
             var worse = Config.Agent.RevertWorseEdits && Session.Mode == AgentMode.Build ? new WorseEdits(_context) : null;
@@ -362,9 +383,8 @@ namespace NexaCoder.Core.Agent
             ChatMessage? review = null;
             string reviewedAnswer = "";
             var answer = new StringBuilder();
-            int maxSteps = Math.Max(1, _childSteps ?? Math.Min(StepLimit ?? int.MaxValue, Config.Agent.MaxSteps));
 
-            for (int step = 1; step <= maxSteps; step++)
+            for (int step = 1 + (pipeline?.Steps ?? 0); step <= maxSteps; step++)
             {
                 if (cancellationToken.IsCancellationRequested) return new AgentRunResult("", step - 1, AgentStopReason.Cancelled);
                 observer.OnStepStart(step);

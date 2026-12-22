@@ -42,6 +42,23 @@ namespace NexaCoder.Core.Agent
             return Read(response.Content) ?? Read(response.RawContent ?? "");
         }
 
+        /// <summary>The answer as text, for what does not go well into JSON (code); null when the server failed or it is empty.</summary>
+        public static async Task<string?> AskTextAsync(ILlmClient llm, AgentSession session, string system, string question, CancellationToken cancellationToken)
+        {
+            ChatResponse response;
+            try
+            {
+                response = await llm.CompleteAsync(new ChatRequest { Messages = new[] { ChatMessage.System(system), ChatMessage.User(question) } }, null, cancellationToken);
+            }
+            catch (LlmException)
+            {
+                return null;
+            }
+
+            if (response.Usage is { } usage) session.AddSideUsage(usage);
+            return string.IsNullOrWhiteSpace(response.Content) ? null : response.Content;
+        }
+
         /// <summary>
         /// Asks up to <paramref name="votes"/> times and returns an answer of the majority, stopping as soon as one is certain.
         /// Without randomness (temperature 0) every answer would be the same, so it asks once.

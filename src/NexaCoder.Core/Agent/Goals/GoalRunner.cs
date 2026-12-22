@@ -148,7 +148,8 @@ namespace NexaCoder.Core.Agent.Goals
             return await RunAsync(state, NextRequest(state.Spec, check.Report), observer, cancellationToken);
         }
 
-        bool IsBug(GoalSpec spec) => _options.ReproduceFirst && Recipes.KindOf(spec.Goal) == Recipes.Bug;
+        /// <summary>Whether the bug is to be shown by a test first. The fixed steps of agent.pipeline change the code first.</summary>
+        bool IsBug(GoalSpec spec) => _options.ReproduceFirst && _agent.Pipeline is null && Recipes.KindOf(spec.Goal) == Recipes.Bug;
 
         void CheckMode()
         {

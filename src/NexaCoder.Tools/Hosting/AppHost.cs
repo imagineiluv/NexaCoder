@@ -230,6 +230,8 @@ namespace NexaCoder.Tools.Hosting
                 return (host.Agent, host);
             });
             agent.Recipes = new Recipes(instructions, wiki);
+            if (FixPipeline.Mode(config) is not { } pipeline) subagentNotices.Add($"agent.pipeline: '{config.Agent.Pipeline}' is not off or bugfix; it is off.");
+            else if (pipeline != "off") agent.Pipeline = new FixPipeline(context, new CodeMap(context, index), () => instructions.Text);
             if (config.Agent.SimilarExample) agent.Example = new SimilarExample(config.Agent.ExamplesFolder ?? store.Folder, session.Id);
             if (config.Agent.LocateNames) agent.Locate = new RequestLocator(context, index).LocateAsync;
 

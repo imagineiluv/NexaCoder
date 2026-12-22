@@ -408,6 +408,13 @@ namespace NexaCoder.Core.Config
         public string Architect { get; set; } = "off";
 
         /// <summary>
+        /// "bugfix": for a request to fix a bug in C# code, NexaCoder takes the steps itself (find the files, find the members, change
+        /// them, build and test) and asks the model one narrow question in each, for models that are weak at choosing tools. What it
+        /// cannot fix so goes on as usual. "off": the model chooses every step. Compare with 'nexacoder eval' first.
+        /// </summary>
+        public string Pipeline { get; set; } = "off";
+
+        /// <summary>
         /// Before a change, show the steps of one earlier request like it whose result passed a build, a test or a goal's checks, taken
         /// from the saved sessions of the repository. Off until 'nexacoder eval' shows that it helps.
         /// </summary>
