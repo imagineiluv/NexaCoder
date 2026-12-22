@@ -104,6 +104,12 @@ namespace NexaCoder.Tests
             public void Dispose() => Repo.Dispose();
         }
 
+        sealed class Notices : NullAgentObserver
+        {
+            public List<string> All { get; } = new();
+            public override void OnNotice(string message) => All.Add(message);
+        }
+
         static string Block(string old, string now, string file = "src/OrderService.cs", string cause = "첫 줄을 건너뛰었습니다.") =>
             $"CAUSE: {cause}\nFILE: {file}\n<<<<<<< SEARCH\n            for (int {old} i < lines.Length; i++) total += lines[i];\n=======\n            for (int {now} i < lines.Length; i++) total += lines[i];\n>>>>>>> REPLACE\n";
 
@@ -213,6 +219,32 @@ namespace NexaCoder.Tests
             Assert.DoesNotContain("Other1", s.Asked(2));
             Assert.Contains("FILE: src/Stock.cs (lines 5-5)", s.Asked(3));
             Assert.Contains("i = 0;", s.Repo.Read("src/OrderService.cs"));
+        }
+
+        [Fact]
+        public async Task For_names_that_are_not_there_it_shows_what_comes_close()
+        {
+            using var s = new Setup(Files("src/OrderService.cs").ThenAnswer("MORE: StockService, StockCounter").ThenAnswer("MORE: Stock").ThenAnswer(Right).ThenAnswer("Done."));
+            for (int i = 0; i < 30; i++) s.Repo.Write($"src/A{i}.cs", $"class Warehouse{i} {{ }}\n");
+            await s.Run();
+            Assert.DoesNotContain("You asked for", s.Asked(1));
+            Assert.Contains("You asked for StockService, StockCounter: there is no such code besides what is shown, or no room for it. Files that come closest, with what they declare:\n- src/Stock.cs: class Stock", s.Asked(2));
+            Assert.DoesNotContain("- src/OrderService.cs", s.Asked(2));
+            Assert.Contains("answer only with a line \"MORE: \"", s.Asked(2));
+            Assert.Contains("FILE: src/Stock.cs", s.Asked(3));
+            Assert.DoesNotContain("You asked for", s.Asked(3));
+            Assert.Contains("i = 0;", s.Repo.Read("src/OrderService.cs"));
+        }
+
+        [Fact]
+        public async Task It_says_why_when_the_model_does_not_answer()
+        {
+            var llm = Files("src/OrderService.cs").Then(new ChatResponse { Content = "", FinishReason = "length" }).Then(new ChatResponse { Content = "", FinishReason = "length" }).ThenAnswer("Which total?");
+            using var s = new Setup(llm);
+            var notices = new Notices();
+            var result = await s.Agent.RunAsync(Request, notices, CancellationToken.None);
+            Assert.Equal("Which total?", result.FinalText);
+            Assert.Contains("The model did not answer: the answer was empty (finish_reason length).", notices.All);
         }
 
         [Fact]
