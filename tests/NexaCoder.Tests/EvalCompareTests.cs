@@ -106,6 +106,20 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public void Later_measures_are_shown_only_where_a_report_has_them()
+        {
+            var before = Report("m", ("t", new[] { true }, 0));
+            Assert.DoesNotContain("largestPrompt", EvalCompare.Render(before, before));
+            var after = Report("m", ("t", new[] { true }, 0));
+            after["router"] = true;
+            after["subagents"] = "explore";
+            after["tasks"]![0]!["runs"]![0]!["largestPrompt"] = 9000;
+            var text = EvalCompare.Render(before, after);
+            Assert.Matches(@"largestPrompt +0 +9,?000", text);
+            Assert.Contains("repeat 1, router on, subagents explore)", text);
+        }
+
+        [Fact]
         public void Two_reports_are_compared_over_the_tasks_they_share()
         {
             var before = Report("old", ("a", new[] { true, false, false, false }, 3), ("b", new[] { true, true, true, true }, 1), ("gone", new[] { true, true, true, true }, 9));

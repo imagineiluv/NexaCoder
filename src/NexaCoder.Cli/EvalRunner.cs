@@ -9,6 +9,7 @@ using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using NexaCoder.Core.Agent;
+using NexaCoder.Core.Agent.Subagents;
 using NexaCoder.Core.Build;
 using NexaCoder.Core.Config;
 using NexaCoder.Core.Llm;
@@ -90,6 +91,7 @@ namespace NexaCoder.Cli
             AgentRunResult agent;
             long promptTokens, completionTokens;
             long? cachedTokens;
+            long subagentTokens;
             JsonObject? route;
             IReadOnlyList<KeyValuePair<string, int>> counters;
             using (var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(task.TimeoutMinutes)))
@@ -99,6 +101,7 @@ namespace NexaCoder.Cli
                 promptTokens = app.Agent.Session.TotalPromptTokens;
                 completionTokens = app.Agent.Session.TotalCompletionTokens;
                 cachedTokens = app.Agent.Session.TotalCachedPromptTokens;
+                subagentTokens = app.Agent.Session.SubagentTokens;
                 route = DescribeRoute(app.Agent);
                 counters = app.Context.Stats.Snapshot();
             }
@@ -130,6 +133,8 @@ namespace NexaCoder.Cli
                 CompletionTokens = completionTokens,
                 CachedPromptTokens = cachedTokens,
                 FirstStepSeconds = observer.FirstStepSeconds,
+                LargestPrompt = observer.LargestPrompt,
+                SubagentTokens = subagentTokens,
                 Route = route,
                 ToolCalls = observer.ToolCalls,
                 ToolErrors = observer.ToolErrors,
@@ -319,6 +324,7 @@ namespace NexaCoder.Cli
                 ["model"] = config.Llm.Model,
                 ["profile"] = NexaCoder.Core.Agent.ModelProfile.For(config).Name,
                 ["router"] = config.Agent.Router.Enabled,
+                ["subagents"] = config.Agent.Subagent.Enabled ? string.Join(", ", SubagentKind.Allowed(config).Select(k => k.Name)) : "off",
                 ["baseUrl"] = config.Llm.BaseUrl,
                 ["toolMode"] = config.Llm.ToolMode,
                 ["contextWindow"] = config.Llm.ContextWindow,
@@ -342,6 +348,8 @@ namespace NexaCoder.Cli
                         ["completionTokens"] = x.CompletionTokens,
                         ["cachedPromptTokens"] = x.CachedPromptTokens,
                         ["firstStepSeconds"] = x.FirstStepSeconds is double first ? Round(first) : null,
+                        ["largestPrompt"] = x.LargestPrompt,
+                        ["subagentTokens"] = x.SubagentTokens,
                         ["route"] = x.Route?.DeepClone(),
                         ["toolCalls"] = x.ToolCalls,
                         ["toolErrors"] = x.ToolErrors,
@@ -444,6 +452,10 @@ namespace NexaCoder.Cli
             /// <summary>Time until the first reply was complete: shows a prompt the server had to read again.</summary>
             public double? FirstStepSeconds { get; set; }
             public JsonObject? Route { get; set; }
+
+            /// <summary>The largest prompt of the main conversation, in tokens: what subagents are meant to keep small.</summary>
+            public int LargestPrompt { get; set; }
+            public long SubagentTokens { get; set; }
             public int ToolCalls { get; set; }
             public int ToolErrors { get; set; }
             public int AutoCheckFailures { get; set; }
@@ -460,7 +472,14 @@ namespace NexaCoder.Cli
             readonly Stopwatch _watch = Stopwatch.StartNew();
             public double? FirstStepSeconds { get; private set; }
 
-            public override void OnUsage(TokenUsage usage) => FirstStepSeconds ??= _watch.Elapsed.TotalSeconds;
+            // Not called for subagents.
+            public int LargestPrompt { get; private set; }
+
+            public override void OnUsage(TokenUsage usage)
+            {
+                FirstStepSeconds ??= _watch.Elapsed.TotalSeconds;
+                LargestPrompt = Math.Max(LargestPrompt, usage.PromptTokens);
+            }
 
             public int ToolCalls { get; private set; }
             public int ToolErrors { get; private set; }

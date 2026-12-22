@@ -96,7 +96,9 @@ namespace NexaCoder.Cli
         {
             var time = report["time"]?.ToString() ?? "";
             if (DateTimeOffset.TryParse(time, CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed)) time = parsed.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
-            return $"{report["model"]}  {time}  (toolMode {report["toolMode"]}, contextWindow {report["contextWindow"]}, repeat {report["repeat"]})";
+            return $"{report["model"]}  {time}  (toolMode {report["toolMode"]}, contextWindow {report["contextWindow"]}, repeat {report["repeat"]}" +
+                   (report["router"]?.ToString() == "true" ? ", router on" : "") +
+                   (report["subagents"]?.ToString() is { Length: > 0 } kinds && kinds != "off" ? $", subagents {kinds}" : "") + ")";
         }
 
         static Dictionary<string, JsonObject> Tasks(JsonObject report)
@@ -120,6 +122,9 @@ namespace NexaCoder.Cli
 
         static readonly string[] Measures = { "steps", "seconds", "promptTokens", "completionTokens", "toolCalls", "toolErrors", "autoCheckFailures" };
 
+        /// <summary>Not in reports from before they were measured, so they are only shown where they are.</summary>
+        static readonly string[] LaterMeasures = { "largestPrompt", "subagentTokens" };
+
         static int Order(string row)
         {
             int i = Array.IndexOf(Measures, row);
@@ -134,6 +139,7 @@ namespace NexaCoder.Cli
             foreach (var run in runs)
             {
                 foreach (var name in Measures) Add(name, Value(run[name]));
+                foreach (var name in LaterMeasures.Where(n => Value(run[n]) > 0)) Add(name, Value(run[name]));
                 if (run["stop"]?.ToString() is { Length: > 0 } stop) Add("stop." + stop, 1);
                 foreach (var counter in run["counters"] as JsonObject ?? new JsonObject()) Add(counter.Key, Value(counter.Value));
             }

@@ -53,6 +53,9 @@ namespace NexaCoder.Core.Tools
         /// <summary>Steps all subagents took, and those that stopped at a limit; "subagent.explore" and so on count the calls.</summary>
         public const string SubagentSteps = "subagent.steps";
         public const string SubagentUnfinished = "subagent.unfinished";
+
+        /// <summary>The length of all reports together.</summary>
+        public const string SubagentReportChars = "subagent.reportChars";
         public const string ReviewAsked = "review.asked";
 
         /// <summary>The model went on working after the review instead of confirming.</summary>

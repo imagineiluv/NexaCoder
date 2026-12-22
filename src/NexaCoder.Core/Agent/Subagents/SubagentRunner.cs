@@ -84,7 +84,9 @@ namespace NexaCoder.Core.Agent.Subagents
             var head = $"[subagent {kind.Name}: {run.Steps} step{(run.Steps == 1 ? "" : "s")}{errors}]";
             if (unfinished is not null) head += $"\nNot finished: {unfinished}. What it has so far:";
             if (report.Length == 0) return ToolResult.Error($"{head}\nThe subagent gave no report. Do this part yourself.");
-            return ToolResult.Ok(head + "\n" + Cut(report, Math.Max(500, options.MaxResultChars)));
+            report = Cut(report, Math.Max(500, options.MaxResultChars));
+            context.Stats.Count(AgentStats.SubagentReportChars, report.Length);
+            return ToolResult.Ok(head + "\n" + report);
         }
 
         static string Cut(string report, int max)

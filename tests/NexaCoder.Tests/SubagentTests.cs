@@ -71,6 +71,8 @@ namespace NexaCoder.Tests
             Assert.Contains("[subagent explore] read a.txt", notices.Texts);
             Assert.Equal((100L, 10L), (agent.Session.TotalPromptTokens, agent.Session.TotalCompletionTokens));
             Assert.Null(agent.Session.LastUsage);
+            Assert.Equal(110L, agent.Session.SubagentTokens);
+            Assert.Equal("It holds a note (a.txt:1).".Length, context.Stats[AgentStats.SubagentReportChars]);
             Assert.Equal((1, 3), (context.Stats["subagent.explore"], context.Stats[AgentStats.SubagentSteps]));
         }
 

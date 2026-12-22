@@ -92,7 +92,14 @@ namespace NexaCoder.Core.Agent
         }
 
         /// <summary>Tokens a subagent used: they count, but say nothing about the size of this conversation.</summary>
-        public void AddSubagentUsage(TokenUsage usage) => AddTotals(usage);
+        public void AddSubagentUsage(TokenUsage usage)
+        {
+            AddTotals(usage);
+            SubagentTokens += usage.PromptTokens + usage.CompletionTokens;
+        }
+
+        /// <summary>The part of the totals that subagents used since the session was opened.</summary>
+        public long SubagentTokens { get; private set; }
 
         void AddTotals(TokenUsage usage)
         {
