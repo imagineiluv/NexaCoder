@@ -1,0 +1,746 @@
+﻿using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+using NexaCoder.Core.Agent.Goals;
+using NexaCoder.Core.Build;
+using NexaCoder.Core.Config;
+using NexaCoder.Core.Files;
+using NexaCoder.Core.Llm;
+using NexaCoder.Core.Permissions;
+using NexaCoder.Core.Tools;
+
+namespace NexaCoder.Core.Agent
+{
+    /// <summary>A C# file a request may be about.</summary>
+    /// <param name="Path">Relative, with '/'.</param>
+    /// <param name="Summary">Its types with their main members, on one line.</param>
+    /// <param name="Named">The request names it, or something it declares or says.</param>
+    public sealed record CodeFile(string Path, string Summary, IReadOnlyList<string> Types, bool Named);
+
+    /// <summary>A declaration; <paramref name="Name"/> with its types, as in "OrderService.Total".</summary>
+    public sealed record CodeMember(string Path, string Name, string Kind, string Signature, int Line, int EndLine)
+    {
+        public bool IsType => Kind is "class" or "struct" or "interface" or "record" or "record struct" or "enum" or "delegate" or "extension";
+    }
+
+    /// <summary>What is declared where in the repository.</summary>
+    public interface ICodeMap
+    {
+        /// <summary>The C# files that may be read, those closest to the request first.</summary>
+        /// <param name="sure">Files known to have to do with it (full paths).</param>
+        IReadOnlyList<CodeFile> Files(string request, IReadOnlyCollection<string> sure, CancellationToken cancellationToken);
+
+        /// <summary>The declarations of a file that <see cref="Files"/> returned, in order.</summary>
+        IReadOnlyList<CodeMember> Members(string path);
+
+        /// <summary>The declarations with this name, as "Total", "OrderService.Total" or "OrderService".</summary>
+        IReadOnlyList<CodeMember> Find(string name);
+    }
+
+    /// <summary>
+    /// Fixes a bug in fixed steps (agent.pipeline), as Agentless does: which files, which members, what change, then build and
+    /// tests. NexaCoder takes the steps; the model only answers one narrow question in each, so it needs no skill in choosing
+    /// tools. Every try starts from the original code. What comes out goes on in the ordinary loop: with the change made and
+    /// checked the model only has to say what it did, without one it starts as usual, with a note of what was looked at.
+    /// </summary>
+    public sealed class FixPipeline
+    {
+        /// <summary>Changes that are tried before the ordinary loop takes over.</summary>
+        internal const int MaxTries = 3;
+
+        /// <summary>How often the model may ask for other code instead.</summary>
+        const int MaxMore = 2;
+
+        /// <summary>The model calls this takes at most.</summary>
+        internal const int MaxSteps = MaxTries + MaxMore + 3;
+
+        const int MaxFiles = 4;
+        const int MaxMembers = 8;
+        const int MaxEvidenceChars = 2500;
+        const int MaxRulesChars = 4000;
+
+        // "OrderServiceTests가", "the tests fail"; not "the latest".
+        static readonly Regex AboutTests = new(@"테스트|(?<![A-Za-z])[Tt]ests?(?![A-Za-z])|[a-z0-9]Tests?(?![a-z])", RegexOptions.CultureInvariant);
+
+        readonly ToolContext _context;
+        readonly ICodeMap _map;
+        readonly Func<string>? _rules;
+
+        /// <param name="rules">The repository's instructions (AGENTS.md).</param>
+        public FixPipeline(ToolContext context, ICodeMap map, Func<string>? rules = null)
+        {
+            _context = context;
+            _map = map;
+            _rules = rules;
+        }
+
+        /// <summary>agent.pipeline: "off" or "bugfix"; null when it is neither.</summary>
+        public static string? Mode(NexaConfig config) => (config.Agent.Pipeline ?? "").Trim().ToLowerInvariant() switch
+        {
+            "" or "off" => "off",
+            "bugfix" => "bugfix",
+            _ => null,
+        };
+
+        internal static bool Fits(string request) => Recipes.KindOf(request) == Recipes.Bug;
+
+        /// <param name="execute">Runs a tool as if the model had called it.</param>
+        internal Run Start(string request, string? attachments, ILlmClient llm, LlmOptions options, AgentSession session, Func<ToolCall, Task<ToolResult>> execute, IAgentObserver observer) =>
+            new(this, request, attachments, llm, options, session, execute, observer);
+
+        /// <summary>The steps for one request.</summary>
+        internal sealed class Run
+        {
+            readonly FixPipeline _p;
+            readonly string _request;
+            readonly string? _attachments;
+            readonly ILlmClient _llm;
+            readonly LlmOptions _options;
+            readonly AgentSession _session;
+            readonly Func<ToolCall, Task<ToolResult>> _execute;
+            readonly IAgentObserver _observer;
+            readonly string _before;
+            readonly int _codeTokens;
+
+            readonly List<ChatMessage> _messages = new();
+            readonly List<Place> _places = new();
+            readonly HashSet<string> _read = new(PathUtil.Comparer);
+            readonly List<(string Tried, string Result)> _tries = new();
+            string _evidence = "";
+            string _cause = "";
+            HashSet<string>? _failedBefore;
+            string _checked = "";
+
+            /// <summary>Lines of a file to show; End 0: all of it.</summary>
+            sealed record Place(string Path, int Start, int End);
+
+            public Run(FixPipeline pipeline, string request, string? attachments, ILlmClient llm, LlmOptions options, AgentSession session, Func<ToolCall, Task<ToolResult>> execute, IAgentObserver observer)
+            {
+                _p = pipeline;
+                _request = request.Trim();
+                _attachments = attachments;
+                _llm = llm;
+                _options = options;
+                _session = session;
+                _execute = execute;
+                _observer = observer;
+                _before = LastExchange(session);
+                _codeTokens = Math.Max(1000, Math.Min(8000, options.ContextWindow / 4));
+            }
+
+            /// <summary>The change is made, and nothing that ran says it is wrong.</summary>
+            public bool Finished { get; private set; }
+
+            /// <summary>Model calls so far.</summary>
+            public int Steps { get; private set; }
+
+            /// <summary>The calls that led to the change with their results, as if the model had made them.</summary>
+            public IReadOnlyList<ChatMessage> Messages => _messages;
+
+            /// <summary>Not finished: what the model should know when it starts; null when there is nothing to tell.</summary>
+            public string? Note { get; private set; }
+
+            ToolContext Context => _p._context;
+
+            bool Checks => !string.Equals((Context.Config.Build.Verify ?? "").Trim(), "off", StringComparison.OrdinalIgnoreCase);
+
+            public async Task ExecuteAsync(CancellationToken cancellationToken)
+            {
+                Context.Stats.Count(AgentStats.PipelineStarted);
+                _observer.OnNotice("Fixing this in fixed steps: find the place, change it, check it (agent.pipeline).");
+                if (await FindAsync(cancellationToken) && await ChangeAsync(cancellationToken))
+                {
+                    Finished = true;
+                    Context.Stats.Count(AgentStats.PipelineFinished);
+                    var last = _messages[_messages.Count - 1];
+                    _messages[_messages.Count - 1] = ChatMessage.Tool(last.ToolCallId!, last.ToolName!, last.Content +
+                        $"\n\n[note] The change is made. {_checked}If the request asks for nothing else, give your final answer now: the cause, what was changed, and how it was checked.");
+                    return;
+                }
+
+                // The model never saw what was read here: it has to read before it edits.
+                foreach (var path in _read) Context.Tracker.Forget(Context.ResolvePath(path));
+                _messages.Clear();
+                Note = Describe();
+                _observer.OnNotice("The fixed steps did not get it done; going on without them.");
+            }
+
+            // ---- Where ----
+
+            async Task<bool> FindAsync(CancellationToken cancellationToken)
+            {
+                var sure = await FailingTestsAsync(cancellationToken);
+                var files = await Task.Run(() => _p._map.Files(_request, sure, cancellationToken), cancellationToken);
+                if (files.Count == 0) return false;
+                int room = Math.Max(1000, Math.Min(6000, _options.ContextWindow / 5));
+                if (sure.Count == 0 && !files.Any(f => f.Named) && TokenEstimator.Estimate(string.Join("\n", files.Select(f => f.Path + f.Summary))) > room)
+                {
+                    // Too many to show, and the request names none of them. Often it is not in English, as the code is.
+                    var words = await AskAsync("You translate a bug report into the names a C# programmer would use in the code.",
+                        About() + "\n\nWhich words are likely in the names of the types and members this is about? Give 3 to 8 English words, the most specific first.",
+                        "words", cancellationToken);
+                    if (words.Count > 0) files = await Task.Run(() => _p._map.Files(_request + "\n" + string.Join(" ", words), sure, cancellationToken), cancellationToken);
+                }
+
+                var chosen = await ChooseFilesAsync(files, room, cancellationToken);
+                if (chosen.Count == 0) return false;
+                return await ChooseMembersAsync(chosen, cancellationToken) && await ReadAsync(cancellationToken);
+            }
+
+            /// <summary>Runs the tests when the request is about them. Returns the files their failures point at.</summary>
+            async Task<IReadOnlyCollection<string>> FailingTestsAsync(CancellationToken cancellationToken)
+            {
+                if (!Checks || !AboutTests.IsMatch(_request)) return Array.Empty<string>();
+                var files = await Task.Run(() => _p._map.Files(_request, Array.Empty<string>(), cancellationToken), cancellationToken);
+                var testClass = files.Where(f => f.Named && BugReproduction.IsTestFile(f.Path)).SelectMany(f => f.Types)
+                    .FirstOrDefault(t => _request.IndexOf(t, StringComparison.Ordinal) >= 0);
+                var report = await CheckAsync("test", testClass);
+                if (report is { Outcome: CheckOutcome.Failed, OnlySetupErrors: false, Tests: null })
+                {
+                    _evidence = "The code does not build now:\n" + Clip(report.Text, MaxEvidenceChars);
+                    return report.Diagnostics.Where(d => d.IsError && d.File is not null && PathUtil.IsUnder(Context.Root, d.File)).Select(d => Path.GetFullPath(d.File!)).Distinct(PathUtil.Comparer).Take(MaxFiles).ToList();
+                }
+
+                if (report?.Tests is not { Failures: { Count: > 0 } failures })
+                {
+                    if (report is { Outcome: CheckOutcome.Passed }) _failedBefore = new HashSet<string>(StringComparer.Ordinal);
+                    else DropLastCall();
+                    return Array.Empty<string>();
+                }
+
+                _failedBefore = new HashSet<string>(failures.Select(f => f.Name), StringComparer.Ordinal);
+                _evidence = "The tests, as they are now:\n" + Clip(report.Text, MaxEvidenceChars);
+                var frames = failures.Take(3).SelectMany(f => BuildRunner.Frames(f.StackTrace, Context.Root)).Take(MaxFiles).ToList();
+                foreach (var (path, line) in frames)
+                {
+                    // The test itself says what is expected; its class is long.
+                    var display = Context.Display(path);
+                    var member = _p._map.Members(display).Where(m => !m.IsType && m.Line <= line && m.EndLine >= line).OrderBy(m => m.EndLine - m.Line).FirstOrDefault();
+                    if (member is not null) _places.Add(new Place(display, member.Line, member.EndLine));
+                }
+
+                return frames.Select(f => f.Path).Distinct(PathUtil.Comparer).ToList();
+            }
+
+            async Task<List<string>> ChooseFilesAsync(IReadOnlyList<CodeFile> files, int room, CancellationToken cancellationToken)
+            {
+                if (files.Count <= 2) return files.Select(f => f.Path).ToList();
+                var list = new StringBuilder();
+                int used = 0, shown = 0;
+                foreach (var f in files)
+                {
+                    var line = $"- {f.Path}: {f.Summary}\n";
+                    if ((used += TokenEstimator.Estimate(line)) > room) break;
+                    list.Append(line);
+                    shown++;
+                }
+
+                var answer = await AskAsync("You find the place of a bug in a C# code base. You see which files there are, not their code.",
+                    About() + $"\n\nFiles, those most likely first{(shown < files.Count ? $" ({files.Count - shown} more are not listed)" : "")}:\n{list}" +
+                    $"\nWhich files hold the cause, or the code to read to find it? The most important first, at most {MaxFiles}, with their paths as listed.",
+                    "files", cancellationToken);
+                var chosen = answer.Select(a => Match(files, a)).Where(p => p is not null).Select(p => p!).Distinct(PathUtil.Comparer).Take(MaxFiles).ToList();
+                return chosen.Count > 0 ? chosen : files.Where(f => f.Named).Take(MaxFiles - 1).Select(f => f.Path).ToList();
+            }
+
+            static string? Match(IReadOnlyList<CodeFile> files, string answer)
+            {
+                var wanted = "/" + PathUtil.ToSlash(answer.Trim().Trim('`', '"', '-', ' ')).TrimStart('.', '/');
+                return files.FirstOrDefault(f => ("/" + f.Path).EndsWith(wanted, StringComparison.OrdinalIgnoreCase))?.Path
+                       ?? files.FirstOrDefault(f => f.Types.Contains(wanted.Substring(1), StringComparer.OrdinalIgnoreCase))?.Path;
+            }
+
+            /// <summary>All of the files when they are short, or else the members the model picks from their outlines.</summary>
+            async Task<bool> ChooseMembersAsync(List<string> files, CancellationToken cancellationToken)
+            {
+                var sizes = files.ToDictionary(f => f, f => TokenEstimator.Estimate(string.Join("\n", Lines(f))), PathUtil.Comparer);
+                if (sizes.Values.Sum() + PlacesTokens() <= _codeTokens)
+                {
+                    foreach (var f in files) AddWhole(f);
+                    return true;
+                }
+
+                var members = files.SelectMany(_p._map.Members).ToList();
+                var list = new StringBuilder();
+                foreach (var file in files)
+                {
+                    list.Append(file).Append('\n');
+                    foreach (var m in _p._map.Members(file).Where(m => !IsState(m)))
+                    {
+                        if (TokenEstimator.Estimate(list.ToString()) > _codeTokens) break;
+                        list.Append($"  {m.Name}: {m.Signature} (lines {m.Line}-{m.EndLine})\n");
+                    }
+                }
+
+                var answer = await AskAsync("You find the place of a bug in a C# code base. You see what the files declare, not their code.",
+                    About() + $"\n\n{list}\nWhich members hold the cause, or must be read to find it? The most important first, at most {MaxMembers}, as Type.Member.",
+                    "members", cancellationToken);
+                foreach (var name in answer.Take(MaxMembers))
+                {
+                    foreach (var m in members.Where(m => Named(m, name))) AddMember(m);
+                }
+
+                return _places.Any(p => files.Contains(p.Path, PathUtil.Comparer));
+            }
+
+            static bool IsState(CodeMember m) => m.Kind is "field" or "const" or "event";
+
+            static bool Named(CodeMember m, string answer)
+            {
+                var name = answer.Trim().Trim('`', '"');
+                int end = name.IndexOf('(');
+                if (end > 0) name = name.Substring(0, end);
+                name = name.Trim();
+                return name.Length > 0 && (m.Name.Equals(name, StringComparison.OrdinalIgnoreCase) || m.Name.EndsWith("." + name, StringComparison.OrdinalIgnoreCase) ||
+                                           name.EndsWith("." + m.Name, StringComparison.OrdinalIgnoreCase));
+            }
+
+            void AddWhole(string file)
+            {
+                _places.RemoveAll(p => PathUtil.Comparer.Equals(p.Path, file));
+                _places.Add(new Place(file, 1, 0));
+            }
+
+            /// <summary>Adds a member with the state it works on, as far as there is room; a type when all of it fits.</summary>
+            void AddMember(CodeMember member)
+            {
+                if (_places.Any(p => PathUtil.Comparer.Equals(p.Path, member.Path) && (p.End == 0 || (p.Start <= member.Line && p.End >= member.EndLine)))) return;
+                Add(new Place(member.Path, member.Line, member.EndLine));
+                int dot = member.Name.LastIndexOf('.');
+                if (member.IsType || dot < 0) return;
+                var type = member.Name.Substring(0, dot + 1);
+                foreach (var m in _p._map.Members(member.Path).Where(m => (IsState(m) || (m.Kind == "ctor" && m.EndLine - m.Line < 20)) && m.Name.StartsWith(type, StringComparison.Ordinal) && m.Name.IndexOf('.', type.Length) < 0))
+                {
+                    Add(new Place(member.Path, m.Line, m.EndLine));
+                }
+            }
+
+            void Add(Place place)
+            {
+                if (_places.Any(p => PathUtil.Comparer.Equals(p.Path, place.Path) && p.Start <= place.Start && p.End >= place.End)) return;
+                _places.Add(place);
+                if (PlacesTokens() > _codeTokens) _places.Remove(place);
+            }
+
+            int PlacesTokens() => _places.Sum(p => TokenEstimator.Estimate(string.Join("\n", Slice(p))));
+
+            IReadOnlyList<string> Lines(string path)
+            {
+                try
+                {
+                    return TextFile.SplitLines(TextFile.Read(Context.ResolvePath(path)).Text);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    return Array.Empty<string>();
+                }
+            }
+
+            IEnumerable<string> Slice(Place p) => p.End == 0 ? Lines(p.Path) : Lines(p.Path).Skip(p.Start - 1).Take(p.End - p.Start + 1);
+
+            /// <summary>The places in the order of the files, those close to each other as one.</summary>
+            List<Place> Merged()
+            {
+                var result = new List<Place>();
+                foreach (var file in _places.GroupBy(p => p.Path, PathUtil.Comparer))
+                {
+                    foreach (var p in file.OrderBy(p => p.Start))
+                    {
+                        int last = result.Count - 1;
+                        if (last >= 0 && result[last].Path == p.Path && (result[last].End == 0 || p.Start <= result[last].End + 4)) result[last] = result[last] with { End = p.End == 0 || result[last].End == 0 ? 0 : Math.Max(result[last].End, p.End) };
+                        else result.Add(p);
+                    }
+                }
+
+                return result;
+            }
+
+            /// <summary>Reads what was found with the read tool: a rule may forbid it, and an edit needs it.</summary>
+            async Task<bool> ReadAsync(CancellationToken cancellationToken)
+            {
+                foreach (var p in Merged().Where(p => _read.Add(p.Path) || p.End != 0))
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var args = new JsonObject { ["path"] = p.Path };
+                    if (p.End != 0)
+                    {
+                        args["offset"] = p.Start;
+                        args["limit"] = p.End - p.Start + 1;
+                    }
+
+                    if (AlreadyRead(args) || !(await CallAsync("read", args)).IsError) continue;
+                    _places.RemoveAll(x => PathUtil.Comparer.Equals(x.Path, p.Path));
+                    DropLastCall();
+                }
+
+                return _places.Count > 0;
+            }
+
+            bool AlreadyRead(JsonObject args)
+            {
+                var text = args.ToJsonString();
+                return _messages.Any(m => m.ToolCalls is { } calls && calls.Any(c => c.Name == "read" && c.Arguments == text));
+            }
+
+            // ---- What ----
+
+            async Task<bool> ChangeAsync(CancellationToken cancellationToken)
+            {
+                _observer.OnNotice("Looking at " + string.Join(", ", Merged().Select(p => p.End == 0 ? p.Path : $"{p.Path}:{p.Start}-{p.End}").Take(8)));
+                int more = 0, unanswered = 0;
+                while (_tries.Count < MaxTries)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    Steps++;
+                    Shown();
+                    var text = await InternalQuery.AskTextAsync(_llm, _session, ChangeRules, ChangeQuestion(more < MaxMore), cancellationToken);
+                    if (text is null)
+                    {
+                        if (++unanswered == 2) return false;
+                        continue;
+                    }
+
+                    var answer = EditBlocks.Parse(text, _places.Select(p => p.Path).Distinct(PathUtil.Comparer).ToList());
+                    if (answer.Edits.Count == 0 && answer.More.Count > 0 && more < MaxMore)
+                    {
+                        more++;
+                        int before = _places.Count;
+                        foreach (var name in answer.More.Take(MaxMembers))
+                        {
+                            foreach (var m in _p._map.Find(name).Take(3)) AddMember(m);
+                        }
+
+                        if (_places.Count > before && await ReadAsync(cancellationToken)) continue;
+                        _tries.Add(("(asked for " + string.Join(", ", answer.More.Take(MaxMembers)) + ")", "There is no such code, or no room to show it. Work with the code above."));
+                        continue;
+                    }
+
+                    if (answer.Edits.Count == 0)
+                    {
+                        _tries.Add((Clip(text, 600), "That was not a change in the form asked for."));
+                        continue;
+                    }
+
+                    Context.Stats.Count(AgentStats.PipelineTries);
+                    _cause = answer.Cause;
+                    if (await TryAsync(answer, cancellationToken)) return true;
+                }
+
+                return false;
+            }
+
+            /// <summary>Makes one change and checks it; takes it back when it does not work.</summary>
+            async Task<bool> TryAsync(EditBlocks.Answer answer, CancellationToken cancellationToken)
+            {
+                int start = Context.Backups.Count, messages = _messages.Count;
+                var tried = EditBlocks.Write(answer);
+                string? problem = await EditAsync(answer, cancellationToken);
+                List<string>? failing = null;
+                if (!Checks) _checked = "It was not built or tested (build.verify is off). ";
+                else if (problem is null) (problem, failing) = await ProblemAsync();
+                if (problem is null) return true;
+
+                _observer.OnNotice("This change did not work; taking it back.");
+                if (WorseEdits.TakeBack(Context, start) is null && Context.Backups.Count > start)
+                {
+                    // Someone else changed a file meanwhile: what is there now is for the ordinary loop to sort out.
+                    _checked = "The last check failed, as shown above. ";
+                    return true;
+                }
+
+                _messages.RemoveRange(messages, _messages.Count - messages);
+                if (failing is { Count: > 0 } && _failedBefore is null)
+                {
+                    // Tests that failed without the change too say nothing against it.
+                    var report = await CheckAsync("test", string.Join("|", failing.Take(20).Select(n => "FullyQualifiedName~" + n.Split('(')[0].Trim())));
+                    DropLastCall();
+                    _failedBefore = new HashSet<string>(report?.Tests?.Failures.Select(f => f.Name) ?? Enumerable.Empty<string>(), StringComparer.Ordinal);
+                    if (failing.All(_failedBefore.Contains))
+                    {
+                        _checked = $"The build passed with it. These tests fail with and without it: {string.Join(", ", failing.Take(5))}. Say so in your answer, or go on if the request is about them. ";
+                        Shown();
+                        if (await EditAsync(answer, cancellationToken) is null) return true;
+                    }
+                }
+
+                _tries.Add((tried, problem));
+                return false;
+            }
+
+            /// <summary>The model sees the files as they are now, also after a change was taken back: it may edit them.</summary>
+            void Shown()
+            {
+                foreach (var full in _read.Select(p => Context.ResolvePath(p)).Where(File.Exists)) Context.Tracker.Record(full);
+            }
+
+            async Task<string?> EditAsync(EditBlocks.Answer answer, CancellationToken cancellationToken)
+            {
+                var said = answer.Cause;
+                foreach (var edit in answer.Edits)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (edit.Path is null) return "One of the blocks has no FILE line with a file that was shown.";
+                    var result = await CallAsync("edit", new JsonObject { ["path"] = edit.Path, ["old_string"] = edit.Old, ["new_string"] = edit.New }, said);
+                    said = "";
+                    if (result.IsError) return $"The change of {edit.Path} could not be made: {Clip(result.Output, MaxEvidenceChars)}";
+                }
+
+                return null;
+            }
+
+            /// <summary>Builds and runs the related tests. Returns what is wrong, and the failing tests.</summary>
+            async Task<(string? Problem, List<string>? Failing)> ProblemAsync()
+            {
+                var build = await CheckAsync("build", null);
+                if (build is { Outcome: CheckOutcome.Failed, OnlySetupErrors: false }) return ("The build failed:\n" + Clip(build.Text, MaxEvidenceChars), null);
+                if (build is not { Outcome: CheckOutcome.Passed })
+                {
+                    DropLastCall();
+                    _checked = "It could not be built here, so it is not checked. ";
+                    return (null, null);
+                }
+
+                var test = await CheckAsync("test", "related");
+                if (test is null || test.Outcome == CheckOutcome.Unavailable)
+                {
+                    DropLastCall();
+                    _checked = "The build passed; the tests did not run. ";
+                    return (null, null);
+                }
+
+                if (test.Outcome == CheckOutcome.Passed)
+                {
+                    _checked = "The build and the tests passed. ";
+                    return (null, null);
+                }
+
+                var failing = test.Tests?.Failures.Select(f => f.Name).ToList() ?? new List<string>();
+                if (failing.Count > 0 && _failedBefore is { } before && failing.Count < before.Count && failing.All(before.Contains))
+                {
+                    _checked = $"The build passed, and fewer tests fail than before. Still failing: {string.Join(", ", failing.Take(5))}. If the request is about them too, go on. ";
+                    return (null, null);
+                }
+
+                return ("The build passed, but tests fail:\n" + Clip(test.Text, MaxEvidenceChars), failing);
+            }
+
+            /// <summary>The report of a build or test run; null when it did not run (refused, or the tool failed).</summary>
+            async Task<CheckReport?> CheckAsync(string tool, string? filter)
+            {
+                var before = Context.Verification.LastReport;
+                var args = new JsonObject();
+                if (filter is not null) args["filter"] = filter;
+                await CallAsync(tool, args);
+                return ReferenceEquals(before, Context.Verification.LastReport) ? null : Context.Verification.LastReport;
+            }
+
+            async Task<ToolResult> CallAsync(string tool, JsonObject args, string said = "")
+            {
+                var call = new ToolCall(ToolCallIds.New(), tool, args.ToJsonString());
+                var result = await _execute(call);
+
+                // With tools in the text, the call has to be there to be seen later.
+                var raw = !_options.IsTextToolMode ? null : (said.Length > 0 ? said + "\n" : "") +
+                    "<tool_call>\n" + new JsonObject { ["name"] = tool, ["arguments"] = args.DeepClone() }.ToJsonString() + "\n</tool_call>";
+                _messages.Add(ChatMessage.Assistant(said, new[] { call }, rawContent: raw));
+                _messages.Add(ChatMessage.Tool(call.Id, tool, result.Output));
+                return result;
+            }
+
+            void DropLastCall() => _messages.RemoveRange(_messages.Count - 2, 2);
+
+            // ---- The questions ----
+
+            const string ChangeRules =
+                "You fix a bug in a C# code base. You get the request and the code it is about. Find the cause, then write the smallest change that removes it in every case, " +
+                "not only in the one the request tells of. Keep the style and the C# version of the code around it. Leave tests as they are unless the request is to change them.\n\n" +
+                "Answer in exactly this form:\n" +
+                "CAUSE: one or two sentences, in the language of the request\n" +
+                "FILE: the path as shown\n" +
+                "<<<<<<< SEARCH\n" +
+                "the lines to replace, copied exactly from the code\n" +
+                "=======\n" +
+                "the lines that take their place\n" +
+                ">>>>>>> REPLACE\n\n" +
+                "One block for each place that changes, each after its own FILE line. Copy only the lines that change and as many around them as make them unique in the file.";
+
+            string ChangeQuestion(bool mayAskForMore)
+            {
+                var sb = new StringBuilder();
+                if (_p._rules?.Invoke() is { Length: > 0 } rules) sb.Append("Rules of this repository:\n").Append(Clip(rules, MaxRulesChars)).Append("\n\n");
+                sb.Append("The code:\n");
+                foreach (var p in Merged())
+                {
+                    sb.Append("\nFILE: ").Append(p.Path).Append(p.End == 0 ? "" : $" (lines {p.Start}-{p.End})").Append("\n```csharp\n");
+                    foreach (var line in Slice(p)) sb.Append(line).Append('\n');
+                    sb.Append("```\n");
+                }
+
+                sb.Append('\n').Append(About());
+                foreach (var (tried, result) in _tries.Skip(_tries.Count - 2))
+                {
+                    sb.Append("\n\nThis was tried and taken back; the code above is without it:\n").Append(Clip(tried, 3000)).Append("\nWhat came of it:\n").Append(result);
+                }
+
+                if (_tries.Count > 0) sb.Append("\n\nWrite the whole change again, corrected, or a different one if the cause is another.");
+                if (mayAskForMore) sb.Append("\n\nWhen the cause is not in the code shown, answer only with a line \"MORE: \" and the names of the types or members to show (Type.Member, separated by commas).");
+                return sb.ToString();
+            }
+
+            string About()
+            {
+                var sb = new StringBuilder();
+                if (_before.Length > 0) sb.Append("Said before the request:\n").Append(_before).Append("\n\n");
+                if (_attachments is { Length: > 0 }) sb.Append(Clip(_attachments, _codeTokens * 2)).Append("\n\n");
+                sb.Append("The request:\n").Append(_request);
+                if (_evidence.Length > 0) sb.Append("\n\n").Append(_evidence);
+                return sb.ToString();
+            }
+
+            /// <summary>Asks for a list of names; empty when no answer came.</summary>
+            async Task<List<string>> AskAsync(string system, string question, string name, CancellationToken cancellationToken)
+            {
+                Steps++;
+                var schema = new JsonObject
+                {
+                    ["type"] = "object",
+                    ["properties"] = new JsonObject { [name] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" } } },
+                    ["required"] = new JsonArray(JsonValue.Create(name)),
+                };
+                var answer = await InternalQuery.AskAsync(_llm, _session, system, question, schema, cancellationToken);
+                return answer?[name] switch
+                {
+                    JsonArray list => list.Where(x => x is JsonValue).Select(x => x!.ToString()).Where(x => x.Trim().Length > 0).ToList(),
+                    JsonValue one => one.ToString().Split(',').Where(x => x.Trim().Length > 0).ToList(),
+                    _ => new List<string>(),
+                };
+            }
+
+            static string LastExchange(AgentSession session)
+            {
+                int said = session.History.FindLastIndex(m => m.Role == Roles.Assistant && m.ToolCalls is null && !string.IsNullOrWhiteSpace(m.Content));
+                if (said < 0) return "";
+                var asked = session.History.Take(said).LastOrDefault(m => m.Role == Roles.User && m.Kind == MessageKind.Normal);
+                return (asked is null ? "" : "User: " + Clip(asked.Content ?? "", 500) + "\n") + "Assistant: " + Clip(session.History[said].Content!, 1500);
+            }
+
+            string? Describe()
+            {
+                if (_places.Count == 0) return null;
+                var sb = new StringBuilder("NexaCoder looked for the cause of the request that follows first, and did not get it fixed. No file is changed. The places that looked closest:");
+                foreach (var p in Merged().Take(8)) sb.Append("\n- ").Append(p.Path).Append(p.End == 0 ? "" : $":{p.Start}-{p.End}");
+                foreach (var (tried, result) in _tries) sb.Append("\nTried and taken back:\n").Append(Clip(tried, 700)).Append("\nWhat came of it: ").Append(Clip(result, 500));
+                return sb.Append("\nThe cause may be somewhere else. Read the code before you change it.").ToString();
+            }
+
+            static string Clip(string text, int max) => text.Length <= max ? text : text.Substring(0, max) + "\n...[cut]";
+        }
+    }
+
+    /// <summary>A change as text: SEARCH/REPLACE blocks, which small models write more reliably than code inside JSON.</summary>
+    internal static class EditBlocks
+    {
+        /// <param name="Path">Null when the answer does not say which file.</param>
+        public sealed record Edit(string? Path, string Old, string New);
+
+        public sealed record Answer(string Cause, IReadOnlyList<string> More, IReadOnlyList<Edit> Edits);
+
+        static readonly Regex File = new(@"^[\s#*`>-]*(?:FILE|File|file|파일)[\s*`]*:[\s*`]*(?<path>[^\s`*(]+)", RegexOptions.CultureInvariant);
+        static readonly Regex BarePath = new(@"^[\s#*`]*(?<path>[\w.\-]+(?:[/\\][\w.\-]+)*\.cs)[\s*`:]*$", RegexOptions.CultureInvariant);
+        static readonly Regex Search = new(@"^\s*<{5,}\s*(?:SEARCH|ORIGINAL)?\s*$", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+        static readonly Regex Middle = new(@"^\s*={5,}\s*$", RegexOptions.CultureInvariant);
+        static readonly Regex End = new(@"^\s*>{5,}\s*(?:REPLACE|UPDATED)?\s*$", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+        static readonly Regex Cause = new(@"^[\s#*`]*(?:CAUSE|원인)[\s*`]*:[\s*`]*(?<text>.*)$", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+        static readonly Regex More = new(@"^[\s#*`]*MORE[\s*`]*:(?<names>.+)$", RegexOptions.CultureInvariant);
+        static readonly Regex Fence = new(@"^\s*```", RegexOptions.CultureInvariant);
+
+        /// <param name="shown">The files the model saw; a block may only change one of them.</param>
+        public static Answer Parse(string text, IReadOnlyList<string> shown)
+        {
+            var edits = new List<Edit>();
+            var more = new List<string>();
+            var cause = new StringBuilder();
+            string? path = null;
+            List<string>? old = null, now = null;
+            bool inCause = false;
+            foreach (var line in text.Replace("\r\n", "\n").Split('\n'))
+            {
+                if (now is not null)
+                {
+                    if (!End.IsMatch(line))
+                    {
+                        now.Add(line);
+                        continue;
+                    }
+
+                    var (before, after) = (Text(old!), Text(now));
+                    if (before.Length > 0) edits.Add(new Edit(path ?? (shown.Count == 1 ? shown[0] : null), before, after));
+                    old = now = null;
+                }
+                else if (old is not null)
+                {
+                    if (Middle.IsMatch(line)) now = new List<string>();
+                    else old.Add(line);
+                }
+                else if (Search.IsMatch(line))
+                {
+                    old = new List<string>();
+                    inCause = false;
+                }
+                else if (File.Match(line) is { Success: true } file)
+                {
+                    path = Shown(shown, file.Groups["path"].Value);
+                    inCause = false;
+                }
+                else if (BarePath.Match(line) is { Success: true } bare && Shown(shown, bare.Groups["path"].Value) is { } known)
+                {
+                    path = known;
+                    inCause = false;
+                }
+                else if (More.Match(line) is { Success: true } wanted)
+                {
+                    more.AddRange(wanted.Groups["names"].Value.Split(',', ';').Select(n => n.Trim(' ', '`', '*', '"', '.', '[', ']')).Where(n => n.Length > 0));
+                    inCause = false;
+                }
+                else if (Cause.Match(line) is { Success: true } why)
+                {
+                    cause.Clear().Append(why.Groups["text"].Value.Trim());
+                    inCause = true;
+                }
+                else if (inCause && line.Trim().Length > 0 && !Fence.IsMatch(line))
+                {
+                    cause.Append(cause.Length > 0 ? " " : "").Append(line.Trim());
+                }
+                else
+                {
+                    inCause = false;
+                }
+            }
+
+            return new Answer(cause.ToString(), more, edits);
+        }
+
+        public static string Write(Answer answer) =>
+            (answer.Cause.Length > 0 ? "CAUSE: " + answer.Cause + "\n" : "") +
+            string.Join("\n", answer.Edits.Select(e => $"FILE: {e.Path ?? "?"}\n<<<<<<< SEARCH\n{e.Old}\n=======\n{e.New}\n>>>>>>> REPLACE"));
+
+        static string? Shown(IReadOnlyList<string> shown, string path)
+        {
+            var wanted = "/" + PathUtil.ToSlash(path).TrimStart('.', '/');
+            return shown.FirstOrDefault(s => ("/" + s).EndsWith(wanted, StringComparison.OrdinalIgnoreCase));
+        }
+
+        /// <summary>The lines of a block, without a code fence around them.</summary>
+        static string Text(List<string> lines)
+        {
+            if (lines.Count >= 2 && Fence.IsMatch(lines[0]) && Fence.IsMatch(lines[lines.Count - 1])) lines = lines.GetRange(1, lines.Count - 2);
+            return string.Join("\n", lines);
+        }
+    }
+}

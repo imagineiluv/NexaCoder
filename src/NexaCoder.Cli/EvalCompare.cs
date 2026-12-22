@@ -110,6 +110,7 @@ namespace NexaCoder.Cli
                    (report["recipes"]?.ToString() == "true" ? ", recipes" : "") +
                    (report["router"]?.ToString() == "true" ? ", router on" : "") +
                    (report["similarExample"]?.ToString() == "true" ? ", similar example" : "") +
+                   (report["pipeline"]?.ToString() is { Length: > 0 } pipeline && pipeline != "off" ? $", pipeline {pipeline}" : "") +
                    (report["architect"]?.ToString() is { Length: > 0 } architect && architect != "off" ? $", architect {architect}" : "") +
                    (report["escalation"]?.ToString() is { Length: > 0 } stronger ? $", escalation to {stronger}" : "") +
                    (report["subagents"]?.ToString() is { Length: > 0 } kinds && kinds != "off" ? $", subagents {kinds}" : "") +

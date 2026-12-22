@@ -49,7 +49,7 @@ namespace NexaCoder.Core.Agent
             // Errors from before this request's first edit are not the ones it is fixing.
             bool worse = _errors is { Count: > 0 } && target == _target && _changes > _start && backups.Count > _changes &&
                          errors.Count > _errors.Count && StillThere(_errors, errors);
-            if (worse && _times < MaxTimes && TakeBack(backups) is { } files)
+            if (worse && _times < MaxTimes && TakeBack(_context, _changes) is { } files)
             {
                 _times++;
                 _context.Stats.Count(AgentStats.EditReverted);
@@ -70,10 +70,14 @@ namespace NexaCoder.Core.Agent
             return before.All(left.Remove);
         }
 
-        /// <summary>Puts back the files changed since the last build; null, and nothing done, when someone else changed one too.</summary>
-        List<string>? TakeBack(BackupStore backups)
+        /// <summary>
+        /// Puts back the files changed since there were <paramref name="from"/> changes; null, and nothing done, when someone else
+        /// changed one too.
+        /// </summary>
+        internal static List<string>? TakeBack(ToolContext context, int from)
         {
-            var files = backups.Changes.Skip(_changes).GroupBy(c => c.Target, PathUtil.Comparer).ToList();
+            var backups = context.Backups;
+            var files = backups.Changes.Skip(from).GroupBy(c => c.Target, PathUtil.Comparer).ToList();
             if (files.Any(f => BackupStore.Differs(f.Key, f.Last().AfterHash))) return null;
             try
             {
@@ -82,7 +86,7 @@ namespace NexaCoder.Core.Agent
                     if (file.First().Backup is { } copy) File.Copy(copy, file.Key, overwrite: true);
                     else File.Delete(file.Key);
                     backups.Touched(file.Key);
-                    _context.Tracker.Forget(file.Key);
+                    context.Tracker.Forget(file.Key);
                 }
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -90,7 +94,7 @@ namespace NexaCoder.Core.Agent
                 return null; // the changes stay in the list, so /undo still puts everything back
             }
 
-            backups.RemoveAfter(_changes);
+            backups.RemoveAfter(from);
             return files.Select(f => f.Key).ToList();
         }
     }

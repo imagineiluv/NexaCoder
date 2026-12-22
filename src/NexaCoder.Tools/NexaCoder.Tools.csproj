@@ -51,6 +51,7 @@
     <Compile Include="ChangesTool.cs" />
     <Compile Include="CSharp\CSharpColorizer.cs" />
     <Compile Include="CSharp\CSharpStructure.cs" />
+    <Compile Include="CSharp\CodeMap.cs" />
     <Compile Include="CSharp\ProjectFile.cs" />
     <Compile Include="CSharp\ReferenceFinder.cs" />
     <Compile Include="CSharp\References.cs" />
