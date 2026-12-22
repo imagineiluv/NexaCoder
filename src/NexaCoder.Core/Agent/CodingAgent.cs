@@ -439,7 +439,7 @@ namespace NexaCoder.Core.Agent
                 catch (LlmException ex)
                 {
                     observer.OnNotice("LLM error: " + ex.Message);
-                    return new AgentRunResult(ex.Message, step, AgentStopReason.Error);
+                    return new AgentRunResult(ex.Message, step, AgentStopReason.Error) { Refused = ex.IsRefusal };
                 }
 
                 var reply = ChatMessage.Assistant(response.Content, response.ToolCalls, response.Reasoning, response.ToolCallsFromText, response.RawContent);

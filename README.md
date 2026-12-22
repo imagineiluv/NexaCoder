@@ -755,6 +755,7 @@ nexacoder eval --compare a.json b.json   # 보고서 두 개 비교 (작업별 �
 2. 작업마다 예제 솔루션을 `%TEMP%\nexacoder-eval`에 복사하고, 편집과 명령을 자동 승인한 채 에이전트를 실행합니다. 제한 시간은 기본 15분입니다.
 3. 채점은 이 순서로 합니다. 바꾼 파일, 텍스트 검사, 빌드, 테스트(모델이 보지 못한 숨은 테스트를 넣고 실행), 뮤턴트.
 4. 작업별 결과표, 점수(작업별 통과율의 평균), 분야별 점수를 보여주고 `evals/results/<날짜>.json`에 보고서를 저장합니다. 보고서에는 단계 수, 시간, 토큰, 도구 호출과 오류 수, 자동 빌드 실패 수, 실패 유형별 횟수(`counters`), 바꾼 파일이 들어갑니다. 실패한 작업은 작업 폴더를 남깁니다.
+5. 도중에 서버가 요청을 더 받지 않으면(HTTP 401, 402, 403: 크레딧이 떨어졌거나 권한이 없음) 거기서 멈춥니다. 끊긴 실행은 실패로 세지 않고 빼며, 그 전에 끝난 실행만으로 보고서를 만듭니다. 보고서의 `stopped`에 이유가, `missingRuns`에 빠진 실행 수가 남습니다. 종료 코드는 3입니다(모두 통과하면 0, 실패가 있으면 1, 시작하지 못하면 2).
 
 ```
 Summary
@@ -818,6 +819,7 @@ powershell -ExecutionPolicy Bypass -File evals\compare-options.ps1 -Options rout
 ```
 - `-Options`는 `router`, `subagents`, `architect`, `similarExample`, `pipeline`, `attempts` 중에서 고릅니다. 적지 않으면 모두입니다. **하나마다 전체 eval이 한 번 더 돌므로** 한두 개부터 시작하고, `-List`로 무엇이 돌지 먼저 볼 수 있습니다.
 - `-Filter bugfix`는 일부 작업만, `-Baseline <보고서>`는 모두 끈 eval을 새로 돌리지 않고 전에 만든 보고서를 씁니다. `-Architect escalation`은 큰 모델이 설계합니다(`llm.escalation` 필요).
+- 도중에 서버가 요청을 더 받지 않으면 남은 옵션은 돌리지 않고, 그때까지의 결과만 보여 줍니다.
 - `attempts`는 목표 모드에서만 뜻이 있어 목표 모드 eval과 견줍니다. `similarExample`은 모두 끈 eval에서 통과한 기록을 씁니다.
 
 **도구 라우터 비교**: `agent.router.enabled`를 켜고 끈 보고서 두 개를 `eval --repeat 3`으로 만들어 `eval --compare`로 견줍니다. 보고서의 `route`에 고른 묶음과 넓힌 이유, `cachedPromptTokens`(서버가 알려 줄 때)와 `firstStepSeconds`에 프롬프트 캐시 영향이 나옵니다.

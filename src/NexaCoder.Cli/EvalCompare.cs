@@ -116,7 +116,8 @@ namespace NexaCoder.Cli
                    (report["subagents"]?.ToString() is { Length: > 0 } kinds && kinds != "off" ? $", subagents {kinds}" : "") +
                    (Value(report["goalRounds"]) > 0 ? $", goals of {report["goalRounds"]} rounds" : "") +
                    (Value(report["goalAttempts"]) > 1 ? $", {report["goalAttempts"]} attempts" : "") +
-                   (Value(report["jobs"]) > 1 ? $", {report["jobs"]} at a time" : "") + ")";
+                   (Value(report["jobs"]) > 1 ? $", {report["jobs"]} at a time" : "") +
+                   (Value(report["missingRuns"]) > 0 ? $", stopped early, {report["missingRuns"]} runs missing" : "") + ")";
         }
 
         static Dictionary<string, JsonObject> Tasks(JsonObject report)

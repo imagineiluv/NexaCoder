@@ -51,7 +51,11 @@ namespace NexaCoder.Core.Agent
         CheckFailed,
     }
 
-    public sealed record AgentRunResult(string FinalText, int Steps, AgentStopReason Reason);
+    public sealed record AgentRunResult(string FinalText, int Steps, AgentStopReason Reason)
+    {
+        /// <summary>It ended because the server takes no more requests (see <see cref="Llm.LlmException.IsRefusal"/>).</summary>
+        public bool Refused { get; init; }
+    }
 
     public sealed class AgentSession
     {

@@ -87,22 +87,26 @@ function Invoke-Eval([string]$name, $set, [string[]]$more) {
     if ($List) { return $null }
     $start = Get-Date
     & $Program @arguments | Out-Host
-    if ($LASTEXITCODE -notin 0, 1) { throw "The eval '$name' did not run (exit code $LASTEXITCODE)." }
+    # 3: the server took no more requests (no credit, not allowed in). The runs that ended before are in the report, if there are any.
+    if ($LASTEXITCODE -eq 3) { $script:stopped = $name }
+    elseif ($LASTEXITCODE -notin 0, 1) { throw "The eval '$name' did not run (exit code $LASTEXITCODE)." }
 
     # The second folder is used when the first is read-only.
     $folders = @((Join-Path $PSScriptRoot 'results'), (Join-Path ([IO.Path]::GetTempPath()) 'nexacoder-eval\results')) | Where-Object { Test-Path $_ }
     $report = Get-ChildItem $folders -Filter *.json -File | Where-Object { $_.LastWriteTime -ge $start } | Sort-Object LastWriteTime | Select-Object -Last 1
+    if (-not $report -and $script:stopped) { return $null }
     if (-not $report) { throw "The eval '$name' wrote no report." }
     return $report.FullName
 }
 
+$stopped = $null
 try {
     $reports = [ordered]@{}
     if ($Baseline) { $reports['off'] = $Baseline }
     elseif (@($chosen | Where-Object { -not $all[$_].Goal }).Count -gt 0) { $reports['off'] = Invoke-Eval 'off' $null @() }
 
     $examples = Join-Path $work 'examples'
-    if ($chosen -contains 'similarExample' -and -not $List) {
+    if ($chosen -contains 'similarExample' -and -not $List -and -not $stopped) {
         # The requests that passed so far. eval never shows a task its own record.
         $records = Join-Path (Split-Path $reports['off']) 'trajectories'
         if (-not (Test-Path $records)) { throw "similarExample needs the records of the run without options, and there is no $records." }
@@ -111,6 +115,7 @@ try {
 
     $compared = @()
     foreach ($name in $chosen) {
+        if ($stopped) { break }
         $option = $all[$name]
         $more = @()
         $before = 'off'
@@ -120,10 +125,11 @@ try {
             $before = 'goal'
             $more += $asGoal
             if (-not $reports.Contains('goal')) { $reports['goal'] = Invoke-Eval 'goal' $null $asGoal }
+            if ($stopped) { break }
         }
         if ($option.Args) { $more += $option.Args }
         $reports[$name] = Invoke-Eval $name $option.Set $more
-        $compared += , @($before, $name)
+        if ($List -or $reports[$name]) { $compared += , @($before, $name) }
     }
 
     if ($List) { return }
@@ -133,9 +139,11 @@ try {
         & $Program eval --compare $reports[$pair[0]] $reports[$pair[1]] | Out-Host
     }
 
+    if ($stopped) { Write-Warning "The server took no more requests during '$stopped' (see above). Only the runs that ended before count, and nothing after it ran." }
+    if (@($reports.Values | Where-Object { $_ }).Count -eq 0) { return }
     Write-Host ''
     Write-Host '=== All runs ===' -ForegroundColor Cyan
-    $rows = foreach ($name in $reports.Keys) {
+    $rows = foreach ($name in @($reports.Keys | Where-Object { $reports[$_] })) {
         $report = [IO.File]::ReadAllText($reports[$name]) | ConvertFrom-Json
         $runs = @($report.tasks | ForEach-Object { $_.runs })
         [pscustomobject]@{
