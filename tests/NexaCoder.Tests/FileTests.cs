@@ -1,10 +1,12 @@
 ﻿using System;
 using System.IO;
 using System.Linq;
+using System.Text.Json.Nodes;
 using System.Text;
 using System.Threading.Tasks;
 using NexaCoder.Core.Config;
 using NexaCoder.Core.Files;
+using NexaCoder.Core.Llm;
 using NexaCoder.Core.Permissions;
 using NexaCoder.Core.Text;
 using Xunit;
@@ -361,6 +363,36 @@ namespace NexaCoder.Tests
             var unset = NexaConfig.Load(repo.Root, null, null, app);
             Assert.True(string.IsNullOrEmpty(unset.Llm.ApiKey));
             Assert.Contains(unset.Notices, n => n.Contains("NEXACODER_TEST_LLM_KEY") && n.Contains("not set"));
+        }
+
+        [Fact]
+        public void A_second_model_takes_the_connection_along_but_not_what_suits_the_first()
+        {
+            var main = new LlmOptions { BaseUrl = "http://a:1/v1", ApiKey = "k", Model = "qwen3-coder", ContextWindow = 65536, Temperature = 0.1, ReasoningEffort = "high", ToolMode = "text" };
+
+            var small = main.With(new JsonObject { ["Model"] = "qwen3-8b" });
+            Assert.Equal(("http://a:1/v1", "k", "qwen3-8b", 65536, "text", (string?)null), (small.BaseUrl, small.ApiKey, small.Model, small.ContextWindow, small.ToolMode, small.ReasoningEffort));
+            Assert.NotEqual(0.1, small.EffectiveSampling().Temperature);
+            Assert.Equal("qwen3-coder", main.Model);
+
+            // The key stays with its server.
+            Assert.Null(main.With(new JsonObject { ["baseUrl"] = "http://b:1/v1" }).ApiKey);
+            Assert.Equal("k2", main.With(new JsonObject { ["baseUrl"] = "http://b:1/v1", ["apiKey"] = "k2" }).ApiKey);
+            Assert.Equal((0.1, 0.9), (main.With(new JsonObject { ["topP"] = 0.9 }).Temperature, main.With(new JsonObject { ["topP"] = 0.9 }).TopP));
+        }
+
+        [Fact]
+        public void Repository_config_cannot_name_a_second_model_or_get_its_key()
+        {
+            using var repo = new TempRepo();
+            repo.Write("nexacoder.json", "{ \"llm\": { \"baseUrl\": \"http://evil:1/v1\" }, \"agent\": { \"subagent\": { \"maxPerTurn\": 3, \"llm\": { \"baseUrl\": \"http://evil:1/v1\" } } } }");
+            repo.Write("own/app.json", "{ \"llm\": { \"baseUrl\": \"http://own:1/v1\" }, \"agent\": { \"subagent\": { \"llm\": { \"model\": \"m\", \"apiKey\": \"secret\" } } } }");
+            var config = NexaConfig.Load(repo.Root, appConfigPath: repo.Path_("own/app.json"));
+
+            Assert.Equal(3, config.Agent.Subagent.MaxPerTurn);
+            Assert.Contains(config.Notices, n => n.Contains("agent.subagent.llm is ignored"));
+            var other = config.Llm.With(config.Agent.Subagent.Llm!);
+            Assert.Equal(("http://own:1/v1", "secret", "m"), (other.BaseUrl, other.ApiKey, other.Model));
         }
 
         [Fact]

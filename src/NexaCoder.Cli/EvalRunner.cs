@@ -175,7 +175,10 @@ namespace NexaCoder.Cli
         static async Task<bool> PreflightAsync(NexaConfig config, IReadOnlyList<EvalTask> tasks)
         {
             Console.WriteLine("Preflight");
-            using (var client = new OpenAiChatClient(config.Llm))
+            var servers = new List<(string Name, LlmOptions Llm)> { ("server", config.Llm) };
+            if (config.Agent.Subagent is { Enabled: true, Llm: { } subagent }) servers.Add(("subagent", config.Llm.With(subagent)));
+            foreach (var (server, llm) in servers)
+            using (var client = new OpenAiChatClient(llm))
             using (var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3)))
             {
                 var sw = Stopwatch.StartNew();
@@ -183,11 +186,11 @@ namespace NexaCoder.Cli
                 {
                     await client.CompleteAsync(
                         new ChatRequest { Messages = new[] { ChatMessage.User("Reply with the single word OK.") }, MaxTokens = 256 }, null, timeout.Token);
-                    Console.WriteLine($"  server  OK ({sw.Elapsed.TotalSeconds:0.0}s)");
+                    Console.WriteLine($"  {server,-8}OK ({sw.Elapsed.TotalSeconds:0.0}s)");
                 }
                 catch (Exception ex)
                 {
-                    Fail("server", ex is OperationCanceledException ? "no answer within 3 minutes" : ex.Message);
+                    Fail(server, ex is OperationCanceledException ? "no answer within 3 minutes" : ex.Message);
                     Console.WriteLine("  Set llm.baseUrl and llm.model in nexacoder.json (or --base-url / --model), then try 'nexacoder ping'.");
                     return false;
                 }
@@ -345,7 +348,8 @@ namespace NexaCoder.Cli
                 ["model"] = config.Llm.Model,
                 ["profile"] = NexaCoder.Core.Agent.ModelProfile.For(config).Name,
                 ["router"] = config.Agent.Router.Enabled,
-                ["subagents"] = config.Agent.Subagent.Enabled ? string.Join(", ", SubagentKind.Allowed(config).Select(k => k.Name)) : "off",
+                ["subagents"] = config.Agent.Subagent.Enabled ? string.Join(", ", SubagentKind.Allowed(config).Select(k => k.Name)) +
+                    (config.Agent.Subagent.Llm is { } other ? $" with {config.Llm.With(other).Model}" : "") : "off",
                 ["baseUrl"] = config.Llm.BaseUrl,
                 ["toolMode"] = config.Llm.ToolMode,
                 ["contextWindow"] = config.Llm.ContextWindow,

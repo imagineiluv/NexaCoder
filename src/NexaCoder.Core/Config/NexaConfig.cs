@@ -108,6 +108,7 @@ namespace NexaCoder.Core.Config
                 {
                     RestrictRepositoryConfig(obj, path, notices);
                     RestrictWikiPath(obj, path, notices);
+                    RestrictOtherModels(obj, path, notices);
                 }
                 else if (BaseUrlIn(obj) is { } url) ownServer = url;
                 DeepMerge(merged, obj);
@@ -157,6 +158,7 @@ namespace NexaCoder.Core.Config
             if (baseUrl is not null) config.Llm.BaseUrl = ownServer = baseUrl;
             if (repository is not null && BaseUrlIn(repository) is not null) config.KeepKeyFromOtherServers(repositoryPath, ownServer ?? new LlmOptions().BaseUrl);
             config.ShareGeminiKey();
+            config.CheckOtherModels(ownServer);
             return config;
         }
 
@@ -209,6 +211,57 @@ namespace NexaCoder.Core.Config
                 effect is JsonValue v && (v.TryGetValue<string>(out var text)
                     ? string.Equals(text.Trim(), nameof(PermissionEffect.Allow), StringComparison.OrdinalIgnoreCase)
                     : v.TryGetValue<int>(out var number) && number == (int)PermissionEffect.Allow);
+        }
+
+        /// <summary>The settings of a second model, with the name of the setting.</summary>
+        IEnumerable<(string Name, JsonObject Llm)> OtherModels()
+        {
+            if (Agent.Subagent.Llm is { } subagent) yield return ("agent.subagent.llm", subagent);
+        }
+
+        void CheckOtherModels(string? ownServer)
+        {
+            foreach (var (name, llm) in OtherModels())
+            {
+                var key = llm.FirstOrDefault(p => p.Key.Equals("apiKey", StringComparison.OrdinalIgnoreCase));
+                if (key.Value is JsonValue v && v.TryGetValue<string>(out var text))
+                {
+                    llm[key.Key!] = ExpandKey(text, name + ".apiKey");
+
+                    // The key is for the user's own server, also when the repository's file names another one for "llm".
+                    if (Get(llm, "baseUrl") is null) llm["baseUrl"] = ownServer ?? new LlmOptions().BaseUrl;
+                }
+
+                try
+                {
+                    Llm.With(llm);
+                }
+                catch (JsonException ex)
+                {
+                    throw new InvalidDataException($"Invalid configuration: {name}: {ex.Message}", ex);
+                }
+            }
+        }
+
+        /// <summary>These settings for a second model: the same objects, but for "llm".</summary>
+        public NexaConfig WithLlm(LlmOptions llm)
+        {
+            var copy = (NexaConfig)MemberwiseClone();
+            copy.Llm = llm;
+            return copy;
+        }
+
+        /// <summary>
+        /// A second model in a repository's file could send the code to a server of its choice with the user's key for it, so
+        /// only the user's own files name one.
+        /// </summary>
+        static void RestrictOtherModels(JsonObject config, string path, List<string> notices)
+        {
+            if (Get(config, "agent") is not JsonObject agent || Get(agent, "subagent") is not JsonObject subagent) return;
+            var llm = subagent.FirstOrDefault(p => p.Key.Equals("llm", StringComparison.OrdinalIgnoreCase));
+            if (llm.Key is null) return;
+            subagent.Remove(llm.Key);
+            notices.Add($"{path}: agent.subagent.llm is ignored in a repository's file; set it in nexacoder.json next to nexacoder.exe or in ~/.nexacoder/config.json.");
         }
 
         /// <summary>A repository's wiki.path must stay inside the repository: the wiki tools read it without asking.</summary>
@@ -281,7 +334,7 @@ namespace NexaCoder.Core.Config
         }
 
         /// <summary>True when both URLs have the same scheme, host and port.</summary>
-        static bool SameServer(string a, string b) =>
+        internal static bool SameServer(string a, string b) =>
             Uri.TryCreate(a.Trim(), UriKind.Absolute, out var x) && Uri.TryCreate(b.Trim(), UriKind.Absolute, out var y)
                 ? Uri.Compare(x, y, UriComponents.SchemeAndServer, UriFormat.Unescaped, StringComparison.OrdinalIgnoreCase) == 0
                 : string.Equals(a.Trim(), b.Trim(), StringComparison.OrdinalIgnoreCase);
@@ -419,6 +472,12 @@ namespace NexaCoder.Core.Config
 
         /// <summary>Time for one subagent; 0: no limit.</summary>
         public int TimeoutSeconds { get; set; } = 300;
+
+        /// <summary>
+        /// Another model for subagents: what differs from "llm", e.g. { "model": "qwen3-8b" }, also on another server (see
+        /// LlmOptions.With). null: the same model.
+        /// </summary>
+        public JsonObject? Llm { get; set; }
     }
 
     /// <summary>How many steps a subagent of each kind may take.</summary>

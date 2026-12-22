@@ -19,26 +19,30 @@ namespace NexaCoder.Core.Agent.Subagents
         readonly SystemPromptBuilder _prompt;
         readonly AgentSession _parent;
         readonly Func<TranscriptLog?>? _newLog;
+        readonly LlmOptions? _otherModel;
 
         /// <param name="tools">The parent's tools, from which each kind takes its own.</param>
         /// <param name="newLog">Where the next subagent's conversation is written; it is not saved in any other way.</param>
-        public SubagentRunner(ILlmClient llm, ToolRegistry tools, SystemPromptBuilder prompt, AgentSession parent, Func<TranscriptLog?>? newLog = null)
+        /// <param name="otherModel">The settings <paramref name="llm"/> was made with, when it is not the parent's.</param>
+        public SubagentRunner(ILlmClient llm, ToolRegistry tools, SystemPromptBuilder prompt, AgentSession parent, Func<TranscriptLog?>? newLog = null, LlmOptions? otherModel = null)
         {
             _llm = llm;
             _tools = tools;
             _prompt = prompt;
             _parent = parent;
             _newLog = newLog;
+            _otherModel = otherModel;
         }
 
         /// <returns>The tool result, and whether the subagent finished its task.</returns>
         public async Task<(ToolResult Result, bool Finished)> RunAsync(SubagentKind kind, string task, string? paths, ToolContext context, IAgentObserver observer, CancellationToken cancellationToken)
         {
             var options = context.Config.Agent.Subagent;
+            var config = _otherModel is null ? context.Config : context.Config.WithLlm(_otherModel);
             var childContext = new ToolContext
             {
                 Root = context.Root,
-                Config = context.Config,
+                Config = config,
                 Permissions = context.Permissions,
                 Backups = context.Backups,
                 Walker = context.Walker,
@@ -50,8 +54,8 @@ namespace NexaCoder.Core.Agent.Subagents
             };
             var session = new AgentSession { Mode = _parent.Mode };
             int maxSteps = kind.MaxSteps(options);
-            var tools = kind.Tools(_tools).Hide(ModelProfile.For(context.Config).WithoutTools);
-            var child = new CodingAgent(_llm, tools, childContext, _prompt.ForSubagent(kind.Rules), session, _newLog?.Invoke(), childSteps: maxSteps);
+            var tools = kind.Tools(_tools).Hide(ModelProfile.For(config).WithoutTools);
+            var child = new CodingAgent(_llm, tools, childContext, _prompt.ForSubagent(kind.Rules, config), session, _newLog?.Invoke(), childSteps: maxSteps);
             var progress = new Progress($"[subagent {kind.Name}] ", _parent, observer);
             context.Stats.Count("subagent." + kind.Name);
 

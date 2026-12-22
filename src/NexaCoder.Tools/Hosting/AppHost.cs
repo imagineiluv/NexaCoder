@@ -41,6 +41,9 @@ namespace NexaCoder.Tools.Hosting
         public string Root { get; }
         public NexaConfig Config { get; }
         public OpenAiChatClient Llm { get; }
+
+        /// <summary>The model of agent.subagent.llm, or null when subagents use <see cref="Llm"/>.</summary>
+        OpenAiChatClient? SubagentLlm { get; set; }
         public ToolContext Context { get; }
         public CodingAgent Agent { get; }
         public TranscriptLog Log { get; }
@@ -201,7 +204,8 @@ namespace NexaCoder.Tools.Hosting
             tools.AddProvider(web);
             if (mcp is not null) tools.AddProvider(mcp);
             tools.Hide(ModelProfile.For(config).WithoutTools);
-            var subagentNotices = AddSubagents(tools, config, llm, promptBuilder, session, store);
+            var subagentLlm = config.Agent.Subagent is { Enabled: true, Llm: { } other } ? new OpenAiChatClient(config.Llm.With(other)) : null;
+            var subagentNotices = AddSubagents(tools, config, subagentLlm ?? llm, promptBuilder, session, store, subagentLlm?.Options);
             var agent = new CodingAgent(llm, tools, context, promptBuilder, session, log, store);
             if (config.Agent.LocateNames) agent.Locate = new RequestLocator(context, index).LocateAsync;
 
@@ -220,14 +224,14 @@ namespace NexaCoder.Tools.Hosting
                 }
             }
 
-            var host = new AppHost(root, config, llm, context, agent, log, store, resumed, mcp, instructions, memory, web) { Wiki = wiki };
+            var host = new AppHost(root, config, llm, context, agent, log, store, resumed, mcp, instructions, memory, web) { Wiki = wiki, SubagentLlm = subagentLlm };
             host.Notices.AddRange(wikiNotices);
             host.Notices.AddRange(subagentNotices);
             return host;
         }
 
         /// <summary>Adds the subagent tool when it is turned on. Returns what is wrong with its settings.</summary>
-        static List<string> AddSubagents(ToolRegistry tools, NexaConfig config, ILlmClient llm, SystemPromptBuilder prompt, AgentSession session, SessionStore store)
+        static List<string> AddSubagents(ToolRegistry tools, NexaConfig config, ILlmClient llm, SystemPromptBuilder prompt, AgentSession session, SessionStore store, LlmOptions? otherModel)
         {
             var notices = new List<string>();
             var options = config.Agent.Subagent;
@@ -246,7 +250,7 @@ namespace NexaCoder.Tools.Hosting
                 return new TranscriptLog(store.LogPathFor($"{session.Id}.sub-{n}"));
             }
 
-            tools.Add(new SubagentTool(new SubagentRunner(llm, tools, prompt, session, NewLog), session, config));
+            tools.Add(new SubagentTool(new SubagentRunner(llm, tools, prompt, session, NewLog, otherModel), session, config));
             return notices;
         }
 
@@ -284,6 +288,7 @@ namespace NexaCoder.Tools.Hosting
         public void Dispose()
         {
             Llm.Dispose();
+            SubagentLlm?.Dispose();
             Web.Dispose();
         }
     }
