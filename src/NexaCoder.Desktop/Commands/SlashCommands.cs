@@ -55,6 +55,7 @@ namespace NexaCoder.Desktop.Commands
             new SlashCommand("/status", "Session, model, context use and files"),
             new SlashCommand("/mcp", "MCP servers and their tools"),
             new SlashCommand("/tools", "Which tools the last request got; all, ask, change, run or research chooses for the next one", argument: "[kind]"),
+            new SlashCommand("/goal", "Go on until every check passes; alone: how far it came", argument: "<what> --check <check> | resume | undo | clear"),
             new SlashCommand("/help", "Keys and commands"),
             new SlashCommand("/exit", "Quit (the session stays saved)"),
         };

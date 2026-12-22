@@ -394,6 +394,67 @@ namespace NexaCoder.Tests
             Assert.DoesNotContain(feed.Items, i => i is NoticeItem n && n.Text.Contains("[subagent"));
         }
 
+        /// <summary>A server on this machine that answers every chat request with the next of the given texts.</summary>
+        sealed class LocalServer : IDisposable
+        {
+            readonly System.Net.HttpListener _listener = new();
+
+            public LocalServer(params string[] answers)
+            {
+                var probe = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+                probe.Start();
+                int port = ((System.Net.IPEndPoint)probe.LocalEndpoint).Port;
+                probe.Stop();
+                Url = $"http://localhost:{port}/v1";
+                _listener.Prefixes.Add($"http://localhost:{port}/");
+                _listener.Start();
+                _ = Task.Run(async () =>
+                {
+                    int next = 0;
+                    while (_listener.IsListening)
+                    {
+                        var c = await _listener.GetContextAsync();
+                        var json = c.Request.HttpMethod == "GET"
+                            ? "{\"data\":[{\"id\":\"m\"}]}"
+                            : "{\"choices\":[{\"message\":{\"content\":\"" + answers[Math.Min(next++, answers.Length - 1)] + "\"},\"finish_reason\":\"stop\"}]}";
+                        var bytes = System.Text.Encoding.UTF8.GetBytes(json);
+                        c.Response.ContentType = "application/json";
+                        c.Response.OutputStream.Write(bytes, 0, bytes.Length);
+                        c.Response.Close();
+                    }
+                });
+            }
+
+            public string Url { get; }
+
+            public void Dispose() => _listener.Close();
+        }
+
+        [Fact]
+        public async Task A_goal_shows_over_the_prompt_while_it_runs()
+        {
+            using var repo = new TempRepo();
+            using var server = new LocalServer("Done.", "BLOCKED: which file?");
+            repo.Write("nexacoder.json", "{ \"llm\": { \"baseUrl\": \"" + server.Url + "\", \"model\": \"m\" }, \"agent\": { \"typeMapChars\": 0 } }");
+            var seen = new List<string>();
+            var model = new MainViewModel(a => a(), new DesktopSettings(), repo.Path_("desktop.json"));
+            model.PropertyChanged += (_, e) =>
+            {
+                if (e.PropertyName == nameof(MainViewModel.GoalText)) seen.Add(model.GoalText);
+            };
+            await model.OpenFolderAsync(repo.Root);
+            await model.ExecuteCommandAsync("/goal Write it --check file a.txt");
+
+            Assert.Equal(new[] { "Write it (round 1/5)", "Write it (round 2/5, last check: file a.txt failed)", "", "" }, seen);
+            Assert.False(model.HasGoal);
+            Assert.Contains("Blocked: which file?", model.Feed.Items.OfType<NoticeItem>().Last().Text);
+
+            await model.ExecuteCommandAsync("/goal undo");
+            Assert.StartsWith("Took back the goal", model.Feed.Items.OfType<NoticeItem>().Last().Text);
+            await model.ExecuteCommandAsync("/goal Look");
+            Assert.Contains("at least one check", model.Feed.Items.OfType<NoticeItem>().Last().Text);
+        }
+
         [Fact]
         public async Task Observer_shows_the_diff_of_an_edit()
         {

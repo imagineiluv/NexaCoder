@@ -427,6 +427,20 @@
                     </DockPanel>
                 </Border>
 
+                <!-- The running goal: its round and what its checks said last. -->
+                <Border Background="{StaticResource ElementBrush}" Padding="12,6" Margin="0,0,0,4"
+                        Visibility="{Binding HasGoal, Converter={StaticResource Vis}}">
+                    <DockPanel>
+                        <Button DockPanel.Dock="Right" Style="{StaticResource Link}" Command="{Binding StopCommand}" Margin="12,0,0,0"
+                                ToolTip="Stop the goal; /goal resume goes on with it">
+                            <TextBlock Text="stop" Foreground="{StaticResource PrimaryBrush}" />
+                        </Button>
+                        <TextBlock TextTrimming="CharacterEllipsis" ToolTip="{Binding GoalText}">
+                            <Run Text="goal " Foreground="{StaticResource PrimaryBrush}" /><Run Text="{Binding GoalText, Mode=OneWay}" />
+                        </TextBlock>
+                    </DockPanel>
+                </Border>
+
                 <!-- Runs along the top of the prompt while the agent works. -->
                 <Canvas x:Name="BusyTrack" Height="2" ClipToBounds="True">
                     <Rectangle x:Name="BusyBar" Width="180" Height="2" Fill="{StaticResource PrimaryBrush}" Visibility="Hidden">
