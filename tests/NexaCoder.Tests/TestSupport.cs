@@ -95,7 +95,7 @@ namespace NexaCoder.Tests
         public Task<ChatResponse> CompleteAsync(ChatRequest request, IStreamObserver? observer, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            Requests.Add(new ChatRequest { Messages = request.Messages.ToList(), Tools = request.Tools, KnownToolNames = request.KnownToolNames, MaxTokens = request.MaxTokens, RequireTool = request.RequireTool, RequiredToolName = request.RequiredToolName, ThinkLess = request.ThinkLess });
+            Requests.Add(new ChatRequest { Messages = request.Messages.ToList(), Tools = request.Tools, KnownToolNames = request.KnownToolNames, MaxTokens = request.MaxTokens, RequireTool = request.RequireTool, RequiredToolName = request.RequiredToolName, ThinkLess = request.ThinkLess, JsonSchema = request.JsonSchema });
             if (_responses.Count == 0) throw new InvalidOperationException("No scripted response left.");
             var response = _responses.Dequeue()(request);
             if (response.Content.Length > 0) observer?.OnTextDelta(response.Content);

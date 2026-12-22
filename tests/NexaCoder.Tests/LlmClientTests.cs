@@ -505,6 +505,23 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public async Task A_server_that_refuses_a_json_schema_is_asked_again_without_it()
+        {
+            const string ok = "data: {\"choices\":[{\"delta\":{\"content\":\"{}\"}}]}\n\ndata: [DONE]\n\n";
+            var handler = new SequenceHttpHandler(
+                (System.Net.HttpStatusCode.BadRequest, "{\"error\":{\"message\":\"response_format is not supported\"}}"),
+                (System.Net.HttpStatusCode.OK, ok),
+                (System.Net.HttpStatusCode.OK, ok));
+            using var client = new OpenAiChatClient(new LlmOptions(), handler);
+            var request = new ChatRequest { Messages = new[] { ChatMessage.User("go") }, JsonSchema = new System.Text.Json.Nodes.JsonObject { ["type"] = "object" } };
+            await client.CompleteAsync(request, null, CancellationToken.None);
+            await client.CompleteAsync(request, null, CancellationToken.None);
+
+            Assert.Contains("\"response_format\":{\"type\":\"json_schema\",\"json_schema\":{\"name\":\"answer\",\"strict\":true,\"schema\":{\"type\":\"object\"}}}", handler.RequestBodies[0]);
+            Assert.Equal(new[] { true, false, false }, handler.RequestBodies.Select(b => b.Contains("response_format")));
+        }
+
+        [Fact]
         public async Task A_server_that_refuses_top_k_is_asked_again_without_it()
         {
             var handler = new SequenceHttpHandler(

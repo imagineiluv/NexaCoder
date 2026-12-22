@@ -28,12 +28,20 @@ namespace NexaCoder.Core.Agent.Goals
 
         readonly CodingAgent _agent;
         readonly GoalOptions _options;
+        readonly GoalJudge _judge;
+
+        /// <summary>A goal that only the model can judge gets no more rounds than this.</summary>
+        const int MaxJudgedRounds = 2;
 
         public GoalRunner(CodingAgent agent, GoalOptions options)
         {
             _agent = agent;
             _options = options;
+            _judge = new GoalJudge(agent, options);
         }
+
+        /// <summary>Checks for a goal without any, to be confirmed by the user: the build, and the tests when the model says they matter.</summary>
+        public Task<IReadOnlyList<IGoalCheck>> ProposeChecksAsync(string goal, CancellationToken cancellationToken) => _judge.ProposeAsync(goal, cancellationToken);
 
         /// <summary>Raised when a round starts and when the goal ends.</summary>
         public event Action<GoalState>? Changed;
@@ -64,8 +72,9 @@ namespace NexaCoder.Core.Agent.Goals
                 return End(state, GoalStatus.Stopped, "stopped by the user.", observer);
             }
 
-            if (check.Passed) return End(state, GoalStatus.Done, "", observer);
+            if (check.Passed && !state.Spec.Checks.Any(c => c is JudgeCheck)) return End(state, GoalStatus.Done, "", observer);
             if (check.CannotRun) return End(state, GoalStatus.Stopped, "a check cannot run: " + check.Summary, observer);
+            if (check.Passed) check.Report = "- " + state.LastResult;
             return await RunAsync(state, NextRequest(state.Spec, check.Report), observer, cancellationToken);
         }
 
@@ -81,7 +90,10 @@ namespace NexaCoder.Core.Agent.Goals
             int stepsLeft = Math.Max(1, _options.MaxTotalSteps);
             int unchanged = 0;
             string? lastFailure = null;
-            state.LastRound = state.Rounds.Count + Math.Max(1, _options.MaxRounds);
+            int maxRounds = Math.Max(1, _options.MaxRounds);
+            if (state.Spec.Checks.All(c => c is JudgeCheck)) maxRounds = Math.Min(maxRounds, MaxJudgedRounds);
+            state.LastRound = state.Rounds.Count + maxRounds;
+            bool judged = false;
             var clock = Stopwatch.StartNew();
             using var time = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             if (_options.MaxMinutes > 0) time.CancelAfter(TimeSpan.FromMinutes(_options.MaxMinutes));
@@ -127,6 +139,15 @@ namespace NexaCoder.Core.Agent.Goals
                     try
                     {
                         check = await CheckAsync(state.Spec, observer, time.Token);
+                        bool asked = state.Spec.Checks.Any(c => c is JudgeCheck);
+                        var mode = (_options.Judge ?? "").Trim().ToLowerInvariant();
+                        if (check.Passed && (asked || mode == "on" || (mode == "auto" && !judged)))
+                        {
+                            judged = true;
+                            var verdict = await _judge.JudgeAsync(state, run.FinalText, time.Token);
+                            if (verdict is { Passed: false }) check = (false, false, "judge: " + OneLine(verdict.Report), "- judge: " + verdict.Report);
+                            else if (verdict is null && state.Spec.Checks.All(c => c is JudgeCheck)) check = (false, true, "judge: the model gave no usable verdict", "");
+                        }
                     }
                     catch (OperationCanceledException) when (time.IsCancellationRequested)
                     {
@@ -147,7 +168,7 @@ namespace NexaCoder.Core.Agent.Goals
                         return End(state, GoalStatus.Blocked, $"{unchanged} rounds changed no file and failed the same way: {check.Summary}", observer);
                     }
 
-                    if (state.Round >= state.LastRound) return End(state, GoalStatus.LimitReached, $"{Math.Max(1, _options.MaxRounds)} rounds (agent.goal.maxRounds); still open: {check.Summary}", observer);
+                    if (state.Round >= state.LastRound) return End(state, GoalStatus.LimitReached, $"{maxRounds} rounds (agent.goal.maxRounds); still open: {check.Summary}", observer);
                     if (stepsLeft <= 0) return End(state, GoalStatus.LimitReached, $"{_options.MaxTotalSteps} steps (agent.goal.maxTotalSteps); still open: {check.Summary}", observer);
                     request = NextRequest(state.Spec, check.Report);
                 }

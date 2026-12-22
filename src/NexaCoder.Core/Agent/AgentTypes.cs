@@ -114,6 +114,12 @@ namespace NexaCoder.Core.Agent
             }
         }
 
+        /// <summary>Tokens of a question NexaCoder asked outside the conversation.</summary>
+        public void AddSideUsage(TokenUsage usage)
+        {
+            lock (_usageLock) AddTotals(usage);
+        }
+
         readonly object _usageLock = new();
 
         /// <summary>The part of the totals that subagents used since the session was opened.</summary>

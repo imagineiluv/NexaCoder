@@ -122,6 +122,9 @@ namespace NexaCoder.Core.Llm
         /// llama.cpp) and a low reasoning_effort. Left out for servers that refuse them.
         /// </summary>
         public bool ThinkLess { get; init; }
+
+        /// <summary>The answer has to be JSON of this schema (response_format json_schema). Left out for servers that refuse it.</summary>
+        public System.Text.Json.Nodes.JsonObject? JsonSchema { get; init; }
     }
 
     public sealed class ChatResponse

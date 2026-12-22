@@ -27,7 +27,7 @@ namespace NexaCoder.Core.Agent.Goals
     public static class GoalChecks
     {
         public const string Help =
-            "Checks: build; test; test <filter>; run <command> (exit code 0); file <path>; file <path> has <regex>; file <path> lacks <regex>.";
+            "Checks: build; test; test <filter>; run <command> (exit code 0); file <path>; file <path> has <regex>; file <path> lacks <regex>; judge (ask the model whether a part is missing).";
 
         static readonly Regex FileForm = new(@"^(?<path>.+?)(?:\s+(?<verb>has|lacks)\s+(?<regex>.+))?$", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
 
@@ -39,6 +39,8 @@ namespace NexaCoder.Core.Agent.Goals
             var rest = space < 0 ? "" : text.Substring(space + 1).Trim();
             switch (kind)
             {
+                case JudgeCheck.Name when rest.Length == 0:
+                    return new JudgeCheck();
                 case "build" when rest.Length == 0:
                     return new ToolCheck("build", "build", new JsonObject());
                 case "test":
@@ -65,6 +67,20 @@ namespace NexaCoder.Core.Agent.Goals
                     throw new ArgumentException($"\"{text}\" is not a check. " + Help);
             }
         }
+    }
+
+    /// <summary>
+    /// The model says whether a part of the goal is missing. It needs the goal and the changes, so GoalRunner asks (see GoalJudge),
+    /// after every other check passed.
+    /// </summary>
+    sealed class JudgeCheck : IGoalCheck
+    {
+        public const string Name = "judge";
+
+        public string Text => Name;
+
+        public Task<GoalCheckResult> RunAsync(ToolContext context, ToolRegistry tools, IAgentObserver observer, CancellationToken cancellationToken) =>
+            Task.FromResult(new GoalCheckResult(true, ""));
     }
 
     /// <summary>build, test and run: the agent's own tools, so with the same settings, permissions and reports.</summary>
