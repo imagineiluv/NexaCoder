@@ -363,6 +363,7 @@ namespace NexaCoder.Core.Agent
             }
 
             var stuck = new StuckDetector();
+            var budget = new StepBudget(maxSteps, ChangeRequest(input) is { } asked && Subagents.Architect.Fits(asked));
             var next = NextStep.IsOn(Config) ? new NextStep(_context) : null;
             var worse = Config.Agent.RevertWorseEdits && Session.Mode == AgentMode.Build ? new WorseEdits(_context) : null;
             int blockedRepeats = 0;
@@ -691,6 +692,12 @@ namespace NexaCoder.Core.Agent
                     }
 
                     if (hint is not null) result = result with { Output = result.Output + "\n\n" + hint };
+                    if (i == response.ToolCalls.Count - 1 && budget.After(step, _context.Backups.Changes.Any(c => c.Turn == _context.Backups.CurrentTurn)) is { } steps)
+                    {
+                        Stats.Count(AgentStats.NudgeSteps);
+                        result = result with { Output = result.Output + "\n\n[note] " + steps };
+                    }
+
                     Append(ChatMessage.Tool(call.Id, asSent.Name, result.Output));
                 }
 
