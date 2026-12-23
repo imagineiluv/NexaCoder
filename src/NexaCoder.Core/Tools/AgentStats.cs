@@ -40,6 +40,9 @@ namespace NexaCoder.Core.Tools
         public const string CallsArgumentsFixed = "calls.argumentsFixed";
         public const string CallsUnknownArgument = "calls.unknownArgument";
 
+        /// <summary>Quotes inside a text of the arguments were not escaped, and could be put right.</summary>
+        public const string CallsQuotesFixed = "calls.quotesFixed";
+
         /// <summary>Followed by what was put right, e.g. "calls.fixed.read: file_path as path".</summary>
         public const string CallsFixedPrefix = "calls.fixed.";
 

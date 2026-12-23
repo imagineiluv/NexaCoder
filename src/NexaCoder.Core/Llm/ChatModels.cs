@@ -135,7 +135,7 @@ namespace NexaCoder.Core.Llm
         public string Content { get; init; } = "";
         public string? RawContent { get; init; }
         public string? Reasoning { get; init; }
-        public IReadOnlyList<ToolCall> ToolCalls { get; init; } = Array.Empty<ToolCall>();
+        public IReadOnlyList<ToolCall> ToolCalls { get; set; } = Array.Empty<ToolCall>();
         public bool ToolCallsFromText { get; init; }
 
         /// <summary>The answer or the tool calls were found in the reasoning; the reply itself was empty.</summary>
