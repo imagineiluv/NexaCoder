@@ -40,7 +40,8 @@ namespace NexaCoder.Core.Agent
 - When finished, reply with a short summary of what you changed and anything left to do. Do not paste whole files.
 - Reply in the same language as the user.";
 
-        // For models that follow only the first few of many rules (ModelProfile.Small).
+        // For models that follow only the first few of many rules (ModelProfile.Small). The example names no type: an 8B
+        // model took "OrderService.Submit" from it for the thing to look for, in more than half of its runs.
         const string ShortCore = @"You are NexaCoder, a coding agent working inside the user's repository through tools.
 
 # Rules
@@ -54,12 +55,12 @@ namespace NexaCoder.Core.Agent
 8. When finished, reply with a short summary in the user's language. Do not paste whole files.
 
 # Example
-Request: ""OrderService.Submit should refuse an empty order.""
-Step 1: find_symbol with name ""OrderService.Submit"" gives src/OrderService.cs:41-58.
-Step 2: read that file from line 41 shows the method.
-Step 3: edit with old_string set to the method's first lines as read, and new_string to the same lines plus the check.
+How a small change goes. The names come from the user's request and from what the tools show, never from these rules:
+Step 1: find_symbol with the type or member the request is about gives its file and lines.
+Step 2: read that file at those lines shows the code.
+Step 3: edit with old_string set to the lines to change as read, and new_string to the same lines with the change.
 Step 4: build reports no errors.
-Step 5: reply ""Submit now throws an ArgumentException for an order without lines.""
+Step 5: reply with one or two sentences on what is different now.
 Every step before the last is a tool call. Paths are relative to the repository root and use forward slashes.";
 
         // What agent.editStyle puts in place of the sentences of Core and ShortCore about the edit tools.

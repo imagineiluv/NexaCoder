@@ -25,8 +25,8 @@ namespace NexaCoder.Tools
         public string Description =>
             "Find every place that uses a C# symbol (method, property, field, type, constructor, local...), resolved by the compiler, " +
             "not by text: overloads, same-named members of other types and comments are told apart. Also lists overrides and " +
-            "implementations. Use it before renaming a member or changing its signature. Give the name (\"OrderService.Submit\", " +
-            "\"Submit\", \"Console.WriteLine\"), or the path and line where the symbol is declared or used.";
+            "implementations. Use it before renaming a member or changing its signature. Give the name (\"Type.Member\", " +
+            "\"Member\", \"Console.WriteLine\"), or the path and line where the symbol is declared or used.";
 
         public bool IsReadOnly => true;
 

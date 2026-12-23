@@ -123,7 +123,7 @@ namespace NexaCoder.Tools
         public bool IsReadOnly => true;
 
         public JsonObject Parameters { get; } = Schema.Object(
-            ("filter", Schema.String("\"related\", or part of the test names to run, e.g. \"OrderServiceTests\" or \"OrderServiceTests.Submit\" (or a dotnet test filter expression). Default: all tests."), false),
+            ("filter", Schema.String("\"related\", or part of the test names to run, such as a test class or \"Class.Test\" (or a dotnet test filter expression). Default: all tests."), false),
             ("project", Schema.String("Test project or solution. Default: the repository's solution."), false));
 
         public string Summarize(ToolArgs args) => CheckToolRunner.Summarize("test", args);
