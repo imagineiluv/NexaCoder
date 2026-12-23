@@ -807,6 +807,7 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `nudge.todos`, `nudge.announced` | 할 일이 남았거나 말만 하고 멈춰서 계속하라고 함 |
 | `nudge.unseen` | 요청에 나온 코드를 한 번도 보지 않고 답해서 먼저 읽으라고 함 |
 | `nudge.steps` | 단계를 절반 넘게 쓰고도 고치지 않았거나 남은 단계가 적다고 알림 |
+| `calls.searchStopped` | 작은 모델이 단계의 4분의 3을 쓰고도 고친 것이 없어, 고칠 때까지 검색을 막음 |
 | `answer.empty`, `answer.cutOff` | 빈 답, 출력 한도에서 잘린 답 |
 | `check.fixRounds` | 자동 빌드 실패를 모델에게 돌려보낸 횟수 |
 | `calls.nameFixed`, `calls.argumentsFixed`, `calls.unknownArgument` | 조금 틀린 도구 이름·인자 이름을 고쳐서 실행함, 도구에 없는 인자를 보냄 |
