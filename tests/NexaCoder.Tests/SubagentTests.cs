@@ -47,6 +47,34 @@ namespace NexaCoder.Tests
         static string[] Names(ScriptedLlm llm, int request) => llm.Requests[request].Tools.Select(t => t.Name).ToArray();
 
         [Fact]
+        public async Task A_report_without_a_look_at_the_code_says_so()
+        {
+            using var repo = new TempRepo();
+            repo.Write("a.txt", "x\n");
+            var llm = new ScriptedLlm()
+                .ThenCall("subagent", new { task = "What is in a.txt?" })
+                .ThenAnswer("A list of names.")
+                .ThenCall("subagent", new { task = "What is in a.txt?" })
+                .ThenCall("read", new { path = "gone.txt" })
+                .ThenAnswer("There is no such file.")
+                .ThenCall("subagent", new { task = "What does a.txt hold?" })
+                .ThenCall("read", new { path = "a.txt" })
+                .ThenAnswer("An x (a.txt:1).")
+                .ThenAnswer("done");
+            var (agent, context) = Create(repo, llm, Config());
+
+            await agent.RunAsync("look into it", new NullAgentObserver(), CancellationToken.None);
+
+            const string guess = ", so the report below is a guess. Check it with your own tools before you use it.\n";
+            Assert.Equal("[subagent explore: 1 step]\nIt has not looked at any code (it called no tool)" + guess + "A list of names.", LastResult(llm, 2));
+
+            // Not a finished one: the same task is done again instead of repeating its report.
+            Assert.Equal("[subagent explore: 2 steps, 1 failed tool call]\nIt has not looked at any code (every tool call failed)" + guess + "There is no such file.", LastResult(llm, 5));
+            Assert.Equal("[subagent explore: 2 steps]\nAn x (a.txt:1).", LastResult(llm, 8));
+            Assert.Equal(2, context.Stats[AgentStats.SubagentUnseen]);
+        }
+
+        [Fact]
         public async Task Only_the_report_comes_back()
         {
             using var repo = new TempRepo();
@@ -224,8 +252,9 @@ namespace NexaCoder.Tests
                     return new ChatResponse { ToolCalls = _tasks.Select((t, i) => new ToolCall("c" + i, "subagent", "{\"task\":\"" + t + "\"}")).ToArray() };
                 }
 
-                var text = request.Messages.Last().Content!;
+                var text = request.Messages.Last(m => m.Role == Roles.User).Content!;
                 if (!request.Messages[0].Content!.StartsWith("You are a subagent", StringComparison.Ordinal)) return new ChatResponse { Content = "done" };
+                if (request.Messages.Last().Role != Roles.Tool) return new ChatResponse { ToolCalls = new[] { new ToolCall("r", "read", "{\"path\":\"a.txt\"}") } };
                 lock (_all) Most = Math.Max(Most, ++_running);
                 if (Most == _expected) _all.TrySetResult(true);
                 await Task.WhenAny(_all.Task, Task.Delay(10000, cancellationToken));
@@ -238,6 +267,7 @@ namespace NexaCoder.Tests
         public async Task Several_explorations_of_one_reply_run_at_the_same_time_and_keep_their_order()
         {
             using var repo = new TempRepo();
+            repo.Write("a.txt", "a\n");
             var llm = new Together(2, "one", "two", "three", "one");
             var (agent, context) = Create(repo, llm, Config(o => o.MaxParallel = 2));
             var run = await agent.RunAsync("go", NullAgentObserver.Instance, CancellationToken.None);
@@ -305,20 +335,23 @@ namespace NexaCoder.Tests
         public async Task The_same_exploration_is_not_done_twice_unless_files_changed()
         {
             using var repo = new TempRepo();
+            repo.Write("b.txt", "b\n");
             var llm = new ScriptedLlm()
                 .ThenCall("subagent", new { task = "look" })
+                .ThenCall("read", new { path = "b.txt" })
                 .ThenAnswer("first")
                 .ThenCall("subagent", new { task = " look " })
                 .ThenCall("write", new { path = "a.txt", content = "a\n" })
                 .ThenCall("subagent", new { task = "look" })
+                .ThenCall("read", new { path = "b.txt" })
                 .ThenAnswer("second")
                 .ThenAnswer("done");
             var (agent, context) = Create(repo, llm, Config());
             await agent.RunAsync("go", NullAgentObserver.Instance, CancellationToken.None);
 
-            Assert.Contains("same task before", LastResult(llm, 3));
-            Assert.EndsWith("first", LastResult(llm, 3));
-            Assert.EndsWith("second", LastResult(llm, 6));
+            Assert.Contains("same task before", LastResult(llm, 4));
+            Assert.EndsWith("first", LastResult(llm, 4));
+            Assert.EndsWith("second", LastResult(llm, 8));
             Assert.Equal(2, context.Stats["subagent.explore"]);
         }
 
