@@ -68,6 +68,7 @@
     <Compile Include="..\..\src\SharedAssemblyInfo.cs">
       <Link>Properties\SharedAssemblyInfo.cs</Link>
     </Compile>
+    <Compile Include="AddDirTests.cs" />
     <Compile Include="AgentTests.cs" />
     <Compile Include="AutoCheckTests.cs" />
     <Compile Include="BuildTests.cs" />

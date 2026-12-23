@@ -98,7 +98,9 @@ namespace NexaCoder.Tools.CSharp
         string? Compared(string request, List<string> outside, Func<List<string>> files, CancellationToken cancellationToken)
         {
             if (!RuleClassifier.IsComparison(request) || !outside.All(f => RequestFolders.MayRead(_context, f))) return null;
-            if (new ProjectPlaces(_context.Root, outside, files()).Pair(request, outside) is not { } pair) return null;
+            var added = Opened();
+            var all = added.Count == 0 ? files() : files().Concat(added.SelectMany(f => _context.Walker.EnumerateFiles(f).Take(20_000))).ToList();
+            if (new ProjectPlaces(_context.Root, outside.Concat(added).Distinct(PathUtil.Comparer).ToList(), all).Pair(request, outside, added) is not { } pair) return null;
             bool small = ModelProfile.For(_context.Config) == ModelProfile.Small;
             var text = _diff.Describe(pair.A, pair.B, null, small ? MaxComparisonCharsSmall : MaxComparisonChars, small ? "" : "compare_projects shows the rest", cancellationToken);
             if (text == _lastComparison) return null; // it is in the conversation already
@@ -107,6 +109,9 @@ namespace NexaCoder.Tools.CSharp
             return "The two projects of the request, compared by NexaCoder from their code (without namespaces, comments and layout). " +
                    "What is missing or different is in this list: do not guess it. Read both versions of a type before you explain how it differs.\n" + text;
         }
+
+        /// <summary>The folders the user opened besides this one.</summary>
+        List<string> Opened() => _context.Others.Added.Where(f => Directory.Exists(f) && RequestFolders.MayRead(_context, f)).ToList();
 
         const int MaxComparisonChars = 8000;
         const int MaxComparisonCharsSmall = 4000;
@@ -117,15 +122,28 @@ namespace NexaCoder.Tools.CSharp
         /// </summary>
         string? Outside(List<(string Folder, bool ByName)> folders, List<(string Name, bool Sure)> names, bool search, CancellationToken cancellationToken)
         {
+            search = search && names.Count > 0;
             var lines = new List<string>();
-            foreach (var (folder, byName) in folders)
+            void AddNamesIn(string folder)
             {
-                var path = PathUtil.ToSlash(folder);
-                lines.Add($"- {path}" + (byName ? " (a project next to the opened folder)" : ""));
-                if (!search || names.Count == 0 || !RequestFolders.MayRead(_context, folder)) continue;
                 var sources = _context.Walker.EnumerateFiles(folder).Where(SyntaxChecker.IsCSharp).Take(20_000).ToList();
                 _index.Refresh(sources, _context.Limits.MaxFileBytes, cancellationToken);
                 AddNames(lines, "  - ", sources, names, null, cancellationToken);
+            }
+
+            foreach (var (folder, byName) in folders)
+            {
+                lines.Add($"- {PathUtil.ToSlash(folder)}" + (byName ? " (a project next to the opened folder)" : ""));
+                if (search && RequestFolders.MayRead(_context, folder)) AddNamesIn(folder);
+            }
+
+            // The system prompt names these for every request; here only when they have something of this one.
+            foreach (var folder in search ? Opened().Where(o => !folders.Any(f => PathUtil.IsUnder(o, f.Folder) || PathUtil.IsUnder(f.Folder, o))) : Enumerable.Empty<string>())
+            {
+                int before = lines.Count;
+                lines.Add($"- {PathUtil.ToSlash(folder)} (opened by the user too)");
+                AddNamesIn(folder);
+                if (lines.Count == before + 1) lines.RemoveAt(before);
             }
 
             return lines.Count == 0

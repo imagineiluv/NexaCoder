@@ -469,6 +469,31 @@ namespace NexaCoder.Tests
             Assert.Contains("at least one check", model.Feed.Items.OfType<NoticeItem>().Last().Text);
         }
 
+        [Fact]
+        public async Task Another_folder_is_opened_and_stays_for_a_new_session()
+        {
+            using var repo = new TempRepo();
+            using var other = new TempRepo();
+            repo.Write("nexacoder.json", "{ \"agent\": { \"typeMapChars\": 0 } }");
+            var model = new MainViewModel(a => a(), new DesktopSettings(), repo.Path_("desktop.json")) { PickFolder = () => other.Root };
+            string Last() => model.Feed.Items.OfType<NoticeItem>().Last().Text;
+            await model.OpenFolderAsync(repo.Root);
+
+            await model.ExecuteCommandAsync("/add-dir"); // asks for the folder
+            Assert.Contains("is open too", Last());
+            await model.ExecuteCommandAsync("/new"); // goes on in the background
+            for (int i = 0; i < 1000 && model.IsBusy; i++) await Task.Delay(10);
+            await model.ExecuteCommandAsync("/status");
+            Assert.Contains("Also open: " + PathUtil.Normalize(other.Root), Last());
+
+            model.PickFolder = () => null;
+            await model.ExecuteCommandAsync("/add-dir");
+            Assert.StartsWith("Also open: ", Last());
+            await model.ExecuteCommandAsync("/add-dir remove " + other.Root);
+            await model.ExecuteCommandAsync("/status");
+            Assert.DoesNotContain("Also open", Last());
+        }
+
         [Theory]
         [InlineData("src/A.cs", "@src/A.cs")]
         [InlineData("C:/My Docs/주문.xlsx", "@\"C:/My Docs/주문.xlsx\"")]

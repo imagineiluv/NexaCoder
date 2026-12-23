@@ -54,11 +54,13 @@ namespace NexaCoder.Tools
             var path = context.ResolvePath(input);
             if (Directory.Exists(path)) return path;
             var name = input.Trim().Trim('/', '\\');
-            return context.Others.List.Append(context.Root).FirstOrDefault(f => Path.GetFileName(f).Equals(name, PathUtil.Comparison)) ?? path;
+            if (name.IndexOfAny(Path.GetInvalidPathChars()) >= 0 || Path.IsPathRooted(name)) return path;
+            return context.Others.List.Append(context.Root).FirstOrDefault(f => Path.GetFileName(f).Equals(name, PathUtil.Comparison)) ??
+                   context.Others.List.Select(f => PathUtil.Normalize(Path.Combine(f, name))).FirstOrDefault(Directory.Exists) ?? path;
         }
 
         static string Known(ToolContext context) => context.Others.List.Count == 0
             ? ""
-            : $" The opened folder is {PathUtil.ToSlash(context.Root)}; the request also names {string.Join(", ", context.Others.List.Select(PathUtil.ToSlash))}.";
+            : $" The opened folder is {PathUtil.ToSlash(context.Root)}; other folders of this session: {string.Join(", ", context.Others.List.Select(PathUtil.ToSlash))}.";
     }
 }

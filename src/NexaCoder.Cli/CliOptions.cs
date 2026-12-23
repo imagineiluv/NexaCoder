@@ -56,6 +56,9 @@ namespace NexaCoder.Cli
         /// <summary>run --goal: the checks (see GoalChecks).</summary>
         public List<string> Checks { get; } = new();
 
+        /// <summary>--add-dir: folders to open besides the repository (see AppHost.RunAddDir).</summary>
+        public List<string> AddDirs { get; } = new();
+
         /// <summary>-c: continue the most recently used session.</summary>
         public bool Continue { get; private set; }
 
@@ -75,6 +78,7 @@ namespace NexaCoder.Cli
                 switch (a)
                 {
                     case "--root" or "-C": o.Root = Next(); break;
+                    case "--add-dir": o.AddDirs.Add(Next()); break;
                     case "--config": o.ConfigPath = Next(); break;
                     case "--model" or "-m": o.Model = Next(); break;
                     case "--base-url": o.BaseUrl = Next(); break;
@@ -141,6 +145,7 @@ Usage:
 
 Options:
   -C, --root <dir>       repository root (default: current directory)
+      --add-dir <dir>    chat, run: open this folder too, such as a second project to compare with (repeatable)
       --config <file>    extra config file (after ~/.nexacoder/config.json and ./nexacoder.json)
   -m, --model <name>     model name sent to the server
       --base-url <url>   server URL including /v1, e.g. http://127.0.0.1:8080/v1
@@ -163,7 +168,7 @@ Options:
       --attempts <n>     run --goal, eval: try n times in copies of the repository and take over the smallest change that passes (agent.goal.attempts)
       --test             check: run the tests instead of only building
 
-In a session: /help /plan /build /undo /redo /changes /diff /compact /new /sessions /resume /status /mcp /tools /goal /exit
+In a session: /help /plan /build /undo /redo /changes /diff /compact /new /sessions /resume /status /mcp /tools /add-dir /goal /exit
 Environment: NEXACODER_BASE_URL, NEXACODER_MODEL, NEXACODER_API_KEY, NEXACODER_CONTEXT_WINDOW";
     }
 }

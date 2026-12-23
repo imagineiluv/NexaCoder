@@ -98,6 +98,9 @@ namespace NexaCoder.Core.Agent
         /// <summary>The model's plan belongs to the work in progress: written in this request, or in an earlier round of the running goal.</summary>
         public bool PlanInUse => Todos.HasOpen && (Todos.Turn == Turns || (Goal is { Status: Goals.GoalStatus.Running } goal && Todos.Turn >= goal.StartTurn));
 
+        /// <summary>The other folders this session is about; those the user opened are saved with it.</summary>
+        public Tools.OtherFolders Folders { get; } = new();
+
         /// <summary>The plan the model keeps with todo_write; saved with the session while items are open.</summary>
         public TodoList Todos { get; } = new();
 

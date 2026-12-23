@@ -136,6 +136,7 @@ namespace NexaCoder.Cli
             using var app = AppHost.Create(root, config, ui, options.Plan ? AgentMode.Plan : (AgentMode?)null, resumeId, mcp);
             foreach (var notice in app.Notices) ui.WriteLine("Warning: " + notice, ConsoleColor.Yellow);
             if (app.Resumed is not null) PrintResumed(ui, app, brief: true);
+            AddFolders(app, options, ui);
             using var cts = new CancellationTokenSource();
             Console.CancelKeyPress += (_, e) =>
             {
@@ -181,6 +182,7 @@ namespace NexaCoder.Cli
                 }
 
                 if (app.Resumed is not null) PrintResumed(ui, app, brief: false);
+                AddFolders(app, options, ui);
 
                 CancellationTokenSource? current = null;
                 Console.CancelKeyPress += (_, e) =>
@@ -293,12 +295,24 @@ namespace NexaCoder.Cli
                 $"{(session.Mode == AgentMode.Plan ? ", plan mode" : "")}): {session.Title}",
                 ConsoleColor.Cyan);
             if (saved.Repairs > 0) ui.WriteLine($"  Fixed {saved.Repairs} unfinished tool call(s): NexaCoder stopped while a tool ran.", ConsoleColor.Yellow);
+            if (session.Folders.Added.Count > 0) ui.WriteLine("  Also open: " + string.Join(", ", session.Folders.Added) + " (/add-dir remove closes one)", ConsoleColor.DarkGray);
             if (brief) return;
 
             var lastRequest = session.History.LastOrDefault(m => m.Role == Roles.User && m.Kind == MessageKind.Normal)?.Content;
             var lastAnswer = session.History.LastOrDefault(m => m.Role == Roles.Assistant && !string.IsNullOrWhiteSpace(m.Content))?.Content;
             if (lastRequest is not null) ui.WriteLine("  Last request: " + OneLine(lastRequest, 160), ConsoleColor.DarkGray);
             if (lastAnswer is not null) ui.WriteLine("  Last answer:  " + OneLine(lastAnswer, 300), ConsoleColor.DarkGray);
+        }
+
+        /// <summary>--add-dir: a wrong one stops the start, as the task is about it.</summary>
+        static void AddFolders(AppHost app, CliOptions options, ConsoleUi ui)
+        {
+            foreach (var folder in options.AddDirs)
+            {
+                var (text, ok) = app.RunAddDir(Path.GetFullPath(folder));
+                if (!ok) throw new ArgumentException("--add-dir: " + text);
+                ui.WriteLine(text, ConsoleColor.DarkGray);
+            }
         }
 
         static void PrintSavedHint(ConsoleUi ui, AppHost app)
@@ -398,7 +412,7 @@ namespace NexaCoder.Cli
 
                     break;
                 case "/new" or "/clear":
-                    var fresh = AppHost.Create(app.Root, app.Config, ui, session.Mode, mcp: app.Mcp);
+                    var fresh = AppHost.Create(app.Root, app.Config, ui, session.Mode, mcp: app.Mcp, folders: session.Folders.Added);
                     ui.WriteLine(
                         session.History.Count > 0 ? $"New session {fresh.Agent.Session.Id}. The previous one stays saved as {session.Id}." : "New session.",
                         ConsoleColor.Yellow);
@@ -449,6 +463,10 @@ namespace NexaCoder.Cli
 
                     ui.WriteLine($"Writing {ProjectInstructions.FileName}: the agent looks at the repository first.", ConsoleColor.Yellow);
                     return new CommandOutcome { Request = ProjectInstructions.InitRequest };
+                case "/add-dir":
+                    var (added, ok) = app.RunAddDir(argument);
+                    ui.WriteLine(added, ok ? ConsoleColor.DarkGray : ConsoleColor.Yellow);
+                    break;
                 case "/remember":
                     RunRemember(app, ui, argument);
                     break;
@@ -490,6 +508,7 @@ namespace NexaCoder.Cli
                         $"Instructions: {(app.Instructions.ExistingFiles.Count == 0 ? "none (/init writes AGENTS.md)" : string.Join(", ", app.Instructions.ExistingFiles))}\n" +
                         $"Memory: {app.Memory.Describe(app.Config.Agent.Memory)}\n" +
                         $"Wiki: {app.WikiStatus}\n" +
+                        (session.Folders.Added.Count == 0 ? "" : $"Also open: {string.Join(", ", session.Folders.Added)}\n") +
                         $"Saved: {app.Store.PathFor(session.Id)}\nLog:   {app.Log.FilePath}",
                         ConsoleColor.DarkGray);
                     break;
@@ -505,6 +524,7 @@ namespace NexaCoder.Cli
                         "/new           start a new session (the current one stays saved; /clear does the same)\n" +
                         "/sessions      list the saved sessions of this repository\n" +
                         "/resume <id>   continue a saved session\n" +
+                        "/add-dir <dir> open another folder too, such as a second project to compare with; alone: which are open; remove <dir> closes one\n" +
                         "/init          have the agent write AGENTS.md: how to build, test and work in this repository\n" +
                         "/remember <n>  add a note to AGENTS.md, which every request reads (--user <n>: ~/.nexacoder/AGENTS.md, every repository)\n" +
                         "/memory        what the model saved for later sessions (.nexacoder/memory.md); /memory clear deletes it\n" +

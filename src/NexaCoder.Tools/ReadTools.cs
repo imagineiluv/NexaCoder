@@ -247,7 +247,7 @@ namespace NexaCoder.Tools
             var newest = found.OrderByDescending(f => f.Time).Select(f => f.Path).ToList();
             foreach (var path in newest.Take(max)) sb.Append(context.Display(path)).Append('\n');
             if (found.Count > max) sb.Append($"... showing {max} of {found.Count} files; narrow the pattern or path.").Append(ToolHelpers.NotShown(place, newest, max, context));
-            return ToolResult.Ok(sb.ToString().TrimEnd() + ToolHelpers.AlsoThere(place, others));
+            return ToolResult.Ok(sb.ToString().TrimEnd() + ToolHelpers.AlsoThere(place, others, context));
         }
     }
 
@@ -325,7 +325,7 @@ namespace NexaCoder.Tools
                     if (notSearched.Length > 0 && !left.Contains(notSearched)) left.Add(notSearched);
                     if (found is null) continue;
                     var caseNote = ignoreCase && !args.GetBool("ignore_case") ? "(no match with these upper and lower case letters; without regard to case:)\n" : "";
-                    return ToolResult.Ok(note + caseNote + ToolHelpers.FoundIn(place, target, context) + found + (notSearched.Length > 0 ? "\n" + notSearched : "") + ToolHelpers.AlsoThere(place, others));
+                    return ToolResult.Ok(note + caseNote + ToolHelpers.FoundIn(place, target, context) + found + (notSearched.Length > 0 ? "\n" + notSearched : "") + ToolHelpers.AlsoThere(place, others, context));
                 }
             }
 
@@ -600,11 +600,12 @@ namespace NexaCoder.Tools
                     foreach (var other in others.Searched)
                     {
                         var there = _index.Search(SourcesOf(other), wanted, ofKind, int.MaxValue).Where(h => h.Score >= 90).ToList();
-                        if (there.Count > 0) text += $"\nIn {context.Display(other)}, which the request also names:\n" + Describe(there, MaxFromOthers, other, context);
-                        else text += $"\n(Nothing named {wanted} in {context.Display(other)}, which the request also names.)";
+                        var why = context.IsHandedOver(other) ? "which the user opened too" : "which the request also names";
+                        if (there.Count > 0) text += $"\nIn {context.Display(other)}, {why}:\n" + Describe(there, MaxFromOthers, other, context);
+                        else text += $"\n(Nothing named {wanted} in {context.Display(other)}, {why}.)";
                     }
 
-                    return ToolResult.Ok(text + ToolHelpers.AlsoThere(place, new ToolHelpers.OtherPlaces(Array.Empty<string>(), others.NotSearched)));
+                    return ToolResult.Ok(text + ToolHelpers.AlsoThere(place, new ToolHelpers.OtherPlaces(Array.Empty<string>(), others.NotSearched), context));
                 }
             }
 
@@ -710,12 +711,12 @@ namespace NexaCoder.Tools
             place.Equals(asked, PathUtil.Comparison) ? "" : $"(None in {Named(asked, context)}. These are in {Named(place, context)}:)\n";
 
         /// <summary>After hits in the opened folder: the other folders of the request that may have some as well.</summary>
-        public static string AlsoThere(string place, OtherPlaces others)
+        public static string AlsoThere(string place, OtherPlaces others, ToolContext context)
         {
             var rest = others.Searched.Concat(others.NotSearched).ToList();
             return rest.Count == 0 || others.Searched.Contains(place, PathUtil.Comparer)
                 ? ""
-                : $"\n(Only the opened folder was searched. The request also names {string.Join(", ", rest.Select(PathUtil.ToSlash))}: give that as path to search there.)";
+                : $"\n(Only the opened folder was searched. {(rest.All(context.IsHandedOver) ? "The user also opened" : "The request also names")} {string.Join(", ", rest.Select(PathUtil.ToSlash))}: give that as path to search there.)";
         }
 
         static string Named(string place, ToolContext context) =>

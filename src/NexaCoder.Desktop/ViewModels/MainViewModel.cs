@@ -490,6 +490,14 @@ namespace NexaCoder.Desktop.ViewModels
             if (path is not null) await OpenFolderAsync(path);
         }
 
+        /// <summary>/add-dir: opens another folder besides the project; without a path it asks for one, or lists them when none is chosen.</summary>
+        void AddDir(string argument)
+        {
+            if (!Ready() || BusyGuard()) return;
+            var (text, ok) = _app!.RunAddDir(argument.Length > 0 ? argument : PickFolder?.Invoke() ?? "");
+            Feed.AddNotice(text, ok ? NoticeLevel.Info : NoticeLevel.Warning);
+        }
+
         /// <summary>
         /// What was dropped on the window: a folder is opened as the project, files go into the request with @. With no project
         /// open yet there is no request to put a file in: then its folder is opened.
@@ -891,8 +899,11 @@ namespace NexaCoder.Desktop.ViewModels
             string root = _root;
             NexaConfig config = _config;
             var mcp = _mcp;
+
+            // A new session in the same project keeps the folders opened besides it (/add-dir); a saved one has its own.
+            var folders = resumeId is null && _app is { } old && old.Root.Equals(root, StringComparison.OrdinalIgnoreCase) ? old.Agent.Session.Folders.Added : null;
             var (next, _, error) = await RunTaskAsync(resumeId is null ? "Starting a session" : "Loading the session",
-                _ => Task.FromResult(AppHost.Create(root, config, _observer, mode, resumeId, mcp)));
+                _ => Task.FromResult(AppHost.Create(root, config, _observer, mode, resumeId, mcp, folders)));
             if (next is null && error is not null && resumeId is not null)
             {
                 Feed.AddNotice($"Session {resumeId} could not be loaded: {error.Message}\nStarting a new session instead.", NoticeLevel.Error);
@@ -921,7 +932,8 @@ namespace NexaCoder.Desktop.ViewModels
                 }
 
                 var repairs = saved.Repairs > 0 ? $" Fixed {saved.Repairs} unfinished tool call(s): NexaCoder stopped while a tool ran." : "";
-                Feed.AddNotice($"Continuing session {session.Id} (last used {saved.Updated.LocalDateTime:yyyy-MM-dd HH:mm}).{repairs}");
+                Feed.AddNotice($"Continuing session {session.Id} (last used {saved.Updated.LocalDateTime:yyyy-MM-dd HH:mm}).{repairs}" +
+                               (session.Folders.Added.Count == 0 ? "" : $"\nAlso open: {string.Join(", ", session.Folders.Added)} (/add-dir remove closes one)."));
             }
 
             foreach (var notice in next.Notices) Feed.AddNotice(notice, NoticeLevel.Warning);
@@ -1381,6 +1393,9 @@ namespace NexaCoder.Desktop.ViewModels
                     if (argument.Length > 0) await OpenFolderAsync(argument.Trim('"'));
                     else await PickAndOpenFolderAsync();
                     break;
+                case "/add-dir":
+                    AddDir(argument);
+                    break;
                 case "/attach":
                     if (argument.Length > 0 && _app is not null) Attach(new[] { _app.Context.ResolvePath(argument) });
                     else PickAndAttach();
@@ -1830,6 +1845,7 @@ namespace NexaCoder.Desktop.ViewModels
                 $"Instructions: {InstructionFiles(app)}\n" +
                 $"Memory: {app.Memory.Describe(app.Config.Agent.Memory)}\n" +
                 $"Wiki: {app.WikiStatus}\n" +
+                (session.Folders.Added.Count == 0 ? "" : $"Also open: {string.Join(", ", session.Folders.Added)}\n") +
                 $"Settings: {_configSources.Replace("\n", ", ")}\nSaved: {app.Store.PathFor(session.Id)}\nLog:   {app.Log.FilePath}");
         }
 

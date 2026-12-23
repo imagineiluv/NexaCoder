@@ -170,7 +170,7 @@ namespace NexaCoder.Core.Tools
         /// <summary>What went wrong or was repaired so far; the eval report lists it.</summary>
         public AgentStats Stats { get; init; } = new();
 
-        /// <summary>Folders outside <see cref="Root"/> that the requests named.</summary>
+        /// <summary>Folders outside <see cref="Root"/> that the user opened too or the requests named.</summary>
         public OtherFolders Others { get; init; } = new();
 
         public ToolLimits Limits => Config.Limits;
@@ -194,9 +194,13 @@ namespace NexaCoder.Core.Tools
             }
         }
 
-        bool IsHandedOver(string fullPath)
+        /// <summary>
+        /// The user put this file into the request, or opened the folder it is in (/add-dir): reading it is not asked about for
+        /// being outside the repository.
+        /// </summary>
+        public bool IsHandedOver(string fullPath)
         {
-            lock (_handedOver) if (!_handedOver.Contains(fullPath)) return false;
+            lock (_handedOver) if (!_handedOver.Contains(fullPath) && !Others.IsAdded(fullPath)) return false;
             return Permissions.Evaluate("external_directory", PathUtil.ToSlash(fullPath)) != PermissionEffect.Deny;
         }
 
