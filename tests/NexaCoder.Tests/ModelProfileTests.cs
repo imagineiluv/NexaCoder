@@ -1,4 +1,5 @@
 ﻿using System.Linq;
+using System.Text.Json.Nodes;
 using NexaCoder.Core.Agent;
 using NexaCoder.Core.Build;
 using NexaCoder.Core.Config;
@@ -65,6 +66,67 @@ namespace NexaCoder.Tests
                 Assert.Contains("Type.Member", text);
                 Assert.DoesNotMatch("Order|Submit|Customer|Invoice", text);
             }
+        }
+
+        /// <summary>In a window of 8k the full texts of the tools left 2,700 tokens for the whole conversation.</summary>
+        [Fact]
+        public void A_small_window_gets_the_tools_in_fewer_words()
+        {
+            var full = StandardTools.Create().Definitions(AgentMode.Build);
+            var config = new NexaConfig();
+            Assert.Same(full, ShortTools.Fit(full, config));
+
+            config.Llm.ContextWindow = 8192;
+            var small = ShortTools.Fit(full, config);
+            Assert.True(TokenEstimator.Estimate(small) < TokenEstimator.Estimate(full) * 0.6, $"{TokenEstimator.Estimate(small)} of {TokenEstimator.Estimate(full)}");
+            Assert.Equal(full.Select(t => t.Name), small.Select(t => t.Name));
+            Assert.Equal(TokenEstimator.Estimate(small), TokenEstimator.Estimate(ShortTools.Fit(full, config)));
+
+            foreach (var (tool, before) in small.Zip(full, (a, b) => (a, b)))
+            {
+                // What must be given is still there, and every parameter has the type the tool reads.
+                var properties = (JsonObject)tool.Parameters["properties"]!;
+                Assert.All(Schema.Required(before.Parameters), r => Assert.NotNull(properties[r]));
+                Assert.Equal(Schema.Required(before.Parameters), Schema.Required(tool.Parameters));
+                foreach (var p in properties) Assert.Equal(before.Parameters["properties"]![p.Key]!["type"]!.ToString(), p.Value!["type"]!.ToString());
+            }
+
+            config.Agent.ShortTools = "off";
+            Assert.Same(full, ShortTools.Fit(full, config));
+            config.Llm.ContextWindow = 32768;
+            config.Agent.ShortTools = "on";
+            Assert.NotSame(full, ShortTools.Fit(full, config));
+        }
+
+        [Fact]
+        public void Short_texts_know_every_parameter_they_name_and_leave_other_tools_alone()
+        {
+            var other = new ToolDefinition("mcp_find", "Finds.", Schema.Object(("query", Schema.String("What."), true)));
+            Assert.Same(other, ShortTools.Shorten(other));
+
+            // The list inside todo_write keeps its shape; only the texts go.
+            var todo = ShortTools.Shorten(new ToolDefinition("todo_write", "Long.", new TodoWriteTool(new AgentSession()).Parameters));
+            var item = todo.Parameters["properties"]!["todos"]!["items"]!["properties"]!;
+            Assert.Equal("completed", item["status"]!["enum"]![2]!.ToString());
+            Assert.Null(item["status"]!["description"]);
+            Assert.NotNull(item["content"]);
+        }
+
+        [Fact]
+        public void A_small_window_gets_every_project_without_what_it_refers_to()
+        {
+            using var repo = new TempRepo();
+            for (int i = 0; i < 8; i++)
+            {
+                repo.Write($"src/Part{i}/Part{i}.csproj", "<Project><ItemGroup><ProjectReference Include=\"..\\Shared.Things\\Shared.Things.csproj\" /><ProjectReference Include=\"..\\Other.Things\\Other.Things.csproj\" /></ItemGroup></Project>");
+            }
+
+            var walker = repo.Context().Walker;
+            Assert.Contains("refs: Shared.Things", ProjectScanner.BuildProjectMap(repo.Root, walker));
+            var small = ProjectScanner.BuildProjectMap(repo.Root, walker, 400);
+            Assert.DoesNotContain("refs:", small);
+            Assert.Contains("Part0.csproj", small);
+            Assert.Contains("Part7.csproj", small);
         }
 
         [Fact]

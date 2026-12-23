@@ -116,7 +116,8 @@
     "compaction": "summary",        // when that is not enough: "summary" (the model summarizes older turns) or "drop" (delete them)
     "memory": true,                 // the remember tool: the model saves facts about the repository (how to build it, conventions,
                                     // pitfalls) in .nexacoder/memory.md, which later sessions read; /memory shows them
-    "typeMapChars": 3000,           // the C# types of each folder in the prompt, so the model knows where to look (0: off)
+    "typeMapChars": 3000,           // the C# types of each folder in the prompt, so the model knows where to look (0: off); less when llm.contextWindow is below 9000
+    "shortTools": "auto",           // describe the tools in fewer words, so there is more room for code: "on", "off", or "auto" (contextWindow below 16384)
     "fallbackCodePage": null       // code page for files that are not UTF-8 (default: the system ANSI code page, e.g. 949)
   },
   "limits": {

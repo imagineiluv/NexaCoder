@@ -193,13 +193,13 @@ namespace NexaCoder.Tools.Hosting
             var wiki = ProjectWiki.Find(root, config.Wiki, wikiNotices);
             var projectContext = string.Join("\n", new[]
             {
-                ProjectScanner.BuildProjectMap(root, walker),
+                ProjectScanner.BuildProjectMap(root, walker, Math.Min(3000, config.Llm.ContextWindow / 6)),
                 wiki?.PromptSection(config.Wiki.IndexChars) ?? "",
             }.Where(s => s.Length > 0));
             var memory = new ProjectMemory(root);
             var instructions = new ProjectInstructions(root, ProjectInstructions.UserFilePath, memory: config.Agent.Memory ? memory : null);
             _toolchain ??= Task.Run(() => SystemPromptBuilder.DescribeToolchainAsync(config.Build, CancellationToken.None));
-            var typeMapChars = config.Agent.TypeMapChars;
+            var typeMapChars = Math.Min(config.Agent.TypeMapChars, config.Llm.ContextWindow / 3);
             var typeMap = typeMapChars > 0 ? Task.Run(() => ProjectScanner.BuildTypeMap(root, new FileWalker(root), typeMapChars)) : null;
             var promptBuilder = new SystemPromptBuilder(root, config, projectContext, _toolchain, instructions, typeMap) { Folders = session.Folders };
             var llm = new OpenAiChatClient(config.Llm);

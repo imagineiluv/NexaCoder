@@ -411,7 +411,7 @@ namespace NexaCoder.Core.Agent
                 if (cancellationToken.IsCancellationRequested) return new AgentRunResult("", step - 1, AgentStopReason.Cancelled);
                 observer.OnStepStart(step);
 
-                var tools = _router.Definitions(_route, Session.Mode);
+                var tools = OfferedTools();
                 var system = _prompt.Build(Session.Mode, tools);
                 if (_childSteps is null) _log?.WritePrompt(system, tools, Config.Llm);
                 int fixedTokens = TokenEstimator.Estimate(system) + (Config.Llm.IsTextToolMode ? 0 : TokenEstimator.Estimate(tools));
@@ -1030,7 +1030,7 @@ namespace NexaCoder.Core.Agent
             observer.OnStepStart(step);
 
             // The same tools as before, so the prompt stays the same; a call the model makes anyway is not run.
-            var tools = _router.Definitions(_route, Session.Mode);
+            var tools = OfferedTools();
             var system = _prompt.Build(Session.Mode, tools);
             int fixedTokens = TokenEstimator.Estimate(system) + (Config.Llm.IsTextToolMode ? 0 : TokenEstimator.Estimate(tools));
             ChatResponse response;
@@ -1467,13 +1467,15 @@ namespace NexaCoder.Core.Agent
         /// left for the conversation. Returns the message that carries them, or null when nothing was attached. Pictures are added
         /// to <paramref name="images"/>, for a model that sees them.
         /// </summary>
+        IReadOnlyList<ToolDefinition> OfferedTools() => ShortTools.Fit(_router.Definitions(_route, Session.Mode), Config);
+
         async Task<string?> ReadMentionsAsync(string input, List<ChatImage> images, IAgentObserver observer, CancellationToken cancellationToken)
         {
             var mentions = Mentions.Find(input);
             var read = mentions.Count > 0 ? _tools.Find("read") : null;
             if (read is null) return null;
 
-            var definitions = _router.Definitions(_route, Session.Mode);
+            var definitions = OfferedTools();
             int fixedTokens = TokenEstimator.Estimate(_prompt.Build(Session.Mode, definitions)) +
                               (Config.Llm.IsTextToolMode ? 0 : TokenEstimator.Estimate(definitions));
             int room = ContextPruner.Budget(Config, fixedTokens) / 2;

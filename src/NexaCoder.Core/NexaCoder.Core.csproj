@@ -112,6 +112,7 @@
     <Compile Include="Text\LineDiff.cs" />
     <Compile Include="Text\NameSimilarity.cs" />
     <Compile Include="Tools\AgentStats.cs" />
+    <Compile Include="Tools\ShortTools.cs" />
     <Compile Include="Tools\ToolCallFixer.cs" />
     <Compile Include="Tools\Routing\RuleClassifier.cs" />
     <Compile Include="Tools\Routing\ToolGroups.cs" />
