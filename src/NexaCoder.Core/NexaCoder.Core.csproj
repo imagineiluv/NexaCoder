@@ -97,6 +97,7 @@
     <Compile Include="Llm\ChatModels.cs" />
     <Compile Include="Llm\LenientJson.cs" />
     <Compile Include="Llm\LlmOptions.cs" />
+    <Compile Include="Llm\UnescapedQuotes.cs" />
     <Compile Include="Llm\OpenAiChatClient.cs" />
     <Compile Include="Llm\ReasoningRecovery.cs" />
     <Compile Include="Llm\SamplingPresets.cs" />

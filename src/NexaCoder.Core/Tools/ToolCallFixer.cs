@@ -95,6 +95,44 @@ namespace NexaCoder.Core.Tools
             return new FixedCall(call, nameFixed, renamed.Count > 0, unknown.Count > 0, notes) { Fixes = fixes };
         }
 
+        /// <summary>
+        /// The call with the quotes inside its strings escaped, when the model forgot that and what it meant is certain
+        /// (see <see cref="UnescapedQuotes"/>); otherwise null.
+        /// </summary>
+        public static ToolCall? EscapeQuotes(ToolCall call, ToolRegistry tools)
+        {
+            try
+            {
+                LenientJson.ParseObject(call.Arguments);
+                return null;
+            }
+            catch (JsonException)
+            {
+                if ((tools.Find(call.Name) ?? FindBySpelling(call.Name, tools)) is not { } tool) return null;
+                var names = new HashSet<string>(StringComparer.Ordinal);
+                AddNames(tool.Parameters, names);
+                foreach (var alias in names.Where(ArgumentAliases.ContainsKey).SelectMany(n => ArgumentAliases[n]).ToList()) names.Add(alias);
+                return UnescapedQuotes.Repair(call.Arguments, names) is { } args ? new ToolCall(call.Id, call.Name, LenientJson.Write(args), call.Extra) : null;
+            }
+        }
+
+        /// <summary>The names of every argument in a schema, also of the objects inside it.</summary>
+        static void AddNames(JsonNode? schema, HashSet<string> names)
+        {
+            if (schema is JsonArray list)
+            {
+                foreach (var item in list) AddNames(item, names);
+            }
+            else if (schema is JsonObject o)
+            {
+                foreach (var (key, value) in o)
+                {
+                    if (key == "properties" && value is JsonObject properties) names.UnionWith(properties.Select(p => p.Key));
+                    AddNames(value, names);
+                }
+            }
+        }
+
         /// <summary>The names come from the model, so they can be anything.</summary>
         static string Brief(string text)
         {

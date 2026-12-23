@@ -418,6 +418,32 @@ namespace NexaCoder.Core.Llm
             return array;
         }
 
+        /// <summary>
+        /// The arguments of an earlier call as the JSON object they have to be: vLLM parses them again for the chat template, and
+        /// refuses every request of the conversation once one of them is not valid.
+        /// </summary>
+        static string ValidArguments(string arguments)
+        {
+            try
+            {
+                using var document = JsonDocument.Parse(arguments);
+                if (document.RootElement.ValueKind == JsonValueKind.Object) return arguments;
+            }
+            catch (JsonException)
+            {
+                // Repaired below.
+            }
+
+            try
+            {
+                return LenientJson.Write(LenientJson.ParseObject(arguments));
+            }
+            catch (JsonException)
+            {
+                return LenientJson.Write(new JsonObject { ["invalid_json"] = arguments });
+            }
+        }
+
         internal static JsonArray SerializeMessages(IReadOnlyList<ChatMessage> messages, bool textMode, bool sendReasoning, bool sendImages = true)
         {
             var list = new List<JsonObject>(messages.Count);
@@ -450,7 +476,7 @@ namespace NexaCoder.Core.Llm
                                 {
                                     ["id"] = tc.Id,
                                     ["type"] = "function",
-                                    ["function"] = new JsonObject { ["name"] = tc.Name, ["arguments"] = tc.Arguments },
+                                    ["function"] = new JsonObject { ["name"] = tc.Name, ["arguments"] = ValidArguments(tc.Arguments) },
                                 };
                                 if (tc.Extra is not null)
                                 {

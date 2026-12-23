@@ -464,6 +464,21 @@ namespace NexaCoder.Core.Agent
                     return new AgentRunResult(ex.Message, step, AgentStopReason.Error) { Refused = ex.IsRefusal };
                 }
 
+                // The conversation keeps these calls as they were meant, so the model sees how the quotes have to be written.
+                var requoted = new HashSet<int>();
+                if (Config.Agent.FixToolCalls && response.ToolCalls.Count > 0)
+                {
+                    var toolCalls = response.ToolCalls.ToList();
+                    for (int i = 0; i < toolCalls.Count; i++)
+                    {
+                        if (ToolCallFixer.EscapeQuotes(toolCalls[i], _tools) is not { } escaped) continue;
+                        toolCalls[i] = escaped;
+                        requoted.Add(i);
+                    }
+
+                    if (requoted.Count > 0) response.ToolCalls = toolCalls;
+                }
+
                 var reply = ChatMessage.Assistant(response.Content, response.ToolCalls, response.Reasoning, response.ToolCallsFromText, response.RawContent);
                 if (response.FromReasoning) Stats.Count(AgentStats.AnswerFromReasoning);
                 if (response.ToolCalls.Count == 0)
@@ -659,6 +674,7 @@ namespace NexaCoder.Core.Agent
                     }
 
                     if (response.ToolCallsFromText) Stats.Count(AgentStats.CallsFromText);
+                    if (requoted.Contains(i)) Stats.Count(AgentStats.CallsQuotesFixed);
                     if (fix is not null)
                     {
                         if (fix.NameFixed) Stats.Count(AgentStats.CallsNameFixed);
@@ -735,6 +751,7 @@ namespace NexaCoder.Core.Agent
                         : called is not null ? Widen(called, "called " + called.Name, observer) : "";
                     if (widened.Length > 0) result = result with { Output = result.Output + widened };
                     if (fix is { Notes: { Count: > 0 } }) result = result with { Output = result.Output + "\n\n[note] " + string.Join(" ", fix.Notes) };
+                    if (requoted.Contains(i)) result = result with { Output = result.Output + "\n\n[note] Some quotes in the arguments were not escaped; they were read as part of the text. Write a quote inside a JSON string as \\\"." };
                     var hint = next?.After(toolName, PathArgument(call), result);
                     if (OutcomeTools.Contains(toolName) && worse?.AfterCheck() is { } reverted)
                     {
@@ -1186,7 +1203,7 @@ namespace NexaCoder.Core.Agent
             catch (JsonException ex)
             {
                 Stats.Count(AgentStats.CallsBadJson);
-                var bad = ToolResult.Error($"The arguments for {tool.Name} are not valid JSON ({ex.Message}). Send one JSON object that matches: {tool.Parameters.ToJsonString()}");
+                var bad = ToolResult.Error($"The arguments for {tool.Name} are not valid JSON ({ex.Message}). Inside a JSON string, write a quote as \\\", a backslash as \\\\ and a line break as \\n. Send one JSON object that matches: {tool.Parameters.ToJsonString()}");
                 return Refuse(call, tool.Name, bad, observer);
             }
 
@@ -1404,15 +1421,7 @@ namespace NexaCoder.Core.Agent
         /// Parses tool-call arguments leniently: trailing commas, comments, double-encoded JSON, and the mistakes that
         /// <see cref="LenientJson"/> repairs (a regex or Windows path whose backslashes are not escaped).
         /// </summary>
-        public static JsonObject ParseArguments(string arguments)
-        {
-            if (string.IsNullOrWhiteSpace(arguments)) return new JsonObject();
-            var node = LenientJson.Parse(arguments);
-
-            // Some models double-encode: "{\"path\": \"a.cs\"}"
-            if (node is JsonValue v && v.TryGetValue<string>(out var inner)) node = LenientJson.Parse(inner);
-            return node as JsonObject ?? throw new JsonException("expected a JSON object");
-        }
+        public static JsonObject ParseArguments(string arguments) => LenientJson.ParseObject(arguments);
 
         static string Signature(ToolCall call)
         {

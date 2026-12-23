@@ -478,8 +478,8 @@ namespace NexaCoder.Core.Config
         public bool SelfReview { get; set; } = true;
 
         /// <summary>
-        /// Run calls whose tool or argument names are a little off ("findSymbol", "file_path" for path) and say so under the
-        /// result. A tool that changes something never runs on a guessed name.
+        /// Run calls whose tool or argument names are a little off ("findSymbol", "file_path" for path), or whose quotes inside
+        /// a text were not escaped, and say so under the result. A tool that changes something never runs on a guessed name.
         /// </summary>
         public bool FixToolCalls { get; set; } = true;
 
