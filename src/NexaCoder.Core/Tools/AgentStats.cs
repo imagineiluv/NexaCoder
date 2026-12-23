@@ -22,6 +22,9 @@ namespace NexaCoder.Core.Tools
         /// <summary>Refused until confirmed: members or many lines would disappear.</summary>
         public const string EditWouldDelete = "edit.wouldDelete";
 
+        /// <summary>replace_symbol got more than the declaration, and took only what belongs there.</summary>
+        public const string EditUnwrapped = "edit.unwrapped";
+
         /// <summary>The in-memory compilation found errors that an edit added.</summary>
         public const string EditCompileErrors = "edit.compileErrors";
 

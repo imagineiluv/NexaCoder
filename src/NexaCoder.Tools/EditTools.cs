@@ -166,6 +166,9 @@ namespace NexaCoder.Tools
             }
 
             var target = matches[0];
+            var (code, note, wrong) = SymbolCode.Take(newCode, target, symbols);
+            if (wrong is not null) return ToolResult.Error(wrong);
+            newCode = code;
             int spanStart = target.Node.SpanStart;
             if (newCode.TrimStart().StartsWith("///", StringComparison.Ordinal) && CSharpStructure.DocCommentStart(target.Node) is int docStart)
             {
@@ -186,7 +189,10 @@ namespace NexaCoder.Tools
             var updated = text.Substring(0, lineStart) + replacement + text.Substring(lineEnd);
             if (ElisionGuard.CheckMarkers(context, full, text, updated) is { } elided) return ToolResult.Error(elided);
             if (ElisionGuard.CheckRemoval(context, args, full, text, updated, target) is { } removal) return ToolResult.Error(removal);
-            return await FileWriter.ApplyChangeAsync(context, full, file, updated, $"replaced {target.Kind} {target.QualifiedName}", cancellationToken, _semantic);
+            var result = await FileWriter.ApplyChangeAsync(context, full, file, updated, $"replaced {target.Kind} {target.QualifiedName}", cancellationToken, _semantic);
+            if (note is null || result.IsError) return result;
+            context.Stats.Count(AgentStats.EditUnwrapped);
+            return ToolResult.Ok(result.Output.TrimEnd('\n') + "\n[note] " + note);
         }
 
         /// <summary>Removes the code's own common indentation and applies the declaration's indentation.</summary>
