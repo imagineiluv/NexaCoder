@@ -32,7 +32,7 @@ namespace NexaCoder.Tools.Editing
                 newErrors = SyntaxChecker.NewErrors(original.Text, updated);
                 if (newErrors.Count > 0 && syntaxMode == "reject")
                 {
-                    return ToolResult.Error($"Change rejected because it would add C# syntax errors (the file was not modified):\n{SyntaxChecker.Format(newErrors)}");
+                    return Broken(context, $"{display} was not changed: the change would add C# syntax errors", newErrors, updated);
                 }
             }
 
@@ -71,7 +71,7 @@ namespace NexaCoder.Tools.Editing
                 errors = SyntaxChecker.Errors(content);
                 if (errors.Count > 0 && syntaxMode == "reject")
                 {
-                    return ToolResult.Error($"File not created because it has C# syntax errors:\n{SyntaxChecker.Format(errors)}");
+                    return Broken(context, $"{display} was not created: the content has C# syntax errors", errors, content);
                 }
             }
 
@@ -95,6 +95,18 @@ namespace NexaCoder.Tools.Editing
             AppendSyntaxWarning(sb, errors);
             if (errors.Count == 0) await AppendCompileErrorsAsync(sb, context, fullPath, null, semantic, cancellationToken);
             return ToolResult.Ok(sb.ToString());
+        }
+
+        /// <summary>The refusal, with the lines at the first error as they would have been: the model cannot read them anywhere else.</summary>
+        static ToolResult Broken(ToolContext context, string what, IReadOnlyList<SyntaxProblem> errors, string text)
+        {
+            context.Stats.Count(AgentStats.EditBrokenSyntax);
+            var lines = TextFile.SplitLines(text);
+            int at = Compat.Clamp(errors[0].Line, 1, Math.Max(1, lines.Count));
+            var sb = new StringBuilder(what).Append(".\n").Append(SyntaxChecker.Format(errors)).Append("\nIt would have read:\n");
+            for (int i = Math.Max(1, at - 4); i <= Math.Min(lines.Count, at + 2); i++) sb.Append($"{i,5}| {lines[i - 1]}\n");
+            sb.Append("Look for a brace or a line that is there twice or is missing, and send the corrected change. The file has to be valid after every single edit.");
+            return ToolResult.Error(sb.ToString());
         }
 
         static bool AddsUsings(ToolContext context, string fullPath, SemanticEditCheck? semantic) =>

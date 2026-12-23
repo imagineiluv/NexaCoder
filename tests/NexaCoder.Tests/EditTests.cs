@@ -249,7 +249,9 @@ namespace NexaCoder.Tests
         {
             using var repo = new TempRepo();
             repo.Write("a.cs", "class A { void M() { int x = 1 } }\n"); // already broken: missing ;
-            var ctx = repo.Context();
+            var config = new NexaConfig();
+            config.Agent.SyntaxCheck = "warn";
+            var ctx = repo.Context(config: config);
             await new ReadTool().Run(ctx, new { path = "a.cs" });
 
             var ok = await new EditTool().Run(ctx, new { path = "a.cs", old_string = "void M()", new_string = "void Run()" });
@@ -261,19 +263,52 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
-        public async Task Reject_mode_keeps_the_file_unchanged()
+        public async Task An_edit_that_breaks_the_syntax_is_refused_with_what_it_would_have_been()
         {
             using var repo = new TempRepo();
-            repo.Write("a.cs", "class A { }\n");
-            var config = new NexaConfig();
-            config.Agent.SyntaxCheck = "reject";
-            var ctx = repo.Context(config: config);
+            const string code = "class A\n{\n    int M()\n    {\n        return 1;\n    }\n}\n";
+            repo.Write("a.cs", code);
+            var ctx = repo.Context();
             await new ReadTool().Run(ctx, new { path = "a.cs" });
 
-            var result = await new EditTool().Run(ctx, new { path = "a.cs", old_string = "class A { }", new_string = "class A {" });
-
+            var result = await new EditTool().Run(ctx, new { path = "a.cs", old_string = "        return 1;", new_string = "        if (true)\n        {\n        return 1;" });
             Assert.True(result.IsError);
-            Assert.Equal("class A { }\n", repo.Read("a.cs"));
+            Assert.StartsWith("ERROR: a.cs was not changed: the change would add C# syntax errors.\n  line ", result.Output);
+            Assert.Contains("It would have read:\n", result.Output);
+            Assert.Contains("    7|         return 1;\n", result.Output);
+            Assert.Equal(code, repo.Read("a.cs"));
+
+            var created = await new WriteTool().Run(ctx, new { path = "b.cs", content = "class B\n{\n" });
+            Assert.True(created.IsError);
+            Assert.StartsWith("ERROR: b.cs was not created: the content has C# syntax errors.\n", created.Output);
+            Assert.False(System.IO.File.Exists(repo.Path_("b.cs")));
+            Assert.Equal(2, ctx.Stats["edit.brokenSyntax"]);
+
+            // A file that is broken already can still be changed, and put right.
+            repo.Write("c.cs", "class C { void M() { int x = 1 } }\n");
+            await new ReadTool().Run(ctx, new { path = "c.cs" });
+            Assert.False((await new EditTool().Run(ctx, new { path = "c.cs", old_string = "void M()", new_string = "void Run()" })).IsError);
+            Assert.False((await new EditTool().Run(ctx, new { path = "c.cs", old_string = "x = 1", new_string = "x = 1;" })).IsError);
+        }
+
+        [Theory]
+        // The brace after old_string is written once more, as small models do.
+        [InlineData("        return 1;", "        return 2;\n    }\n\n    int N()\n    {\n        return 3;\n    }")]
+        [InlineData("return 1;", "return 2;\n    }\n\n    int N()\n    {\n        return 3;\n    }")]
+        [InlineData("        return 1;\n", "        return 2;\n    }\n\n    int N()\n    {\n        return 3;\n    }\n")]
+        // The lines before it.
+        [InlineData("        return 1;\n    }", "    int M()\n    {\n        return 2;\n    }\n\n    int N()\n    {\n        return 3;\n    }")]
+        [InlineData("return 1;\n    }", "    {\n        return 2;\n    }\n\n    int N()\n    {\n        return 3;\n    }")]
+        public async Task Lines_next_to_old_string_are_not_written_twice(string old, string now)
+        {
+            using var repo = new TempRepo();
+            repo.Write("a.cs", "class A\n{\n    int M()\n    {\n        return 1;\n    }\n}\n");
+            var ctx = repo.Context();
+            await new ReadTool().Run(ctx, new { path = "a.cs" });
+            var result = await new EditTool().Run(ctx, new { path = "a.cs", old_string = old, new_string = now });
+            Assert.False(result.IsError, result.Output);
+            Assert.Contains("were not repeated", result.Output);
+            Assert.Equal("class A\n{\n    int M()\n    {\n        return 2;\n    }\n\n    int N()\n    {\n        return 3;\n    }\n}\n", repo.Read("a.cs"));
         }
 
         [Fact]

@@ -459,8 +459,11 @@ namespace NexaCoder.Core.Config
         /// <summary>Limits of /goal and run --goal.</summary>
         public GoalOptions Goal { get; set; } = new();
 
-        /// <summary>"warn": apply the edit and report new C# syntax errors. "reject": refuse such edits. "off".</summary>
-        public string SyntaxCheck { get; set; } = "warn";
+        /// <summary>
+        /// "reject": refuse an edit that adds C# syntax errors, so that the file always stays one that can be read and built.
+        /// "warn": make the edit and report them. "off".
+        /// </summary>
+        public string SyntaxCheck { get; set; } = "reject";
 
         /// <summary>"warn": after an edit, compile the project in memory and report the errors it added to the file. "off".</summary>
         public string SemanticCheck { get; set; } = "warn";
