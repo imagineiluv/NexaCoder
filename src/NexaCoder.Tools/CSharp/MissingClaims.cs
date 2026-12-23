@@ -79,9 +79,6 @@ namespace NexaCoder.Tools.CSharp
         readonly ToolContext _context;
         readonly SymbolIndex _index;
 
-        /// <summary>Folders outside the opened one that the requests so far were about: "look again" does not repeat them.</summary>
-        readonly List<string> _outside = new();
-
         public MissingClaims(ToolContext context, SymbolIndex index)
         {
             _context = context;
@@ -118,17 +115,14 @@ namespace NexaCoder.Tools.CSharp
         {
             var root = _context.Root;
             var inside = new Lazy<List<string>>(() => _context.Walker.EnumerateFiles(root).Take(50_000).ToList());
-            foreach (var (folder, _) in RequestFolders.Find(request, root, () => inside.Value, cancellationToken))
-            {
-                if (RequestFolders.MayRead(_context, folder) && !_outside.Contains(folder, PathUtil.Comparer)) _outside.Add(folder);
-            }
-
+            RequestFolders.Remember(request, _context, () => inside.Value, cancellationToken);
             var claims = Extract(answer);
             if (claims.Count == 0) return null;
+            var outside = _context.Others.List.Where(f => RequestFolders.MayRead(_context, f)).ToList();
 
-            var files = inside.Value.Concat(_outside.SelectMany(f => _context.Walker.EnumerateFiles(f).Take(20_000))).Distinct(PathUtil.Comparer).ToList();
+            var files = inside.Value.Concat(outside.SelectMany(f => _context.Walker.EnumerateFiles(f).Take(20_000))).Distinct(PathUtil.Comparer).ToList();
             _index.Refresh(files.Where(SyntaxChecker.IsCSharp).ToList(), _context.Limits.MaxFileBytes, cancellationToken);
-            var places = new Places(root, _outside, files);
+            var places = new Places(root, outside, files);
             var lines = new List<string>();
             var names = new List<string>();
             foreach (var claim in claims)

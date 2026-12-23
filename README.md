@@ -902,7 +902,7 @@ powershell -ExecutionPolicy Bypass -File evals\compare-options.ps1 -Options rout
 
 **있는 클래스를 못 찾습니다(프로젝트 두 개를 비교할 때 등)**
 - 검색은 연 폴더 안에서만 합니다. 두 프로젝트를 비교하려면 둘을 모두 품은 상위 폴더를 여는 것이 가장 좋습니다.
-- 한 프로젝트만 열었다면 요청에 다른 프로젝트의 경로나 이름을 적으세요(예: `C:\work\ShopB의 OrderValidator와 비교해줘`, `ShopB와 비교해줘`). NexaCoder가 그 폴더를 찾아 모델에게 알려 줍니다. 이름만으로 찾는 것은 연 폴더의 옆이나 한 단계 위에 있는, 솔루션이나 프로젝트가 든 폴더입니다. 자동 승인을 껐다면 연 폴더 밖을 읽을 때 권한을 묻습니다(`external_directory`).
+- 한 프로젝트만 열었다면 요청에 다른 프로젝트의 경로나 이름을 적으세요(예: `C:\work\ShopB의 OrderValidator와 비교해줘`, `ShopB와 비교해줘`). NexaCoder가 그 폴더를 찾아 모델에게 알려 주고, 연 폴더에서 못 찾은 이름은 검색 도구가 그 폴더에서도 찾습니다. 이름만으로 찾는 것은 연 폴더의 옆이나 한 단계 위에 있는, 솔루션이나 프로젝트가 든 폴더입니다. 자동 승인을 껐다면 연 폴더 밖을 읽을 때 권한을 묻습니다(`external_directory`).
 - 답변이 "ShopB에는 OrderValidator가 없습니다"처럼 어떤 클래스나 파일이 없다고 하면, 끝내기 전에 NexaCoder가 직접 찾아봅니다(`agent.checkMissing`). 문장, 비교표의 "없음" 칸, "ShopA에만 있는 클래스" 목록을 봅니다. 실제로 있으면 위치를 화면에 알리고 모델에게 한 번 다시 답하게 합니다.
 - `bin`, `obj`, `.gitignore`에 적힌 폴더와 2 MB가 넘는 파일(`limits.maxFileBytes`)은 검색하지 않습니다. 못 찾았거나 결과가 잘렸으면, 검색 도구가 어디를 찾았고 무엇을 빼놓았는지 모델에게 알려 줍니다.
 

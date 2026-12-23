@@ -91,7 +91,8 @@ namespace NexaCoder.Tests
             var grep = await new GrepTool().Run(repo.Context(), new { pattern = "OrderValidator", path = "ShopA" });
             var file = await new GrepTool().Run(repo.Context(), new { pattern = "OrderValidator", path = "ShopA/Customer.cs" });
 
-            Assert.Contains("Searched 1 files in ShopA only; without path the whole repository is searched.", symbol.Output);
+            Assert.StartsWith("(None in ShopA. These are in the repository ", symbol.Output);
+            Assert.Contains("ShopB/Services/OrderValidator.cs:1", symbol.Output);
             Assert.Contains("ShopA only; without path", grep.Output);
             Assert.Contains("Searched ShopA/Customer.cs only.", file.Output);
         }
@@ -163,7 +164,7 @@ namespace NexaCoder.Tests
             config.Limits.MaxFileBytes = 2000;
 
             Assert.Contains("(1 files over 2 KB were not searched)", (await FindSymbol().Run(repo.Context(config: config), new { name = "Big" })).Output);
-            Assert.Contains("(1 files over 2 KB not searched)", (await new GrepTool().Run(repo.Context(config: config), new { pattern = "class Big" })).Output);
+            Assert.Contains("(not searched: 1 files over 2 KB)", (await new GrepTool().Run(repo.Context(config: config), new { pattern = "class Big" })).Output);
         }
 
         [Fact]

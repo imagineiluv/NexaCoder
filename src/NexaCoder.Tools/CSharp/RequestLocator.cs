@@ -66,7 +66,7 @@ namespace NexaCoder.Tools.CSharp
                 return await Task.Run(() =>
                 {
                     var all = new Lazy<List<string>>(() => _context.Walker.EnumerateFiles(_context.Root).Take(50_000).ToList());
-                    var folders = RequestFolders.Find(request, _context.Root, () => all.Value, limit.Token);
+                    var folders = RequestFolders.Remember(request, _context, () => all.Value, limit.Token);
                     outside = Outside(folders, names, search: false, limit.Token);
                     var inside = files.Count == 0 && names.Count == 0 && mapChars <= 0 ? null : Locate(request, all.Value, files, names, mapChars, limit.Token);
                     outside = Outside(folders, names, search: true, limit.Token);
@@ -95,8 +95,6 @@ namespace NexaCoder.Tools.CSharp
             foreach (var (folder, byName) in folders)
             {
                 var path = PathUtil.ToSlash(folder);
-                var allowed = _context.Permissions.Evaluate("external_directory", path);
-                if (allowed == PermissionEffect.Deny) continue;
                 lines.Add($"- {path}" + (byName ? " (a project next to the opened folder)" : ""));
                 if (!search || names.Count == 0 || !RequestFolders.MayRead(_context, folder)) continue;
                 var sources = _context.Walker.EnumerateFiles(folder).Where(SyntaxChecker.IsCSharp).Take(20_000).ToList();
@@ -106,7 +104,7 @@ namespace NexaCoder.Tools.CSharp
 
             return lines.Count == 0
                 ? null
-                : $"Folders of the request that are outside the opened folder {PathUtil.ToSlash(_context.Root)}. Searches do not look there by themselves: " +
+                : $"Folders of the request that are outside the opened folder {PathUtil.ToSlash(_context.Root)}. To search there, " +
                   "give find_symbol, grep, glob, outline and read the full path. Do not say that something is missing before you searched there.\n" +
                   Cut(lines);
         }
