@@ -60,6 +60,13 @@ namespace NexaCoder.Core.Agent
 
         /// <summary>The new test in a model's answer, ready to go into the class; null with what is wrong with it.</summary>
         (NewTest? Test, string Problem) ReadTest(TestClass target, string answer);
+
+        /// <summary>
+        /// When a test failed at an assertion with steps still to come after it: that assertion, and the first step the test did
+        /// not get to. Null when nothing but assertions follow, or the line is not in the test.
+        /// </summary>
+        /// <param name="line">A line of the file the test failed at.</param>
+        (string Failed, string Next)? NotReached(TestClass target, NewTest test, int line);
     }
 
     /// <summary>

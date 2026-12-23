@@ -17,6 +17,8 @@ namespace NexaCoder.Tools.CSharp
         const int MaxHelperLines = 40;
 
         static readonly Regex Fenced = new(@"^[ \t]*```[^\n`]*\n(?<code>.*?)^[ \t]*```", RegexOptions.CultureInvariant | RegexOptions.Multiline | RegexOptions.Singleline);
+        static readonly Regex Assertion = new(@"^(?:[\w<>?,\[\] ]+=\s*)?(?:await\s+)?(?:\w+\.)*\w*Assert\w*\.|\.Should\w*\(", RegexOptions.CultureInvariant);
+        static readonly Regex Throws = new(@"Throw", RegexOptions.CultureInvariant);
         static readonly Regex UsingLine = new(@"^[ \t]*using\s+[\w.= ]+;[ \t]*$", RegexOptions.CultureInvariant | RegexOptions.Multiline);
 
         /// <summary>The classes with tests that end before the class does, so that one more can follow.</summary>
@@ -89,6 +91,32 @@ namespace NexaCoder.Tools.CSharp
             }
 
             return (null, "The test class has no place for it.");
+        }
+
+        /// <summary>The assertion on this line of the test and the first step after it, when there is one.</summary>
+        public static (string Failed, string Next)? NotReached(TestClass target, string text, NewTest test, int line)
+        {
+            var name = test.Name.Substring(test.Name.LastIndexOf('.') + 1);
+            if (Find(Normalized(text), target.Name) is not { } type || Tests(type).FirstOrDefault(t => t.Identifier.Text == name)?.Body is not { } body) return null;
+            var statements = body.Statements;
+            int at = statements.IndexOf(s => Line(s.SpanStart, s) <= line && line <= EndLine(s));
+            if (at < 0 || !IsAssertion(statements[at]) || IsStep(statements[at])) return null;
+            return statements.Skip(at + 1).FirstOrDefault(IsStep) is { } next ? (Shown(statements[at]), Shown(next)) : null;
+        }
+
+        /// <summary>Whether a statement does something, and not only checks what came out.</summary>
+        static bool IsStep(StatementSyntax statement)
+        {
+            var calls = statement.DescendantNodes().OfType<InvocationExpressionSyntax>().ToList();
+            return IsAssertion(statement) ? calls.Any(c => Throws.IsMatch(c.Expression.ToString())) : calls.Count > 0 || statement.DescendantNodes().OfType<AssignmentExpressionSyntax>().Any();
+        }
+
+        static bool IsAssertion(StatementSyntax statement) => statement is ExpressionStatementSyntax or LocalDeclarationStatementSyntax && Assertion.IsMatch(statement.ToString());
+
+        static string Shown(StatementSyntax statement)
+        {
+            var text = Regex.Replace(statement.ToString(), @"\s+", " ");
+            return "`" + (text.Length > 160 ? text.Substring(0, 160) + "..." : text) + "`";
         }
 
         /// <summary>The test methods in code that may be a whole file, a class, or only the method.</summary>
