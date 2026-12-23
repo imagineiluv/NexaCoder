@@ -56,6 +56,7 @@
     <Compile Include="CSharp\ReferenceFinder.cs" />
     <Compile Include="CSharp\References.cs" />
     <Compile Include="CSharp\RelatedTests.cs" />
+    <Compile Include="CSharp\MissingClaims.cs" />
     <Compile Include="CSharp\MissingUsings.cs" />
     <Compile Include="CSharp\Renamer.cs" />
     <Compile Include="CSharp\RequestFolders.cs" />

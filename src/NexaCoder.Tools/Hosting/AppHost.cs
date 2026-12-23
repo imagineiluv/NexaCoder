@@ -234,6 +234,7 @@ namespace NexaCoder.Tools.Hosting
             else if (pipeline != "off") agent.Pipeline = new FixPipeline(context, new CodeMap(context, index), () => instructions.Text);
             if (config.Agent.SimilarExample) agent.Example = new SimilarExample(config.Agent.ExamplesFolder ?? store.Folder, session.Id);
             if (config.Agent.LocateNames) agent.Locate = new RequestLocator(context, index).LocateAsync;
+            if (config.Agent.CheckMissing) agent.CheckAnswer = new MissingClaims(context, index).CheckAsync;
 
             // Web content read before the break is still in the conversation.
             if (session.History.Any(m => m.Role == Roles.Tool && m.ToolName is "web_fetch" or "web_search")) context.Permissions.UntrustedInput = true;

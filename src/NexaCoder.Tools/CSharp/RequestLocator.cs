@@ -36,6 +36,8 @@ namespace NexaCoder.Tools.CSharp
             "cs", "csproj", "sln", "xaml", "config", "json", "xml", "resx", "props", "targets", "md", "txt", "sql", "yaml", "yml", "cshtml", "razor", "ps1", "cmd", "bat", "js", "ts", "css", "html",
         };
 
+        internal static bool IsSourceFile(string name) => SourceExtensions.Contains(Path.GetExtension(name).TrimStart('.'));
+
         readonly ToolContext _context;
         readonly SymbolIndex _index;
         string? _lastMap;
@@ -96,7 +98,7 @@ namespace NexaCoder.Tools.CSharp
                 var allowed = _context.Permissions.Evaluate("external_directory", path);
                 if (allowed == PermissionEffect.Deny) continue;
                 lines.Add($"- {path}" + (byName ? " (a project next to the opened folder)" : ""));
-                if (!search || names.Count == 0 || (allowed != PermissionEffect.Allow && !_context.Permissions.AutoApprove)) continue;
+                if (!search || names.Count == 0 || !RequestFolders.MayRead(_context, folder)) continue;
                 var sources = _context.Walker.EnumerateFiles(folder).Where(SyntaxChecker.IsCSharp).Take(20_000).ToList();
                 _index.Refresh(sources, _context.Limits.MaxFileBytes, cancellationToken);
                 AddNames(lines, "  - ", sources, names, null, cancellationToken);

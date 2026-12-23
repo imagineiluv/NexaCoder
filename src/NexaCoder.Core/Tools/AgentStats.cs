@@ -56,6 +56,9 @@ namespace NexaCoder.Core.Tools
         /// <summary>The answer or tool call was found in the reasoning.</summary>
         public const string AnswerFromReasoning = "answer.fromReasoning";
         public const string AnswerCutOff = "answer.cutOff";
+
+        /// <summary>The answer said that something is missing that is there, and went back to the model.</summary>
+        public const string AnswerMissingClaim = "answer.missingClaim";
         public const string CheckFixRounds = "check.fixRounds";
 
         /// <summary>The request named code that was found and pointed out to the model.</summary>
