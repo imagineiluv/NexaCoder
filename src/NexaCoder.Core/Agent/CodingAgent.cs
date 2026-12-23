@@ -181,6 +181,12 @@ namespace NexaCoder.Core.Agent
         /// <summary>Finds the code a request names; what it returns goes just before the request (see RequestLocator). Null: nothing.</summary>
         public Func<string, CancellationToken, Task<string?>>? Locate { get; set; }
 
+        /// <summary>
+        /// Checks an answer before the request ends: the request, the answer and the files changed in this session (see
+        /// MissingClaims). What it finds wrong goes back to the model once. Null: no check.
+        /// </summary>
+        public Func<string, string, IReadOnlyCollection<string>, CancellationToken, Task<AnswerProblem?>>? CheckAnswer { get; set; }
+
         /// <summary>The steps for common kinds of requests (agent.recipes). Null: none.</summary>
         public Recipes? Recipes { get; set; }
 
@@ -387,6 +393,7 @@ namespace NexaCoder.Core.Agent
             bool wentWrong = false;
             var unknownNames = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
             bool reviewed = false;
+            bool answerChecked = false;
             ChatMessage? review = null;
             string reviewedAnswer = "";
             var answer = new StringBuilder();
@@ -535,13 +542,29 @@ namespace NexaCoder.Core.Agent
                     var text = answer.Append(final).ToString();
 
                     string? failure;
+                    AnswerProblem? problem = null;
                     try
                     {
                         failure = await AutoCheckAsync(observer, cancellationToken);
+                        if (failure is null && !answerChecked && !empty && !cutOff && step < maxSteps && CheckAnswer is not null)
+                        {
+                            problem = await CheckAnswer(input, text, Undo.ChangedFiles(Session.Turns).Select(f => f.Target).ToList(), cancellationToken);
+                        }
                     }
                     catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                     {
                         return new AgentRunResult(text, step, AgentStopReason.Cancelled);
+                    }
+
+                    if (problem is not null)
+                    {
+                        // Once: a model that says it again may know better.
+                        answerChecked = true;
+                        answer.Clear();
+                        Stats.Count(AgentStats.AnswerMissingClaim);
+                        observer.OnNotice(problem.Notice);
+                        Append(ChatMessage.User("[note] " + problem.Note, MessageKind.Note));
+                        continue;
                     }
 
                     if (failure is null && !reviewed && !empty && !cutOff && step < maxSteps && ReviewRequest(input) is { } request)

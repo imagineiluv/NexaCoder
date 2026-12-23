@@ -108,6 +108,7 @@
                                     // tools that change something never run on a guessed name
     "locateNames": true,            // tell the model where the types, members and files named in a request are (at most 800 tokens), and which
                                     // folders it names outside the opened one (a path, or the name of a project next to it)
+    "checkMissing": true,           // look up what an answer says is missing; when it is there, tell the model where and have it answer again (once)
     // "requestMapChars": 1500,     // and list the files closest to them, by what uses what (0: off; default: 1500 with the small profile, else off)
     "showReasoning": false,         // print the model's thinking (otherwise only "(thinking...)")
     "doomLoopThreshold": 3,         // block a tool call repeated this many times in a row

@@ -5,6 +5,8 @@ using System.Linq;
 using System.Text.RegularExpressions;
 using System.Threading;
 using NexaCoder.Core.Files;
+using NexaCoder.Core.Permissions;
+using NexaCoder.Core.Tools;
 
 namespace NexaCoder.Tools.CSharp
 {
@@ -71,6 +73,14 @@ namespace NexaCoder.Tools.CSharp
             foreach (var (word, folder) in beside.Where(b => !inside.Contains(b.Word))) Add(folder, byName: true);
             return found;
         }
+
+        /// <summary>Whether a folder outside the opened one can be read without asking the user.</summary>
+        public static bool MayRead(ToolContext context, string folder) => context.Permissions.Evaluate("external_directory", PathUtil.ToSlash(folder)) switch
+        {
+            PermissionEffect.Allow => true,
+            PermissionEffect.Ask => context.Permissions.AutoApprove,
+            _ => false,
+        };
 
         /// <summary>
         /// The longest start of <paramref name="text"/> that is a folder or file. A path has no clear end in a sentence: names can

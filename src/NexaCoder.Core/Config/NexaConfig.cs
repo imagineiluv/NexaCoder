@@ -487,6 +487,12 @@ namespace NexaCoder.Core.Config
         public bool LocateNames { get; set; } = true;
 
         /// <summary>
+        /// Look up what an answer says is missing ("ShopB has no OrderValidator"). When it is there, the model is told where, once,
+        /// and answers again. Costs nothing when the answer is right.
+        /// </summary>
+        public bool CheckMissing { get; set; } = true;
+
+        /// <summary>
         /// Before a request, list the C# files closest to what it names, ranked by what uses what, in at most this many characters
         /// (0: off). Not set: 1500 with the small profile, else off. Needs <see cref="LocateNames"/>.
         /// </summary>
