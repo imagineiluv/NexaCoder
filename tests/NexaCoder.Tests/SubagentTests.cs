@@ -67,7 +67,7 @@ namespace NexaCoder.Tests
             Assert.DoesNotContain(agent.Session.History, m => (m.Content ?? "").Contains("secret of the file"));
             Assert.Equal("[For context only, what the user asked the other agent for]\nlook into it\n\n[Your task]\nWhat is in a.txt?\n\nLook here first: a.txt", llm.Requests[1].Messages.Last().Content);
             Assert.StartsWith("You are a subagent of NexaCoder", llm.Requests[1].Messages[0].Content);
-            Assert.Equal(new[] { "read", "glob", "grep", "outline", "find_symbol", "find_references" }, Names(llm, 1));
+            Assert.Equal(new[] { "read", "glob", "grep", "outline", "find_symbol", "find_references", "compare_projects" }, Names(llm, 1));
             Assert.Contains("[subagent explore] read a.txt", notices.Texts);
             Assert.Equal((100L, 10L), (agent.Session.TotalPromptTokens, agent.Session.TotalCompletionTokens));
             Assert.Null(agent.Session.LastUsage);
@@ -119,7 +119,7 @@ namespace NexaCoder.Tests
             var (agent, _) = Create(repo, llm, Config());
             await agent.RunAsync("go", NullAgentObserver.Instance, CancellationToken.None);
 
-            Assert.Equal(new[] { "read", "glob", "grep", "outline", "find_symbol", "find_references", "build", "test", "changes" }, Names(llm, 1));
+            Assert.Equal(new[] { "read", "glob", "grep", "outline", "find_symbol", "find_references", "compare_projects", "build", "test", "changes" }, Names(llm, 1));
             Assert.All(new[] { 2, 3, 4 }, i => Assert.StartsWith("ERROR: Unknown tool", LastResult(llm, i)));
             Assert.False(System.IO.File.Exists(repo.Path_("x.txt")));
         }
@@ -189,7 +189,7 @@ namespace NexaCoder.Tests
             await agent.RunAsync("hi", NullAgentObserver.Instance, CancellationToken.None);
             await agent.RunAsync("change it", NullAgentObserver.Instance, CancellationToken.None);
 
-            Assert.Equal(new[] { "read", "glob", "grep", "outline", "find_symbol", "find_references", "edit", "replace_symbol", "write", "rename_symbol", "build", "test", "changes" }, Names(llm, 3));
+            Assert.Equal(new[] { "read", "glob", "grep", "outline", "find_symbol", "find_references", "compare_projects", "edit", "replace_symbol", "write", "rename_symbol", "build", "test", "changes" }, Names(llm, 3));
             Assert.Equal("[subagent edit: 3 steps]\nchanged a.txt:1\n\n[note] It changed: a.txt. Read these files again before you edit them.", LastResult(llm, 6));
             Assert.StartsWith("ERROR", LastResult(llm, 7)); // the parent read it before the change
             Assert.Equal(2, Assert.Single(context.Backups.Changes).Turn);

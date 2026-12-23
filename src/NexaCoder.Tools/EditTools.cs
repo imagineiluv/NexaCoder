@@ -224,6 +224,7 @@ namespace NexaCoder.Tools
                 .Add(new OutlineTool())
                 .Add(new FindSymbolTool(index ?? new SymbolIndex()))
                 .Add(new FindReferencesTool(workspace))
+                .Add(new CompareProjectsTool())
                 .Add(new EditTool(check))
                 .Add(new ReplaceSymbolTool(check))
                 .Add(new WriteTool(check))

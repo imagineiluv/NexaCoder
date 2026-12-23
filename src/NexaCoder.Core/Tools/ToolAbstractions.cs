@@ -268,6 +268,7 @@ namespace NexaCoder.Core.Tools
             ["write_file"] = "write", ["create_file"] = "write",
             ["edit_file"] = "edit", ["str_replace"] = "edit", ["replace"] = "edit", ["replace_in_file"] = "edit",
             ["rename"] = "rename_symbol", ["refactor_rename"] = "rename_symbol",
+            ["compare_folders"] = "compare_projects", ["diff_projects"] = "compare_projects", ["compare"] = "compare_projects",
             ["file_outline"] = "outline", ["symbols"] = "outline", ["find_definition"] = "find_symbol",
             ["references"] = "find_references", ["find_usages"] = "find_references", ["usages"] = "find_references", ["find_all_references"] = "find_references",
             ["diff"] = "changes", ["git_diff"] = "changes", ["show_changes"] = "changes",

@@ -21,7 +21,7 @@ namespace NexaCoder.Tests
         {
             var tools = StandardTools.Create().Add(new TodoWriteTool(new AgentSession()));
             Assert.Equal(
-                "read glob grep outline find_symbol todo_write find_references edit replace_symbol write rename_symbol build test changes run_command",
+                "read glob grep outline find_symbol todo_write find_references compare_projects edit replace_symbol write rename_symbol build test changes run_command",
                 string.Join(" ", tools.Definitions(AgentMode.Build).Select(t => t.Name)));
             Assert.All(tools.All, t => Assert.NotEqual(ToolGroups.Other, ToolGroups.Of(t)));
         }
@@ -74,7 +74,7 @@ namespace NexaCoder.Tests
 
         static string Sent(ScriptedLlm llm, int request) => string.Join(" ", llm.Requests[request].Tools.Select(t => t.Name));
 
-        const string AskTools = "read glob grep outline find_symbol find_references";
+        const string AskTools = "read glob grep outline find_symbol find_references compare_projects";
         const string AllTools = AskTools + " edit replace_symbol write rename_symbol build test changes run_command";
 
         [Fact]
@@ -140,12 +140,12 @@ namespace NexaCoder.Tests
             });
 
             await agent.RunAsync("explain the settings", NullAgentObserver.Instance, CancellationToken.None);
-            Assert.Equal("read glob grep find_symbol find_references run_command", Sent(llm, 0));
+            Assert.Equal("read glob grep find_symbol find_references compare_projects run_command", Sent(llm, 0));
             Assert.Equal(2, llm.Requests[0].Messages.Count);
 
             agent.Session.Mode = AgentMode.Plan;
             await agent.RunAsync("add a settings page", NullAgentObserver.Instance, CancellationToken.None);
-            Assert.Equal("read glob grep find_symbol find_references build test changes", Sent(llm, 1));
+            Assert.Equal("read glob grep find_symbol find_references compare_projects build test changes", Sent(llm, 1));
         }
 
         [Theory]

@@ -31,7 +31,7 @@ namespace NexaCoder.Core.Tools.Routing
         static readonly Dictionary<string, string> Groups = new(StringComparer.OrdinalIgnoreCase)
         {
             ["read"] = Core, ["glob"] = Core, ["grep"] = Core, ["outline"] = Core, ["find_symbol"] = Core, ["todo_write"] = Core,
-            ["find_references"] = Refs,
+            ["find_references"] = Refs, ["compare_projects"] = Refs,
             ["edit"] = Edit, ["write"] = Edit, ["replace_symbol"] = Edit, ["rename_symbol"] = Edit,
             ["build"] = Verify, ["test"] = Verify, ["changes"] = Verify,
             ["run_command"] = Shell,

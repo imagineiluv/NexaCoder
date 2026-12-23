@@ -72,6 +72,7 @@
     <Compile Include="AutoCheckTests.cs" />
     <Compile Include="BuildTests.cs" />
     <Compile Include="CodeHighlightTests.cs" />
+    <Compile Include="CompareProjectsTests.cs" />
     <Compile Include="CSharpToolTests.cs" />
     <Compile Include="DesktopTests.cs" />
     <Compile Include="EditTests.cs" />

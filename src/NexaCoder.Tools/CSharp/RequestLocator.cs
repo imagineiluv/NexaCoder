@@ -10,6 +10,7 @@ using NexaCoder.Core.Agent;
 using NexaCoder.Core.Files;
 using NexaCoder.Core.Permissions;
 using NexaCoder.Core.Tools;
+using NexaCoder.Core.Tools.Routing;
 
 namespace NexaCoder.Tools.CSharp
 {
@@ -40,12 +41,15 @@ namespace NexaCoder.Tools.CSharp
 
         readonly ToolContext _context;
         readonly SymbolIndex _index;
+        readonly ProjectDiff _diff;
         string? _lastMap;
+        string? _lastComparison;
 
         public RequestLocator(ToolContext context, SymbolIndex index)
         {
             _context = context;
             _index = index;
+            _diff = new ProjectDiff(context);
         }
 
         /// <summary>Longer than this and the request goes without the note (the index is then partly filled for the next one).</summary>
@@ -68,8 +72,10 @@ namespace NexaCoder.Tools.CSharp
                     var all = new Lazy<List<string>>(() => _context.Walker.EnumerateFiles(_context.Root).Take(50_000).ToList());
                     var folders = RequestFolders.Remember(request, _context, () => all.Value, limit.Token);
                     outside = Outside(folders, names, search: false, limit.Token);
+                    var compared = Compared(request, folders.Select(f => f.Folder).ToList(), () => all.Value, limit.Token);
+                    outside = Join(outside, compared);
                     var inside = files.Count == 0 && names.Count == 0 && mapChars <= 0 ? null : Locate(request, all.Value, files, names, mapChars, limit.Token);
-                    outside = Outside(folders, names, search: true, limit.Token);
+                    outside = Join(Outside(folders, names, search: true, limit.Token), compared);
                     return Join(outside, inside);
                 }, limit.Token).ConfigureAwait(false);
             }
@@ -84,6 +90,26 @@ namespace NexaCoder.Tools.CSharp
         }
 
         static string? Join(string? first, string? second) => first is null ? second : second is null ? first : first + "\n\n" + second;
+
+        /// <summary>
+        /// The two projects a request compares, side by side. What is missing in one of them is counted here, not left to a model
+        /// that has seen the results of a few searches.
+        /// </summary>
+        string? Compared(string request, List<string> outside, Func<List<string>> files, CancellationToken cancellationToken)
+        {
+            if (!RuleClassifier.IsComparison(request) || !outside.All(f => RequestFolders.MayRead(_context, f))) return null;
+            if (new ProjectPlaces(_context.Root, outside, files()).Pair(request, outside) is not { } pair) return null;
+            bool small = ModelProfile.For(_context.Config) == ModelProfile.Small;
+            var text = _diff.Describe(pair.A, pair.B, null, small ? MaxComparisonCharsSmall : MaxComparisonChars, small ? "" : "compare_projects shows the rest", cancellationToken);
+            if (text == _lastComparison) return null; // it is in the conversation already
+            _lastComparison = text;
+            _context.Stats.Count(AgentStats.RequestCompared);
+            return "The two projects of the request, compared by NexaCoder from their code (without namespaces, comments and layout). " +
+                   "What is missing or different is in this list: do not guess it. Read both versions of a type before you explain how it differs.\n" + text;
+        }
+
+        const int MaxComparisonChars = 8000;
+        const int MaxComparisonCharsSmall = 4000;
 
         /// <summary>
         /// The folders of the request that are not in the opened one, and what the request names in them. Without being told, a
