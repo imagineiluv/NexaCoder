@@ -900,7 +900,8 @@ powershell -ExecutionPolicy Bypass -File evals\compare-options.ps1 -Options rout
 - 서버의 도구 호출 옵션을 켜세요(vLLM `--enable-auto-tool-choice --tool-call-parser`, SGLang `--tool-call-parser`, llama.cpp `--jinja`). 서버를 못 바꾸면 `"toolMode": "text"`를 써 보세요.
 
 **있는 클래스를 못 찾습니다(프로젝트 두 개를 비교할 때 등)**
-- 검색은 연 폴더 안에서만 합니다. 두 프로젝트를 비교하려면 둘을 모두 품은 상위 폴더를 여세요. 그럴 수 없으면 요청에 다른 프로젝트의 전체 경로를 적으세요(예: `C:\\work\\ShopB 폴더의 OrderValidator와 비교해줘`). 연 폴더 밖은 처음에 권한을 묻습니다(`external_directory`).
+- 검색은 연 폴더 안에서만 합니다. 두 프로젝트를 비교하려면 둘을 모두 품은 상위 폴더를 여는 것이 가장 좋습니다.
+- 한 프로젝트만 열었다면 요청에 다른 프로젝트의 경로나 이름을 적으세요(예: `C:\work\ShopB의 OrderValidator와 비교해줘`, `ShopB와 비교해줘`). NexaCoder가 그 폴더를 찾아 모델에게 알려 줍니다. 이름만으로 찾는 것은 연 폴더의 옆이나 한 단계 위에 있는, 솔루션이나 프로젝트가 든 폴더입니다. 자동 승인을 껐다면 연 폴더 밖을 읽을 때 권한을 묻습니다(`external_directory`).
 - `bin`, `obj`, `.gitignore`에 적힌 폴더와 2 MB가 넘는 파일(`limits.maxFileBytes`)은 검색하지 않습니다. 못 찾았거나 결과가 잘렸으면, 검색 도구가 어디를 찾았고 무엇을 빼놓았는지 모델에게 알려 줍니다.
 
 **작은 모델(14B 이하)이 규칙을 잘 따르지 않습니다**

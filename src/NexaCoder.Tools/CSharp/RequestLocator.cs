@@ -54,29 +54,100 @@ namespace NexaCoder.Tools.CSharp
         {
             var (files, names) = Extract(request);
             int mapChars = _context.Config.Agent.RequestMapChars ?? ModelProfile.For(_context.Config).RequestMapChars;
-            if (files.Count == 0 && names.Count == 0 && mapChars <= 0) return null;
             if (_context.Permissions.Evaluate("read", ".") != PermissionEffect.Allow) return null;
 
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             limit.CancelAfter(TimeLimit);
+            string? outside = null;
             try
             {
-                return await Task.Run(() => Locate(request, files, names, mapChars, limit.Token), limit.Token).ConfigureAwait(false);
+                return await Task.Run(() =>
+                {
+                    var all = new Lazy<List<string>>(() => _context.Walker.EnumerateFiles(_context.Root).Take(50_000).ToList());
+                    var folders = RequestFolders.Find(request, _context.Root, () => all.Value, limit.Token);
+                    outside = Outside(folders, names, search: false, limit.Token);
+                    var inside = files.Count == 0 && names.Count == 0 && mapChars <= 0 ? null : Locate(request, all.Value, files, names, mapChars, limit.Token);
+                    outside = Outside(folders, names, search: true, limit.Token);
+                    return Join(outside, inside);
+                }, limit.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
-                return null;
+                return outside; // known before the search that took too long
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or AggregateException)
             {
-                return null; // a help only
+                return outside; // a help only
             }
         }
 
-        string? Locate(string request, List<string> files, List<(string Name, bool Sure)> names, int mapChars, CancellationToken cancellationToken)
+        static string? Join(string? first, string? second) => first is null ? second : second is null ? first : first + "\n\n" + second;
+
+        /// <summary>
+        /// The folders of the request that are not in the opened one, and what the request names in them. Without being told, a
+        /// model searches the opened folder, finds nothing and says that the class does not exist.
+        /// </summary>
+        string? Outside(List<(string Folder, bool ByName)> folders, List<(string Name, bool Sure)> names, bool search, CancellationToken cancellationToken)
+        {
+            var lines = new List<string>();
+            foreach (var (folder, byName) in folders)
+            {
+                var path = PathUtil.ToSlash(folder);
+                var allowed = _context.Permissions.Evaluate("external_directory", path);
+                if (allowed == PermissionEffect.Deny) continue;
+                lines.Add($"- {path}" + (byName ? " (a project next to the opened folder)" : ""));
+                if (!search || names.Count == 0 || (allowed != PermissionEffect.Allow && !_context.Permissions.AutoApprove)) continue;
+                var sources = _context.Walker.EnumerateFiles(folder).Where(SyntaxChecker.IsCSharp).Take(20_000).ToList();
+                _index.Refresh(sources, _context.Limits.MaxFileBytes, cancellationToken);
+                AddNames(lines, "  - ", sources, names, null, cancellationToken);
+            }
+
+            return lines.Count == 0
+                ? null
+                : $"Folders of the request that are outside the opened folder {PathUtil.ToSlash(_context.Root)}. Searches do not look there by themselves: " +
+                  "give find_symbol, grep, glob, outline and read the full path. Do not say that something is missing before you searched there.\n" +
+                  Cut(lines);
+        }
+
+        static string Cut(IEnumerable<string> lines)
+        {
+            var sb = new StringBuilder();
+            int used = 0;
+            foreach (var line in lines)
+            {
+                used += TokenEstimator.Estimate(line) + 1;
+                if (used > MaxTokens) break;
+                if (sb.Length > 0) sb.Append('\n');
+                sb.Append(line);
+            }
+
+            return sb.ToString();
+        }
+
+        void AddNames(List<string> lines, string indent, List<string> sources, List<(string Name, bool Sure)> names, HashSet<string>? named, CancellationToken cancellationToken)
+        {
+            foreach (var (name, sure) in names)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+
+                // A plain word counts only when it is exactly the name of a type.
+                var hits = _index.Search(sources, name, sure ? null : "type", 50).Where(h => h.Score >= (sure ? 90 : 100)).ToList();
+                if (hits.Any(h => h.Entry.IsType)) hits.RemoveAll(h => !h.Entry.IsType); // the class, not its constructors
+                foreach (var h in hits.Take(MaxPerName))
+                {
+                    var e = h.Entry;
+                    named?.Add(h.File);
+                    var signature = e.Signature.Length > 160 ? e.Signature.Substring(0, 160) + "..." : e.Signature;
+                    lines.Add($"{indent}{_context.Display(h.File)}:{e.Line}-{e.EndLine}  {signature}" + (e.Container.Length > 0 && !e.IsType ? $"   (in {e.Container})" : ""));
+                }
+
+                if (hits.Count > MaxPerName) lines.Add($"{indent}... and {hits.Count - MaxPerName} more named {name}; find_symbol lists them");
+            }
+        }
+
+        string? Locate(string request, List<string> all, List<string> files, List<(string Name, bool Sure)> names, int mapChars, CancellationToken cancellationToken)
         {
             var named = new HashSet<string>(PathUtil.Comparer);
-            var all = _context.Walker.EnumerateFiles(_context.Root).Take(50_000).ToList();
             var lines = new List<string>();
             foreach (var name in files)
             {
@@ -90,26 +161,7 @@ namespace NexaCoder.Tools.CSharp
 
             var sources = all.Where(SyntaxChecker.IsCSharp).ToList();
             if (names.Count > 0 || mapChars > 0) _index.Refresh(sources, _context.Limits.MaxFileBytes, cancellationToken);
-            if (names.Count > 0)
-            {
-                foreach (var (name, sure) in names)
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-
-                    // A plain word counts only when it is exactly the name of a type.
-                    var hits = _index.Search(sources, name, sure ? null : "type", 50).Where(h => h.Score >= (sure ? 90 : 100)).ToList();
-                    if (hits.Any(h => h.Entry.IsType)) hits.RemoveAll(h => !h.Entry.IsType); // the class, not its constructors
-                    foreach (var h in hits.Take(MaxPerName))
-                    {
-                        var e = h.Entry;
-                        named.Add(h.File);
-                        var signature = e.Signature.Length > 160 ? e.Signature.Substring(0, 160) + "..." : e.Signature;
-                        lines.Add($"- {_context.Display(h.File)}:{e.Line}-{e.EndLine}  {signature}" + (e.Container.Length > 0 && !e.IsType ? $"   (in {e.Container})" : ""));
-                    }
-
-                    if (hits.Count > MaxPerName) lines.Add($"- ... and {hits.Count - MaxPerName} more named {name}; find_symbol lists them");
-                }
-            }
+            if (names.Count > 0) AddNames(lines, "- ", sources, names, named, cancellationToken);
 
             var map = RequestMap.Build(_index, sources.Where(f => !ProjectScanner.IsGenerated(f)).ToList(), request, named, _context.Tracker.HasRead, _context.Display, mapChars, cancellationToken);
             if (map == _lastMap) map = null; // it is in the conversation already

@@ -58,6 +58,7 @@
     <Compile Include="CSharp\RelatedTests.cs" />
     <Compile Include="CSharp\MissingUsings.cs" />
     <Compile Include="CSharp\Renamer.cs" />
+    <Compile Include="CSharp\RequestFolders.cs" />
     <Compile Include="CSharp\RequestLocator.cs" />
     <Compile Include="CSharp\RequestMap.cs" />
     <Compile Include="CSharp\SemanticEditCheck.cs" />
