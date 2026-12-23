@@ -11,6 +11,7 @@ namespace NexaCoder.Core.Files
     public sealed class FileTracker
     {
         readonly ConcurrentDictionary<string, (DateTime WriteTime, long Length)> _seen = new(PathUtil.Comparer);
+        readonly ConcurrentDictionary<string, bool> _shown = new(PathUtil.Comparer);
 
         public void Record(string fullPath)
         {
@@ -19,9 +20,24 @@ namespace NexaCoder.Core.Files
         }
 
         /// <summary>Requires a new read before the next edit (after /undo or /redo changed the file).</summary>
-        public void Forget(string fullPath) => _seen.TryRemove(fullPath, out _);
+        public void Forget(string fullPath)
+        {
+            _seen.TryRemove(fullPath, out _);
+            _shown.TryRemove(fullPath, out _);
+        }
 
         public bool HasRead(string fullPath) => _seen.ContainsKey(fullPath);
+
+        /// <summary>The text of the file is in the conversation now, or a part of it.</summary>
+        public void Shown(string fullPath) => _shown[fullPath] = true;
+
+        public bool IsShown(string fullPath) => _shown.ContainsKey(fullPath);
+
+        /// <summary>After a summary or the removal of old output: the text of the other files is not in the conversation any more.</summary>
+        public void KeepShown(Func<string, bool> stillThere)
+        {
+            foreach (var path in _shown.Keys.Where(p => !stillThere(p)).ToList()) _shown.TryRemove(path, out _);
+        }
 
         /// <summary>The files read or written so far, by their full paths.</summary>
         public ICollection<string> Seen => _seen.Keys;

@@ -1072,7 +1072,12 @@ namespace NexaCoder.Core.Agent
         async Task<int> FitContextAsync(int fixedTokens, IAgentObserver observer, bool force, CancellationToken cancellationToken)
         {
             var pruned = ContextPruner.Prune(Session, Config, fixedTokens, observer, force);
-            if (pruned.Freed > 0) Stats.Count(AgentStats.ContextPruned);
+            if (pruned.Freed > 0)
+            {
+                Stats.Count(AgentStats.ContextPruned);
+                KeepShown();
+            }
+
             if (!pruned.OverLimit) return pruned.Freed;
 
             int freed = UseSummaries ? await CompactCoreAsync(fixedTokens, observer, force ? CompactMode.Forced : CompactMode.Auto, cancellationToken) : 0;
@@ -1080,9 +1085,17 @@ namespace NexaCoder.Core.Agent
             {
                 freed = ContextPruner.DropOldTurns(Session, Config, fixedTokens, pruned.Limit, observer, force);
                 if (freed > 0) Stats.Count(AgentStats.ContextDropped);
+                KeepShown();
             }
 
             return pruned.Freed + freed;
+        }
+
+        /// <summary>A short file whose text left the conversation is shown whole again at the next read, not only the lines asked for.</summary>
+        void KeepShown()
+        {
+            var shown = ContextPruner.FilesShown(Session.History);
+            _context.Tracker.KeepShown(path => shown.Contains(_context.Display(path)));
         }
 
         /// <summary>/compact: replaces the whole conversation with a summary now. Returns the estimated tokens freed.</summary>
@@ -1099,6 +1112,7 @@ namespace NexaCoder.Core.Agent
             if (Session.Summaries != summaries)
             {
                 Stats.Count(AgentStats.ContextSummarized);
+                KeepShown();
                 _log?.Write(Session.History[0]);
                 Checkpoint(observer);
             }
@@ -1552,6 +1566,7 @@ namespace NexaCoder.Core.Agent
 
                     // The user named these lines: not all of a short file, which is what a first read shows.
                     _context.Tracker.Record(full);
+                    _context.Tracker.Shown(full);
                 }
 
                 ToolResult result;

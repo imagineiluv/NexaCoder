@@ -173,6 +173,17 @@ namespace NexaCoder.Tests
             Assert.StartsWith("short.txt (lines 40-59 of 120)\n   40| row 40\n", (await new ReadTool().Run(ctx, new { path = "short.txt", offset = 40, limit = 20 })).Output);
             Assert.StartsWith("long.txt (lines 40-59 of 201)\n", (await new ReadTool().Run(ctx, new { path = "long.txt", offset = 40, limit = 20 })).Output);
             Assert.StartsWith("wide.txt (lines 40-59 of 120)\n", (await new ReadTool().Run(ctx, new { path = "wide.txt", offset = 40, limit = 20 })).Output);
+
+            // Whole again once a summary has taken its text out of the conversation.
+            ctx.Tracker.KeepShown(path => !path.EndsWith("short.txt", System.StringComparison.Ordinal));
+            Assert.True(ctx.Tracker.HasRead(ctx.ResolvePath("short.txt")));
+            Assert.Equal(first, (await new ReadTool().Run(ctx, new { path = "short.txt", offset = 40, limit = 20 })).Output);
+
+            // In a small context window one read does not take all the room.
+            ctx.Config.Llm.ContextWindow = 8000;
+            var part = (await new ReadTool().Run(ctx, new { path = "wide.txt" })).Output;
+            Assert.Contains("wide.txt (lines 1-37 of 120)\n", part);
+            Assert.Contains("Continue with offset=38", part);
         }
 
         [Fact]

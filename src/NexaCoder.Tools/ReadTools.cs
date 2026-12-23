@@ -19,7 +19,7 @@ namespace NexaCoder.Tools
 {
     public sealed class ReadTool : ITool
     {
-        /// <summary>A file up to this long is shown whole the first time (not in the tracker yet): in parts it takes several calls to see it.</summary>
+        /// <summary>A file up to this long is shown whole when its text is not in the conversation: in parts it takes several calls to see it.</summary>
         const int ShortFileLines = 200;
 
         /// <summary>A read does not wait longer than this for what the code is connected with; a large repository is indexed the first time.</summary>
@@ -87,8 +87,10 @@ namespace NexaCoder.Tools
             var bytes = File.ReadAllBytes(full);
             if (TextFile.LooksBinary(bytes)) return ToolResult.Error($"{display} is a binary file.");
             var text = TextFile.Decode(bytes).Text;
-            bool first = !context.Tracker.HasRead(full);
+            bool first = !context.Tracker.IsShown(full);
             context.Tracker.Record(full);
+            context.Tracker.Shown(full);
+            int maxChars = MaxChars(context);
 
             var lines = TextFile.SplitLines(text);
             if (lines.Count == 0) return ToolResult.Ok($"{display} is empty.");
@@ -119,7 +121,7 @@ namespace NexaCoder.Tools
                 start = Math.Max(1, args.GetInt("offset") ?? 1);
                 count = args.GetInt("limit") is int l && l > 0 ? l : maxLines;
                 if (first && (start > 1 || count < lines.Count) && lines.Count <= Math.Min(ShortFileLines, maxLines) &&
-                    lines.Sum(x => Math.Min(x.Length, context.Limits.LineMaxChars) + 30) <= context.Limits.ReadMaxBytes)
+                    lines.Sum(x => Math.Min(x.Length, context.Limits.LineMaxChars) + 7) <= maxChars)
                 {
                     start = 1;
                     count = lines.Count;
@@ -138,7 +140,7 @@ namespace NexaCoder.Tools
                 var line = lines[i - 1];
                 if (line.Length > context.Limits.LineMaxChars) line = line.Substring(0, context.Limits.LineMaxChars) + " ...(line truncated)";
                 var formatted = $"{i,5}| {line}\n";
-                if (chars + formatted.Length > context.Limits.ReadMaxBytes && i > start) break;
+                if (chars + formatted.Length > maxChars && i > start) break;
                 body.Append(formatted);
                 chars += formatted.Length;
                 end = i;
@@ -155,6 +157,9 @@ namespace NexaCoder.Tools
             var connected = SyntaxChecker.IsCSharp(full) ? await ConnectedAsync(context, full, text, start, end, cancellationToken) : null;
             return ToolResult.Ok(sb.ToString().TrimEnd() + (connected is null ? "" : "\n\n" + connected));
         }
+
+        /// <summary>One read takes no more than about a third of a small context window: with more, it pushes out what it is needed with.</summary>
+        static int MaxChars(ToolContext context) => Math.Min(context.Limits.ReadMaxBytes, Math.Max(4000, context.Config.Llm.ContextWindow));
 
         async Task<string?> ConnectedAsync(ToolContext context, string full, string text, int first, int last, CancellationToken cancellationToken)
         {

@@ -438,6 +438,7 @@ namespace NexaCoder.Core.Agent
 
                         // These lines were chosen: not all of a short file, which is what a first read shows.
                         Context.Tracker.Record(Context.ResolvePath(p.Path));
+                        Context.Tracker.Shown(Context.ResolvePath(p.Path));
                     }
 
                     if (AlreadyRead(args) || !(await CallAsync("read", args)).IsError) continue;
