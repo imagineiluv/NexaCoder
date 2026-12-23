@@ -55,7 +55,8 @@ namespace NexaCoder.Tests
                 if (Name == "test" && problem is not null)
                 {
                     report.Tests = new TestRunSummary();
-                    foreach (var name in problem.Split(' ')) report.Tests.Failures.Add(new TestCaseResult(name, "Failed", "Assert.Equal() Failure", $"   at X.Y() in {_repo.Path_("tests/OrderServiceTests.cs")}:line 5", null));
+                    int line = _repo.Read("tests/OrderServiceTests.cs").Split('\n').ToList().FindIndex(l => l.Contains("// fails here")) is >= 0 and var at ? at + 1 : 5;
+                    foreach (var name in problem.Split(' ')) report.Tests.Failures.Add(new TestCaseResult(name, "Failed", "Assert.Equal() Failure", $"   at X.Y() in {_repo.Path_("tests/OrderServiceTests.cs")}:line {line}", null));
                 }
 
                 context.Verification.Record(new CheckJob { IsTest = Name == "test", Display = "fake" }, report, context.Backups.Version);
@@ -396,6 +397,43 @@ namespace NexaCoder.Tests
                 await s.Run();
                 Assert.Equal("read edit build test", s.Tools);
             }
+        }
+
+        [Fact]
+        public async Task A_test_that_fails_before_it_does_what_the_request_says_is_written_again()
+        {
+            var early = Showing.Replace("    Assert.Equal(3, New().Total(new[] { 1, 2 }));", "    var service = New();\n    Assert.Equal(7, service.Total(new[] { 7 })); // fails here\n    int total = service.Total(new[] { 1, 2 });\n    Assert.Equal(3, total);");
+            using var s = WithTests(Files("src/OrderService.cs").ThenAnswer(early).ThenAnswer(Showing).ThenAnswer(Right).ThenAnswer("Done."));
+            await s.Run();
+            Assert.Contains("What is wrong with it:\nIt fails at `Assert.Equal(7, service.Total(new[] { 7 }));` and never gets to `int total = service.Total(new[] { 1, 2 });`, so what it sets up", s.Asked(2));
+            Assert.DoesNotContain("fails here", s.Repo.Read(TestFile));
+            Assert.Contains("int i = 0;", s.Repo.Read("src/OrderService.cs"));
+            Assert.Equal((1, 1), (s.Stats[AgentStats.PipelineReproduced], s.Stats[AgentStats.PipelineFinished]));
+        }
+
+        [Theory]
+        [InlineData("Assert.Equal(1, s.Count);|s.Add(2);|Assert.Equal(3, s.Count);", "s.Add(2);")]
+        [InlineData("Assert.Equal(1, s.Count);|var two = s.Add(2);", "var two = s.Add(2);")]
+        [InlineData("Assert.Equal(1, s.Count);|s.Count = 2;", "s.Count = 2;")]
+        [InlineData("Assert.Equal(1, s.Count);|Assert.Throws<Exception>(() => s.Take(5));", "Assert.Throws<Exception>(() => s.Take(5));")]
+        [InlineData("s.Count.Should().Be(1);|await s.AddAsync(2);", "await s.AddAsync(2);")]
+        [InlineData("Assert.Equal(1, s.Count);|Assert.Equal(3, s.Total());", null)] // only checks what came out
+        [InlineData("Assert.Equal(1, s.Count);|int expected = 3;|Assert.Equal(expected, s.Total);", null)]
+        [InlineData("Assert.Throws<Exception>(() => s.Take(5));|s.Add(2);", null)] // it is a step itself
+        [InlineData("var error = Assert.Throws<Exception>(() => s.Take(5));|Assert.Equal(1, s.Count);", null)]
+        [InlineData("s.Take(5);|s.Add(2);", null)] // the code stopped, not an assertion
+        public void The_step_a_test_did_not_get_to(string statements, string? next)
+        {
+            using var repo = new TempRepo();
+            repo.Write(TestFile, Tests.Replace("            Assert.NotNull(New());\n", "            var s = New();\n            " + statements.Replace("|", "\n            ") + "\n"));
+            var map = new CodeMap(repo.Context(), new SymbolIndex());
+            var target = new TestClass(TestFile, "Shop.Tests.OrderServiceTests", new[] { "Adds" });
+            var test = new NewTest("Shop.Tests.OrderServiceTests.Adds", "", "", "", 0, 0);
+            int line = repo.Read(TestFile).Split('\n').ToList().FindIndex(l => l.Contains("var s = New();")) + 2;
+
+            Assert.Equal(next is null ? null : "`" + next + "`", map.NotReached(target, test, line)?.Next);
+            Assert.Null(map.NotReached(target, test, line - 1));
+            Assert.Null(map.NotReached(target, test, 1));
         }
 
         [Theory]

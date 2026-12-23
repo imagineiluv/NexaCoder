@@ -161,6 +161,8 @@ namespace NexaCoder.Tools.CSharp
 
         public (NewTest? Test, string Problem) ReadTest(TestClass target, string answer) => TestWriter.Read(target, Text(target.Path), answer);
 
+        public (string Failed, string Next)? NotReached(TestClass target, NewTest test, int line) => TestWriter.NotReached(target, Text(target.Path), test, line);
+
         string Text(string path)
         {
             try

@@ -71,7 +71,7 @@ namespace NexaCoder.Core.Agent
 
                     int start = Context.Backups.Count, messages = _messages.Count;
                     if (!await AddAsync(target, test)) break;
-                    var (doubt, report) = await DoubtAsync(test);
+                    var (doubt, report) = await DoubtAsync(target, test);
                     if (doubt is null)
                     {
                         (_test, _testPath) = (test, target.Path);
@@ -115,7 +115,7 @@ namespace NexaCoder.Core.Agent
             }
 
             /// <summary>Runs the new test. Null when it fails as it should, or else why it does not show the bug; empty when it cannot run here.</summary>
-            async Task<(string? Doubt, CheckReport? Report)> DoubtAsync(NewTest test)
+            async Task<(string? Doubt, CheckReport? Report)> DoubtAsync(TestClass target, NewTest test)
             {
                 var report = await CheckAsync("test", "FullyQualifiedName~" + test.Name);
                 if (report is null || report.Outcome == CheckOutcome.Unavailable || report.OnlySetupErrors) return ("", report);
@@ -127,7 +127,21 @@ namespace NexaCoder.Core.Agent
                 }
 
                 if (failures.FirstOrDefault(f => Is(test, f.Name)) is not { } failure) return ("", report);
-                return (Asserted.IsMatch(failure.Message ?? "") || AboutErrors.IsMatch(_request) ? null : "It stops with an error before it gets to what the request is about:\n" + Clip(report.Text, MaxEvidenceChars), report);
+                bool asserted = Asserted.IsMatch(failure.Message ?? "");
+                if (asserted && NotReached(target, test, failure) is { } early)
+                {
+                    return ($"It fails at {early.Failed} and never gets to {early.Next}, so what it sets up is not what it takes for granted; that is not the bug. " +
+                            "Set it up so that this assertion holds, with other values where it needs them. If that assertion does show the bug, end the test with it.\n" + Clip(report.Text, MaxEvidenceChars), report);
+                }
+
+                return (asserted || AboutErrors.IsMatch(_request) ? null : "It stops with an error before it gets to what the request is about:\n" + Clip(report.Text, MaxEvidenceChars), report);
+            }
+
+            (string Failed, string Next)? NotReached(TestClass target, NewTest test, TestCaseResult failure)
+            {
+                var file = Context.ResolvePath(target.Path);
+                return BuildRunner.Frames(failure.StackTrace, Context.Root).Where(f => string.Equals(f.Path, file, StringComparison.OrdinalIgnoreCase))
+                    .Select(f => _p._map.NotReached(target, test, f.Line)).FirstOrDefault(n => n is not null);
             }
 
             string TestQuestion(TestClass target, string tried, string problem)
