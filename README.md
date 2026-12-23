@@ -534,7 +534,7 @@ vLLM에서 gpt-oss를 쓸 때 나는 오류는 [문제 해결](#문제-해결)�
 - 명령은 cmd.exe로 저장소 루트에서 실행합니다. 제한 시간은 `timeoutSeconds`(기본 `build.commandTimeoutSeconds`)입니다. `build.buildCommand`처럼 `build` 권한으로 실행합니다(기본 허용).
 - 프로그램을 찾지 못하거나 권한 규칙이 막으면 한 번 알리고 그 세션에서는 그 검사를 끕니다. 프로그램은 전체 경로나 `.\tools\...`처럼 루트 기준 경로로 적는 것이 확실합니다.
 - 에이전트에게도 어떤 파일을 고치면 어떤 명령이 도는지 알려 줍니다. `build.verify`가 `"off"`면 이 검사도 꺼집니다.
-- NexaEmulator 워크플로우라면 `--check --strict`(형식·포트·연결 오류, MAP에 없는 태그)를 두고, 기대 시험까지 보려면 `NexaEmulator.Console.exe emulator.yaml --expect emulator.expect.yaml`을 두 번째 검사로 둡니다.
+- NexaEmulator 워크플로우라면 `--check --strict`(형식·포트·연결 오류, MAP에 없는 태그)를 두고, 기대 시험까지 보려면 `NexaEmulator.Console.exe emulator.yaml --expect emulator.expect.yaml --free-ports`를 두 번째 검사로 둡니다(`timeoutSeconds`는 기대 파일의 timeout보다 길게). `--free-ports`(NexaEmulator 0.3.2부터)는 빈 포트에 따로 띄우므로, 같은 설정을 화면이나 서비스로 띄워 둔 채로도 돕니다. 없으면 그때 종료 코드 6으로 실패합니다. 설비 폴더에서 `NexaEmulator.Console.exe emulator.yaml --init-agent`를 부르면 이 검사들(기대 시험 검사는 0.3.3부터)과 MCP 서버를 적은 `nexacoder.json`, 그리고 `AGENTS.md`를 만들어 줍니다.
 
 **프로그램 실행**: "만들고 실행해줘"라고 하면 에이전트가 빌드한 뒤 `run_command`로 실행하고 출력을 보여줍니다. NexaCoder는 이 PC에 무엇으로 빌드할 수 있는지(.NET SDK, Visual Studio의 MSBuild)를 모델에게 알려줍니다. .NET SDK 없이 Visual Studio만 있으면 `dotnet new`/`dotnet run` 대신 옛 형식 csproj(.NET Framework)를 만들어 MSBuild로 빌드하고 `bin\*.exe`를 실행하게 합니다. 입력을 받는 프로그램은 입력 파일로 실행하고(`app.exe < input.txt`), 창을 띄우는 프로그램은 실행하지 않고 이유를 알려줍니다.
 
