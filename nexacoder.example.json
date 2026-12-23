@@ -65,6 +65,8 @@
     "editStyle": "auto",            // how the rules ask for changes: "auto" (edit; replace_symbol for a whole member), "edit", "symbol" or "write" (small files whole)
     "nextStepHints": "auto",        // a line under tool results that says what usually comes next (build after edits, where to read after a
                                     // failed build or test): "auto" = with the small profile, "on" or "off"
+    "connectedCode": "auto",        // under a C# file the model reads: where else its properties are set, and which methods take the events it
+                                    // sends: "auto" = with the small profile, "on" or "off"
     "recipes": "auto",              // a few steps for common kinds of changes (bug, feature, rename, refactor, tests, build) before the request:
                                     // "auto" = with the small profile, "on" or "off". AGENTS.md can add its own ("## Recipe: name (words)")
     "similarExample": false,        // before a change, show the steps of a similar earlier request whose result passed a check (from the saved sessions)

@@ -21,7 +21,7 @@ namespace NexaCoder.Tools.CSharp
 
         public sealed record Hit(string File, Entry Entry, int Score);
 
-        readonly ConcurrentDictionary<string, (DateTime WriteTime, long Length, Entry[] Entries, string[] Names)> _files = new(PathUtil.Comparer);
+        readonly ConcurrentDictionary<string, (DateTime WriteTime, long Length, Entry[] Entries, string[] Names, CodeLinks Links)> _files = new(PathUtil.Comparer);
 
         public int FileCount => _files.Count;
 
@@ -30,6 +30,9 @@ namespace NexaCoder.Tools.CSharp
 
         /// <summary>The names in a file that start with a capital letter: the types it may use are among them.</summary>
         internal IReadOnlyList<string> Names(string file) => _files.TryGetValue(file, out var data) ? data.Names : Array.Empty<string>();
+
+        /// <summary>What a file sets in other objects and hands on to other code.</summary>
+        internal CodeLinks Links(string file) => _files.TryGetValue(file, out var data) ? data.Links : CodeLinks.None;
 
         public void Refresh(IReadOnlyList<string> files, long maxFileBytes, CancellationToken cancellationToken)
         {
@@ -52,13 +55,14 @@ namespace NexaCoder.Tools.CSharp
                 {
                     var text = TextFile.Read(file).Text;
                     var tree = CSharpStructure.Parse(text);
-                    var names = tree.GetRoot(cancellationToken).DescendantTokens().Where(t => t.IsKind(SyntaxKind.IdentifierToken)).Select(t => t.ValueText)
+                    var root = tree.GetRoot(cancellationToken);
+                    var names = root.DescendantTokens().Where(t => t.IsKind(SyntaxKind.IdentifierToken)).Select(t => t.ValueText)
                         .Where(n => n.Length > 0 && char.IsUpper(n[0])).Distinct().ToArray();
                     var entries = CSharpStructure.Collect(tree)
                         .Where(s => s.Kind != "namespace")
                         .Select(s => new Entry(s.Kind, s.Name, s.Container, s.Signature, s.StartLine, s.EndLine))
                         .ToArray();
-                    _files[file] = (info.LastWriteTimeUtc, info.Length, entries, names);
+                    _files[file] = (info.LastWriteTimeUtc, info.Length, entries, names, CodeLinks.Collect(root));
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {

@@ -22,6 +22,14 @@ namespace NexaCoder.Tools
         /// <summary>A file up to this long is shown whole the first time (not in the tracker yet): in parts it takes several calls to see it.</summary>
         const int ShortFileLines = 200;
 
+        /// <summary>A read does not wait longer than this for what the code is connected with; a large repository is indexed the first time.</summary>
+        static readonly TimeSpan ConnectedTimeLimit = TimeSpan.FromSeconds(5);
+
+        readonly SymbolIndex? _index;
+
+        /// <param name="index">For the connected code under a C# file (agent.connectedCode); null: none.</param>
+        public ReadTool(SymbolIndex? index = null) => _index = index;
+
         public string Name => "read";
 
         public string Description =>
@@ -144,7 +152,27 @@ namespace NexaCoder.Tools
                 sb.Append(SyntaxChecker.IsCSharp(full) && start == 1 ? ", or use outline to see the structure." : ".");
             }
 
-            return ToolResult.Ok(sb.ToString().TrimEnd());
+            var connected = SyntaxChecker.IsCSharp(full) ? await ConnectedAsync(context, full, text, start, end, cancellationToken) : null;
+            return ToolResult.Ok(sb.ToString().TrimEnd() + (connected is null ? "" : "\n\n" + connected));
+        }
+
+        async Task<string?> ConnectedAsync(ToolContext context, string full, string text, int first, int last, CancellationToken cancellationToken)
+        {
+            if (_index is not { } index || !ConnectedCode.IsOn(context.Config)) return null;
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            limit.CancelAfter(ConnectedTimeLimit);
+            try
+            {
+                return await Task.Run(() => ConnectedCode.Describe(index, context, full, text, first, last, limit.Token), limit.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                return null; // what was indexed so far is there for the next read
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or AggregateException)
+            {
+                return null; // a help only
+            }
         }
 
         static string ListDirectory(string directory, ToolContext context)

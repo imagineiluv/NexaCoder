@@ -444,6 +444,7 @@ namespace NexaCoder.Cli
                 ["nextStepHints"] = NexaCoder.Core.Agent.NextStep.IsOn(config),
                 ["recipes"] = Recipes.IsOn(config),
                 ["shortTools"] = ShortTools.IsOn(config),
+                ["connectedCode"] = NexaCoder.Tools.CSharp.ConnectedCode.IsOn(config),
                 ["requestMapChars"] = config.Agent.LocateNames ? config.Agent.RequestMapChars ?? ModelProfile.For(config).RequestMapChars : 0,
                 ["router"] = RouterOptions.IsOn(config),
                 ["subagents"] = config.Agent.Subagent.Enabled ? string.Join(", ", SubagentKind.Allowed(config).Select(k => k.Name)) +

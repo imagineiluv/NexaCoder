@@ -142,6 +142,42 @@ public class C
             Assert.Contains("others start at line 21", result.Output);
         }
 
+        /// <summary>A model read the class with the wrong value ten times and never asked who sets it.</summary>
+        [Fact]
+        public async Task Read_names_who_sets_the_properties_and_who_takes_the_events()
+        {
+            using var repo = new TempRepo();
+            repo.Write("src/Customer.cs", "public class Customer\n{\n    public string Id { get; }\n    public decimal Open { get; set; }\n    public int Note { get; private set; }\n    public int State { get; set; }\n}\n");
+            repo.Write("src/Ledger.cs", "public class Ledger\n{\n    Bus _bus;\n    void Move(string id)\n    {\n        _bus.Publish(new LevelChanged(id));\n        var kept = new Customer();\n    }\n}\npublic record LevelChanged(string Id);\n");
+            repo.Write("src/Reserver.cs", "public class Reserver\n{\n    public int State { get; set; }\n    public void OnLevel(LevelChanged changed) { }\n    void Take(Customer c)\n    {\n        c.Open -= 1;\n        c.State = 2;\n    }\n}\n");
+            repo.Write("src/Issuer.cs", "public class Issuer\n{\n    void Issue(Customer c)\n    {\n        c.Open = 5;\n        c.Open++;\n    }\n}\n");
+            repo.Write("tests/LedgerTests.cs", "public class LedgerTests\n{\n    void Sets(Customer c) { c.Open = 1; }\n    void OnLevel(LevelChanged changed) { }\n}\n");
+            var context = repo.Context();
+            var read = new ReadTool(new SymbolIndex());
+            async Task<string> Connected(string path, int? offset = null)
+            {
+                await read.Run(context, new { path }); // a second read shows only the lines asked for
+                var output = (await read.Run(context, new { path, offset })).Output;
+                int at = output.IndexOf("[connected code", StringComparison.Ordinal);
+                return at < 0 ? "" : output.Substring(output.IndexOf('\n', at) + 1);
+            }
+
+            Assert.Equal("", await Connected("src/Customer.cs"));
+            context.Config.Agent.ConnectedCode = "on";
+
+            // Not Id and Note, which only the class sets, nor State, which two types have.
+            Assert.Equal("- Open is set in Issuer.Issue (src/Issuer.cs:5), Reserver.Take (src/Reserver.cs:7)", await Connected("src/Customer.cs"));
+            Assert.Equal("- LevelChanged, sent here, goes to Reserver.OnLevel (src/Reserver.cs:4)", await Connected("src/Ledger.cs"));
+            Assert.Equal("- OnLevel gets its LevelChanged from Ledger.Move (src/Ledger.cs:6)", await Connected("src/Reserver.cs"));
+            Assert.Equal("", await Connected("src/Reserver.cs", offset: 5));
+            Assert.Equal("", await Connected("src/Issuer.cs"));
+            Assert.True(context.Stats["read.connected"] > 0);
+
+            context.Config.Agent.ConnectedCode = "auto";
+            context.Config.Llm.Model = "qwen3-8b";
+            Assert.NotEqual("", await Connected("src/Customer.cs"));
+        }
+
         const string Stock = "using System;\nusing System.Collections.Generic;\n\nnamespace Shop\n{\n    public sealed class Inventory\n    {\n        readonly Dictionary<string, int> _stock = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);\n\n" +
                              "        public int Count => _stock.Count;\n\n        public int StockOf(string product) => _stock.TryGetValue(product, out var stock) ? stock : 0;\n\n        /// <summary>Takes a quantity out of stock.</summary>\n" +
                              "        public void Remove(string product, int quantity)\n        {\n            _stock[product] = StockOf(product) - quantity;\n        }\n    }\n}\n";
