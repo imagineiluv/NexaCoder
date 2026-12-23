@@ -83,6 +83,43 @@ namespace NexaCoder.Tools.CSharp
             return found;
         }
 
+        static readonly Regex ProjectPath = new(@"""(?<path>[^""\r\n<>|*?]+\.csproj)""", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+        const int MaxReferenced = 20;
+
+        /// <summary>
+        /// The folders of projects outside the opened folder that its solutions and projects refer to ("..\Common\Common.csproj"),
+        /// and those that these refer to: a class of the program can be there.
+        /// </summary>
+        public static List<string> Referenced(ToolContext context, CancellationToken cancellationToken)
+        {
+            var found = new List<string>();
+            var left = new Queue<string>(context.Walker.EnumerateFiles(context.Root).Where(f => Path.GetExtension(f).ToLowerInvariant() is ".sln" or ".csproj").Take(500));
+            var seen = new HashSet<string>(left, PathUtil.Comparer);
+            while (left.Count > 0 && found.Count < MaxReferenced)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var file = left.Dequeue();
+                try
+                {
+                    foreach (Match m in ProjectPath.Matches(File.ReadAllText(file)))
+                    {
+                        var path = PathUtil.Normalize(Path.Combine(Path.GetDirectoryName(file)!, m.Groups["path"].Value.Replace('/', Path.DirectorySeparatorChar)));
+                        if (PathUtil.IsUnder(context.Root, path) || !seen.Add(path) || !File.Exists(path)) continue;
+                        var folder = Path.GetDirectoryName(path)!;
+                        if (PathUtil.IsUnder(folder, context.Root)) continue; // it is around the opened folder
+                        left.Enqueue(path);
+                        if (!found.Any(f => PathUtil.IsUnder(f, folder))) found.Add(folder);
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+                {
+                    // A path with a variable such as $(SolutionDir), or a file that cannot be read.
+                }
+            }
+
+            return found;
+        }
+
         /// <summary>Whether a folder outside the opened one can be read without asking the user.</summary>
         public static bool MayRead(ToolContext context, string folder) =>
             new[] { "external_directory", "read" }.All(action => context.Permissions.Evaluate(action, PathUtil.ToSlash(folder)) switch
