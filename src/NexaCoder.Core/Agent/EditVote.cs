@@ -1,0 +1,210 @@
+﻿using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+using NexaCoder.Core.Agent.Goals;
+using NexaCoder.Core.Config;
+using NexaCoder.Core.Files;
+using NexaCoder.Core.Llm;
+using NexaCoder.Core.Text;
+using NexaCoder.Core.Tools;
+
+namespace NexaCoder.Core.Agent
+{
+    /// <summary>
+    /// Where the first change for a bug goes, by majority (agent.editVotes). A small model that is asked the same thing again
+    /// names the right place more often than any other, and the wrong places differ from one answer to the next: 6 of 10 single
+    /// answers were right, and 9 of 10 choices out of five. Other wording of the rules changed nothing. After a wrong first
+    /// change the build and the tests that exist still pass, so nothing else brings the model back. Agentless and
+    /// self-consistency decide in the same way.
+    /// </summary>
+    public sealed class EditVote
+    {
+        const int Most = 9;
+
+        /// <summary>From this share of common lines on, two answers change the same place.</summary>
+        const double SamePlace = 0.5;
+
+        static readonly HashSet<string> EditTools = new(StringComparer.Ordinal) { "edit", "write", "replace_symbol" };
+
+        readonly ToolRegistry _tools;
+        readonly ToolContext _context;
+        readonly int _answers;
+
+        EditVote(ToolRegistry tools, ToolContext context, int answers)
+        {
+            _tools = tools;
+            _context = context;
+            _answers = answers;
+        }
+
+        /// <summary>The vote on the first change of code is still to come.</summary>
+        public bool Open { get; private set; } = true;
+
+        /// <param name="request">A request for a change; null when it is none.</param>
+        /// <returns>Null when there is nothing to vote on.</returns>
+        internal static EditVote? For(string? request, NexaConfig config, ToolRegistry tools, ToolContext context)
+        {
+            int answers = Answers(config);
+            return answers > 1 && request is not null && Recipes.KindOf(request) == Recipes.Bug ? new EditVote(tools, context, answers) : null;
+        }
+
+        /// <summary>How many answers the configuration asks for; 1: no vote.</summary>
+        public static int Answers(NexaConfig config) =>
+            Compat.Clamp(config.Agent.EditVotes ?? (ModelProfile.For(config) == ModelProfile.Small ? 5 : 1), 1, Most);
+
+        sealed class Answer
+        {
+            public Answer(ChatResponse response, bool edits, Place? place)
+            {
+                Response = response;
+                Edits = edits;
+                Where = place;
+            }
+
+            public ChatResponse Response { get; }
+            public bool Edits { get; }
+
+            /// <summary>Null when there is no edit, or one that would fail or change nothing.</summary>
+            public Place? Where { get; }
+        }
+
+        internal sealed class Place
+        {
+            public Place(string path, HashSet<int> lines)
+            {
+                Path = path;
+                Lines = lines;
+            }
+
+            public string Path { get; }
+
+            /// <summary>The changed lines, by their numbers before the change.</summary>
+            public HashSet<int> Lines { get; }
+
+            public double Like(Place other) =>
+                PathUtil.Comparer.Equals(Path, other.Path) ? (double)Lines.Count(other.Lines.Contains) / Lines.Union(other.Lines).Count() : 0;
+        }
+
+        /// <summary>The answer to go on with: the given one, unless more of the others want to change another place.</summary>
+        /// <param name="ask">Asks the model the same once more.</param>
+        public async Task<ChatResponse> ChooseAsync(ChatResponse first, Func<Task<ChatResponse>> ask, IAgentObserver observer, CancellationToken cancellationToken)
+        {
+            var call = EditCall(first);
+            if (call is null) return first;
+            if (PathOf(call) is { } target && (BugReproduction.IsTestFile(_context.Display(target)) || !File.Exists(target))) return first; // a test or a new file: the change of the code comes later
+            Open = false;
+            observer.OnNotice($"Asking up to {_answers} times where the first change belongs (agent.editVotes).");
+            var answers = new List<Answer> { await JudgeAsync(first, cancellationToken).ConfigureAwait(false) };
+            while (answers.Count < _answers && !Settled(answers))
+            {
+                try
+                {
+                    answers.Add(await JudgeAsync(await ask().ConfigureAwait(false), cancellationToken).ConfigureAwait(false));
+                }
+                catch (LlmException)
+                {
+                    break; // decide with those that came
+                }
+            }
+
+            _context.Stats.Count(AgentStats.EditVoted);
+            var chosen = Best(answers, out int agree);
+            if (chosen.Where is { } place) observer.OnNotice($"{agree} of {answers.Count} answers change {_context.Display(place.Path)}:{place.Lines.Min()}.");
+            else if (!chosen.Edits) observer.OnNotice("Most answers look at more code first.");
+            if (!ReferenceEquals(chosen.Response, first)) _context.Stats.Count(AgentStats.EditVotedOther);
+            return chosen.Response;
+        }
+
+        /// <summary>More than half of all the answers there can be agree already.</summary>
+        bool Settled(List<Answer> answers) =>
+            answers.Any(a => a.Where is not null && Agreeing(a, answers) * 2 > _answers) || answers.Count(Looks) * 2 > _answers;
+
+        static bool Looks(Answer answer) => !answer.Edits && answer.Response.ToolCalls.Count > 0;
+
+        static int Agreeing(Answer answer, List<Answer> answers) => answers.Count(o => o.Where is not null && answer.Where!.Like(o.Where) >= SamePlace);
+
+        static Answer Best(List<Answer> answers, out int agree)
+        {
+            agree = 0;
+            if (answers.Count(Looks) * 2 > answers.Count) return answers.First(Looks);
+
+            // The one that has most in common with the others; the first of equals.
+            var best = answers.Where(a => a.Where is not null)
+                .OrderByDescending(a => answers.Where(o => o.Where is not null).Sum(o => a.Where!.Like(o.Where!))).FirstOrDefault();
+            if (best is null) return answers[0];
+            agree = Agreeing(best, answers);
+            return best;
+        }
+
+        ToolCall? EditCall(ChatResponse response) => response.ToolCalls.FirstOrDefault(c => EditTools.Contains(_tools.Find(c.Name)?.Name ?? ""));
+
+        string? PathOf(ToolCall call)
+        {
+            try
+            {
+                return Arguments(call).GetString("path") is { Length: > 0 } path ? _context.ResolvePath(path) : null;
+            }
+            catch (Exception ex) when (ex is JsonException or ArgumentException or IOException or NotSupportedException)
+            {
+                return null;
+            }
+        }
+
+        ToolArgs Arguments(ToolCall call) =>
+            new(CodingAgent.ParseArguments((_context.Config.Agent.FixToolCalls ? ToolCallFixer.Fix(call, _tools).Call : call).Arguments));
+
+        async Task<Answer> JudgeAsync(ChatResponse response, CancellationToken cancellationToken)
+        {
+            if (EditCall(response) is not { } call) return new Answer(response, edits: false, null);
+            var previews = new List<ChangePreview>();
+            try
+            {
+                await _tools.Find(call.Name)!.ExecuteAsync(Arguments(call), _context.ForPreview(previews), cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is JsonException or ToolArgException or ArgumentException or IOException or UnauthorizedAccessException or NotSupportedException)
+            {
+                // The call would fail: no vote.
+            }
+
+            var change = previews.FirstOrDefault();
+            if (change is null || change.Before.Length == 0 || BugReproduction.IsTestFile(_context.Display(change.Path))) return new Answer(response, edits: true, null);
+            var lines = ChangedLines(change.Before, change.After);
+            return new Answer(response, edits: true, lines.Count == 0 ? null : new Place(change.Path, lines));
+        }
+
+        static readonly Regex Hunk = new(@"^@@ -(\d+),(\d+) ", RegexOptions.CultureInvariant | RegexOptions.Multiline);
+        static readonly Regex Aside = new(@"^(?:|//.*|[{}]+;?|using [\w.= ]+;)$", RegexOptions.CultureInvariant);
+
+        /// <summary>The numbers of the lines that a change touches, without layout, comments, braces and using directives.</summary>
+        internal static HashSet<int> ChangedLines(string before, string after)
+        {
+            var numbers = new List<int>();
+            var old = new List<string>();
+            var all = TextFile.SplitLines(before);
+            for (int i = 0; i < all.Count; i++)
+            {
+                var line = all[i].Trim();
+                if (Aside.IsMatch(line)) continue;
+                old.Add(line);
+                numbers.Add(i + 1);
+            }
+
+            var now = TextFile.SplitLines(after).Select(l => l.Trim()).Where(l => !Aside.IsMatch(l));
+            var diff = LineDiff.Unified(string.Join("\n", old), string.Join("\n", now), "", context: 0, maxLines: int.MaxValue);
+            var changed = new HashSet<int>();
+            foreach (Match hunk in Hunk.Matches(diff.Text))
+            {
+                int start = int.Parse(hunk.Groups[1].Value), count = Math.Max(1, int.Parse(hunk.Groups[2].Value)); // only added: the line it comes before
+                for (int i = start; i < start + count; i++) if (numbers.Count > 0) changed.Add(numbers[Math.Min(i, numbers.Count) - 1]);
+            }
+
+            return changed;
+        }
+    }
+}

@@ -445,6 +445,7 @@ namespace NexaCoder.Cli
                 ["recipes"] = Recipes.IsOn(config),
                 ["shortTools"] = ShortTools.IsOn(config),
                 ["connectedCode"] = NexaCoder.Tools.CSharp.ConnectedCode.IsOn(config),
+                ["editVotes"] = EditVote.Answers(config),
                 ["requestMapChars"] = config.Agent.LocateNames ? config.Agent.RequestMapChars ?? ModelProfile.For(config).RequestMapChars : 0,
                 ["router"] = RouterOptions.IsOn(config),
                 ["subagents"] = config.Agent.Subagent.Enabled ? string.Join(", ", SubagentKind.Allowed(config).Select(k => k.Name)) +

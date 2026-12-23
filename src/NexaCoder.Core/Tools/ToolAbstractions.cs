@@ -153,6 +153,9 @@ namespace NexaCoder.Core.Tools
             schema["required"] is JsonArray a ? a.Select(n => n?.ToString() ?? "").Where(s => s.Length > 0).ToList() : new List<string>();
     }
 
+    /// <param name="Before">Empty for a new file.</param>
+    public sealed record ChangePreview(string Path, string Before, string After);
+
     /// <summary>Everything a tool needs: repository root, limits, permissions and file state.</summary>
     public sealed class ToolContext
     {
@@ -174,6 +177,15 @@ namespace NexaCoder.Core.Tools
         public OtherFolders Others { get; init; } = new();
 
         public ToolLimits Limits => Config.Limits;
+
+        /// <summary>Set: the edit tools only add here what they would write. Nothing is written, asked about or counted.</summary>
+        public List<ChangePreview>? Previews { get; init; }
+
+        public ToolContext ForPreview(List<ChangePreview> previews) => new()
+        {
+            Root = Root, Config = Config, Permissions = Permissions, Tracker = Tracker, Backups = Backups, Walker = Walker,
+            Verification = Verification, Others = Others, Previews = previews,
+        };
 
         readonly HashSet<string> _handedOver = new(PathUtil.Comparer);
 

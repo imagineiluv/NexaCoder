@@ -385,8 +385,26 @@ namespace NexaCoder.Core.Agent
             var stuck = new StuckDetector();
             var budget = new StepBudget(maxSteps, ChangeRequest(input) is { } asked && Subagents.Architect.Fits(asked),
                 stopsSearch: ModelProfile.For(Config) == ModelProfile.Small && OfferedTools().Any(t => t.Name is "edit" or "write" or "replace_symbol"));
+            var requoted = new HashSet<string>(StringComparer.Ordinal);
+
+            // The conversation keeps these calls as they were meant, so the model sees how the quotes have to be written.
+            void Requote(ChatResponse from)
+            {
+                if (!Config.Agent.FixToolCalls || from.ToolCalls.Count == 0) return;
+                var calls = from.ToolCalls.ToList();
+                for (int i = 0; i < calls.Count; i++)
+                {
+                    if (ToolCallFixer.EscapeQuotes(calls[i], _tools) is not { } escaped) continue;
+                    calls[i] = escaped;
+                    requoted.Add(escaped.Id);
+                }
+
+                from.ToolCalls = calls;
+            }
+
             bool Changed() => _context.Backups.Changes.Any(c => c.Turn == _context.Backups.CurrentTurn);
             var next = NextStep.IsOn(Config) ? new NextStep(_context) : null;
+            var vote = _childSteps is null ? EditVote.For(ChangeRequest(input), Config, _tools, _context) : null;
             var worse = Config.Agent.RevertWorseEdits && Session.Mode == AgentMode.Build ? new WorseEdits(_context) : null;
             int blockedRepeats = 0;
             int nudges = 0;
@@ -434,6 +452,19 @@ namespace NexaCoder.Core.Agent
                     bool less = thinkLess || (adaptive && step > 1 && !wentWrong && Session.History[Session.History.Count - 1].Role == Roles.Tool);
                     thinkLess = false;
                     response = await CompleteWithRetryAsync(system, tools, fixedTokens, maxTokens, observer, cancellationToken, required, less, onlyTool);
+                    Requote(response);
+                    if (vote is { Open: true } && response.ToolCalls.Count > 0 && !_context.Backups.Changes.Any(c => c.Turn == _context.Backups.CurrentTurn && !Goals.BugReproduction.IsTestFile(_context.Display(c.Target))))
+                    {
+                        var quiet = new UsageObserver(observer);
+                        var voted = await vote.ChooseAsync(response, async () =>
+                        {
+                            var other = await CompleteWithRetryAsync(system, tools, fixedTokens, maxTokens, quiet, cancellationToken, required, less, onlyTool, varied: true);
+                            Requote(other);
+                            return other;
+                        }, observer, cancellationToken);
+                        if (!ReferenceEquals(voted, response) && voted.Content.Length > 0) observer.OnTextDelta(voted.Content);
+                        response = voted;
+                    }
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
@@ -466,21 +497,6 @@ namespace NexaCoder.Core.Agent
                 {
                     observer.OnNotice("LLM error: " + ex.Message);
                     return new AgentRunResult(ex.Message, step, AgentStopReason.Error) { Refused = ex.IsRefusal };
-                }
-
-                // The conversation keeps these calls as they were meant, so the model sees how the quotes have to be written.
-                var requoted = new HashSet<int>();
-                if (Config.Agent.FixToolCalls && response.ToolCalls.Count > 0)
-                {
-                    var toolCalls = response.ToolCalls.ToList();
-                    for (int i = 0; i < toolCalls.Count; i++)
-                    {
-                        if (ToolCallFixer.EscapeQuotes(toolCalls[i], _tools) is not { } escaped) continue;
-                        toolCalls[i] = escaped;
-                        requoted.Add(i);
-                    }
-
-                    if (requoted.Count > 0) response.ToolCalls = toolCalls;
                 }
 
                 var reply = ChatMessage.Assistant(response.Content, response.ToolCalls, response.Reasoning, response.ToolCallsFromText, response.RawContent);
@@ -678,7 +694,7 @@ namespace NexaCoder.Core.Agent
                     }
 
                     if (response.ToolCallsFromText) Stats.Count(AgentStats.CallsFromText);
-                    if (requoted.Contains(i)) Stats.Count(AgentStats.CallsQuotesFixed);
+                    if (requoted.Contains(asSent.Id)) Stats.Count(AgentStats.CallsQuotesFixed);
                     if (fix is not null)
                     {
                         if (fix.NameFixed) Stats.Count(AgentStats.CallsNameFixed);
@@ -760,7 +776,7 @@ namespace NexaCoder.Core.Agent
                         : called is not null ? Widen(called, "called " + called.Name, observer) : "";
                     if (widened.Length > 0) result = result with { Output = result.Output + widened };
                     if (fix is { Notes: { Count: > 0 } }) result = result with { Output = result.Output + "\n\n[note] " + string.Join(" ", fix.Notes) };
-                    if (requoted.Contains(i)) result = result with { Output = result.Output + "\n\n[note] Some quotes in the arguments were not escaped; they were read as part of the text. Write a quote inside a JSON string as \\\"." };
+                    if (requoted.Contains(asSent.Id)) result = result with { Output = result.Output + "\n\n[note] Some quotes in the arguments were not escaped; they were read as part of the text. Write a quote inside a JSON string as \\\"." };
                     var hint = next?.After(toolName, PathArgument(call), result);
                     if (OutcomeTools.Contains(toolName) && worse?.AfterCheck() is { } reverted)
                     {
@@ -858,6 +874,18 @@ namespace NexaCoder.Core.Agent
             }
 
             public override void OnNotice(string message) => _observer.OnToolProgress(_call, message);
+        }
+
+        /// <summary>For an answer that may not be used: the user sees what it cost and what went wrong, not its text.</summary>
+        sealed class UsageObserver : NullAgentObserver
+        {
+            readonly IAgentObserver _inner;
+
+            public UsageObserver(IAgentObserver inner) => _inner = inner;
+
+            public override void OnUsage(TokenUsage usage) => _inner.OnUsage(usage);
+
+            public override void OnNotice(string message) => _inner.OnNotice(message);
         }
 
         /// <summary>Passes on what tools that run at the same time report, one at a time.</summary>
@@ -1156,7 +1184,7 @@ namespace NexaCoder.Core.Agent
             if (added.Length > 0) messages[messages.Count - 1] = ChatMessage.Tool(last.ToolCallId ?? "", last.ToolName ?? "", (last.Content ?? "") + added);
         }
 
-        async Task<ChatResponse> CompleteWithRetryAsync(string system, IReadOnlyList<ToolDefinition> tools, int fixedTokens, int? maxTokens, IAgentObserver observer, CancellationToken cancellationToken, bool requireTool = false, bool thinkLess = false, string? requiredToolName = null)
+        async Task<ChatResponse> CompleteWithRetryAsync(string system, IReadOnlyList<ToolDefinition> tools, int fixedTokens, int? maxTokens, IAgentObserver observer, CancellationToken cancellationToken, bool requireTool = false, bool thinkLess = false, string? requiredToolName = null, bool varied = false)
         {
             int[] delays = new int[] { 2, 5 };
             for (int attempt = 0; ; attempt++)
@@ -1167,7 +1195,7 @@ namespace NexaCoder.Core.Agent
                 int estimated = fixedTokens + TokenEstimator.Estimate(Session.History);
                 try
                 {
-                    var response = await _llm.CompleteAsync(new ChatRequest { Messages = messages, Tools = tools, KnownToolNames = _tools.KnownNames, MaxTokens = maxTokens, RequireTool = requireTool, RequiredToolName = requiredToolName, ThinkLess = thinkLess }, observer, cancellationToken);
+                    var response = await _llm.CompleteAsync(new ChatRequest { Messages = messages, Tools = tools, KnownToolNames = _tools.KnownNames, MaxTokens = maxTokens, RequireTool = requireTool, RequiredToolName = requiredToolName, ThinkLess = thinkLess, Varied = varied }, observer, cancellationToken);
                     if (response.Usage is { PromptTokens: > 0 } usage)
                     {
                         Session.AddUsage(usage);

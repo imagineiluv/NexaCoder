@@ -19,6 +19,10 @@ namespace NexaCoder.Core.Tools
         /// <summary>Refused: the file would be as it is.</summary>
         public const string EditUnchanged = "edit.unchanged";
 
+        /// <summary>The place of the first change for a bug was put to the vote; and another answer than the first was taken.</summary>
+        public const string EditVoted = "edit.voted";
+        public const string EditVotedOther = "edit.votedOther";
+
         /// <summary>Made, but only comments or layout of a C# file changed; the model was told so.</summary>
         public const string EditOnlyComments = "edit.onlyComments";
 

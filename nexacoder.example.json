@@ -65,6 +65,8 @@
     "editStyle": "auto",            // how the rules ask for changes: "auto" (edit; replace_symbol for a whole member), "edit", "symbol" or "write" (small files whole)
     "nextStepHints": "auto",        // a line under tool results that says what usually comes next (build after edits, where to read after a
                                     // failed build or test): "auto" = with the small profile, "on" or "off"
+    "editVotes": 5,                 // how many times to ask where the first change for a bug belongs; the place most answers agree on is taken.
+                                    // Leave it out: 5 with the small profile, else 1 (no vote)
     "connectedCode": "auto",        // under a C# file the model reads: where else its properties are set, and which methods take the events it
                                     // sends: "auto" = with the small profile, "on" or "off"
     "recipes": "auto",              // a few steps for common kinds of changes (bug, feature, rename, refactor, tests, build) before the request:

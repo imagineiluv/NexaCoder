@@ -445,6 +445,12 @@ namespace NexaCoder.Core.Config
         public string NextStepHints { get; set; } = "auto";
 
         /// <summary>
+        /// How many times the model is asked where the first change for a bug belongs; the place most answers agree on is taken.
+        /// 1: as it comes. Not set: 5 with the small profile, else 1. At most 9; it stops as soon as more than half agree.
+        /// </summary>
+        public int? EditVotes { get; set; }
+
+        /// <summary>
         /// Under a C# file the model reads: where else its properties are set, and which methods take the events it sends.
         /// "auto": with the small profile. "on", "off".
         /// </summary>

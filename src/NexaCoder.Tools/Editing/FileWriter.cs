@@ -47,6 +47,12 @@ namespace NexaCoder.Tools.Editing
                 }
             }
 
+            if (context.Previews is { } previews)
+            {
+                previews.Add(new ChangePreview(fullPath, original.Text, updated));
+                return ToolResult.Ok("");
+            }
+
             // Where the model's own change is, for the snippet; directives added above it only move it down.
             var own = LineDiff.Unified(original.Text, updated, display);
             int ownLines = TextFile.SplitLines(updated).Count;
@@ -90,6 +96,12 @@ namespace NexaCoder.Tools.Editing
                 {
                     return Broken(context, $"{display} was not created: the content has C# syntax errors", errors, content);
                 }
+            }
+
+            if (context.Previews is { } previews)
+            {
+                previews.Add(new ChangePreview(fullPath, "", content));
+                return ToolResult.Ok("");
             }
 
             var usings = (IReadOnlyList<string>)Array.Empty<string>();
