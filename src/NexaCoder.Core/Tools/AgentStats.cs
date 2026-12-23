@@ -64,6 +64,9 @@ namespace NexaCoder.Core.Tools
         /// <summary>The request named code that was found and pointed out to the model.</summary>
         public const string RequestLocated = "request.located";
 
+        /// <summary>The two projects a request compares went with it, compared by NexaCoder.</summary>
+        public const string RequestCompared = "request.compared";
+
         /// <summary>A failing test showed the bug of a goal before the fix, and became one of its checks.</summary>
         public const string GoalReproduced = "goal.reproduced";
 

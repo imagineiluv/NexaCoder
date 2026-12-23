@@ -37,7 +37,17 @@ namespace NexaCoder.Core.Tools.Routing
         static readonly Regex Webs = new(@"https?://|검색해|최신|문서\s*찾|\b(?:search the web|web search|latest|look up)\b", Options);
         static readonly Regex Notes = new(@"위키|기억해|\b(?:wiki|remember)\b", Options);
         static readonly Regex Questions = new(
-            @"[?？]|어디|왜|무엇|어떻게|설명|알려|요약|보여|찾아|\b(?:where|why|what|which|who|how|explain|describe|show|find|list|summari[sz]e)\b", Options);
+            @"[?？]|(?:프로젝트|솔루션|폴더)[를을의]?\s*(?:서로\s*)?(?:비교|차이)|\bcompare\b.{0,60}\b(?:projects?|solutions?|folders?)\b|어디|왜|무엇|어떻게|설명|알려|요약|보여|찾아|\b(?:where|why|what|which|who|how|explain|describe|show|find|list|summari[sz]e)\b", Options);
+
+        // Of two things that can be named, not "비교 연산자" or "compare strings ignoring case".
+        static readonly Regex Comparison = new(
+            @"비교|차이|다른\s*(?:점|부분|게|것)|달라|다릅|다른지|빠진|누락|\b(?:compar(?:e|es|ed|ing|ison)|differ(?:s|ent|ence|ences)?|diff|versus|vs|missing)\b", Options);
+
+        /// <summary>
+        /// Whether a request may ask for a comparison. The word alone does not say of what: use it only for a request that names
+        /// two projects or folders.
+        /// </summary>
+        public static bool IsComparison(string request) => Comparison.IsMatch(request);
 
         /// <summary>The groups a kind of request usually gets; null for a name that is no kind.</summary>
         public static IReadOnlyList<string>? GroupsOf(string kind) => kind.ToLowerInvariant() switch

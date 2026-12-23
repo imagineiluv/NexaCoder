@@ -744,6 +744,11 @@ namespace NexaCoder.Tools
                 if (string.Equals(Path.GetFileName(file), name, StringComparison.OrdinalIgnoreCase)) matches.Add(context.Display(file));
             }
 
+            foreach (var folder in context.Others.List.Where(f => matches.Count == 0 && RequestFolders.MayRead(context, f)))
+            {
+                matches.AddRange(context.Walker.EnumerateFiles(folder).Take(50_000).Where(f => Path.GetFileName(f).Equals(name, StringComparison.OrdinalIgnoreCase)).Take(5).Select(context.Display));
+            }
+
             return matches.Count == 0
                 ? $" No file of the repository {PathUtil.ToSlash(context.Root)} has this name; one in another folder needs its full path."
                 : " Did you mean: " + string.Join(", ", matches) + "?";

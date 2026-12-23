@@ -122,7 +122,8 @@ namespace NexaCoder.Tools.CSharp
 
             var files = inside.Value.Concat(outside.SelectMany(f => _context.Walker.EnumerateFiles(f).Take(20_000))).Distinct(PathUtil.Comparer).ToList();
             _index.Refresh(files.Where(SyntaxChecker.IsCSharp).ToList(), _context.Limits.MaxFileBytes, cancellationToken);
-            var places = new Places(root, outside, files);
+            var places = new ProjectPlaces(root, outside, files);
+            var namedInAnswer = places.NamedIn(answer);
             var lines = new List<string>();
             var names = new List<string>();
             foreach (var claim in claims)
@@ -142,6 +143,9 @@ namespace NexaCoder.Tools.CSharp
 
                 var where = folder is null ? files : places.FilesOf(folder);
                 var found = Look(claim.Name, where, anyMember: folder is null).Where(h => !changed.Contains(h.File, PathUtil.Comparer)).ToList();
+
+                // "MyApp has no Order, MyApp.Core has it": MyApp is the folder around both then, and the answer is right.
+                if (folder is not null) found.RemoveAll(h => places.Of(h.File) is var own && own.Length > folder.Length && namedInAnswer.Contains(own, PathUtil.Comparer));
                 if (found.Count == 0 || (folder is null && SaysWhere(answer, claim.Name, found.Select(h => h.File), places))) continue;
                 if (names.Contains(claim.Name + folder)) continue;
                 names.Add(claim.Name + folder);
@@ -174,7 +178,7 @@ namespace NexaCoder.Tools.CSharp
         static bool IsFile(string name) => name.IndexOfAny(new[] { '/', '\\' }) >= 0 || RequestLocator.IsSourceFile(name);
 
         /// <summary>Another sentence of the answer tells where the name is: "not in the opened folder" was meant.</summary>
-        static bool SaysWhere(string answer, string name, IEnumerable<string> found, Places places)
+        static bool SaysWhere(string answer, string name, IEnumerable<string> found, ProjectPlaces places)
         {
             var known = found.SelectMany(f => new[] { Path.GetFileName(f), places.NameOf(places.Of(f)) }).Where(n => n.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             return Sentences(answer).Where(s => !Missing.Any(m => m.IsMatch(s)))
@@ -306,76 +310,5 @@ namespace NexaCoder.Tools.CSharp
         /// <summary>"ShopB 프로젝트", "ShopB (new)" and "In ShopB" are about ShopB.</summary>
         static string PlaceOfHeader(string cell) =>
             Regex.Match(cell, @"(?<!\S)(?!in\b)[A-Za-z0-9_./\\\-]*[A-Za-z0-9_]", Options, MatchLimit) is { Success: true } m ? m.Value : cell;
-
-        /// <summary>The projects and folders an answer can name.</summary>
-        sealed class Places
-        {
-            readonly Dictionary<string, string> _projects = new(StringComparer.OrdinalIgnoreCase);
-            readonly Dictionary<string, string?> _folders = new(StringComparer.OrdinalIgnoreCase);
-            readonly List<string> _files;
-            readonly string _root;
-
-            public Places(string root, IReadOnlyList<string> outside, List<string> files)
-            {
-                _root = root;
-                _files = files;
-                var projects = files.Where(f => f.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase)).ToList();
-                foreach (var p in projects) AddProject(Path.GetFileNameWithoutExtension(p), Path.GetDirectoryName(p)!);
-                foreach (var p in projects) AddProject(Path.GetFileName(Path.GetDirectoryName(p)!), Path.GetDirectoryName(p)!);
-                foreach (var f in outside.Append(root)) AddProject(Path.GetFileName(f), f);
-                foreach (var folder in files.Select(f => Path.GetDirectoryName(f)!).Distinct(PathUtil.Comparer))
-                {
-                    var name = Path.GetFileName(folder);
-                    _folders[name] = _folders.ContainsKey(name) ? null : folder; // two of that name: not known which is meant
-                }
-            }
-
-            void AddProject(string name, string folder)
-            {
-                if (name.Length > 0 && !_projects.ContainsKey(name)) _projects[name] = folder;
-            }
-
-            public string? Find(string place)
-            {
-                if (_projects.TryGetValue(place, out var project)) return project;
-                if (_folders.TryGetValue(place, out var folder)) return folder;
-                if (place.IndexOfAny(new[] { '/', '\\' }) < 0 || place.IndexOfAny(Path.GetInvalidPathChars()) >= 0) return null;
-                try
-                {
-                    var full = PathUtil.Normalize(Path.Combine(_root, place));
-                    return _files.Any(f => PathUtil.IsUnder(full, f)) ? full : null;
-                }
-                catch (Exception ex) when (ex is ArgumentException or NotSupportedException or IOException)
-                {
-                    return null;
-                }
-            }
-
-            /// <summary>Of two projects that are compared, the one that <paramref name="place"/> is not.</summary>
-            public string? Other(string place, string request, string answer)
-            {
-                if (Find(place) is not { } here) return null;
-                foreach (var text in new[] { request, answer })
-                {
-                    var named = _projects.Where(p => HasWord(text, p.Key)).Select(p => p.Value).Distinct(PathUtil.Comparer).ToList();
-                    if (named.Count == 1 && !PathUtil.IsUnder(_root, named[0])) named.Add(_root);
-                    if (named.Count == 2 && named.Contains(here, PathUtil.Comparer)) return named.First(n => !n.Equals(here, PathUtil.Comparison));
-                }
-
-                return null;
-            }
-
-            /// <summary>The files of a folder, without those of a project further down: "App" does not mean "App/Tests".</summary>
-            public List<string> FilesOf(string folder)
-            {
-                var deeper = _projects.Values.Where(p => p.Length > folder.Length && PathUtil.IsUnder(folder, p)).Distinct(PathUtil.Comparer).ToList();
-                return _files.Where(f => PathUtil.IsUnder(folder, f) && !deeper.Any(d => PathUtil.IsUnder(d, f))).ToList();
-            }
-
-            /// <summary>The innermost project folder of a file, or the opened folder.</summary>
-            public string Of(string file) => _projects.Values.Where(p => PathUtil.IsUnder(p, file)).OrderByDescending(p => p.Length).FirstOrDefault() ?? _root;
-
-            public string NameOf(string folder) => _projects.FirstOrDefault(p => p.Value.Equals(folder, PathUtil.Comparison)).Key ?? Path.GetFileName(folder);
-        }
     }
 }

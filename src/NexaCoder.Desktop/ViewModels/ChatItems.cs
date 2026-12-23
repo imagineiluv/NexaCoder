@@ -330,7 +330,7 @@ namespace NexaCoder.Desktop.ViewModels
         public static string IconFor(string name) => ToolRegistry.CanonicalName(name) switch
         {
             "read" or "outline" => "→",
-            "glob" or "grep" or "find_symbol" or "find_references" => "✱",
+            "glob" or "grep" or "find_symbol" or "find_references" or "compare_projects" => "✱",
             "edit" or "write" or "replace_symbol" or "rename_symbol" => "←",
             "run_command" => "$",
             "build" or "test" => "⚙",
