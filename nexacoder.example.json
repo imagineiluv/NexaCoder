@@ -54,7 +54,7 @@
   },
   "agent": {
     "maxSteps": 40,                 // model calls per task before stopping
-    "syntaxCheck": "warn",          // after C# edits: "warn" (report new errors), "reject" (refuse the edit) or "off"
+    "syntaxCheck": "reject",        // C# edits that add syntax errors: "reject" (refuse the edit), "warn" (make it and report them) or "off"
     "profile": "auto",              // "small": short rules with an example and fewer tools (no outline, remember, changes), "full", or "auto":
                                     // small when the model's name says 14B or less ("qwen3-8b"), else full
     "thinking": "always",           // "adaptive": let the model think on the first step of a request and after an error, not on every step

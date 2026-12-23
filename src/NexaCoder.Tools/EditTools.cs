@@ -68,6 +68,13 @@ namespace NexaCoder.Tools
             var detail = match.Strategy == "exact" ? null : $"matched by {match.Strategy}";
             if (match.ChosenLine is int chosen) detail = (detail is null ? "" : detail + ", ") + $"the occurrence at line {chosen}";
             if (match.Spans.Count > 1) detail = (detail is null ? "" : detail + ", ") + $"{match.Spans.Count} occurrences";
+            if (SyntaxChecker.IsCSharp(full) && !string.Equals(context.Config.Agent.SyntaxCheck?.Trim(), "off", StringComparison.OrdinalIgnoreCase) &&
+                SyntaxChecker.NewErrors(file.Text, updated).Count > 0 && EditMatcher.WithoutRepeatedLines(file.Text, match, t => SyntaxChecker.NewErrors(file.Text, t).Count == 0) is { } once)
+            {
+                updated = once;
+                detail = (detail is null ? "" : detail + ", ") + "lines of new_string that stand next to old_string in the file already were not repeated";
+            }
+
             return await FileWriter.ApplyChangeAsync(context, full, file, updated, detail, cancellationToken, _semantic);
         }
     }

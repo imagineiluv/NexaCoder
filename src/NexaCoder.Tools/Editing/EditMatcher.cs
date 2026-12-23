@@ -101,6 +101,52 @@ namespace NexaCoder.Tools.Editing
             return sb.ToString();
         }
 
+        /// <summary>
+        /// Small models often write the lines that follow old_string (or stand before it) once more into new_string, mostly a
+        /// closing brace. The text without them, when they are there and <paramref name="valid"/> holds for it; else null.
+        /// </summary>
+        public static string? WithoutRepeatedLines(string content, EditMatch match, Func<string, bool> valid)
+        {
+            if (match.Spans.Count != 1) return null;
+            var (start, length) = match.Spans[0];
+            int end = start + length;
+            var replacement = match.Replacement;
+            if (length > 0 && content[end - 1] == '\n')
+            {
+                if (!replacement.EndsWith('\n')) return null;
+                replacement = replacement.Substring(0, replacement.Length - 1);
+                end--;
+            }
+
+            var lines = replacement.Split('\n');
+            var before = content.Substring(0, start).Split('\n');
+            var after = content.Substring(end).Split('\n');
+
+            // Only whole lines: nothing but white space between the edge of old_string and the end of its line.
+            bool wholeStart = before[before.Length - 1].Trim().Length == 0, wholeEnd = after[0].Trim().Length == 0;
+            for (int count = Math.Min(MaxRepeatedLines, lines.Length - 1); count > 0; count--)
+            {
+                if (wholeEnd && Same(lines.Skip(lines.Length - count), after.Skip(1).Take(count)) && Try(string.Join("\n", lines.Take(lines.Length - count))) is { } tail) return tail;
+                if (!wholeStart || before.Length - 1 < count || !Same(lines.Take(count), before.Skip(before.Length - 1 - count).Take(count))) continue;
+
+                // When old_string starts after the indentation, that is still there.
+                var rest = string.Join("\n", lines.Skip(count));
+                if (Try(before[before.Length - 1].Length > 0 ? rest.TrimStart(' ', '\t') : rest) is { } head) return head;
+            }
+
+            return null;
+
+            static bool Same(IEnumerable<string> a, IEnumerable<string> b) => a.Any(l => l.Trim().Length > 0) && a.Select(TrimLine).SequenceEqual(b.Select(TrimLine));
+
+            string? Try(string text)
+            {
+                var updated = content.Substring(0, start) + text + content.Substring(end);
+                return valid(updated) ? updated : null;
+            }
+        }
+
+        const int MaxRepeatedLines = 6;
+
         static EditMatch? TryExact(string content, string oldText, string newText, string strategy)
         {
             if (oldText.Length == 0) return null;
