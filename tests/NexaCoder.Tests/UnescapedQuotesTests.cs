@@ -111,6 +111,40 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public async Task A_call_written_as_text_runs_too()
+        {
+            using var repo = new TempRepo();
+            repo.Write("a.txt", "old\n");
+            var context = repo.Context();
+            var (content, calls) = TextToolCallParser.Parse(
+                "I change it.\n<tool_call>\n" + @"{""name"": ""write"", ""arguments"": {""path"": ""b.txt"", ""content"": ""say(""hi"")""}}" + "\n</tool_call>",
+                new[] { "read", "write" });
+            var llm = new ScriptedLlm()
+                .Then(new ChatResponse { Content = content, ToolCalls = calls, ToolCallsFromText = true, RawContent = "raw" })
+                .ThenAnswer("done");
+            var agent = new CodingAgent(llm, StandardTools.Create(), context, new SystemPromptBuilder(repo.Root, context.Config, ""));
+
+            await agent.RunAsync("go", NullAgentObserver.Instance, CancellationToken.None);
+
+            Assert.Equal("I change it.", content);
+            Assert.Equal("say(\"hi\")", repo.Read("b.txt").TrimEnd());
+            Assert.Equal(1, context.Stats[AgentStats.CallsQuotesFixed]);
+        }
+
+        [Theory]
+        [InlineData(@"<tool_call>{""name"": ""write"", ""arguments"": {""path"": ""b.txt"", ""content"": ""a\n(""b\n"")""}}</tool_call>", 1)] // not certain: the model is told
+        [InlineData(@"<tool_call>{""name"": ""write"", ""arguments"": {""path"": ""b.txt"", ""content"": ""say(""h", 0)] // cut off
+        [InlineData(@"<tool_call>{""name"": ""other"", ""arguments"": {""path"": ""b.txt"", ""content"": ""say(""hi"")""}}</tool_call>", 0)]
+        [InlineData(@"<tool_call>{""name"": ""write"", and more}</tool_call>", 0)]
+        public void A_complete_block_with_broken_arguments_is_a_call(string text, int expected)
+        {
+            var (content, calls) = TextToolCallParser.Parse(text, new[] { "read", "write" });
+
+            Assert.Equal(expected, calls.Count);
+            Assert.Equal(expected == 0 ? text : "", content);
+        }
+
+        [Fact]
         public async Task Quotes_are_left_alone_when_calls_are_not_to_be_fixed()
         {
             using var repo = new TempRepo();

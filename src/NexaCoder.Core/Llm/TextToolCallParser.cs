@@ -19,6 +19,7 @@ namespace NexaCoder.Core.Llm
         static readonly Regex ToolCallBlock = new(@"<tool_call>\s*(?<body>.*?)\s*(?:</tool_call>|$)", Options);
         static readonly Regex FunctionBlock = new(@"<function=(?<name>[^>\s]+)>(?<body>.*?)(?:</function>|$)", Options);
         static readonly Regex ParameterBlock = new(@"<parameter=(?<name>[^>\s]+)>(?<value>.*?)</parameter>", Options);
+        static readonly Regex CallStart = new(@"^\{\s*""name""\s*:\s*""(?<name>[^""]+)""\s*,\s*""(?:arguments|parameters)""\s*:\s*(?<arguments>\{.*)$", Options);
         static readonly Regex JsonFence = new(@"```(?:json)?\s*(?<body>[\[{].*?[\]}])\s*```", Options);
 
         public static (string Content, List<ToolCall> Calls) Parse(string content, IReadOnlyCollection<string> toolNames)
@@ -27,7 +28,9 @@ namespace NexaCoder.Core.Llm
             if (string.IsNullOrWhiteSpace(content) || toolNames.Count == 0) return (content ?? "", calls);
             var names = new HashSet<string>(toolNames, StringComparer.OrdinalIgnoreCase);
 
-            string rest = ToolCallBlock.Replace(content, m => TryParseBody(m.Groups["body"].Value, names, calls) ? "" : m.Value);
+            string rest = ToolCallBlock.Replace(content, m =>
+                TryParseBody(m.Groups["body"].Value, names, calls)
+                || (m.Value.EndsWith("</tool_call>", StringComparison.Ordinal) && TryTakeBroken(m.Groups["body"].Value, names, calls)) ? "" : m.Value);
             rest = FunctionBlock.Replace(rest, m => TryParseFunction(m, names, calls) ? "" : m.Value);
 
             if (calls.Count == 0)
@@ -55,6 +58,18 @@ namespace NexaCoder.Core.Llm
             }
 
             return TryParseJson(trimmed, names, calls);
+        }
+
+        /// <summary>
+        /// A complete block whose JSON is broken is a call all the same: its arguments go on as they are, to be repaired by who
+        /// knows the tool, or answered with what is wrong. As text it would be taken for the answer, and end the request.
+        /// </summary>
+        static bool TryTakeBroken(string body, HashSet<string> names, List<ToolCall> calls)
+        {
+            var m = CallStart.Match(body.Trim());
+            if (!m.Success || !names.Contains(m.Groups["name"].Value)) return false;
+            calls.Add(new ToolCall(ToolCallIds.New(), m.Groups["name"].Value, m.Groups["arguments"].Value));
+            return true;
         }
 
         static bool TryParseFunction(Match m, HashSet<string> names, List<ToolCall> calls)
