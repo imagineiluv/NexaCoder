@@ -71,15 +71,25 @@ namespace NexaCoder.Core.Files
 
         public FileWalker(string root) => _root = PathUtil.Normalize(root);
 
-        public IEnumerable<string> EnumerateFiles(string startDirectory)
+        public IEnumerable<string> EnumerateFiles(string startDirectory) => Walk(startDirectory, skipped: false);
+
+        /// <summary>
+        /// The files <see cref="EnumerateFiles"/> leaves out: those in bin and obj, and those .gitignore excludes. The insides of
+        /// tools (.git, .vs, node_modules and so on) are in neither.
+        /// </summary>
+        public IEnumerable<string> EnumerateSkipped(string startDirectory) => Walk(startDirectory, skipped: true);
+
+        static bool IsBuildOutput(string name) => name.Equals("bin", StringComparison.OrdinalIgnoreCase) || name.Equals("obj", StringComparison.OrdinalIgnoreCase);
+
+        IEnumerable<string> Walk(string startDirectory, bool skipped)
         {
             var start = PathUtil.Normalize(startDirectory);
-            var stack = new Stack<(string Directory, IgnoreRules[] Rules)>();
-            stack.Push((start, AncestorRules(start)));
+            var stack = new Stack<(string Directory, IgnoreRules[] Rules, bool Skipped)>();
+            stack.Push((start, AncestorRules(start), false));
 
             while (stack.Count > 0)
             {
-                var (dir, inherited) = stack.Pop();
+                var (dir, inherited, inSkipped) = stack.Pop();
                 var own = LoadRules(dir);
                 var rules = own is null ? inherited : inherited.Append(own).ToArray();
 
@@ -100,15 +110,19 @@ namespace NexaCoder.Core.Files
 
                 foreach (var file in files)
                 {
-                    if (!IsIgnored(rules, file, isDirectory: false)) yield return file;
+                    if ((inSkipped || IsIgnored(rules, file, isDirectory: false)) == skipped) yield return file;
                 }
 
                 for (int i = subdirectories.Length - 1; i >= 0; i--)
                 {
                     var sub = subdirectories[i];
-                    if (AlwaysSkippedDirectories.Contains(Path.GetFileName(sub))) continue;
-                    if (IsReparsePoint(sub) || IsIgnored(rules, sub, isDirectory: true)) continue;
-                    stack.Push((sub, rules));
+                    var name = Path.GetFileName(sub);
+                    bool leftOut = AlwaysSkippedDirectories.Contains(name);
+                    if (leftOut && !(skipped && IsBuildOutput(name))) continue;
+                    if (IsReparsePoint(sub)) continue;
+                    leftOut = leftOut || inSkipped || IsIgnored(rules, sub, isDirectory: true);
+                    if (leftOut && !skipped) continue;
+                    stack.Push((sub, rules, leftOut));
                 }
             }
         }

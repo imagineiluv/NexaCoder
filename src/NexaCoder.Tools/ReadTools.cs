@@ -201,7 +201,7 @@ namespace NexaCoder.Tools
 
         public JsonObject Parameters { get; } = Schema.Object(
             ("pattern", Schema.String("Glob pattern."), true),
-            ("path", Schema.String("Directory to search (default: repository root)."), false));
+            ("path", Schema.String("Directory to search (default: repository root). For a folder outside the repository, its full path."), false));
 
         public string Summarize(ToolArgs args) => $"glob {args.GetString("pattern")}" + (args.GetString("path") is { Length: > 0 } p ? $" in {p}" : "");
 
@@ -225,11 +225,18 @@ namespace NexaCoder.Tools
                 if (regex.IsMatch(candidate)) found.Add((file, File.GetLastWriteTimeUtc(file)));
             }
 
-            if (found.Count == 0) return ToolResult.Ok($"No files match '{pattern}'.");
+            if (found.Count == 0)
+            {
+                var skipped = context.Walker.EnumerateSkipped(baseDir).Take(ToolHelpers.MaxSkippedFiles)
+                    .Where(f => regex.IsMatch(nameOnly ? Path.GetFileName(f) : PathUtil.Relative(baseDir, f))).Take(5).Select(context.Display).ToList();
+                return ToolResult.Ok($"No files match '{pattern}'. " + ToolHelpers.Searched(baseDir, null, context) + ToolHelpers.OnlySkipped(skipped));
+            }
+
             int max = Math.Max(1, context.Limits.GlobMaxResults);
             var sb = new StringBuilder();
-            foreach (var (path, _) in found.OrderByDescending(f => f.Time).Take(max)) sb.Append(context.Display(path)).Append('\n');
-            if (found.Count > max) sb.Append($"... showing {max} of {found.Count} files; narrow the pattern or path.");
+            var newest = found.OrderByDescending(f => f.Time).Select(f => f.Path).ToList();
+            foreach (var path in newest.Take(max)) sb.Append(context.Display(path)).Append('\n');
+            if (found.Count > max) sb.Append($"... showing {max} of {found.Count} files; narrow the pattern or path.").Append(ToolHelpers.NotShown(baseDir, newest, max, context));
             return ToolResult.Ok(sb.ToString().TrimEnd());
         }
     }
@@ -246,7 +253,7 @@ namespace NexaCoder.Tools
 
         public JsonObject Parameters { get; } = Schema.Object(
             ("pattern", Schema.String("Regular expression to search for."), true),
-            ("path", Schema.String("File or directory to search (default: repository root)."), false),
+            ("path", Schema.String("File or directory to search (default: repository root). For a folder outside the repository, its full path."), false),
             ("include", Schema.String("Glob for file names or paths to search, e.g. \"*.cs\" or \"src/**/*.ts\"."), false),
             ("ignore_case", Schema.Boolean("Case-insensitive search."), false),
             ("context", Schema.Integer("Lines to show before and after each match, 0 to 3."), false),
@@ -308,7 +315,7 @@ namespace NexaCoder.Tools
             var contents = new ConcurrentDictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
             var results = new ConcurrentBag<(string File, int Line, string Text)>();
             int total = 0;
-            int skippedByPermission = 0;
+            int skippedByPermission = 0, skippedBySize = 0;
             Parallel.ForEach(files, new ParallelOptions { CancellationToken = cancellationToken }, (file, state) =>
             {
                 if (Volatile.Read(ref total) > max * 20)
@@ -327,7 +334,12 @@ namespace NexaCoder.Tools
                 try
                 {
                     var info = new FileInfo(file);
-                    if (info.Length > context.Limits.MaxFileBytes) return;
+                    if (info.Length > context.Limits.MaxFileBytes)
+                    {
+                        Interlocked.Increment(ref skippedBySize);
+                        return;
+                    }
+
                     var bytes = File.ReadAllBytes(file);
                     if (TextFile.LooksBinary(bytes)) return;
                     var lines = TextFile.SplitLines(TextFile.Decode(bytes).Text);
@@ -344,7 +356,13 @@ namespace NexaCoder.Tools
                 }
             });
 
-            if (results.IsEmpty) return ToolResult.Ok(note + $"No matches for '{pattern}'." + (skippedByPermission > 0 ? $" ({skippedByPermission} protected files not searched)" : ""));
+            if (results.IsEmpty)
+            {
+                return ToolResult.Ok(note + $"No matches for '{pattern}'. " + ToolHelpers.Searched(target, files.Count, context) +
+                                     (skippedByPermission > 0 ? $" ({skippedByPermission} protected files not searched)" : "") +
+                                     (skippedBySize > 0 ? $" ({skippedBySize} files over {ToolHelpers.FormatSize(context.Limits.MaxFileBytes)} not searched)" : ""));
+            }
+
 
             var sb = new StringBuilder(note);
             var ordered = results.OrderBy(r => context.Display(r.File), StringComparer.OrdinalIgnoreCase).ThenBy(r => r.Line);
@@ -352,7 +370,12 @@ namespace NexaCoder.Tools
             {
                 var byFile = ordered.GroupBy(r => r.File).ToList();
                 foreach (var g in byFile.Take(max)) sb.Append(context.Display(g.Key)).Append(" (").Append(g.Count()).Append(")\n");
-                if (byFile.Count > max) sb.Append($"... showing {max} of {byFile.Count} files; narrow with path or include.\n");
+                if (byFile.Count > max)
+                {
+                    sb.Append($"... showing {max} of {byFile.Count} files; narrow with path or include.")
+                        .Append(ToolHelpers.NotShown(target, byFile.Select(g => g.Key).ToList(), max, context)).Append('\n');
+                }
+
                 if (total > max * 20) sb.Append("(the search stopped early: there are more matches)\n");
             }
             else if (around > 0)
@@ -367,8 +390,14 @@ namespace NexaCoder.Tools
                 }
             }
 
-            if (total > max && !filesOnly) sb.Append($"... showing {max} of {total}{(total > max * 20 ? "+" : "")} matches; narrow with path or include.");
+            if (total > max && !filesOnly)
+            {
+                sb.Append($"... showing {max} of {total}{(total > max * 20 ? "+" : "")} matches; narrow with path or include.")
+                    .Append(ToolHelpers.NotShown(target, ordered.Select(r => r.File).ToList(), max, context));
+            }
+
             if (skippedByPermission > 0) sb.Append($"\n({skippedByPermission} protected files were not searched)");
+            if (skippedBySize > 0) sb.Append($"\n({skippedBySize} files over {ToolHelpers.FormatSize(context.Limits.MaxFileBytes)} were not searched)");
             return ToolResult.Ok(sb.ToString().TrimEnd());
         }
 
@@ -496,7 +525,7 @@ namespace NexaCoder.Tools
         public JsonObject Parameters { get; } = Schema.Object(
             ("name", Schema.String("Symbol name, optionally qualified with its type."), true),
             ("kind", Schema.Enum("Filter by kind.", "any", "type", "method", "property", "field", "ctor", "event"), false),
-            ("path", Schema.String("Directory to limit the search to."), false));
+            ("path", Schema.String("Directory to search (default: repository root). For a folder outside the repository, its full path."), false));
 
         public string Summarize(ToolArgs args) => $"find_symbol {args.GetString("name")}" + (args.GetString("kind") is { Length: > 0 } k && k != "any" ? $" ({k})" : "");
 
@@ -510,11 +539,12 @@ namespace NexaCoder.Tools
 
             var files = context.Walker.EnumerateFiles(scope).Where(SyntaxChecker.IsCSharp).Take(50_000).ToList();
             _index.Refresh(files, context.Limits.MaxFileBytes, cancellationToken);
-            var hits = _index.Search(files, name, args.GetString("kind"), Math.Max(1, context.Limits.FindSymbolMaxResults));
-            if (hits.Count == 0) return ToolResult.Ok($"No C# declarations match '{name}' in {files.Count} files. Try a shorter name or grep.");
+            var hits = _index.Search(files, name, args.GetString("kind"), int.MaxValue);
+            if (hits.Count == 0) return ToolResult.Ok(Nothing(name, args.GetString("kind"), scope, files, context, cancellationToken));
 
+            int max = Math.Max(1, context.Limits.FindSymbolMaxResults);
             var sb = new StringBuilder();
-            foreach (var h in hits)
+            foreach (var h in hits.Take(max))
             {
                 var e = h.Entry;
                 sb.Append(context.Display(h.File)).Append(':').Append(e.Line);
@@ -524,12 +554,83 @@ namespace NexaCoder.Tools
                 sb.Append('\n');
             }
 
+            if (hits.Count > max)
+            {
+                sb.Append($"... showing {max} of {hits.Count} declarations; narrow with a longer name, kind or path.")
+                    .Append(ToolHelpers.NotShown(scope, hits.Select(h => h.File).ToList(), max, context));
+            }
+
             return ToolResult.Ok(sb.ToString().TrimEnd());
+        }
+
+        /// <summary>What a search without a hit left out, so that the model does not take it for "there is no such class".</summary>
+        string Nothing(string name, string? kind, string scope, IReadOnlyList<string> files, ToolContext context, CancellationToken cancellationToken)
+        {
+            var text = $"No C# declarations match '{name}'. " + ToolHelpers.Searched(scope, files.Count, context) + " Or try a shorter name or grep.";
+            int large = files.Count(f => ToolHelpers.IsLarger(f, context.Limits.MaxFileBytes));
+            if (large > 0) text += $" ({large} files over {ToolHelpers.FormatSize(context.Limits.MaxFileBytes)} were not searched)";
+
+            var skipped = context.Walker.EnumerateSkipped(scope).Take(ToolHelpers.MaxSkippedFiles).Where(SyntaxChecker.IsCSharp).Take(3000).ToList();
+            _index.Refresh(skipped, context.Limits.MaxFileBytes, cancellationToken);
+            var hits = _index.Search(skipped, name, kind, int.MaxValue).Where(h => h.Score >= 90).Take(5);
+            return text + ToolHelpers.OnlySkipped(hits.Select(h => $"{context.Display(h.File)}:{h.Entry.Line} {h.Entry.Kind} {h.Entry.Name}").ToList());
         }
     }
 
     internal static class ToolHelpers
     {
+        /// <summary>How many of the files that searches leave out are looked at after a search without a hit.</summary>
+        public const int MaxSkippedFiles = 50_000;
+
+        /// <summary>
+        /// Where a search without a hit looked, and how to look elsewhere. A bare "no matches" reads as "it does not exist", also
+        /// when the class is in the project next to the opened folder.
+        /// </summary>
+        public static string Searched(string place, int? files, ToolContext context)
+        {
+            var count = files is int n ? $"{n} files in " : "";
+            if (File.Exists(place)) return $"Searched {context.Display(place)} only.";
+            if (!context.IsInsideRoot(place)) return $"Searched {count}{context.Display(place)} only.";
+            if (!place.Equals(context.Root, PathUtil.Comparison)) return $"Searched {count}{context.Display(place)} only; without path the whole repository is searched.";
+            return $"Searched {count}the repository {PathUtil.ToSlash(context.Root)} only, not other folders. " +
+                   "If it can be in another folder, such as a second project, search again with path set to the full path of that folder.";
+        }
+
+        /// <summary>The matches among the files that searches leave out; empty when there are none.</summary>
+        public static string OnlySkipped(IReadOnlyCollection<string> found) =>
+            found.Count == 0 ? "" : "\nFound only in files that searches leave out (bin, obj, .gitignore): " + string.Join(", ", found) + ". read opens them by path.";
+
+        /// <summary>
+        /// The folders of the matches that a cut result does not show, with their numbers: results are in order, so a whole
+        /// project can be missing from the first ones. Empty when all matches are in one folder.
+        /// </summary>
+        /// <param name="files">The file of every match, in the order they are shown.</param>
+        public static string NotShown(string place, IReadOnlyList<string> files, int shown, ToolContext context)
+        {
+            if (!Directory.Exists(place)) return "";
+            var paths = files.Select(f => PathUtil.Relative(place, f).Split('/')).ToList();
+            int common = 0;
+            while (paths.All(p => p.Length > common + 1 && p[common].Equals(paths[0][common], PathUtil.Comparison))) common++;
+            var folders = paths.Select(p => string.Join("/", p.Take(Math.Min(common + 1, p.Length - 1)))).ToList();
+            if (folders.Distinct(PathUtil.Comparer).Count() < 2) return "";
+
+            var hidden = folders.Skip(shown).GroupBy(f => f, PathUtil.Comparer).OrderByDescending(g => g.Count()).ThenBy(g => g.Key, StringComparer.OrdinalIgnoreCase).ToList();
+            var list = hidden.Take(8).Select(g => $"{context.Display(PathUtil.Normalize(Path.Combine(place, g.Key)))} ({g.Count()})");
+            return " Not shown: " + string.Join(", ", list) + (hidden.Count > 8 ? $" and {hidden.Count - 8} more folders" : "") + ".";
+        }
+
+        public static bool IsLarger(string file, long bytes)
+        {
+            try
+            {
+                return new FileInfo(file).Length > bytes;
+            }
+            catch (IOException)
+            {
+                return false;
+            }
+        }
+
         /// <summary>"Did you mean" for wrong paths: files with the same name elsewhere in the repository.</summary>
         public static string SuggestSimilar(string missingPath, ToolContext context)
         {
@@ -543,7 +644,9 @@ namespace NexaCoder.Tools
                 if (string.Equals(Path.GetFileName(file), name, StringComparison.OrdinalIgnoreCase)) matches.Add(context.Display(file));
             }
 
-            return matches.Count == 0 ? "" : " Did you mean: " + string.Join(", ", matches) + "?";
+            return matches.Count == 0
+                ? $" No file of the repository {PathUtil.ToSlash(context.Root)} has this name; one in another folder needs its full path."
+                : " Did you mean: " + string.Join(", ", matches) + "?";
         }
 
         public static string FormatSize(long bytes) => bytes switch
