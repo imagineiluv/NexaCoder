@@ -1,0 +1,98 @@
+﻿using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text.RegularExpressions;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+using NexaCoder.Tools.CSharp;
+
+namespace NexaCoder.Tools.Editing
+{
+    /// <summary>
+    /// Small models often give replace_symbol more than the one declaration: the class or the file around it, or members next to it
+    /// that the type has already, written from memory. Written as it is, that breaks the file. This takes what belongs there.
+    /// </summary>
+    internal static class SymbolCode
+    {
+        const string Holder = "__Holder";
+
+        /// <summary>The code to put in place of <paramref name="target"/>, with what was left out of <paramref name="newCode"/>, or why it cannot be used.</summary>
+        /// <param name="file">The declarations of the file.</param>
+        public static (string Code, string? Note, string? Error) Take(string newCode, CodeSymbol target, IReadOnlyList<CodeSymbol> file)
+        {
+            var (given, around) = Given(ref newCode, target, file);
+            if (given.Count == 0) return (newCode, null, null);
+
+            var own = given.Where(s => s.Kind == target.Kind && s.Name == target.Name).ToList();
+            if (own.Count == 0) return around is null ? (newCode, null, null) : (newCode, null, $"new_code is a whole {around} without {target.Name}. Nothing was written. Give only the complete new declaration of {target.Name}.");
+
+            // Of several overloads the one with the same parameters, or else one that is new.
+            var chosen = own.FirstOrDefault(s => Key(s) == Key(target)) ?? own.FirstOrDefault(s => Counterpart(s, target, file) is null) ?? own[0];
+            var node = chosen.Node;
+            var others = given.Where(s => s.Node != node).GroupBy(s => s.Node).Select(g => g.First()).ToList();
+            var there = others.Where(o => Counterpart(o, target, file) is not null).ToList();
+            if (around is null && there.Count == 0) return (newCode, null, null);
+
+            var added = others.Except(there).ToList();
+            var code = string.Join("\n\n", new[] { node }.Concat(added.Select(a => a.Node)).Select(Text));
+            var note = around is null ? "" : $"new_code was a whole {around}; only {string.Join(", ", added.Select(a => a.Name).Prepend(target.Name))} was taken from it. ";
+            var changed = there.Where(o => Plain(o.Node) != Plain(Counterpart(o, target, file)!.Node)).Select(o => o.Name).Distinct().ToList();
+            if (changed.Count > 0 || around is null)
+            {
+                note += $"{string.Join(", ", (changed.Count > 0 ? changed : there.Select(o => o.Name).Distinct()).Take(10))}: declared in the file already, left as it is there. To change it, replace it in a call of its own.";
+            }
+
+            return (code, note.TrimEnd(), null);
+        }
+
+        /// <summary>The declarations in the new code on the level of the target, and what is written around them, when there is something.</summary>
+        static (List<CodeSymbol> Symbols, string? Around) Given(ref string newCode, CodeSymbol target, IReadOnlyList<CodeSymbol> file)
+        {
+            var tree = CSharpStructure.Parse(newCode);
+            var root = tree.GetCompilationUnitRoot();
+            var symbols = CSharpStructure.Collect(tree);
+            var parent = file.FirstOrDefault(s => s.IsType && s.QualifiedName == target.Container);
+            if (parent is null)
+            {
+                // A type that is in no other: around it can only be a file.
+                if (!target.IsType) return (new List<CodeSymbol>(), null);
+                var types = new HashSet<string>(symbols.Where(s => s.IsType).Select(s => s.QualifiedName), StringComparer.Ordinal);
+                bool isFile = root.Usings.Count > 0 || symbols.Any(s => s.Kind == "namespace");
+                return (symbols.Where(s => s.IsType && !types.Contains(s.Container)).ToList(), isFile ? "file" : null);
+            }
+
+            if (symbols.FirstOrDefault(s => s.IsType && s.Name == parent.Name) is { } type)
+            {
+                return (symbols.Where(s => s.Container == type.QualifiedName).ToList(), $"{type.Kind} {type.Name}");
+            }
+
+            if (root.Usings.Count > 0) newCode = newCode.Substring(root.Usings.Last().FullSpan.End).Trim('\n');
+            var held = CSharpStructure.Parse($"class {Holder}\n{{\n{newCode}\n}}");
+            if (held.GetDiagnostics().Any(d => d.Severity == DiagnosticSeverity.Error)) return (new List<CodeSymbol>(), null);
+            return (CSharpStructure.Collect(held).Where(s => s.Container == Holder).ToList(), null);
+        }
+
+        static CodeSymbol? Counterpart(CodeSymbol given, CodeSymbol target, IReadOnlyList<CodeSymbol> file) =>
+            file.FirstOrDefault(s => s.Container == target.Container && s.Node != target.Node && Key(s) == Key(given));
+
+        /// <summary>What two members of a type must not have in common: the name and the types of the parameters.</summary>
+        static string Key(CodeSymbol symbol)
+        {
+            var parameters = symbol.IsType ? null : symbol.Node.ChildNodes().OfType<BaseParameterListSyntax>().FirstOrDefault();
+            int generic = symbol.Node.ChildNodes().OfType<TypeParameterListSyntax>().FirstOrDefault()?.Parameters.Count ?? 0;
+            return symbol.Name + (generic > 0 ? "`" + generic : "") + (parameters is null ? "" : "(" + string.Join(",", parameters.Parameters.Select(p => p.Type?.ToString().Replace(" ", ""))) + ")");
+        }
+
+        static string Plain(SyntaxNode node) => string.Join(" ", node.DescendantTokens().Select(t => t.Text));
+
+        /// <summary>The declaration with its comments, moved to the left margin.</summary>
+        static string Text(SyntaxNode node)
+        {
+            bool directives = node.GetLeadingTrivia().Any(t => t.IsDirective);
+            var lines = (directives ? new string(' ', node.GetLocation().GetLineSpan().StartLinePosition.Character) + node : node.ToFullString()).TrimEnd().Split('\n').SkipWhile(l => l.Trim().Length == 0).ToList();
+            int common = lines.Where(l => l.Trim().Length > 0).Select(l => l.Length - l.TrimStart().Length).DefaultIfEmpty(0).Min();
+            return string.Join("\n", lines.Select(l => l.Trim().Length == 0 ? "" : l.Substring(common)));
+        }
+    }
+}

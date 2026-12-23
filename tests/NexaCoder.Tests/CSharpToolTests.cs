@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Linq;
 using System.Threading.Tasks;
+using NexaCoder.Core.Tools;
 using NexaCoder.Tools;
 using NexaCoder.Tools.CSharp;
 using Xunit;
@@ -139,6 +140,82 @@ public class C
             Assert.Contains("(lines 14-19 of", result.Output);
             Assert.Contains("/// <summary>Submits an order.</summary>", result.Output);
             Assert.Contains("others start at line 21", result.Output);
+        }
+
+        const string Stock = "using System;\nusing System.Collections.Generic;\n\nnamespace Shop\n{\n    public sealed class Inventory\n    {\n        readonly Dictionary<string, int> _stock = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);\n\n" +
+                             "        public int Count => _stock.Count;\n\n        public int StockOf(string product) => _stock.TryGetValue(product, out var stock) ? stock : 0;\n\n        /// <summary>Takes a quantity out of stock.</summary>\n" +
+                             "        public void Remove(string product, int quantity)\n        {\n            _stock[product] = StockOf(product) - quantity;\n        }\n    }\n}\n";
+
+        const string NewRemove = "    /// <summary>Takes a quantity out of stock.</summary>\n    public void Remove(string product, int quantity)\n    {\n        if (StockOf(product) < quantity) throw new InvalidOperationException(\"Not enough.\");\n        _stock[product] = StockOf(product) - quantity;\n    }";
+
+        static async Task<(ToolResult Result, string Text, ToolContext Context)> ReplaceIn(string file, string symbol, string newCode)
+        {
+            using var repo = new TempRepo();
+            repo.Write("a.cs", file);
+            var context = repo.Context();
+            await new ReadTool().Run(context, new { path = "a.cs" });
+            var result = await new ReplaceSymbolTool().Run(context, new { path = "a.cs", symbol, new_code = newCode });
+            return (result, repo.Read("a.cs"), context);
+        }
+
+        static readonly string Fixed = Stock.Replace("            _stock[product] = StockOf", "            if (StockOf(product) < quantity) throw new InvalidOperationException(\"Not enough.\");\n            _stock[product] = StockOf");
+
+        [Fact]
+        public async Task Replace_symbol_takes_the_member_out_of_a_whole_class()
+        {
+            // As a small model wrote it: the file from memory, with another _stock and another StockOf.
+            var whole = "using System;\nusing System.Collections.Generic;\n\nclass Inventory\n{\n    private Dictionary<string, int> _stock = new Dictionary<string, int>();\n\n" + NewRemove +
+                        "\n\n    private int StockOf(string product)\n    {\n        return _stock.TryGetValue(product, out int stock) ? stock : 0;\n    }\n}";
+            var (result, text, context) = await ReplaceIn(Stock, "Inventory.Remove", whole);
+            Assert.False(result.IsError, result.Output);
+            Assert.Equal(Fixed, text);
+            Assert.Contains("[note] new_code was a whole class Inventory; only Remove was taken from it. _stock, StockOf: declared in the file already, left as it is there.", result.Output);
+            Assert.Equal(1, context.Stats[AgentStats.EditUnwrapped]);
+
+            // The same with its namespace, and a helper the class does not have yet.
+            whole = "namespace Shop\n{\n    public class Inventory\n    {\n" + NewRemove.Replace("StockOf(product) < quantity", "!Has(product, quantity)") + "\n\n    bool Has(string product, int quantity) => StockOf(product) >= quantity;\n    }\n}\n";
+            (result, text, _) = await ReplaceIn(Stock, "Remove", whole);
+            Assert.False(result.IsError, result.Output);
+            Assert.Equal(Fixed.Replace("StockOf(product) < quantity", "!Has(product, quantity)").Replace("- quantity;\n        }\n", "- quantity;\n        }\n\n        bool Has(string product, int quantity) => StockOf(product) >= quantity;\n"), text);
+            Assert.EndsWith("only Remove, Has was taken from it.", result.Output);
+
+            (result, text, _) = await ReplaceIn(Stock, "Remove", "class Inventory\n{\n    public int Total() => 1;\n}");
+            Assert.True(result.IsError);
+            Assert.Contains("new_code is a whole class Inventory without Remove.", result.Output);
+            Assert.Equal(Stock, text);
+        }
+
+        [Fact]
+        public async Task Replace_symbol_leaves_members_that_the_type_has_already()
+        {
+            var (result, text, _) = await ReplaceIn(Stock, "Inventory.Remove", NewRemove + "\n\n    private int StockOf(string product)\n    {\n        return 0;\n    }");
+            Assert.Equal(Fixed, text);
+            Assert.Contains("[note] StockOf: declared in the file already, left as it is there. To change it, replace it in a call of its own.", result.Output);
+
+            // Another overload is new, and so is a new name: written as they are.
+            var more = NewRemove + "\n\n    public int StockOf(string product, int least) => Math.Max(least, StockOf(product));";
+            (result, text, _) = await ReplaceIn(Stock, "Inventory.Remove", more);
+            Assert.DoesNotContain("[note]", result.Output);
+            Assert.Contains("        public int StockOf(string product, int least) =>", text);
+
+            (result, text, _) = await ReplaceIn(Stock, "Inventory.Count", "public int Products => _stock.Count;");
+            Assert.False(result.IsError, result.Output);
+            Assert.Contains("        public int Products => _stock.Count;\n", text);
+            Assert.DoesNotContain("[note]", result.Output);
+        }
+
+        [Fact]
+        public async Task Replace_symbol_leaves_the_lines_around_a_declaration_out()
+        {
+            var (result, text, _) = await ReplaceIn(Stock, "Inventory.Remove", "using System;\n\n" + NewRemove);
+            Assert.False(result.IsError, result.Output);
+            Assert.Equal(Fixed, text);
+
+            // The class itself, given as a file.
+            (result, text, _) = await ReplaceIn(Stock, "Inventory", Fixed);
+            Assert.False(result.IsError, result.Output);
+            Assert.Equal(Fixed, text);
+            Assert.EndsWith("[note] new_code was a whole file; only Inventory was taken from it.", result.Output);
         }
 
         [Fact]
