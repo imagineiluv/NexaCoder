@@ -79,6 +79,12 @@ namespace NexaCoder.Core.Agent
             {
                 _editFailures.TryGetValue(path, out var edits);
                 _editFailures[path] = ++edits;
+                if (edits > EditFailureLimit && edits % EditFailureLimit == 0)
+                {
+                    return $"Editing {path} failed {edits} times. Do not send the same edit again. Check that {path} is the file with the code you want to change, " +
+                           "and whether that code has to change at all. To change a C# method or property, send its complete new code with replace_symbol.";
+                }
+
                 if (edits == EditFailureLimit)
                 {
                     return $"Editing {path} failed {edits} times. Read the part you want to change again (read with offset and limit) " +

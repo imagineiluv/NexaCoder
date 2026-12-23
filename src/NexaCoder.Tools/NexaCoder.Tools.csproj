@@ -73,6 +73,7 @@
     <Compile Include="EditTools.cs" />
     <Compile Include="Editing\EditMatcher.cs" />
     <Compile Include="Editing\ElisionGuard.cs" />
+    <Compile Include="Editing\OtherFiles.cs" />
     <Compile Include="Editing\SymbolCode.cs" />
     <Compile Include="Editing\FileWriter.cs" />
     <Compile Include="Excel\Workbook.cs" />

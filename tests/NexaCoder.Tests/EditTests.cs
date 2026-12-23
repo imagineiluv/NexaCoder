@@ -191,6 +191,79 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public async Task A_change_that_changes_nothing_says_that_the_cause_is_elsewhere()
+        {
+            using var repo = new TempRepo();
+            repo.Write("src/Stock.cs", "class Stock\n{\n    int Free(string id) => OnHand(id) - Reserved(id);\n}\n");
+            var ctx = repo.Context();
+            await new ReadTool().Run(ctx, new { path = "src/Stock.cs" });
+            const string code = "    int Free(string id) => OnHand(id) - Reserved(id);";
+
+            var same = await new EditTool().Run(ctx, new { path = "src/Stock.cs", old_string = code, new_string = code });
+            Assert.True(same.IsError);
+            Assert.Contains("its cause is in other code", same.Output);
+            var symbol = await new ReplaceSymbolTool().Run(ctx, new { path = "src/Stock.cs", symbol = "Free", new_code = code });
+            Assert.True(symbol.IsError);
+            Assert.Contains("src/Stock.cs has exactly this code already", symbol.Output);
+            Assert.Equal(2, ctx.Stats["edit.unchanged"]);
+
+            // Comments may be what the user wants, so the edit is made; the model must not take it for a fix.
+            var comment = await new EditTool().Run(ctx, new { path = "src/Stock.cs", old_string = code, new_string = "    // Ignores case.\n" + code });
+            Assert.False(comment.IsError);
+            Assert.Contains("the program does the same as before", comment.Output);
+            var real = await new EditTool().Run(ctx, new { path = "src/Stock.cs", old_string = code, new_string = "    int Free(string id) => OnHand(id);" });
+            Assert.DoesNotContain("the same as before", real.Output);
+        }
+
+        [Fact]
+        public async Task An_edit_sent_twice_is_told_that_it_is_made_already()
+        {
+            using var repo = new TempRepo();
+            repo.Write("src/Stock.cs", "class Stock\n{\n    int Free(string id) => OnHand(id) - Reserved(id);\n}\n");
+            var ctx = repo.Context();
+            await new ReadTool().Run(ctx, new { path = "src/Stock.cs" });
+            var edit = new { path = "src/Stock.cs", old_string = "    int Free(string id) => OnHand(id) - Reserved(id);", new_string = "    int Free(string id) => OnHand(id, id) - Reserved(id);" };
+
+            Assert.False((await new EditTool().Run(ctx, edit)).IsError);
+            var again = await new EditTool().Run(ctx, edit);
+
+            Assert.True(again.IsError);
+            Assert.Contains("This edit is made already: new_string is in src/Stock.cs at line 3", again.Output);
+            Assert.DoesNotContain("most similar", again.Output);
+            Assert.Equal(1, ctx.Stats["edit.alreadyMade"]);
+        }
+
+        /// <summary>A model gave the text of one file with the path of another, eight times, and was shown similar lines of the wrong one.</summary>
+        [Fact]
+        public async Task An_edit_with_the_text_of_another_file_is_told_which_file_has_it()
+        {
+            using var repo = new TempRepo();
+            repo.Write("src/Service.cs", "class Service\n{\n    int Days = 30;\n\n    void Place()\n    {\n    }\n}\n");
+            repo.Write("src/Issuer.cs", "class Issuer\n{\n    void Issue()\n    {\n        var due = Today.AddDays(DaysToPay);\n    }\n}\n");
+            repo.Write("docs/notes.md", "var due = Today.AddDays(DaysToPay);\n");
+            var ctx = repo.Context();
+            await new ReadTool().Run(ctx, new { path = "src/Service.cs" });
+
+            // Not read yet: found among the files of the same kind.
+            var edit = new { path = "src/Service.cs", old_string = "    var due = Today.AddDays(DaysToPay);", new_string = "    var due = Today;" };
+            var unread = await new EditTool().Run(ctx, edit);
+            Assert.True(unread.IsError);
+            Assert.Contains("old_string is not in src/Service.cs, but it is in src/Issuer.cs (line 5)", unread.Output);
+            Assert.Contains("with path \"src/Issuer.cs\" after reading that file", unread.Output);
+            Assert.DoesNotContain("notes.md", unread.Output);
+
+            await new ReadTool().Run(ctx, new { path = "src/Issuer.cs" });
+            var read = await new EditTool().Run(ctx, edit);
+            Assert.Contains("with path \"src/Issuer.cs\".", read.Output);
+            Assert.Equal(2, ctx.Stats["edit.otherFile"]);
+            Assert.False((await new EditTool().Run(ctx, new { path = "src/Issuer.cs", edit.old_string, edit.new_string })).IsError);
+
+            // In no file, or too short to say anything: the similar lines of the file itself.
+            Assert.Contains("most similar text", (await new EditTool().Run(ctx, new { path = "src/Service.cs", old_string = "int Days = 31;", new_string = "int Days = 3;" })).Output);
+            Assert.Contains("old_string was not found in the file", (await new EditTool().Run(ctx, new { path = "src/Service.cs", old_string = "Issue()", new_string = "X()" })).Output);
+        }
+
+        [Fact]
         public async Task Edit_requires_a_read_first_and_detects_external_changes()
         {
             using var repo = new TempRepo();

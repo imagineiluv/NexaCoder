@@ -30,6 +30,9 @@ namespace NexaCoder.Tools.CSharp
 
         static readonly Regex Whitespace = new(@"\s+", RegexOptions.CultureInvariant);
 
+        /// <summary>Whether two texts are the same program: they differ at most in comments and layout.</summary>
+        public static bool SameCode(string a, string b) => SyntaxFactory.AreEquivalent(Parse(a), Parse(b), topLevel: false);
+
         public static SyntaxTree Parse(string text) => CSharpSyntaxTree.ParseText(text, ParseOptions);
 
         public static List<CodeSymbol> Collect(SyntaxTree tree)

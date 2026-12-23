@@ -18,11 +18,22 @@ namespace NexaCoder.Tools.Editing
     /// </summary>
     internal static class FileWriter
     {
+        /// <summary>
+        /// An edit that changes nothing. A model that is sure of the wrong place sends it over and over; that the code is right
+        /// already is the sign that what it looks for is elsewhere.
+        /// </summary>
+        public static ToolResult Unchanged(ToolContext context, string why)
+        {
+            context.Stats.Count(AgentStats.EditUnchanged);
+            return ToolResult.Error(why + ". Nothing was changed. If something is still wrong, its cause is in other code: " +
+                                    "look at what calls this and what reacts to it (find_references, grep), not at the same lines again.");
+        }
+
         public static async Task<ToolResult> ApplyChangeAsync(
             ToolContext context, string fullPath, TextFileContent original, string updated, string? detail, CancellationToken cancellationToken, SemanticEditCheck? semantic = null)
         {
             var display = context.Display(fullPath);
-            if (updated == original.Text) return ToolResult.Error("The change would leave the file unchanged.");
+            if (updated == original.Text) return Unchanged(context, $"The change would leave the file unchanged: {display} has exactly this code already");
             if (ElisionGuard.CheckMarkers(context, fullPath, original.Text, updated) is { } elided) return ToolResult.Error(elided);
 
             var syntaxMode = context.Config.Agent.SyntaxCheck.ToLowerInvariant();
@@ -57,6 +68,12 @@ namespace NexaCoder.Tools.Editing
             AppendUsings(sb, context, usings);
             AppendSnippet(sb, updated, own.FirstChangedNewLine + moved, own.LastChangedNewLine + moved);
             AppendSyntaxWarning(sb, newErrors);
+            if (newErrors.Count == 0 && SyntaxChecker.IsCSharp(fullPath) && CSharpStructure.SameCode(original.Text, updated))
+            {
+                context.Stats.Count(AgentStats.EditOnlyComments);
+                sb.Append("\n[note] Only comments or layout changed: the program does the same as before.");
+            }
+
             if (newErrors.Count == 0) await AppendCompileErrorsAsync(sb, context, fullPath, original.Text, semantic, cancellationToken);
             return ToolResult.Ok(sb.ToString());
         }
