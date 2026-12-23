@@ -809,7 +809,7 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `calls.toolForced` | 없는 도구를 같은 이름으로 다시 불러서, 다음 답에서 맞는 도구를 부르게 강제함(`llm.forceToolOnNudge`) |
 | `answer.fromReasoning` | 답이나 도구 호출이 생각 안에만 있어서 거기서 꺼내 씀 |
 | `router.widened`, `router.hiddenCall` | 라우터가 도구를 더 보여 줌, 그중 모델이 숨긴 도구를 부른 경우 |
-| `subagent.explore`, `subagent.review`, `subagent.edit`, `subagent.steps`, `subagent.unfinished`, `subagent.reportChars` | 서브에이전트를 부른 횟수(종류별), 그 단계 수의 합, 한도에 걸려 끝내지 못한 횟수, 보고 길이의 합 |
+| `subagent.explore`, `subagent.review`, `subagent.edit`, `subagent.steps`, `subagent.unfinished`, `subagent.unseen`, `subagent.reportChars` | 서브에이전트를 부른 횟수(종류별), 그 단계 수의 합, 한도에 걸려 끝내지 못한 횟수, 코드를 보지 않고 보고한 횟수(보고에 "추측"이라고 표시됨), 보고 길이의 합 |
 | `escalated` | 막혀서 `llm.escalation`의 모델로 넘어감 |
 | `request.located` | 요청에 나온 코드 이름을 찾아 위치를 알려 줌 |
 | `pipeline.started`, `pipeline.reproduced`, `pipeline.finished`, `pipeline.tries` | 정해진 단계로 시작한 버그 수정, 그중 실패하는 테스트로 재현한 것, 그대로 끝난 것, 시도한 수정의 수(`agent.pipeline`) |

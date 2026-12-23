@@ -106,6 +106,9 @@ namespace NexaCoder.Core.Tools
         public const string SubagentSteps = "subagent.steps";
         public const string SubagentUnfinished = "subagent.unfinished";
 
+        /// <summary>Subagents that reported without having looked at anything; the report says so.</summary>
+        public const string SubagentUnseen = "subagent.unseen";
+
         /// <summary>The model of llm.escalation took over.</summary>
         public const string Escalated = "escalated";
 

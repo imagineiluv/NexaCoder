@@ -92,10 +92,19 @@ namespace NexaCoder.Core.Agent.Subagents
             var errors = progress.Errors == 0 ? "" : $", {progress.Errors} failed tool call{(progress.Errors == 1 ? "" : "s")}";
             var head = $"[subagent {kind.Name}: {run.Steps} step{(run.Steps == 1 ? "" : "s")}{errors}]";
             if (unfinished is not null) head += $"\nNot finished: {unfinished}. What it has so far:";
+
+            // An architect works on what it was given. The others have nothing to report before they looked.
+            bool unseen = progress.Seen == 0 && kind != SubagentKind.Architect && report.Length > 0;
+            if (unseen)
+            {
+                context.Stats.Count(AgentStats.SubagentUnseen);
+                head += $"\nIt has not looked at any code ({(progress.Errors == 0 ? "it called no tool" : "every tool call failed")}), so the report below is a guess. Check it with your own tools before you use it.";
+            }
+
             if (report.Length == 0) return (ToolResult.Error($"{head}\nThe subagent gave no report. {(changed.Count == 0 ? "Do this part yourself." : "Check what it changed, and do the rest yourself.")}{changes}"), false);
             report = Cut(report, Math.Max(500, options.MaxResultChars));
             context.Stats.Count(AgentStats.SubagentReportChars, report.Length);
-            return (ToolResult.Ok(head + "\n" + report + changes), unfinished is null);
+            return (ToolResult.Ok(head + "\n" + report + changes), unfinished is null && !unseen);
         }
 
         /// <summary>The task, with what the user asked for: small models leave out why they want to know.</summary>
@@ -131,11 +140,15 @@ namespace NexaCoder.Core.Agent.Subagents
 
             public int Errors { get; private set; }
 
+            /// <summary>Tool calls that gave it something.</summary>
+            public int Seen { get; private set; }
+
             public override void OnToolCall(ToolCall call, string summary) => _observer.OnNotice(_prefix + summary);
 
             public override void OnToolResult(ToolCall call, ToolResult result)
             {
                 if (result.IsError) Errors++;
+                else Seen++;
             }
 
             public override void OnNotice(string message) => _observer.OnNotice(_prefix + message);
