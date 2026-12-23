@@ -514,6 +514,27 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public async Task A_file_read_again_and_again_is_named_with_those_not_read_yet()
+        {
+            using var repo = new TempRepo();
+            foreach (var name in new[] { "A", "B", "C" }) repo.Write(name + ".cs", $"class {name} {{ }}\n");
+            var config = new NexaConfig();
+            config.Agent.SelfReview = false;
+            var llm = new ScriptedLlm();
+            for (int i = 0; i < 3; i++) llm.ThenCall("read", new { path = "A.cs" }).ThenCall("read", new { path = "B.cs", limit = 10 + i });
+            llm.ThenCall("write", new { path = "D.cs", content = "class D { }\n" }).ThenCall("read", new { path = "A.cs" }).ThenAnswer("Done.");
+            var agent = CreateAgent(repo, llm, config);
+            agent.Session.History.Add(ChatMessage.User("Files:\n- A.cs: class A\n- C.cs: class C", MessageKind.Note));
+            await agent.RunAsync("Fix the bug.", NullAgentObserver.Instance, CancellationToken.None);
+
+            var reads = agent.Session.History.Where(m => m.Role == Roles.Tool && m.ToolName == "read").Select(m => m.Content!).ToList();
+            Assert.Equal(new[] { 4, 5 }, Enumerable.Range(0, reads.Count).Where(i => reads[i].Contains("times now")));
+            Assert.Contains("read this part of A.cs 3 times now", reads[4]);
+            Assert.Contains("not read yet: C.cs.", reads[4]);
+            Assert.Equal(2, agent.Context.Stats[AgentStats.ReadAgain]);
+        }
+
+        [Fact]
         public void The_changed_lines_are_those_of_the_code()
         {
             Assert.Equal(new[] { 5 }, EditVote.ChangedLines(Shelf, Shelf.Replace("return a == b;", "// same letters\n            return a.Equals(b);")));

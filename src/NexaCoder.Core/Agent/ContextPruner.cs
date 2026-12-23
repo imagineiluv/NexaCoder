@@ -29,6 +29,13 @@ namespace NexaCoder.Core.Agent
         /// <summary>... and only when together they are worth it: every change of old messages costs the server its prompt cache.</summary>
         const double MinOutdatedShare = 0.05;
 
+        /// <summary>
+        /// Up to about this many tokens a small model follows a conversation as well as a larger one does. The lower threshold of
+        /// its profile is for more than that: with a budget of 4,000 tokens, half of it is one file and what goes with it, and a
+        /// model that has to see two files at once reads them in turn until its steps are used up.
+        /// </summary>
+        const int FollowedTokens = 8000;
+
         /// <summary>The result of <see cref="Prune"/>: history tokens now in use, and the most that may stay.</summary>
         public readonly struct PruneResult
         {
@@ -60,9 +67,10 @@ namespace NexaCoder.Core.Agent
             int used = sizes.Sum();
 
             // When the server rejected the prompt, our budget is evidently too optimistic: aim for half of what we sent.
-            int target = force ? Math.Min(budget / 2, used / 2) : budget / 2;
+            var (threshold, keep) = Shares(config, budget);
+            int target = force ? Math.Min(budget / 2, used / 2) : (int)(budget * keep);
             int limit = force ? target : (int)(budget * 0.9);
-            bool full = force || used >= budget * (config.Agent.PruneThreshold ?? ModelProfile.For(config).PruneThreshold);
+            bool full = force || used >= budget * threshold;
             if (!full && used < budget * OutdatedThreshold) return new PruneResult(0, used, limit);
 
             int before = used;
@@ -113,6 +121,14 @@ namespace NexaCoder.Core.Agent
             return new PruneResult(freed, used, limit);
         }
 
+        /// <summary>The share of the budget from which on old tool output goes, and the share that may stay then.</summary>
+        internal static (double Threshold, double Keep) Shares(NexaConfig config, int budget)
+        {
+            var profile = ModelProfile.For(config);
+            if (config.Agent.PruneThreshold is null && profile == ModelProfile.Small && budget < FollowedTokens) return (0.85, 0.75);
+            return (config.Agent.PruneThreshold ?? profile.PruneThreshold, 0.5);
+        }
+
         public static string OutdatedMarker(string path) => $"[outdated: {path} was edited after this read; read it again if you need it]";
 
         // The first line of a read result, and of the result of a tool that changed a file.
@@ -144,6 +160,10 @@ namespace NexaCoder.Core.Agent
             result.Reverse();
             return result;
         }
+
+        /// <summary>The file and the lines ("src/A.cs (lines 1-20 of 80)") that the result of a read shows; null when it shows none.</summary>
+        internal static (string Path, string Lines)? ReadLines(string result) =>
+            ReadHeader.Match(result) is { Success: true } read ? (read.Groups["path"].Value, read.Value) : null;
 
         /// <summary>The files, as shown to the model, that a read in the history still has the text of.</summary>
         internal static HashSet<string> FilesShown(IReadOnlyList<ChatMessage> history) =>

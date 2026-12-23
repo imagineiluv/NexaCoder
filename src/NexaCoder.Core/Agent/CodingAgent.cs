@@ -405,6 +405,7 @@ namespace NexaCoder.Core.Agent
             bool Changed() => _context.Backups.Changes.Any(c => c.Turn == _context.Backups.CurrentTurn);
             var next = NextStep.IsOn(Config) ? new NextStep(_context) : null;
             var vote = _childSteps is null ? EditVote.For(ChangeRequest(input), Config, _tools, _context) : null;
+            var again = new ReadAgain(Session.History, _context, ChangeRequest(input) is not null);
             var worse = Config.Agent.RevertWorseEdits && Session.Mode == AgentMode.Build ? new WorseEdits(_context) : null;
             int blockedRepeats = 0;
             int nudges = 0;
@@ -785,6 +786,7 @@ namespace NexaCoder.Core.Agent
                     }
 
                     if (hint is not null) result = result with { Output = result.Output + "\n\n" + hint };
+                    if (toolName == "read" && !result.IsError && again.After(result.Output) is { } circles) result = result with { Output = result.Output + "\n\n[note] " + circles };
                     if (i == response.ToolCalls.Count - 1 && budget.After(step, Changed()) is { } steps)
                     {
                         Stats.Count(AgentStats.NudgeSteps);

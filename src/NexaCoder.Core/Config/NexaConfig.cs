@@ -520,7 +520,8 @@ namespace NexaCoder.Core.Config
 
         /// <summary>
         /// Prune old tool output when the estimated prompt reaches this share of the context budget. Not set: 0.8, or 0.5 with the
-        /// small profile, because small models lose the thread in a long prompt well before the window is full.
+        /// small profile, because small models lose the thread in a long prompt well before the window is full; 0.85 when less than
+        /// 8,000 tokens are left for the conversation, or two files would not fit in it together.
         /// </summary>
         public double? PruneThreshold { get; set; }
 
