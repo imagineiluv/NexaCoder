@@ -46,7 +46,7 @@ namespace NexaCoder.Tools.CSharp
         {
             if (sources.Count < MinSources || sources.Count > MaxSources || maxChars <= 0) return null;
             var types = sources.Select(f => index.Entries(f).Where(e => e.IsType).ToList()).ToList();
-            var start = Start(sources, types, request, named);
+            var start = Start(sources, types, request, named) ?? StartByMembers(index, sources, request, display);
             if (start is null) return null;
 
             var users = new Dictionary<string, int>(StringComparer.Ordinal);
@@ -91,7 +91,7 @@ namespace NexaCoder.Tools.CSharp
             if (most > 0) for (int i = 0; i < rank.Length; i++) rank[i] /= most;
 
             var words = Words(request);
-            var members = sources.Select(f => new HashSet<string>(index.Entries(f).Where(e => !e.IsType).Select(e => e.Name).Concat(index.Names(f)).SelectMany(Parts).Where(words.Contains), StringComparer.OrdinalIgnoreCase)).ToList();
+            var members = MembersWith(index, sources, words);
             RemoveUsual(words, members);
             var shared = members.Select(m => (double)m.Count(words.Contains)).ToList();
             double mostShared = shared.Max();
@@ -120,9 +120,30 @@ namespace NexaCoder.Tools.CSharp
             var matches = Enumerable.Range(0, sources.Count).Select(i => new HashSet<string>(types[i].SelectMany(t => Parts(t.Name)).Where(words.Contains), StringComparer.OrdinalIgnoreCase)).ToList();
             RemoveUsual(words, matches);
             for (int i = 0; i < sources.Count; i++) start[i] = matches[i].Count(words.Contains) + (named.Contains(sources[i]) ? 10 : 0);
-            double sum = start.Sum();
-            if (sum == 0) return null;
-            for (int i = 0; i < start.Length; i++) start[i] /= sum;
+            return Shares(start);
+        }
+
+        /// <summary>
+        /// For a request that names no type: 1 for each of its words in the members and values a file declares or uses, as "Waiting"
+        /// in OrderStatus.Waiting. Without it "orders stay in Waiting" points nowhere, and the model stops at the first file it finds.
+        /// </summary>
+        static double[]? StartByMembers(SymbolIndex index, IReadOnlyList<string> sources, string request, Func<string, string> display)
+        {
+            var words = Words(request);
+            if (words.Count == 0) return null;
+            var matches = MembersWith(index, sources, words);
+            RemoveUsual(words, matches);
+            return Shares(Enumerable.Range(0, sources.Count).Select(i => matches[i].Count(words.Contains) * (IsAside(display(sources[i])) ? 0.3 : 1)).ToArray());
+        }
+
+        static List<HashSet<string>> MembersWith(SymbolIndex index, IReadOnlyList<string> sources, HashSet<string> words) =>
+            sources.Select(f => new HashSet<string>(index.Entries(f).Where(e => !e.IsType).Select(e => e.Name).Concat(index.Names(f)).SelectMany(Parts).Where(words.Contains), StringComparer.OrdinalIgnoreCase)).ToList();
+
+        static double[]? Shares(double[] start)
+        {
+            double all = start.Sum();
+            if (all == 0) return null;
+            for (int i = 0; i < start.Length; i++) start[i] /= all;
             return start;
         }
 

@@ -84,6 +84,23 @@ namespace NexaCoder.Tests
             Assert.DoesNotContain("Files closest", await new RequestLocator(context, new SymbolIndex()).LocateAsync("OrderService 고쳐 줘", CancellationToken.None));
         }
 
+        /// <summary>"Waiting" is a value of an enum: no type has the word, but the files that use it are where to look.</summary>
+        [Fact]
+        public async Task Without_a_type_in_the_request_the_map_starts_at_the_members_and_values_it_names()
+        {
+            using var repo = new TempRepo();
+            repo.Write("src/State.cs", "public enum State { Open, Waiting }\n");
+            repo.Write("src/Reserver.cs", "public class Reserver\n{\n    public void OnLevel(Ledger l) { if (Current == State.Waiting) Try(); }\n}\n");
+            repo.Write("src/Ledger.cs", "public class Ledger\n{\n    public void Receive(int id) { }\n}\n");
+            for (int i = 0; i < 25; i++) repo.Write($"src/Other{i}.cs", $"public class Other{(char)('A' + i)} {{ Other{(char)('A' + (i + 1) % 25)} next; }}\n");
+            var context = repo.Context();
+            context.Config.Agent.RequestMapChars = 1000;
+
+            var note = await new RequestLocator(context, new SymbolIndex()).LocateAsync("소문자로 receive 하면 주문이 계속 Waiting에 머뭅니다", CancellationToken.None);
+
+            Assert.Equal(new[] { "src/Ledger.cs", "src/Reserver.cs", "src/State.cs" }, note!.Split('\n').Skip(1).Select(l => l.Split(':')[0].Substring(2)).OrderBy(p => p, StringComparer.Ordinal));
+        }
+
         [Fact]
         public async Task Nothing_is_said_when_nothing_matches_or_reading_needs_approval()
         {
