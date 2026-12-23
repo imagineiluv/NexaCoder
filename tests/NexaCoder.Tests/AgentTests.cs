@@ -495,6 +495,25 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public async Task An_answer_that_looks_at_more_code_does_not_take_the_first_change_away()
+        {
+            using var repo = new TempRepo();
+            repo.Write("Shelf.cs", Shelf);
+            var config = new NexaConfig();
+            config.Llm.Model = "qwen3-8b";
+            config.Agent.SelfReview = false;
+            var llm = new ScriptedLlm().ThenCall("read", new { path = "Shelf.cs" });
+            ThenEdit(llm, "Shelf.cs", "return have - need;", "return need - have;");
+            for (int i = 0; i < 4; i++) llm.ThenCall("read", new { path = "Shelf.cs" });
+            llm.ThenAnswer("Fixed.");
+            var agent = CreateAgent(repo, llm, config);
+            await agent.RunAsync("Shelf의 버그를 고쳐 주세요.", NullAgentObserver.Instance, CancellationToken.None);
+
+            Assert.Contains("return need - have;", repo.Read("Shelf.cs"));
+            Assert.Equal(1, agent.Context.Stats[AgentStats.EditVoted]);
+        }
+
+        [Fact]
         public void The_changed_lines_are_those_of_the_code()
         {
             Assert.Equal(new[] { 5 }, EditVote.ChangedLines(Shelf, Shelf.Replace("return a == b;", "// same letters\n            return a.Equals(b);")));

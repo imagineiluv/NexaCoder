@@ -60,17 +60,18 @@ namespace NexaCoder.Core.Agent
 
         sealed class Answer
         {
-            public Answer(ChatResponse response, bool edits, Place? place)
+            public Answer(ChatResponse response, Place? place)
             {
                 Response = response;
-                Edits = edits;
                 Where = place;
             }
 
             public ChatResponse Response { get; }
-            public bool Edits { get; }
 
-            /// <summary>Null when there is no edit, or one that would fail or change nothing.</summary>
+            /// <summary>
+            /// Null when there is no edit, or one that would fail or change nothing. An answer that looks at more code has no
+            /// vote either: a small model that has come to a change at last would go on reading until the steps are used up.
+            /// </summary>
             public Place? Where { get; }
         }
 
@@ -115,24 +116,26 @@ namespace NexaCoder.Core.Agent
 
             _context.Stats.Count(AgentStats.EditVoted);
             var chosen = Best(answers, out int agree);
-            if (chosen.Where is { } place) observer.OnNotice($"{agree} of {answers.Count} answers change {_context.Display(place.Path)}:{place.Lines.Min()}.");
-            else if (!chosen.Edits) observer.OnNotice("Most answers look at more code first.");
+            if (chosen.Where is { } place)
+            {
+                var others = answers.Where(a => a.Where is not null && place.Like(a.Where) < SamePlace).Select(a => Name(a.Where!)).Distinct().ToList();
+                observer.OnNotice($"{agree} of {answers.Count} answers change {Name(place)}{(others.Count == 0 ? "" : "; others " + string.Join(", ", others))}.");
+            }
+
             if (!ReferenceEquals(chosen.Response, first)) _context.Stats.Count(AgentStats.EditVotedOther);
             return chosen.Response;
         }
 
-        /// <summary>More than half of all the answers there can be agree already.</summary>
-        bool Settled(List<Answer> answers) =>
-            answers.Any(a => a.Where is not null && Agreeing(a, answers) * 2 > _answers) || answers.Count(Looks) * 2 > _answers;
+        string Name(Place place) => $"{_context.Display(place.Path)}:{place.Lines.Min()}";
 
-        static bool Looks(Answer answer) => !answer.Edits && answer.Response.ToolCalls.Count > 0;
+        /// <summary>More than half of all the answers there can be agree already.</summary>
+        bool Settled(List<Answer> answers) => answers.Any(a => a.Where is not null && Agreeing(a, answers) * 2 > _answers);
 
         static int Agreeing(Answer answer, List<Answer> answers) => answers.Count(o => o.Where is not null && answer.Where!.Like(o.Where) >= SamePlace);
 
         static Answer Best(List<Answer> answers, out int agree)
         {
             agree = 0;
-            if (answers.Count(Looks) * 2 > answers.Count) return answers.First(Looks);
 
             // The one that has most in common with the others; the first of equals.
             var best = answers.Where(a => a.Where is not null)
@@ -161,7 +164,7 @@ namespace NexaCoder.Core.Agent
 
         async Task<Answer> JudgeAsync(ChatResponse response, CancellationToken cancellationToken)
         {
-            if (EditCall(response) is not { } call) return new Answer(response, edits: false, null);
+            if (EditCall(response) is not { } call) return new Answer(response, null);
             var previews = new List<ChangePreview>();
             try
             {
@@ -173,9 +176,9 @@ namespace NexaCoder.Core.Agent
             }
 
             var change = previews.FirstOrDefault();
-            if (change is null || change.Before.Length == 0 || BugReproduction.IsTestFile(_context.Display(change.Path))) return new Answer(response, edits: true, null);
+            if (change is null || change.Before.Length == 0 || BugReproduction.IsTestFile(_context.Display(change.Path))) return new Answer(response, null);
             var lines = ChangedLines(change.Before, change.After);
-            return new Answer(response, edits: true, lines.Count == 0 ? null : new Place(change.Path, lines));
+            return new Answer(response, lines.Count == 0 ? null : new Place(change.Path, lines));
         }
 
         static readonly Regex Hunk = new(@"^@@ -(\d+),(\d+) ", RegexOptions.CultureInvariant | RegexOptions.Multiline);
