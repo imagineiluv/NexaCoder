@@ -13,7 +13,11 @@ namespace NexaCoder.Tools.CSharp
     /// </summary>
     internal sealed class ProjectPlaces
     {
-        static readonly Regex Two = new(@"(?<![가-힣])두\s|둘|양쪽|\b(?:both|two)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        // "두 프로젝트", "the two C# solutions" - not "두 문자열" or "two strings".
+        static readonly Regex Two = new(
+            @"(?<![가-힣])두\s*(?:개의?\s*)?(?:(?:c\s*#|닷넷|\.net)\s*)?(?:프로젝트|솔루션|폴더|버전|프로그램|저장소|앱|쪽)|(?<![가-힣])둘(?:을|이|의|은|\s|$)|양쪽|" +
+            @"\b(?:both|two)\s+(?:\S+\s+){0,2}(?:projects?|solutions?|folders?|versions?|programs?|apps?|repositor(?:y|ies)|codebases?)\b|\b(?:both of them|the two)\s*(?:[.?!]|$)",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
         readonly Dictionary<string, string> _projects = new(StringComparer.OrdinalIgnoreCase);
         readonly Dictionary<string, string?> _folders = new(StringComparer.OrdinalIgnoreCase);
@@ -92,11 +96,18 @@ namespace NexaCoder.Tools.CSharp
         /// is the opened folder as a whole: a part of one against all of the other would find much that is not missing.
         /// </summary>
         /// <param name="outside">The folders outside the opened one that this request names.</param>
-        public (string A, string B)? Pair(string request, IReadOnlyList<string> outside)
+        /// <param name="added">The folders the user opened too. They are there for every request, so one is meant only when this one says so.</param>
+        public (string A, string B)? Pair(string request, IReadOnlyList<string> outside, IReadOnlyList<string> added)
         {
             if (outside.Count == 1) return (_root, outside[0]);
             if (outside.Count == 2) return (outside[0], outside[1]);
             if (outside.Count > 2) return null;
+
+            var there = NamedIn(request).Where(f => added.Any(a => PathUtil.IsUnder(a, f))).ToList();
+            if (there.Count == 1) return (_root, there[0]);
+            if (there.Count == 2) return Position(request, there[0]) <= Position(request, there[1]) ? (there[0], there[1]) : (there[1], there[0]);
+            if (there.Count > 2) return null;
+            if (added.Count == 1 && Two.IsMatch(request) && NamedIn(request).All(f => f.Equals(_root, PathUtil.Comparison))) return (_root, added[0]);
 
             var named = NamedIn(request).Where(f => PathUtil.IsUnder(_root, f) && !f.Equals(_root, PathUtil.Comparison)).ToList();
             if (named.Count == 0 && Two.IsMatch(request)) named = _projectFolders.Select(f => Upwards(f).LastOrDefault()).Where(f => f is not null).Select(f => f!).Distinct(PathUtil.Comparer).ToList();

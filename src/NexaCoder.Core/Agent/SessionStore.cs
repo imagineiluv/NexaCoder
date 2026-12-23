@@ -85,6 +85,7 @@ namespace NexaCoder.Core.Agent
                     : null,
                 ["todosTurn"] = session.Todos.Turn,
                 ["goal"] = session.Goal?.ToJson(),
+                ["folders"] = session.Folders.Added.Count == 0 ? null : new JsonArray(session.Folders.Added.Select(f => (JsonNode)PathUtil.ToSlash(f)!).ToArray()),
                 ["messages"] = messages,
                 ["undo"] = undo,
             };
@@ -119,6 +120,11 @@ namespace NexaCoder.Core.Agent
                 if (o["todos"] is JsonArray todos)
                 {
                     session.Todos.Set(todos.OfType<JsonObject>().Select(t => ((string?)t["content"] ?? "", (string?)t["status"] ?? "")), (int?)o["todosTurn"] ?? 0);
+                }
+
+                if (o["folders"] is JsonArray folders)
+                {
+                    foreach (var folder in folders.Select(f => (string?)f).Where(f => f is { Length: > 0 } && Path.IsPathRooted(f))) session.Folders.Add(PathUtil.Normalize(folder!));
                 }
 
                 if (o["messages"] is JsonArray messages)

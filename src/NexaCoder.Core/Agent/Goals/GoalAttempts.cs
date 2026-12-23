@@ -198,6 +198,7 @@ namespace NexaCoder.Core.Agent.Goals
                 var (agent, owner) = _create(copy.Root, config, asking, session);
                 using (owner)
                 {
+                    foreach (var folder in _agent.Session.Folders.Added) agent.Session.Folders.Add(folder);
                     asking.Child = agent.Context.Permissions;
                     foreach (var file in context.HandedOver) agent.Context.HandOver(file);
                     foreach (var note in _agent.PendingNotes) agent.AddNoteForNextTurn(note);

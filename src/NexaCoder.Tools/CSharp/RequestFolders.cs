@@ -125,7 +125,7 @@ namespace NexaCoder.Tools.CSharp
             new[] { "external_directory", "read" }.All(action => context.Permissions.Evaluate(action, PathUtil.ToSlash(folder)) switch
             {
                 PermissionEffect.Allow => true,
-                PermissionEffect.Ask => context.Permissions.AutoApprove,
+                PermissionEffect.Ask => context.Permissions.AutoApprove || (action == "external_directory" && context.IsHandedOver(folder)),
                 _ => false,
             });
 

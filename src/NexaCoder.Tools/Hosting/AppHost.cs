@@ -162,7 +162,7 @@ namespace NexaCoder.Tools.Hosting
         /// Creates the agent for a new session, or for a saved one when <paramref name="resumeId"/> is given.
         /// <paramref name="mode"/> null keeps the saved session's mode (new sessions start in build mode).
         /// </summary>
-        public static AppHost Create(string root, NexaConfig config, IApprovalPrompt? prompt, AgentMode? mode = null, string? resumeId = null, McpManager? mcp = null)
+        public static AppHost Create(string root, NexaConfig config, IApprovalPrompt? prompt, AgentMode? mode = null, string? resumeId = null, McpManager? mcp = null, IEnumerable<string>? folders = null)
         {
             if (config.Agent.FallbackCodePage is int codePage) TextFile.FallbackCodePage = codePage;
 
@@ -171,6 +171,7 @@ namespace NexaCoder.Tools.Hosting
             var resumed = resumeId is null ? null : store.Load(resumeId);
             var session = resumed?.Session ?? new AgentSession();
             if (mode is AgentMode m) session.Mode = m;
+            foreach (var folder in folders ?? Enumerable.Empty<string>()) session.Folders.Add(folder);
 
             var backups = new BackupStore(Path.Combine(stateDir, "backups", session.Id));
             if (resumed is not null) backups.Restore(resumed.Undo);
@@ -178,6 +179,7 @@ namespace NexaCoder.Tools.Hosting
             var walker = new FileWalker(root);
             var context = new ToolContext
             {
+                Others = session.Folders,
                 Root = root,
                 Config = config,
                 Permissions = new PermissionEngine(config.Permissions, prompt, config.AutoApprove, config.DefaultPermissions),
@@ -199,7 +201,7 @@ namespace NexaCoder.Tools.Hosting
             _toolchain ??= Task.Run(() => SystemPromptBuilder.DescribeToolchainAsync(config.Build, CancellationToken.None));
             var typeMapChars = config.Agent.TypeMapChars;
             var typeMap = typeMapChars > 0 ? Task.Run(() => ProjectScanner.BuildTypeMap(root, new FileWalker(root), typeMapChars)) : null;
-            var promptBuilder = new SystemPromptBuilder(root, config, projectContext, _toolchain, instructions, typeMap);
+            var promptBuilder = new SystemPromptBuilder(root, config, projectContext, _toolchain, instructions, typeMap) { Folders = session.Folders };
             var llm = new OpenAiChatClient(config.Llm);
             var log = new TranscriptLog(store.LogPathFor(session.Id));
             var index = new SymbolIndex();
@@ -302,6 +304,47 @@ namespace NexaCoder.Tools.Hosting
             }
 
             return store.Latest() ?? throw new ArgumentException($"There is no saved session to continue in {root}.");
+        }
+
+        /// <summary>
+        /// /add-dir: opens a folder besides the repository, for this session ("remove" closes it); alone it lists them. Returns
+        /// what to tell the user, and whether it worked.
+        /// </summary>
+        public (string Text, bool Ok) RunAddDir(string argument)
+        {
+            var folders = Context.Others;
+            var text = argument.Trim();
+            string Listed() => folders.Added.Count == 0 ? "No other folder is open." : "Also open: " + string.Join(", ", folders.Added);
+            if (text.Length == 0) return (Listed() + " /add-dir <folder> opens one, /add-dir remove <folder> closes it.", true);
+            try
+            {
+                const string remove = "remove";
+                if (text.Equals(remove, StringComparison.OrdinalIgnoreCase) || text.StartsWith(remove + " ", StringComparison.OrdinalIgnoreCase))
+                {
+                    var which = text.Substring(remove.Length).Trim().Trim('"');
+                    var match = which.Length == 0 ? null : folders.Added.FirstOrDefault(f => f.Equals(Context.ResolvePath(which), PathUtil.Comparison) || Path.GetFileName(f).Equals(which, PathUtil.Comparison));
+                    if (match is null) return ($"Which one? {Listed()}", false);
+                    folders.Remove(match);
+                    Agent.Checkpoint();
+                    return ($"{match} is closed: the agent does not look there any more.", true);
+                }
+
+                var path = Context.ResolvePath(text);
+                var beside = Path.GetDirectoryName(Root) is { } parent ? PathUtil.Normalize(Path.Combine(parent, text.Trim('"'))) : path;
+                if (!Directory.Exists(path) && Directory.Exists(beside)) path = beside;
+                if (!Directory.Exists(path)) return ($"There is no folder {path}.", false);
+                if (Context.IsInsideRoot(path)) return ($"{path} is in the opened folder: the agent sees it already.", false);
+                if (PathUtil.IsUnder(path, Root)) return ($"{path} is around the opened folder. Open that folder instead, to work in all of it.", false);
+                if (path.Length <= 3) return ($"{path} is a whole drive. Choose the folder of the project.", false);
+                if (Context.Permissions.Evaluate("external_directory", PathUtil.ToSlash(path)) == PermissionEffect.Deny) return ($"A permission rule (external_directory) denies {path}.", false);
+                if (!folders.Add(path)) return ($"{path} is open already.", true);
+                Agent.Checkpoint();
+                return ($"{path} is open too: the agent reads, searches and compares there without asking. Changing files there is asked about as before.", true);
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or IOException)
+            {
+                return ($"'{text}' is not a path: {ex.Message}", false);
+            }
         }
 
         /// <summary>The short label of a tool call, as the agent shows it while running ("read src/A.cs"), for saved history.</summary>

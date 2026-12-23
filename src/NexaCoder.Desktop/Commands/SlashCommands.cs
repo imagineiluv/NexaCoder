@@ -49,6 +49,7 @@ namespace NexaCoder.Desktop.Commands
             new SlashCommand("/web", "Let the agent fetch web pages (and search, when web.search is set): on or off", argument: "[on|off]"),
             new SlashCommand("/model", "Choose the model, from those the server serves", argument: "[name]"),
             new SlashCommand("/open", "Open another project folder", "ctrl+o", "[path]"),
+            new SlashCommand("/add-dir", "Open another folder too, such as a second project to compare with; remove closes one", argument: "[path] | remove <path>"),
             new SlashCommand("/attach", "Attach files to the request (or drop them on the window)", "ctrl+u", "[file]"),
             new SlashCommand("/editor", "Choose the editor that opens files at a line: Visual Studio, VS Code...", argument: "[name]"),
             new SlashCommand("/settings", "Edit nexacoder.json next to the program"),

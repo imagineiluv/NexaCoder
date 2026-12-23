@@ -115,6 +115,9 @@ Investigate the code, then reply with a concrete plan: the files and symbols to 
         string _instructionsText = "";
         string? _subagentRules;
 
+        /// <summary>The folders the user opened besides the repository; the prompt changes with them.</summary>
+        public OtherFolders? Folders { get; init; }
+
         /// <param name="toolchain">From <see cref="DescribeToolchainAsync"/>; started early, awaited by the first prompt.</param>
         /// <param name="instructions">AGENTS.md and the like, read again when they change; the prompt changes with them.</param>
         /// <param name="typeMap">From <see cref="ProjectScanner.BuildTypeMap"/>; built in the background, awaited by the first prompt.</param>
@@ -134,11 +137,11 @@ Investigate the code, then reply with a concrete plan: the files and symbols to 
         /// <param name="config">The settings with the subagent's model.</param>
         /// <param name="rules">When they start with a heading they also say what the last reply is like.</param>
         public SystemPromptBuilder ForSubagent(string rules, NexaConfig? config = null) =>
-            new(_root, config ?? _config, _projectContext, _toolchain, _instructions, _typeMap) { _subagentRules = rules };
+            new(_root, config ?? _config, _projectContext, _toolchain, _instructions, _typeMap) { _subagentRules = rules, Folders = Folders };
 
         /// <summary>The same prompt for another model: its profile and tool format.</summary>
         internal SystemPromptBuilder ForModel(NexaConfig config) =>
-            new(_root, config, _projectContext, _toolchain, _instructions, _typeMap) { _subagentRules = _subagentRules };
+            new(_root, config, _projectContext, _toolchain, _instructions, _typeMap) { _subagentRules = _subagentRules, Folders = Folders };
 
         public string Build(AgentMode mode, IReadOnlyList<ToolDefinition> tools)
         {
@@ -150,11 +153,13 @@ Investigate the code, then reply with a concrete plan: the files and symbols to 
             }
 
             // In text mode the tools are part of the prompt.
-            var key = mode + (_config.Llm.IsTextToolMode ? "\n" + string.Join("\n", tools.Select(t => t.Name)) : "");
+            var folders = Folders is null ? "" : string.Join(", ", Folders.Added.Select(f => f.Replace('\\', '/')));
+            var key = mode + folders + (_config.Llm.IsTextToolMode ? "\n" + string.Join("\n", tools.Select(t => t.Name)) : "");
             if (_cache.TryGetValue(key, out var cached)) return cached;
             var sb = new StringBuilder(_subagentRules is not null ? SubagentCore + (_subagentRules.StartsWith("#", StringComparison.Ordinal) ? "" : SubagentReply) + _subagentRules : WithEditRule(ModelProfile.For(_config).ShortRules ? ShortCore : Core, _config.Agent.EditStyle));
             sb.Append("\n\n# Environment\n");
             sb.Append("Repository root: ").Append(_root.Replace('\\', '/')).Append('\n');
+            if (folders.Length > 0) sb.Append("Other folders the user opened: ").Append(folders).Append(". Files there are given by their full path; to search or list there, set path to the full path.\n");
             sb.Append("OS: ").Append(Compat.OSName).Append('\n');
             var toolchain = _toolchain?.GetAwaiter().GetResult() ?? "";
             if (toolchain.Length > 0) sb.Append(toolchain.TrimEnd()).Append('\n');
