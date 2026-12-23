@@ -24,7 +24,7 @@ namespace NexaCoder.Tools.CSharp
         const int MaxNames = 12;
         const int MaxPerName = 3;
 
-        const string Header = "Names in the request that follows, found in this repository (places only; read the code before you change it):";
+        const string Header = CodingAgent.NamesFound + " (places only; read the code before you change it):";
 
         static readonly Regex FileName = new(@"(?<![A-Za-z0-9_@/\\.\-])(?:[A-Za-z0-9_.\-]+[/\\])*[A-Za-z0-9_.\-]*[A-Za-z0-9_]\.(?<ext>[A-Za-z][A-Za-z0-9]{0,9})(?![A-Za-z0-9_])", RegexOptions.CultureInvariant);
         static readonly Regex Identifier = new(@"(?<![A-Za-z0-9_@/\\.\-])(?<tick>\x60)?(?<name>[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)", RegexOptions.CultureInvariant);
@@ -142,7 +142,12 @@ namespace NexaCoder.Tools.CSharp
             foreach (var line in lines)
             {
                 used += TokenEstimator.Estimate(line) + 1;
-                if (used > MaxTokens) break;
+                if (used > MaxTokens)
+                {
+                    sb.Append("\n- ... and more; find_symbol lists them");
+                    break;
+                }
+
                 if (sb.Length > 0) sb.Append('\n');
                 sb.Append(line);
             }
@@ -199,7 +204,12 @@ namespace NexaCoder.Tools.CSharp
             foreach (var line in lines.Distinct(StringComparer.Ordinal))
             {
                 used += TokenEstimator.Estimate(line) + 1;
-                if (used > MaxTokens) break;
+                if (used > MaxTokens)
+                {
+                    sb.Append("\n- ... and more; find_symbol lists them");
+                    break;
+                }
+
                 sb.Append('\n').Append(line);
             }
 

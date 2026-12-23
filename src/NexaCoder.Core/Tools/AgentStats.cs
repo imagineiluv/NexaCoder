@@ -49,6 +49,9 @@ namespace NexaCoder.Core.Tools
         public const string NudgeTodos = "nudge.todos";
         public const string NudgeAnnounced = "nudge.announced";
 
+        /// <summary>Answered about code the request names without having looked at anything.</summary>
+        public const string NudgeUnseen = "nudge.unseen";
+
         /// <summary>Told that many steps are gone without the change, or that few are left (see StepBudget).</summary>
         public const string NudgeSteps = "nudge.steps";
         public const string AnswerEmpty = "answer.empty";

@@ -118,7 +118,7 @@ namespace NexaCoder.Tools.CSharp
             RequestFolders.Remember(request, _context, () => inside.Value, cancellationToken);
             var claims = Extract(answer);
             if (claims.Count == 0) return null;
-            var outside = _context.Others.List.Where(f => RequestFolders.MayRead(_context, f)).ToList();
+            var outside = _context.Others.List.Concat(RequestFolders.Referenced(_context, cancellationToken)).Distinct(PathUtil.Comparer).Where(f => RequestFolders.MayRead(_context, f)).ToList();
 
             var files = inside.Value.Concat(outside.SelectMany(f => _context.Walker.EnumerateFiles(f).Take(20_000))).Distinct(PathUtil.Comparer).ToList();
             _index.Refresh(files.Where(SyntaxChecker.IsCSharp).ToList(), _context.Limits.MaxFileBytes, cancellationToken);

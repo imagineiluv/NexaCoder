@@ -178,6 +178,9 @@ namespace NexaCoder.Core.Agent
             }
         }
 
+        /// <summary>How the part of <see cref="Locate"/>'s note begins that lists the code a request names.</summary>
+        public const string NamesFound = "Names in the request that follows, found in this repository";
+
         /// <summary>Finds the code a request names; what it returns goes just before the request (see RequestLocator). Null: nothing.</summary>
         public Func<string, CancellationToken, Task<string?>>? Locate { get; set; }
 
@@ -311,13 +314,18 @@ namespace NexaCoder.Core.Agent
             string? attachments;
             var images = new List<ChatImage>();
             string? located;
+            bool mustLook = false;
             string? plan;
             FixPipeline.Run? pipeline = null;
             int maxSteps = Math.Max(1, _childSteps ?? Math.Min(StepLimit ?? int.MaxValue, Config.Agent.MaxSteps));
             try
             {
                 attachments = await ReadMentionsAsync(input, images, observer, cancellationToken);
+                int compared = Stats[AgentStats.RequestCompared];
                 located = Locate is null ? null : await Locate(input, cancellationToken);
+
+                // A comparison can be answered from itself, and an attached file has been seen.
+                mustLook = located is not null && located.Contains(NamesFound) && compared == Stats[AgentStats.RequestCompared] && attachments is null;
                 if (Pipeline is not null && images.Count == 0 && maxSteps > FixPipeline.MaxSteps && ChangeRequest(input) is { } bug && FixPipeline.Fits(bug))
                 {
                     pipeline = Pipeline.Start(bug, attachments, _llm, Config.Llm, Session, call => ExecuteToolAsync(call, observer, cancellationToken), observer);
@@ -518,6 +526,20 @@ namespace NexaCoder.Core.Agent
                         observer.OnNotice("The model described its next step without taking it; asking it to go on.");
                         var added = nudges >= MaxNudges ? Widen(null, "said what it would do and stopped, twice", observer) : "";
                         Append(ChatMessage.User("[note] " + ContinueNote + added, MessageKind.Note));
+                        continue;
+                    }
+
+                    if (!empty && !cutOff && mustLook && nudges < MaxNudges && !Session.History.Any(m => m.Role == Roles.Tool) && !response.Content.TrimEnd().EndsWith("?", StringComparison.Ordinal))
+                    {
+                        // The request is about code that is there, and nothing was read: the answer is a guess.
+                        nudges++;
+                        mustLook = false;
+                        Stats.Count(AgentStats.NudgeUnseen);
+                        requireTool = true;
+                        Append(reply);
+                        observer.OnNotice("The model answered without looking at the code the request names; asking it to look first.");
+                        Append(ChatMessage.User("[note] You answered without looking at the code. The request names code whose places you were given: read it with the tools now, " +
+                            "then give the whole answer again, corrected where the code says otherwise.", MessageKind.Note));
                         continue;
                     }
 

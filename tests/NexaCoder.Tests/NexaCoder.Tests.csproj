@@ -93,6 +93,7 @@
     <Compile Include="MissingClaimsTests.cs" />
     <Compile Include="ModelProfileTests.cs" />
     <Compile Include="ReasoningRecoveryTests.cs" />
+    <Compile Include="ReferencedProjectsTests.cs" />
     <Compile Include="RequestFoldersTests.cs" />
     <Compile Include="RequestLocatorTests.cs" />
     <Compile Include="SearchScopeTests.cs" />

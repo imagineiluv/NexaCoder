@@ -68,6 +68,7 @@ namespace NexaCoder.Core.Files
 
         readonly string _root;
         readonly ConcurrentDictionary<string, IgnoreRules?> _rulesCache = new(PathUtil.Comparer);
+        readonly ConcurrentDictionary<string, bool> _unreadable = new(PathUtil.Comparer);
 
         public FileWalker(string root) => _root = PathUtil.Normalize(root);
 
@@ -102,9 +103,12 @@ namespace NexaCoder.Core.Files
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
+                    // No rights, or a path that is too long for this program.
+                    if (!skipped) _unreadable[dir] = true;
                     continue;
                 }
 
+                if (!skipped) _unreadable.TryRemove(dir, out _);
                 Array.Sort(subdirectories, StringComparer.Ordinal);
                 Array.Sort(files, StringComparer.Ordinal);
 
@@ -126,6 +130,9 @@ namespace NexaCoder.Core.Files
                 }
             }
         }
+
+        /// <summary>Folders below this one that could not be listed the last time: their files are missing from every search.</summary>
+        public IReadOnlyList<string> UnreadableUnder(string directory) => _unreadable.Keys.Where(d => PathUtil.IsUnder(directory, d)).OrderBy(d => d, StringComparer.OrdinalIgnoreCase).ToList();
 
         /// <summary>True when a file inside the repository is excluded by .gitignore or a skipped folder.</summary>
         public bool IsIgnored(string fullPath)

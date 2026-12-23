@@ -110,7 +110,7 @@ namespace NexaCoder.Tests
         {
             using var repo = Repo();
             var context = repo.Context();
-            var llm = new ScriptedLlm().ThenAnswer("ok");
+            var llm = new ScriptedLlm().ThenCall("read", new { path = "src/OrderService.cs" }).ThenAnswer("ok");
             var agent = new CodingAgent(llm, StandardTools.Create(), context, new SystemPromptBuilder(repo.Root, context.Config, ""))
             {
                 Locate = new RequestLocator(context, new SymbolIndex()).LocateAsync,
