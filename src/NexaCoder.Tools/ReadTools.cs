@@ -10,6 +10,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using NexaCoder.Core.Files;
 using NexaCoder.Core.Permissions;
+using NexaCoder.Core.Text;
 using NexaCoder.Core.Tools;
 using NexaCoder.Tools.CSharp;
 using NexaCoder.Tools.Excel;
@@ -217,27 +218,35 @@ namespace NexaCoder.Tools
 
             bool nameOnly = !pattern.Contains('/');
             var regex = Glob.ToRegex(pattern);
+            var others = ToolHelpers.Others(baseDir, context);
             var found = new List<(string Path, DateTime Time)>();
-            foreach (var file in context.Walker.EnumerateFiles(baseDir))
+            var place = baseDir;
+            foreach (var folder in others.Searched.Prepend(baseDir))
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                var candidate = nameOnly ? Path.GetFileName(file) : PathUtil.Relative(baseDir, file);
-                if (regex.IsMatch(candidate)) found.Add((file, File.GetLastWriteTimeUtc(file)));
+                place = folder;
+                foreach (var file in context.Walker.EnumerateFiles(folder))
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var candidate = nameOnly ? Path.GetFileName(file) : PathUtil.Relative(folder, file);
+                    if (regex.IsMatch(candidate)) found.Add((file, File.GetLastWriteTimeUtc(file)));
+                }
+
+                if (found.Count > 0) break;
             }
 
             if (found.Count == 0)
             {
                 var skipped = context.Walker.EnumerateSkipped(baseDir).Take(ToolHelpers.MaxSkippedFiles)
                     .Where(f => regex.IsMatch(nameOnly ? Path.GetFileName(f) : PathUtil.Relative(baseDir, f))).Take(5).Select(context.Display).ToList();
-                return ToolResult.Ok($"No files match '{pattern}'. " + ToolHelpers.Searched(baseDir, null, context) + ToolHelpers.OnlySkipped(skipped));
+                return ToolResult.Ok($"No files match '{pattern}'. " + ToolHelpers.Searched(baseDir, null, context, others) + ToolHelpers.OnlySkipped(skipped));
             }
 
             int max = Math.Max(1, context.Limits.GlobMaxResults);
-            var sb = new StringBuilder();
+            var sb = new StringBuilder(ToolHelpers.FoundIn(place, baseDir, context));
             var newest = found.OrderByDescending(f => f.Time).Select(f => f.Path).ToList();
             foreach (var path in newest.Take(max)) sb.Append(context.Display(path)).Append('\n');
-            if (found.Count > max) sb.Append($"... showing {max} of {found.Count} files; narrow the pattern or path.").Append(ToolHelpers.NotShown(baseDir, newest, max, context));
-            return ToolResult.Ok(sb.ToString().TrimEnd());
+            if (found.Count > max) sb.Append($"... showing {max} of {found.Count} files; narrow the pattern or path.").Append(ToolHelpers.NotShown(place, newest, max, context));
+            return ToolResult.Ok(sb.ToString().TrimEnd() + ToolHelpers.AlsoThere(place, others));
         }
     }
 
@@ -273,16 +282,14 @@ namespace NexaCoder.Tools
         {
             // A word boundary "\b" written without escaping its backslash arrives as a backspace, which no source file has.
             var pattern = args.RequireString("pattern").Replace("\b", @"\b");
-            var options = RegexOptions.CultureInvariant | (args.GetBool("ignore_case") ? RegexOptions.IgnoreCase : RegexOptions.None);
-            Regex regex;
-            string note = "";
+            string expression = pattern, note = "";
             try
             {
-                regex = new Regex(pattern, options, TimeSpan.FromSeconds(1));
+                _ = new Regex(pattern);
             }
             catch (ArgumentException)
             {
-                regex = new Regex(Regex.Escape(pattern), options, TimeSpan.FromSeconds(1));
+                expression = Regex.Escape(pattern);
                 note = "(the pattern is not a valid regex, so it was searched as plain text)\n";
             }
 
@@ -290,32 +297,48 @@ namespace NexaCoder.Tools
             var denied = await context.AuthorizeAsync("read", target, $"Search {context.Display(target)}", null, cancellationToken);
             if (denied is not null) return ToolResult.Error(denied);
 
-            List<string> files;
-            if (File.Exists(target))
-            {
-                files = new List<string> { target };
-            }
-            else if (Directory.Exists(target))
-            {
-                var include = args.GetString("include")?.Replace('\\', '/').Trim();
-                Regex? includeRegex = include is null || include.Length == 0 ? null : Glob.ToRegex(include.TrimStart('/'));
-                bool includeNameOnly = include is not null && !include.Contains('/');
-                files = context.Walker.EnumerateFiles(target)
-                    .Where(f => includeRegex is null || includeRegex.IsMatch(includeNameOnly ? Path.GetFileName(f) : PathUtil.Relative(target, f)))
+            if (!File.Exists(target) && !Directory.Exists(target)) return ToolResult.Error($"{context.Display(target)} does not exist.");
+            var include = args.GetString("include")?.Replace('\\', '/').Trim();
+            Regex? includeRegex = include is null || include.Length == 0 ? null : Glob.ToRegex(include.TrimStart('/'));
+            bool includeNameOnly = include is not null && !include.Contains('/');
+            List<string> FilesOf(string place) => File.Exists(place)
+                ? new List<string> { place }
+                : context.Walker.EnumerateFiles(place)
+                    .Where(f => includeRegex is null || includeRegex.IsMatch(includeNameOnly ? Path.GetFileName(f) : PathUtil.Relative(place, f)))
                     .ToList();
-            }
-            else
+
+            // Without a match: the other folders of the request, then all of them without regard to case.
+            var others = ToolHelpers.Others(target, context);
+            var places = others.Searched.Prepend(target).Select(p => (Place: p, Files: new Lazy<List<string>>(() => FilesOf(p)))).ToList();
+            var left = new List<string>();
+            foreach (bool ignoreCase in args.GetBool("ignore_case") ? new[] { true } : new[] { false, true })
             {
-                return ToolResult.Error($"{context.Display(target)} does not exist.");
+                if (ignoreCase && !args.GetBool("ignore_case") && !pattern.Any(char.IsLetter)) break;
+                var regex = new Regex(expression, RegexOptions.CultureInvariant | (ignoreCase ? RegexOptions.IgnoreCase : RegexOptions.None), TimeSpan.FromSeconds(1));
+                left.Clear();
+                foreach (var (place, files) in places)
+                {
+                    var (found, notSearched) = Search(regex, place, files.Value, args, context, cancellationToken);
+                    if (notSearched.Length > 0 && !left.Contains(notSearched)) left.Add(notSearched);
+                    if (found is null) continue;
+                    var caseNote = ignoreCase && !args.GetBool("ignore_case") ? "(no match with these upper and lower case letters; without regard to case:)\n" : "";
+                    return ToolResult.Ok(note + caseNote + ToolHelpers.FoundIn(place, target, context) + found + (notSearched.Length > 0 ? "\n" + notSearched : "") + ToolHelpers.AlsoThere(place, others));
+                }
             }
 
+            return ToolResult.Ok(note + $"No matches for '{pattern}'. " + ToolHelpers.Searched(target, places.Sum(p => p.Files.Value.Count), context, others) + string.Concat(left.Select(l => " " + l)));
+        }
+
+        /// <summary>The matches as text, or null when there are none; and a note about the files that were left out.</summary>
+        static (string? Found, string NotSearched) Search(Regex regex, string target, List<string> files, ToolArgs args, ToolContext context, CancellationToken cancellationToken)
+        {
             int max = Math.Max(1, context.Limits.GrepMaxResults);
             bool filesOnly = args.GetBool("files_only");
             int around = filesOnly ? 0 : Math.Max(0, Math.Min(MaxContext, args.GetInt("context") ?? 0));
             var contents = new ConcurrentDictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
             var results = new ConcurrentBag<(string File, int Line, string Text)>();
             int total = 0;
-            int skippedByPermission = 0, skippedBySize = 0;
+            int skippedByPermission = 0, skippedBySize = 0, unreadable = 0;
             Parallel.ForEach(files, new ParallelOptions { CancellationToken = cancellationToken }, (file, state) =>
             {
                 if (Volatile.Read(ref total) > max * 20)
@@ -325,7 +348,7 @@ namespace NexaCoder.Tools
                 }
 
                 // Files the user must approve for reading (.env, keys) are not searched silently.
-                if (context.IsInsideRoot(file) && context.Permissions.Evaluate("read", context.Display(file)) != PermissionEffect.Allow)
+                if ((context.IsInsideRoot(file) || !file.Equals(target, PathUtil.Comparison)) && context.Permissions.Evaluate("read", context.Display(file)) != PermissionEffect.Allow)
                 {
                     Interlocked.Increment(ref skippedByPermission);
                     return;
@@ -353,18 +376,18 @@ namespace NexaCoder.Tools
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or RegexMatchTimeoutException)
                 {
+                    Interlocked.Increment(ref unreadable);
                 }
             });
 
-            if (results.IsEmpty)
-            {
-                return ToolResult.Ok(note + $"No matches for '{pattern}'. " + ToolHelpers.Searched(target, files.Count, context) +
-                                     (skippedByPermission > 0 ? $" ({skippedByPermission} protected files not searched)" : "") +
-                                     (skippedBySize > 0 ? $" ({skippedBySize} files over {ToolHelpers.FormatSize(context.Limits.MaxFileBytes)} not searched)" : ""));
-            }
+            var parts = new List<string>();
+            if (skippedByPermission > 0) parts.Add($"{skippedByPermission} protected files");
+            if (skippedBySize > 0) parts.Add($"{skippedBySize} files over {ToolHelpers.FormatSize(context.Limits.MaxFileBytes)}");
+            if (unreadable > 0) parts.Add($"{unreadable} files that could not be read or took too long");
+            var notSearched = parts.Count == 0 ? "" : $"(not searched: {string.Join(", ", parts)})";
+            if (results.IsEmpty) return (null, notSearched);
 
-
-            var sb = new StringBuilder(note);
+            var sb = new StringBuilder();
             var ordered = results.OrderBy(r => context.Display(r.File), StringComparer.OrdinalIgnoreCase).ThenBy(r => r.Line);
             if (filesOnly)
             {
@@ -396,9 +419,7 @@ namespace NexaCoder.Tools
                     .Append(ToolHelpers.NotShown(target, ordered.Select(r => r.File).ToList(), max, context));
             }
 
-            if (skippedByPermission > 0) sb.Append($"\n({skippedByPermission} protected files were not searched)");
-            if (skippedBySize > 0) sb.Append($"\n({skippedBySize} files over {ToolHelpers.FormatSize(context.Limits.MaxFileBytes)} were not searched)");
-            return ToolResult.Ok(sb.ToString().TrimEnd());
+            return (sb.ToString().TrimEnd(), notSearched);
         }
 
         static string Shorten(string text) => text.Length > 200 ? text.Substring(0, 200) + "..." : text;
@@ -537,12 +558,54 @@ namespace NexaCoder.Tools
             var denied = await context.AuthorizeAsync("read", scope, $"Search {context.Display(scope)}", null, cancellationToken);
             if (denied is not null) return ToolResult.Error(denied);
 
-            var files = context.Walker.EnumerateFiles(scope).Where(SyntaxChecker.IsCSharp).Take(50_000).ToList();
-            _index.Refresh(files, context.Limits.MaxFileBytes, cancellationToken);
-            var hits = _index.Search(files, name, args.GetString("kind"), int.MaxValue);
-            if (hits.Count == 0) return ToolResult.Ok(Nothing(name, args.GetString("kind"), scope, files, context, cancellationToken));
+            var others = ToolHelpers.Others(scope, context);
+            var sources = new Dictionary<string, List<string>>(PathUtil.Comparer);
+            List<string> SourcesOf(string place)
+            {
+                if (sources.TryGetValue(place, out var known)) return known;
+                var files = context.Walker.EnumerateFiles(place).Where(SyntaxChecker.IsCSharp).Take(ToolHelpers.MaxSources).ToList();
+                _index.Refresh(files, context.Limits.MaxFileBytes, cancellationToken);
+                return sources[place] = files;
+            }
 
-            int max = Math.Max(1, context.Limits.FindSymbolMaxResults);
+            // Without a hit: the whole repository when only a part was asked for, the other folders of the request, and then the
+            // name without the kind and without what stands before it ("ShopA.OrderValidator" of a class in namespace ShopB).
+            var kind = args.GetString("kind");
+            var places = others.Searched.Prepend(scope).ToList();
+            if (!scope.Equals(context.Root, PathUtil.Comparison)) places.Add(context.Root);
+            var tries = new List<(string Name, string? Kind, string Note, int MinScore)> { (name, kind, "", 1) };
+            if (kind is { Length: > 0 } && kind != "any") tries.Add((name, null, $"(nothing of the kind {kind}; of any kind:)\n", 90));
+            var (container, last) = CSharpStructure.SplitQuery(name);
+            if (container is not null) tries.Add((last, null, $"(no '{name}'; declarations named {last}:)\n", 90));
+            foreach (var (wanted, ofKind, note, minScore) in tries)
+            {
+                foreach (var place in places)
+                {
+                    var hits = _index.Search(SourcesOf(place), wanted, ofKind, int.MaxValue).Where(h => h.Score >= minScore).ToList();
+                    if (hits.Count == 0) continue;
+                    var text = note + ToolHelpers.FoundIn(place, scope, context) + Describe(hits, Math.Max(1, context.Limits.FindSymbolMaxResults), place, context);
+                    if (!place.Equals(scope, PathUtil.Comparison)) return ToolResult.Ok(text);
+
+                    // The same name in the other project is what a comparison is about.
+                    foreach (var other in others.Searched)
+                    {
+                        var there = _index.Search(SourcesOf(other), wanted, ofKind, int.MaxValue).Where(h => h.Score >= 90).ToList();
+                        if (there.Count > 0) text += $"\nIn {context.Display(other)}, which the request also names:\n" + Describe(there, MaxFromOthers, other, context);
+                        else text += $"\n(Nothing named {wanted} in {context.Display(other)}, which the request also names.)";
+                    }
+
+                    return ToolResult.Ok(text + ToolHelpers.AlsoThere(place, new ToolHelpers.OtherPlaces(Array.Empty<string>(), others.NotSearched)));
+                }
+            }
+
+            var all = places.SelectMany(SourcesOf).Distinct(PathUtil.Comparer).ToList();
+            return ToolResult.Ok(Nothing(name, last, kind, scope, all, others, context, cancellationToken));
+        }
+
+        const int MaxFromOthers = 10;
+
+        static string Describe(List<SymbolIndex.Hit> hits, int max, string place, ToolContext context)
+        {
             var sb = new StringBuilder();
             foreach (var h in hits.Take(max))
             {
@@ -557,16 +620,21 @@ namespace NexaCoder.Tools
             if (hits.Count > max)
             {
                 sb.Append($"... showing {max} of {hits.Count} declarations; narrow with a longer name, kind or path.")
-                    .Append(ToolHelpers.NotShown(scope, hits.Select(h => h.File).ToList(), max, context));
+                    .Append(ToolHelpers.NotShown(place, hits.Select(h => h.File).ToList(), max, context));
             }
 
-            return ToolResult.Ok(sb.ToString().TrimEnd());
+            return sb.ToString().TrimEnd();
         }
 
         /// <summary>What a search without a hit left out, so that the model does not take it for "there is no such class".</summary>
-        string Nothing(string name, string? kind, string scope, IReadOnlyList<string> files, ToolContext context, CancellationToken cancellationToken)
+        string Nothing(string name, string last, string? kind, string scope, IReadOnlyList<string> files, ToolHelpers.OtherPlaces others, ToolContext context, CancellationToken cancellationToken)
         {
-            var text = $"No C# declarations match '{name}'. " + ToolHelpers.Searched(scope, files.Count, context) + " Or try a shorter name or grep.";
+            // A miss in a part of the repository has looked in all of it.
+            var searched = context.IsInsideRoot(scope) ? context.Root : scope;
+            var text = $"No C# declarations match '{name}'. " + ToolHelpers.Searched(searched, files.Count, context, others) + " Or try a shorter name or grep.";
+            var similar = NameSimilarity.Closest(last, files.SelectMany(f => _index.Entries(f)).Select(e => e.Name), 5, 0.6);
+            if (similar.Count > 0) text += " Similar names: " + string.Join(", ", similar) + ".";
+            if (files.Count >= ToolHelpers.MaxSources) text += $" (only the first {ToolHelpers.MaxSources} C# files were searched)";
             int large = files.Count(f => ToolHelpers.IsLarger(f, context.Limits.MaxFileBytes));
             if (large > 0) text += $" ({large} files over {ToolHelpers.FormatSize(context.Limits.MaxFileBytes)} were not searched)";
 
@@ -582,17 +650,49 @@ namespace NexaCoder.Tools
         /// <summary>How many of the files that searches leave out are looked at after a search without a hit.</summary>
         public const int MaxSkippedFiles = 50_000;
 
+        /// <summary>How many C# files a search looks at.</summary>
+        public const int MaxSources = 50_000;
+
+        /// <summary>The folders outside the opened one that the request names: those a search looks in too, and those it must ask about.</summary>
+        public sealed record OtherPlaces(IReadOnlyList<string> Searched, IReadOnlyList<string> NotSearched);
+
+        /// <summary>For a search of the whole repository; one that was given a path stays there.</summary>
+        public static OtherPlaces Others(string place, ToolContext context)
+        {
+            var all = place.Equals(context.Root, PathUtil.Comparison) ? context.Others.List.Where(Directory.Exists).ToList() : new List<string>();
+            return new OtherPlaces(all.Where(f => RequestFolders.MayRead(context, f)).ToList(), all.Where(f => !RequestFolders.MayRead(context, f)).ToList());
+        }
+
+        /// <summary>Says so when the hits are not from where the search was asked to look.</summary>
+        public static string FoundIn(string place, string asked, ToolContext context) =>
+            place.Equals(asked, PathUtil.Comparison) ? "" : $"(None in {Named(asked, context)}. These are in {Named(place, context)}:)\n";
+
+        /// <summary>After hits in the opened folder: the other folders of the request that may have some as well.</summary>
+        public static string AlsoThere(string place, OtherPlaces others)
+        {
+            var rest = others.Searched.Concat(others.NotSearched).ToList();
+            return rest.Count == 0 || others.Searched.Contains(place, PathUtil.Comparer)
+                ? ""
+                : $"\n(Only the opened folder was searched. The request also names {string.Join(", ", rest.Select(PathUtil.ToSlash))}: give that as path to search there.)";
+        }
+
+        static string Named(string place, ToolContext context) =>
+            place.Equals(context.Root, PathUtil.Comparison) ? "the repository " + PathUtil.ToSlash(place) : context.Display(place);
+
         /// <summary>
         /// Where a search without a hit looked, and how to look elsewhere. A bare "no matches" reads as "it does not exist", also
         /// when the class is in the project next to the opened folder.
         /// </summary>
-        public static string Searched(string place, int? files, ToolContext context)
+        public static string Searched(string place, int? files, ToolContext context, OtherPlaces? others = null)
         {
             var count = files is int n ? $"{n} files in " : "";
             if (File.Exists(place)) return $"Searched {context.Display(place)} only.";
             if (!context.IsInsideRoot(place)) return $"Searched {count}{context.Display(place)} only.";
             if (!place.Equals(context.Root, PathUtil.Comparison)) return $"Searched {count}{context.Display(place)} only; without path the whole repository is searched.";
-            return $"Searched {count}the repository {PathUtil.ToSlash(context.Root)} only, not other folders. " +
+            var too = others is { Searched: { Count: > 0 } also } ? " and in " + string.Join(", ", also.Select(PathUtil.ToSlash)) : "";
+            var searched = $"Searched {count}the repository {PathUtil.ToSlash(context.Root)}{too} only, not other folders. ";
+            if (others is { NotSearched: { Count: > 0 } ask }) return searched + $"The request also names {string.Join(", ", ask.Select(PathUtil.ToSlash))}: search again with path set to that.";
+            return searched +
                    "If it can be in another folder, such as a second project, search again with path set to the full path of that folder.";
         }
 

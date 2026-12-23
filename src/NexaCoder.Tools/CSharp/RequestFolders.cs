@@ -74,13 +74,23 @@ namespace NexaCoder.Tools.CSharp
             return found;
         }
 
-        /// <summary>Whether a folder outside the opened one can be read without asking the user.</summary>
-        public static bool MayRead(ToolContext context, string folder) => context.Permissions.Evaluate("external_directory", PathUtil.ToSlash(folder)) switch
+        /// <summary>Finds them and keeps them for the searches of this session (<see cref="ToolContext.Others"/>).</summary>
+        public static List<(string Folder, bool ByName)> Remember(string request, ToolContext context, Func<IReadOnlyList<string>> files, CancellationToken cancellationToken)
         {
-            PermissionEffect.Allow => true,
-            PermissionEffect.Ask => context.Permissions.AutoApprove,
-            _ => false,
-        };
+            var found = Find(request, context.Root, files, cancellationToken)
+                .Where(f => context.Permissions.Evaluate("external_directory", PathUtil.ToSlash(f.Folder)) != PermissionEffect.Deny).ToList();
+            context.Others.Set(found.Select(f => f.Folder));
+            return found;
+        }
+
+        /// <summary>Whether a folder outside the opened one can be read without asking the user.</summary>
+        public static bool MayRead(ToolContext context, string folder) =>
+            new[] { "external_directory", "read" }.All(action => context.Permissions.Evaluate(action, PathUtil.ToSlash(folder)) switch
+            {
+                PermissionEffect.Allow => true,
+                PermissionEffect.Ask => context.Permissions.AutoApprove,
+                _ => false,
+            });
 
         /// <summary>
         /// The longest start of <paramref name="text"/> that is a folder or file. A path has no clear end in a sentence: names can

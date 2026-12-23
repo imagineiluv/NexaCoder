@@ -338,7 +338,7 @@ namespace NexaCoder.Tests
             Assert.Contains("src/a.cs:1: var token = Get();", result.Output);
             Assert.DoesNotContain("ignored/", result.Output);
             Assert.DoesNotContain("abc", result.Output);
-            Assert.Contains("1 protected files were not searched", result.Output);
+            Assert.Contains("(not searched: 1 protected files)", result.Output);
         }
 
         [Fact]

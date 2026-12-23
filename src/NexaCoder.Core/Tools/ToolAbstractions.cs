@@ -170,6 +170,9 @@ namespace NexaCoder.Core.Tools
         /// <summary>What went wrong or was repaired so far; the eval report lists it.</summary>
         public AgentStats Stats { get; init; } = new();
 
+        /// <summary>Folders outside <see cref="Root"/> that the requests named.</summary>
+        public OtherFolders Others { get; init; } = new();
+
         public ToolLimits Limits => Config.Limits;
 
         readonly HashSet<string> _handedOver = new(PathUtil.Comparer);

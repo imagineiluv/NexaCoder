@@ -49,6 +49,7 @@ namespace NexaCoder.Core.Agent.Subagents
                 Walker = context.Walker,
                 Verification = context.Verification,
                 Stats = context.Stats,
+                Others = context.Others,
 
                 // Its own: the parent has not seen what the subagent read, so it must still read a file before it edits it.
                 Tracker = new FileTracker(),
