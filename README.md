@@ -899,6 +899,10 @@ powershell -ExecutionPolicy Bypass -File evals\compare-options.ps1 -Options rout
 - `nexacoder toolcheck`가 원인과 맞는 `toolMode`를 알려줍니다.
 - 서버의 도구 호출 옵션을 켜세요(vLLM `--enable-auto-tool-choice --tool-call-parser`, SGLang `--tool-call-parser`, llama.cpp `--jinja`). 서버를 못 바꾸면 `"toolMode": "text"`를 써 보세요.
 
+**있는 클래스를 못 찾습니다(프로젝트 두 개를 비교할 때 등)**
+- 검색은 연 폴더 안에서만 합니다. 두 프로젝트를 비교하려면 둘을 모두 품은 상위 폴더를 여세요. 그럴 수 없으면 요청에 다른 프로젝트의 전체 경로를 적으세요(예: `C:\\work\\ShopB 폴더의 OrderValidator와 비교해줘`). 연 폴더 밖은 처음에 권한을 묻습니다(`external_directory`).
+- `bin`, `obj`, `.gitignore`에 적힌 폴더와 2 MB가 넘는 파일(`limits.maxFileBytes`)은 검색하지 않습니다. 못 찾았거나 결과가 잘렸으면, 검색 도구가 어디를 찾았고 무엇을 빼놓았는지 모델에게 알려 줍니다.
+
 **작은 모델(14B 이하)이 규칙을 잘 따르지 않습니다**
 - 모델 이름에 크기가 있으면(`qwen3-8b`) 짧은 규칙 8줄과 예시, 더 적은 도구를 쓰는 작은 모델 프로필이 자동으로 켜집니다. 이 프로필은 도구 결과 끝에 다음 할 일을 한 줄 붙이고(`agent.nextStepHints`, 예: 빌드 실패 뒤 "이 파일의 몇 번째 줄부터 읽으세요"), 흔한 작업(버그 수정, 기능 추가, 이름 바꾸기, 리팩터링, 테스트 추가, 빌드 오류)이면 짧은 절차를 요청 앞에 붙이고([작업 레시피](#작업-레시피)), C# 파일이 20개 이상인 저장소에서는 요청에 나온 이름에서 시작해 참조 관계로 가까운 파일을 골라 목록(1500자)을 요청 앞에 붙이며(`agent.requestMapChars`, 다른 모델은 이 값을 적으면 켜짐), 오래된 도구 출력도 더 일찍(컨텍스트의 50%, `agent.pruneThreshold`) 정리합니다. 여러 모델이 설정 파일 하나를 쓰면 `agent.router.smallModelsOnly`로 도구 라우터를 작은 모델에만 켤 수 있습니다. 이름에 크기가 없으면 `"agent": { "profile": "small" }`로 켜고, `"full"`로 끕니다. `nexacoder ping`이 지금 프로필을 보여 줍니다.
 

@@ -92,6 +92,7 @@
     <Compile Include="ModelProfileTests.cs" />
     <Compile Include="ReasoningRecoveryTests.cs" />
     <Compile Include="RequestLocatorTests.cs" />
+    <Compile Include="SearchScopeTests.cs" />
     <Compile Include="SemanticEditCheckTests.cs" />
     <Compile Include="SemanticTests.cs" />
     <Compile Include="SessionTests.cs" />
