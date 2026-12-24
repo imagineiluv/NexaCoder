@@ -816,6 +816,7 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `answer.empty`, `answer.cutOff` | 빈 답, 출력 한도에서 잘린 답 |
 | `check.fixRounds` | 자동 빌드 실패를 모델에게 돌려보낸 횟수 |
 | `calls.nameFixed`, `calls.argumentsFixed`, `calls.unknownArgument` | 조금 틀린 도구 이름·인자 이름을 고쳐서 실행함, 도구에 없는 인자를 보냄 |
+| `calls.cutOff` | 한 번에 낼 수 있는 길이(`llm.maxOutputTokens`)를 넘어 잘린 호출. 실행하지 않고, 더 짧게 나눠 보내라고 알려 줌 |
 | `calls.quotesFixed` | 인자의 글 안에 있는 따옴표를 `\"`로 쓰지 않아 깨진 JSON을, 뜻이 하나로 정해질 때만 고쳐서 실행함 |
 | `calls.fixed.<도구>: <쓴 이름> as <맞는 이름>` | 무엇을 고쳤는지. 도구 이름은 `calls.fixed.tool: ...`. 어떤 별칭이 실제로 쓰이는지 볼 때 |
 | `calls.toolForced` | 없는 도구를 같은 이름으로 다시 불러서, 다음 답에서 맞는 도구를 부르게 강제함(`llm.forceToolOnNudge`) |

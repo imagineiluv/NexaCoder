@@ -63,6 +63,24 @@ namespace NexaCoder.Core.Llm
         /// <summary>Writes arguments the way a model should have: a quote as \", other letters than English as they are.</summary>
         internal static string Write(JsonObject arguments) => arguments.ToJsonString(WriteOptions);
 
+        /// <summary>Whether the text is the beginning of an object that never ends: the reply had no room for the rest.</summary>
+        public static bool IsUnfinished(string json)
+        {
+            var reader = new Utf8JsonReader(Encoding.UTF8.GetBytes(RepairStrings(json)), isFinalBlock: false, new JsonReaderState(ReaderOptions));
+            try
+            {
+                while (reader.Read())
+                {
+                }
+            }
+            catch (JsonException)
+            {
+                return false; // wrong, not only cut
+            }
+
+            return reader.CurrentDepth > 0;
+        }
+
         /// <summary>
         /// Whether what follows the value shows that it ended too early, at a quote inside a string that was not escaped:
         /// {"new_string": "Write("}");"} is not the text "Write(".

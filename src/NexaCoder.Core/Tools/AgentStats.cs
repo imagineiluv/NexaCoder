@@ -69,6 +69,9 @@ namespace NexaCoder.Core.Tools
         public const string EditReverted = "edit.reverted";
         public const string CallsFromText = "calls.fromText";
         public const string CallsBadJson = "calls.badJson";
+
+        /// <summary>A call longer than a reply may be; the model is asked for a shorter one.</summary>
+        public const string CallsCutOff = "calls.cutOff";
         public const string CallsMissingArgument = "calls.missingArgument";
         public const string CallsUnknownTool = "calls.unknownTool";
 

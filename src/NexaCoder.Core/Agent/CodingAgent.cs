@@ -46,6 +46,9 @@ namespace NexaCoder.Core.Agent
         readonly Dictionary<string, int> _fileCheckVersions = new(StringComparer.Ordinal);
         readonly HashSet<string> _fileChecksOff = new(StringComparer.Ordinal);
 
+        /// <summary>The ids of calls that the reply had no room for.</summary>
+        readonly HashSet<string> _cutOffCalls = new(StringComparer.Ordinal);
+
         /// <summary>The step limit of a subagent; null for the agent that talks to the user.</summary>
         readonly int? _childSteps;
         string? _saveError;
@@ -408,6 +411,22 @@ namespace NexaCoder.Core.Agent
                 from.ToolCalls = calls;
             }
 
+            // A call cut off at the output limit. vLLM gives "tool_calls" as the reason also then, so the count of tokens decides.
+            // Only its beginning stays: the whole of it would go back with every request, 7,600 characters in one run.
+            void MarkCutOff(ChatResponse from, int? maxTokens)
+            {
+                const int Kept = 400;
+                int limit = maxTokens ?? Config.Llm.MaxOutputTokens;
+                bool full = from.FinishReason == "length" || (limit > 0 && from.Usage?.CompletionTokens >= limit);
+                if (!full || from.ToolCalls.Count == 0) return;
+                var calls = from.ToolCalls.ToList();
+                var last = calls[calls.Count - 1];
+                if (!LenientJson.IsUnfinished(last.Arguments)) return;
+                _cutOffCalls.Add(last.Id);
+                if (last.Arguments.Length > Kept) calls[calls.Count - 1] = last with { Arguments = last.Arguments.Substring(0, Kept) };
+                from.ToolCalls = calls;
+            }
+
             bool Changed() => _context.Backups.Changes.Any(c => c.Turn == _context.Backups.CurrentTurn);
             var next = NextStep.IsOn(Config) ? new NextStep(_context) : null;
             var vote = _childSteps is null ? EditVote.For(ChangeRequest(input), Config, _tools, _context) : null;
@@ -465,6 +484,7 @@ namespace NexaCoder.Core.Agent
                     thinkLess = false;
                     response = await CompleteWithRetryAsync(system, tools, fixedTokens, maxTokens, observer, cancellationToken, required, less, onlyTool);
                     Requote(response);
+                    MarkCutOff(response, maxTokens);
                     if (vote is { Open: true } && response.ToolCalls.Count > 0 && !_context.Backups.Changes.Any(c => c.Turn == _context.Backups.CurrentTurn && !Goals.BugReproduction.IsTestFile(_context.Display(c.Target))))
                     {
                         var quiet = new UsageObserver(observer);
@@ -472,6 +492,7 @@ namespace NexaCoder.Core.Agent
                         {
                             var other = await CompleteWithRetryAsync(system, tools, fixedTokens, maxTokens, quiet, cancellationToken, required, less, onlyTool, varied: true);
                             Requote(other);
+                            MarkCutOff(other, maxTokens);
                             return other;
                         }, time: step * 2 <= maxSteps && !onlyChange, observer, cancellationToken);
                         if (vote.Undecided is { } undecided)
@@ -1398,6 +1419,13 @@ namespace NexaCoder.Core.Agent
             }
             catch (JsonException ex)
             {
+                if (_cutOffCalls.Remove(call.Id))
+                {
+                    Stats.Count(AgentStats.CallsCutOff);
+                    return Refuse(call, tool.Name + " (cut off)", ToolResult.Error("The call was cut off: it was longer than a reply may be " +
+                        $"({Config.Llm.MaxOutputTokens} tokens). Nothing was done. Send it again, but shorter: {Shorter(tool.Name)}"), observer);
+                }
+
                 Stats.Count(AgentStats.CallsBadJson);
                 var bad = ToolResult.Error($"The arguments for {tool.Name} are not valid JSON ({ex.Message}). Inside a JSON string, write a quote as \\\", a backslash as \\\\ and a line break as \\n. Send one JSON object that matches: {tool.Parameters.ToJsonString()}");
                 return Refuse(call, tool.Name, bad, observer);
@@ -1592,6 +1620,14 @@ namespace NexaCoder.Core.Agent
             var line = text.Split('\n')[0].Trim();
             return line.Length > 200 ? line.Substring(0, 200) + "..." : line;
         }
+
+        static string Shorter(string tool) => tool switch
+        {
+            "edit" => "old_string and new_string with only the lines that change, for one place in each call.",
+            "replace_symbol" => "the code of one method, not of a whole type.",
+            "write" => "the first part of the file, then the rest with edit.",
+            _ => "only what is needed.",
+        };
 
         /// <summary>A call that does not run: shown like any other call, with the reason as its result.</summary>
         static ToolResult Refuse(ToolCall call, string summary, ToolResult reason, IAgentObserver observer)
