@@ -23,6 +23,9 @@ namespace NexaCoder.Core.Files
 
         public bool HasRead(string fullPath) => _seen.ContainsKey(fullPath);
 
+        /// <summary>The files read or written so far, by their full paths.</summary>
+        public ICollection<string> Seen => _seen.Keys;
+
         /// <summary>Returns an error message, or null when the file may be modified.</summary>
         public string? CheckBeforeWrite(string fullPath, string displayPath)
         {

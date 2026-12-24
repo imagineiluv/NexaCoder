@@ -52,7 +52,7 @@ namespace NexaCoder.Tools
             }
 
             if (!File.Exists(full)) return ToolResult.Error($"{display} does not exist. Use write to create it.{ToolHelpers.SuggestSimilar(full, context)}");
-            if (oldText == newText) return ToolResult.Error("old_string and new_string are identical.");
+            if (oldText == newText) return FileWriter.Unchanged(context, "old_string and new_string are identical");
             if (context.Tracker.CheckBeforeWrite(full, display) is { } stale) return ToolResult.Error(stale);
 
             var file = TextFile.Read(full);
@@ -60,6 +60,18 @@ namespace NexaCoder.Tools
             if (match.Error is not null)
             {
                 context.Stats.Count(match.Spans.Count > 1 ? AgentStats.EditAmbiguous : AgentStats.EditNotFound);
+                if (match.Spans.Count == 0 && AlreadyMade(file.Text, newText, display) is { } made)
+                {
+                    context.Stats.Count(AgentStats.EditAlreadyMade);
+                    return ToolResult.Error(made);
+                }
+
+                if (match.Spans.Count == 0 && await Task.Run(() => OtherFiles.Find(context, full, oldText, cancellationToken), cancellationToken) is { } elsewhere)
+                {
+                    context.Stats.Count(AgentStats.EditOtherFile);
+                    return ToolResult.Error(elsewhere);
+                }
+
                 return ToolResult.Error(match.Error);
             }
 
@@ -76,6 +88,19 @@ namespace NexaCoder.Tools
             }
 
             return await FileWriter.ApplyChangeAsync(context, full, file, updated, detail, cancellationToken, _semantic);
+        }
+
+        /// <summary>
+        /// A model that saw an error after its edit often sends the same edit once more. What it wants to replace is gone then,
+        /// and what it wants to write is there.
+        /// </summary>
+        static string? AlreadyMade(string text, string newText, string display)
+        {
+            if (EditMatcher.LongestLine(newText).Length < OtherFiles.MinLine) return null;
+            var match = EditMatcher.Find(text, newText, newText, replaceAll: true);
+            if (match.Error is not null || match.Spans.Count == 0) return null;
+            return $"This edit is made already: new_string is in {display} at line {EditMatcher.LineNumberAt(text, match.Spans[0].Start)}, and old_string is gone. " +
+                   "If it did not work, make another change: copy old_string from the file as it is now.";
         }
     }
 

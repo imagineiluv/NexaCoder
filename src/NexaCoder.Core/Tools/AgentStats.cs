@@ -16,6 +16,18 @@ namespace NexaCoder.Core.Tools
         public const string EditNotFound = "edit.notFound";
         public const string EditAmbiguous = "edit.ambiguous";
 
+        /// <summary>Refused: the file would be as it is.</summary>
+        public const string EditUnchanged = "edit.unchanged";
+
+        /// <summary>Made, but only comments or layout of a C# file changed; the model was told so.</summary>
+        public const string EditOnlyComments = "edit.onlyComments";
+
+        /// <summary>The same edit as before: old_string is gone, new_string is in the file.</summary>
+        public const string EditAlreadyMade = "edit.alreadyMade";
+
+        /// <summary>old_string was in another file than the one the edit named, and the model was told which.</summary>
+        public const string EditOtherFile = "edit.otherFile";
+
         /// <summary>Refused: a placeholder comment ("// ... existing code ...") instead of code.</summary>
         public const string EditElided = "edit.elided";
 

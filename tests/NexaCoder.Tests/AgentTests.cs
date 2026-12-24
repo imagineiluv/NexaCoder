@@ -244,6 +244,8 @@ namespace NexaCoder.Tests
             Assert.Null(stuck.AfterResult("edit", "src/A.cs", isError: true));
             Assert.Null(stuck.AfterResult("edit", "src/B.cs", isError: false));
             Assert.Contains("Editing src/A.cs failed 2 times", stuck.AfterResult("edit", "src/A.cs", isError: true));
+            stuck.AfterResult("edit", "src/A.cs", isError: true);
+            Assert.Contains("Editing src/A.cs failed 4 times. Do not send the same edit again", stuck.AfterResult("edit", "src/A.cs", isError: true));
             Assert.Null(stuck.AfterResult("edit", "src/A.cs", isError: false));
             Assert.Null(stuck.AfterResult("edit", "src/A.cs", isError: true));
         }

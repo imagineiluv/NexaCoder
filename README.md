@@ -792,6 +792,9 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 |---|---|
 | `edit.match.<방식>` | `edit`가 old_string을 찾은 방식. `exact`가 아니면 느슨하게 맞춘 것 |
 | `edit.notFound`, `edit.ambiguous` | old_string을 못 찾음, 여러 곳에서 찾음 |
+| `edit.unchanged`, `edit.onlyComments` | 파일이 그대로인 수정(거절), 주석이나 줄 맞춤만 바뀐 C# 수정. 둘 다 모델에 알려 줌 |
+| `edit.alreadyMade` | 이미 한 수정을 똑같이 다시 보내, 그렇다고 모델에 알려 줌 |
+| `edit.otherFile` | old_string이 다른 파일에 있어, 어느 파일 몇 번째 줄인지 모델에 알려 줌 |
 | `edit.elided`, `edit.wouldDelete` | 코드 대신 생략 주석을 써서 거절, 멤버나 많은 줄이 사라져서 확인을 요구함 |
 | `edit.brokenSyntax` | C# 문법 오류가 새로 생기는 수정이라 거절함(`agent.syntaxCheck`) |
 | `edit.unwrapped` | `replace_symbol`에 클래스나 파일 전체, 이미 있는 멤버까지 보내서 필요한 선언만 씀 |

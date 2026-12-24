@@ -254,7 +254,7 @@ namespace NexaCoder.Tools.Editing
 
         static string Unescape(string s) => s.Replace("\\n", "\n").Replace("\\t", "\t").Replace("\\\"", "\"");
 
-        static int LineNumberAt(string content, int index)
+        internal static int LineNumberAt(string content, int index)
         {
             int line = 1;
             for (int i = 0; i < index && i < content.Length; i++)
@@ -264,6 +264,10 @@ namespace NexaCoder.Tools.Editing
 
             return line;
         }
+
+        /// <summary>The longest line of old_string as it would be in a file: without a line number and the white space around it.</summary>
+        internal static string LongestLine(string oldText) =>
+            (HasLineNumbers(oldText) ? StripLineNumbers(oldText) : oldText).Split('\n').Select(l => l.Trim()).OrderByDescending(l => l.Length).First();
 
         static string NotFoundMessage(string content, string oldText)
         {
