@@ -477,6 +477,33 @@ namespace NexaCoder.Tests
         }
 
         [Theory]
+        [InlineData(2, false)] // two for one place and none for another: that is the place
+        [InlineData(1, true)]
+        public async Task Answers_without_a_vote_do_not_speak_against_the_only_place(int votes, bool asks)
+        {
+            using var repo = new TempRepo();
+            repo.Write("Shelf.cs", Shelf);
+            var config = new NexaConfig();
+            config.Llm.Model = "qwen3-8b";
+            config.Agent.SelfReview = false;
+            var llm = new ScriptedLlm().ThenCall("read", new { path = "Shelf.cs" });
+            for (int i = 0; i < 5; i++)
+            {
+                if (i < votes) ThenEdit(llm, "Shelf.cs", "return have - need;", "return need - have;");
+                else llm.ThenCall("read", new { path = "Shelf.cs" });
+            }
+
+            if (asks) for (int i = 0; i < 3; i++) ThenEdit(llm, "Shelf.cs", "return have - need;", "return need - have;");
+            llm.ThenAnswer("Fixed.");
+            var agent = CreateAgent(repo, llm, config);
+            await agent.RunAsync("Shelf의 버그를 고쳐 주세요.", new CallRecorder(), CancellationToken.None);
+
+            Assert.Contains("return need - have;", repo.Read("Shelf.cs"));
+            Assert.Equal(asks ? 1 : 0, agent.Context.Stats[AgentStats.EditUndecided]);
+            Assert.Equal(asks, agent.Session.History.Any(m => m.Content?.Contains("you sent only one that compiles and changes what the code does: Shelf.cs:") == true));
+        }
+
+        [Theory]
         [InlineData("qwen3-8b", "버그를 고쳐 주세요.", true)]
         [InlineData("qwen3-coder-480b", "버그를 고쳐 주세요.", false)]
         [InlineData("qwen3-8b", "기능을 추가해 주세요.", false)]
