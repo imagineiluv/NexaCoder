@@ -19,6 +19,9 @@ namespace NexaCoder.Core.Tools
         /// <summary>Refused: the file would be as it is.</summary>
         public const string EditUnchanged = "edit.unchanged";
 
+        /// <summary>The same lines were read a third time or more, and nothing was changed in between; the result says so.</summary>
+        public const string ReadAgain = "read.again";
+
         /// <summary>The place of the first change for a bug was put to the vote; and another answer than the first was taken.</summary>
         public const string EditVoted = "edit.voted";
         public const string EditVotedOther = "edit.votedOther";

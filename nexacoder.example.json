@@ -116,7 +116,8 @@
     // "requestMapChars": 1500,     // and list the files closest to them, by what uses what (0: off; default: 1500 with the small profile, else off)
     "showReasoning": false,         // print the model's thinking (otherwise only "(thinking...)")
     "doomLoopThreshold": 3,         // block a tool call repeated this many times in a row
-    // "pruneThreshold": 0.8,       // shrink old tool output when the prompt passes this share of the context (not set: 0.8, or 0.5 with the small profile)
+    // "pruneThreshold": 0.8,       // shrink old tool output when the prompt passes this share of the context (not set: 0.8, or 0.5 with the small profile,
+                                    // but 0.85 when less than 8,000 tokens are left for the conversation)
     "compaction": "summary",        // when that is not enough: "summary" (the model summarizes older turns) or "drop" (delete them)
     "memory": true,                 // the remember tool: the model saves facts about the repository (how to build it, conventions,
                                     // pitfalls) in .nexacoder/memory.md, which later sessions read; /memory shows them
