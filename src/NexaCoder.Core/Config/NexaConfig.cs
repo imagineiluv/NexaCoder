@@ -445,6 +445,12 @@ namespace NexaCoder.Core.Config
         public string NextStepHints { get; set; } = "auto";
 
         /// <summary>
+        /// Under a C# file the model reads: where else its properties are set, and which methods take the events it sends.
+        /// "auto": with the small profile. "on", "off".
+        /// </summary>
+        public string ConnectedCode { get; set; } = "auto";
+
+        /// <summary>
         /// A few steps for the common kinds of change (fix a bug, add a feature, rename...) just before the request. "auto": with
         /// the small profile. "on", "off". Recipes the repository adds itself are used unless "off".
         /// </summary>

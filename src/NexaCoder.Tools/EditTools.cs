@@ -255,12 +255,13 @@ namespace NexaCoder.Tools
         {
             var workspace = new SemanticWorkspace();
             var check = new SemanticEditCheck(workspace);
+            index ??= new SymbolIndex();
             return new ToolRegistry()
-                .Add(new ReadTool())
+                .Add(new ReadTool(index))
                 .Add(new GlobTool())
                 .Add(new GrepTool())
                 .Add(new OutlineTool())
-                .Add(new FindSymbolTool(index ?? new SymbolIndex()))
+                .Add(new FindSymbolTool(index))
                 .Add(new FindReferencesTool(workspace))
                 .Add(new CompareProjectsTool())
                 .Add(new EditTool(check))

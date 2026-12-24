@@ -94,6 +94,9 @@ namespace NexaCoder.Core.Tools
         /// <summary>A failing test showed the bug of a goal before the fix, and became one of its checks.</summary>
         public const string GoalReproduced = "goal.reproduced";
 
+        /// <summary>A C# file was read with the code it is connected with: who sets its properties, who takes its events.</summary>
+        public const string ReadConnected = "read.connected";
+
         /// <summary>A map of the files closest to the request went with it.</summary>
         public const string RequestMap = "request.map";
 

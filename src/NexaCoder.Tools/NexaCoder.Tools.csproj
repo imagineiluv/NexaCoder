@@ -51,7 +51,9 @@
     <Compile Include="ChangesTool.cs" />
     <Compile Include="CSharp\CSharpColorizer.cs" />
     <Compile Include="CSharp\CSharpStructure.cs" />
+    <Compile Include="CSharp\CodeLinks.cs" />
     <Compile Include="CSharp\CodeMap.cs" />
+    <Compile Include="CSharp\ConnectedCode.cs" />
     <Compile Include="CSharp\ProjectDiff.cs" />
     <Compile Include="CSharp\ProjectFile.cs" />
     <Compile Include="CSharp\ProjectPlaces.cs" />
