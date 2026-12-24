@@ -76,6 +76,7 @@ namespace NexaCoder.Core.Agent
             var error = report.Diagnostics
                 .Where(d => d.IsError && d.File is not null && d.Line > 0 && PathUtil.IsUnder(_context.Root, d.File))
                 .OrderBy(d => changed.Contains(d.File!, PathUtil.Comparer) ? 0 : 1).FirstOrDefault();
+            if (error is { Code: "CS0101" } && DeclaredTwice(error) is { } twice) return twice;
             if (error is not null) return $"[next] Start with one error: {Read(error.File!, error.Line)}, fix it, then build again.";
 
             foreach (var failure in report.Tests?.Failures ?? Enumerable.Empty<TestCaseResult>())
@@ -96,6 +97,17 @@ namespace NexaCoder.Core.Agent
             }
 
             return null;
+        }
+
+        /// <summary>The compiler says that a type is defined already, but not where.</summary>
+        string? DeclaredTwice(BuildDiagnostic error)
+        {
+            var file = PathUtil.Normalize(error.File!);
+            if (!File.Exists(file)) return null;
+            var lines = TextFile.SplitLines(TextFile.Read(file).Text);
+            if (error.Line > lines.Count || MovedTypes.NameOn(lines[error.Line - 1]) is not { } name || MovedTypes.Elsewhere(name, file, _context) is not { } other) return null;
+            var (here, there) = (_context.Display(file), _context.Display(other.Path));
+            return $"[next] {name} is declared in {here} and in {there}, line {other.Line}. If it was moved to {here}, {MovedTypes.HowToDelete(name, there)}. If they are two different types, rename the new one. Then build again.";
         }
 
         /// <summary>

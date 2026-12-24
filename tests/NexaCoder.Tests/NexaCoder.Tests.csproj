@@ -73,6 +73,7 @@
     <Compile Include="AutoCheckTests.cs" />
     <Compile Include="ProjectItemsTests.cs" />
     <Compile Include="BoundariesTests.cs" />
+    <Compile Include="MovedTypesTests.cs" />
     <Compile Include="CodeInReachTests.cs" />
     <Compile Include="FailingLineTests.cs" />
     <Compile Include="BuildTests.cs" />

@@ -9,6 +9,7 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Text;
+using NexaCoder.Core.Agent;
 using NexaCoder.Core.Files;
 using NexaCoder.Core.Text;
 
@@ -45,7 +46,7 @@ namespace NexaCoder.Tools.CSharp
             limit.CancelAfter(TimeLimit);
             try
             {
-                var result = await _workspace.UseAsync(root, walker, snapshot => Check(snapshot, file, before, updated), limit.Token).ConfigureAwait(false);
+                var result = await _workspace.UseAsync(root, walker, snapshot => Check(snapshot, root, file, before, updated), limit.Token).ConfigureAwait(false);
                 _slowRuns = 0;
                 return result;
             }
@@ -139,7 +140,7 @@ namespace NexaCoder.Tools.CSharp
             return (updated, added);
         }
 
-        static string? Check(SemanticWorkspace.Snapshot snapshot, string file, string? before, string? updated)
+        static string? Check(SemanticWorkspace.Snapshot snapshot, string root, string file, string? before, string? updated)
         {
             var token = snapshot.CancellationToken;
             var project = snapshot.ProjectsContaining(file).FirstOrDefault();
@@ -177,6 +178,8 @@ namespace NexaCoder.Tools.CSharp
             }
 
             if (added.Count == 0) return null;
+            var twice = added.Where(d => d.Id == "CS0101").Select(d => NodeAt(model, d, token).FirstAncestorOrSelf<BaseTypeDeclarationSyntax>()).Where(t => t is not null).ToList();
+            added.RemoveAll(d => d.Id is "CS0102" or "CS0111" or "CS0229" && twice.Any(t => t!.Span.Contains(d.Location.SourceSpan))); // they go with it
             var lines = tree.GetText(token).Lines;
             var sb = new StringBuilder();
             var listed = new HashSet<string>(StringComparer.Ordinal);
@@ -186,7 +189,7 @@ namespace NexaCoder.Tools.CSharp
                 sb.Append($"  line {line + 1}: {d.Id} {d.GetMessage()}\n");
                 var code = lines[line].ToString().Trim();
                 sb.Append("    > ").Append(code.Length > 160 ? code.Substring(0, 160) + "..." : code).Append('\n');
-                if (Suggestion(model, d, listed, token) is { } hint) sb.Append("    ").Append(hint).Append('\n');
+                if ((d.Id == "CS0101" ? DeclaredTwice(model, d, root, token) : Suggestion(model, d, listed, token)) is { } hint) sb.Append("    ").Append(hint).Append('\n');
             }
 
             if (added.Count > MaxShown) sb.Append($"  ... and {added.Count - MaxShown} more\n");
@@ -255,6 +258,16 @@ namespace NexaCoder.Tools.CSharp
             if (expression is null) expression = node.AncestorsAndSelf().OfType<BaseObjectCreationExpressionSyntax>().FirstOrDefault();
             if (expression is null) return null;
             return model.GetSymbolInfo(expression, token).Symbol as INamedTypeSymbol ?? model.GetTypeInfo(expression, token).Type;
+        }
+
+        /// <summary>Where else the type is declared: the message of the compiler does not say it.</summary>
+        static string? DeclaredTwice(SemanticModel model, Diagnostic d, string root, CancellationToken token)
+        {
+            if (NodeAt(model, d, token).FirstAncestorOrSelf<BaseTypeDeclarationSyntax>() is not { } type || model.GetDeclaredSymbol(type, token) is not { } symbol) return null;
+            if (symbol.DeclaringSyntaxReferences.FirstOrDefault(r => r.SyntaxTree != model.SyntaxTree) is not { } other) return null;
+            var span = other.SyntaxTree.GetLineSpan(other.Span, token);
+            var display = PathUtil.Relative(root, other.SyntaxTree.FilePath);
+            return $"{symbol.Name} is also declared in {display}, lines {span.StartLinePosition.Line + 1}-{span.EndLinePosition.Line + 1}. If it was moved here, {MovedTypes.HowToDelete(symbol.Name, display)}. If they are two different types, rename the new one.";
         }
 
         static string? Suggestion(SemanticModel model, Diagnostic d, ISet<string> listed, CancellationToken token)

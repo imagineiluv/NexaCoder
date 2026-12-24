@@ -1121,6 +1121,12 @@ namespace NexaCoder.Core.Agent
                 found.Add("The request asks for tests, and no test file was changed. Add the tests to the file that tests this code already, or next to it, and run them.");
             }
 
+            if (MovedTypes.StillThere(input, files, _context) is { } left)
+            {
+                Stats.Count(AgentStats.ReviewNotMoved);
+                found.Add(left);
+            }
+
             if (found.Count == 0 && (diffs.Length == 0 || (files.Count < MinReviewedFiles && lines < MinReviewedLines))) return null;
             if (omitted > 0) diffs.Append($"... and {omitted} more changed file{(omitted == 1 ? "" : "s")}, too long to show\n");
             return "[review] Before you finish, check your changes against the request.\nThe request:\n" + input.Trim() +
