@@ -47,10 +47,41 @@ namespace NexaCoder.Tests
                 Assert.Contains("Did you mean TotalPrice?", result.Output);
                 Assert.Contains("line 8: CS0117", result.Output);
                 Assert.Contains("Did you mean Create?", result.Output);
-                Assert.Contains("Order has: ", result.Output);
+                Assert.Contains("Order (Order.cs) has: int TotalPrice; void Submit(); Order Create().", result.Output);
                 Assert.Contains("Submit", result.Output);
                 Assert.Equal(1, context.Stats[AgentStats.EditCompileErrors]);
             }
+        }
+
+        [Fact]
+        public async Task The_members_are_listed_also_when_a_name_is_similar()
+        {
+            const string stores = "using System.Collections.Generic;\nnamespace Shop\n{\n    public class Store<T>\n    {\n        public T Get(string id) => default(T);\n        public IEnumerable<T> All() => null;\n        protected void Load() { }\n    }\n" +
+                "    public class OrderStore : Store<Order>\n    {\n        public OrderStore(int size) { }\n        public IEnumerable<Order> Open(string customerId) => All();\n    }\n}\n";
+            var (repo, context) = await OpenAsync(User.Replace("int Get(Order order)", "int Get(Order order, OrderStore store)"));
+            using (repo)
+            {
+                repo.Write("Shop/Stores.cs", stores);
+                var result = await EditAsync(context, "return 0;", "store.GetByCustomer(\"a\");\n            store.GetOpen(\"b\");\n            return 0;");
+
+                Assert.Contains("Did you mean Get?", result.Output);
+                Assert.Contains("OrderStore (Stores.cs) has: IEnumerable<Order> Open(string customerId); Order Get(string id); IEnumerable<Order> All().", result.Output);
+                Assert.Equal(result.Output.IndexOf("OrderStore (Stores.cs)"), result.Output.LastIndexOf("OrderStore (Stores.cs)"));
+                Assert.DoesNotContain("Load", result.Output);
+            }
+        }
+
+        [Fact]
+        public async Task A_file_named_after_a_type_in_another_file_leads_to_that_file()
+        {
+            using var repo = new TempRepo();
+            repo.Write("Data/Stores.cs", "// class OrderStore is below\nclass Store { }\n\npublic sealed class OrderStore : Store { }\n");
+            var context = repo.Context();
+
+            Assert.Contains("The type OrderStore is in Data/Stores.cs, line 4", (await new ReadTool().Run(context, new { path = "Data/OrderStore.cs" })).Output);
+            Assert.Contains("The type OrderStore is in Data/Stores.cs, line 4", (await new GlobTool().Run(context, new { pattern = "**/OrderStore.cs" })).Output);
+            Assert.DoesNotContain("The type", (await new ReadTool().Run(context, new { path = "Data/Nothing.cs" })).Output);
+            Assert.DoesNotContain("The type", (await new GlobTool().Run(context, new { pattern = "**/*Nothing.cs" })).Output);
         }
 
         [Fact]
