@@ -1010,6 +1010,14 @@ namespace NexaCoder.Core.Agent
         const int MinReviewedFiles = 3;
         const int MaxReviewDiffChars = 8000;
 
+        static readonly Regex TestsAsked = new(
+            @"테스트\s*(?:코드|케이스)?(?:도|를|을)?\s*(?:함께|같이|꼭|새로|하나|몇\s*개)?\s*(?:추가|작성|만들|만드|써|짜|넣)(?!\S{0,3}지\s*(?:마|말|않))" +
+            @"|(?<!\b(?:don't|do not|not|never|without)\s)\b(?:add|write|create|include)\s(?:[\w-]+\s){0,4}tests?\b(?![-\w])|\bwith (?:unit )?tests\b",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+        /// <summary>"테스트도 추가해 주세요", "add a unit test for it"; not "테스트는 추가하지 마세요" or "the tests fail".</summary>
+        internal static bool AsksForTests(string request) => TestsAsked.IsMatch(request);
+
         static readonly Regex ReviewPassed = new(@"^\W*(?:ok|okay|all good|no problems?|이상 없음|문제 없음)\W*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
         /// <summary>
@@ -1038,13 +1046,24 @@ namespace NexaCoder.Core.Agent
                 }
             }
 
-            var boundary = Boundaries.Wrong(input, diffs.ToString());
-            if (boundary is not null) Stats.Count(AgentStats.ReviewBoundary);
-            else if (diffs.Length == 0 || (files.Count < MinReviewedFiles && lines < MinReviewedLines)) return null;
+            var found = new List<string>();
+            if (Boundaries.Wrong(input, diffs.ToString()) is { } boundary)
+            {
+                Stats.Count(AgentStats.ReviewBoundary);
+                found.Add(boundary);
+            }
+
+            if (AsksForTests(input) && !files.Any(f => Goals.BugReproduction.IsTestFile(_context.Display(f.Target))))
+            {
+                Stats.Count(AgentStats.ReviewNoTests);
+                found.Add("The request asks for tests, and no test file was changed. Add the tests to the file that tests this code already, or next to it, and run them.");
+            }
+
+            if (found.Count == 0 && (diffs.Length == 0 || (files.Count < MinReviewedFiles && lines < MinReviewedLines))) return null;
             if (omitted > 0) diffs.Append($"... and {omitted} more changed file{(omitted == 1 ? "" : "s")}, too long to show\n");
             return "[review] Before you finish, check your changes against the request.\nThe request:\n" + input.Trim() +
                    "\n\nYour changes:\n" + diffs +
-                   (boundary is null ? "" : "\nThis was found in them and has to be put right:\n" + boundary + "\n") +
+                   (found.Count == 0 ? "" : "\nThis was found in them and has to be put right:\n" + string.Join("\n", found) + "\n") +
                    "\nLook for: a part of the request that is not done, a wrong condition or value, callers or tests that were not updated, leftover code. " +
                    "If something is wrong, fix it now with the tools. If everything is right, reply with only: OK";
         }

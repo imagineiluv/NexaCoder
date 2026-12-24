@@ -168,6 +168,9 @@ namespace NexaCoder.Core.Tools
         /// <summary>The review pointed at a comparison that puts a number of the request on the wrong side ("5 or more" and "> 5").</summary>
         public const string ReviewBoundary = "review.boundary";
 
+        /// <summary>The review pointed out that the request asks for tests and no test file was changed.</summary>
+        public const string ReviewNoTests = "review.noTests";
+
         /// <summary>The model went on working after the review instead of confirming.</summary>
         public const string ReviewContinued = "review.continued";
         public const string ContextPruned = "context.pruned";
