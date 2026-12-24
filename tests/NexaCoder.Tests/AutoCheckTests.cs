@@ -206,6 +206,42 @@ namespace NexaCoder.Tests
             Assert.Contains("has to be put right:\nThe request says \"5 or more\", so exactly 5 goes with the higher values, but your change has `b > 5`", llm.Requests[3].Messages.Last().Content);
         }
 
+        [Theory]
+        [InlineData("할인을 넣고 테스트도 추가해 주세요.", true)]
+        [InlineData("단위 테스트를 작성해 줘", true)]
+        [InlineData("테스트 코드도 같이 만들어 주세요", true)]
+        [InlineData("Add a discount and add a unit test for it", true)]
+        [InlineData("Write tests for Calc", true)]
+        [InlineData("Fix Calc, with tests", true)]
+        [InlineData("테스트는 추가하지 마세요", false)]
+        [InlineData("테스트를 추가하지 말고 고쳐 줘", false)]
+        [InlineData("테스트가 실패합니다. 고쳐 주세요.", false)]
+        [InlineData("Do not add tests", false)]
+        [InlineData("The tests fail, fix the code", false)]
+        [InlineData("Add a test-data folder", false)]
+        public void A_request_for_tests_is_recognised(string request, bool asks) => Assert.Equal(asks, CodingAgent.AsksForTests(request));
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task The_review_says_when_the_tests_that_were_asked_for_are_missing(bool written)
+        {
+            using var repo = RepoWithCalc();
+            var llm = new ScriptedLlm()
+                .ThenCall("read", new { path = "src/Calc.cs" })
+                .ThenCall("edit", new { path = "src/Calc.cs", old_string = "a + b", new_string = "b + a" });
+            object test = new { path = "tests/CalcTests.cs", content = "class CalcTests { }\n" };
+            if (written) llm.ThenCall("write", test).ThenAnswer("Done.");
+            else llm.ThenAnswer("Done.").ThenCall("write", test).ThenAnswer("Added.");
+            var agent = CreateAgent(repo, llm, new FakeBuildTool());
+
+            await agent.RunAsync("change Add and add a test", new Recorder(), CancellationToken.None);
+
+            Assert.Equal(written ? 0 : 1, agent.Context.Stats[AgentStats.ReviewNoTests]);
+            Assert.True(System.IO.File.Exists(repo.Path_("tests/CalcTests.cs")));
+            if (!written) Assert.Contains("The request asks for tests, and no test file was changed.", llm.Requests[3].Messages.Last().Content);
+        }
+
         [Fact]
         public async Task What_the_review_finds_is_fixed_and_checked_but_not_reviewed_again()
         {
