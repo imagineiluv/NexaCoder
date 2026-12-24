@@ -62,6 +62,9 @@ namespace NexaCoder.Core.Tools
         /// <summary>Using directives added to an edit.</summary>
         public const string EditUsingAdded = "edit.usingAdded";
 
+        /// <summary>A new .cs file was added to the classic project file it belongs to.</summary>
+        public const string EditAddedToProject = "edit.addedToProject";
+
         /// <summary>Edits that made a failing build worse were taken back.</summary>
         public const string EditReverted = "edit.reverted";
         public const string CallsFromText = "calls.fromText";

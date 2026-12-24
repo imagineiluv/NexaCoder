@@ -249,36 +249,9 @@ namespace NexaCoder.Cli
         /// <summary>Adds &lt;Compile Include="..."/&gt; for <paramref name="file"/> to the nearest classic project file above it.</summary>
         public static void AddToProject(string work, string file)
         {
-            var root = Path.GetFullPath(work).TrimEnd('\\', '/');
-            var dir = Path.GetDirectoryName(Path.GetFullPath(file));
-            string? project = null;
-            while (dir is not null && dir.Length >= root.Length)
-            {
-                project = Directory.Exists(dir) ? Directory.GetFiles(dir, "*.csproj").OrderBy(p => p, StringComparer.Ordinal).FirstOrDefault() : null;
-                if (project is not null) break;
-                dir = Path.GetDirectoryName(dir);
-            }
-
-            if (project is null) return;
-            var bytes = File.ReadAllBytes(project);
-            bool bom = bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF;
-            var text = new UTF8Encoding(false).GetString(bytes, bom ? 3 : 0, bytes.Length - (bom ? 3 : 0));
-
-            var include = Compat.GetRelativePath(Path.GetDirectoryName(project)!, file).Replace('/', '\\');
-            var existing = Regex.Matches(text, @"<Compile\s+Include=""([^""]*)""", RegexOptions.IgnoreCase);
-            if (existing.Count == 0) return; // SDK-style: every .cs file under the project compiles
-            if (existing.Cast<Match>().Any(m => string.Equals(m.Groups[1].Value.Replace('/', '\\'), include, StringComparison.OrdinalIgnoreCase))) return;
-
-            // Insert a whole element before the first Compile item, with its indentation.
-            int at = existing[0].Index;
-            int lineStart = text.LastIndexOf('\n', Math.Max(0, at - 1)) + 1;
-            var indent = text.Substring(lineStart, at - lineStart);
-            if (indent.Trim().Length > 0) indent = "    ";
-            var newline = text.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
-            text = text.Insert(lineStart, $"{indent}<Compile Include=\"{include}\" />{newline}");
-
-            var output = new UTF8Encoding(bom).GetBytes(text);
-            File.WriteAllBytes(project, bom ? new UTF8Encoding(true).GetPreamble().Concat(output).ToArray() : output);
+            if (ProjectItems.Missing(work, file) is not { Count: > 0 } projects) return;
+            var project = TextFile.Read(projects[0]);
+            if (ProjectItems.WithCompile(project.Text, projects[0], Path.GetFullPath(file)) is { } updated) TextFile.Write(projects[0], updated, project.Format);
         }
 
         /// <summary>The repository's files (as the agent's tools see them) with their contents, by '/' path. Test results are left out.</summary>

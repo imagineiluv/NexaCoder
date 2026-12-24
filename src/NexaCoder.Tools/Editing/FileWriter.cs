@@ -135,6 +135,7 @@ namespace NexaCoder.Tools.Editing
             context.Tracker.Record(fullPath);
 
             var sb = new StringBuilder($"Created {display} ({lines.Count} lines).");
+            await AddToProjectAsync(sb, context, fullPath, cancellationToken);
             AppendUsings(sb, context, usings);
             AppendSyntaxWarning(sb, errors);
             if (errors.Count == 0) await AppendCompileErrorsAsync(sb, context, fullPath, null, semantic, cancellationToken);
@@ -151,6 +152,33 @@ namespace NexaCoder.Tools.Editing
             for (int i = Math.Max(1, at - 4); i <= Math.Min(lines.Count, at + 2); i++) sb.Append($"{i,5}| {lines[i - 1]}\n");
             sb.Append("Look for a brace or a line that is there twice or is missing, and send the corrected change. The file has to be valid after every single edit.");
             return ToolResult.Error(sb.ToString());
+        }
+
+        /// <summary>A classic project file lists its files: adds the new one, or says that it is missing there.</summary>
+        static async Task AddToProjectAsync(StringBuilder sb, ToolContext context, string fullPath, CancellationToken cancellationToken)
+        {
+            if (!fullPath.EndsWith(".cs", StringComparison.OrdinalIgnoreCase) || !context.IsInsideRoot(fullPath)) return;
+            var projects = ProjectItems.Missing(context.Root, fullPath);
+            if (projects.Count == 0) return;
+
+            var item = $"<Compile Include=\"{ProjectItems.Include(projects[0], fullPath)}\" />";
+            var names = string.Join(", ", projects.Select(context.Display));
+            if (projects.Count == 1 && context.Config.Agent.AutoAddToProject)
+            {
+                var file = TextFile.Read(projects[0]);
+                if (ProjectItems.WithCompile(file.Text, projects[0], fullPath) is { } updated &&
+                    await context.AuthorizeAsync("edit", projects[0], $"Add {Path.GetFileName(fullPath)} to {names}", LineDiff.Unified(file.Text, updated, names).Text, cancellationToken) is null)
+                {
+                    context.Backups.Save(projects[0]);
+                    TextFile.Write(projects[0], updated, file.Format);
+                    context.Backups.Written(projects[0]);
+                    context.Stats.Count(AgentStats.EditAddedToProject);
+                    sb.Append($"\nNexaCoder also added it to {names}, without which it is not compiled. Do not add it there again.");
+                    return;
+                }
+            }
+
+            sb.Append($"\n[note] No project file has it yet, so it is not compiled and tests in it do not run. Add {item} to {(projects.Count == 1 ? names : "the one it belongs to: " + names)}.");
         }
 
         static bool AddsUsings(ToolContext context, string fullPath, SemanticEditCheck? semantic) => context.Config.Agent.AutoUsing && ChecksCompile(context, fullPath, semantic);
