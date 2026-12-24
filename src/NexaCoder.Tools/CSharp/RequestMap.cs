@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
+using NexaCoder.Core.Agent;
 
 namespace NexaCoder.Tools.CSharp
 {
@@ -14,7 +15,7 @@ namespace NexaCoder.Tools.CSharp
     /// </summary>
     internal static class RequestMap
     {
-        const string Header = "Files closest to this request, by what uses what (names only; read the code before you change it):";
+        const string Header = CodingAgent.FilesFound + ", by what uses what (names only; read the code before you change it):";
         const int MaxFiles = 15;
         const int MaxTypes = 2;
         const int MaxMembers = 6;

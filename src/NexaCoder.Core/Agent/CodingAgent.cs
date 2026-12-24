@@ -181,6 +181,9 @@ namespace NexaCoder.Core.Agent
         /// <summary>How the part of <see cref="Locate"/>'s note begins that lists the code a request names.</summary>
         public const string NamesFound = "Names in the request that follows, found in this repository";
 
+        /// <summary>The start of the list of files close to a request, which may name no code itself.</summary>
+        public const string FilesFound = "Files closest to this request";
+
         /// <summary>Finds the code a request names; what it returns goes just before the request (see RequestLocator). Null: nothing.</summary>
         public Func<string, CancellationToken, Task<string?>>? Locate { get; set; }
 
@@ -325,7 +328,7 @@ namespace NexaCoder.Core.Agent
                 located = Locate is null ? null : await Locate(input, cancellationToken);
 
                 // A comparison can be answered from itself, and an attached file has been seen.
-                mustLook = located is not null && located.Contains(NamesFound) && compared == Stats[AgentStats.RequestCompared] && attachments is null;
+                mustLook = located is not null && (located.Contains(NamesFound) || located.Contains(FilesFound)) && compared == Stats[AgentStats.RequestCompared] && attachments is null;
                 if (Pipeline is not null && images.Count == 0 && maxSteps > FixPipeline.MaxSteps && ChangeRequest(input) is { } bug && FixPipeline.Fits(bug))
                 {
                     pipeline = Pipeline.Start(bug, attachments, _llm, Config.Llm, Session, call => ExecuteToolAsync(call, observer, cancellationToken), observer);
@@ -593,8 +596,8 @@ namespace NexaCoder.Core.Agent
                         requireTool = true;
                         Append(reply);
                         observer.OnNotice("The model answered without looking at the code the request names; asking it to look first.");
-                        Append(ChatMessage.User("[note] You answered without looking at the code. The request names code whose places you were given: read it with the tools now, " +
-                            "then give the whole answer again, corrected where the code says otherwise.", MessageKind.Note));
+                        Append(ChatMessage.User("[note] You answered without looking at the code. You were given places and names only, and an answer made from names is a guess: " +
+                            "read the code that fits the request with the tools now, then give the whole answer again, corrected where the code says otherwise.", MessageKind.Note));
                         continue;
                     }
 
