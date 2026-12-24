@@ -394,6 +394,7 @@ namespace NexaCoder.Core.Agent
 
             var stuck = new StuckDetector();
             // Only then may anything push the model to a change: a question that is about a bug must not end with changed code.
+            _context.CodeStays = AsksForTests(input) && RuleClassifier.KeepsCode(input);
             bool toldToChange = ChangeRequest(input) is { } told && Subagents.Architect.Fits(told) && RuleClassifier.TellsToChange(told);
             var budget = new StepBudget(maxSteps, ChangeRequest(input) is { } asked && Subagents.Architect.Fits(asked),
                 stopsSearch: toldToChange && ModelProfile.For(Config) == ModelProfile.Small && OfferedTools().Any(t => t.Name is "edit" or "write" or "replace_symbol"));
@@ -861,7 +862,7 @@ namespace NexaCoder.Core.Agent
                     else if (onlyChange && again.ChangeNow && _tools.Find(call.Name) is { } other && !EditVote.EditTools.Contains(other.Name))
                     {
                         Stats.Count(AgentStats.ChangeForced);
-                        result = Refuse(call, other.Name, ToolResult.Error("You have seen this code several times. Now you can only change it: send the change at the most likely place with edit or replace_symbol."), observer);
+                        result = Refuse(call, other.Name, ToolResult.Error($"You have seen this code several times. Now you can only change it: send the change {again.Place} with edit or replace_symbol."), observer);
                         forceTool = "edit";
                     }
                     else if (_tools.Find(call.Name) is { } search && StepBudget.Searches(search.Name) && again.Refusal(search.Name, signature) is { } same)
@@ -1093,7 +1094,7 @@ namespace NexaCoder.Core.Agent
         }
 
         static readonly Regex TestsAsked = new(
-            @"테스트\s*(?:코드|케이스)?(?:도|를|을)?\s*(?:함께|같이|꼭|새로|하나|몇\s*개)?\s*(?:추가|작성|만들|만드|써|짜|넣)(?!\S{0,3}지\s*(?:마|말|않))" +
+            @"테스트\s*(?:코드|케이스)?(?:도|를|을)?\s*(?:\S+에(?:다가?)?\s+)?(?:함께|같이|꼭|새로|하나|몇\s*개)?\s*(?:추가|작성|만들|만드|써|짜|넣)(?!\S{0,3}지\s*(?:마|말|않))" +
             @"|(?<!\b(?:don't|do not|not|never|without)\s)\b(?:add|write|create|include)\s(?:[\w-]+\s){0,4}tests?\b(?![-\w])|\bwith (?:unit )?tests\b",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 

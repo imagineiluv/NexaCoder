@@ -271,6 +271,40 @@ namespace NexaCoder.Tests
             Assert.Equal(!isNew, hint.Contains("Change the test only if the request changes what it expects."));
         }
 
+        [Theory]
+        [InlineData(true, "tests/ShelfTests.cs", true)]
+        [InlineData(true, "src/Shelf.cs", false)] // the code was changed all the same: it can be wrong
+        [InlineData(false, "tests/ShelfTests.cs", false)]
+        public void A_new_test_is_corrected_when_the_code_stays_as_it_is(bool codeStays, string changed, bool testOnly)
+        {
+            using var repo = new TempRepo();
+            repo.Write("src/Shelf.cs", "class Shelf { }\n");
+            repo.Write("tests/ShelfTests.cs", "class ShelfTests\n{\n}\n");
+            var context = repo.Context();
+            context.CodeStays = codeStays;
+            context.Backups.CurrentTurn = 1;
+            context.Backups.Save(repo.Path_("tests/ShelfTests.cs"));
+            if (changed == "src/Shelf.cs") context.Backups.Save(repo.Path_(changed));
+            repo.Write("tests/ShelfTests.cs", "class ShelfTests\n{\n    void New_test() => Assert.Equal(3, new Shelf().Count);\n}\n");
+            var run = new TestRunSummary { Failed = 1 };
+            run.Failures.Add(new TestCaseResult("Shop.ShelfTests.New_test", "Failed", "Assert.Equal() Failure", $"   at ShelfTests.New_test() in {repo.Path_("tests/ShelfTests.cs")}:line 3\r\n", null));
+            context.Verification.Record(new CheckJob { IsDefaultTarget = true, IsTest = true }, new CheckReport(CheckOutcome.Failed, "Tests FAILED") { Tests = run }, context.Backups.Version);
+
+            const string Line = "line 3 of tests/ShelfTests.cs, `void New_test() => Assert.Equal(3, new Shelf().Count);`";
+            var next = new NextStep(context);
+            Assert.Equal(testOnly ? Line : null, next.LineToCorrect());
+            Assert.Equal(testOnly, next.Failure()!.Contains("stays as it is: correct the test. Read tests/ShelfTests.cs with offset 1 and limit 30, and work out"));
+            Assert.Equal(testOnly, next.Failure()!.Contains("what that code gives at " + Line));
+            Assert.Equal(!testOnly, next.Failure()!.Contains("Otherwise fix the code it calls."));
+
+            // The model reads the same lines again and again: it is told which line to change, then it can only change.
+            var again = new ReadAgain(new System.Collections.Generic.List<ChatMessage>(), context, change: true);
+            again.Ran(check: true);
+            var notes = Enumerable.Range(0, 6).Select(_ => again.Refusal("grep", "x")).ToList();
+            Assert.EndsWith("make the change at " + (testOnly ? Line : "the most likely place") + " now.", notes[2]);
+            Assert.True(again.ChangeNow);
+        }
+
         [Fact]
         public void Hidden_tools_are_not_offered_but_still_work()
         {

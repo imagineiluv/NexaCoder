@@ -89,6 +89,12 @@ namespace NexaCoder.Core.Agent
                 // The model wrote the expected value too, minutes ago: when it miscounted, no change of the code helps.
                 if (PathUtil.Comparer.Equals(frame.Path, frames[frames.Count - 1].Path) && IsNew(failure, frame.Path))
                 {
+                    if (CodeStays)
+                    {
+                        return $"[next] The test {ShortName(failure)} is new, and the code it calls is from before this request and stays as it is: correct the test. {Capital(Read(frame.Path, frame.Line))}, " +
+                               $"and work out from its input, value by value, what that code gives at {Place(frame.Path, frame.Line)}. If the code contradicts the request there, leave it and say so in your answer.";
+                    }
+
                     return $"[next] The test {ShortName(failure)} is new, so it can be wrong itself: {Read(frame.Path, frame.Line)}, and work out from its input, value by value, what the request asks for. " +
                            "If the test expects something else, correct the test. Otherwise fix the code it calls.";
                 }
@@ -98,6 +104,33 @@ namespace NexaCoder.Core.Agent
 
             return null;
         }
+
+        /// <summary>The line of a new test that failed, when only the test can be wrong; else null.</summary>
+        public string? LineToCorrect()
+        {
+            if (!CodeStays || _context.Verification.TestsFail(_context.Backups) is not { } report) return null;
+            foreach (var failure in report.Tests?.Failures ?? Enumerable.Empty<TestCaseResult>())
+            {
+                var frames = BuildRunner.Frames(failure.StackTrace, _context.Root).ToList();
+                if (frames.Count > 0 && IsNew(failure, frames[frames.Count - 1].Path)) return Place(frames[frames.Count - 1].Path, frames[frames.Count - 1].Line);
+            }
+
+            return null;
+        }
+
+        /// <summary>The request leaves the code as it is, and nothing but tests was changed for it.</summary>
+        bool CodeStays => _context.CodeStays && _context.Backups.Changes
+            .Where(c => c.Turn == _context.Backups.CurrentTurn && c.Target.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
+            .All(c => Goals.BugReproduction.IsTestFile(_context.Display(c.Target)));
+
+        string Place(string path, int line)
+        {
+            var lines = TextFile.SplitLines(TextFile.Read(path).Text);
+            var text = line > 0 && line <= lines.Count ? lines[line - 1].Trim() : "";
+            return $"line {line} of {_context.Display(Path.GetFullPath(path))}" + (text.Length is > 0 and <= 200 ? $", `{text}`" : "");
+        }
+
+        static string Capital(string text) => char.ToUpperInvariant(text[0]) + text.Substring(1);
 
         /// <summary>The compiler says that a type is defined already, but not where.</summary>
         string? DeclaredTwice(BuildDiagnostic error)

@@ -74,6 +74,23 @@ namespace NexaCoder.Core.Tools.Routing
         /// </summary>
         public static bool TellsToChange(string request) => Instruction.IsMatch(WithoutNegated(request));
 
+        // "제품 코드는 고치지 마세요", "without changing the code". Not "테스트 코드는 고치지 말고".
+        static readonly Regex CodeKept = new(
+            @"(?<!테스트\s*)코드\s*(?:는|은|를|을|도)?\s*(?:절대로?\s*|전혀\s*)?(?:고치|수정하|바꾸|변경하|건드리|손대)지\s*(?:는\s*)?(?:말|마|않)|(?<!테스트\s*)코드(?:는|를)?\s*(?:수정|변경)\s*없이" +
+            @"|\b(?:do not|don'?t|without|never)\s+(?:chang|edit|modif|fix|touch)\w*\s+(?:the\s+|any\s+|our\s+)?(?:(?!tests?\b)\w+\s+)?code\b", Options);
+
+        // What else a request for tests can ask for: "기능을 만들고 테스트도", "a method with tests".
+        static readonly Regex MoreThanTests = new(
+            @"기능|버그|오류|메서드|함수|(?:와|과|및|하고|그리고|,)\s*(?:단위\s*)?테스트|테스트(?:\s*코드)?도|\b(?:feature|bug|method|function|class)\b|\b(?:and|with|plus)\s+(?:\w+\s+){0,3}tests?\b", Options);
+
+        /// <summary>The request, one for tests, leaves the code as it is: it says so, or it asks for the tests alone.</summary>
+        internal static bool KeepsCode(string request)
+        {
+            if (CodeKept.IsMatch(request)) return true;
+            var text = WithoutNegated(request);
+            return Edits.Matches(text).Count == 1 && !MoreThanTests.IsMatch(text);
+        }
+
         /// <summary>The request without what it says not to do.</summary>
         public static string WithoutNegated(string request) => Negated.Replace(request, " ");
 

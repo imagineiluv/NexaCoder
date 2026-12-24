@@ -57,14 +57,20 @@ namespace NexaCoder.Core.Agent
             _context.Stats.Count(AgentStats.ReadAgain);
             _notes++;
             return $"You have read this part of {read.Path} {times} times now, and nothing was changed in between: it is the same as before. " +
-                   (ChangeNow ? "Now you can only change code: send the change at the most likely place with edit or replace_symbol. Build and test will show what is wrong with it." : Next());
+                   (ChangeNow ? $"Now you can only change code: send the change {Place} with edit or replace_symbol. Build and test will show what is wrong with it." : Next());
         }
 
         /// <summary>
         /// The notes did not help: only the tools that change code are offered, until something is changed. A change at the most
-        /// likely place can be tested; one more round of the same files brings nothing.
+        /// likely place can be tested; one more round of the same files brings nothing. The same after a change that made a test
+        /// fail: that is as open as before the change.
         /// </summary>
-        public bool ChangeNow => _change && _notes >= Ignored && _version == _context.Backups.Version && !Changed;
+        public bool ChangeNow => _change && _notes >= Ignored && _version == _context.Backups.Version && (!Changed || TestsFail);
+
+        bool TestsFail => _context.Verification.TestsFail(_context.Backups) is not null;
+
+        /// <summary>Where the change belongs: "at the most likely place", or the line of a test that can only be wrong itself.</summary>
+        public string Place => new NextStep(_context).LineToCorrect() is { } line ? "at " + line : "at the most likely place";
 
         /// <summary>Why a search is not made once more, or null: then it counts as made.</summary>
         public string? Refusal(string tool, string signature)
@@ -111,9 +117,9 @@ namespace NexaCoder.Core.Agent
         string Next()
         {
             if (Unchecked) return "Your change is not checked yet: call test now, it builds too.";
-            var closed = Closed;
+            var closed = _change && TestsFail && new NextStep(_context).LineToCorrect() is not null ? new List<string>() : Closed;
             return (closed.Count == 0 ? "" : $"Close to the request and not read yet: {string.Join(", ", closed)}. Read the one that fits best, or ") +
-                   (_change ? "make the change at the most likely place" : "give your answer") + (closed.Count == 0 ? " now" : "") +
+                   (_change ? "make the change " + Place : "give your answer") + (closed.Count == 0 ? " now" : "") +
                    (_change ? "." : ", or go on with what the request asks for.");
         }
     }
