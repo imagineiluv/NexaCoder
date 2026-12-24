@@ -108,6 +108,31 @@ namespace NexaCoder.Tests
             Assert.Contains("FAILED CalcTests.Adds", note);
         }
 
+        [Theory]
+        [InlineData(false, "tests/CalcTests.cs", true)]
+        [InlineData(true, "tests/CalcTests.cs", false)]
+        [InlineData(false, "src/More.cs", false)]
+        public async Task Tests_that_were_written_are_run_before_the_end(bool ran, string file, bool asked)
+        {
+            using var repo = RepoWithCalc();
+            var config = new NexaConfig();
+            config.Agent.SelfReview = false;
+            config.Build.Verify = "off";
+            var llm = new ScriptedLlm().ThenCall("write", new { path = file, content = "class CalcTests { }\n" });
+            if (ran) llm.ThenCall("test", new { });
+            llm.ThenAnswer("Done.");
+            if (asked) llm.ThenCall("test", new { }).ThenAnswer("They pass.");
+            var context = repo.Context(config: config);
+            var tools = new ToolRegistry().Add(new WriteTool()).Add(new FakeTestTool(0));
+            var agent = new CodingAgent(llm, tools, context, new SystemPromptBuilder(repo.Root, config, ""));
+
+            var result = await agent.RunAsync("write tests for Calc", new Recorder(), CancellationToken.None);
+
+            Assert.Equal(asked ? "They pass." : "Done.", result.FinalText);
+            Assert.Equal(asked ? 1 : 0, context.Stats[AgentStats.NudgeTestsNotRun]);
+            if (asked) Assert.StartsWith("[note] tests/CalcTests.cs: tests were written or changed there", llm.Requests[2].Messages.Last().Content);
+        }
+
         sealed class Recorder : NullAgentObserver
         {
             public List<string> Notices { get; } = new();
