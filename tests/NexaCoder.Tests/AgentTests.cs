@@ -701,6 +701,43 @@ namespace NexaCoder.Tests
             Assert.Equal(new[] { false, false, true, true, false, true, true, false }, llm.Requests.Select(r => r.Varied));
         }
 
+        [Theory]
+        [InlineData(2, 1, "Shelf.cs")] // the second vote is split too: the place with two answers of the first
+        [InlineData(1, 1, "Rack.cs")] // as many for each: the later one
+        [InlineData(2, 3, "Rack.cs")] // the second vote is clear
+        public async Task Two_split_votes_are_counted_together(int before, int after, string changed)
+        {
+            using var repo = new TempRepo();
+            repo.Write("Shelf.cs", Shelf);
+            repo.Write("Rack.cs", Shelf.Replace("Shelf", "Rack"));
+            var config = new NexaConfig();
+            config.Llm.Model = "qwen3-8b";
+            config.Agent.SelfReview = false;
+            var llm = new ScriptedLlm().ThenCall("read", new { path = "Shelf.cs" }).ThenCall("read", new { path = "Rack.cs" });
+            ThenEdit(llm, "Shelf.cs", "return a == b;", "return b == a;");
+            for (int i = 0; i < before; i++) ThenEdit(llm, "Shelf.cs", "return have - need;", "return need - have;");
+            for (int i = 0; i < 4 - before; i++) llm.ThenCall("read", new { path = "Rack.cs" });
+            for (int i = 0; i < after; i++) ThenEdit(llm, "Rack.cs", "return have - need;", "return need - have;");
+            if (after < 3)
+            {
+                ThenEdit(llm, "Rack.cs", "return a == b;", "return b == a;");
+                for (int i = 0; i < 4 - after; i++) llm.ThenCall("read", new { path = "Shelf.cs" });
+            }
+
+            llm.ThenAnswer("Fixed.");
+            var agent = CreateAgent(repo, llm, config);
+            await agent.RunAsync("Shelf의 버그를 고쳐 주세요.", NullAgentObserver.Instance, CancellationToken.None);
+
+            foreach (var file in new[] { "Shelf.cs", "Rack.cs" })
+            {
+                Assert.Equal(file == changed, repo.Read(file).Contains("return need - have;"));
+                Assert.Contains("return a == b;", repo.Read(file));
+            }
+
+            Assert.Equal(2, agent.Context.Stats[AgentStats.EditVoted]);
+            Assert.Equal(1, agent.Context.Stats[AgentStats.EditUndecided]);
+        }
+
         [Fact]
         public async Task An_answer_that_looks_at_more_code_does_not_take_the_first_change_away()
         {
