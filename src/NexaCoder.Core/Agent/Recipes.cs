@@ -15,6 +15,7 @@ namespace NexaCoder.Core.Agent
     public sealed class Recipes
     {
         public const string Bug = "bug";
+        internal const string Feature = "feature";
 
         const int MaxChars = 1500;
         const RegexOptions Options = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
@@ -47,7 +48,7 @@ namespace NexaCoder.Core.Agent
                 "2. Run test with filter \"related\" first, so you know what passed before.\n" +
                 "3. Change one thing at a time and build after each. What the code does stays the same.\n" +
                 "4. Run the same tests again."),
-            ("feature", new Regex(@"추가|구현|만들|넣어|\b(?:add|implement|create|support|introduce)\b", Options),
+            (Feature, new Regex(@"추가|구현|만들|넣어|\b(?:add|implement|create|support|introduce)\b", Options),
                 "1. Find the most similar thing that exists, and read it: the new code follows its structure, names and place.\n" +
                 "2. Write the steps with todo_write: the types, where they are used or registered, the tests.\n" +
                 "3. Make the change in that order and call build.\n" +
