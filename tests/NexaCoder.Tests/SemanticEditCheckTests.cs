@@ -1,4 +1,6 @@
 ﻿using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
 using NexaCoder.Core.Config;
 using NexaCoder.Core.Text;
@@ -48,6 +50,25 @@ namespace NexaCoder.Tests
                 Assert.Contains("Order has: ", result.Output);
                 Assert.Contains("Submit", result.Output);
                 Assert.Equal(1, context.Stats[AgentStats.EditCompileErrors]);
+            }
+        }
+
+        [Fact]
+        public async Task A_preview_says_whether_the_change_compiles_and_writes_nothing()
+        {
+            var (repo, context) = await OpenAsync();
+            using (repo)
+            {
+                var previews = new List<ChangePreview>();
+                await EditAsync(context.ForPreview(previews), "return 0;", "return order.Nope;");
+                await EditAsync(context.ForPreview(previews), "return 0;", "return order.TotalPrice;");
+                await EditAsync(context.ForPreview(previews), "return 0;", "return new StringBuilder().Length;"); // the edit adds the using directive
+
+                Assert.Equal(new[] { true, false, false }, previews.Select(p => p.Breaks));
+                Assert.Contains("return order.TotalPrice;", previews[1].After);
+                Assert.Equal(User, repo.Read("Shop/User.cs"));
+                Assert.Equal(0, context.Backups.Count);
+                Assert.Equal(0, context.Stats[AgentStats.EditCompileErrors]);
             }
         }
 

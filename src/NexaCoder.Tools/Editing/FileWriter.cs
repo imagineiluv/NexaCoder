@@ -49,7 +49,10 @@ namespace NexaCoder.Tools.Editing
 
             if (context.Previews is { } previews)
             {
-                previews.Add(new ChangePreview(fullPath, original.Text, updated));
+                var text = updated;
+                if (newErrors.Count == 0 && AddsUsings(context, fullPath, semantic)) (text, _) = await semantic!.AddUsingsAsync(context.Root, context.Walker, fullPath, original.Text, updated, cancellationToken);
+                bool breaks = newErrors.Count > 0 || ChecksCompile(context, fullPath, semantic) && await semantic!.RunAsync(context.Root, context.Walker, fullPath, original.Text, cancellationToken, text) is not null;
+                previews.Add(new ChangePreview(fullPath, original.Text, updated, breaks));
                 return ToolResult.Ok("");
             }
 
@@ -138,8 +141,10 @@ namespace NexaCoder.Tools.Editing
             return ToolResult.Error(sb.ToString());
         }
 
-        static bool AddsUsings(ToolContext context, string fullPath, SemanticEditCheck? semantic) =>
-            semantic is not null && context.Config.Agent.AutoUsing && SyntaxChecker.IsCSharp(fullPath) && context.IsInsideRoot(fullPath) &&
+        static bool AddsUsings(ToolContext context, string fullPath, SemanticEditCheck? semantic) => context.Config.Agent.AutoUsing && ChecksCompile(context, fullPath, semantic);
+
+        static bool ChecksCompile(ToolContext context, string fullPath, SemanticEditCheck? semantic) =>
+            semantic is not null && SyntaxChecker.IsCSharp(fullPath) && context.IsInsideRoot(fullPath) &&
             !string.Equals(context.Config.Agent.SemanticCheck?.Trim(), "off", StringComparison.OrdinalIgnoreCase);
 
         static void AppendUsings(StringBuilder sb, ToolContext context, IReadOnlyList<string> usings)
@@ -152,9 +157,8 @@ namespace NexaCoder.Tools.Editing
         /// <summary>Compiles the project in memory and adds the errors this change brought into the file.</summary>
         static async Task AppendCompileErrorsAsync(StringBuilder sb, ToolContext context, string fullPath, string? before, SemanticEditCheck? semantic, CancellationToken cancellationToken)
         {
-            if (semantic is null || !SyntaxChecker.IsCSharp(fullPath) || !context.IsInsideRoot(fullPath)) return;
-            if (string.Equals(context.Config.Agent.SemanticCheck?.Trim(), "off", StringComparison.OrdinalIgnoreCase)) return;
-            var errors = await semantic.RunAsync(context.Root, context.Walker, fullPath, before, cancellationToken);
+            if (!ChecksCompile(context, fullPath, semantic)) return;
+            var errors = await semantic!.RunAsync(context.Root, context.Walker, fullPath, before, cancellationToken);
             if (errors is null) return;
             context.Stats.Count(AgentStats.EditCompileErrors);
             sb.Append("\nWARNING: this change adds compile errors to the file. Fix them next, unless another edit you still have to make resolves them:\n").Append(errors);
