@@ -132,13 +132,17 @@ namespace NexaCoder.Core.Agent
             var chosen = Best(answers, out int agree);
             var others = answers.Where(a => a.Where is not null && chosen.Where is not null && a.Where.Like(chosen.Where) < SamePlace).Select(a => Name(a.Where!)).Distinct().ToList();
             if (chosen.Where is { } place) observer.OnNotice($"{agree} of {answers.Count} answers change {Name(place)}{(others.Count == 0 ? "" : "; others " + string.Join(", ", others))}.");
-            if (Open && time && agree * 2 <= answers.Count)
+
+            // Answers without a vote (a test first, one more read, code that does not compile) speak for no other place.
+            bool split = others.Count > 0 ? agree * 2 <= answers.Count : agree < 2;
+            if (Open && time && split)
             {
                 Held = true;
                 _context.Stats.Count(AgentStats.EditUndecided);
-                observer.OnNotice("No majority: the model reads more code before it changes anything.");
+                observer.OnNotice("Not clear: the model reads more code before it changes anything.");
                 Undecided = "Nothing is changed yet. Asked several times for the first change, you " +
-                            (chosen.Where is null ? "sent none that compiles and changes what the code does. " : $"did not keep to one place: {string.Join(", ", others.Prepend(Name(chosen.Where)))}. ") +
+                            (chosen.Where is null ? "sent none that compiles and changes what the code does. "
+                                : others.Count == 0 ? $"sent only one that compiles and changes what the code does: {Name(chosen.Where)}. " : $"did not keep to one place: {string.Join(", ", others.Prepend(Name(chosen.Where)))}. ") +
                             "The code read so far does not show the cause. Follow the case in the request through the code first, step by step: where it comes in, " +
                             "which methods it runs through, and what each of them does with its values.";
                 return first;
