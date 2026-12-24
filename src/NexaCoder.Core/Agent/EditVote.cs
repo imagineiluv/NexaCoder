@@ -27,6 +27,9 @@ namespace NexaCoder.Core.Agent
     {
         const int Most = 9;
 
+        /// <summary>How often a vote without a usable answer is held again, at the next change the model wants to make.</summary>
+        const int Rounds = 2;
+
         /// <summary>From this share of common lines on, two answers change the same place.</summary>
         const double SamePlace = 0.5;
 
@@ -35,6 +38,7 @@ namespace NexaCoder.Core.Agent
         readonly ToolRegistry _tools;
         readonly ToolContext _context;
         readonly int _answers;
+        int _rounds;
 
         EditVote(ToolRegistry tools, ToolContext context, int answers)
         {
@@ -99,7 +103,7 @@ namespace NexaCoder.Core.Agent
             var call = EditCall(first);
             if (call is null) return first;
             if (PathOf(call) is { } target && (BugReproduction.IsTestFile(_context.Display(target)) || !File.Exists(target))) return first; // a test or a new file: the change of the code comes later
-            Open = false;
+            Open = ++_rounds < Rounds;
             observer.OnNotice($"Asking up to {_answers} times where the first change belongs (agent.editVotes).");
             var answers = new List<Answer> { await JudgeAsync(first, cancellationToken).ConfigureAwait(false) };
             while (answers.Count < _answers && !Settled(answers))
@@ -118,6 +122,7 @@ namespace NexaCoder.Core.Agent
             var chosen = Best(answers, out int agree);
             if (chosen.Where is { } place)
             {
+                Open = false;
                 var others = answers.Where(a => a.Where is not null && place.Like(a.Where) < SamePlace).Select(a => Name(a.Where!)).Distinct().ToList();
                 observer.OnNotice($"{agree} of {answers.Count} answers change {Name(place)}{(others.Count == 0 ? "" : "; others " + string.Join(", ", others))}.");
             }

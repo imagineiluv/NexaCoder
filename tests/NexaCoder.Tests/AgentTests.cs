@@ -495,6 +495,29 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public async Task A_vote_without_a_usable_answer_is_held_once_more()
+        {
+            using var repo = new TempRepo();
+            repo.Write("Shelf.cs", Shelf);
+            var config = new NexaConfig();
+            config.Llm.Model = "qwen3-8b";
+            config.Agent.SelfReview = false;
+            config.Agent.EditVotes = 3;
+            var llm = new ScriptedLlm().ThenCall("read", new { path = "Shelf.cs" });
+            for (int i = 0; i < 3; i++) ThenEdit(llm, "Shelf.cs", "return a == b;", "return a == b;"); // the code is right already: changes nothing
+            ThenEdit(llm, "Shelf.cs", "return a == b;", "return b == a;");
+            ThenEdit(llm, "Shelf.cs", "return have - need;", "return need - have;");
+            ThenEdit(llm, "Shelf.cs", "return have - need;", "return have;");
+            llm.ThenAnswer("Fixed.");
+            var agent = CreateAgent(repo, llm, config);
+            await agent.RunAsync("Shelf의 버그를 고쳐 주세요.", NullAgentObserver.Instance, CancellationToken.None);
+
+            Assert.Contains("return need - have;", repo.Read("Shelf.cs"));
+            Assert.Equal(2, agent.Context.Stats[AgentStats.EditVoted]);
+            Assert.Equal(new[] { false, false, true, true, false, true, true, false }, llm.Requests.Select(r => r.Varied));
+        }
+
+        [Fact]
         public async Task An_answer_that_looks_at_more_code_does_not_take_the_first_change_away()
         {
             using var repo = new TempRepo();
