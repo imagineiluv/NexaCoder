@@ -751,6 +751,49 @@ namespace NexaCoder.Tests
             Assert.Equal(0, agent.Context.Stats[AgentStats.NudgeUnseen]);
         }
 
+        [Theory]
+        [InlineData("qwen3-8b", true)]
+        [InlineData("some-large-model", false)]
+        public async Task After_two_failed_edits_a_small_model_sends_the_whole_method(string model, bool forced)
+        {
+            using var repo = new TempRepo();
+            repo.Write("Shelf.cs", Shelf);
+            var config = new NexaConfig();
+            config.Llm.Model = model;
+            config.Llm.ContextWindow = 65536;
+            config.Agent.SelfReview = false;
+            config.Agent.EditVotes = 1;
+            config.Agent.MaxSteps = 4;
+            var llm = new ScriptedLlm().ThenCall("read", new { path = "Shelf.cs" });
+            ThenEdit(llm, "Shelf.cs", "if (a == b) { return true; }", "if (b == a) { return true; }");
+            ThenEdit(llm, "Shelf.cs", "if (a == b) return true;", "if (b == a) return true;");
+            llm.ThenCall("read", new { path = "Shelf.cs", limit = 6 }).ThenAnswer("I changed Shelf.cs.");
+            var agent = CreateAgent(repo, llm, config);
+            await agent.RunAsync("Fix the bug in Shelf.", NullAgentObserver.Instance, CancellationToken.None);
+
+            Assert.Equal(forced ? "replace_symbol" : null, llm.Requests[3].RequiredToolName);
+            Assert.Contains("failed 2 times", llm.Requests[3].Messages.Last(m => m.Role == Roles.Tool).Content);
+            Assert.Contains("No edit was made for this request", llm.Requests[4].Messages.Last().Content);
+        }
+
+        [Fact]
+        public async Task The_last_note_names_the_files_that_were_really_changed()
+        {
+            using var repo = new TempRepo();
+            repo.Write("Shelf.cs", Shelf);
+            repo.Write("Other.cs", "class Other { }\n");
+            var config = new NexaConfig();
+            config.Agent.MaxSteps = 3;
+            var llm = new ScriptedLlm().ThenCall("read", new { path = "Shelf.cs" });
+            ThenEdit(llm, "Shelf.cs", "return a == b;", "return b == a;");
+            ThenEdit(llm, "Other.cs", "class Nothing", "class Some").ThenAnswer("Both changed.");
+            var agent = CreateAgent(repo, llm, config);
+            await agent.RunAsync("Fix the bug in Shelf.", NullAgentObserver.Instance, CancellationToken.None);
+
+            var note = llm.Requests.Last().Messages.Last().Content;
+            Assert.Contains("Edited for this request: Shelf.cs; no other edit was made, and nothing was built or tested after the last one.", note);
+        }
+
         [Fact]
         public async Task Plan_mode_offers_only_read_only_tools()
         {
