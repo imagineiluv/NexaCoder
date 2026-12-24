@@ -53,6 +53,45 @@ namespace NexaCoder.Tests
             }
         }
 
+        [Theory]
+        [InlineData("stock.Select(pair => pair.Key).OrderBy(pair => pair.Key)", "pair is a string here: .Select(pair => pair.Key) before it gives that. It is the Key already: write pair instead of pair.Key.")]
+        [InlineData("stock.Select(p => p.Key).Where(k => k != \"\").OrderBy(p => p.Value)", "p is a string here: .Select(p => p.Key) before it gives that. Put .OrderBy(...) before the .Select, or use p as it is now.")]
+        [InlineData("stock.OrderBy(pair => pair.Keys).Select(pair => pair.Key)", "Did you mean Key?")]
+        [InlineData("stock.Select(pair => pair.Key).GroupBy(k => k).Select(g => g.Value)", null)]
+        public async Task What_a_select_gives_is_said(string code, string? hint)
+        {
+            var (repo, context) = await OpenAsync("using System.Collections.Generic;\nusing System.Linq;\n" + User.Replace("Order order", "Dictionary<string, int> stock"));
+            using (repo)
+            {
+                var result = await EditAsync(context, "return 0;", $"return {code}.Count();");
+
+                Assert.Contains("CS1061", result.Output);
+                if (hint is not null) Assert.Contains(hint, result.Output);
+                Assert.Equal(hint?.Contains(" here: ") == true, result.Output.Contains(" here: "));
+            }
+        }
+
+        [Fact]
+        public async Task An_edit_that_changes_nothing_shows_why_the_file_does_not_compile()
+        {
+            var (repo, context) = await OpenAsync(User.Replace("return 0;", "return order.Totalprice;"));
+            using (repo)
+            {
+                var edit = await EditAsync(context, "int Get(Order order)", "int Get(Order order)");
+                Assert.True(edit.IsError);
+                Assert.Contains("identical. Nothing was changed, and Shop/User.cs does not compile as it is:\n  line 7: CS1061", edit.Output);
+                Assert.Contains("Did you mean TotalPrice?", edit.Output);
+                Assert.DoesNotContain("other code", edit.Output);
+
+                var symbol = await new ReplaceSymbolTool(new SemanticEditCheck(new SemanticWorkspace())).Run(context,
+                    new { path = "Shop/User.cs", symbol = "Get", new_code = "        int Get(Order order)\n        {\n            return order.Totalprice;\n        }" });
+                Assert.Contains("has exactly this code already. Nothing was changed, and Shop/User.cs does not compile as it is", symbol.Output);
+
+                Assert.False((await EditAsync(context, "order.Totalprice", "order.TotalPrice")).IsError);
+                Assert.Contains("its cause is in other code", (await EditAsync(context, "int Get(Order order)", "int Get(Order order)")).Output);
+            }
+        }
+
         [Fact]
         public async Task The_members_are_listed_also_when_a_name_is_similar()
         {
