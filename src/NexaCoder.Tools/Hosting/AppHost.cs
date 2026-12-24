@@ -201,7 +201,7 @@ namespace NexaCoder.Tools.Hosting
             _toolchain ??= Task.Run(() => SystemPromptBuilder.DescribeToolchainAsync(config.Build, CancellationToken.None));
             var typeMapChars = Math.Min(config.Agent.TypeMapChars, config.Llm.ContextWindow / 3);
             var typeMap = typeMapChars > 0 ? Task.Run(() => ProjectScanner.BuildTypeMap(root, new FileWalker(root), typeMapChars)) : null;
-            var promptBuilder = new SystemPromptBuilder(root, config, projectContext, _toolchain, instructions, typeMap) { Folders = session.Folders };
+            var promptBuilder = new SystemPromptBuilder(root, config, projectContext, _toolchain, instructions, typeMap) { Folders = session.Folders, Code = new CodeInReach(context) };
             var llm = new OpenAiChatClient(config.Llm);
             var log = new TranscriptLog(store.LogPathFor(session.Id));
             var index = new SymbolIndex();

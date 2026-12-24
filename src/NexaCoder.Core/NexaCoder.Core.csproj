@@ -74,6 +74,7 @@
     <Compile Include="Agent\TodoList.cs" />
     <Compile Include="Agent\SystemPromptBuilder.cs" />
     <Compile Include="Agent\Boundaries.cs" />
+    <Compile Include="Agent\CodeInReach.cs" />
     <Compile Include="Agent\ReadAgain.cs" />
     <Compile Include="Agent\Recipes.cs" />
     <Compile Include="Agent\SimilarExample.cs" />
