@@ -1192,6 +1192,12 @@ namespace NexaCoder.Core.Agent
                 found.Add(left);
             }
 
+            if (LeftInComments.Found(input, files, _context.Display) is { } comments)
+            {
+                Stats.Count(AgentStats.ReviewCommentedOut);
+                found.Add(comments);
+            }
+
             if (found.Count == 0 && (diffs.Length == 0 || (files.Count < MinReviewedFiles && lines < MinReviewedLines))) return null;
             if (omitted > 0) diffs.Append($"... and {omitted} more changed file{(omitted == 1 ? "" : "s")}, too long to show\n");
             return "[review] Before you finish, check your changes against the request.\nThe request:\n" + input.Trim() +

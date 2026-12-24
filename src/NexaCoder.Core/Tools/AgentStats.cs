@@ -198,6 +198,9 @@ namespace NexaCoder.Core.Tools
         /// <summary>A type that was to be moved is still in the old file too.</summary>
         public const string ReviewNotMoved = "review.notMoved";
 
+        /// <summary>Code that was there before the request is a comment now.</summary>
+        public const string ReviewCommentedOut = "review.commentedOut";
+
         /// <summary>The model went on working after the review instead of confirming.</summary>
         public const string ReviewContinued = "review.continued";
         public const string ContextPruned = "context.pruned";

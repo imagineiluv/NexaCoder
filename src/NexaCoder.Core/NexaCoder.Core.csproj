@@ -75,6 +75,7 @@
     <Compile Include="Agent\SystemPromptBuilder.cs" />
     <Compile Include="Agent\AskedOrder.cs" />
     <Compile Include="Agent\Boundaries.cs" />
+    <Compile Include="Agent\LeftInComments.cs" />
     <Compile Include="Agent\MovedTypes.cs" />
     <Compile Include="Agent\CodeInReach.cs" />
     <Compile Include="Agent\ReadAgain.cs" />
