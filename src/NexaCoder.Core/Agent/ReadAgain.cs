@@ -37,7 +37,7 @@ namespace NexaCoder.Core.Agent
         int _notes;
 
         /// <param name="history">The conversation up to and with the request.</param>
-        /// <param name="change">The request asks for a change of code.</param>
+        /// <param name="change">The request says to change code. Else nothing pushes the model to do so.</param>
         public ReadAgain(IEnumerable<ChatMessage> history, ToolContext context, bool change)
         {
             _context = context;
@@ -113,7 +113,8 @@ namespace NexaCoder.Core.Agent
             if (Unchecked) return "Your change is not checked yet: call test now, it builds too.";
             var closed = Closed;
             return (closed.Count == 0 ? "" : $"Close to the request and not read yet: {string.Join(", ", closed)}. Read the one that fits best, or ") +
-                   (_change ? "make the change at the most likely place" : "give your answer") + (closed.Count == 0 ? " now." : ".");
+                   (_change ? "make the change at the most likely place" : "give your answer") + (closed.Count == 0 ? " now" : "") +
+                   (_change ? "." : ", or go on with what the request asks for.");
         }
     }
 }
