@@ -330,12 +330,14 @@ namespace NexaCoder.Tools
                 note = "(the pattern is not a valid regex, so it was searched as plain text)\n";
             }
 
-            var target = context.ResolvePath(args.GetString("path"));
+            var (path, wild) = SplitWildcard(args.GetString("path"));
+            var target = context.ResolvePath(path);
             var denied = await context.AuthorizeAsync("read", target, $"Search {context.Display(target)}", null, cancellationToken);
             if (denied is not null) return ToolResult.Error(denied);
 
             if (!File.Exists(target) && !Directory.Exists(target)) return ToolResult.Error($"{context.Display(target)} does not exist.");
             var include = args.GetString("include")?.Replace('\\', '/').Trim();
+            if (string.IsNullOrEmpty(include)) include = wild;
             Regex? includeRegex = include is null || include.Length == 0 ? null : Glob.ToRegex(include.TrimStart('/'));
             bool includeNameOnly = include is not null && !include.Contains('/');
             List<string> FilesOf(string place) => File.Exists(place)
@@ -367,6 +369,16 @@ namespace NexaCoder.Tools
 
             return ToolResult.Ok(note + $"No matches for '{pattern}'. " + ToolHelpers.Searched(target, files.Values.Sum(f => f.Count), context, others.With(referenced.Value)) +
                                  string.Concat(left.Select(l => " " + l)) + ToolHelpers.NotLookedIn(target, referenced.Value, context));
+        }
+
+        /// <summary>"tests/Shop.Tests/*.cs" as path: the folder, and the rest as what include would be. Null when there is no wildcard, or it takes in all files.</summary>
+        static (string? Folder, string? Include) SplitWildcard(string? path)
+        {
+            int at = path is null ? -1 : path.IndexOfAny(new[] { '*', '?' });
+            if (at < 0) return (path, null);
+            int cut = path!.LastIndexOfAny(new[] { '/', '\\' }, at) + 1;
+            var rest = path.Substring(cut).Replace('\\', '/').Trim('"', '\'', ' ');
+            return (cut == 0 ? "" : path.Substring(0, cut), rest.Trim('*', '/').Length == 0 ? null : rest);
         }
 
         /// <summary>The matches as text, or null when there are none; and a note about the files that were left out.</summary>
