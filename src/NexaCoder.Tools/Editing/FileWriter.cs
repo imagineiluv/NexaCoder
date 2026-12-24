@@ -29,10 +29,20 @@ namespace NexaCoder.Tools.Editing
                                     "look at what calls this and what reacts to it (find_references, grep), not at the same lines again.");
         }
 
+        /// <param name="given">Namespaces that came with the new code and that the file has no using directive for.</param>
         public static async Task<ToolResult> ApplyChangeAsync(
-            ToolContext context, string fullPath, TextFileContent original, string updated, string? detail, CancellationToken cancellationToken, SemanticEditCheck? semantic = null)
+            ToolContext context, string fullPath, TextFileContent original, string updated, string? detail, CancellationToken cancellationToken, SemanticEditCheck? semantic = null,
+            IReadOnlyList<string>? given = null)
         {
             var display = context.Display(fullPath);
+            given ??= Array.Empty<string>();
+            if (updated == original.Text && given.Count > 0)
+            {
+                // The code is there already, only its using directives were missing: they are the change.
+                updated = MissingUsings.InsertAll(updated, given);
+                given = Array.Empty<string>();
+            }
+
             if (updated == original.Text) return Unchanged(context, $"The change would leave the file unchanged: {display} has exactly this code already");
             if (ElisionGuard.CheckMarkers(context, fullPath, original.Text, updated) is { } elided) return ToolResult.Error(elided);
 
@@ -49,8 +59,8 @@ namespace NexaCoder.Tools.Editing
 
             if (context.Previews is { } previews)
             {
-                var text = updated;
-                if (newErrors.Count == 0 && AddsUsings(context, fullPath, semantic)) (text, _) = await semantic!.AddUsingsAsync(context.Root, context.Walker, fullPath, original.Text, updated, cancellationToken);
+                var text = MissingUsings.InsertAll(updated, given);
+                if (newErrors.Count == 0 && AddsUsings(context, fullPath, semantic)) (text, _) = await semantic!.AddUsingsAsync(context.Root, context.Walker, fullPath, original.Text, text, cancellationToken);
                 bool breaks = newErrors.Count > 0 || ChecksCompile(context, fullPath, semantic) && await semantic!.RunAsync(context.Root, context.Walker, fullPath, original.Text, cancellationToken, text) is not null;
                 previews.Add(new ChangePreview(fullPath, original.Text, updated, breaks));
                 return ToolResult.Ok("");
@@ -60,7 +70,9 @@ namespace NexaCoder.Tools.Editing
             var own = LineDiff.Unified(original.Text, updated, display);
             int ownLines = TextFile.SplitLines(updated).Count;
             var usings = (IReadOnlyList<string>)Array.Empty<string>();
+            updated = MissingUsings.InsertAll(updated, given);
             if (newErrors.Count == 0 && AddsUsings(context, fullPath, semantic)) (updated, usings) = await semantic!.AddUsingsAsync(context.Root, context.Walker, fullPath, original.Text, updated, cancellationToken);
+            if (given.Count > 0) usings = given.Concat(usings).ToList();
             var diff = usings.Count == 0 ? own : LineDiff.Unified(original.Text, updated, display);
             var denied = await context.AuthorizeAsync("edit", fullPath, $"Edit {display}", diff.Text, cancellationToken);
             if (denied is not null) return ToolResult.Error(denied);

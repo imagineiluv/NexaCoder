@@ -149,6 +149,27 @@ namespace NexaCoder.Tests
             }
         }
 
+        [Theory]
+        [InlineData("return new List<int> { 1 }.Where(n => n > 0).ToList().Count;", "System.Collections.Generic; using System.Linq;")]
+        [InlineData("return (from n in new[] { 1 } where n > 0 select n).Count();", "System.Linq;")]
+        [InlineData("return order.Twice() + (order?.Twice() ?? 0);", "Shop.Parts;")]
+        public async Task The_using_of_an_extension_method_is_added(string code, string added)
+        {
+            var (repo, context) = await OpenAsync();
+            using (repo)
+            {
+                repo.Write("Shop/Own.cs", "namespace Shop.Parts { public static class More { public static int Twice(this Order order) => 2 * order.TotalPrice; public static int Submits(this string s) => 1; } }\n");
+                var result = await EditAsync(context, "return 0;", code);
+                Assert.Contains("added what was missing at the top: using " + added, result.Output);
+                Assert.DoesNotContain("WARNING", result.Output);
+
+                // An extension of another type does not help.
+                result = await EditAsync(context, code, "return order.Submits();");
+                Assert.DoesNotContain("added what was missing", result.Output);
+                Assert.Contains("does not contain a definition for 'Submits'", result.Output);
+            }
+        }
+
         [Fact]
         public async Task Only_errors_the_edit_added_are_reported_and_the_next_edit_starts_from_them()
         {

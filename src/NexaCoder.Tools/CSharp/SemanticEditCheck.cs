@@ -116,7 +116,7 @@ namespace NexaCoder.Tools.CSharp
                 token.ThrowIfCancellationRequested();
                 var root = now.GetRoot(token);
                 string? space = null;
-                foreach (var error in errors.Where(e => e.Id is "CS0246" or "CS0103" && !known.Contains(Key(e))))
+                foreach (var error in errors.Where(e => MissingUsings.CanCause(e) && !known.Contains(Key(e))))
                 {
                     if (!tried.Add(Key(error))) continue;
                     var spaces = MissingUsings.Candidates(compiled, root.FindNode(error.Location.SourceSpan, getInnermostNodeForTie: true), error, token);
@@ -260,9 +260,9 @@ namespace NexaCoder.Tools.CSharp
         static string? Suggestion(SemanticModel model, Diagnostic d, ISet<string> listed, CancellationToken token)
         {
             var node = NodeAt(model, d, token);
-            if (d.Id is "CS0246" or "CS0103" && MissingUsings.Candidates((CSharpCompilation)model.Compilation, node, d, token) is { Count: > 0 } spaces)
+            if (MissingUsings.CanCause(d) && MissingUsings.Candidates((CSharpCompilation)model.Compilation, node, d, token) is { Count: > 0 } spaces)
             {
-                return $"A type of that name is in {string.Join(", ", spaces.Take(5))}: add the using directive you mean.";
+                return $"{(d.Id is "CS1061" or "CS1935" ? "An extension method" : "A type")} of that name is in {string.Join(", ", spaces.Take(5))}: add the using directive you mean.";
             }
 
             if (!IsMissingMember(d)) return null;
