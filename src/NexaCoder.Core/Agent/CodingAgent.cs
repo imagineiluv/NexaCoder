@@ -1038,10 +1038,13 @@ namespace NexaCoder.Core.Agent
                 }
             }
 
-            if (diffs.Length == 0 || (files.Count < MinReviewedFiles && lines < MinReviewedLines)) return null;
+            var boundary = Boundaries.Wrong(input, diffs.ToString());
+            if (boundary is not null) Stats.Count(AgentStats.ReviewBoundary);
+            else if (diffs.Length == 0 || (files.Count < MinReviewedFiles && lines < MinReviewedLines)) return null;
             if (omitted > 0) diffs.Append($"... and {omitted} more changed file{(omitted == 1 ? "" : "s")}, too long to show\n");
             return "[review] Before you finish, check your changes against the request.\nThe request:\n" + input.Trim() +
                    "\n\nYour changes:\n" + diffs +
+                   (boundary is null ? "" : "\nThis was found in them and has to be put right:\n" + boundary + "\n") +
                    "\nLook for: a part of the request that is not done, a wrong condition or value, callers or tests that were not updated, leftover code. " +
                    "If something is wrong, fix it now with the tools. If everything is right, reply with only: OK";
         }

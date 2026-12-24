@@ -185,6 +185,27 @@ namespace NexaCoder.Tests
             Assert.Equal("Wrote the notes.", agent.Session.History.Last().Content);
         }
 
+        [Theory]
+        [InlineData("b >= 5 ? a + b : a", true)]
+        [InlineData("b > 5 ? a + b : a", false)]
+        public async Task A_small_change_is_reviewed_when_a_limit_of_the_request_is_on_the_wrong_side(string code, bool right)
+        {
+            using var repo = RepoWithCalc();
+            var llm = new ScriptedLlm()
+                .ThenCall("read", new { path = "src/Calc.cs" })
+                .ThenCall("edit", new { path = "src/Calc.cs", old_string = "a + b", new_string = code })
+                .ThenAnswer("Done.");
+            if (!right) llm.ThenCall("edit", new { path = "src/Calc.cs", old_string = "b > 5", new_string = "b >= 5" }).ThenAnswer("Fixed.");
+            var agent = CreateAgent(repo, llm, new FakeBuildTool());
+
+            await agent.RunAsync("Add only when b is 5 or more", new Recorder(), CancellationToken.None);
+
+            Assert.Equal(right ? 0 : 1, agent.Context.Stats[AgentStats.ReviewBoundary]);
+            Assert.Contains("b >= 5", repo.Read("src/Calc.cs"));
+            if (right) return;
+            Assert.Contains("has to be put right:\nThe request says \"5 or more\", so exactly 5 goes with the higher values, but your change has `b > 5`", llm.Requests[3].Messages.Last().Content);
+        }
+
         [Fact]
         public async Task What_the_review_finds_is_fixed_and_checked_but_not_reviewed_again()
         {
