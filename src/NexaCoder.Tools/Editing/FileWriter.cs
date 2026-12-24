@@ -31,6 +31,8 @@ namespace NexaCoder.Tools.Editing
                                     "look at what calls this and what reacts to it (find_references, grep), not at the same lines again.");
         }
 
+        public const string AddsErrors = "the change would add C# syntax errors";
+
         static string? FailingLine(ToolContext context, string fullPath, string? old)
         {
             const int Around = 2;
@@ -73,7 +75,7 @@ namespace NexaCoder.Tools.Editing
                 newErrors = SyntaxChecker.NewErrors(original.Text, updated);
                 if (newErrors.Count > 0 && syntaxMode == "reject")
                 {
-                    return Broken(context, $"{display} was not changed: the change would add C# syntax errors", newErrors, updated);
+                    return Broken(context, $"{display} was not changed: {AddsErrors}", newErrors, updated);
                 }
             }
 

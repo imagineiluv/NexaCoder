@@ -6,6 +6,7 @@ using NexaCoder.Core.Agent;
 using NexaCoder.Core.Config;
 using NexaCoder.Core.Permissions;
 using NexaCoder.Tools;
+using NexaCoder.Tools.CSharp;
 using NexaCoder.Tools.Editing;
 using Xunit;
 
@@ -236,6 +237,39 @@ namespace NexaCoder.Tests
             Assert.Contains(line + "\n", repo.Read("T.cs"));
             Assert.Equal(code.Split('\n').Length, repo.Read("T.cs").Split('\n').Length);
             Assert.Contains("the brackets of the file were kept", result.Output);
+        }
+
+        [Fact]
+        public async Task A_broken_rewrite_of_a_file_is_told_how_to_add_to_it()
+        {
+            using var repo = new TempRepo();
+            const string file = "namespace N\n{\n    class T\n    {\n        void A()\n        {\n        }\n    }\n}\n";
+            repo.Write("T.cs", file.Replace("\n", "\r\n"));
+            var ctx = repo.Context();
+            await new ReadTool().Run(ctx, new { path = "T.cs" });
+
+            var broken = await new WriteTool().Run(ctx, new { path = "T.cs", content = file.Replace("    }\n}\n", "        void B()\n        {\n    }\n}\n") });
+            Assert.True(broken.IsError);
+            Assert.EndsWith("Call edit with this old_string, the end of the file:\n    }\n}\nand this new_string:\n<the new member>\n    }\n}", broken.Output);
+
+            // What it says works.
+            var edit = await new EditTool().Run(ctx, new { path = "T.cs", old_string = "    }\n}", new_string = "\n        void B()\n        {\n        }\n    }\n}" });
+            Assert.False(edit.IsError, edit.Output);
+            Assert.EndsWith("        void B()\r\n        {\r\n        }\r\n    }\r\n}\r\n", repo.Read("T.cs"));
+        }
+
+        [Theory]
+        [InlineData("class A\n{\n    int x;\n}\n", "", "}\n")]
+        [InlineData("class A\n{\n    void M()\n    {\n    }\n}\n", "    }\n", "}\n")] // "}" is there twice
+        [InlineData("namespace N\n{\n    class A\n    {\n    }\n\n    class B\n    {\n        class C\n        {\n        }\n    }\n}", "", "    }\n}")]
+        [InlineData("class A { }\n", null, null)] // one line
+        [InlineData("class A\n{\n}\n// end\n", null, null)]
+        [InlineData("enum E { A }\n", null, null)]
+        public void The_end_of_the_last_type_is_found(string text, string? before, string? end)
+        {
+            var last = CSharpStructure.EndOfLastType(text);
+            Assert.Equal(end, last?.End);
+            Assert.Equal(before, last?.Before);
         }
 
         [Fact]

@@ -35,6 +35,26 @@ namespace NexaCoder.Tools.CSharp
 
         public static SyntaxTree Parse(string text) => CSharpSyntaxTree.ParseText(text, ParseOptions);
 
+        /// <summary>
+        /// The end of a file from the line that closes its last type: a new member goes in before it. With as many lines before
+        /// it as an edit needs to name the place, for "}" alone is there more than once. Null when there is more than braces.
+        /// </summary>
+        public static (string Before, string End)? EndOfLastType(string text)
+        {
+            var type = Parse(text).GetRoot().DescendantNodes().OfType<TypeDeclarationSyntax>().LastOrDefault(t => t.Parent is not TypeDeclarationSyntax);
+            if (type is null || type.CloseBraceToken.IsMissing || type.CloseBraceToken.SpanStart == 0) return null;
+            var end = text.Substring(text.LastIndexOf('\n', type.CloseBraceToken.SpanStart - 1) + 1);
+            if (!end.All(c => c == '}' || char.IsWhiteSpace(c))) return null;
+            int start = text.Length - end.Length, from = start;
+            for (int lines = 0; text.IndexOf(text.Substring(from), StringComparison.Ordinal) != from; lines++)
+            {
+                if (from == 0 || lines == 5) return null;
+                from = from == 1 ? 0 : text.LastIndexOf('\n', from - 2) + 1;
+            }
+
+            return (text.Substring(from, start - from), end);
+        }
+
         public static List<CodeSymbol> Collect(SyntaxTree tree)
         {
             var list = new List<CodeSymbol>();

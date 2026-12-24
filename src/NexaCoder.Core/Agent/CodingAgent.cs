@@ -448,6 +448,7 @@ namespace NexaCoder.Core.Agent
             string? forceTool = null;
             bool adaptive = string.Equals((Config.Agent.Thinking ?? "").Trim(), "adaptive", StringComparison.OrdinalIgnoreCase);
             bool wentWrong = false;
+            int brokenWrites = 0;
             var unknownNames = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
             bool reviewed = false;
             bool answerChecked = false;
@@ -869,6 +870,10 @@ namespace NexaCoder.Core.Agent
                             forceTool = "replace_symbol";
                         }
                     }
+
+                    // The second time in a row that a whole file was written with a mistake: the answer says how to add to it.
+                    brokenWrites = toolName == "write" && result.IsError && result.Output.Contains("Call edit with this old_string") ? brokenWrites + 1 : toolName is "read" ? brokenWrites : 0;
+                    if (brokenWrites >= 2 && ModelProfile.For(Config) == ModelProfile.Small) forceTool = "edit";
 
                     var called = _tools.Find(call.Name) ?? (Config.Agent.FixToolCalls ? ToolCallFixer.Suggest(call.Name, _tools) : null);
                     if (called is not null && _tools.Find(call.Name) is null && (called.IsReadOnly || Session.Mode != AgentMode.Plan))
