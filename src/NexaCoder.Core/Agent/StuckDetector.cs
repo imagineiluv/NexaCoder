@@ -26,6 +26,12 @@ namespace NexaCoder.Core.Agent
         /// <summary>The last advice was about one tool failing time after time, whatever it was asked to do.</summary>
         public bool ToolKeepsFailing { get; private set; }
 
+        /// <summary>
+        /// The last advice was about edits of one file that keep failing. A small model writes old_string from what it thinks the
+        /// code says, also right after it was shown the lines; replace_symbol needs no old text.
+        /// </summary>
+        public bool EditKeepsFailing { get; private set; }
+
         /// <summary>How many times in a row, just before now, the same call was made.</summary>
         public int Repeats(string signature)
         {
@@ -61,6 +67,7 @@ namespace NexaCoder.Core.Agent
         public string? AfterResult(string tool, string? path, bool isError)
         {
             ToolKeepsFailing = false;
+            EditKeepsFailing = false;
             if (!isError)
             {
                 if (string.Equals(tool, _failingTool, StringComparison.OrdinalIgnoreCase)) _toolFailures = 0;
@@ -79,6 +86,7 @@ namespace NexaCoder.Core.Agent
             {
                 _editFailures.TryGetValue(path, out var edits);
                 _editFailures[path] = ++edits;
+                EditKeepsFailing = edits == EditFailureLimit;
                 if (edits > EditFailureLimit && edits % EditFailureLimit == 0)
                 {
                     return $"Editing {path} failed {edits} times. Do not send the same edit again. Check that {path} is the file with the code you want to change, " +

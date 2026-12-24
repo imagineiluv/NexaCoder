@@ -807,6 +807,12 @@ namespace NexaCoder.Core.Agent
                     if (stuck.AfterResult(toolName, PathArgument(call), result.IsError && !OutcomeTools.Contains(toolName)) is { } advice)
                     {
                         result = result with { Output = result.Output + "\n\n" + advice };
+                        if (stuck.EditKeepsFailing && toolName == "edit" && ModelProfile.For(Config) == ModelProfile.Small && tools.Any(t => t.Name == "replace_symbol") &&
+                            result.Output.Contains("old_string was not found") && PathArgument(call) is { } failing && failing.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
+                        {
+                            result = result with { Output = result.Output + "\nDo that now: call replace_symbol with the name of the method and its complete new code." };
+                            forceTool = "replace_symbol";
+                        }
                     }
 
                     var called = _tools.Find(call.Name) ?? (Config.Agent.FixToolCalls ? ToolCallFixer.Suggest(call.Name, _tools) : null);
@@ -1112,6 +1118,22 @@ namespace NexaCoder.Core.Agent
         }
 
         /// <summary>
+        /// What this request changed, for the last answer. A small model whose edits failed still says that it made them.
+        /// </summary>
+        string ReallyChanged()
+        {
+            if (Session.Mode != AgentMode.Build) return "";
+            var files = _context.Backups.Changes.Where(c => c.Turn == _context.Backups.CurrentTurn).Select(c => _context.Display(c.Target)).Distinct().ToList();
+            if (files.Count == 0) return "No edit was made for this request: do not say that something is changed or fixed. ";
+            const int most = 8;
+            var state = _context.Verification;
+            int seen = Math.Max(state.BuiltVersion, state.TestedVersion);
+            bool open = seen < 0 || _context.Backups.ChangedSince(seen).Any(VerificationState.IsBuildInput);
+            return $"Edited for this request: {string.Join(", ", files.Take(most))}{(files.Count > most ? $" and {files.Count - most} more" : "")}; no other edit was made" +
+                   (open ? ", and nothing was built or tested after the last one" : "") + ". Say only that. ";
+        }
+
+        /// <summary>
         /// When a request stops before the model finished (the step limit, repeated calls, a check that keeps failing),
         /// asks the model once more, without running tools, to tell the user what it did and what is left. Returns its
         /// answer, or "" when it gave none.
@@ -1120,7 +1142,7 @@ namespace NexaCoder.Core.Agent
         {
             if (cancellationToken.IsCancellationRequested) return "";
             Append(ChatMessage.User(
-                "[note] " + why + " Do not call any tool now. Tell the user briefly what you did, what is still left, and what they could do next.",
+                "[note] " + why + " Do not call any tool now. " + ReallyChanged() + "Tell the user briefly what you did, what is still left, and what they could do next.",
                 MessageKind.Note));
             observer.OnStepStart(step);
 
