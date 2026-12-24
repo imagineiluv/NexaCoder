@@ -34,12 +34,12 @@ namespace NexaCoder.Tools
         public string Description =>
             "Rename a C# type, method, property, field, parameter or local everywhere it is used, in all projects, resolved by the compiler " +
             "(overrides, interface implementations, constructors, nameof). Changes nothing if the result would not compile. " +
-            "Give name (\"OrderService.Total\"), or path and line of its declaration, and new_name without the type.";
+            "Give name (\"Type.Member\"), or path and line of its declaration, and new_name without the type.";
 
         public bool IsReadOnly => false;
 
         public JsonObject Parameters { get; } = Schema.Object(
-            ("new_name", Schema.String("The new name alone, e.g. \"CalculateTotal\"."), true),
+            ("new_name", Schema.String("The new name alone, without its type."), true),
             ("name", Schema.String("The symbol now, qualified with its type if other symbols have the name."), false),
             ("path", Schema.String("File where the symbol is declared or used; with line it picks one symbol, e.g. one overload or a local."), false),
             ("line", Schema.Integer("Line in path (1-based)."), false));

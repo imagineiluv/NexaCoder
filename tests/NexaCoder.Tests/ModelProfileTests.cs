@@ -50,6 +50,23 @@ namespace NexaCoder.Tests
             Assert.True(TokenEstimator.Estimate(small) < TokenEstimator.Estimate(full));
         }
 
+        /// <summary>A small model looks for the names it finds in the rules, whatever the request is about.</summary>
+        [Fact]
+        public void Rules_and_tool_descriptions_name_no_type_that_could_be_taken_for_the_users()
+        {
+            using var repo = new TempRepo();
+            var tools = StandardTools.Create().Definitions(AgentMode.Build);
+            foreach (var profile in new[] { "full", "small" })
+            {
+                var config = new NexaConfig();
+                config.Agent.Profile = profile;
+                var text = new SystemPromptBuilder(repo.Root, config, "").Build(AgentMode.Build, tools) +
+                           string.Join("\n", tools.Select(t => t.Description + "\n" + t.Parameters.ToJsonString()));
+                Assert.Contains("Type.Member", text);
+                Assert.DoesNotMatch("Order|Submit|Customer|Invoice", text);
+            }
+        }
+
         [Fact]
         public void A_small_model_gets_a_smaller_context_and_can_have_the_router_alone()
         {

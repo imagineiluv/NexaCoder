@@ -26,7 +26,7 @@ namespace NexaCoder.Tools
 
         public string Description =>
             "Read a text file with line numbers, or list a directory. For large files use offset/limit, " +
-            "or symbol to read one C# type or member (e.g. \"OrderService.Submit\"). An Excel workbook (.xlsx) is shown as a table.";
+            "or symbol to read one C# type or member (\"Type.Member\"). An Excel workbook (.xlsx) is shown as a table.";
 
         public bool IsReadOnly => true;
 
@@ -35,7 +35,7 @@ namespace NexaCoder.Tools
             ("offset", Schema.Integer("First line to read (1-based)."), false),
             ("limit", Schema.Integer("Maximum number of lines to read."), false),
             ("symbol", Schema.String("C# type or member to read instead of a line range."), false),
-            ("sheet", Schema.String("Excel only: sheet or range, e.g. \"Orders\" or \"Orders!C5:H40\". Default: the first sheet."), false));
+            ("sheet", Schema.String("Excel only: sheet or range, e.g. \"Sheet1\" or \"Sheet1!C5:H40\". Default: the first sheet."), false));
 
         public string Summarize(ToolArgs args)
         {
@@ -547,7 +547,7 @@ namespace NexaCoder.Tools
         public string Name => "find_symbol";
 
         public string Description =>
-            "Find C# declarations by name across the repository, e.g. \"OrderService\", \"OrderService.Submit\" or \"Submit\". " +
+            "Find C# declarations by name across the repository: a type, a member, or \"Type.Member\". " +
             "Returns file:line, kind and signature.";
 
         public bool IsReadOnly => true;

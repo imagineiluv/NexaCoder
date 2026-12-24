@@ -135,7 +135,7 @@ namespace NexaCoder.Tools
 
         public JsonObject Parameters { get; } = Schema.Object(
             ("path", Schema.String("C# file."), true),
-            ("symbol", Schema.String("Declaration to replace, e.g. \"OrderService.Submit\"."), true),
+            ("symbol", Schema.String("Declaration to replace: \"Type.Member\", or a type."), true),
             ("new_code", Schema.String("The complete new declaration."), true),
             ("line", Schema.Integer("A line inside the declaration, to choose between overloads."), false),
             (ElisionGuard.ConfirmArgument, Schema.Boolean("true only when members of the type are meant to be removed."), false));
