@@ -1,10 +1,117 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/hero-dark.svg">
+  <img src="docs/images/readme/hero-light.svg" alt="NexaCoder. 로컬 LLM으로 C# 코드를 찾고, 고치고, 빌드와 시험까지 돌려 보는 도구" width="100%">
+</picture>
+
 # NexaCoder
 
-로컬 LLM 서버(OpenAI 호환 `/v1/chat/completions`)에 붙어서 동작하는 가벼운 C# 코딩 에이전트입니다. [OpenCode](https://github.com/sst/opencode)의 구조를 참고했고, 폐쇄망에서도 빌드하고 실행할 수 있게 만들었습니다.
+사내나 내 PC에 띄운 LLM 서버로 C# 코드를 고치는 Windows용 코딩 에이전트입니다. 코드를 찾아 읽고, 고치고, 빌드해 보고, 실패하면 오류를 보고 다시 고칩니다. 서버는 OpenAI 호환 `/v1/chat/completions`를 지원하면 됩니다.
 
-콘솔(`nexacoder`)과 창(`nexacoder-desktop`) 두 가지로 쓸 수 있습니다. 둘은 같은 에이전트, 같은 설정 파일, 같은 세션을 씁니다.
+콘솔(`nexacoder`)과 창(`nexacoder-desktop`)으로 쓸 수 있고, 둘은 설정과 세션을 함께 씁니다. 인터넷이 없는 PC에서도 빌드하고 실행할 수 있게 만들었습니다. [OpenCode](https://github.com/sst/opencode)의 구조를 참고했습니다.
 
-**바로가기**: [빠른 시작](#빠른-시작) · [실행하기](#실행하기) · [테스트하기](#테스트하기) · [사용법](#사용법) · [데스크톱 앱](#데스크톱-앱) · [설정 파일](#설정-파일) · [문제 해결](#문제-해결) · [개발하기](#개발하기)
+> [!IMPORTANT]
+> LLM 모델과 서버는 들어 있지 않으므로 따로 준비해야 합니다. 처음 실행할 때 만들어지는 `nexacoder.json`은 수정과 명령을 묻지 않고 실행합니다. 하나씩 확인하려면 `"autoApprove": false`로 바꾸세요.
+
+[사용 예](#사용-예) · [시작하기](#시작하기) · [구조](#구조) · [지금 되는 것](#지금-되는-것) · [사용 설명서](#사용-설명서)
+
+## 사용 예
+
+작업할 저장소에서 하고 싶은 일을 적습니다.
+
+```powershell
+cd C:\src\MyApp
+nexacoder run "OrderService.Submit에 null 체크 추가해줘"   # 한 번 실행하고 끝
+nexacoder                                                  # 콘솔에서 대화
+nexacoder-desktop C:\src\MyApp                             # 창에서 대화
+```
+
+파일을 직접 가리킬 수도 있습니다. 결과가 마음에 들지 않으면 대화 중에 `/undo`로 마지막 요청을 되돌립니다.
+
+```text
+@src/OrderService.cs:40-80 이 부분 설명해줘
+```
+
+모델이 C# 작업을 얼마나 하는지는 `nexacoder eval`로 재 봅니다. 준비된 작업을 맡긴 뒤 빌드와 시험으로 채점합니다. 결과는 이런 모양으로 나옵니다.
+
+```text
+Summary
+  Task                   Category  Pass   Steps   Time  Tokens
+  bugfix-negative-stock  bugfix    1/1        4     4s   12.3k
+  bugfix-total           bugfix    0/1        3     2s    9.4k
+
+  bugfix 50
+
+Score: 50.0 / 100  (1/2 tasks passed every run)
+```
+
+## 시작하기
+
+Windows 10(1903 이상)이나 11, Visual Studio 2019 16.8 이상 또는 2022의 `.NET 데스크톱 개발` 워크로드가 필요합니다. 빌드한 `dist` 폴더를 복사해 쓰는 PC에는 따로 설치할 것이 없습니다.
+
+```powershell
+git clone https://github.com/imagineiluv/NexaCoder.git
+cd NexaCoder
+.\build.ps1
+.\dist\nexacoder.exe ping
+```
+
+`ping`을 처음 실행하면 `nexacoder.exe` 옆에 `nexacoder.json`이 생깁니다. 서버 주소와 모델 이름을 고친 뒤 다시 실행해 연결을 확인합니다.
+
+```jsonc
+{
+  "llm": {
+    "baseUrl": "http://127.0.0.1:8080/v1",   // LLM 서버 주소. /v1까지
+    "model": "qwen3-coder",                  // 서버의 모델 이름
+    "contextWindow": 32768                   // 서버에 설정한 값과 같게
+  },
+  "autoApprove": false                       // 수정과 명령을 하나씩 확인
+}
+```
+
+`nexacoder toolcheck`는 그 모델이 도구를 제대로 부르는지 확인합니다. 폴더 복사와 PATH 등록까지는 [빠른 시작](#빠른-시작)에, 서버별 실행 방법은 [LLM 서버](#llm-서버)에 있습니다.
+
+## 구조
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/structure-dark.svg">
+  <img src="docs/images/readme/structure-light.svg" alt="구성도. 콘솔과 데스크톱 앱이 NexaCoder.Tools의 편집과 분석 도구를 쓰고, NexaCoder.Core가 LLM 서버, MCP 서버, 빌드 프로그램과 통신한다" width="100%">
+</picture>
+
+| 폴더 | 맡는 일 |
+|---|---|
+| [`src/NexaCoder.Core`](src/NexaCoder.Core) | 에이전트 루프, LLM과 MCP 통신, 권한, 세션, 빌드 출력 읽기 |
+| [`src/NexaCoder.Tools`](src/NexaCoder.Tools) | 파일 읽기와 편집, Roslyn으로 하는 C# 분석, 설정 읽기 |
+| [`src/NexaCoder.Cli`](src/NexaCoder.Cli) | 콘솔 프로그램과 모델 평가 |
+| [`src/NexaCoder.Desktop`](src/NexaCoder.Desktop) | WPF 창 |
+| [`tests/NexaCoder.Tests`](tests/NexaCoder.Tests) | LLM 서버 없이 도는 xUnit 시험 |
+| [`evals`](evals) | 모델 평가에 쓰는 작업과 예제 솔루션 |
+
+## 지금 되는 것
+
+| 기능 | 되는 것 | 아직 안 되는 것 |
+|---|---|---|
+| LLM 서버 | llama.cpp, Ollama, vLLM, SGLang, LM Studio | 모델 내려받기와 서버 띄우기 |
+| C# 코드 | 정의와 참조 찾기, 이름 바꾸기, 메서드 단위 수정, 문법 검사 | 다른 언어의 구문 인식 |
+| 편집 | 인코딩과 줄 끝 유지, diff 확인, 요청 단위 되돌리기 | `rename_symbol`로 문자열, 주석, XAML 안의 이름 바꾸기. 위치만 알려 줍니다 |
+| 빌드와 시험 | MSBuild나 dotnet으로 빌드하고, 실패하면 오류를 모델에 돌려주기 | Windows가 아닌 PC에서 실행하기 |
+| 권한 | 읽기, 수정, 명령, 웹, 저장소 밖 폴더마다 허용, 확인, 차단 | 저장소에 든 설정으로 권한 넓히기. 일부러 막아 두었습니다 |
+| 연결 | MCP 서버의 도구, 웹 조회(기본은 꺼짐), 마크다운 위키 | MCP의 리소스와 프롬프트 |
+
+## 사용 설명서
+
+여기부터는 자세한 설명입니다.
+
+| 찾는 것 | 제목 |
+|---|---|
+| 기능 전체 목록 | [특징](#특징) |
+| 설치, 연결, 실행 옵션 | [빠른 시작](#빠른-시작), [실행하기](#실행하기), [설정 파일](#설정-파일), [LLM 서버](#llm-서버) |
+| 대화 명령과 창 사용법 | [사용법](#사용법), [데스크톱 앱](#데스크톱-앱), [되돌리기](#되돌리기), [세션과 컨텍스트](#세션과-컨텍스트) |
+| 저장소별 메모와 빌드 확인 | [프로젝트 메모](#프로젝트-메모-agentsmd), [자동 빌드와 테스트](#자동-빌드와-테스트), [권한](#권한) |
+| 외부 도구와 자료 | [웹 조회](#웹-조회-선택), [프로젝트 위키](#프로젝트-위키-선택), [MCP 서버](#mcp-서버-외부-도구) |
+| 긴 작업 맡기기 | [목표 모드](#목표-모드-goal), [서브에이전트](#서브에이전트-선택) |
+| 모델 비교 | [모델 평가](#모델-평가-eval) |
+| 문제가 생겼을 때 | [테스트하기](#테스트하기), [문제 해결](#문제-해결) |
+| 코드 고치기 | [개발하기](#개발하기) |
 
 ## 특징
 - **로컬 LLM 전용**: llama.cpp `llama-server`, Ollama, vLLM, SGLang, LM Studio를 지원합니다.
