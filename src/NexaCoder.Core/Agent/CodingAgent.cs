@@ -950,6 +950,11 @@ namespace NexaCoder.Core.Agent
                     }
 
                     if (hint is not null) result = result with { Output = result.Output + "\n\n" + hint };
+                    if (!result.IsError && EditVote.EditTools.Contains(toolName) && PathArgument(call) is { } edited && TextOf(edited) is { } now && stuck.AfterEdit(edited, now) is { } circle)
+                    {
+                        Stats.Count(AgentStats.EditsBackAndForth);
+                        result = result with { Output = result.Output + "\n\n[note] " + circle };
+                    }
                     hasLooked |= !result.IsError;
                     if (!result.IsError) worked.Add(toolName);
                     failedLook = result.IsError && _tools.Find(call.Name) is { IsReadOnly: true } && !OutcomeTools.Contains(toolName) && !worked.Contains(toolName) &&
@@ -1755,6 +1760,18 @@ namespace NexaCoder.Core.Agent
 
         /// <summary>Tools whose failure is about the code, not the call: a build that fails while errors are fixed is expected.</summary>
         static readonly HashSet<string> OutcomeTools = new(StringComparer.OrdinalIgnoreCase) { "build", "test" };
+
+        string? TextOf(string path)
+        {
+            try
+            {
+                return File.ReadAllText(_context.ResolvePath(path));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or ToolArgException)
+            {
+                return null;
+            }
+        }
 
         /// <summary>The path a tool call names, or null.</summary>
         static string? PathArgument(ToolCall call)

@@ -32,6 +32,28 @@ namespace NexaCoder.Core.Agent
         /// </summary>
         public bool EditKeepsFailing { get; private set; }
 
+        /// <summary>How often an edit may bring a file back to what it was before: once is taking a change back.</summary>
+        public const int ReturnLimit = 2;
+
+        readonly Dictionary<string, HashSet<string>> _versions = new(StringComparer.OrdinalIgnoreCase);
+        readonly Dictionary<string, int> _returns = new(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// After an edit: advice when the file is, not for the first time, again exactly what an earlier edit of this request made
+        /// of it, or null. A small model changes a value to and fro between two wrong ones when the mistake is next to it.
+        /// </summary>
+        public string? AfterEdit(string path, string text)
+        {
+            if (!_versions.TryGetValue(path, out var versions)) _versions[path] = versions = new HashSet<string>(StringComparer.Ordinal);
+            if (versions.Add(text)) return null;
+            _returns.TryGetValue(path, out var returns);
+            _returns[path] = ++returns;
+            if (returns < ReturnLimit) return null;
+            return $"{path} is again exactly what it was after an earlier edit: you are changing it to and fro between the same versions, and none of them was right. " +
+                   "So what you keep changing is not all that is wrong. Read the last error again, word by word, look at the other values next to that place, " +
+                   "and change everything the error is about in one edit.";
+        }
+
         /// <summary>How many times in a row, just before now, the same call was made.</summary>
         public int Repeats(string signature)
         {

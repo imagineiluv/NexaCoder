@@ -89,6 +89,9 @@ namespace NexaCoder.Core.Tools
         /// <summary>The same unknown tool was called again, so the next reply was made to call the one that was meant.</summary>
         public const string CallsToolForced = "calls.toolForced";
         public const string CallsRepeatBlocked = "calls.repeatBlocked";
+
+        /// <summary>An edit brought a file back, not for the first time, to what it was after an earlier edit of the request.</summary>
+        public const string EditsBackAndForth = "edits.backAndForth";
         public const string NudgeTodos = "nudge.todos";
         public const string NudgeAnnounced = "nudge.announced";
 
