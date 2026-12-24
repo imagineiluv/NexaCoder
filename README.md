@@ -826,6 +826,7 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `request.map` | 요청과 가까운 파일 목록을 앞에 붙임(`agent.requestMapChars`) |
 | `read.again` | 그 사이 바뀐 것이 없는데 같은 부분을 세 번 넘게 읽음. 아직 안 읽은 관련 파일을 알려 줌 |
 | `search.again` | 그 사이 바뀐 것이 없는데 같은 검색을 세 번 넘게 부름. 다시 하지 않고, 확인하지 않은 수정이 있으면 테스트를 하게 함 |
+| `calls.changeForced` | 알려 준 뒤에도 같은 곳만 돌아가며 읽어 수정 도구만 남겼는데 다른 도구를 부름. 거절하고 수정을 하게 함 |
 | `read.connected` | 읽은 C# 파일 아래에, 그 속성을 바꾸는 다른 곳과 그 이벤트를 받는 메서드를 붙임(`agent.connectedCode`) |
 | `request.example` | 비슷한 성공 사례를 앞에 붙임(`agent.similarExample`) |
 | `picture.described` | 붙인 그림을 `llm.visionModel`의 모델이 글로 설명 |

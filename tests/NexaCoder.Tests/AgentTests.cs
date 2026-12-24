@@ -507,6 +507,36 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public async Task A_model_that_goes_on_reading_the_same_can_only_change_code_and_then_test_it()
+        {
+            using var repo = new TempRepo();
+            repo.Write("Shelf.cs", Shelf);
+            foreach (var name in new[] { "A", "B" }) repo.Write(name + ".cs", $"class {name} {{ }}\n");
+            var config = new NexaConfig();
+            config.Agent.SelfReview = false;
+            var llm = new ScriptedLlm().ThenCall("read", new { path = "Shelf.cs" });
+            void ReadInTurn(int rounds)
+            {
+                for (int i = 0; i < rounds; i++) llm.ThenCall("read", new { path = "A.cs", limit = 10 + i }).ThenCall("read", new { path = "B.cs", limit = 10 + i });
+            }
+
+            ReadInTurn(4); // notes with the 3rd and the 4th of each: four, and after three only changes are offered
+            ThenEdit(llm, "Shelf.cs", "return a == b;", "return b == a;");
+            ReadInTurn(3);
+            llm.ThenCall("build", new { }).ThenAnswer("Fixed.");
+            var agent = CreateAgent(repo, llm, config);
+            await agent.RunAsync("Fix the bug in Shelf.", NullAgentObserver.Instance, CancellationToken.None);
+
+            var offered = llm.Requests.Select(r => r.Tools.Any(t => t.Name == "read")).ToList();
+            Assert.Equal(new[] { 8, 9 }, Enumerable.Range(0, offered.Count).Where(i => !offered[i]));
+            Assert.All(llm.Requests[8].Tools, t => Assert.Contains(t.Name, new[] { "edit", "write", "replace_symbol" }));
+            Assert.Equal(new[] { "edit", "test", "test" }, llm.Requests.Select(r => r.RequiredToolName).Where(n => n is not null));
+            Assert.Equal("edit", llm.Requests[9].RequiredToolName);
+            Assert.Equal(1, agent.Context.Stats[AgentStats.ChangeForced]);
+            Assert.Contains("return b == a;", repo.Read("Shelf.cs"));
+        }
+
+        [Fact]
         public async Task Searches_that_go_round_in_circles_end_with_a_test_of_the_change()
         {
             using var repo = new TempRepo();

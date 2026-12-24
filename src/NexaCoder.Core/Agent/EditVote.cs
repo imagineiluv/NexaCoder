@@ -35,7 +35,7 @@ namespace NexaCoder.Core.Agent
         /// <summary>From this share of common lines on, two answers change the same place.</summary>
         const double SamePlace = 0.5;
 
-        static readonly HashSet<string> EditTools = new(StringComparer.Ordinal) { "edit", "write", "replace_symbol" };
+        internal static readonly HashSet<string> EditTools = new(StringComparer.Ordinal) { "edit", "write", "replace_symbol" };
 
         readonly ToolRegistry _tools;
         readonly ToolContext _context;
