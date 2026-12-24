@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -15,6 +16,7 @@ namespace NexaCoder.Core.Agent
     {
         const int MaxFiles = 30;
         const int MaxReportLines = 6;
+        const int MaxDiffChars = 2000;
 
         /// <summary>The facts as short lines, or null when there are none.</summary>
         public static string? Build(AgentSession session, ToolContext context, UndoManager undo)
@@ -26,6 +28,7 @@ namespace NexaCoder.Core.Agent
                 sb.Append("Files changed in this session (lines added and removed since before the first change):\n");
                 foreach (var file in files.Take(MaxFiles)) sb.Append("- ").Append(Describe(file, context)).Append('\n');
                 if (files.Count > MaxFiles) sb.Append($"- ... and {files.Count - MaxFiles} more\n");
+                if (Changes(files, context) is { } changes) sb.Append("What these changes are, whatever they were meant to be:\n").Append(changes).Append('\n');
             }
 
             var state = context.Verification;
@@ -42,6 +45,31 @@ namespace NexaCoder.Core.Agent
 
             if (session.PlanInUse) sb.Append("Your todo list:\n").Append(session.Todos.Render()).Append('\n');
             return sb.Length == 0 ? null : sb.ToString().TrimEnd();
+        }
+
+        /// <summary>
+        /// The changes themselves when they are short. A summary says what a change was meant to do ("compares without case
+        /// now"), and the model then looks for the cause anywhere but there.
+        /// </summary>
+        static string? Changes(IReadOnlyList<ChangedFile> files, ToolContext context)
+        {
+            int room = Math.Min(MaxDiffChars, context.Config.Llm.ContextWindow / 6);
+            var sb = new StringBuilder();
+            foreach (var file in files)
+            {
+                try
+                {
+                    sb.Append(file.Diff(context.Display(file.Target), maxLines: 60).Text.TrimEnd()).Append('\n');
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    return null;
+                }
+
+                if (sb.Length > room) return null;
+            }
+
+            return sb.ToString().TrimEnd();
         }
 
         static string Describe(ChangedFile file, ToolContext context)

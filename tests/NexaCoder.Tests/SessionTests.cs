@@ -291,11 +291,15 @@ namespace NexaCoder.Tests
                 new NexaCoder.Core.Build.CheckReport(NexaCoder.Core.Build.CheckOutcome.Failed, "Build FAILED: x.sln\na.cs(1,1): error CS0001: bad"), 0);
             session.Todos.Set(new[] { ("first", "completed"), ("second", "pending") }, session.Turns);
 
+            Assert.True(context.Tracker.IsShown(context.ResolvePath("a.cs")));
             await agent.CompactAsync(NullAgentObserver.Instance, CancellationToken.None);
+            Assert.False(context.Tracker.IsShown(context.ResolvePath("a.cs")));
 
+            // With the changes themselves: a small model's summary says what they were meant to do.
             var summary = Assert.Single(session.History).Content!;
             Assert.Contains("nothing at all was changed.\n\n" + Compactor.FactsHeader, summary);
-            Assert.Contains("- a.cs (+2 -0)\n- b.txt (new, +1 -0)\n", summary);
+            Assert.Contains("- a.cs (+2 -0)\n- b.txt (new, +1 -0)\nWhat these changes are, whatever they were meant to be:\n", summary);
+            Assert.Contains("+    int x;\n+    int y;\n", summary);
             Assert.Contains("Last build (files changed since then):\n  Build FAILED: x.sln\n  a.cs(1,1): error CS0001: bad", summary);
             Assert.Contains("- [x] first\n- [ ] second", summary);
 

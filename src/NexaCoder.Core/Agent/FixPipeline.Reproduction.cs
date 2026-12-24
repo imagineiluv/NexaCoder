@@ -107,6 +107,7 @@ namespace NexaCoder.Core.Agent
             {
                 int messages = _messages.Count;
                 Context.Tracker.Record(Context.ResolvePath(target.Path));
+                Context.Tracker.Shown(Context.ResolvePath(target.Path));
                 var read = await CallAsync("read", new JsonObject { ["path"] = target.Path, ["offset"] = test.Line, ["limit"] = test.EndLine - test.Line + 1 });
                 if (!read.IsError && !(await CallAsync("edit", new JsonObject { ["path"] = target.Path, ["old_string"] = test.Old, ["new_string"] = test.New })).IsError) return true;
                 Context.Tracker.Forget(Context.ResolvePath(target.Path));

@@ -145,6 +145,11 @@ namespace NexaCoder.Core.Agent
             return result;
         }
 
+        /// <summary>The files, as shown to the model, that a read in the history still has the text of.</summary>
+        internal static HashSet<string> FilesShown(IReadOnlyList<ChatMessage> history) =>
+            new(history.Where(m => m.Role == Roles.Tool && !m.Pruned && m.Content is not null && m.ToolName is not null && ToolRegistry.CanonicalName(m.ToolName) == "read")
+                .Select(m => ReadHeader.Match(m.Content!)).Where(m => m.Success).Select(m => m.Groups["path"].Value), StringComparer.OrdinalIgnoreCase);
+
         /// <summary>
         /// Drops whole old turns (a user message up to the next one, never the current turn) until the history is
         /// below <paramref name="limit"/>. Returns the estimated tokens freed.
