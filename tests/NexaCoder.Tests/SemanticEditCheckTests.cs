@@ -71,6 +71,23 @@ namespace NexaCoder.Tests
             }
         }
 
+        [Theory]
+        [InlineData("tests/*.cs", null, "tests/A.cs", "tests/deep/B.cs")]
+        [InlineData("tests/**/*.cs", null, "tests/A.cs", "tests/deep/B.cs")]
+        [InlineData("tests\\deep\\*.cs", null, "tests/deep/B.cs")]
+        [InlineData("tests/deep/**", null, "tests/deep/B.cs", "tests/deep/c.txt")]
+        [InlineData("tests/*", "*.txt", "tests/deep/c.txt")]
+        [InlineData("*.txt", null, "tests/deep/c.txt")]
+        public async Task A_wildcard_in_the_path_of_a_search_filters_the_files(string path, string? include, params string[] found)
+        {
+            using var repo = new TempRepo();
+            foreach (var file in new[] { "src/S.cs", "tests/A.cs", "tests/deep/B.cs", "tests/deep/c.txt" }) repo.Write(file, "Credit\n");
+            var result = await new GrepTool().Run(repo.Context(), new { pattern = "Credit", path, include, files_only = true });
+
+            Assert.False(result.IsError);
+            foreach (var file in new[] { "src/S.cs", "tests/A.cs", "tests/deep/B.cs", "tests/deep/c.txt" }) Assert.Equal(found.Contains(file), result.Output.Contains(file));
+        }
+
         [Fact]
         public async Task A_file_named_after_a_type_in_another_file_leads_to_that_file()
         {
