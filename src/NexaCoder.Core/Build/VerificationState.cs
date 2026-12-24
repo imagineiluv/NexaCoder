@@ -1,6 +1,7 @@
 ﻿using System;
 using System.IO;
 using System.Linq;
+using NexaCoder.Core.Files;
 
 namespace NexaCoder.Core.Build
 {
@@ -45,8 +46,34 @@ namespace NexaCoder.Core.Build
         }
 
         /// <summary>The report of the last test run when it failed on the code as it is now; else null.</summary>
-        public CheckReport? TestsFail(Files.BackupStore backups) =>
-            LastJob is { IsTest: true } && LastReport is { Outcome: CheckOutcome.Failed, OnlySetupErrors: false } report && !backups.ChangedSince(_failed).Any(IsBuildInput) ? report : null;
+        public CheckReport? TestsFail(Files.BackupStore backups) => LastJob is { IsTest: true } ? Fails(backups) : null;
+
+        CheckReport? Fails(Files.BackupStore backups) =>
+            LastReport is { Outcome: CheckOutcome.Failed, OnlySetupErrors: false } report && !backups.ChangedSince(_failed).Any(IsBuildInput) ? report : null;
+
+        /// <summary>Where the last build or test run failed in this file, on the code as it is now, and with what; null when it did not.</summary>
+        public (int Line, string What)? FailsIn(string fullPath, string root, Files.BackupStore backups)
+        {
+            if (Fails(backups) is not { } report) return null;
+            var error = report.Diagnostics.FirstOrDefault(d => d.IsError && d.Line > 0 && d.File is not null && PathUtil.Comparer.Equals(PathUtil.Normalize(d.File), fullPath));
+            if (error is not null) return (error.Line, OneLine($"{error.Code}: {error.Message}"));
+            foreach (var failure in report.Tests?.Failures ?? Enumerable.Empty<TestCaseResult>())
+            {
+                foreach (var (path, line) in BuildRunner.Frames(failure.StackTrace, root))
+                {
+                    if (PathUtil.Comparer.Equals(path, fullPath)) return (line, OneLine(failure.Message ?? failure.Name));
+                }
+            }
+
+            return null;
+        }
+
+        static string OneLine(string text)
+        {
+            const int Max = 200;
+            text = string.Join(" ", text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+            return text.Length > Max ? text.Substring(0, Max) + "..." : text;
+        }
 
         internal event Action<CheckJob, CheckReport>? Recorded;
 

@@ -20,13 +20,33 @@ namespace NexaCoder.Tools.Editing
     {
         /// <summary>
         /// An edit that changes nothing. A model that is sure of the wrong place sends it over and over; that the code is right
-        /// already is the sign that what it looks for is elsewhere.
+        /// already is the sign that what it looks for is elsewhere: often a few lines on, where the last test run failed.
         /// </summary>
-        public static ToolResult Unchanged(ToolContext context, string why)
+        /// <param name="old">The text the edit was for, when it is only a part of the file.</param>
+        public static ToolResult Unchanged(ToolContext context, string why, string fullPath, string? old = null)
         {
             context.Stats.Count(AgentStats.EditUnchanged);
+            if (FailingLine(context, fullPath, old) is { } failing) return ToolResult.Error(why + ". Nothing was changed. " + failing);
             return ToolResult.Error(why + ". Nothing was changed. If something is still wrong, its cause is in other code: " +
                                     "look at what calls this and what reacts to it (find_references, grep), not at the same lines again.");
+        }
+
+        static string? FailingLine(ToolContext context, string fullPath, string? old)
+        {
+            const int Around = 2;
+            if (!File.Exists(fullPath) || context.Verification.FailsIn(fullPath, context.Root, context.Backups) is not { } fails) return null;
+            var text = TextFile.Read(fullPath).Text;
+            var lines = TextFile.SplitLines(text);
+            if (fails.Line > lines.Count) return null;
+
+            var ran = context.Verification.LastJob is { IsTest: true } ? "test run" : "build";
+            int at = old is null ? -1 : text.IndexOf(old, StringComparison.Ordinal);
+            int first = at < 0 ? 0 : TextFile.SplitLines(text.Substring(0, at) + "x").Count, last = at < 0 ? 0 : first + TextFile.SplitLines(old!.TrimEnd('\n')).Count - 1;
+            var place = at < 0 ? $"The last {ran} failed at line {fails.Line} of this file"
+                : fails.Line >= first && fails.Line <= last ? $"The last {ran} failed at line {fails.Line}, which is one of these lines: new_string has to be different there"
+                : $"The last {ran} failed at line {fails.Line}, not at the lines of this edit ({first}-{last})";
+            var shown = Enumerable.Range(fails.Line - Around, Around * 2 + 1).Where(n => n >= 1 && n <= lines.Count).Select(n => $"{n,5}| {lines[n - 1]}");
+            return $"{place}. {fails.What}\n{string.Join("\n", shown)}";
         }
 
         /// <param name="given">Namespaces that came with the new code and that the file has no using directive for.</param>
@@ -43,7 +63,7 @@ namespace NexaCoder.Tools.Editing
                 given = Array.Empty<string>();
             }
 
-            if (updated == original.Text) return Unchanged(context, $"The change would leave the file unchanged: {display} has exactly this code already");
+            if (updated == original.Text) return Unchanged(context, $"The change would leave the file unchanged: {display} has exactly this code already", fullPath);
             if (ElisionGuard.CheckMarkers(context, fullPath, original.Text, updated) is { } elided) return ToolResult.Error(elided);
 
             var syntaxMode = context.Config.Agent.SyntaxCheck.ToLowerInvariant();
