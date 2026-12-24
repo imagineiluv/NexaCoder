@@ -410,6 +410,7 @@ namespace NexaCoder.Core.Agent
             bool Changed() => _context.Backups.Changes.Any(c => c.Turn == _context.Backups.CurrentTurn);
             var next = NextStep.IsOn(Config) ? new NextStep(_context) : null;
             var vote = _childSteps is null ? EditVote.For(ChangeRequest(input), Config, _tools, _context) : null;
+            bool hasLooked = false; // a tool showed something; a summary may have taken its result out of the conversation since
             bool notMadeSaid = false, acted = false; // acted: a command or another tool ran that may have changed files itself
             var again = new ReadAgain(Session.History, _context, toldToChange);
             var worse = Config.Agent.RevertWorseEdits && Session.Mode == AgentMode.Build ? new WorseEdits(_context) : null;
@@ -587,7 +588,7 @@ namespace NexaCoder.Core.Agent
                         continue;
                     }
 
-                    if (!empty && !cutOff && mustLook && nudges < MaxNudges && !Session.History.Any(m => m.Role == Roles.Tool) && !response.Content.TrimEnd().EndsWith("?", StringComparison.Ordinal))
+                    if (!empty && !cutOff && mustLook && !hasLooked && nudges < MaxNudges && !Session.History.Any(m => m.Role == Roles.Tool || m.Kind == MessageKind.Summary) && !response.Content.TrimEnd().EndsWith("?", StringComparison.Ordinal))
                     {
                         // The request is about code that is there, and nothing was read: the answer is a guess.
                         nudges++;
@@ -834,6 +835,7 @@ namespace NexaCoder.Core.Agent
                     }
 
                     if (hint is not null) result = result with { Output = result.Output + "\n\n" + hint };
+                    hasLooked |= !result.IsError;
                     acted |= called is { IsReadOnly: false } && !result.IsError;
                     if (OutcomeTools.Contains(toolName) || called is { IsReadOnly: false }) again.Ran(check: OutcomeTools.Contains(toolName));
                     if (toolName == "read" && !result.IsError && again.After(result.Output) is { } circles)
