@@ -1141,6 +1141,12 @@ namespace NexaCoder.Core.Agent
                 found.Add("The request asks for tests, and no test file was changed. Add the tests to the file that tests this code already, or next to it, and run them.");
             }
 
+            if (AskedOrder.Missing(input, files, _context.Display) is { } order)
+            {
+                Stats.Count(AgentStats.ReviewNoOrder);
+                found.Add(order);
+            }
+
             if (MovedTypes.StillThere(input, files, _context) is { } left)
             {
                 Stats.Count(AgentStats.ReviewNotMoved);

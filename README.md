@@ -842,6 +842,7 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `answer.missingClaim` | 있는 것을 없다고 한 답을 모델에게 돌려보냄 (`agent.checkMissing`) |
 | `review.boundary` | 요청의 "5개 이상"을 코드에서 `> 5`로 쓴 것처럼, 경계값이 반대쪽에 들어간 비교를 짚어 줌 |
 | `review.noTests` | 테스트도 추가하라는 요청인데 바뀐 테스트 파일이 없다고 짚어 줌 |
+| `review.noOrder` | "이름순으로"처럼 순서를 정해 달라는 요청인데 바뀐 코드에 정렬이 없다고 짚어 줌 |
 | `review.notMoved` | 옮기라는 요청인데 옮긴 형식이 원래 파일에도 남아 있다고 짚어 줌 |
 | `review.asked`, `review.continued` | 끝내기 전에 바꾼 내용을 다시 보게 함, 그 결과 모델이 작업을 더 함 |
 | `context.pruned`, `context.summarized`, `context.dropped` | 오래된 도구 결과 비우기, 대화 요약, 오래된 턴 버리기 |
