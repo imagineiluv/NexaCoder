@@ -25,6 +25,9 @@ namespace NexaCoder.Core.Build
         /// <summary>Change version when the default target's tests last ran.</summary>
         public int TestedVersion { get; private set; }
 
+        /// <summary>Change version when tests last ran, all of them or some.</summary>
+        public int TestRunVersion { get; private set; }
+
         public CheckReport? LastReport { get; private set; }
         public CheckJob? LastJob { get; private set; }
 
@@ -53,6 +56,7 @@ namespace NexaCoder.Core.Build
             LastReport = report;
             Recorded?.Invoke(job, report);
             if (report.Outcome == CheckOutcome.Failed) _failed = version;
+            if (job.IsTest) TestRunVersion = version;
             if (!job.IsDefaultTarget) return;
             if (report.Outcome == CheckOutcome.Passed && job.IsTest) _testsPassed = version;
             else if (report.Outcome == CheckOutcome.Passed) _buildPassed = version;

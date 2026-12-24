@@ -454,7 +454,7 @@ namespace NexaCoder.Tests
             llm.ThenCall("read", new { path = "Rack.cs" });
             for (int i = 0; i < 2; i++) ThenEdit(llm, "Shelf.cs", "return a == b;", "return b == a;");
             for (int i = 0; i < 3; i++) ThenEdit(llm, "Shelf.cs", "return have - need;", "return need - have;");
-            llm.ThenAnswer("Fixed.");
+            llm.ThenAnswer("Fixed.").ThenAnswer("Fixed."); // asked to run the changed test in between
             repo.Write("Rack.cs", "class Rack\n{\n}\n");
             var agent = CreateAgent(repo, llm, config);
             agent.Session.History.Add(ChatMessage.User("Files:\n- Shelf.cs: class Shelf\n- Rack.cs: class Rack", MessageKind.Note));
@@ -465,12 +465,12 @@ namespace NexaCoder.Tests
             var note = agent.Session.History.Single(m => m.Kind == MessageKind.Note && m.Content!.Contains("did not keep to one place")).Content!;
             Assert.Contains("one place: Shelf.cs:10, Shelf.cs:5. ", note);
             Assert.Contains("not read yet: Rack.cs. ", note);
-            Assert.Equal("read", Assert.Single(llm.Requests.Select(r => r.RequiredToolName).Where(n => n is not null)));
+            Assert.Equal(new[] { "read", "test" }, llm.Requests.Select(r => r.RequiredToolName).Where(n => n is not null));
 
             // The second vote decides, and its answer is in the conversation as if it had come first.
             Assert.Contains("return need - have;", repo.Read("Shelf.cs"));
             Assert.Contains("return a == b;", repo.Read("Shelf.cs"));
-            Assert.Equal(new[] { false, false, false, false, true, true, true, true, false, false, true, true, true, true, false }, llm.Requests.Select(r => r.Varied));
+            Assert.Equal(new[] { false, false, false, false, true, true, true, true, false, false, true, true, true, true, false, false }, llm.Requests.Select(r => r.Varied));
             Assert.Equal(2, agent.Context.Stats[AgentStats.EditVoted]);
             Assert.Equal(1, agent.Context.Stats[AgentStats.EditUndecided]);
             Assert.Equal(1, agent.Context.Stats[AgentStats.EditVotedOther]);

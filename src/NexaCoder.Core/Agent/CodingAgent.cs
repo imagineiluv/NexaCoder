@@ -412,7 +412,7 @@ namespace NexaCoder.Core.Agent
             var vote = _childSteps is null ? EditVote.For(ChangeRequest(input), Config, _tools, _context) : null;
             bool hasLooked = false; // a tool showed something; a summary may have taken its result out of the conversation since
             bool ranTests = false; // in this loop: agent.pipeline says itself what still fails
-            bool failSaid = false, notMadeSaid = false, acted = false; // acted: a command or another tool ran that may have changed files itself
+            bool notRunSaid = false, failSaid = false, notMadeSaid = false, acted = false; // acted: a command or another tool ran that may have changed files itself
             var again = new ReadAgain(Session.History, _context, toldToChange);
             var worse = Config.Agent.RevertWorseEdits && Session.Mode == AgentMode.Build ? new WorseEdits(_context) : null;
             int blockedRepeats = 0;
@@ -615,6 +615,21 @@ namespace NexaCoder.Core.Agent
                         observer.OnNotice("The model described the change without making it; asking it to make it.");
                         Append(ChatMessage.User("[note] No file is changed: what you wrote is only text. The request says to change the code. Check that your change is at the cause of " +
                             "the problem, then make it with edit or replace_symbol, and call test.", MessageKind.Note));
+                        continue;
+                    }
+
+                    if (!empty && !cutOff && !notRunSaid && nudges < MaxNudges && Session.Mode == AgentMode.Build && _childSteps is null && _tools.Find("test") is not null &&
+                        !response.Content.TrimEnd().EndsWith("?", StringComparison.Ordinal) && NewTests() is { Count: > 0 } notRun)
+                    {
+                        // A build says nothing about what a test expects.
+                        nudges++;
+                        notRunSaid = true;
+                        Stats.Count(AgentStats.NudgeTestsNotRun);
+                        if (ModelProfile.For(Config) == ModelProfile.Small) forceTool = "test";
+                        Append(reply);
+                        observer.OnNotice("The model finished without running the tests it wrote; asking it to run them.");
+                        Append(ChatMessage.User($"[note] {string.Join(", ", notRun.Take(3))}: tests were written or changed there, and they did not run since. " +
+                            "Call test with filter \"related\" now. If one fails, find out whether the test or the code is wrong, and correct that.", MessageKind.Note));
                         continue;
                     }
 
@@ -1009,6 +1024,14 @@ namespace NexaCoder.Core.Agent
         const int MinReviewedLines = 10;
         const int MinReviewedFiles = 3;
         const int MaxReviewDiffChars = 8000;
+
+        /// <summary>The C# test files that this request changed after the last test run.</summary>
+        List<string> NewTests()
+        {
+            var since = new HashSet<string>(_context.Backups.ChangedSince(_context.Verification.TestRunVersion), PathUtil.Comparer);
+            return _context.Backups.Changes.Where(c => c.Turn == _context.Backups.CurrentTurn && since.Contains(c.Target) && File.Exists(c.Target))
+                .Select(c => _context.Display(c.Target)).Where(p => p.EndsWith(".cs", StringComparison.OrdinalIgnoreCase) && Goals.BugReproduction.IsTestFile(p)).Distinct().ToList();
+        }
 
         static readonly Regex TestsAsked = new(
             @"테스트\s*(?:코드|케이스)?(?:도|를|을)?\s*(?:함께|같이|꼭|새로|하나|몇\s*개)?\s*(?:추가|작성|만들|만드|써|짜|넣)(?!\S{0,3}지\s*(?:마|말|않))" +
