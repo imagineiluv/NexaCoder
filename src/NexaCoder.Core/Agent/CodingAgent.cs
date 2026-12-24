@@ -411,7 +411,8 @@ namespace NexaCoder.Core.Agent
             var next = NextStep.IsOn(Config) ? new NextStep(_context) : null;
             var vote = _childSteps is null ? EditVote.For(ChangeRequest(input), Config, _tools, _context) : null;
             bool hasLooked = false; // a tool showed something; a summary may have taken its result out of the conversation since
-            bool notMadeSaid = false, acted = false; // acted: a command or another tool ran that may have changed files itself
+            bool ranTests = false; // in this loop: agent.pipeline says itself what still fails
+            bool failSaid = false, notMadeSaid = false, acted = false; // acted: a command or another tool ran that may have changed files itself
             var again = new ReadAgain(Session.History, _context, toldToChange);
             var worse = Config.Agent.RevertWorseEdits && Session.Mode == AgentMode.Build ? new WorseEdits(_context) : null;
             int blockedRepeats = 0;
@@ -614,6 +615,23 @@ namespace NexaCoder.Core.Agent
                         observer.OnNotice("The model described the change without making it; asking it to make it.");
                         Append(ChatMessage.User("[note] No file is changed: what you wrote is only text. The request says to change the code. Check that your change is at the cause of " +
                             "the problem, then make it with edit or replace_symbol, and call test.", MessageKind.Note));
+                        continue;
+                    }
+
+                    if (!empty && !cutOff && ranTests && !failSaid && nudges < MaxNudges && Session.Mode == AgentMode.Build && Changed() && _context.Verification.TestsFail(_context.Backups) is { } failing &&
+                        !response.Content.TrimEnd().EndsWith("?", StringComparison.Ordinal))
+                    {
+                        // "The test fails as expected. Done." Often it is a test the model wrote itself, which asks for the wrong thing.
+                        nudges++;
+                        failSaid = true;
+                        Stats.Count(AgentStats.NudgeTestsFail);
+                        requireTool = ModelProfile.For(Config) == ModelProfile.Small;
+                        Append(reply);
+                        observer.OnNotice("The model finished although the last test run failed; asking it to look at that.");
+                        var lines = string.Join("\n", failing.Text.Split('\n').Select(l => l.TrimEnd()).Where(l => l.Length > 0).Take(8));
+                        Append(ChatMessage.User("[note] The last test run failed, and nothing was changed after it:\n" + lines + "\n" +
+                            "The change is not finished while a test fails, also when you expected that. If a test that you wrote asks for something else than the request, " +
+                            "correct that test; else correct the code. Then call test. If the test failed before your change too, say so in your answer.", MessageKind.Note));
                         continue;
                     }
 
@@ -842,6 +860,7 @@ namespace NexaCoder.Core.Agent
 
                     if (hint is not null) result = result with { Output = result.Output + "\n\n" + hint };
                     hasLooked |= !result.IsError;
+                    ranTests |= toolName == "test";
                     acted |= called is { IsReadOnly: false } && !result.IsError;
                     if (OutcomeTools.Contains(toolName) || called is { IsReadOnly: false }) again.Ran(check: OutcomeTools.Contains(toolName));
                     if (toolName == "read" && !result.IsError && again.After(result.Output) is { } circles)

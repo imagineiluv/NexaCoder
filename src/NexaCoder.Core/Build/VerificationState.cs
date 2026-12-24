@@ -41,6 +41,10 @@ namespace NexaCoder.Core.Build
             return Current(_failed) ? null : Current(_testsPassed) ? "test" : Current(_buildPassed) ? "build" : null;
         }
 
+        /// <summary>The report of the last test run when it failed on the code as it is now; else null.</summary>
+        public CheckReport? TestsFail(Files.BackupStore backups) =>
+            LastJob is { IsTest: true } && LastReport is { Outcome: CheckOutcome.Failed, OnlySetupErrors: false } report && !backups.ChangedSince(_failed).Any(IsBuildInput) ? report : null;
+
         internal event Action<CheckJob, CheckReport>? Recorded;
 
         public void Record(CheckJob job, CheckReport report, int version)
