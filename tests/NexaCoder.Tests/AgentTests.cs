@@ -723,6 +723,35 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public async Task An_answer_from_a_list_of_files_alone_is_not_taken()
+        {
+            using var repo = new TempRepo();
+            repo.Write("Shelf.cs", Shelf);
+            var llm = new ScriptedLlm().ThenAnswer("The limit is in GOLD_LIMIT.").ThenCall("read", new { path = "Shelf.cs" }).ThenAnswer("There is no limit.");
+            var agent = CreateAgent(repo, llm);
+            agent.Locate = (_, _) => Task.FromResult<string?>(CodingAgent.FilesFound + ", by what uses what:\n- Shelf.cs: class Shelf (Fits, Left)");
+            var result = await agent.RunAsync("How many things may lie on it?", NullAgentObserver.Instance, CancellationToken.None);
+
+            Assert.Equal("There is no limit.", result.FinalText);
+            Assert.Equal(1, agent.Context.Stats[AgentStats.NudgeUnseen]);
+            Assert.Contains("an answer made from names is a guess", llm.Requests[1].Messages.Last().Content);
+        }
+
+        [Fact]
+        public async Task An_answer_after_a_summary_counts_as_one_that_has_seen_the_code()
+        {
+            using var repo = new TempRepo();
+            repo.Write("Shelf.cs", Shelf);
+            var llm = new ScriptedLlm().ThenAnswer("Two.");
+            var agent = CreateAgent(repo, llm);
+            agent.Locate = (_, _) => Task.FromResult<string?>(CodingAgent.FilesFound + ", by what uses what:\n- Shelf.cs: class Shelf (Fits, Left)");
+            agent.Session.History.Add(ChatMessage.User("Shelf.cs was read: it has two methods.", MessageKind.Summary));
+
+            Assert.Equal("Two.", (await agent.RunAsync("How many methods does it have?", NullAgentObserver.Instance, CancellationToken.None)).FinalText);
+            Assert.Equal(0, agent.Context.Stats[AgentStats.NudgeUnseen]);
+        }
+
+        [Fact]
         public async Task Plan_mode_offers_only_read_only_tools()
         {
             using var repo = new TempRepo();

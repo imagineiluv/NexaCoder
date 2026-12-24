@@ -181,6 +181,9 @@ namespace NexaCoder.Core.Agent
         /// <summary>How the part of <see cref="Locate"/>'s note begins that lists the code a request names.</summary>
         public const string NamesFound = "Names in the request that follows, found in this repository";
 
+        /// <summary>The start of the list of files close to a request, which may name no code itself.</summary>
+        public const string FilesFound = "Files closest to this request";
+
         /// <summary>Finds the code a request names; what it returns goes just before the request (see RequestLocator). Null: nothing.</summary>
         public Func<string, CancellationToken, Task<string?>>? Locate { get; set; }
 
@@ -325,7 +328,7 @@ namespace NexaCoder.Core.Agent
                 located = Locate is null ? null : await Locate(input, cancellationToken);
 
                 // A comparison can be answered from itself, and an attached file has been seen.
-                mustLook = located is not null && located.Contains(NamesFound) && compared == Stats[AgentStats.RequestCompared] && attachments is null;
+                mustLook = located is not null && (located.Contains(NamesFound) || located.Contains(FilesFound)) && compared == Stats[AgentStats.RequestCompared] && attachments is null;
                 if (Pipeline is not null && images.Count == 0 && maxSteps > FixPipeline.MaxSteps && ChangeRequest(input) is { } bug && FixPipeline.Fits(bug))
                 {
                     pipeline = Pipeline.Start(bug, attachments, _llm, Config.Llm, Session, call => ExecuteToolAsync(call, observer, cancellationToken), observer);
@@ -407,6 +410,7 @@ namespace NexaCoder.Core.Agent
             bool Changed() => _context.Backups.Changes.Any(c => c.Turn == _context.Backups.CurrentTurn);
             var next = NextStep.IsOn(Config) ? new NextStep(_context) : null;
             var vote = _childSteps is null ? EditVote.For(ChangeRequest(input), Config, _tools, _context) : null;
+            bool hasLooked = false; // a tool showed something; a summary may have taken its result out of the conversation since
             bool notMadeSaid = false, acted = false; // acted: a command or another tool ran that may have changed files itself
             var again = new ReadAgain(Session.History, _context, toldToChange);
             var worse = Config.Agent.RevertWorseEdits && Session.Mode == AgentMode.Build ? new WorseEdits(_context) : null;
@@ -584,7 +588,7 @@ namespace NexaCoder.Core.Agent
                         continue;
                     }
 
-                    if (!empty && !cutOff && mustLook && nudges < MaxNudges && !Session.History.Any(m => m.Role == Roles.Tool) && !response.Content.TrimEnd().EndsWith("?", StringComparison.Ordinal))
+                    if (!empty && !cutOff && mustLook && !hasLooked && nudges < MaxNudges && !Session.History.Any(m => m.Role == Roles.Tool || m.Kind == MessageKind.Summary) && !response.Content.TrimEnd().EndsWith("?", StringComparison.Ordinal))
                     {
                         // The request is about code that is there, and nothing was read: the answer is a guess.
                         nudges++;
@@ -593,8 +597,8 @@ namespace NexaCoder.Core.Agent
                         requireTool = true;
                         Append(reply);
                         observer.OnNotice("The model answered without looking at the code the request names; asking it to look first.");
-                        Append(ChatMessage.User("[note] You answered without looking at the code. The request names code whose places you were given: read it with the tools now, " +
-                            "then give the whole answer again, corrected where the code says otherwise.", MessageKind.Note));
+                        Append(ChatMessage.User("[note] You answered without looking at the code. You were given places and names only, and an answer made from names is a guess: " +
+                            "read the code that fits the request with the tools now, then give the whole answer again, corrected where the code says otherwise.", MessageKind.Note));
                         continue;
                     }
 
@@ -831,6 +835,7 @@ namespace NexaCoder.Core.Agent
                     }
 
                     if (hint is not null) result = result with { Output = result.Output + "\n\n" + hint };
+                    hasLooked |= !result.IsError;
                     acted |= called is { IsReadOnly: false } && !result.IsError;
                     if (OutcomeTools.Contains(toolName) || called is { IsReadOnly: false }) again.Ran(check: OutcomeTools.Contains(toolName));
                     if (toolName == "read" && !result.IsError && again.After(result.Output) is { } circles)
