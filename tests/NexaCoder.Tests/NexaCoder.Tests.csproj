@@ -71,6 +71,7 @@
     <Compile Include="AddDirTests.cs" />
     <Compile Include="AgentTests.cs" />
     <Compile Include="AutoCheckTests.cs" />
+    <Compile Include="ProjectItemsTests.cs" />
     <Compile Include="BoundariesTests.cs" />
     <Compile Include="BuildTests.cs" />
     <Compile Include="CodeHighlightTests.cs" />

@@ -488,6 +488,12 @@ namespace NexaCoder.Core.Config
         public bool AutoUsing { get; set; } = true;
 
         /// <summary>
+        /// When a new .cs file is written under a classic project file (not SDK-style), which lists its files one by one, add it there.
+        /// Otherwise it is not compiled, and nothing says so.
+        /// </summary>
+        public bool AutoAddToProject { get; set; } = true;
+
+        /// <summary>
         /// Before a request that changed 10 or more lines, or three or more files, ends: show the model its changes next to the
         /// request once, so it can fix what it forgot. Costs one more reply.
         /// </summary>

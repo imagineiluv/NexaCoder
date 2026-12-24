@@ -800,6 +800,7 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `edit.brokenSyntax` | C# 문법 오류가 새로 생기는 수정이라 거절함(`agent.syntaxCheck`) |
 | `edit.unwrapped` | `replace_symbol`에 클래스나 파일 전체, 이미 있는 멤버까지 보내서 필요한 선언만 씀 |
 | `edit.compileErrors` | 수정 직후 메모리 컴파일에서 새 오류를 찾음 |
+| `edit.addedToProject` | 새 `.cs` 파일을 예전 형식 `.csproj`에 자동으로 등록함(`agent.autoAddToProject`) |
 | `edit.usingAdded` | 빠진 `using`을 수정에 자동으로 더함(`agent.autoUsing`) |
 | `edit.reverted` | 빌드를 더 나쁘게 만든 수정을 되돌림 |
 | `calls.fromText` | 본문 글에서 살려 낸 도구 호출 |

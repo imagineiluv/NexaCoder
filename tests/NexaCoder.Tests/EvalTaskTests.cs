@@ -161,7 +161,7 @@ namespace NexaCoder.Tests
             var bytes = File.ReadAllBytes(repo.Path_("tests/P/P.csproj"));
             Assert.Equal(new byte[] { 0xEF, 0xBB, 0xBF }, bytes.Take(3).ToArray());
             Assert.Equal(
-                "<Project>\r\n  <ItemGroup>\r\n    <Compile Include=\"Hidden\\HiddenTests.cs\" />\r\n    <Compile Include=\"A.cs\" />\r\n  </ItemGroup>\r\n</Project>\r\n",
+                "<Project>\r\n  <ItemGroup>\r\n    <Compile Include=\"A.cs\" />\r\n    <Compile Include=\"Hidden\\HiddenTests.cs\" />\r\n  </ItemGroup>\r\n</Project>\r\n",
                 Encoding.UTF8.GetString(bytes, 3, bytes.Length - 3));
             Assert.Equal("<Project Sdk=\"Microsoft.NET.Sdk\" />\n", repo.Read("sdk/S/S.csproj"));
         }
