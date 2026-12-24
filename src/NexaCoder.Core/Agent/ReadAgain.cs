@@ -21,6 +21,9 @@ namespace NexaCoder.Core.Agent
 
         const int MaxNames = 4;
 
+        /// <summary>So many notes without a change after them: the model goes on in circles although it was told.</summary>
+        const int Ignored = 3;
+
         // A line of the list of files close to the request (agent.requestMapChars).
         static readonly Regex MapLine = new(@"^- (?<path>[^\s:][^:]*\.cs): ", RegexOptions.CultureInvariant | RegexOptions.Multiline);
 
@@ -31,6 +34,7 @@ namespace NexaCoder.Core.Agent
         readonly Dictionary<string, int> _times = new(StringComparer.OrdinalIgnoreCase);
         int _version;
         int _checked = -1;
+        int _notes;
 
         /// <param name="history">The conversation up to and with the request.</param>
         /// <param name="change">The request asks for a change of code.</param>
@@ -51,14 +55,23 @@ namespace NexaCoder.Core.Agent
             int times = Count(read.Lines);
             if (times < Limit) return null;
             _context.Stats.Count(AgentStats.ReadAgain);
-            return $"You have read this part of {read.Path} {times} times now, and nothing was changed in between: it is the same as before. " + Next();
+            _notes++;
+            return $"You have read this part of {read.Path} {times} times now, and nothing was changed in between: it is the same as before. " +
+                   (ChangeNow ? "Now you can only change code: send the change at the most likely place with edit or replace_symbol. Build and test will show what is wrong with it." : Next());
         }
+
+        /// <summary>
+        /// The notes did not help: only the tools that change code are offered, until something is changed. A change at the most
+        /// likely place can be tested; one more round of the same files brings nothing.
+        /// </summary>
+        public bool ChangeNow => _change && _notes >= Ignored && _version == _context.Backups.Version && !Changed;
 
         /// <summary>Why a search is not made once more, or null: then it counts as made.</summary>
         public string? Refusal(string tool, string signature)
         {
             if (Count(signature) < Limit) return null;
             _context.Stats.Count(AgentStats.SearchAgain);
+            _notes++;
             return $"You have made this {tool} call before, more than once, and nothing was changed in between: its result is the same. " + Next();
         }
 
@@ -67,11 +80,17 @@ namespace NexaCoder.Core.Agent
         public void Ran(bool check)
         {
             if (check) _checked = _context.Backups.Version;
-            else _times.Clear();
+            else
+            {
+                _times.Clear();
+                _notes = 0;
+            }
         }
 
         /// <summary>This request changed code, and no build or test ran since.</summary>
-        public bool Unchecked => _checked != _context.Backups.Version && _context.Backups.Changes.Any(c => c.Turn == _context.Backups.CurrentTurn);
+        public bool Unchecked => _checked != _context.Backups.Version && Changed;
+
+        bool Changed => _context.Backups.Changes.Any(c => c.Turn == _context.Backups.CurrentTurn);
 
         int Count(string what)
         {
@@ -79,6 +98,7 @@ namespace NexaCoder.Core.Agent
             {
                 _version = _context.Backups.Version;
                 _times.Clear();
+                _notes = 0;
             }
 
             _times.TryGetValue(what, out int times);

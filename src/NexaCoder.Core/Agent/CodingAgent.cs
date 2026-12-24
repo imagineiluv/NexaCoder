@@ -435,6 +435,8 @@ namespace NexaCoder.Core.Agent
                 var tools = OfferedTools();
                 bool changeNow = budget.ChangeNow(step, Changed());
                 if (changeNow) tools = tools.Where(t => !StepBudget.Searches(t.Name)).ToList();
+                bool onlyChange = again.ChangeNow && tools.Any(t => EditVote.EditTools.Contains(t.Name));
+                if (onlyChange) tools = tools.Where(t => EditVote.EditTools.Contains(t.Name)).ToList();
                 var system = _prompt.Build(Session.Mode, tools);
                 if (_childSteps is null) _log?.WritePrompt(system, tools, Config.Llm);
                 int fixedTokens = TokenEstimator.Estimate(system) + (Config.Llm.IsTextToolMode ? 0 : TokenEstimator.Estimate(tools));
@@ -462,7 +464,7 @@ namespace NexaCoder.Core.Agent
                             var other = await CompleteWithRetryAsync(system, tools, fixedTokens, maxTokens, quiet, cancellationToken, required, less, onlyTool, varied: true);
                             Requote(other);
                             return other;
-                        }, time: step * 2 <= maxSteps, observer, cancellationToken);
+                        }, time: step * 2 <= maxSteps && !onlyChange, observer, cancellationToken);
                         if (vote.Undecided is { } undecided)
                         {
                             // Without the reply: it says where the cause is, and the model would keep to that.
@@ -749,6 +751,12 @@ namespace NexaCoder.Core.Agent
                             "Use the earlier result, try a different approach, or give your answer.");
                         observer.OnNotice($"Blocked a repeated {call.Name} call.");
                     }
+                    else if (onlyChange && again.ChangeNow && _tools.Find(call.Name) is { } other && !EditVote.EditTools.Contains(other.Name))
+                    {
+                        Stats.Count(AgentStats.ChangeForced);
+                        result = Refuse(call, other.Name, ToolResult.Error("You have seen this code several times. Now you can only change it: send the change at the most likely place with edit or replace_symbol."), observer);
+                        forceTool = "edit";
+                    }
                     else if (_tools.Find(call.Name) is { } search && StepBudget.Searches(search.Name) && again.Refusal(search.Name, signature) is { } same)
                     {
                         result = Refuse(call, search.Name, ToolResult.Error(same), observer);
@@ -806,7 +814,11 @@ namespace NexaCoder.Core.Agent
 
                     if (hint is not null) result = result with { Output = result.Output + "\n\n" + hint };
                     if (OutcomeTools.Contains(toolName) || called is { IsReadOnly: false }) again.Ran(check: OutcomeTools.Contains(toolName));
-                    if (toolName == "read" && !result.IsError && again.After(result.Output) is { } circles) result = result with { Output = result.Output + "\n\n[note] " + circles };
+                    if (toolName == "read" && !result.IsError && again.After(result.Output) is { } circles)
+                    {
+                        result = result with { Output = result.Output + "\n\n[note] " + circles };
+                        if (again.Unchecked && _tools.Find("test") is not null) forceTool = "test";
+                    }
                     if (i == response.ToolCalls.Count - 1 && budget.After(step, Changed()) is { } steps)
                     {
                         Stats.Count(AgentStats.NudgeSteps);
