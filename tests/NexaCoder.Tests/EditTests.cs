@@ -201,6 +201,43 @@ namespace NexaCoder.Tests
             Assert.Contains("deep/", listing.Output);
         }
 
+        [Theory]
+        // The same bracket is missing in both texts.
+        [InlineData("Equal(11, stock.Of(\"Pen\");", "Equal(10, stock.Of(\"Pen\");", "        Equal(10, stock.Of(\"Pen\"));")]
+        // The bracket is missing in old_string only.
+        [InlineData("Equal(11, stock.Of(\"Pen\");", "Equal(10, stock.Of(\"Pen\"));", "        Equal(10, stock.Of(\"Pen\"));")]
+        // It is missing right where the change is.
+        [InlineData("Equal(11, stock.Of(\"Pen\");", "Equal(11, stock.Of(\"Pen\", 2);", "        Equal(11, stock.Of(\"Pen\", 2));")]
+        // Brackets that mean something stay as they are in the file.
+        [InlineData("int price = one * count + fee;", "int price = one * count + tax;", "        int price = one * (count + tax);")]
+        // More than brackets differ, or the text fits two places.
+        [InlineData("Equal(12, stock.Of(\"Pen\");", "Equal(10, stock.Of(\"Pen\");", null)]
+        [InlineData("Twice(stock.Of(\"Ink\");", "Once(stock.Of(\"Ink\");", null)]
+        // The result would not be C#.
+        [InlineData("Equal(11, stock.Of(\"Pen\");", "Equal(10 stock.Of(\"Pen\");", null)]
+        public async Task An_edit_that_only_lacks_a_bracket_is_made(string oldText, string newText, string? line)
+        {
+            using var repo = new TempRepo();
+            const string code = "class T\n{\n    void M(int one, int count, int fee, int tax)\n    {\n        Equal(11, stock.Of(\"Pen\"));\n        int price = one * (count + fee);\n        Twice(stock.Of(\"Ink\"));\n        Twice(stock.Of(\"Ink\"));\n    }\n}\n";
+            repo.Write("T.cs", code);
+            var ctx = repo.Context();
+            await new ReadTool().Run(ctx, new { path = "T.cs" });
+
+            var result = await new EditTool().Run(ctx, new { path = "T.cs", old_string = oldText, new_string = newText });
+
+            Assert.Equal(line is null, result.IsError);
+            Assert.Equal(line is null ? 0 : 1, ctx.Stats["edit.match.brackets"]);
+            if (line is null)
+            {
+                Assert.Equal(code, repo.Read("T.cs"));
+                return;
+            }
+
+            Assert.Contains(line + "\n", repo.Read("T.cs"));
+            Assert.Equal(code.Split('\n').Length, repo.Read("T.cs").Split('\n').Length);
+            Assert.Contains("the brackets of the file were kept", result.Output);
+        }
+
         [Fact]
         public async Task A_change_that_changes_nothing_says_that_the_cause_is_elsewhere()
         {

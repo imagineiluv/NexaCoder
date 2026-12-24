@@ -146,6 +146,74 @@ namespace NexaCoder.Tools.Editing
         }
 
         const int MaxRepeatedLines = 6;
+        const int MaxBrackets = 2;
+
+        /// <summary>
+        /// Small models drop a closing bracket in a long line, and send the same text again however often they read it. When the
+        /// text is in one place only and differs from the file in one or two brackets, this is the content with the change made
+        /// there and the brackets of the file kept, provided <paramref name="valid"/> holds for it; else null.
+        /// </summary>
+        public static string? DespiteBrackets(string content, string oldText, string newText, Func<string, bool> valid)
+        {
+            if (LongestLine(oldText).Length < OtherFiles.MinLine) return null;
+            int[]? at = null;
+            for (int start = content.IndexOf(oldText[0]); start >= 0; start = content.IndexOf(oldText[0], start + 1))
+            {
+                if (WalkBrackets(content, start, oldText) is not { } found) continue;
+                if (at is not null) return null;
+                at = found;
+            }
+
+            if (at is null) return null;
+
+            // Only what differs between old_string and new_string is written: both have the same bracket missing.
+            int same = 0, shorter = Math.Min(oldText.Length, newText.Length), tail = 0;
+            while (same < shorter && oldText[same] == newText[same]) same++;
+            while (tail < shorter - same && oldText[oldText.Length - 1 - tail] == newText[newText.Length - 1 - tail]) tail++;
+            int end = oldText.Length - tail;
+            var changed = newText.Substring(same, newText.Length - tail - same);
+
+            int After(int index)
+            {
+                for (int i = index; i >= 0; i--)
+                {
+                    if (at[i] >= 0) return at[i] + 1;
+                }
+
+                return at.First(p => p >= 0);
+            }
+
+            // The missing bracket can stand right where the change begins: before it or after it.
+            int from = After(same - 1), next = same < at.Length && at[same] >= 0 ? at[same] : from;
+            return Try(from, Math.Max(from, After(end - 1)), changed)
+                ?? Try(next, Math.Max(next, After(end - 1)), changed)
+                ?? Try(at.First(p => p >= 0), After(at.Length - 1), newText); // new_string has the bracket that old_string lacks
+
+            string? Try(int first, int last, string text)
+            {
+                var updated = content.Substring(0, first) + text + content.Substring(last);
+                return updated != content && valid(updated) ? updated : null;
+            }
+        }
+
+        /// <summary>Where each character of <paramref name="text"/> is in the content from <paramref name="start"/> on (-1: a bracket that is not there), or null when more than brackets differ.</summary>
+        static int[]? WalkBrackets(string content, int start, string text)
+        {
+            var at = new int[text.Length];
+            int pos = start, differences = 0;
+            for (int i = 0; i < text.Length;)
+            {
+                if (pos < content.Length && content[pos] == text[i]) at[i++] = pos++;
+                else if (++differences > MaxBrackets) return null;
+                else if (pos < content.Length && IsBracket(content[pos])) pos++;
+                else if (IsBracket(text[i])) at[i++] = -1;
+                else return null;
+            }
+
+            return at;
+        }
+
+        static bool IsBracket(char c) => c is '(' or ')' or '[' or ']' or '{' or '}';
 
         static EditMatch? TryExact(string content, string oldText, string newText, string strategy)
         {
