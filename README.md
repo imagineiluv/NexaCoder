@@ -805,6 +805,7 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `edit.reverted` | 빌드를 더 나쁘게 만든 수정을 되돌림 |
 | `calls.fromText` | 본문 글에서 살려 낸 도구 호출 |
 | `calls.badJson`, `calls.missingArgument`, `calls.unknownTool` | 잘못된 인자 JSON, 빠진 필수 인자, 없는 도구 이름 |
+| `edits.backAndForth` | 같은 파일을 두 모양 사이에서 바꿨다 되돌리기를 되풀이해서, 오류를 다시 읽고 옆의 값도 함께 고치라고 함 |
 | `calls.repeatBlocked` | 같은 호출 반복을 막음 |
 | `nudge.todos`, `nudge.announced` | 할 일이 남았거나 말만 하고 멈춰서 계속하라고 함 |
 | `nudge.notMade` | 고치라고 한 요청인데 고칠 코드를 답에 적기만 해서, 실제로 고치라고 함 |

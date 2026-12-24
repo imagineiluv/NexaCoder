@@ -844,6 +844,23 @@ namespace NexaCoder.Tests
             Assert.Equal(asked, repo.Read("Shelf.cs").Contains("return b == a;"));
         }
 
+        [Fact]
+        public async Task A_value_changed_to_and_fro_is_noticed()
+        {
+            using var repo = new TempRepo();
+            repo.Write("a.txt", "tag: start\nitem: STATE\n");
+            var llm = new ScriptedLlm().ThenCall("read", new { path = "a.txt" });
+            var values = new[] { "start", "PORT", "PORT.PORT", "PORT", "PORT.PORT", "PORT_BLOCK" };
+            for (int i = 1; i < values.Length; i++) ThenEdit(llm, "a.txt", "tag: " + values[i - 1] + "\n", "tag: " + values[i] + "\n");
+            llm.ThenAnswer("Done.");
+            var agent = CreateAgent(repo, llm);
+            await agent.RunAsync("Correct a.txt", NullAgentObserver.Instance, CancellationToken.None);
+
+            var results = llm.Requests.Last().Messages.Where(m => m.Role == Roles.Tool).Select(m => m.Content.Contains("to and fro between the same versions")).ToList();
+            Assert.Equal(new[] { false, false, false, false, true, false }, results); // going back once can be right
+            Assert.Equal(1, agent.Context.Stats[AgentStats.EditsBackAndForth]);
+        }
+
         sealed class PartsTool : ITool
         {
             public string Name => "find_part";
