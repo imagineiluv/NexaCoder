@@ -434,6 +434,9 @@ namespace NexaCoder.Core.Agent
             bool Changed() => _context.Backups.Changes.Any(c => c.Turn == _context.Backups.CurrentTurn);
             var next = NextStep.IsOn(Config) ? new NextStep(_context) : null;
             var vote = _childSteps is null ? EditVote.For(ChangeRequest(input), Config, _tools, _context) : null;
+            string? failedLook = null; // the read-only tool whose call was the last one and failed
+            bool failedLookSaid = false;
+            var worked = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             bool hasLooked = false; // a tool showed something; a summary may have taken its result out of the conversation since
             bool ranTests = false; // in this loop: agent.pipeline says itself what still fails
             bool notRunSaid = false, failSaid = false, notMadeSaid = false, acted = false; // acted: a command or another tool ran that may have changed files itself
@@ -628,6 +631,21 @@ namespace NexaCoder.Core.Agent
                         continue;
                     }
 
+                    if (!empty && !cutOff && failedLook is { } failedTool && !failedLookSaid && nudges < MaxNudges && AsksBack(response.Content))
+                    {
+                        // Told "there are several devices, name one", a small model asks the user which one, though the tools can find it out.
+                        nudges++;
+                        failedLookSaid = true;
+                        Stats.Count(AgentStats.NudgeCallFailed);
+                        requireTool = true;
+                        Append(reply);
+                        observer.OnNotice($"The model asked back after a failed {failedTool} call; asking it to correct the call.");
+                        Append(ChatMessage.User($"[note] Your last call of {failedTool} failed, and you asked the user instead of calling it again. Its error says what is wrong: correct the arguments and call it again. " +
+                            "If it lists several values and the request does not say which one, call it once for each of them and answer for all. " +
+                            "Ask the user only for what no tool can find out.", MessageKind.Note));
+                        continue;
+                    }
+
                     if (!empty && !cutOff && mustLook && !hasLooked && nudges < MaxNudges && !Session.History.Any(m => m.Role == Roles.Tool || m.Kind == MessageKind.Summary) && !response.Content.TrimEnd().EndsWith("?", StringComparison.Ordinal))
                     {
                         // The request is about code that is there, and nothing was read: the answer is a guess.
@@ -805,6 +823,7 @@ namespace NexaCoder.Core.Agent
                 answer.Clear();
                 answerRetries = 0; // the model works again
                 wentWrong = false;
+                int refusals = _context.Permissions.Refusals;
                 var alongside = new Dictionary<int, Task<ToolResult>>();
                 for (int i = 0; i < response.ToolCalls.Count; i++)
                 {
@@ -932,6 +951,9 @@ namespace NexaCoder.Core.Agent
 
                     if (hint is not null) result = result with { Output = result.Output + "\n\n" + hint };
                     hasLooked |= !result.IsError;
+                    if (!result.IsError) worked.Add(toolName);
+                    failedLook = result.IsError && _tools.Find(call.Name) is { IsReadOnly: true } && !OutcomeTools.Contains(toolName) && !worked.Contains(toolName) &&
+                        _context.Permissions.Refusals == refusals ? toolName : null;
                     ranTests |= toolName == "test";
                     acted |= called is { IsReadOnly: false } && !result.IsError;
                     if (OutcomeTools.Contains(toolName) || called is { IsReadOnly: false }) again.Ran(check: OutcomeTools.Contains(toolName));
@@ -1076,6 +1098,17 @@ namespace NexaCoder.Core.Agent
 
         /// <summary>How many times one request asks the model to take the step it announced.</summary>
         const int MaxNudges = 2;
+
+        static readonly Regex AskingBack = new(
+            @"(?:선택|입력|지정|명시|확인|결정|제공)(?:해|하여)\s*주(?:세요|십시오|시)|(?:알려|말씀해|골라|적어)\s*주(?:세요|십시오|시)|\b(?:please\s+(?:specify|provide|select|choose|tell|enter|pick|confirm)|let me know(?!\s+if)|which\s+(?:one|of))\b",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+        /// <summary>The end of the answer asks the user for something: a question, or "장치를 선택해 주세요".</summary>
+        internal static bool AsksBack(string answer)
+        {
+            var text = answer.TrimEnd();
+            return text.EndsWith("?", StringComparison.Ordinal) || AskingBack.IsMatch(text.Substring(Math.Max(0, text.Length - 200)));
+        }
 
         /// <summary>How often a model that ends after a change is sent back to the tests that failed before it.</summary>
         const int MaxRetests = 3;

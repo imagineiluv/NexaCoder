@@ -92,6 +92,9 @@ namespace NexaCoder.Core.Tools
         public const string NudgeTodos = "nudge.todos";
         public const string NudgeAnnounced = "nudge.announced";
 
+        /// <summary>The last call to look something up failed, and the model asked the user instead of correcting the call.</summary>
+        public const string NudgeCallFailed = "nudge.callFailed";
+
         /// <summary>Answered about code the request names without having looked at anything.</summary>
         public const string NudgeUnseen = "nudge.unseen";
 
