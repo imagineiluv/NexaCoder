@@ -272,8 +272,10 @@ namespace NexaCoder.Tests
         [Theory]
         [InlineData("on", false, true)]
         [InlineData("on", true, false)] // files changed since then
+        [InlineData("on", true, false, false)] // the same when it was a run of one project
+        [InlineData("on", false, true, false)]
         [InlineData("off", false, false)]
-        public async Task The_hint_for_a_failed_test_is_kept_after_a_summary(string hints, bool stale, bool kept)
+        public async Task The_hint_for_a_failed_test_is_kept_after_a_summary(string hints, bool stale, bool kept, bool defaultTarget = true)
         {
             using var repo = new TempRepo();
             repo.Write("ATests.cs", "class ATests\n{\n}\n");
@@ -291,7 +293,7 @@ namespace NexaCoder.Tests
             var run = new NexaCoder.Core.Build.TestRunSummary { Failed = 1 };
             run.Failures.Add(new NexaCoder.Core.Build.TestCaseResult("ATests.New_test", "Failed", "Assert.Equal() Failure", $"   at ATests.New_test() in {repo.Path_("ATests.cs")}:line 3\r\n", null));
             context.Verification.Record(
-                new NexaCoder.Core.Build.CheckJob { IsDefaultTarget = true, IsTest = true },
+                new NexaCoder.Core.Build.CheckJob { IsDefaultTarget = defaultTarget, IsTest = true },
                 new NexaCoder.Core.Build.CheckReport(NexaCoder.Core.Build.CheckOutcome.Failed, "Tests FAILED") { Tests = run }, stale ? 0 : context.Backups.Version);
 
             await agent.CompactAsync(NullAgentObserver.Instance, CancellationToken.None);

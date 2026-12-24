@@ -34,8 +34,7 @@ namespace NexaCoder.Core.Agent
             var state = context.Verification;
             if (state.LastReport is { } report && state.LastJob is { } job)
             {
-                int version = job.IsTest ? state.TestedVersion : state.BuiltVersion;
-                bool stale = job.IsDefaultTarget && context.Backups.ChangedSince(version).Any(VerificationState.IsBuildInput);
+                bool stale = context.Backups.ChangedSince(state.LastVersion).Any(VerificationState.IsBuildInput);
                 sb.Append(job.IsTest ? "Last test run" : "Last build").Append(stale ? " (files changed since then)" : "").Append(":\n");
                 foreach (var line in report.Text.Split('\n').Select(l => l.TrimEnd()).Where(l => l.Length > 0).Take(MaxReportLines))
                 {
