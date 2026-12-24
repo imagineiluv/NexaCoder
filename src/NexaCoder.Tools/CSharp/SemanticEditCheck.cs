@@ -36,14 +36,15 @@ namespace NexaCoder.Tools.CSharp
         /// The new errors of a file just written, as text for the model, or null when there are none or the check could
         /// not tell. <paramref name="before"/> is the old text, null for a new file. Never throws: the edit is already done.
         /// </summary>
-        public async Task<string?> RunAsync(string root, FileWalker walker, string file, string? before, CancellationToken cancellationToken)
+        /// <param name="updated">The new text when it is not written yet; null: the file has it.</param>
+        public async Task<string?> RunAsync(string root, FileWalker walker, string file, string? before, CancellationToken cancellationToken, string? updated = null)
         {
             if (_slowRuns >= MaxSlowRuns) return null;
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             limit.CancelAfter(TimeLimit);
             try
             {
-                var result = await _workspace.UseAsync(root, walker, snapshot => Check(snapshot, file, before), limit.Token).ConfigureAwait(false);
+                var result = await _workspace.UseAsync(root, walker, snapshot => Check(snapshot, file, before, updated), limit.Token).ConfigureAwait(false);
                 _slowRuns = 0;
                 return result;
             }
@@ -137,7 +138,7 @@ namespace NexaCoder.Tools.CSharp
             return (updated, added);
         }
 
-        static string? Check(SemanticWorkspace.Snapshot snapshot, string file, string? before)
+        static string? Check(SemanticWorkspace.Snapshot snapshot, string file, string? before, string? updated)
         {
             var token = snapshot.CancellationToken;
             var project = snapshot.ProjectsContaining(file).FirstOrDefault();
@@ -146,6 +147,12 @@ namespace NexaCoder.Tools.CSharp
             var compilation = snapshot.Compile(project);
             var tree = compilation.SyntaxTrees.FirstOrDefault(t => PathUtil.Comparer.Equals(t.FilePath, file));
             if (tree is null) return null;
+            if (updated is not null)
+            {
+                var newTree = CSharpSyntaxTree.ParseText(SourceText.From(updated), (CSharpParseOptions)tree.Options, file, token);
+                compilation = compilation.ReplaceSyntaxTree(tree, newTree);
+                tree = newTree;
+            }
 
             var known = new Dictionary<string, int>(StringComparer.Ordinal);
             if (before is not null)
