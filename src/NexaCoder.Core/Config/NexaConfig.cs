@@ -526,8 +526,15 @@ namespace NexaCoder.Core.Config
 
         /// <summary>
         /// Size of the type map in the prompt: the C# types in each folder, so the model knows where to look (0: none).
+        /// At most a character for every 3 tokens of llm.contextWindow, which is less in a window below 9,000.
         /// </summary>
         public int TypeMapChars { get; set; } = 3000;
+
+        /// <summary>
+        /// Describe the tools in fewer words, with the parameters that matter most: "on", "off", or "auto" for a context
+        /// window below 16,384 tokens, where the full texts take the room of the code the model has to read.
+        /// </summary>
+        public string ShortTools { get; set; } = "auto";
 
         /// <summary>Code page for files that are not valid UTF-8 (default: the system ANSI code page, e.g. 949).</summary>
         public int? FallbackCodePage { get; set; }

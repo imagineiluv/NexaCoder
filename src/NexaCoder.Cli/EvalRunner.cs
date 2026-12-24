@@ -443,6 +443,7 @@ namespace NexaCoder.Cli
                 ["revertWorseEdits"] = config.Agent.RevertWorseEdits,
                 ["nextStepHints"] = NexaCoder.Core.Agent.NextStep.IsOn(config),
                 ["recipes"] = Recipes.IsOn(config),
+                ["shortTools"] = ShortTools.IsOn(config),
                 ["requestMapChars"] = config.Agent.LocateNames ? config.Agent.RequestMapChars ?? ModelProfile.For(config).RequestMapChars : 0,
                 ["router"] = RouterOptions.IsOn(config),
                 ["subagents"] = config.Agent.Subagent.Enabled ? string.Join(", ", SubagentKind.Allowed(config).Select(k => k.Name)) +

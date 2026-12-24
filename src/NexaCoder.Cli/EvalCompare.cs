@@ -108,6 +108,7 @@ namespace NexaCoder.Cli
                    (report["revertWorseEdits"]?.ToString() == "true" ? ", revertWorseEdits" : "") +
                    (Value(report["requestMapChars"]) > 0 ? $", request map {report["requestMapChars"]}" : "") +
                    (report["recipes"]?.ToString() == "true" ? ", recipes" : "") +
+                   (report["shortTools"]?.ToString() == "true" ? ", short tool texts" : "") +
                    (report["router"]?.ToString() == "true" ? ", router on" : "") +
                    (report["similarExample"]?.ToString() == "true" ? ", similar example" : "") +
                    (report["pipeline"]?.ToString() is { Length: > 0 } pipeline && pipeline != "off" ? $", pipeline {pipeline}" : "") +

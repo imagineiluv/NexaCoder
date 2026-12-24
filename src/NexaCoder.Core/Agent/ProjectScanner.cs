@@ -27,7 +27,10 @@ namespace NexaCoder.Core.Agent
             return map.Length > 0 ? "# Project\n" + map : "";
         }
 
-        public static string BuildRepoMap(string root, FileWalker walker, int maxChars)
+        public static string BuildRepoMap(string root, FileWalker walker, int maxChars) => BuildRepoMap(root, walker, maxChars, references: true);
+
+        // Every project without what it refers to, before leaving out projects.
+        static string BuildRepoMap(string root, FileWalker walker, int maxChars, bool references)
         {
             var sb = new StringBuilder();
 
@@ -41,7 +44,7 @@ namespace NexaCoder.Core.Agent
             {
                 if (!ProjectExtensions.Contains(Path.GetExtension(file), StringComparer.OrdinalIgnoreCase)) continue;
                 if (++count > 200) break;
-                projects.Add(DescribeProject(root, file));
+                projects.Add(DescribeProject(root, file, references));
             }
 
             if (projects.Count > 0)
@@ -72,6 +75,7 @@ namespace NexaCoder.Core.Agent
                 foreach (var n in notes) sb.Append("- ").Append(n).Append('\n');
             }
 
+            if (sb.Length > maxChars && references) return BuildRepoMap(root, walker, maxChars, references: false);
             if (sb.Length > maxChars)
             {
                 var text = sb.ToString(0, maxChars);
@@ -151,7 +155,7 @@ namespace NexaCoder.Core.Agent
         static string FitTypeMap(SortedDictionary<string, List<string>> folders, int maxChars)
         {
             const string Header = "# Types by folder\nC# types each folder declares (find_symbol and outline give details):\n";
-            foreach (var perFolder in new[] { 16, 8, 4 })
+            foreach (var perFolder in new[] { 16, 12, 8, 6, 4 })
             {
                 var lines = folders.Select(f => Line(f.Key, f.Value, perFolder)).ToList();
                 if (Header.Length + lines.Sum(l => l.Length + 1) <= maxChars) return Header + string.Join("\n", lines) + "\n";
@@ -183,7 +187,7 @@ namespace NexaCoder.Core.Agent
                 "- " + folder + ": " + string.Join(", ", types.Take(max)) + (types.Count > max ? $", +{types.Count - max} more" : "");
         }
 
-        static string DescribeProject(string root, string file)
+        static string DescribeProject(string root, string file, bool references)
         {
             var relative = PathUtil.Relative(root, file);
             try
@@ -206,7 +210,7 @@ namespace NexaCoder.Core.Agent
                 if (sdk is not null && sdk != "Microsoft.NET.Sdk") parts.Add(sdk);
                 if (Prop("UseWPF") == "true") parts.Add("WPF");
                 if (Prop("UseWindowsForms") == "true") parts.Add("WinForms");
-                if (refs.Count > 0) parts.Add("refs: " + string.Join(", ", refs));
+                if (refs.Count > 0 && references) parts.Add("refs: " + string.Join(", ", refs));
                 if (packages > 0) parts.Add($"{packages} packages");
                 return string.Join("  ", parts);
             }
