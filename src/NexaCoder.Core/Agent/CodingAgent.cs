@@ -39,6 +39,9 @@ namespace NexaCoder.Core.Agent
         readonly List<string> _pendingNotes = new();
         bool _autoCheckOff;
 
+        /// <summary>The caller runs the tests itself after each request, as a goal does with its checks.</summary>
+        internal bool TestsFollow { get; set; }
+
         // The build check could not run (refused, or nothing to build): it stays off; build.checks go on.
         bool _buildCheckOff;
 
@@ -436,7 +439,7 @@ namespace NexaCoder.Core.Agent
             var again = new ReadAgain(Session.History, _context, toldToChange);
             var worse = Config.Agent.RevertWorseEdits && Session.Mode == AgentMode.Build ? new WorseEdits(_context) : null;
             int blockedRepeats = 0;
-            int nudges = 0;
+            int nudges = 0, retests = 0;
             int fixRounds = 0;
             bool overflowRetried = false;
             int answerRetries = 0;
@@ -650,6 +653,20 @@ namespace NexaCoder.Core.Agent
                         observer.OnNotice("The model described the change without making it; asking it to make it.");
                         Append(ChatMessage.User("[note] No file is changed: what you wrote is only text. The request says to change the code. Check that your change is at the cause of " +
                             "the problem, then make it with edit or replace_symbol, and call test.", MessageKind.Note));
+                        continue;
+                    }
+
+                    if (!empty && !cutOff && ranTests && retests < MaxRetests && Session.Mode == AgentMode.Build && _childSteps is null && !TestsFollow && !"test".Equals(Config.Build.Verify?.Trim(), StringComparison.OrdinalIgnoreCase) && _context.Verification.TestsOpen(_context.Backups) &&
+                        !response.Content.TrimEnd().EndsWith("?", StringComparison.Ordinal))
+                    {
+                        // Not one of the nudges: each needs a change after another failed run, and without it nobody knows whether the change helped.
+                        retests++;
+                        Stats.Count(AgentStats.NudgeTestsAgain);
+                        if (ModelProfile.For(Config) == ModelProfile.Small) forceTool = "test";
+                        Append(reply);
+                        observer.OnNotice("The model finished without running the failed tests again; asking it to run them.");
+                        Append(ChatMessage.User("[note] The last test run failed, and the code was changed after it. Whether the tests pass now is not known: a build does not tell. " +
+                            "Call test with filter \"related\" now.", MessageKind.Note));
                         continue;
                     }
 
@@ -1058,6 +1075,9 @@ namespace NexaCoder.Core.Agent
 
         /// <summary>How many times one request asks the model to take the step it announced.</summary>
         const int MaxNudges = 2;
+
+        /// <summary>How often a model that ends after a change is sent back to the tests that failed before it.</summary>
+        const int MaxRetests = 3;
 
         // A smaller change is not worth another model call.
         const int MinReviewedLines = 10;

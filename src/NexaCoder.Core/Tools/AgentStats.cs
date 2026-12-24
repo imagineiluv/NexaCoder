@@ -101,6 +101,9 @@ namespace NexaCoder.Core.Tools
         /// <summary>The model finished with tests that it wrote or changed and never ran; it was told to run them.</summary>
         public const string NudgeTestsNotRun = "nudge.testsNotRun";
 
+        /// <summary>The model wanted to end after a change that followed a failed test run, without another run.</summary>
+        public const string NudgeTestsAgain = "nudge.testsAgain";
+
         /// <summary>The answer came right after a failed test run, with nothing changed since; the model was told to look at it again.</summary>
         public const string NudgeTestsFail = "nudge.testsFail";
 

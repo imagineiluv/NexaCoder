@@ -186,7 +186,17 @@ namespace NexaCoder.Core.Agent.Goals
                     // The kind of work stays the same: keep the tools the round before ended with.
                     if (!first) _agent.KeepTools();
                     _agent.StepLimit = stepsLeft;
-                    var run = await _agent.RunAsync(request, observer, time.Token);
+                    _agent.TestsFollow = true;
+                    AgentRunResult run;
+                    try
+                    {
+                        run = await _agent.RunAsync(request, observer, time.Token);
+                    }
+                    finally
+                    {
+                        _agent.TestsFollow = false;
+                    }
+
                     LastRun = run;
                     stepsLeft -= run.Steps;
 

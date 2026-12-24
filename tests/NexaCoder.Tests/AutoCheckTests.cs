@@ -109,6 +109,40 @@ namespace NexaCoder.Tests
         }
 
         [Theory]
+        [InlineData(1, "Corrected.", 1)]
+        [InlineData(2, "Corrected.", 2)] // fails again, changed again
+        [InlineData(1, "Corrected. Shall I run the tests?", 0)]
+        public async Task Tests_that_failed_are_run_again_after_the_correction(int failures, string answer, int asked)
+        {
+            using var repo = RepoWithCalc();
+            var config = new NexaConfig();
+            config.Agent.SelfReview = false;
+            config.Build.Verify = "off";
+            var llm = new ScriptedLlm()
+                .ThenCall("read", new { path = "src/Calc.cs" })
+                .ThenCall("edit", new { path = "src/Calc.cs", old_string = "a + b", new_string = "a - b" })
+                .ThenCall("test", new { })
+                .ThenCall("edit", new { path = "src/Calc.cs", old_string = "a - b", new_string = "b + a" })
+                .ThenAnswer(answer);
+            for (int i = 1; i <= asked; i++)
+            {
+                llm.ThenCall("test", new { });
+                if (i < asked) llm.ThenCall("edit", new { path = "src/Calc.cs", old_string = "b + a", new_string = "a + b" });
+                llm.ThenAnswer(i < asked ? answer : "They pass.");
+            }
+
+            var context = repo.Context(config: config);
+            var tools = new ToolRegistry().Add(new ReadTool()).Add(new EditTool()).Add(new FakeTestTool(failures));
+            var agent = new CodingAgent(llm, tools, context, new SystemPromptBuilder(repo.Root, config, ""));
+
+            var result = await agent.RunAsync("change Add", new Recorder(), CancellationToken.None);
+
+            Assert.Equal(asked > 0 ? "They pass." : answer, result.FinalText);
+            Assert.Equal(asked, context.Stats[AgentStats.NudgeTestsAgain]);
+            if (asked > 0) Assert.StartsWith("[note] The last test run failed, and the code was changed after it.", llm.Requests[5].Messages.Last().Content);
+        }
+
+        [Theory]
         [InlineData(false, "tests/CalcTests.cs", true)]
         [InlineData(true, "tests/CalcTests.cs", false)]
         [InlineData(false, "src/More.cs", false)]
