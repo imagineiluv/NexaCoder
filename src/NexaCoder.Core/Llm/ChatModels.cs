@@ -111,6 +111,9 @@ namespace NexaCoder.Core.Llm
         public IReadOnlyList<ToolDefinition> Tools { get; init; } = Array.Empty<ToolDefinition>();
         public int? MaxTokens { get; init; }
 
+        /// <summary>One of several answers to the same question: a temperature of at least 0.7, or they would all be the same.</summary>
+        public bool Varied { get; init; }
+
         /// <summary>Names accepted in calls the model writes as text, when more tools can be called than <see cref="Tools"/> offers.</summary>
         public IReadOnlyCollection<string>? KnownToolNames { get; init; }
 

@@ -410,6 +410,7 @@ namespace NexaCoder.Tests
             config.Llm.Model = model;
             config.Agent.MaxSteps = 16;
             config.Agent.SelfReview = false;
+            config.Agent.EditVotes = 1;
             var llm = new ScriptedLlm();
             for (int i = 0; i < 13; i++) llm.ThenCall("grep", new { pattern = "word" + i });
             llm.ThenCall("read", new { path = "a.txt" }).ThenCall("edit", new { path = "a.txt", old_string = "x", new_string = "y" })
@@ -428,6 +429,97 @@ namespace NexaCoder.Tests
             Assert.Equal(stops ? 1 : 0, agent.Context.Stats[AgentStats.CallsSearchStopped]);
             Assert.True(Offered(16, "grep"));
             Assert.DoesNotContain("not offered", results[15]);
+        }
+
+        const string Shelf = "class Shelf\n{\n    bool Fits(string a, string b)\n    {\n        return a == b;\n    }\n\n    int Left(int have, int need)\n    {\n        return have - need;\n    }\n}\n";
+
+        static ScriptedLlm ThenEdit(ScriptedLlm llm, string path, string from, string to) => llm.ThenCall("edit", new { path, old_string = from, new_string = to }, content: "Change " + to);
+
+        [Fact]
+        public async Task The_first_change_for_a_bug_goes_where_most_answers_put_it()
+        {
+            using var repo = new TempRepo();
+            repo.Write("Shelf.cs", Shelf);
+            repo.Write("tests/ShelfTests.cs", "class ShelfTests\n{\n}\n");
+            var config = new NexaConfig();
+            config.Llm.Model = "qwen3-8b";
+            config.Agent.SelfReview = false;
+            var llm = new ScriptedLlm().ThenCall("read", new { path = "Shelf.cs" }).ThenCall("read", new { path = "tests/ShelfTests.cs" });
+            ThenEdit(llm, "tests/ShelfTests.cs", "{\n}", "{\n    int x;\n}"); // a test comes first: no vote on it
+            ThenEdit(llm, "Shelf.cs", "return have - need;", "return need - have;");
+            ThenEdit(llm, "Shelf.cs", "return a == b;", "return a.ToLower() == b.ToLower();");
+            ThenEdit(llm, "Shelf.cs", "return a == b;", "return a == b;"); // changes nothing: no vote
+            ThenEdit(llm, "Shelf.cs", "        return a == b;", "        // without case\n        return string.Equals(a, b, StringComparison.OrdinalIgnoreCase);");
+            ThenEdit(llm, "Shelf.cs", "return have - need;", "return have;");
+            llm.ThenAnswer("Fixed.");
+            var agent = CreateAgent(repo, llm, config);
+            var observer = new CallRecorder();
+            await agent.RunAsync("Shelf의 버그를 고쳐 주세요.", observer, CancellationToken.None);
+
+            // Two against two: the first of the equals. It is in the conversation as if it had come first.
+            Assert.Contains("return need - have;", repo.Read("Shelf.cs"));
+            Assert.Equal(new[] { false, false, false, false, true, true, true, true, false }, llm.Requests.Select(r => r.Varied));
+            Assert.Equal(new[] { "read", "read", "edit", "edit" }, agent.Session.History.Where(m => m.ToolCalls is { Count: > 0 }).Select(m => m.ToolCalls![0].Name));
+            Assert.Equal(1, agent.Context.Stats[AgentStats.EditVoted]);
+            Assert.Equal(0, agent.Context.Stats[AgentStats.EditVotedOther]);
+        }
+
+        [Theory]
+        [InlineData("qwen3-8b", "버그를 고쳐 주세요.", true)]
+        [InlineData("qwen3-coder-480b", "버그를 고쳐 주세요.", false)]
+        [InlineData("qwen3-8b", "기능을 추가해 주세요.", false)]
+        public async Task The_vote_ends_when_more_than_half_agree_and_is_for_bugs_with_a_small_model(string model, string request, bool votes)
+        {
+            using var repo = new TempRepo();
+            repo.Write("Shelf.cs", Shelf);
+            var config = new NexaConfig();
+            config.Llm.Model = model;
+            config.Agent.SelfReview = false;
+            var llm = new ScriptedLlm().ThenCall("read", new { path = "Shelf.cs" });
+            ThenEdit(llm, "Shelf.cs", "return have - need;", "return need - have;");
+            if (votes)
+            {
+                ThenEdit(llm, "Shelf.cs", "return a == b;", "return a.ToLower() == b.ToLower();");
+                ThenEdit(llm, "Shelf.cs", "return a == b;", "return a.Equals(b);");
+                llm.ThenCall("replace_symbol", new { path = "Shelf.cs", symbol = "Shelf.Fits", new_code = "bool Fits(string a, string b)\n{\n    return b == a;\n}" });
+            }
+
+            llm.ThenAnswer("Fixed.");
+            var agent = CreateAgent(repo, llm, config);
+            await agent.RunAsync("Shelf의 " + request, NullAgentObserver.Instance, CancellationToken.None);
+
+            Assert.Contains(votes ? "return a.ToLower() == b.ToLower();" : "return need - have;", repo.Read("Shelf.cs"));
+            Assert.Contains(votes ? "return have - need;" : "return a == b;", repo.Read("Shelf.cs"));
+            Assert.Equal(votes ? 1 : 0, agent.Context.Stats[AgentStats.EditVotedOther]);
+            Assert.Equal(1, agent.Context.Backups.Count);
+        }
+
+        [Fact]
+        public async Task An_answer_that_looks_at_more_code_does_not_take_the_first_change_away()
+        {
+            using var repo = new TempRepo();
+            repo.Write("Shelf.cs", Shelf);
+            var config = new NexaConfig();
+            config.Llm.Model = "qwen3-8b";
+            config.Agent.SelfReview = false;
+            var llm = new ScriptedLlm().ThenCall("read", new { path = "Shelf.cs" });
+            ThenEdit(llm, "Shelf.cs", "return have - need;", "return need - have;");
+            for (int i = 0; i < 4; i++) llm.ThenCall("read", new { path = "Shelf.cs" });
+            llm.ThenAnswer("Fixed.");
+            var agent = CreateAgent(repo, llm, config);
+            await agent.RunAsync("Shelf의 버그를 고쳐 주세요.", NullAgentObserver.Instance, CancellationToken.None);
+
+            Assert.Contains("return need - have;", repo.Read("Shelf.cs"));
+            Assert.Equal(1, agent.Context.Stats[AgentStats.EditVoted]);
+        }
+
+        [Fact]
+        public void The_changed_lines_are_those_of_the_code()
+        {
+            Assert.Equal(new[] { 5 }, EditVote.ChangedLines(Shelf, Shelf.Replace("return a == b;", "// same letters\n            return a.Equals(b);")));
+            Assert.Equal(new[] { 5 }, EditVote.ChangedLines(Shelf, Shelf.Replace("        return a == b;", "        if (a is null)\n        {\n            return false;\n        }\n\n        return a == b;")));
+            Assert.Empty(EditVote.ChangedLines(Shelf, "using System;\n" + Shelf.Replace("        return a", "            return a")));
+            Assert.Equal(new[] { 5, 10 }, EditVote.ChangedLines(Shelf, Shelf.Replace("a == b", "b == a").Replace("have - need", "have")).OrderBy(l => l));
         }
 
         [Fact]

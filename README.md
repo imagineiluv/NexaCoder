@@ -792,6 +792,7 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 |---|---|
 | `edit.match.<방식>` | `edit`가 old_string을 찾은 방식. `exact`가 아니면 느슨하게 맞춘 것 |
 | `edit.notFound`, `edit.ambiguous` | old_string을 못 찾음, 여러 곳에서 찾음 |
+| `edit.voted`, `edit.votedOther` | 버그의 첫 수정 위치를 여러 번 물어 정함, 그중 첫 답이 아닌 다른 답을 택함(`agent.editVotes`) |
 | `edit.unchanged`, `edit.onlyComments` | 파일이 그대로인 수정(거절), 주석이나 줄 맞춤만 바뀐 C# 수정. 둘 다 모델에 알려 줌 |
 | `edit.alreadyMade` | 이미 한 수정을 똑같이 다시 보내, 그렇다고 모델에 알려 줌 |
 | `edit.otherFile` | old_string이 다른 파일에 있어, 어느 파일 몇 번째 줄인지 모델에 알려 줌 |
@@ -922,7 +923,7 @@ powershell -ExecutionPolicy Bypass -File evals\compare-options.ps1 -Options rout
 - `bin`, `obj`, `.gitignore`에 적힌 폴더와 2 MB가 넘는 파일(`limits.maxFileBytes`)은 검색하지 않습니다. 못 찾았거나 결과가 잘렸으면, 검색 도구가 어디를 찾았고 무엇을 빼놓았는지 모델에게 알려 줍니다.
 
 **작은 모델(14B 이하)이 규칙을 잘 따르지 않습니다**
-- 모델 이름에 크기가 있으면(`qwen3-8b`) 짧은 규칙 8줄과 예시, 더 적은 도구를 쓰는 작은 모델 프로필이 자동으로 켜집니다. 이 프로필은 도구 결과 끝에 다음 할 일을 한 줄 붙이고(`agent.nextStepHints`, 예: 빌드 실패 뒤 "이 파일의 몇 번째 줄부터 읽으세요"), C# 파일을 읽으면 그 속성을 바꾸는 다른 곳과 그 이벤트를 받는 메서드를 아래에 붙이고(`agent.connectedCode`), 흔한 작업(버그 수정, 기능 추가, 이름 바꾸기, 리팩터링, 테스트 추가, 빌드 오류)이면 짧은 절차를 요청 앞에 붙이고([작업 레시피](#작업-레시피)), C# 파일이 20개 이상인 저장소에서는 요청에 나온 이름에서 시작해 참조 관계로 가까운 파일을 골라 목록(1500자)을 요청 앞에 붙이며(`agent.requestMapChars`, 다른 모델은 이 값을 적으면 켜짐), 오래된 도구 출력도 더 일찍(컨텍스트의 50%, `agent.pruneThreshold`) 정리합니다. 여러 모델이 설정 파일 하나를 쓰면 `agent.router.smallModelsOnly`로 도구 라우터를 작은 모델에만 켤 수 있습니다. 이름에 크기가 없으면 `"agent": { "profile": "small" }`로 켜고, `"full"`로 끕니다. `nexacoder ping`이 지금 프로필을 보여 줍니다.
+- 모델 이름에 크기가 있으면(`qwen3-8b`) 짧은 규칙 8줄과 예시, 더 적은 도구를 쓰는 작은 모델 프로필이 자동으로 켜집니다. 이 프로필은 도구 결과 끝에 다음 할 일을 한 줄 붙이고(`agent.nextStepHints`, 예: 빌드 실패 뒤 "이 파일의 몇 번째 줄부터 읽으세요"), C# 파일을 읽으면 그 속성을 바꾸는 다른 곳과 그 이벤트를 받는 메서드를 아래에 붙이고(`agent.connectedCode`), 버그 수정에서 코드를 처음 고칠 때는 같은 질문을 최대 5번 해서 가장 많이 고른 자리를 고치고(`agent.editVotes`), 흔한 작업(버그 수정, 기능 추가, 이름 바꾸기, 리팩터링, 테스트 추가, 빌드 오류)이면 짧은 절차를 요청 앞에 붙이고([작업 레시피](#작업-레시피)), C# 파일이 20개 이상인 저장소에서는 요청에 나온 이름에서 시작해 참조 관계로 가까운 파일을 골라 목록(1500자)을 요청 앞에 붙이며(`agent.requestMapChars`, 다른 모델은 이 값을 적으면 켜짐), 오래된 도구 출력도 더 일찍(컨텍스트의 50%, `agent.pruneThreshold`) 정리합니다. 여러 모델이 설정 파일 하나를 쓰면 `agent.router.smallModelsOnly`로 도구 라우터를 작은 모델에만 켤 수 있습니다. 이름에 크기가 없으면 `"agent": { "profile": "small" }`로 켜고, `"full"`로 끕니다. `nexacoder ping`이 지금 프로필을 보여 줍니다.
 
 **컨텍스트 길이 오류가 나거나, 모델이 규칙과 요청을 잊은 듯이 답합니다**: `llm.contextWindow`를 서버 값과 같게 맞추세요(llama-server `-c`, Ollama `OLLAMA_CONTEXT_LENGTH`, vLLM `--max-model-len`, SGLang `--context-length`). 서버의 실제 값은 `nexacoder ping`의 `Context:` 줄에 나옵니다. Ollama는 기본값이 작고(4,096일 수 있음), 넘치는 요청의 앞부분을 오류 없이 잘라 낼 수 있습니다.
 

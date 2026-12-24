@@ -334,7 +334,7 @@ namespace NexaCoder.Core.Llm
             int maxTokens = request.MaxTokens ?? _options.MaxOutputTokens;
             if (maxTokens > 0) body["max_tokens"] = maxTokens;
             var sampling = _options.EffectiveSampling();
-            if (sampling.Temperature is double t) body["temperature"] = t;
+            if (sampling.Temperature is double t) body["temperature"] = request.Varied ? Math.Max(0.7, t) : t;
             if (sampling.TopP is double topP) body["top_p"] = topP;
 
             // Not part of the OpenAI API: vLLM and SGLang take both, llama.cpp top_k; Google's endpoint refuses unknown fields.
