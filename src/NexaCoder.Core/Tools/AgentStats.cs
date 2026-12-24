@@ -29,6 +29,9 @@ namespace NexaCoder.Core.Tools
         public const string EditVoted = "edit.voted";
         public const string EditVotedOther = "edit.votedOther";
 
+        /// <summary>That vote had no majority: nothing was changed, and the model was told to read more code first.</summary>
+        public const string EditUndecided = "edit.undecided";
+
         /// <summary>Made, but only comments or layout of a C# file changed; the model was told so.</summary>
         public const string EditOnlyComments = "edit.onlyComments";
 

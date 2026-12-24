@@ -446,7 +446,8 @@ namespace NexaCoder.Core.Config
 
         /// <summary>
         /// How many times the model is asked where the first change for a bug belongs; the place most answers agree on is taken.
-        /// 1: as it comes. Not set: 5 with the small profile, else 1. At most 9; it stops as soon as more than half agree.
+        /// 1: as it comes. Not set: 5 with the small profile, else 1. At most 9; it stops as soon as more than half agree. When they
+        /// do not, the model reads more code first, and is asked once more.
         /// </summary>
         public int? EditVotes { get; set; }
 

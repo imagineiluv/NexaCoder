@@ -85,10 +85,13 @@ namespace NexaCoder.Core.Agent
             return _times[what] = times + 1;
         }
 
+        /// <summary>The first of the files close to the request that were not read yet.</summary>
+        public IReadOnlyList<string> Closed => _close.Where(p => !_opened.Contains(p)).Take(MaxNames).ToList();
+
         string Next()
         {
             if (Unchecked) return "Your change is not checked yet: call test now, it builds too.";
-            var closed = _close.Where(p => !_opened.Contains(p)).Take(MaxNames).ToList();
+            var closed = Closed;
             return (closed.Count == 0 ? "" : $"Close to the request and not read yet: {string.Join(", ", closed)}. Read the one that fits best, or ") +
                    (_change ? "make the change at the most likely place" : "give your answer") + (closed.Count == 0 ? " now." : ".");
         }

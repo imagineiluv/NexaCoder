@@ -22,12 +22,14 @@ namespace NexaCoder.Core.Agent
     /// answers were right, and 9 of 10 choices out of five. Other wording of the rules changed nothing. After a wrong first
     /// change the build and the tests that exist still pass, so nothing else brings the model back. Agentless and
     /// self-consistency decide in the same way.
+    /// When the answers do not agree, the model is guessing. The change is then not made; the model reads on first, and the next
+    /// vote decides.
     /// </summary>
     public sealed class EditVote
     {
         const int Most = 9;
 
-        /// <summary>How often a vote without a usable answer is held again, at the next change the model wants to make.</summary>
+        /// <summary>After a vote without a majority there is one more, at the next change the model wants to make.</summary>
         const int Rounds = 2;
 
         /// <summary>From this share of common lines on, two answers change the same place.</summary>
@@ -49,6 +51,9 @@ namespace NexaCoder.Core.Agent
 
         /// <summary>The vote on the first change of code is still to come.</summary>
         public bool Open { get; private set; } = true;
+
+        /// <summary>The last vote had no majority, and there is time to read more first: what to tell the model. Else null.</summary>
+        public string? Undecided { get; private set; }
 
         /// <param name="request">A request for a change; null when it is none.</param>
         /// <returns>Null when there is nothing to vote on.</returns>
@@ -98,8 +103,10 @@ namespace NexaCoder.Core.Agent
 
         /// <summary>The answer to go on with: the given one, unless more of the others want to change another place.</summary>
         /// <param name="ask">Asks the model the same once more.</param>
-        public async Task<ChatResponse> ChooseAsync(ChatResponse first, Func<Task<ChatResponse>> ask, IAgentObserver observer, CancellationToken cancellationToken)
+        /// <param name="time">There are steps enough left to read more code before the change.</param>
+        public async Task<ChatResponse> ChooseAsync(ChatResponse first, Func<Task<ChatResponse>> ask, bool time, IAgentObserver observer, CancellationToken cancellationToken)
         {
+            Undecided = null;
             var call = EditCall(first);
             if (call is null) return first;
             if (PathOf(call) is { } target && (BugReproduction.IsTestFile(_context.Display(target)) || !File.Exists(target))) return first; // a test or a new file: the change of the code comes later
@@ -120,13 +127,20 @@ namespace NexaCoder.Core.Agent
 
             _context.Stats.Count(AgentStats.EditVoted);
             var chosen = Best(answers, out int agree);
-            if (chosen.Where is { } place)
+            var others = answers.Where(a => a.Where is not null && chosen.Where is not null && a.Where.Like(chosen.Where) < SamePlace).Select(a => Name(a.Where!)).Distinct().ToList();
+            if (chosen.Where is { } place) observer.OnNotice($"{agree} of {answers.Count} answers change {Name(place)}{(others.Count == 0 ? "" : "; others " + string.Join(", ", others))}.");
+            if (Open && time && agree * 2 <= answers.Count)
             {
-                Open = false;
-                var others = answers.Where(a => a.Where is not null && place.Like(a.Where) < SamePlace).Select(a => Name(a.Where!)).Distinct().ToList();
-                observer.OnNotice($"{agree} of {answers.Count} answers change {Name(place)}{(others.Count == 0 ? "" : "; others " + string.Join(", ", others))}.");
+                _context.Stats.Count(AgentStats.EditUndecided);
+                observer.OnNotice("No majority: the model reads more code before it changes anything.");
+                Undecided = "Nothing is changed yet. Asked several times for the first change, you " +
+                            (chosen.Where is null ? "sent none that changes what the code does. " : $"did not keep to one place: {string.Join(", ", others.Prepend(Name(chosen.Where)))}. ") +
+                            "The code read so far does not show the cause. Follow the case in the request through the code first, step by step: where it comes in, " +
+                            "which methods it runs through, and what each of them does with its values.";
+                return first;
             }
 
+            if (chosen.Where is not null) Open = false;
             if (!ReferenceEquals(chosen.Response, first)) _context.Stats.Count(AgentStats.EditVotedOther);
             return chosen.Response;
         }

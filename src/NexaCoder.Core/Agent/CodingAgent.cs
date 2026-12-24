@@ -462,7 +462,21 @@ namespace NexaCoder.Core.Agent
                             var other = await CompleteWithRetryAsync(system, tools, fixedTokens, maxTokens, quiet, cancellationToken, required, less, onlyTool, varied: true);
                             Requote(other);
                             return other;
-                        }, observer, cancellationToken);
+                        }, time: step * 2 <= maxSteps, observer, cancellationToken);
+                        if (vote.Undecided is { } undecided)
+                        {
+                            // Without the reply: it says where the cause is, and the model would keep to that.
+                            if (again.Closed.Count > 0)
+                            {
+                                undecided += $" Close to the request and not read yet: {string.Join(", ", again.Closed)}. Read the one that fits best now.";
+                                forceTool = "read";
+                            }
+
+                            requireTool = true;
+                            Append(ChatMessage.User("[note] " + undecided, MessageKind.Note));
+                            continue;
+                        }
+
                         if (!ReferenceEquals(voted, response) && voted.Content.Length > 0) observer.OnTextDelta(voted.Content);
                         response = voted;
                     }
