@@ -398,6 +398,38 @@ namespace NexaCoder.Tests
             Assert.Equal(2, agent.Context.Stats[AgentStats.NudgeSteps]);
         }
 
+        /// <summary>A model said twice what the cause was, and searched on until the limit.</summary>
+        [Theory]
+        [InlineData("qwen3-8b", true)]
+        [InlineData("qwen3-coder-480b", false)]
+        public async Task In_the_last_quarter_of_the_steps_a_small_model_changes_something_before_it_searches_again(string model, bool stops)
+        {
+            using var repo = new TempRepo();
+            repo.Write("a.txt", "x");
+            var config = new NexaConfig();
+            config.Llm.Model = model;
+            config.Agent.MaxSteps = 16;
+            config.Agent.SelfReview = false;
+            var llm = new ScriptedLlm();
+            for (int i = 0; i < 13; i++) llm.ThenCall("grep", new { pattern = "word" + i });
+            llm.ThenCall("read", new { path = "a.txt" }).ThenCall("edit", new { path = "a.txt", old_string = "x", new_string = "y" })
+                .ThenCall("grep", new { pattern = "after" }).ThenAnswer("Fixed.");
+            var agent = CreateAgent(repo, llm, config);
+            await agent.RunAsync("a.txt의 버그를 고쳐 주세요.", NullAgentObserver.Instance, CancellationToken.None);
+
+            bool Offered(int step, string tool) => llm.Requests[step - 1].Tools.Any(t => t.Name == tool);
+            var results = agent.Session.History.Where(m => m.Role == Roles.Tool).Select(m => m.Content!).ToList();
+            Assert.Equal("y", repo.Read("a.txt"));
+            Assert.True(Offered(12, "grep"));
+            Assert.Equal(!stops, Offered(13, "grep"));
+            Assert.True(Offered(13, "read") && Offered(13, "edit"));
+            Assert.Equal(stops, results[11].Contains("you can only read, edit, build and test, not search."));
+            Assert.Equal(stops, results[12].StartsWith("ERROR: grep is not offered any more: step 13 of 16", StringComparison.Ordinal));
+            Assert.Equal(stops ? 1 : 0, agent.Context.Stats[AgentStats.CallsSearchStopped]);
+            Assert.True(Offered(16, "grep"));
+            Assert.DoesNotContain("not offered", results[15]);
+        }
+
         [Fact]
         public async Task The_step_limit_ends_with_a_summary_and_runs_no_more_tools()
         {

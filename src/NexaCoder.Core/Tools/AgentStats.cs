@@ -73,6 +73,9 @@ namespace NexaCoder.Core.Tools
         /// <summary>Answered about code the request names without having looked at anything.</summary>
         public const string NudgeUnseen = "nudge.unseen";
 
+        /// <summary>A search in the last quarter of the steps, with nothing changed yet (see StepBudget).</summary>
+        public const string CallsSearchStopped = "calls.searchStopped";
+
         /// <summary>Told that many steps are gone without the change, or that few are left (see StepBudget).</summary>
         public const string NudgeSteps = "nudge.steps";
         public const string AnswerEmpty = "answer.empty";

@@ -383,7 +383,9 @@ namespace NexaCoder.Core.Agent
             }
 
             var stuck = new StuckDetector();
-            var budget = new StepBudget(maxSteps, ChangeRequest(input) is { } asked && Subagents.Architect.Fits(asked));
+            var budget = new StepBudget(maxSteps, ChangeRequest(input) is { } asked && Subagents.Architect.Fits(asked),
+                stopsSearch: ModelProfile.For(Config) == ModelProfile.Small && OfferedTools().Any(t => t.Name is "edit" or "write" or "replace_symbol"));
+            bool Changed() => _context.Backups.Changes.Any(c => c.Turn == _context.Backups.CurrentTurn);
             var next = NextStep.IsOn(Config) ? new NextStep(_context) : null;
             var worse = Config.Agent.RevertWorseEdits && Session.Mode == AgentMode.Build ? new WorseEdits(_context) : null;
             int blockedRepeats = 0;
@@ -412,6 +414,8 @@ namespace NexaCoder.Core.Agent
                 observer.OnStepStart(step);
 
                 var tools = OfferedTools();
+                bool changeNow = budget.ChangeNow(step, Changed());
+                if (changeNow) tools = tools.Where(t => !StepBudget.Searches(t.Name)).ToList();
                 var system = _prompt.Build(Session.Mode, tools);
                 if (_childSteps is null) _log?.WritePrompt(system, tools, Config.Llm);
                 int fixedTokens = TokenEstimator.Estimate(system) + (Config.Llm.IsTextToolMode ? 0 : TokenEstimator.Estimate(tools));
@@ -714,6 +718,11 @@ namespace NexaCoder.Core.Agent
                             "Use the earlier result, try a different approach, or give your answer.");
                         observer.OnNotice($"Blocked a repeated {call.Name} call.");
                     }
+                    else if (changeNow && _tools.Find(call.Name) is { } searching && StepBudget.Searches(searching.Name) && !Changed())
+                    {
+                        Stats.Count(AgentStats.CallsSearchStopped);
+                        result = Refuse(call, searching.Name, ToolResult.Error(budget.Refusal(searching.Name, step)), observer);
+                    }
                     else
                     {
                         try
@@ -760,7 +769,7 @@ namespace NexaCoder.Core.Agent
                     }
 
                     if (hint is not null) result = result with { Output = result.Output + "\n\n" + hint };
-                    if (i == response.ToolCalls.Count - 1 && budget.After(step, _context.Backups.Changes.Any(c => c.Turn == _context.Backups.CurrentTurn)) is { } steps)
+                    if (i == response.ToolCalls.Count - 1 && budget.After(step, Changed()) is { } steps)
                     {
                         Stats.Count(AgentStats.NudgeSteps);
                         result = result with { Output = result.Output + "\n\n[note] " + steps };
