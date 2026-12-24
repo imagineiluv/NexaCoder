@@ -495,6 +495,39 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public async Task Searches_that_go_round_in_circles_end_with_a_test_of_the_change()
+        {
+            using var repo = new TempRepo();
+            repo.Write("Shelf.cs", Shelf);
+            var config = new NexaConfig();
+            config.Agent.SelfReview = false;
+            var llm = new ScriptedLlm().ThenCall("read", new { path = "Shelf.cs" });
+            ThenEdit(llm, "Shelf.cs", "return a == b;", "return b == a;");
+            foreach (var pattern in new[] { "have", "need", "Left", "have", "need", "Left", "have" }) llm.ThenCall("grep", new { pattern });
+            llm.ThenCall("build", new { }).ThenCall("grep", new { pattern = "need" }).ThenAnswer("Fixed.");
+            var agent = CreateAgent(repo, llm, config);
+            await agent.RunAsync("Fix the bug in Shelf.", NullAgentObserver.Instance, CancellationToken.None);
+
+            var searches = agent.Session.History.Where(m => m.ToolName == "grep").Select(m => m.Content!).ToList();
+            Assert.All(searches.Take(6), s => Assert.Contains("Shelf.cs", s));
+            Assert.StartsWith("ERROR: You have made this grep call before", searches[6]);
+            Assert.Contains("call test now", searches[6]);
+            Assert.Equal(new[] { "test" }, llm.Requests.Select(r => r.RequiredToolName).Where(n => n is not null));
+            Assert.StartsWith("ERROR: You have made this grep call before", searches[7]);
+            Assert.DoesNotContain("call test now", searches[7]);
+            Assert.Equal(2, agent.Context.Stats[AgentStats.SearchAgain]);
+
+            var again = new ReadAgain(agent.Session.History, agent.Context, change: true);
+            Assert.True(again.Unchecked);
+            again.Ran(check: true);
+            Assert.False(again.Unchecked);
+            for (int i = 0; i < 2; i++) Assert.Null(again.Refusal("grep", "x"));
+            Assert.EndsWith("make the change at the most likely place now.", again.Refusal("grep", "x"));
+            again.Ran(check: false);
+            Assert.Null(again.Refusal("grep", "x"));
+        }
+
+        [Fact]
         public async Task A_vote_without_a_usable_answer_is_held_once_more()
         {
             using var repo = new TempRepo();

@@ -735,6 +735,11 @@ namespace NexaCoder.Core.Agent
                             "Use the earlier result, try a different approach, or give your answer.");
                         observer.OnNotice($"Blocked a repeated {call.Name} call.");
                     }
+                    else if (_tools.Find(call.Name) is { } search && StepBudget.Searches(search.Name) && again.Refusal(search.Name, signature) is { } same)
+                    {
+                        result = Refuse(call, search.Name, ToolResult.Error(same), observer);
+                        if (again.Unchecked && _tools.Find("test") is not null) forceTool = "test";
+                    }
                     else if (changeNow && _tools.Find(call.Name) is { } searching && StepBudget.Searches(searching.Name) && !Changed())
                     {
                         Stats.Count(AgentStats.CallsSearchStopped);
@@ -786,6 +791,7 @@ namespace NexaCoder.Core.Agent
                     }
 
                     if (hint is not null) result = result with { Output = result.Output + "\n\n" + hint };
+                    if (OutcomeTools.Contains(toolName) || called is { IsReadOnly: false }) again.Ran(check: OutcomeTools.Contains(toolName));
                     if (toolName == "read" && !result.IsError && again.After(result.Output) is { } circles) result = result with { Output = result.Output + "\n\n[note] " + circles };
                     if (i == response.ToolCalls.Count - 1 && budget.After(step, Changed()) is { } steps)
                     {
