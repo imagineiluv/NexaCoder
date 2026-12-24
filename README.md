@@ -807,6 +807,7 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `calls.repeatBlocked` | 같은 호출 반복을 막음 |
 | `nudge.todos`, `nudge.announced` | 할 일이 남았거나 말만 하고 멈춰서 계속하라고 함 |
 | `nudge.notMade` | 고치라고 한 요청인데 고칠 코드를 답에 적기만 해서, 실제로 고치라고 함 |
+| `nudge.testsFail` | 테스트가 실패한 채로 끝내려고 해서, 고치거나 전부터 실패하던 것인지 밝히라고 함 |
 | `nudge.unseen` | 요청에 나온 코드를 한 번도 보지 않고 답해서 먼저 읽으라고 함 |
 | `nudge.steps` | 단계를 절반 넘게 쓰고도 고치지 않았거나 남은 단계가 적다고 알림 |
 | `calls.searchStopped` | 작은 모델이 단계의 4분의 3을 쓰고도 고친 것이 없어, 고칠 때까지 검색을 막음 |

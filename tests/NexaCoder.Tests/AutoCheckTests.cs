@@ -56,6 +56,58 @@ namespace NexaCoder.Tests
             }
         }
 
+        /// <summary>Stands in for the test tool: fails so many times, then passes.</summary>
+        sealed class FakeTestTool : ITool
+        {
+            int _failures;
+
+            public FakeTestTool(int failures) => _failures = failures;
+
+            public string Name => "test";
+            public string Description => "fake test";
+            public JsonObject Parameters { get; } = Schema.Object();
+            public bool IsReadOnly => true;
+            public string Summarize(ToolArgs args) => "test";
+
+            public Task<ToolResult> ExecuteAsync(ToolArgs args, ToolContext context, CancellationToken cancellationToken)
+            {
+                bool passed = _failures-- <= 0;
+                var text = passed ? "Tests passed: fake." : "Tests FAILED: fake. 1 failed, 7 passed.\nFAILED CalcTests.Adds\n  Expected: 3";
+                context.Verification.Record(new CheckJob { IsTest = true, Display = "fake" }, new CheckReport(passed ? CheckOutcome.Passed : CheckOutcome.Failed, text), context.Backups.Version);
+                return Task.FromResult(new ToolResult(text, !passed));
+            }
+        }
+
+        [Theory]
+        [InlineData(1, "It fails as expected. Done.", true)]
+        [InlineData(1, "Adds fails. Shall I change it?", false)]
+        [InlineData(0, "Done.", false)]
+        public async Task An_answer_right_after_a_failed_test_run_is_not_the_end(int failures, string answer, bool asked)
+        {
+            using var repo = RepoWithCalc();
+            var config = new NexaConfig();
+            config.Agent.SelfReview = false;
+            config.Build.Verify = "off";
+            var llm = new ScriptedLlm()
+                .ThenCall("read", new { path = "src/Calc.cs" })
+                .ThenCall("edit", new { path = "src/Calc.cs", old_string = "a + b", new_string = "a - b" })
+                .ThenCall("test", new { })
+                .ThenAnswer(answer);
+            if (asked) llm.ThenCall("edit", new { path = "src/Calc.cs", old_string = "a - b", new_string = "b + a" }).ThenCall("test", new { }).ThenAnswer("Fixed.");
+            var context = repo.Context(config: config);
+            var tools = new ToolRegistry().Add(new ReadTool()).Add(new EditTool()).Add(new FakeTestTool(failures));
+            var agent = new CodingAgent(llm, tools, context, new SystemPromptBuilder(repo.Root, config, ""));
+
+            var result = await agent.RunAsync("change Add", new Recorder(), CancellationToken.None);
+
+            Assert.Equal(asked ? "Fixed." : answer, result.FinalText);
+            Assert.Equal(asked ? 1 : 0, context.Stats[AgentStats.NudgeTestsFail]);
+            if (!asked) return;
+            var note = llm.Requests[4].Messages.Last().Content;
+            Assert.StartsWith("[note] The last test run failed", note);
+            Assert.Contains("FAILED CalcTests.Adds", note);
+        }
+
         sealed class Recorder : NullAgentObserver
         {
             public List<string> Notices { get; } = new();

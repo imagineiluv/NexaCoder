@@ -92,6 +92,9 @@ namespace NexaCoder.Core.Tools
         /// <summary>The request says to change code, and the answer only showed the change; the model was told to make it.</summary>
         public const string NudgeNotMade = "nudge.notMade";
 
+        /// <summary>The answer came right after a failed test run, with nothing changed since; the model was told to look at it again.</summary>
+        public const string NudgeTestsFail = "nudge.testsFail";
+
         /// <summary>A search in the last quarter of the steps, with nothing changed yet (see StepBudget).</summary>
         public const string CallsSearchStopped = "calls.searchStopped";
 
