@@ -188,6 +188,7 @@ namespace NexaCoder.Tools
             var newCode = FileWriter.Normalize(args.RequireString("new_code")).Trim('\n');
             var file = TextFile.Read(full);
             var text = file.Text;
+            var usings = MissingUsings.NotIn(text, newCode); // only the declaration is taken from new_code, but it needs them
             var symbols = CSharpStructure.Collect(CSharpStructure.Parse(text));
             var matches = CSharpStructure.FindSymbols(symbols, symbol);
 
@@ -230,7 +231,7 @@ namespace NexaCoder.Tools
             var updated = text.Substring(0, lineStart) + replacement + text.Substring(lineEnd);
             if (ElisionGuard.CheckMarkers(context, full, text, updated) is { } elided) return ToolResult.Error(elided);
             if (ElisionGuard.CheckRemoval(context, args, full, text, updated, target) is { } removal) return ToolResult.Error(removal);
-            var result = await FileWriter.ApplyChangeAsync(context, full, file, updated, $"replaced {target.Kind} {target.QualifiedName}", cancellationToken, _semantic);
+            var result = await FileWriter.ApplyChangeAsync(context, full, file, updated, $"replaced {target.Kind} {target.QualifiedName}", cancellationToken, _semantic, usings);
             if (note is null || result.IsError) return result;
             context.Stats.Count(AgentStats.EditUnwrapped);
             return ToolResult.Ok(result.Output.TrimEnd('\n') + "\n[note] " + note);

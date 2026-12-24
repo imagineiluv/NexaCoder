@@ -255,6 +255,25 @@ public class C
         }
 
         [Fact]
+        public async Task Replace_symbol_keeps_the_using_directives_that_come_with_the_code()
+        {
+            const string member = "public int Kinds() => _stock.Keys.Count(k => k.Length > 0);";
+            var usings = "using System;\nusing System.Linq;\nusing static System.Math;\n\n";
+            var (result, text, _) = await ReplaceIn(Stock, "Inventory.Count", usings + member);
+            Assert.False(result.IsError, result.Output);
+            Assert.Contains("NexaCoder also added what was missing at the top: using System.Linq; using static System.Math;", result.Output);
+            Assert.Contains("using System.Linq;\n", text);
+            Assert.Contains("        " + member + "\n", text);
+            Assert.Single(System.Text.RegularExpressions.Regex.Matches(text, "using System;").Cast<System.Text.RegularExpressions.Match>());
+
+            // The same code once more, as a whole file that now has the directive: that is the change.
+            var (again, file, _) = await ReplaceIn(Fixed, "Inventory", "using System.Linq;\n" + Fixed);
+            Assert.False(again.IsError, again.Output);
+            Assert.Contains("using System.Linq;\n", file);
+            Assert.Equal(Fixed, file.Replace("using System.Linq;\n", ""));
+        }
+
+        [Fact]
         public async Task Replace_symbol_replaces_one_overload_and_keeps_doc_comment()
         {
             using var repo = new TempRepo();

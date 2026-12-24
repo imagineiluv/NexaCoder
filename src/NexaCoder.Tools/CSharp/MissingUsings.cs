@@ -11,9 +11,14 @@ namespace NexaCoder.Tools.CSharp
     /// <summary>Finds the namespaces of types that code uses without their using directive, and puts the directives in.</summary>
     internal static class MissingUsings
     {
-        /// <summary>The namespaces that have a type the unknown name of this error could mean.</summary>
+        /// <summary>Errors that a missing using directive can cause: an unknown type, an unknown method that may be an extension, a query without System.Linq.</summary>
+        public static bool CanCause(Diagnostic error) => error.Id is "CS0246" or "CS0103" or "CS1061" or "CS1935";
+
+        /// <summary>The namespaces that have a type, or an extension method for the object in front of it, that the unknown name of this error could mean.</summary>
         public static IReadOnlyList<string> Candidates(CSharpCompilation compilation, SyntaxNode node, Diagnostic error, CancellationToken token)
         {
+            if (error.Id == "CS1935") return compilation.GetTypeByMetadataName("System.Linq.Enumerable") is null ? Array.Empty<string>() : new[] { "System.Linq" };
+            if (error.Id == "CS1061") return Extensions(compilation, node, token);
             if (error.Id is not ("CS0246" or "CS0103") || node.DescendantNodesAndSelf().OfType<SimpleNameSyntax>().FirstOrDefault() is not { } name) return Array.Empty<string>();
 
             // An unknown name in an expression is a type only in front of a dot ("Path.Combine").
@@ -36,6 +41,47 @@ namespace NexaCoder.Tools.CSharp
 
             return found.ToList();
         }
+
+        /// <summary>The namespaces with an extension method of the name that is called here, for the type it is called on.</summary>
+        static IReadOnlyList<string> Extensions(CSharpCompilation compilation, SyntaxNode node, CancellationToken token)
+        {
+            if (node.DescendantNodesAndSelf().OfType<SimpleNameSyntax>().LastOrDefault() is not { Parent: { Parent: InvocationExpressionSyntax } called } name) return Array.Empty<string>();
+            var on = called is MemberAccessExpressionSyntax access && access.Name == name ? access.Expression
+                : called is MemberBindingExpressionSyntax ? called.Ancestors().OfType<ConditionalAccessExpressionSyntax>().FirstOrDefault()?.Expression : null;
+            if (on is null || compilation.GetSemanticModel(node.SyntaxTree).GetTypeInfo(on, token).Type is not { TypeKind: not TypeKind.Error } receiver) return Array.Empty<string>();
+
+            var wanted = name.Identifier.ValueText;
+            var found = new SortedSet<string>(StringComparer.Ordinal);
+            var pending = new Stack<INamespaceSymbol>(compilation.GlobalNamespace.GetNamespaceMembers());
+            while (pending.Count > 0)
+            {
+                token.ThrowIfCancellationRequested();
+                var space = pending.Pop();
+                foreach (var inner in space.GetNamespaceMembers()) pending.Push(inner);
+                if (space.GetTypeMembers().Where(t => t.MightContainExtensionMethods && compilation.IsSymbolAccessibleWithin(t, compilation.Assembly))
+                    .SelectMany(t => t.GetMembers(wanted).OfType<IMethodSymbol>())
+                    .Any(m => m.IsExtensionMethod && compilation.IsSymbolAccessibleWithin(m, compilation.Assembly) && m.ReduceExtensionMethod(receiver) is not null)) found.Add(space.ToDisplayString());
+            }
+
+            return found.ToList();
+        }
+
+        /// <summary>
+        /// What the using directives of <paramref name="code"/> name ("System.Linq", "static System.Math") that <paramref name="text"/> has not.
+        /// </summary>
+        public static IReadOnlyList<string> NotIn(string text, string code)
+        {
+            static IEnumerable<string> Of(string source) => CSharpSyntaxTree.ParseText(source).GetCompilationUnitRoot().DescendantNodes(n => n is CompilationUnitSyntax or BaseNamespaceDeclarationSyntax)
+                .OfType<UsingDirectiveSyntax>().Where(u => !u.ContainsDiagnostics && u.GlobalKeyword.IsKind(SyntaxKind.None))
+                .Select(u => u.WithoutTrivia().ToString().Substring("using".Length).TrimEnd(';').Trim());
+
+            if (!code.Contains("using ")) return Array.Empty<string>();
+            return Of(code).Distinct(StringComparer.Ordinal).Except(Of(text), StringComparer.Ordinal).ToList();
+        }
+
+        /// <summary>The text with these using directives added.</summary>
+        public static string InsertAll(string text, IEnumerable<string> spaces) =>
+            spaces.Aggregate(text, (now, space) => Insert(now, CSharpSyntaxTree.ParseText(now).GetCompilationUnitRoot(), space));
 
         /// <summary>The text with a using directive for <paramref name="space"/>, placed like the ones that are there.</summary>
         public static string Insert(string text, CompilationUnitSyntax root, string space)
