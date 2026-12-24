@@ -699,6 +699,29 @@ namespace NexaCoder.Tests
             Assert.Contains("not run", last.Content);
         }
 
+        [Theory]
+        [InlineData("Fix the bug in Shelf.", "The fix:\n```csharp\nreturn b == a;\n```\nThis solves it.", true)]
+        [InlineData("Fix the bug in Shelf.", "The code is right as it is; no change is needed.", false)]
+        [InlineData("Fix the bug in Shelf.", "This would do:\n```csharp\nreturn b == a;\n```\nShould null be equal to null?", false)]
+        [InlineData("What is the bug in Shelf?", "It should be:\n```csharp\nreturn b == a;\n```", false)]
+        public async Task A_change_that_is_only_in_the_answer_has_to_be_made(string request, string answer, bool asked)
+        {
+            using var repo = new TempRepo();
+            repo.Write("Shelf.cs", Shelf);
+            var config = new NexaConfig();
+            config.Agent.SelfReview = false;
+            var llm = new ScriptedLlm().ThenCall("read", new { path = "Shelf.cs" }).ThenAnswer(answer);
+            if (asked) ThenEdit(llm, "Shelf.cs", "return a == b;", "return b == a;").ThenAnswer("Fixed:\n```csharp\nreturn b == a;\n```");
+            var agent = CreateAgent(repo, llm, config);
+            var result = await agent.RunAsync(request, NullAgentObserver.Instance, CancellationToken.None);
+
+            Assert.Equal(AgentStopReason.Completed, result.Reason);
+            Assert.Equal(asked ? 4 : 2, llm.Requests.Count);
+            Assert.Equal(asked ? 1 : 0, agent.Context.Stats[AgentStats.NudgeNotMade]);
+            if (asked) Assert.Contains("No file is changed", llm.Requests[2].Messages.Last().Content);
+            Assert.Equal(asked, repo.Read("Shelf.cs").Contains("return b == a;"));
+        }
+
         [Fact]
         public async Task Plan_mode_offers_only_read_only_tools()
         {

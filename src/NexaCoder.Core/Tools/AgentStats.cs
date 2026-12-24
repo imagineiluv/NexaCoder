@@ -89,6 +89,9 @@ namespace NexaCoder.Core.Tools
         /// <summary>Answered about code the request names without having looked at anything.</summary>
         public const string NudgeUnseen = "nudge.unseen";
 
+        /// <summary>The request says to change code, and the answer only showed the change; the model was told to make it.</summary>
+        public const string NudgeNotMade = "nudge.notMade";
+
         /// <summary>A search in the last quarter of the steps, with nothing changed yet (see StepBudget).</summary>
         public const string CallsSearchStopped = "calls.searchStopped";
 
