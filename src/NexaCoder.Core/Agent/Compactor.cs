@@ -239,9 +239,18 @@ namespace NexaCoder.Core.Agent
 
                     case Roles.Tool:
                         sb.Append("RESULT OF ").Append(m.ToolName ?? "tool").Append(": ");
-                        if (m.Pruned) sb.Append("(removed earlier to save context)");
-                        else if (toolChars > 0) sb.Append(Clip(m.Content, toolChars));
-                        else sb.Append(Clip(FirstLine(m.Content), 150));
+                        if (m.Pruned)
+                        {
+                            int said = m.Content?.IndexOf(ContextPruner.GistLabel, StringComparison.Ordinal) ?? -1;
+                            sb.Append("(removed earlier to save context").Append(said < 0 ? ")" : "; it said: " + m.Content!.Substring(said + ContextPruner.GistLabel.Length) + ")");
+                        }
+                        else
+                        {
+                            var shown = toolChars > 0 ? Clip(m.Content, toolChars) : Clip(FirstLine(m.Content), 150);
+                            sb.Append(shown);
+                            if (ToolGist.Of(m.ToolName, m.Content) is { } gist && shown.IndexOf(gist, StringComparison.Ordinal) < 0) sb.Append("\n(it said: ").Append(gist).Append(')');
+                        }
+
                         sb.Append("\n\n");
                         break;
                 }
