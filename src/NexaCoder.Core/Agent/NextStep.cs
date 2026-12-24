@@ -1,5 +1,7 @@
-﻿using System.IO;
+﻿using System;
+using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
 using NexaCoder.Core.Build;
 using NexaCoder.Core.Config;
 using NexaCoder.Core.Files;
@@ -71,12 +73,42 @@ namespace NexaCoder.Core.Agent
 
             foreach (var failure in report.Tests?.Failures ?? Enumerable.Empty<TestCaseResult>())
             {
-                var frame = BuildRunner.Frames(failure.StackTrace, _context.Root).FirstOrDefault();
-                if (frame.Path is null) continue;
+                var frames = BuildRunner.Frames(failure.StackTrace, _context.Root).ToList();
+                if (frames.Count == 0) continue;
+                if (frames.Count > 1 && WrongCall(failure, frames[0], frames[frames.Count - 1]) is { } wrong) return wrong;
+                var frame = frames[0];
                 return $"[next] Take one failing test: {Read(frame.Path, frame.Line)}, then read the code it calls and fix that code. Change the test only if the request changes what it expects.";
             }
 
             return null;
+        }
+
+        /// <summary>
+        /// A test of this request that calls code from before it in a way that code refuses on purpose (inventory.Add("Pen", 0)):
+        /// the test is wrong, not the code. Null when that is not sure.
+        /// </summary>
+        string? WrongCall(TestCaseResult failure, (string Path, int Line) thrower, (string Path, int Line) test)
+        {
+            var name = failure.Name.Split('(')[0].Split('.').Last();
+            var exception = Regex.Match(failure.Message ?? "", @"\b(?:\w+\.)*(\w+Exception)\b").Groups[1].Value;
+            if (name.Length == 0 || exception.Length == 0 || !File.Exists(thrower.Path) || !File.Exists(test.Path)) return null;
+            if (!TextFile.Read(test.Path).Text.Contains(name) || Before(test.Path).Contains(name)) return null;
+
+            // The place of a throw in a stack trace is at times the statement after it.
+            var lines = TextFile.SplitLines(TextFile.Read(thrower.Path).Text);
+            var testLines = TextFile.SplitLines(TextFile.Read(test.Path).Text);
+            int at = new[] { thrower.Line, thrower.Line - 1 }.FirstOrDefault(n => n > 0 && n <= lines.Count &&
+                lines[n - 1].IndexOf("throw", StringComparison.OrdinalIgnoreCase) >= 0 && lines[n - 1].Contains(exception));
+            if (at == 0 || test.Line > testLines.Count || !Before(thrower.Path).Contains(lines[at - 1].Trim())) return null;
+            return $"[next] The test {name} is new, and {_context.Display(thrower.Path)} refused its call on purpose, with code from before this request: line {at}, `{lines[at - 1].Trim()}`. " +
+                   $"Unless the request asks to allow that call, the code is right and the test is wrong: change line {test.Line} of {_context.Display(test.Path)}, `{testLines[test.Line - 1].Trim()}`.";
+        }
+
+        /// <summary>The text of a file from before this request; empty when the request created it.</summary>
+        string Before(string path)
+        {
+            var first = _context.Backups.Changes.FirstOrDefault(c => c.Turn == _context.Backups.CurrentTurn && PathUtil.Comparer.Equals(c.Target, path));
+            return first is null ? TextFile.Read(path).Text : first.Backup is null || !File.Exists(first.Backup) ? "" : TextFile.Read(first.Backup).Text;
         }
 
         string Read(string file, int line)

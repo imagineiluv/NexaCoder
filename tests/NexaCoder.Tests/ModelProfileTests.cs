@@ -207,6 +207,45 @@ namespace NexaCoder.Tests
             Assert.Null(next.After("build", null, ToolResult.Ok("Build succeeded")));
         }
 
+        [Theory]
+        [InlineData("New_test", "System.ArgumentOutOfRangeException : Out of range.", 5, true)]
+        [InlineData("New_test(size: 1)", "Test method threw exception:\nSystem.ArgumentOutOfRangeException: Out of range.", 6, true)] // the statement after the throw
+        [InlineData("Old_test", "System.ArgumentOutOfRangeException : Out of range.", 5, false)]
+        [InlineData("New_test", "System.NullReferenceException : Object reference not set.", 5, false)]
+        [InlineData("New_test", "System.ArgumentOutOfRangeException : Out of range.", 10, false)] // a throw of this request
+        public void A_new_test_that_calls_old_code_in_a_way_it_refuses_is_the_one_to_change(string name, string message, int line, bool testIsWrong)
+        {
+            const string shelf = "class Shelf\n{\n    public void Add(int count)\n    {\n        if (count <= 0) throw new ArgumentOutOfRangeException(nameof(count));\n        _count += count;\n    }\n";
+            const string tests = "class ShelfTests\n{\n    void Old_test() => new Shelf().Add(1);\n";
+            using var repo = new TempRepo();
+            repo.Write("src/Shelf.cs", shelf + "}\n");
+            repo.Write("tests/ShelfTests.cs", tests + "}\n");
+            var context = repo.Context();
+            context.Backups.CurrentTurn = 2;
+            foreach (var (file, text) in new[]
+            {
+                ("src/Shelf.cs", shelf + "\n    public void Take(int count)\n    {\n        if (count < 0) throw new ArgumentOutOfRangeException(\"count\");\n    }\n}\n"),
+                ("tests/ShelfTests.cs", tests + "    void New_test() => new Shelf().Add(0);\n}\n"),
+            })
+            {
+                context.Backups.Save(repo.Path_(file));
+                repo.Write(file, text);
+            }
+
+            var next = new NextStep(context);
+            var run = new TestRunSummary { Failed = 1 };
+            run.Failures.Add(new TestCaseResult("Shop.ShelfTests." + name, "Failed", message,
+                $"   at Shelf.Add(Int32 count) in {repo.Path_("src/Shelf.cs")}:line {line}\r\n   at ShelfTests.New_test() in {repo.Path_("tests/ShelfTests.cs")}:line 4\r\n", null));
+            context.Verification.Record(new CheckJob { IsDefaultTarget = true, IsTest = true }, new CheckReport(CheckOutcome.Failed, "") { Tests = run }, context.Backups.Version);
+            var hint = next.After("test", null, ToolResult.Error("failed"))!;
+
+            Assert.Equal(!testIsWrong, hint.Contains("then read the code it calls and fix that code"));
+            if (!testIsWrong) return;
+            Assert.Contains("The test New_test is new, and src/Shelf.cs refused its call on purpose", hint);
+            Assert.Contains("line 5, `if (count <= 0) throw new ArgumentOutOfRangeException(nameof(count));`", hint);
+            Assert.Contains("change line 4 of tests/ShelfTests.cs, `void New_test() => new Shelf().Add(0);`", hint);
+        }
+
         [Fact]
         public void Hidden_tools_are_not_offered_but_still_work()
         {
