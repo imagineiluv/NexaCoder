@@ -536,6 +536,31 @@ namespace NexaCoder.Tests
             Assert.Contains("return b == a;", repo.Read("Shelf.cs"));
         }
 
+        [Theory]
+        [InlineData("Shelf 클래스가 무엇을 하는지 설명해 주세요.")]
+        [InlineData("A와 B 두 프로젝트를 비교해서 한쪽에만 있는 클래스를 알려줘.")]
+        [InlineData("Why does Shelf.Left return a negative number? Do not change anything.")]
+        [InlineData("Shelf의 버그 원인만 찾아줘. 고치지는 마.")]
+        public async Task A_question_is_never_turned_into_a_change(string question)
+        {
+            using var repo = new TempRepo();
+            foreach (var name in new[] { "A", "B" }) repo.Write(name + ".cs", $"class {name} {{ }}\n");
+            var config = new NexaConfig();
+            config.Llm.Model = "qwen3-8b";
+            config.Agent.SelfReview = false;
+            var llm = new ScriptedLlm();
+            for (int i = 0; i < 5; i++) llm.ThenCall("read", new { path = "A.cs", limit = 10 + i }).ThenCall("read", new { path = "B.cs", limit = 10 + i });
+            llm.ThenAnswer("It compares two names.");
+            var agent = CreateAgent(repo, llm, config);
+            await agent.RunAsync(question, NullAgentObserver.Instance, CancellationToken.None);
+
+            Assert.All(llm.Requests, r => Assert.Contains(r.Tools, t => t.Name == "read"));
+            Assert.All(llm.Requests, r => Assert.Null(r.RequiredToolName));
+            Assert.Equal(6, agent.Context.Stats[AgentStats.ReadAgain]);
+            Assert.DoesNotContain(agent.Session.History, m => m.Role == Roles.Tool && (m.Content!.Contains("make the change") || m.Content.Contains("only change") || m.Content.Contains("is changed yet")));
+            Assert.Contains(agent.Session.History, m => m.Role == Roles.Tool && m.Content!.Contains("give your answer now"));
+        }
+
         [Fact]
         public async Task Searches_that_go_round_in_circles_end_with_a_test_of_the_change()
         {

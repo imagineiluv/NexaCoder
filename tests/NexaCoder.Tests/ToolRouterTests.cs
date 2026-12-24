@@ -26,6 +26,27 @@ namespace NexaCoder.Tests
             Assert.All(tools.All, t => Assert.NotEqual(ToolGroups.Other, ToolGroups.Of(t)));
         }
 
+        [Theory]
+        [InlineData("원인을 찾아 제품 코드를 고쳐 주세요. 테스트 코드는 고치지 마세요.", true)]
+        [InlineData("동작은 바꾸지 말고 빌드 오류만 고쳐줘", true)]
+        [InlineData("InvalidOperationException을 던지도록 수정해.", true)]
+        [InlineData("이 버그 해결해 줄래?", true)]
+        [InlineData("재고 검사를 추가하세요", true)]
+        [InlineData("null 검사 추가 부탁드려요", true)]
+        [InlineData("Fix the bug in Shelf.", true)]
+        [InlineData("Find the cause and fix it", true)]
+        [InlineData("The total is wrong. Can you fix that?", true)]
+        [InlineData("Shelf의 버그 원인만 찾아줘. 고치지는 마.", false)]
+        [InlineData("이 버그는 왜 생기나요?", false)]
+        [InlineData("값을 바꿔 주는 클래스를 찾아줘", false)]
+        [InlineData("왜 여기서 상태를 바꿔 줘야 하나요?", false)]
+        [InlineData("최근 변경 내용을 설명해 주세요", false)]
+        [InlineData("두 프로젝트를 비교해서 한쪽에만 있는 클래스를 표로 만들어 줘", false)]
+        [InlineData("What does this change do, and why was the fix needed?", false)]
+        [InlineData("How does it read the lines, add them and write the result?", false)]
+        [InlineData("Explain the bug. Do not fix it.", false)]
+        public void Only_an_instruction_tells_to_change_code(string request, bool tells) => Assert.Equal(tells, RuleClassifier.TellsToChange(request));
+
         const string AskGroups = "core knowledge refs";
         const string ChangeGroups = "core edit refs verify";
         const string RunGroups = "core edit refs shell verify";
@@ -48,6 +69,11 @@ namespace NexaCoder.Tests
         [InlineData("Which method of OrderService takes products out of stock, and in which file is it? What does it check first, and which method does it call once the stock is reduced? Do not change any code.", "ask", AskGroups)]
         [InlineData("src/Checksum의 콘솔 프로그램을 빌드하고 실행해서, 출력되는 체크섬 값을 알려 주세요. 코드는 고치지 마세요.", "run", "core refs shell verify")]
         [InlineData("explain OrderService without changing it", "ask", AskGroups)]
+        [InlineData("Shelf의 버그 원인만 찾아줘. 고치지는 마.", "ask", AskGroups)]
+        [InlineData("Find the cause of the bug in Shelf. Do not change anything.", "ask", AskGroups)]
+        [InlineData("버그를 고쳐 주세요. 테스트는 건드리지 마세요.", "change", ChangeGroups)]
+        [InlineData("이 버그 해결해 주세요. 테스트는 건드리지 마세요.", "change", ChangeGroups)]
+        [InlineData("OrderService 테스트를 만들어 주세요. 제품 코드는 고치지 마세요.", "change", ChangeGroups)]
         [InlineData("프로그램을 실행해서 결과를 알려 줘", "run", RunGroups)]
         [InlineData("테스트 돌려 줘. 실패하면 알려 줘.", "run", RunGroups)]
         [InlineData("run the program and tell me what it prints, don't edit anything", "run", "core refs shell verify")]

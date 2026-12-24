@@ -383,8 +383,10 @@ namespace NexaCoder.Core.Agent
             }
 
             var stuck = new StuckDetector();
+            // Only then may anything push the model to a change: a question that is about a bug must not end with changed code.
+            bool toldToChange = ChangeRequest(input) is { } told && Subagents.Architect.Fits(told) && RuleClassifier.TellsToChange(told);
             var budget = new StepBudget(maxSteps, ChangeRequest(input) is { } asked && Subagents.Architect.Fits(asked),
-                stopsSearch: ModelProfile.For(Config) == ModelProfile.Small && OfferedTools().Any(t => t.Name is "edit" or "write" or "replace_symbol"));
+                stopsSearch: toldToChange && ModelProfile.For(Config) == ModelProfile.Small && OfferedTools().Any(t => t.Name is "edit" or "write" or "replace_symbol"));
             var requoted = new HashSet<string>(StringComparer.Ordinal);
 
             // The conversation keeps these calls as they were meant, so the model sees how the quotes have to be written.
@@ -405,7 +407,7 @@ namespace NexaCoder.Core.Agent
             bool Changed() => _context.Backups.Changes.Any(c => c.Turn == _context.Backups.CurrentTurn);
             var next = NextStep.IsOn(Config) ? new NextStep(_context) : null;
             var vote = _childSteps is null ? EditVote.For(ChangeRequest(input), Config, _tools, _context) : null;
-            var again = new ReadAgain(Session.History, _context, ChangeRequest(input) is not null);
+            var again = new ReadAgain(Session.History, _context, toldToChange);
             var worse = Config.Agent.RevertWorseEdits && Session.Mode == AgentMode.Build ? new WorseEdits(_context) : null;
             int blockedRepeats = 0;
             int nudges = 0;
