@@ -47,6 +47,21 @@ namespace NexaCoder.Tests
         [InlineData("Explain the bug. Do not fix it.", false)]
         public void Only_an_instruction_tells_to_change_code(string request, bool tells) => Assert.Equal(tells, RuleClassifier.TellsToChange(request));
 
+        [Theory]
+        [InlineData("CustomerService에 대한 단위 테스트를 tests/Shop.Tests에 추가해 주세요. 제품 코드는 고치지 마세요.", true)]
+        [InlineData("OrderService 테스트를 추가해줘", true)]
+        [InlineData("OrderService 테스트 코드 작성해줘. 코드는 절대 건드리지 말고.", true)]
+        [InlineData("Add unit tests for OrderService", true)]
+        [InlineData("Add tests for the discount and don't change the product code.", true)]
+        [InlineData("할인 기능을 추가하고 테스트도 추가해줘", false)]
+        [InlineData("주문 취소 메서드와 테스트를 추가해줘", false)]
+        [InlineData("Total이 틀려. 고치고 테스트를 추가해줘", false)]
+        [InlineData("Add a Cancel method with unit tests", false)]
+        [InlineData("테스트 코드는 고치지 말고 버그를 고친 뒤 테스트를 추가해줘", false)]
+        [InlineData("Shelf의 버그를 고쳐줘. 다른 코드는 바꾸지 마.", false)] // no tests asked for
+        public void A_request_for_tests_alone_leaves_the_code_as_it_is(string request, bool stays) =>
+            Assert.Equal(stays, CodingAgent.AsksForTests(request) && RuleClassifier.KeepsCode(request));
+
         const string AskGroups = "core knowledge refs";
         const string ChangeGroups = "core edit refs verify";
         const string RunGroups = "core edit refs shell verify";

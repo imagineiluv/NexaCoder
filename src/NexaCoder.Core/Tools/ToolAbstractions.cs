@@ -177,6 +177,9 @@ namespace NexaCoder.Core.Tools
         /// <summary>Folders outside <see cref="Root"/> that the user opened too or the requests named.</summary>
         public OtherFolders Others { get; init; } = new();
 
+        /// <summary>The request asks for tests and says that the code stays as it is, or asks for nothing else.</summary>
+        internal bool CodeStays { get; set; }
+
         public ToolLimits Limits => Config.Limits;
 
         /// <summary>Set: the edit tools only add here what they would write. Nothing is written, asked about or counted.</summary>
