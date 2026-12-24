@@ -64,6 +64,52 @@ namespace NexaCoder.Tests
             Assert.Equal((0.6, 0.5), ContextPruner.Shares(config, 4_000));
         }
 
+        [Theory]
+        [InlineData("plc_emu_check", "Checking C:\\\\w\\\\emulator.yaml\n[UNLOADER] error: a.workflow: node 'end' is missing\n1 error, 0 warnings.", "[UNLOADER] error: a.workflow: node 'end' is missing")]
+        [InlineData("plc_emu_check", "검사 C:\\\\w\\\\emulator.yaml\n[UNLOADER] 오류: a.workflow를 읽지 못했다\n오류 1개, 경고 0개.", "[UNLOADER] 오류: a.workflow를 읽지 못했다")]
+        [InlineData("plc_emu_check", "검사 C:\\\\w\\\\emulator.yaml\n오류 0개, 경고 0개.\n종료 코드 0", null)]
+        [InlineData("plc_emu_expect", "기대 3개\n실패: 기대 3개 중 1개 통과", "실패: 기대 3개 중 1개 통과")]
+        [InlineData("test", "Tests passed: vstest.console (2s). 0 failed, 7 passed, 0 skipped.", null)]
+        [InlineData("test", "통과!  - 실패:     0, 통과:   7", null)]
+        [InlineData("test", "Tests failed: vstest.console (2s). 1 failed, 6 passed.", "Tests failed: vstest.console (2s). 1 failed, 6 passed.")]
+        [InlineData("build", "Build succeeded: MSBuild Shop.sln (3.2s). 0 errors, 0 warnings.", null)]
+        [InlineData("run_command", "Exit code 1\nfatal: not a git repository", "fatal: not a git repository")]
+        [InlineData("read", "A.cs (lines 1-2 of 2)\n    1| throw new Exception(\"error\");", null)]
+        public void The_line_that_says_what_was_wrong(string tool, string output, string? expected) => Assert.Equal(expected, ToolGist.Of(tool, output));
+
+        [Fact]
+        public void What_a_check_said_stays_when_its_output_goes()
+        {
+            var config = new NexaConfig();
+            config.Llm.ContextWindow = 10_000;
+            config.Llm.MaxOutputTokens = 1_000;
+            var session = new AgentSession();
+            session.History.Add(ChatMessage.User("task"));
+            void Call(string id, string tool, string arguments, string output)
+            {
+                session.History.Add(ChatMessage.Assistant("", new[] { new ToolCall(id, tool, arguments) }));
+                session.History.Add(ChatMessage.Tool(id, tool, output));
+            }
+
+            var filler = string.Concat(Enumerable.Repeat("line\n", 1500));
+            Call("c0", "plc_check", "{\"file\":\"a\"}", filler + "error: a is broken");
+            Call("c1", "plc_check", "{\"file\":\"b\"}", filler + "error: b is broken");
+            for (int i = 2; i < 6; i++) Call("c" + i, "read", "{}", new string('a', 8_000));
+            Call("c6", "plc_check", "{\"file\":\"b\"}", "fine now");
+
+            Assert.True(ContextPruner.Prune(session, config, 500, NullAgentObserver.Instance).Freed > 0);
+            Assert.Equal(ContextPruner.PrunedMarker + ContextPruner.GistLabel + "error: a is broken", session.History[2].Content);
+            Assert.Equal(ContextPruner.PrunedMarker, session.History[4].Content); // checked again since
+
+            // The model that writes the summary is told as well, also of output that is cut short for it.
+            var transcript = Compactor.RenderTranscript(session.History, 100_000);
+            Assert.Contains("RESULT OF plc_check: (removed earlier to save context; it said: error: a is broken)", transcript);
+            Assert.Contains("RESULT OF plc_check: (removed earlier to save context)\n", transcript);
+            session.History[2].Pruned = false;
+            session.History[2].Content = filler + "error: a is broken";
+            Assert.Contains("(it said: error: a is broken)", Compactor.RenderTranscript(session.History, 100));
+        }
+
         [Fact]
         public void Outdated_reads_go_at_half_of_the_budget()
         {

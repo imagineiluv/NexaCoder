@@ -23,6 +23,9 @@ namespace NexaCoder.Core.Agent
     {
         public const string PrunedMarker = "[old tool output removed to save context; run the tool again if you need it]";
 
+        /// <summary>Between the marker and the line that said what was wrong.</summary>
+        public const string GistLabel = "\nIt said: ";
+
         /// <summary>Outdated reads go once the history passes this share of the budget (or agent.pruneThreshold, if lower).</summary>
         const double OutdatedThreshold = 0.5;
 
@@ -98,7 +101,7 @@ namespace NexaCoder.Core.Agent
                 var m = history[i];
                 bool attached = m.Role == Roles.User && m.Kind == MessageKind.Attachment;
                 if ((m.Role != Roles.Tool && !attached) || m.Pruned) continue;
-                var marker = attached ? Mentions.PrunedMarker(m.Content) : PrunedMarker;
+                var marker = attached ? Mentions.PrunedMarker(m.Content) : PrunedMarker + (ToolGist.Of(history, i) is { } gist ? GistLabel + gist : "");
                 if ((m.Content?.Length ?? 0) <= marker.Length && m.Images is null) continue;
                 m.Content = marker;
                 m.Images = null;
