@@ -9,6 +9,7 @@ using NexaCoder.Cli;
 using NexaCoder.Core.Agent;
 using NexaCoder.Core.Config;
 using NexaCoder.Core.Llm;
+using NexaCoder.Core.Permissions;
 using NexaCoder.Core.Tools;
 using NexaCoder.Tools;
 using Xunit;
@@ -842,6 +843,55 @@ namespace NexaCoder.Tests
             if (asked) Assert.Contains("No file is changed", llm.Requests[2].Messages.Last().Content);
             Assert.Equal(asked, repo.Read("Shelf.cs").Contains("return b == a;"));
         }
+
+        sealed class PartsTool : ITool
+        {
+            public string Name => "find_part";
+
+            public string Description => "Finds a part.";
+
+            public JsonObject Parameters { get; } = Schema.Object(("line", Schema.String("The line."), false));
+
+            public bool IsReadOnly => true;
+
+            public string Summarize(ToolArgs args) => "find_part";
+
+            public async Task<ToolResult> ExecuteAsync(ToolArgs args, ToolContext context, CancellationToken cancellationToken)
+            {
+                var permission = await context.Permissions.RequestAsync(new PermissionRequest("parts", "parts", "Find a part", null), cancellationToken);
+                if (!permission.Allowed) return ToolResult.Error(permission.Reason!);
+                return args.GetString("line") is { } line ? ToolResult.Ok("Found on line " + line) : ToolResult.Error("There are several lines, name one: A, B.");
+            }
+        }
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)] // the user or a rule said no: that is not for the model to work around
+        public async Task A_failed_look_up_is_corrected_instead_of_asking_the_user(bool allowed)
+        {
+            using var repo = new TempRepo();
+            var config = new NexaConfig();
+            if (!allowed) config.Permissions.Add(new PermissionRule("parts", "**", PermissionEffect.Deny));
+            var llm = new ScriptedLlm().ThenCall("find_part", new { }).ThenAnswer("Which line do you mean, A or B?");
+            if (allowed) llm.ThenCall("find_part", new { line = "A" }).ThenCall("find_part", new { }).ThenAnswer("It is on line A.");
+            var context = repo.Context(config: config);
+            var agent = new CodingAgent(llm, new ToolRegistry().Add(new PartsTool()), context, new SystemPromptBuilder(repo.Root, config, ProjectScanner.BuildContext(repo.Root, context.Walker)));
+            var result = await agent.RunAsync("Where is the part?", NullAgentObserver.Instance, CancellationToken.None);
+
+            Assert.Equal(allowed ? "It is on line A." : "Which line do you mean, A or B?", result.FinalText);
+            Assert.Equal(allowed ? 5 : 2, llm.Requests.Count); // the second failure comes after the tool worked: nothing is said
+            Assert.Equal(allowed ? 1 : 0, agent.Context.Stats[AgentStats.NudgeCallFailed]);
+            if (allowed) Assert.StartsWith("[note] Your last call of find_part failed", llm.Requests[2].Messages.Last().Content);
+        }
+
+        [Theory]
+        [InlineData("장치를 선택해 주세요: LOADER, MAIN, UNLOADER 중 하나를 입력해 주세요.", true)]
+        [InlineData("어느 장치인지 알려 주세요.", true)]
+        [InlineData("Which line do you mean?", true)]
+        [InlineData("There are two lines. Please specify one.", true)]
+        [InlineData("gone.txt does not exist. Let me know if you need anything else.", false)]
+        [InlineData("블록은 REQUEST_PORT_STATE_BLOCK이고 주소는 D1021입니다.", false)]
+        public void Asking_the_user_back_is_recognised(string answer, bool asks) => Assert.Equal(asks, CodingAgent.AsksBack(answer));
 
         [Fact]
         public async Task An_answer_from_a_list_of_files_alone_is_not_taken()

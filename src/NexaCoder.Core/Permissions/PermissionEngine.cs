@@ -208,7 +208,19 @@ namespace NexaCoder.Core.Permissions
             return effect;
         }
 
+        /// <summary>How many requests were not allowed so far, by a rule or by the user.</summary>
+        public int Refusals => Volatile.Read(ref _refusals);
+
+        int _refusals;
+
         public async Task<PermissionResult> RequestAsync(PermissionRequest request, CancellationToken cancellationToken)
+        {
+            var result = await DecideAsync(request, cancellationToken);
+            if (!result.Allowed) Interlocked.Increment(ref _refusals);
+            return result;
+        }
+
+        async Task<PermissionResult> DecideAsync(PermissionRequest request, CancellationToken cancellationToken)
         {
             var effect = Evaluate(request.Action, request.Resource);
             if (effect == PermissionEffect.Deny) return PermissionResult.Refused($"{request.Action} of {request.Resource} is blocked by a permission rule.");
