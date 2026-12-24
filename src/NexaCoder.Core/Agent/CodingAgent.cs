@@ -407,6 +407,7 @@ namespace NexaCoder.Core.Agent
             bool Changed() => _context.Backups.Changes.Any(c => c.Turn == _context.Backups.CurrentTurn);
             var next = NextStep.IsOn(Config) ? new NextStep(_context) : null;
             var vote = _childSteps is null ? EditVote.For(ChangeRequest(input), Config, _tools, _context) : null;
+            bool notMadeSaid = false, acted = false; // acted: a command or another tool ran that may have changed files itself
             var again = new ReadAgain(Session.History, _context, toldToChange);
             var worse = Config.Agent.RevertWorseEdits && Session.Mode == AgentMode.Build ? new WorseEdits(_context) : null;
             int blockedRepeats = 0;
@@ -594,6 +595,21 @@ namespace NexaCoder.Core.Agent
                         observer.OnNotice("The model answered without looking at the code the request names; asking it to look first.");
                         Append(ChatMessage.User("[note] You answered without looking at the code. The request names code whose places you were given: read it with the tools now, " +
                             "then give the whole answer again, corrected where the code says otherwise.", MessageKind.Note));
+                        continue;
+                    }
+
+                    if (!empty && !cutOff && toldToChange && !notMadeSaid && nudges < MaxNudges && !Changed() && !acted && tools.Any(t => EditVote.EditTools.Contains(t.Name)) &&
+                        (response.Content.Contains("```") || vote is { Held: true }) && !response.Content.TrimEnd().EndsWith("?", StringComparison.Ordinal))
+                    {
+                        // The code of the fix is in the answer, or the model wanted to make a change before and was told to read on first.
+                        nudges++;
+                        notMadeSaid = true;
+                        Stats.Count(AgentStats.NudgeNotMade);
+                        requireTool = true;
+                        Append(reply);
+                        observer.OnNotice("The model described the change without making it; asking it to make it.");
+                        Append(ChatMessage.User("[note] No file is changed: what you wrote is only text. The request says to change the code. Check that your change is at the cause of " +
+                            "the problem, then make it with edit or replace_symbol, and call test.", MessageKind.Note));
                         continue;
                     }
 
@@ -815,6 +831,7 @@ namespace NexaCoder.Core.Agent
                     }
 
                     if (hint is not null) result = result with { Output = result.Output + "\n\n" + hint };
+                    acted |= called is { IsReadOnly: false } && !result.IsError;
                     if (OutcomeTools.Contains(toolName) || called is { IsReadOnly: false }) again.Ran(check: OutcomeTools.Contains(toolName));
                     if (toolName == "read" && !result.IsError && again.After(result.Output) is { } circles)
                     {

@@ -55,6 +55,9 @@ namespace NexaCoder.Core.Agent
         /// <summary>The last vote had no majority, and there is time to read more first: what to tell the model. Else null.</summary>
         public string? Undecided { get; private set; }
 
+        /// <summary>A change the model wanted to make was held back once, so that it reads more first.</summary>
+        public bool Held { get; private set; }
+
         /// <param name="request">A request for a change; null when it is none.</param>
         /// <returns>Null when there is nothing to vote on.</returns>
         internal static EditVote? For(string? request, NexaConfig config, ToolRegistry tools, ToolContext context)
@@ -131,6 +134,7 @@ namespace NexaCoder.Core.Agent
             if (chosen.Where is { } place) observer.OnNotice($"{agree} of {answers.Count} answers change {Name(place)}{(others.Count == 0 ? "" : "; others " + string.Join(", ", others))}.");
             if (Open && time && agree * 2 <= answers.Count)
             {
+                Held = true;
                 _context.Stats.Count(AgentStats.EditUndecided);
                 observer.OnNotice("No majority: the model reads more code before it changes anything.");
                 Undecided = "Nothing is changed yet. Asked several times for the first change, you " +
