@@ -22,6 +22,9 @@ namespace NexaCoder.Core.Tools
         /// <summary>The same lines were read a third time or more, and nothing was changed in between; the result says so.</summary>
         public const string ReadAgain = "read.again";
 
+        /// <summary>The same search was asked for a third time or more, and nothing was changed in between: not made.</summary>
+        public const string SearchAgain = "search.again";
+
         /// <summary>The place of the first change for a bug was put to the vote; and another answer than the first was taken.</summary>
         public const string EditVoted = "edit.voted";
         public const string EditVotedOther = "edit.votedOther";
