@@ -1,0 +1,54 @@
+﻿using System.Linq;
+using System.Text;
+
+namespace NexaCoder.Core.Llm
+{
+    /// <summary>
+    /// Notices that a model writes the same sentences again and again. It does not get out of that by itself: it goes on up to
+    /// the output limit, and when it is asked to continue there, it continues with the same sentences.
+    /// </summary>
+    public static class RepeatedText
+    {
+        /// <summary>What <see cref="ChatResponse.FinishReason"/> says when the client stopped such a reply.</summary>
+        public const string FinishReason = "repetition";
+
+        const int MinPeriod = 20;
+        const int MaxPeriod = 1000;
+        const int Copies = 3;
+        const int MinLength = 400;
+        const int MinWords = 3;
+
+        /// <summary>
+        /// The length of the text up to the end of the first copy when it ends with the same part at least three times in a row,
+        /// word for word; else null. Lines of a table or of dashes do not count.
+        /// </summary>
+        public static int? FirstCopyEnd(StringBuilder text)
+        {
+            int start = System.Math.Max(0, text.Length - (Copies * MaxPeriod + MinLength));
+            var tail = text.ToString(start, text.Length - start);
+            int last = tail.Length - 1;
+            for (int period = MinPeriod; period <= MaxPeriod && period * Copies <= tail.Length; period++)
+            {
+                int same = 0;
+                while (last - same - period >= 0 && tail[last - same] == tail[last - same - period]) same++;
+                if (same < period * (Copies - 1) || same + period < MinLength) continue;
+                var unit = tail.Substring(tail.Length - period);
+                return unit.Split((char[]?)null).Count(w => w.Any(char.IsLetter)) >= MinWords ? SentenceEnd(text, text.Length - same) : null;
+            }
+
+            return null;
+        }
+
+        /// <summary>The text before the first copy can end like the copies do, and the place is some letters early then: on to the end of the sentence.</summary>
+        static int SentenceEnd(StringBuilder text, int at)
+        {
+            const int Reach = 40;
+            for (int end = System.Math.Max(at, 2); end < text.Length && end <= at + Reach; end++)
+            {
+                if (text[end - 1] == '\n' || (char.IsWhiteSpace(text[end - 1]) && ".!?:".IndexOf(text[end - 2]) >= 0)) return end;
+            }
+
+            return at;
+        }
+    }
+}

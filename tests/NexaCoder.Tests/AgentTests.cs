@@ -290,6 +290,28 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public async Task A_reply_that_repeats_itself_is_not_continued_but_asked_to_decide()
+        {
+            using var repo = new TempRepo();
+            var llm = new ScriptedLlm()
+                .Then(new ChatResponse { Content = "But the test expects 13. ", FinishReason = RepeatedText.FinishReason })
+                .ThenAnswer("The test is wrong.");
+            var agent = CreateAgent(repo, llm);
+            var observer = new Notices();
+
+            var result = await agent.RunAsync("explain", observer, CancellationToken.None);
+
+            Assert.Equal("The test is wrong.", result.FinalText);
+            var note = llm.Requests[1].Messages.Last().Content;
+            Assert.Contains("You wrote the same sentences again and again", note);
+            Assert.DoesNotContain("Continue exactly", note);
+            Assert.False(llm.Requests[1].RequireTool);
+            Assert.Contains(observer.Messages, m => m.Contains("asked it to decide"));
+            Assert.Equal(1, agent.Context.Stats[AgentStats.AnswerRepeated]);
+            Assert.Equal(0, agent.Context.Stats[AgentStats.AnswerCutOff]);
+        }
+
+        [Fact]
         public async Task Reasoning_that_used_up_the_output_limit_gets_more_room_and_less_thinking()
         {
             using var repo = new TempRepo();

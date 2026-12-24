@@ -814,6 +814,7 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `nudge.steps` | 단계를 절반 넘게 쓰고도 고치지 않았거나 남은 단계가 적다고 알림 |
 | `calls.searchStopped` | 작은 모델이 단계의 4분의 3을 쓰고도 고친 것이 없어, 고칠 때까지 검색을 막음 |
 | `answer.empty`, `answer.cutOff` | 빈 답, 출력 한도에서 잘린 답 |
+| `answer.repeated` | 같은 문장만 되풀이해서 중간에 멈춘 답 |
 | `check.fixRounds` | 자동 빌드 실패를 모델에게 돌려보낸 횟수 |
 | `calls.nameFixed`, `calls.argumentsFixed`, `calls.unknownArgument` | 조금 틀린 도구 이름·인자 이름을 고쳐서 실행함, 도구에 없는 인자를 보냄 |
 | `calls.cutOff` | 한 번에 낼 수 있는 길이(`llm.maxOutputTokens`)를 넘어 잘린 호출. 실행하지 않고, 더 짧게 나눠 보내라고 알려 줌 |

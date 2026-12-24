@@ -413,6 +413,78 @@ namespace NexaCoder.Tests
             Assert.Equal(0.2, set.Llm.Clone().EffectiveSampling().Temperature);
         }
 
+        const string Loop = "But the test expects 13, which suggests that the stock was 10 before the order was paid, and 7 after it. ";
+
+        [Theory]
+        [InlineData("The code is right. ", Loop, 4, true)]
+        [InlineData("The code is right. ", Loop, 3, false)] // too short to be sure
+        [InlineData("", "Let me check the setup of the test again.\n\nActually, I think I found it.\n\n", 6, true)]
+        [InlineData("", "-----------------------------------------", 40, false)]
+        [InlineData("", "| 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 |\n", 40, false)]
+        public void Repeated_text_is_found_word_for_word(string before, string part, int times, bool found)
+        {
+            var text = new System.Text.StringBuilder(before);
+            for (int i = 0; i < times; i++) text.Append(part);
+
+            Assert.Equal(found ? before.Length + part.Length : (int?)null, RepeatedText.FirstCopyEnd(text));
+            Assert.Null(RepeatedText.FirstCopyEnd(text.Append("Now something else.")));
+        }
+
+        [Theory]
+        [InlineData("content")]
+        [InlineData("reasoning_content")]
+        public async Task A_reply_that_repeats_itself_is_ended(string field)
+        {
+            // A server that would go on for ever: the client has to hang up.
+            var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+            listener.Start();
+            int port = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+            var server = Task.Run(async () =>
+            {
+                using var connection = await listener.AcceptTcpClientAsync();
+                var stream = connection.GetStream();
+                await stream.ReadAsync(new byte[65536], 0, 65536);
+                async Task Send(string text)
+                {
+                    var bytes = System.Text.Encoding.UTF8.GetBytes(text);
+                    await stream.WriteAsync(bytes, 0, bytes.Length);
+                }
+
+                await Send("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n");
+                try
+                {
+                    for (int sent = 0; ; sent++)
+                    {
+                        var text = sent == 0 ? "The code is right. " : Loop.Substring((sent - 1) % 4 * (Loop.Length / 4), (sent - 1) % 4 == 3 ? Loop.Length - Loop.Length / 4 * 3 : Loop.Length / 4);
+                        var line = "data: {\"choices\":[{\"delta\":{\"" + field + "\":\"" + text + "\"}}]}\n\n";
+                        await Send(line.Length.ToString("x") + "\r\n" + line + "\r\n");
+                        await Task.Delay(5);
+                    }
+                }
+                catch (System.IO.IOException)
+                {
+                    return; // the client is gone
+                }
+            });
+
+            try
+            {
+                using var client = new OpenAiChatClient(new LlmOptions { BaseUrl = $"http://127.0.0.1:{port}/v1" });
+                var reply = client.CompleteAsync(new ChatRequest { Messages = new[] { ChatMessage.User("go") } }, null, CancellationToken.None);
+                Assert.Same(reply, await Task.WhenAny(reply, Task.Delay(20000)));
+                Assert.Same(server, await Task.WhenAny(server, Task.Delay(20000)));
+
+                var response = await reply;
+                Assert.Equal(RepeatedText.FinishReason, response.FinishReason);
+                Assert.Equal(("The code is right. " + Loop).Trim(), (field == "content" ? response.Content : response.Reasoning)!.Trim());
+                Assert.Equal(field == "content", response.Content.Length > 0);
+            }
+            finally
+            {
+                listener.Stop();
+            }
+        }
+
         [Fact]
         public async Task A_required_tool_is_named_only_when_it_is_offered()
         {
