@@ -165,6 +165,9 @@ namespace NexaCoder.Core.Tools
         public const string SubagentReportChars = "subagent.reportChars";
         public const string ReviewAsked = "review.asked";
 
+        /// <summary>The review pointed at a comparison that puts a number of the request on the wrong side ("5 or more" and "> 5").</summary>
+        public const string ReviewBoundary = "review.boundary";
+
         /// <summary>The model went on working after the review instead of confirming.</summary>
         public const string ReviewContinued = "review.continued";
         public const string ContextPruned = "context.pruned";
