@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Text;
 using System.Threading;
@@ -178,13 +179,14 @@ namespace NexaCoder.Tools.CSharp
             if (added.Count == 0) return null;
             var lines = tree.GetText(token).Lines;
             var sb = new StringBuilder();
+            var listed = new HashSet<string>(StringComparer.Ordinal);
             foreach (var d in added.Take(MaxShown))
             {
                 int line = d.Location.GetLineSpan().StartLinePosition.Line;
                 sb.Append($"  line {line + 1}: {d.Id} {d.GetMessage()}\n");
                 var code = lines[line].ToString().Trim();
                 sb.Append("    > ").Append(code.Length > 160 ? code.Substring(0, 160) + "..." : code).Append('\n');
-                if (Suggestion(model, d, token) is { } hint) sb.Append("    ").Append(hint).Append('\n');
+                if (Suggestion(model, d, listed, token) is { } hint) sb.Append("    ").Append(hint).Append('\n');
             }
 
             if (added.Count > MaxShown) sb.Append($"  ... and {added.Count - MaxShown} more\n");
@@ -255,7 +257,7 @@ namespace NexaCoder.Tools.CSharp
             return model.GetSymbolInfo(expression, token).Symbol as INamedTypeSymbol ?? model.GetTypeInfo(expression, token).Type;
         }
 
-        static string? Suggestion(SemanticModel model, Diagnostic d, CancellationToken token)
+        static string? Suggestion(SemanticModel model, Diagnostic d, ISet<string> listed, CancellationToken token)
         {
             var node = NodeAt(model, d, token);
             if (d.Id is "CS0246" or "CS0103" && MissingUsings.Candidates((CSharpCompilation)model.Compilation, node, d, token) is { Count: > 0 } spaces)
@@ -275,12 +277,50 @@ namespace NexaCoder.Tools.CSharp
             var members = model.LookupSymbols(d.Location.SourceSpan.Start, receiver, includeReducedExtensionMethods: true)
                 .Where(m => m.CanBeReferencedByName).Select(m => m.Name).Distinct(StringComparer.Ordinal).ToList();
             var close = NameSimilarity.Closest(name!, members);
-            if (close.Count > 0) return "Did you mean " + string.Join(", ", close) + "?";
+            var hint = close.Count > 0 ? "Did you mean " + string.Join(", ", close) + "?" : null;
 
-            // Nothing similar: for a type of this repository its own members are the next best hint.
-            var own = receiver.DeclaringSyntaxReferences.Length == 0 ? new List<string>() : receiver.GetMembers()
-                .Where(m => m.CanBeReferencedByName && members.Contains(m.Name)).Select(m => m.Name).Distinct(StringComparer.Ordinal).ToList();
-            return own.Count == 0 ? null : $"{receiver.Name} has: {string.Join(", ", own.Take(12))}{(own.Count > 12 ? ", ..." : "")}.";
+            // A similar name is often not the member that does what was meant: GetByCustomerId is like Get, but Unpaid(customerId) was
+            // there. So for a type of this repository what it has is always said, once.
+            var own = listed.Add(receiver.ToDisplayString()) ? OwnMembers(receiver, members) : new List<string>();
+            if (own.Count == 0) return hint;
+            var file = receiver.DeclaringSyntaxReferences[0].SyntaxTree.FilePath;
+            var list = new StringBuilder($"{receiver.Name} ({Path.GetFileName(file)}) has: ");
+            int shown = 0;
+            foreach (var member in own)
+            {
+                if (shown == MaxMembers || (shown > 0 && list.Length + member.Length > MaxMemberChars)) break;
+                list.Append(shown++ == 0 ? "" : "; ").Append(member);
+            }
+
+            list.Append(shown < own.Count ? "; ..." : ".");
+            return hint is null ? list.ToString() : hint + " " + list;
+        }
+
+        const int MaxMembers = 16;
+        const int MaxMemberChars = 700;
+
+        static readonly SymbolDisplayFormat MemberFormat = new(
+            typeQualificationStyle: SymbolDisplayTypeQualificationStyle.NameOnly,
+            genericsOptions: SymbolDisplayGenericsOptions.IncludeTypeParameters,
+            memberOptions: SymbolDisplayMemberOptions.IncludeType | SymbolDisplayMemberOptions.IncludeParameters,
+            parameterOptions: SymbolDisplayParameterOptions.IncludeType | SymbolDisplayParameterOptions.IncludeName,
+            miscellaneousOptions: SymbolDisplayMiscellaneousOptions.UseSpecialTypes | SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier);
+
+        /// <summary>The members of a type of this repository with their types, its own first, then those of its base types that are of this repository too.</summary>
+        static List<string> OwnMembers(ITypeSymbol type, ICollection<string> usable)
+        {
+            var found = new List<string>();
+            var names = new HashSet<string>(StringComparer.Ordinal);
+            for (ITypeSymbol? t = type; t is not null && t.DeclaringSyntaxReferences.Length > 0; t = t.BaseType)
+            {
+                foreach (var m in t.GetMembers().Where(m => m.CanBeReferencedByName && !m.IsImplicitlyDeclared && m is not ITypeSymbol && usable.Contains(m.Name)))
+                {
+                    var text = m.ToDisplayString(MemberFormat);
+                    if (names.Add(text)) found.Add(text);
+                }
+            }
+
+            return found;
         }
     }
 }

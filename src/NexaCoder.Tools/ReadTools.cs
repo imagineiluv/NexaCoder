@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -8,6 +9,7 @@ using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.CodeAnalysis.CSharp;
 using NexaCoder.Core.Files;
 using NexaCoder.Core.Permissions;
 using NexaCoder.Core.Text;
@@ -272,7 +274,8 @@ namespace NexaCoder.Tools
             {
                 var skipped = context.Walker.EnumerateSkipped(baseDir).Take(ToolHelpers.MaxSkippedFiles)
                     .Where(f => regex.IsMatch(nameOnly ? Path.GetFileName(f) : PathUtil.Relative(baseDir, f))).Take(5).Select(context.Display).ToList();
-                return ToolResult.Ok($"No files match '{pattern}'. " + ToolHelpers.Searched(baseDir, null, context, others.With(referenced.Value)) + ToolHelpers.NotLookedIn(baseDir, referenced.Value, context) + ToolHelpers.OnlySkipped(skipped));
+                return ToolResult.Ok($"No files match '{pattern}'. " + ToolHelpers.Searched(baseDir, null, context, others.With(referenced.Value)) + ToolHelpers.NotLookedIn(baseDir, referenced.Value, context) + ToolHelpers.OnlySkipped(skipped) +
+                    ToolHelpers.TypeInOtherFile(pattern.Substring(pattern.LastIndexOfAny(new[] { '/', '\\' }) + 1), context));
             }
 
             int max = Math.Max(1, context.Limits.GlobMaxResults);
@@ -827,8 +830,35 @@ namespace NexaCoder.Tools
             }
 
             return matches.Count == 0
-                ? $" No file of the repository {PathUtil.ToSlash(context.Root)} has this name; one in another folder needs its full path."
+                ? $" No file of the repository {PathUtil.ToSlash(context.Root)} has this name; one in another folder needs its full path." + TypeInOtherFile(name, context)
                 : " Did you mean: " + string.Join(", ", matches) + "?";
+        }
+
+        /// <summary>
+        /// Where the type is that a missing file is named after: "InvoiceRepository.cs" is looked for, and the class is in
+        /// CoreRepositories.cs. "" when the name is no type's, or it takes too long to find out.
+        /// </summary>
+        public static string TypeInOtherFile(string fileName, ToolContext context)
+        {
+            var type = Path.GetFileNameWithoutExtension(fileName);
+            if (!fileName.EndsWith(".cs", StringComparison.OrdinalIgnoreCase) || !SyntaxFacts.IsValidIdentifier(type)) return "";
+            var declared = new Regex($@"\b(?:class|struct|interface|enum|record(?:\s+(?:class|struct))?)\s+{Regex.Escape(type)}\b", RegexOptions.CultureInvariant);
+            var watch = Stopwatch.StartNew();
+            foreach (var file in context.Walker.EnumerateFiles(context.Root).Where(f => f.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)))
+            {
+                if (watch.ElapsedMilliseconds > 2000) break;
+                try
+                {
+                    var lines = File.ReadAllLines(file);
+                    int at = Array.FindIndex(lines, l => declared.IsMatch(l) && !l.TrimStart().StartsWith("//", StringComparison.Ordinal));
+                    if (at >= 0) return $" The type {type} is in {context.Display(file)}, line {at + 1}: read that file.";
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                }
+            }
+
+            return "";
         }
 
         public static string FormatSize(long bytes) => bytes switch
