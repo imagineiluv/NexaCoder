@@ -266,6 +266,8 @@ namespace NexaCoder.Tests
 
             Assert.Contains("read tests/ShelfTests.cs with offset 1 and limit 30", hint);
             Assert.Equal(isNew, hint.Contains("The test New_test is new, so it can be wrong itself"));
+            Assert.Null(next.AfterCheck()); // said once
+            Assert.Equal(hint, next.Failure());
             Assert.Equal(!isNew, hint.Contains("Change the test only if the request changes what it expects."));
         }
 

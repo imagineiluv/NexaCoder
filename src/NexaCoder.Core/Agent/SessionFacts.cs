@@ -41,6 +41,9 @@ namespace NexaCoder.Core.Agent
                 {
                     sb.Append("  ").Append(line.Length > 200 ? line.Substring(0, 200) + "..." : line).Append('\n');
                 }
+
+                // It went away with the messages: without it the model trusts a wrong test of its own again.
+                if (!stale && NextStep.IsOn(context.Config) && new NextStep(context).Failure() is { } next) sb.Append(next).Append('\n');
             }
 
             if (session.PlanInUse) sb.Append("Your todo list:\n").Append(session.Todos.Render()).Append('\n');

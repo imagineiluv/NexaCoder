@@ -63,7 +63,14 @@ namespace NexaCoder.Core.Agent
                 return "[next] If the change can break something, call test with filter \"related\". Otherwise give your answer.";
             }
 
-            if (report.Outcome != CheckOutcome.Failed || report.OnlySetupErrors) return null;
+            return Failure();
+        }
+
+        /// <summary>The hint for the last build or test run when it failed, said before or not; else null.</summary>
+        public string? Failure()
+        {
+            if (_context.Verification.LastReport is not { Outcome: CheckOutcome.Failed, OnlySetupErrors: false } report) return null;
+            var changed = _context.Backups.Changes.Where(c => c.Turn == _context.Backups.CurrentTurn).Select(c => c.Target).ToList();
 
             // The order in which the report lists them: the files this request changed first.
             var error = report.Diagnostics

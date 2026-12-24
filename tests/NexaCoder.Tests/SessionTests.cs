@@ -269,6 +269,39 @@ namespace NexaCoder.Tests
             Assert.Equal(0, SessionStore.Repair(session.History));
         }
 
+        [Theory]
+        [InlineData("on", false, true)]
+        [InlineData("on", true, false)] // files changed since then
+        [InlineData("off", false, false)]
+        public async Task The_hint_for_a_failed_test_is_kept_after_a_summary(string hints, bool stale, bool kept)
+        {
+            using var repo = new TempRepo();
+            repo.Write("ATests.cs", "class ATests\n{\n}\n");
+            var config = new NexaConfig();
+            config.Agent.NextStepHints = hints;
+            var context = repo.Context(config: config);
+            var llm = new ScriptedLlm()
+                .ThenCall("read", new { path = "ATests.cs" })
+                .ThenCall("edit", new { path = "ATests.cs", old_string = "{\n}", new_string = "{\n    void New_test() { }\n}" })
+                .ThenAnswer("Done.")
+                .ThenAnswer("1. Task: something. 2. Done: all tests passed.");
+            var tools = new ToolRegistry().Add(new ReadTool()).Add(new EditTool());
+            var agent = new CodingAgent(llm, tools, context, new SystemPromptBuilder(repo.Root, config, ""), new AgentSession());
+            await agent.RunAsync("change it", NullAgentObserver.Instance, CancellationToken.None);
+            var run = new NexaCoder.Core.Build.TestRunSummary { Failed = 1 };
+            run.Failures.Add(new NexaCoder.Core.Build.TestCaseResult("ATests.New_test", "Failed", "Assert.Equal() Failure", $"   at ATests.New_test() in {repo.Path_("ATests.cs")}:line 3\r\n", null));
+            context.Verification.Record(
+                new NexaCoder.Core.Build.CheckJob { IsDefaultTarget = true, IsTest = true },
+                new NexaCoder.Core.Build.CheckReport(NexaCoder.Core.Build.CheckOutcome.Failed, "Tests FAILED") { Tests = run }, stale ? 0 : context.Backups.Version);
+
+            await agent.CompactAsync(NullAgentObserver.Instance, CancellationToken.None);
+
+            var summary = Assert.Single(agent.Session.History).Content!;
+            Assert.Contains("Last test run" + (stale ? " (files changed since then)" : "") + ":\n  Tests FAILED", summary);
+            Assert.Equal(kept, summary.Contains("  Tests FAILED\n[next] The test New_test is new, so it can be wrong itself: read ATests.cs"));
+            Assert.Equal(kept, summary.Contains("[next]"));
+        }
+
         [Fact]
         public async Task A_summary_carries_the_changed_files_the_last_build_and_the_open_todos()
         {
