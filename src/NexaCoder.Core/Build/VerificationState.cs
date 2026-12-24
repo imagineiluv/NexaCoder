@@ -35,6 +35,7 @@ namespace NexaCoder.Core.Build
         int _buildPassed = -1;
         int _testsPassed = -1;
         int _failed = -1;
+        bool _testsFailed;
 
         /// <summary>
         /// "test" or "build": what passed on the code as it is now. Null when nothing did, or when a check failed on this code.
@@ -44,6 +45,9 @@ namespace NexaCoder.Core.Build
             bool Current(int version) => version >= 0 && !backups.ChangedSince(version).Any(IsBuildInput);
             return Current(_failed) ? null : Current(_testsPassed) ? "test" : Current(_buildPassed) ? "build" : null;
         }
+
+        /// <summary>The last test run failed, and the code was changed after it: whether they pass now is not known.</summary>
+        public bool TestsOpen(Files.BackupStore backups) => _testsFailed && backups.ChangedSince(TestRunVersion).Any(IsBuildInput);
 
         /// <summary>The report of the last test run when it failed on the code as it is now; else null.</summary>
         public CheckReport? TestsFail(Files.BackupStore backups) => LastJob is { IsTest: true } ? Fails(backups) : null;
@@ -83,7 +87,12 @@ namespace NexaCoder.Core.Build
             LastReport = report;
             Recorded?.Invoke(job, report);
             if (report.Outcome == CheckOutcome.Failed) _failed = version;
-            if (job.IsTest) TestRunVersion = version;
+            if (job.IsTest)
+            {
+                TestRunVersion = version;
+                _testsFailed = report.Outcome == CheckOutcome.Failed && !report.OnlySetupErrors;
+            }
+
             if (!job.IsDefaultTarget) return;
             if (report.Outcome == CheckOutcome.Passed && job.IsTest) _testsPassed = version;
             else if (report.Outcome == CheckOutcome.Passed) _buildPassed = version;
