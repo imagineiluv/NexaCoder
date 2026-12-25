@@ -75,6 +75,7 @@
     <Compile Include="CSharp\AskedRemoval.cs" />
     <Compile Include="CSharp\FrameworkGaps.cs" />
     <Compile Include="CSharp\ScopeHints.cs" />
+    <Compile Include="CSharp\TextAsNumber.cs" />
     <Compile Include="CSharp\SemanticEditCheck.cs" />
     <Compile Include="CSharp\SemanticWorkspace.cs" />
     <Compile Include="CSharp\SymbolIndex.cs" />

@@ -282,7 +282,14 @@ namespace NexaCoder.Tools.Editing
 
             if (!ChecksCompile(context, fullPath, semantic)) return;
             var errors = await semantic!.RunAsync(context.Root, context.Walker, fullPath, before, cancellationToken);
-            if (errors is null) return;
+            if (errors is null)
+            {
+                if (TextAsNumber.Found(before, TextFile.Read(fullPath).Text) is not { } number) return;
+                context.Stats.Count(AgentStats.EditTextAsNumber);
+                sb.Append("\nWARNING: ").Append(number);
+                return;
+            }
+
             context.Stats.Count(AgentStats.EditCompileErrors);
             sb.Append("\nWARNING: this change adds compile errors to the file. Fix them next, unless another edit you still have to make resolves them:\n").Append(errors);
         }
