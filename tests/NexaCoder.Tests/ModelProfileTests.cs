@@ -246,6 +246,29 @@ namespace NexaCoder.Tests
             Assert.Contains("change line 4 of tests/ShelfTests.cs, `void New_test() => new Shelf().Add(0);`", hint);
         }
 
+        [Theory]
+        [InlineData("New_test", true)]
+        [InlineData("Old_test", false)]
+        public void A_new_test_can_expect_the_wrong_value(string name, bool isNew)
+        {
+            using var repo = new TempRepo();
+            repo.Write("tests/ShelfTests.cs", "class ShelfTests\n{\n    void Old_test() { }\n}\n");
+            var context = repo.Context();
+            context.Backups.CurrentTurn = 1;
+            context.Backups.Save(repo.Path_("tests/ShelfTests.cs"));
+            repo.Write("tests/ShelfTests.cs", "class ShelfTests\n{\n    void Old_test() { }\n    void New_test() { Assert.Equal(3, 2); }\n}\n");
+
+            var next = new NextStep(context);
+            var run = new TestRunSummary { Failed = 1 };
+            run.Failures.Add(new TestCaseResult("Shop.ShelfTests." + name, "Failed", "Assert.Equal() Failure", $"   at ShelfTests.{name}() in {repo.Path_("tests/ShelfTests.cs")}:line 4\r\n", null));
+            context.Verification.Record(new CheckJob { IsDefaultTarget = true, IsTest = true }, new CheckReport(CheckOutcome.Failed, "") { Tests = run }, context.Backups.Version);
+            var hint = next.After("test", null, ToolResult.Error("failed"))!;
+
+            Assert.Contains("read tests/ShelfTests.cs with offset 1 and limit 30", hint);
+            Assert.Equal(isNew, hint.Contains("The test New_test is new, so it can be wrong itself"));
+            Assert.Equal(!isNew, hint.Contains("Change the test only if the request changes what it expects."));
+        }
+
         [Fact]
         public void Hidden_tools_are_not_offered_but_still_work()
         {

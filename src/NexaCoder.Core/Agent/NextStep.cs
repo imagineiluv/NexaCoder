@@ -77,6 +77,14 @@ namespace NexaCoder.Core.Agent
                 if (frames.Count == 0) continue;
                 if (frames.Count > 1 && WrongCall(failure, frames[0], frames[frames.Count - 1]) is { } wrong) return wrong;
                 var frame = frames[0];
+
+                // The model wrote the expected value too, minutes ago: when it miscounted, no change of the code helps.
+                if (PathUtil.Comparer.Equals(frame.Path, frames[frames.Count - 1].Path) && IsNew(failure, frame.Path))
+                {
+                    return $"[next] The test {ShortName(failure)} is new, so it can be wrong itself: {Read(frame.Path, frame.Line)}, and work out from its input, value by value, what the request asks for. " +
+                           "If the test expects something else, correct the test. Otherwise fix the code it calls.";
+                }
+
                 return $"[next] Take one failing test: {Read(frame.Path, frame.Line)}, then read the code it calls and fix that code. Change the test only if the request changes what it expects.";
             }
 
@@ -89,10 +97,8 @@ namespace NexaCoder.Core.Agent
         /// </summary>
         string? WrongCall(TestCaseResult failure, (string Path, int Line) thrower, (string Path, int Line) test)
         {
-            var name = failure.Name.Split('(')[0].Split('.').Last();
             var exception = Regex.Match(failure.Message ?? "", @"\b(?:\w+\.)*(\w+Exception)\b").Groups[1].Value;
-            if (name.Length == 0 || exception.Length == 0 || !File.Exists(thrower.Path) || !File.Exists(test.Path)) return null;
-            if (!TextFile.Read(test.Path).Text.Contains(name) || Before(test.Path).Contains(name)) return null;
+            if (exception.Length == 0 || !File.Exists(thrower.Path) || !IsNew(failure, test.Path)) return null;
 
             // The place of a throw in a stack trace is at times the statement after it.
             var lines = TextFile.SplitLines(TextFile.Read(thrower.Path).Text);
@@ -100,8 +106,17 @@ namespace NexaCoder.Core.Agent
             int at = new[] { thrower.Line, thrower.Line - 1 }.FirstOrDefault(n => n > 0 && n <= lines.Count &&
                 lines[n - 1].IndexOf("throw", StringComparison.OrdinalIgnoreCase) >= 0 && lines[n - 1].Contains(exception));
             if (at == 0 || test.Line > testLines.Count || !Before(thrower.Path).Contains(lines[at - 1].Trim())) return null;
-            return $"[next] The test {name} is new, and {_context.Display(thrower.Path)} refused its call on purpose, with code from before this request: line {at}, `{lines[at - 1].Trim()}`. " +
+            return $"[next] The test {ShortName(failure)} is new, and {_context.Display(thrower.Path)} refused its call on purpose, with code from before this request: line {at}, `{lines[at - 1].Trim()}`. " +
                    $"Unless the request asks to allow that call, the code is right and the test is wrong: change line {test.Line} of {_context.Display(test.Path)}, `{testLines[test.Line - 1].Trim()}`.";
+        }
+
+        static string ShortName(TestCaseResult test) => test.Name.Split('(')[0].Split('.').Last();
+
+        /// <summary>Whether this request wrote the test: its name is in the file now and was not before.</summary>
+        bool IsNew(TestCaseResult test, string path)
+        {
+            var name = ShortName(test);
+            return name.Length > 0 && File.Exists(path) && TextFile.Read(path).Text.Contains(name) && !Before(path).Contains(name);
         }
 
         /// <summary>The text of a file from before this request; empty when the request created it.</summary>
