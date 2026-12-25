@@ -220,6 +220,9 @@ namespace NexaCoder.Core.Agent
         /// <summary>For the review: what the request tells to remove or to move and is still where it was, null when nothing is.</summary>
         public Func<string, IReadOnlyList<ChangedFile>, CancellationToken, Task<string?>>? CheckRemoved { get; set; }
 
+        /// <summary>For a request for tests at the limits: the values the code compares with that no changed test uses (see CodeLimits). Null: not looked for.</summary>
+        public Func<string, IReadOnlyList<ChangedFile>, CancellationToken, Task<string?>>? CheckLimits { get; set; }
+
         /// <summary>The guides for kinds of code (agent.skills). Null: none.</summary>
         public Skills? Skills { get; set; }
 
@@ -1366,6 +1369,12 @@ namespace NexaCoder.Core.Agent
             {
                 Stats.Count(AgentStats.ReviewNoTests);
                 found.Add("The request asks for tests, and no test file was changed. Add the tests to the file that tests this code already, or next to it, and run them.");
+            }
+
+            else if (CheckLimits is not null && await CheckLimits(input, files, cancellationToken) is { } limits)
+            {
+                Stats.Count(AgentStats.ReviewLimits);
+                found.Add(limits);
             }
 
             if (AskedOrder.Missing(input, files, _context.Display) is { } order)
