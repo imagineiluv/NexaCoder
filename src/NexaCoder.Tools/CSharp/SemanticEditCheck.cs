@@ -302,7 +302,7 @@ namespace NexaCoder.Tools.CSharp
                 // Only a hint.
             }
 
-            return found.Count == 0 ? null : "The build does not check these names in XAML, but they do not work when the program runs:\n" + string.Join("\n", found);
+            return found.Count == 0 ? null : "The build does not check this in XAML, but it does not work when the program runs:\n" + string.Join("\n", found);
         }
 
         static IEnumerable<string> Properties(string? code) =>

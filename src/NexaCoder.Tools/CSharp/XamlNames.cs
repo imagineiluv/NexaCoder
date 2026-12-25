@@ -100,6 +100,46 @@ namespace NexaCoder.Tools.CSharp
             }
         }
 
+        /// <summary>
+        /// Triggers of a style that change nothing, because the element has the value itself and that wins. An 8B model gave a message Visibility="Collapsed" and a style that
+        /// shows it when there are no orders: the message never shows.
+        /// </summary>
+        static IEnumerable<Problem> Overruled(IReadOnlyList<XElement> elements)
+        {
+            foreach (var style in elements.Where(e => e.Name.LocalName == "Style" && e.Name.NamespaceName == Presentation))
+            {
+                var target = TypeName(style.Attribute("TargetType")?.Value);
+                var key = style.Attribute(XName.Get("Key", X))?.Value;
+                var users = (style.Parent is { } parent && parent.Name.LocalName.EndsWith(".Style", StringComparison.Ordinal) ? new[] { parent.Parent! }
+                    : key is not null && !key.StartsWith("{", StringComparison.Ordinal) ? elements.Where(e => StyleOf(e) is { } used && Regex.IsMatch(used, @"^\{\w+Resource\s+(?:ResourceKey\s*=\s*)?" + Regex.Escape(key) + @"\s*\}$"))
+                    : style.Parent is { } place && place.Name.LocalName.EndsWith("Resources", StringComparison.Ordinal) && place.Parent is { } owner
+                        ? owner.Descendants().Where(e => e.Name.LocalName == target && StyleOf(e) is null && !e.Elements().Any(c => c.Name.LocalName == target + ".Style") && !e.Ancestors().TakeWhile(a => a != owner).Any(a => a.Name.LocalName.EndsWith("Template", StringComparison.Ordinal)))
+                    : Enumerable.Empty<XElement>()).ToList();
+                var triggers = style.Elements().Where(e => e.Name.LocalName == "Style.Triggers").Elements().SelectMany(t => t.DescendantsAndSelf().Where(s => s.Name.LocalName == "Setter" && s.Attribute("TargetName") is null));
+                foreach (var set in triggers.Select(s => (Line: LineOf(s), Property: s.Attribute("Property")?.Value ?? "", Value: s.Attribute("Value")?.Value)).GroupBy(s => s.Property).Select(g => g.First()))
+                {
+                    var property = set.Property.StartsWith(target + ".", StringComparison.Ordinal) ? set.Property.Substring(target.Length + 1) : set.Property;
+                    foreach (var user in users.Where(u => property.Length > 0 && u.Attribute(property) is not null))
+                    {
+                        var own = user.Attribute(property)!;
+                        var type = user.Name.LocalName;
+                        var name = user.Attribute(XName.Get("Name", X))?.Value ?? user.Attribute("Name")?.Value;
+                        var setter = $"<Setter Property=\"{property}\" Value=\"{own.Value}\" />";
+                        yield return new Problem($"overruled {name ?? type} {property}", LineOf(own),
+                            $"{type}{(name is null ? "" : " " + name)} has {property}=\"{own.Value}\" itself, and that wins over the trigger in line {set.Line}: it never becomes {(set.Value is null ? "another value" : $"\"{set.Value}\"")}. " +
+                            $"Take {property} out of the {type}, and " + (users.Count == 1
+                                ? $"put {setter} into the style, before <Style.Triggers>."
+                                : $"give it a style of its own: <{type}.Style><Style TargetType=\"{type}\">{setter}<Style.Triggers>...</Style.Triggers></Style></{type}.Style>. The one here is for {users.Count} elements."));
+                    }
+                }
+            }
+
+            static string? StyleOf(XElement element) => element.Attribute("Style")?.Value.Trim();
+
+            // "TextBlock" and "{x:Type TextBlock}"
+            static string TypeName(string? value) => value is null ? "" : Regex.Match(value, @"^\s*(?:\{x:Type\s+)?(?:\w+:)?(\w+)").Groups[1].Value;
+        }
+
         static IEnumerable<Problem> Problems(XDocument document, Names names, Resources resources)
         {
             var elements = document.Root!.DescendantsAndSelf().ToList();
@@ -133,6 +173,7 @@ namespace NexaCoder.Tools.CSharp
             }
 
             foreach (var problem in resources.Order(document)) yield return problem;
+            foreach (var problem in Overruled(elements)) yield return problem;
 
             Problem? OfBinding(Markup binding, int line)
             {
