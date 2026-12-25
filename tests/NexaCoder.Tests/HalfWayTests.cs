@@ -53,8 +53,22 @@ namespace NexaCoder.Tests
         }
 
         [Theory]
-        [InlineData("foreach (var line in order.Lines) if (_stock.Of(line.Product) < line.Quantity) throw new Exception();\nforeach (var line in order.Lines) _stock.Take(line.Product, line.Quantity);")]
-        [InlineData("if (order.Lines.Any(l => _stock.Of(l.Product) < l.Quantity)) throw new Exception();\nforeach (var line in order.Lines) _stock.Take(line.Product, line.Quantity);")]
+        [InlineData("foreach (var line in order.Lines) if (_stock.Of(line.Product) < line.Quantity) throw new Exception();\nforeach (var line in order.Lines) _stock.Take(line.Product, line.Quantity);", "_stock.Of(line.Product) < line.Quantity")]
+        [InlineData("foreach (var line in order.Lines)\n{\nint there = _stock.Of(line.Product);\nif (line.Quantity > there) throw new Exception();\n}\nforeach (var l in order.Lines) _other.Take(l.Product, l.Quantity);", "line.Quantity > there")]
+        [InlineData("if (order.Lines.Any(l => _stock.Of(l.Product) < l.Quantity)) throw new Exception();\nforeach (var line in order.Lines) _stock.Take(line.Product, line.Quantity);", "_stock.Of(l.Product) < l.Quantity")]
+        public async Task A_check_of_each_line_alone_is_named(string body, string check)
+        {
+            var found = await In(body);
+            Assert.StartsWith("Shop/Service.cs, Pay: the check in line 1", found);
+            Assert.Contains($"({check}) looks at each of order.Lines alone. Two of them with the same Product can each pass and be too much together", found);
+            Assert.EndsWith("Add up Quantity for each Product first (order.Lines.GroupBy(x => x.Product)), and check the sums.", found);
+        }
+
+        [Theory]
+        [InlineData("foreach (var group in order.Lines.GroupBy(l => l.Product)) if (_stock.Of(group.Key) < group.Sum(l => l.Quantity)) throw new Exception();\nforeach (var line in order.Lines) _stock.Take(line.Product, line.Quantity);")]
+        [InlineData("var needed = new Dictionary<string, int>();\nforeach (var l in order.Lines) { needed.TryGetValue(l.Product, out var n); needed[l.Product] = n + l.Quantity; }\nforeach (var l in order.Lines) if (_stock.Of(l.Product) < needed[l.Product]) throw new Exception();\nforeach (var line in order.Lines) _stock.Take(line.Product, line.Quantity);")]
+        [InlineData("foreach (var line in order.Lines) if (line.Quantity < 1) throw new Exception();\nforeach (var line in order.Lines) _stock.Take(line.Product, line.Quantity);")] // looks nothing up
+        [InlineData("foreach (var line in order.Lines) if (_stock.Of(line.Product) < line.Quantity) throw new Exception();\n_paid++;")] // takes nothing
         [InlineData("var missing = order.Lines.GroupBy(l => l.Product).FirstOrDefault(g => _stock.Of(g.Key) < g.Sum(l => l.Quantity));\nif (missing != null) throw new Exception();\nforeach (var line in order.Lines) _stock.Take(line.Product, 1);")]
         [InlineData("_stock.Check(order);\nforeach (var line in order.Lines) _stock.Take(line.Product, line.Quantity);")]
         [InlineData("var needed = new Dictionary<string, int>();\nforeach (var line in order.Lines)\n{\nneeded[line.Product] = line.Quantity;\nif (_stock.Of(line.Product) < needed[line.Product]) throw new Exception();\n}\n_paid++;")] // its own list
