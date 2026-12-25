@@ -80,6 +80,7 @@
     <Compile Include="CSharp\InterfaceGaps.cs" />
     <Compile Include="CSharp\FrameworkGaps.cs" />
     <Compile Include="CSharp\ScopeHints.cs" />
+    <Compile Include="CSharp\WhatItTakes.cs" />
     <Compile Include="CSharp\TextAsNumber.cs" />
     <Compile Include="CSharp\SemanticEditCheck.cs" />
     <Compile Include="CSharp\SemanticWorkspace.cs" />
