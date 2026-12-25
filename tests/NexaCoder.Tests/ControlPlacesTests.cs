@@ -104,6 +104,19 @@ namespace NexaCoder.Tests
             Assert.Contains("covers label at (12, 338).", await Edit(label, label + Delete(10)));
         }
 
+        const string None = "            this.closeButton.Anchor = System.Windows.Forms.AnchorStyles.None;\n";
+
+        [Fact]
+        public async Task An_anchor_of_none_does_not_grow()
+        {
+            const string grow = "  this.closeButton.Anchor in line 15 is None: the control keeps its size and stays at no edge of the window. To let it grow with the window: this.closeButton.Anchor = " +
+                "System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Bottom | System.Windows.Forms.AnchorStyles.Left | System.Windows.Forms.AnchorStyles.Right; To keep it at a corner, name only the two edges of that.";
+            Assert.EndsWith(grow, await Edit(Buttons, Buttons + None));
+            Assert.EndsWith("  this.closeButton.Anchor is set 3 times, in lines 15, 16, 17, and only the last one counts. Keep one of them.\n" + grow.Replace("15", "17"), await Edit(Buttons, Buttons + None + None + None));
+            Assert.DoesNotContain("WARNING", await Edit(Buttons, Buttons + None.Replace("None;", "Bottom | System.Windows.Forms.AnchorStyles.Right;")));
+            Assert.DoesNotContain("WARNING", await Edit(Buttons + None + None, Buttons + None + None + Control("label", "Label", 12, 12, 60, 13))); // was so before
+        }
+
         [Fact]
         public async Task Nor_what_was_so_before() => Assert.DoesNotContain("covers", await Edit(Buttons + Delete(396), Buttons + Delete(396) + Control("label", "Label", 12, 12, 60, 13)));
 
