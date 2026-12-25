@@ -17,7 +17,7 @@ namespace NexaCoder.Tests
 
         static string Project(params string[] lines) => Head + "  <ItemGroup>\n" + string.Concat(lines.Select(l => "    " + l + "\n")) + "  </ItemGroup>\n</Project>\n";
 
-        static string? Add(string project, string file) => ProjectItems.WithCompile(project, @"C:\r\P\P.csproj", @"C:\r\P\" + file);
+        static string? Add(string project, string file) => ProjectItems.WithItem(project, @"C:\r\P\P.csproj", @"C:\r\P\" + file);
 
         [Fact]
         public void An_item_goes_to_its_place()

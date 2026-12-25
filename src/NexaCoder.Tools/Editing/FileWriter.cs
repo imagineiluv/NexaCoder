@@ -76,12 +76,12 @@ namespace NexaCoder.Tools.Editing
 
             var syntaxMode = context.Config.Agent.SyntaxCheck.ToLowerInvariant();
             IReadOnlyList<SyntaxProblem> newErrors = Array.Empty<SyntaxProblem>();
-            if (SyntaxChecker.IsCSharp(fullPath) && syntaxMode != "off")
+            if (SyntaxChecker.Checks(fullPath) && syntaxMode != "off")
             {
-                newErrors = SyntaxChecker.NewErrors(original.Text, updated);
+                newErrors = SyntaxChecker.NewErrors(fullPath, original.Text, updated);
                 if (newErrors.Count > 0 && syntaxMode == "reject")
                 {
-                    return Broken(context, $"{display} was not changed: {AddsErrors}", newErrors, updated);
+                    return Broken(context, $"{display} was not changed: {(SyntaxChecker.IsCSharp(fullPath) ? AddsErrors : "after the change it would not be valid XML")}", newErrors, updated, SyntaxChecker.IsCSharp(fullPath));
                 }
             }
 
@@ -132,12 +132,13 @@ namespace NexaCoder.Tools.Editing
             var display = context.Display(fullPath);
             var syntaxMode = context.Config.Agent.SyntaxCheck.ToLowerInvariant();
             IReadOnlyList<SyntaxProblem> errors = Array.Empty<SyntaxProblem>();
-            if (SyntaxChecker.IsCSharp(fullPath) && syntaxMode != "off")
+            if (SyntaxChecker.Checks(fullPath) && syntaxMode != "off")
             {
-                errors = SyntaxChecker.Errors(content);
+                errors = SyntaxChecker.Errors(fullPath, content);
                 if (errors.Count > 0 && syntaxMode == "reject")
                 {
-                    return Broken(context, $"{display} was not created: the content has C# syntax errors", errors, content);
+                    bool code = SyntaxChecker.IsCSharp(fullPath);
+                    return Broken(context, $"{display} was not created: the content {(code ? "has C# syntax errors" : "is not valid XML")}", errors, content, code);
                 }
             }
 
@@ -171,30 +172,31 @@ namespace NexaCoder.Tools.Editing
         }
 
         /// <summary>The refusal, with the lines at the first error as they would have been: the model cannot read them anywhere else.</summary>
-        static ToolResult Broken(ToolContext context, string what, IReadOnlyList<SyntaxProblem> errors, string text)
+        static ToolResult Broken(ToolContext context, string what, IReadOnlyList<SyntaxProblem> errors, string text, bool code)
         {
             context.Stats.Count(AgentStats.EditBrokenSyntax);
             var lines = TextFile.SplitLines(text);
             int at = Compat.Clamp(errors[0].Line, 1, Math.Max(1, lines.Count));
             var sb = new StringBuilder(what).Append(".\n").Append(SyntaxChecker.Format(errors)).Append("\nIt would have read:\n");
             for (int i = Math.Max(1, at - 4); i <= Math.Min(lines.Count, at + 2); i++) sb.Append($"{i,5}| {lines[i - 1]}\n");
-            sb.Append("Look for a brace or a line that is there twice or is missing, and send the corrected change. The file has to be valid after every single edit.");
+            sb.Append(code ? "Look for a brace or a line that is there twice or is missing" : "Look for a tag that is not closed or closed twice, an attribute that is there twice, a quote that is missing, or a < or & that has to be &lt; or &amp;")
+                .Append(", and send the corrected change. The file has to be valid after every single edit.");
             return ToolResult.Error(sb.ToString());
         }
 
         /// <summary>A classic project file lists its files: adds the new one, or says that it is missing there.</summary>
         static async Task AddToProjectAsync(StringBuilder sb, ToolContext context, string fullPath, CancellationToken cancellationToken)
         {
-            if (!fullPath.EndsWith(".cs", StringComparison.OrdinalIgnoreCase) || !context.IsInsideRoot(fullPath)) return;
+            if (!context.IsInsideRoot(fullPath)) return;
             var projects = ProjectItems.Missing(context.Root, fullPath);
             if (projects.Count == 0) return;
 
-            var item = $"<Compile Include=\"{ProjectItems.Include(projects[0], fullPath)}\" />";
+            var item = ProjectItems.Item(projects[0], fullPath);
             var names = string.Join(", ", projects.Select(context.Display));
             if (projects.Count == 1 && context.Config.Agent.AutoAddToProject)
             {
                 var file = TextFile.Read(projects[0]);
-                if (ProjectItems.WithCompile(file.Text, projects[0], fullPath) is { } updated &&
+                if (ProjectItems.WithItem(file.Text, projects[0], fullPath) is { } updated &&
                     await context.AuthorizeAsync("edit", projects[0], $"Add {Path.GetFileName(fullPath)} to {names}", LineDiff.Unified(file.Text, updated, names).Text, cancellationToken) is null)
                 {
                     context.Backups.Save(projects[0]);
@@ -206,7 +208,8 @@ namespace NexaCoder.Tools.Editing
                 }
             }
 
-            sb.Append($"\n[note] No project file has it yet, so it is not compiled and tests in it do not run. Add {item} to {(projects.Count == 1 ? names : "the one it belongs to: " + names)}.");
+            var missing = SyntaxChecker.IsCSharp(fullPath) ? "it is not compiled and tests in it do not run" : "it is not part of the program";
+            sb.Append($"\n[note] No project file has it yet, so {missing}. Add {item} to {(projects.Count == 1 ? names : "the one it belongs to: " + names)}.");
         }
 
         static bool AddsUsings(ToolContext context, string fullPath, SemanticEditCheck? semantic) => context.Config.Agent.AutoUsing && ChecksCompile(context, fullPath, semantic);

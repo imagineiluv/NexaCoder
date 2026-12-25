@@ -251,7 +251,7 @@ namespace NexaCoder.Cli
         {
             if (ProjectItems.Missing(work, file) is not { Count: > 0 } projects) return;
             var project = TextFile.Read(projects[0]);
-            if (ProjectItems.WithCompile(project.Text, projects[0], Path.GetFullPath(file)) is { } updated) TextFile.Write(projects[0], updated, project.Format);
+            if (ProjectItems.WithItem(project.Text, projects[0], Path.GetFullPath(file)) is { } updated) TextFile.Write(projects[0], updated, project.Format);
         }
 
         /// <summary>The repository's files (as the agent's tools see them) with their contents, by '/' path. Test results are left out.</summary>

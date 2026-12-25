@@ -473,7 +473,7 @@ namespace NexaCoder.Core.Config
         public GoalOptions Goal { get; set; } = new();
 
         /// <summary>
-        /// "reject": refuse an edit that adds C# syntax errors, so that the file always stays one that can be read and built.
+        /// "reject": refuse an edit that adds C# syntax errors or breaks an XML file (XAML, resx, csproj, config), so that the file always stays one that can be read and built.
         /// "warn": make the edit and report them. "off".
         /// </summary>
         public string SyntaxCheck { get; set; } = "reject";
