@@ -115,6 +115,20 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public void The_list_says_where_each_skill_is_from()
+        {
+            using var repo = new TempRepo();
+            repo.Write(".agents/skills/plc/SKILL.md", "---\ndescription: PLC code\nwords: PLC\n---\n- Addresses go into PlcMap.cs.\n");
+            var skills = new Skills(repo.Root, repo.Context().Walker);
+            var text = skills.Describe(Config(skills: "plc, wpf"));
+            Assert.Contains("(agent.skills: plc, wpf):\n  plc: PLC code\n      " + repo.Path_(".agents/skills/plc/SKILL.md"), text);
+            Assert.Contains("\n  csharp (not used): ", text);
+            Assert.Contains("\n  wpf: WPF windows: XAML with the C# behind it\n      Search and filter, ", text);
+            Assert.Contains("\n      comes with NexaCoder", text);
+            Assert.StartsWith("Skills are off (agent.skills):\n  plc: PLC code", skills.Describe(Config(skills: "off")));
+        }
+
+        [Fact]
         public async Task A_skill_goes_with_the_request_or_under_the_first_file_and_only_once()
         {
             using var repo = new TempRepo();

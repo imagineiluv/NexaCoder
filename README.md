@@ -224,6 +224,7 @@ Visual Studio에서는 **테스트 > 테스트 탐색기**에서 실행하고 �
 | `/add-dir <폴더>` | 다른 폴더도 함께 엶(비교할 두 번째 프로젝트 등). 읽기, 검색, 비교는 묻지 않고, 그곳의 파일을 고칠 때는 평소처럼 물음. 혼자 쓰면 연 폴더 목록(데스크톱은 폴더 고르기), `/add-dir remove <폴더>`는 닫기. 세션과 함께 저장됨 |
 | `/remember <메모>` | `AGENTS.md`의 `## Notes`에 한 줄 추가. `--user`를 붙이면 모든 저장소에 적용되는 `~/.nexacoder/AGENTS.md`에 추가 |
 | `/memory` | 모델이 `remember` 도구로 적은 메모(`.nexacoder/memory.md`) 보기. `/memory clear`는 지움 |
+| `/skills` | 개발 스킬(C#, WPF, 윈폼, 직접 만든 것) 목록과 파일 위치 보기 ([개발 스킬](#개발-스킬)) |
 | `/new` (`/clear`) | 새 세션 시작. 이전 세션은 저장된 채로 남음 |
 | `/sessions`, `/resume <id>` | 저장된 세션 목록, 다른 세션으로 전환 |
 | `/permissions` | 권한 기본값과 규칙 보기, 바꾸기 ([권한](#권한)) |
@@ -509,7 +510,7 @@ C#, WPF, 윈폼 코드를 짤 때 자주 틀리는 점을 모은 짧은 안내�
 
 - 고르는 것은 모델이 아니라 NexaCoder입니다. 요청에 "WPF"나 `MainWindow.xaml`이 있으면 `wpf`를, 주제의 낱말("스레드", "CSV")이 있으면 그 주제를 붙입니다. 요청에 없어도 모델이 `.xaml`이나 `.Designer.cs` 파일을 열면 그 파일 아래에 붙습니다. 같은 내용을 한 대화에서 두 번 붙이지 않습니다.
 - 컨텍스트가 16,384토큰보다 작으면 요청에 맞는 주제만 1500자까지, 그보다 크면 스킬 전체를 6000자까지 붙입니다. 붙은 스킬은 화면에 `Skills: wpf (Layout)`처럼 나옵니다.
-- `agent.skills`: `"on"`(기본), `"off"`, 또는 쓸 이름(`"wpf, csharp"`).
+- `agent.skills`: `"on"`(기본), `"off"`, 또는 쓸 이름(`"wpf, csharp"`). `/skills`가 있는 스킬과 그 파일 위치를 보여 줍니다.
 
 직접 만들기: 저장소의 `.agents/skills/<이름>/SKILL.md`(git에 올려 팀과 나눔), `.nexacoder/skills/<이름>/SKILL.md`(이 PC에서만), 또는 모든 저장소에 쓸 `~/.nexacoder/skills/<이름>/SKILL.md`에 적습니다. 이름이 기본 스킬과 같으면 그것을 대신합니다.
 ```markdown

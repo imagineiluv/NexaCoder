@@ -142,6 +142,23 @@ namespace NexaCoder.Core.Agent
             return _all = skills.Concat(BuiltIn).GroupBy(s => s.Name, StringComparer.OrdinalIgnoreCase).Select(g => g.First()).ToList();
         }
 
+        /// <summary>The skills there are, for the user: where each is from, what it is about, and whether it is used.</summary>
+        public string Describe(NexaConfig config)
+        {
+            var skills = Read();
+            var active = IsOn(config) ? Active(skills, config) : Array.Empty<Skill>();
+            var sb = new StringBuilder(IsOn(config) ? "Skills go with a request for a change, or under a file the model opens, when they are about it (agent.skills: " + config.Agent.Skills + "):" : "Skills are off (agent.skills):");
+            foreach (var skill in skills)
+            {
+                sb.Append("\n  ").Append(skill.Name).Append(active.Contains(skill) || !IsOn(config) ? "" : " (not used)").Append(": ").Append(skill.Description.Length > 0 ? skill.Description : "no description");
+                if (skill.Sections.Count > 0) sb.Append("\n      ").Append(string.Join(", ", skill.Sections.Select(s => s.Title)));
+                sb.Append("\n      ").Append(skill.Path ?? "comes with NexaCoder");
+            }
+
+            return sb.Append("\nYour own: .agents/skills/<name>/SKILL.md in the repository, or ").Append((_userFolder ?? UserFolder).TrimEnd('\\', '/')).Append("\\<name>\\SKILL.md")
+                .Append(" for every repository. The name of a built-in one replaces it.").ToString();
+        }
+
         /// <summary>The note for a request, or null when it asks for no change or no skill fits.</summary>
         /// <param name="given">Whether the conversation has a text already.</param>
         public SkillNote? For(string request, NexaConfig config, Func<string, bool> given)
