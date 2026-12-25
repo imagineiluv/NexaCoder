@@ -78,6 +78,7 @@
     <Compile Include="PromptCostTests.cs" />
     <Compile Include="ServerSilenceTests.cs" />
     <Compile Include="WhoSetsItTests.cs" />
+    <Compile Include="ClosingBracesTests.cs" />
     <Compile Include="SkillTests.cs" />
     <Compile Include="XamlFilesTests.cs" />
     <Compile Include="XamlNamesTests.cs" />

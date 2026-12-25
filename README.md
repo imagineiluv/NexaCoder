@@ -874,6 +874,7 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `request.skill`, `file.skill` | 요청 앞에, 또는 모델이 연 파일 아래에 개발 스킬을 붙임(`agent.skills`) |
 | `request.compared` | 요청이 비교하는 두 프로젝트를 NexaCoder가 미리 비교해 모델에게 줌 |
 | `answer.missingClaim` | 있는 것을 없다고 한 답을 모델에게 돌려보냄 (`agent.checkMissing`) |
+| `edit.braces` | 새 내용이 파일 맨 끝의 `}`만 빠졌거나 남아서, 거절하지 않고 맞춰서 저장함. 들여쓰기로 보아 중간의 `}`가 빠졌으면 고치지 않고 그 자리를 알려 줌 |
 | `edit.xamlNames`, `review.xamlNames` | XAML에 없는 속성으로 가는 바인딩이나 찾을 수 없는 리소스가 있다고, 수정 결과에서 또는 마지막 검토에서 짚어 줌(빌드는 알려 주지 않음) |
 | `edit.wrongLimit` | 요청의 "5개 이상"을 코드에서 `> 5`로 쓴 수정이라, 수정 결과에서 바로 짚어 줌 |
 | `review.boundary` | 위와 같은 비교가 마지막 검토 때까지 남아 있어 다시 짚어 줌 |
