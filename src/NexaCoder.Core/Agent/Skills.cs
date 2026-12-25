@@ -32,6 +32,9 @@ namespace NexaCoder.Core.Agent
         /// <summary>Texts of which a project file has one when the project is of this kind; none: every project.</summary>
         public IReadOnlyList<string> Projects { get; private init; } = Array.Empty<string>();
 
+        /// <summary>Globs (with a *) of files and words of a request: a folder with other files only and a request without these words is not for this skill; none: every folder is.</summary>
+        public IReadOnlyList<string> Needs { get; private init; } = Array.Empty<string>();
+
         /// <summary>The text before the first heading, which always goes with the skill.</summary>
         public string Intro { get; private init; } = "";
 
@@ -68,11 +71,12 @@ namespace NexaCoder.Core.Agent
             var words = List(Value("words"));
             var files = List(Value("files"));
             var projects = List(Value("projects"));
+            var needs = List(Value("needs"));
 
             // A skill written for another agent has only a name and a description.
-            bool described = words.Count == 0 && files.Count == 0 && projects.Count == 0 && sections.All(s => s.Words.Count == 0);
+            bool described = words.Count == 0 && files.Count == 0 && projects.Count == 0 && needs.Count == 0 && sections.All(s => s.Words.Count == 0);
             if (described) words = new[] { name };
-            return new Skill { Name = name, Description = Value("description"), Words = words, Files = files, Projects = projects, Intro = intro, Sections = sections, Path = path, IsDescribed = described };
+            return new Skill { Name = name, Description = Value("description"), Words = words, Files = files, Projects = projects, Needs = needs, Intro = intro, Sections = sections, Path = path, IsDescribed = described };
 
             string Value(string key) => values.TryGetValue(key, out var value) ? value : "";
         }
@@ -109,6 +113,7 @@ namespace NexaCoder.Core.Agent
         readonly FileWalker _walker;
         readonly string? _userFolder;
         readonly HashSet<string> _hasProject = new(StringComparer.OrdinalIgnoreCase);
+        readonly HashSet<string> _hasNeeded = new(StringComparer.OrdinalIgnoreCase);
         IReadOnlyList<Skill>? _all;
 
         /// <param name="userFolder"><see cref="UserFolder"/>, or null for none.</param>
@@ -196,7 +201,7 @@ namespace NexaCoder.Core.Agent
         public SkillNote? For(string request, NexaConfig config, Func<string, bool> given, IReadOnlyList<string>? chosen = null)
         {
             if (!IsOn(config) || Wanted(request) is not { } text) return null;
-            var skills = Active(Read(), config);
+            var skills = Active(Read(), config).Where(s => HasNeeded(s, text)).ToList();
             var named = skills.Where(s => Hits(s.Words, text) > 0 || (s.Files.Count > 0 && NamesFile(s, text) && HasProject(s))).ToList();
             named.AddRange(skills.Except(named).Where(s => s.IsDescribed).Select(s => (Skill: s, Score: SkillDescription.Score(s.Name, s.Description, text)))
                 .Where(s => s.Score >= SkillDescription.Enough).OrderByDescending(s => s.Score).Take(MaxDescribed).Select(s => s.Skill).ToList());
@@ -328,6 +333,30 @@ namespace NexaCoder.Core.Agent
         static bool IsLatin(char c) => c is (>= 'a' and <= 'z') or (>= 'A' and <= 'Z') or (>= '0' and <= '9') or '_';
 
         static bool IsHangul(char c) => c is >= '가' and <= '힣';
+
+        /// <summary>
+        /// In a folder with workflow files and address lists, "이벤트 신호" brought rules about C# events into a window of 8K. An empty folder can become anything.
+        /// </summary>
+        bool HasNeeded(Skill skill, string text)
+        {
+            if (skill.Needs.Count == 0 || _hasNeeded.Contains(skill.Name)) return true;
+            var globs = skill.Needs.Where(n => n.IndexOf('*') >= 0).ToList();
+            if (Hits(skill.Needs.Except(globs).ToList(), text) > 0) return true;
+            int count = 0;
+            foreach (var file in _walker.EnumerateFiles(_root))
+            {
+                var name = Path.GetFileName(file);
+                if (globs.Any(g => Glob.IsMatch(g, name)))
+                {
+                    _hasNeeded.Add(skill.Name);
+                    return true;
+                }
+
+                if (++count >= MaxFiles) return true; // too many to say that there is none
+            }
+
+            return count == 0;
+        }
 
         bool HasProject(Skill skill)
         {

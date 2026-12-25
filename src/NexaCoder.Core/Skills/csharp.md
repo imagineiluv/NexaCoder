@@ -1,6 +1,7 @@
 ---
 name: csharp
 description: C# code: threads, async, culture, files, changes that can fail half-way, LINQ, interfaces, .NET Framework 4.x
+needs: *.cs, *.csproj, *.sln, C#, .cs, .NET, 클래스, 메서드, class, method
 ---
 
 ## Threads (스레드, 쓰레드, 멀티스레드, 멀티쓰레드, 동시에, 한꺼번에, 경쟁 상태, 교착, lock, thread, threads, thread-safe, concurrent, race, deadlock)
