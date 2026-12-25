@@ -22,6 +22,8 @@ namespace NexaCoder.Tools.CSharp
             @"\bunchanged|\bnot(?:hing)?\s+(?:\w+\s+){0,3}change|\broll(?:s|ed)?[- ]?back|\buntouched|\batomic|\ball[- ]or[- ]nothing|\bas (?:it was|they were|before)|\balready\s+(?:\w+\s+)?(?:reduced|changed|taken|saved)|\bpartial",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
+        static readonly Regex AddsUp = new(@"GroupBy|ToLookup|\.Sum\(|\.Aggregate\(|\.Distinct|\]\s*\+=|TryGetValue|\bgroup\s+\w+\s+by\b", RegexOptions.CultureInvariant);
+
         static readonly HashSet<string> Mutators = new(StringComparer.Ordinal)
         {
             "Add", "AddRange", "Insert", "Remove", "RemoveAt", "RemoveAll", "Clear", "Enqueue", "Dequeue", "Push", "Pop", "TryAdd", "TryRemove", "AddOrUpdate",
@@ -42,6 +44,7 @@ namespace NexaCoder.Tools.CSharp
             foreach (var method in model.SyntaxTree.GetRoot(token).DescendantNodes().OfType<MethodDeclarationSyntax>().Where(m => m.Body is not null && !known.Contains(m.ToString())))
             {
                 if (In(model, method, token) is { } found) return $"{method.Identifier.ValueText}: {found} What was changed before that stays changed. Do all checks for all items before the first change.";
+                if (EachAlone(model, method, token) is { } alone) return $"{method.Identifier.ValueText}: {alone}";
             }
 
             return null;
@@ -76,6 +79,62 @@ namespace NexaCoder.Tools.CSharp
 
             return null;
         }
+
+        /// <summary>
+        /// A check of each item against what there is of its kind, before a loop that takes them: two lines with the same product can each pass, and be too
+        /// much together. That is what the model writes when it has put the checks before the changes.
+        /// </summary>
+        static string? EachAlone(SemanticModel model, MethodDeclarationSyntax method, CancellationToken token)
+        {
+            if (AddsUp.IsMatch(method.Body!.ToString())) return null;
+            Names? names = null;
+            foreach (var compared in method.Body.DescendantNodes().OfType<BinaryExpressionSyntax>())
+            {
+                if (compared.Kind() is not (SyntaxKind.LessThanExpression or SyntaxKind.GreaterThanExpression or SyntaxKind.LessThanOrEqualExpression or SyntaxKind.GreaterThanOrEqualExpression)) continue;
+                if (Item(compared) is not { } item || (Pair(compared.Left, compared.Right, item.Name) ?? Pair(compared.Right, compared.Left, item.Name)) is not { } pair) continue;
+                foreach (var loop in method.Body.DescendantNodes().OfType<ForEachStatementSyntax>().Where(l => l.SpanStart > compared.Span.End && l.Expression.ToString() == item.Over))
+                {
+                    string key = loop.Identifier.ValueText + "." + pair.Key, amount = loop.Identifier.ValueText + "." + pair.Amount;
+                    if (!loop.Statement.DescendantNodesAndSelf().Any(n => n is ExpressionSyntax && n.ToString() is var text && text.Contains(key) && text.Contains(amount) && Changes(model, n, names ??= new Names(method), token))) continue;
+                    return $"the check in line {Line(compared)} ({Short(compared)}) looks at each of {item.Over} alone. Two of them with the same {pair.Key} can each pass and be too much together, and then the loop in line {Line(loop)} takes too much. " +
+                           $"Add up {pair.Amount} for each {pair.Key} first ({item.Over}.GroupBy(x => x.{pair.Key})), and check the sums.";
+                }
+            }
+
+            return null;
+        }
+
+        /// <summary>The variable of the loop or the lambda around a comparison, and what it goes over.</summary>
+        static (string Name, string Over)? Item(SyntaxNode node)
+        {
+            foreach (var around in node.Ancestors().TakeWhile(a => a is not MethodDeclarationSyntax))
+            {
+                if (around is ForEachStatementSyntax each) return (each.Identifier.ValueText, each.Expression.ToString());
+                if (around is SimpleLambdaExpressionSyntax { Parent: ArgumentSyntax { Parent: { Parent: InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax called } } } } lambda)
+                    return (lambda.Parameter.Identifier.ValueText, called.Expression.ToString());
+            }
+
+            return null;
+        }
+
+        /// <summary>Product and Quantity of "stock.Of(line.Product) &lt; line.Quantity"; each side may be a variable that was set just before.</summary>
+        static (string Key, string Amount)? Pair(ExpressionSyntax there, ExpressionSyntax wanted, string item)
+        {
+            if (Value(wanted) is not MemberAccessExpressionSyntax { Expression: IdentifierNameSyntax of, Name: { Identifier: { ValueText: var amount } } } || of.Identifier.ValueText != item) return null;
+            var arguments = Value(there) switch
+            {
+                InvocationExpressionSyntax call => call.ArgumentList.Arguments,
+                ElementAccessExpressionSyntax element => element.ArgumentList.Arguments,
+                _ => default,
+            };
+            var key = arguments.Select(a => a.Expression).OfType<MemberAccessExpressionSyntax>().FirstOrDefault(m => m.Expression is IdentifierNameSyntax on && on.Identifier.ValueText == item);
+            return key is null || key.Name.Identifier.ValueText == amount ? null : (key.Name.Identifier.ValueText, amount);
+        }
+
+        static ExpressionSyntax Value(ExpressionSyntax expression) =>
+            expression is IdentifierNameSyntax { Identifier: { ValueText: var name } } &&
+            expression.Ancestors().OfType<BlockSyntax>().FirstOrDefault()?.Statements.OfType<LocalDeclarationStatementSyntax>().SelectMany(s => s.Declaration.Variables).FirstOrDefault(v => v.Identifier.ValueText == name)?.Initializer is { } set
+                ? set.Value : expression;
 
         /// <summary>An assignment to something that others see, or a call of a method that makes one.</summary>
         static bool Changes(SemanticModel model, SyntaxNode node, Names names, CancellationToken token) =>
