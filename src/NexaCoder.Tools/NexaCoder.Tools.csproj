@@ -92,6 +92,7 @@
     <Compile Include="Editing\OtherFiles.cs" />
     <Compile Include="Editing\SymbolCode.cs" />
     <Compile Include="Editing\FileWriter.cs" />
+    <Compile Include="Editing\Unread.cs" />
     <Compile Include="Excel\Workbook.cs" />
     <Compile Include="Excel\WorkbookText.cs" />
     <Compile Include="Hosting\AppHost.cs" />

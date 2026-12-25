@@ -81,12 +81,12 @@ namespace NexaCoder.Tests
             repo.Write("tests/PayTests.cs", OneTest);
             var result = await new WriteTool().Run(repo.Context(), new { path = "tests/PayTests.cs", content = TwoTests });
             Assert.True(result.IsError);
-            Assert.Equal("ERROR: Nothing was written: tests/PayTests.cs is there already, and you did not read it. Read tests/PayTests.cs before modifying it. " +
-                         "Then add with edit what it does not have, all of it: Failed. Leave the rest of the file as it is.", result.Output);
+            Assert.StartsWith("ERROR: Nothing was changed: you did not read tests/PayTests.cs. This is what it has now, you need not read it:\ntests/PayTests.cs (lines 1-", result.Output);
+            Assert.EndsWith("\nAdd with edit what it does not have, all of it: Failed. Leave the rest of the file as it is.", result.Output);
             Assert.Equal(OneTest, repo.Read("tests/PayTests.cs"));
 
             repo.Write("notes.txt", "a\n");
-            Assert.EndsWith("Read notes.txt before modifying it.", (await new WriteTool().Run(repo.Context(), new { path = "notes.txt", content = "b" })).Output);
+            Assert.EndsWith("    1| a\nCompare your code with it. Keep what has to stay, correct your call where it is wrong, and send it again.", (await new WriteTool().Run(repo.Context(), new { path = "notes.txt", content = "b" })).Output);
         }
     }
 }
