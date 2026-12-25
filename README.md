@@ -839,6 +839,7 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `edit.memberAdded` | `replace_symbol`이 클래스에 없는 멤버를 가리킴. 새 코드가 그 멤버 하나뿐이면 클래스 끝에 추가함 |
 | `read.elsewhere` | `read`가 다른 파일에 있는 심볼을 찾음(예: `MainForm.Designer.cs`의 컨트롤). 그 파일에서 읽어 줌 |
 | `edit.needlessUsing` | 이미 있는 `using`이나 자기 네임스페이스의 `using`만 더하는 수정을 막음 |
+| `edit.setElsewhere` | 버그를 고치면서 속성 값을 바꾸는 줄을 고쳤는데, 같은 속성을 바꾸는 다른 곳을 아직 읽지 않아 그곳을 알려 줌(`agent.connectedCode`) |
 | `edit.fileLines` | 모델이 한 줄을 잘못 기억해 `old_string`과 `new_string`에 똑같이 적음. 그 줄은 파일에 있는 대로 두고 나머지만 고침 |
 | `edit.testKept` | 테스트를 추가하라는 요청인데 모델이 기존 테스트를 새 테스트로 덮어써서, 기존 테스트는 두고 새 테스트를 그 뒤에 넣음 |
 | `edit.sentTwice` | 모델이 새 메서드를 `old_string`과 `new_string`에 똑같이 보냈고 파일의 같은 이름 메서드는 컴파일되지 않아서, 보낸 코드로 바꿔 줌 |
@@ -890,7 +891,7 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `read.again` | 그 사이 바뀐 것이 없는데 같은 부분을 세 번 넘게 읽음. 아직 안 읽은 관련 파일을 알려 줌 |
 | `search.again` | 그 사이 바뀐 것이 없는데 같은 검색을 세 번 넘게 부름. 다시 하지 않고, 확인하지 않은 수정이 있으면 테스트를 하게 함 |
 | `calls.changeForced` | 알려 준 뒤에도 같은 곳만 돌아가며 읽어 수정 도구만 남겼는데 다른 도구를 부름. 거절하고 수정을 하게 함 |
-| `read.connected` | 읽은 C# 파일 아래에, 그 속성을 바꾸는 다른 곳과 그 이벤트를 받는 메서드를 붙임(`agent.connectedCode`) |
+| `read.connected` | 읽은 C# 파일 아래에, 그 속성을 바꾸는 다른 곳과 그 이벤트를 받는 메서드를 붙임. 버그 수정 요청이면 조건문이 쓰는 속성을 바꾸는 곳도 붙임(`agent.connectedCode`) |
 | `request.example` | 비슷한 성공 사례를 앞에 붙임(`agent.similarExample`) |
 | `picture.described` | 붙인 그림을 `llm.visionModel`의 모델이 글로 설명 |
 | `request.recipe` | 요청 앞에 작업 레시피를 붙임(`agent.recipes`) |

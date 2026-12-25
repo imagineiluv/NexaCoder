@@ -18,8 +18,14 @@ namespace NexaCoder.Tools
     public sealed class EditTool : ITool
     {
         readonly SemanticEditCheck? _semantic;
+        readonly SymbolIndex? _index;
 
-        public EditTool(SemanticEditCheck? semantic = null) => _semantic = semantic;
+        /// <param name="index">To say where else a property is set; null: it is not looked for.</param>
+        public EditTool(SemanticEditCheck? semantic = null, SymbolIndex? index = null)
+        {
+            _semantic = semantic;
+            _index = index;
+        }
 
         public string Name => "edit";
 
@@ -106,7 +112,8 @@ namespace NexaCoder.Tools
             if (kept is not null) updated = kept.Value.Text;
             if (await ElisionGuard.CheckUsesAsync(context, args, _semantic, full, file.Text, updated, oldText + "\n" + newText, cancellationToken) is { } used) return ToolResult.Error(used);
             var result = await FileWriter.ApplyChangeAsync(context, full, file, updated, detail, cancellationToken, _semantic);
-            return kept is null || result.IsError ? result : result with { Output = result.Output.TrimEnd('\n') + kept.Value.Note };
+            if (kept is not null && !result.IsError) result = result with { Output = result.Output.TrimEnd('\n') + kept.Value.Note };
+            return await ToolHelpers.WithSettersAsync(result, _index, context, full, file.Text, updated, cancellationToken);
         }
 
         static bool ChecksSyntax(ToolContext context, string full) =>
@@ -322,6 +329,7 @@ namespace NexaCoder.Tools
             if (ElisionGuard.CheckRemoval(context, args, full, text, updated, target) is { } removal) return ToolResult.Error(removal);
             if (await ElisionGuard.CheckUsesAsync(context, args, _semantic, full, text, updated, target.QualifiedName + "\n" + newCode, cancellationToken) is { } used) return ToolResult.Error(used);
             var result = await FileWriter.ApplyChangeAsync(context, full, file, updated, $"replaced {target.Kind} {target.QualifiedName}", cancellationToken, _semantic, usings);
+            result = await ToolHelpers.WithSettersAsync(result, _index, context, full, text, updated, cancellationToken);
             if (result.IsError && left.Count > 0) return ToolResult.Error(result.Output.TrimEnd('\n') + "\n[note] " + note);
             if (note is null || result.IsError) return result;
             context.Stats.Count(AgentStats.EditUnwrapped);
@@ -389,7 +397,7 @@ namespace NexaCoder.Tools
                 .Add(new FindSymbolTool(index))
                 .Add(new FindReferencesTool(workspace))
                 .Add(new CompareProjectsTool())
-                .Add(new EditTool(check))
+                .Add(new EditTool(check, index))
                 .Add(new ReplaceSymbolTool(check, index))
                 .Add(new WriteTool(check))
                 .Add(new RenameSymbolTool(workspace))
