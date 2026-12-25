@@ -72,6 +72,7 @@
     <Compile Include="CSharp\RequestFolders.cs" />
     <Compile Include="CSharp\RequestLocator.cs" />
     <Compile Include="CSharp\RequestMap.cs" />
+    <Compile Include="CSharp\ScopeHints.cs" />
     <Compile Include="CSharp\SemanticEditCheck.cs" />
     <Compile Include="CSharp\SemanticWorkspace.cs" />
     <Compile Include="CSharp\SymbolIndex.cs" />

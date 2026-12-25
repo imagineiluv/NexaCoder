@@ -312,7 +312,7 @@ namespace NexaCoder.Tools.CSharp
                 sb.Append($"  line {line + 1}: {d.Id} {d.GetMessage()}\n");
                 var code = lines[line].ToString().Trim();
                 sb.Append("    > ").Append(code.Length > 160 ? code.Substring(0, 160) + "..." : code).Append('\n');
-                if ((d.Id == "CS0101" ? DeclaredTwice(model, d, root, token) : WhoSets.Explains(d) ? WhoSets.Hint(snapshot, model, NodeAt(model, d, token), token) : Suggestion(model, d, listed, token)) is { } hint && listed.Add(hint)) sb.Append("    ").Append(hint).Append('\n');
+                if ((d.Id == "CS0101" ? DeclaredTwice(model, d, root, token) : WhoSets.Explains(d) ? WhoSets.Hint(snapshot, model, NodeAt(model, d, token), token) : Suggestion(model, d, root, listed, token)) is { } hint && listed.Add(hint)) sb.Append("    ").Append(hint).Append('\n');
             }
 
             if (added.Count > MaxShown) sb.Append($"  ... and {added.Count - MaxShown} more\n");
@@ -429,7 +429,7 @@ namespace NexaCoder.Tools.CSharp
             return $"{symbol.Name} is also declared in {display}, lines {span.StartLinePosition.Line + 1}-{span.EndLinePosition.Line + 1}. If it was moved here, {MovedTypes.HowToDelete(symbol.Name, display)}. If they are two different types, rename the new one.";
         }
 
-        static string? Suggestion(SemanticModel model, Diagnostic d, ISet<string> listed, CancellationToken token)
+        static string? Suggestion(SemanticModel model, Diagnostic d, string root, ISet<string> listed, CancellationToken token)
         {
             var node = NodeAt(model, d, token);
             if (MissingUsings.CanCause(d) && MissingUsings.Candidates((CSharpCompilation)model.Compilation, node, d, token) is { Count: > 0 } spaces)
@@ -437,7 +437,7 @@ namespace NexaCoder.Tools.CSharp
                 return $"{(d.Id is "CS1061" or "CS1935" ? "An extension method" : "A type")} of that name is in {string.Join(", ", spaces.Take(5))}: add the using directive you mean.";
             }
 
-            if (!IsMissingMember(d)) return null;
+            if (!IsMissingMember(d)) return ScopeHints.Hint(model, d, node, root, token);
             var name = node switch
             {
                 MemberAccessExpressionSyntax m => m.Name.Identifier.ValueText,

@@ -36,15 +36,17 @@ namespace NexaCoder.Tools.CSharp
             if (property.SetMethod is null && body is not null) return $"{property.Name} is worked out from other values ({OneLine(body.ToString(), 100)}): give it those, not {property.Name} itself.";
 
             var ways = new List<string>();
+            bool isSet = declaration.Initializer is not null;
             foreach (var hit in ReferenceFinder.Find(snapshot, new ISymbol[] { property }, MaxHits).References.Where(h => h.Kind is "write" or "read/write" && !h.Candidate))
             {
                 token.ThrowIfCancellationRequested();
+                isSet |= !(PathUtil.Comparer.Equals(hit.File, model.SyntaxTree.FilePath) && hit.Line == node.GetLocation().GetLineSpan().StartLinePosition.Line + 1);
                 if (Tree(hit.File) is not { } tree || hit.Line > tree.GetText(token).Lines.Count) continue;
                 var at = tree.GetRoot(token).FindToken(tree.GetText(token).Lines[hit.Line - 1].Start + Math.Max(0, hit.Column - 1)).Parent;
                 foreach (var way in Ways(at?.FirstAncestorOrSelf<BaseMethodDeclarationSyntax>(), property.SetMethod is null, 0)) if (!ways.Contains(way)) ways.Add(way);
             }
 
-            if (ways.Count == 0) return null;
+            if (ways.Count == 0) return property.SetMethod is null && !isSet && declaration.Parent is TypeDeclarationSyntax owner ? ByConstructor(type, owner, property) : null;
             var who = property.SetMethod?.DeclaredAccessibility switch
             {
                 null => $"{property.Name} has no setter",
@@ -55,6 +57,28 @@ namespace NexaCoder.Tools.CSharp
             return $"{who}. Its value comes from: {string.Join("; ", ways.Take(MaxShown))}. Remove the assignment and use {(Math.Min(ways.Count, MaxShown) == 1 ? "that" : "one of them")}.";
 
             SyntaxTree? Tree(string file) => snapshot.ProjectsContaining(file).Select(snapshot.Compile).SelectMany(c => c.SyntaxTrees).FirstOrDefault(t => PathUtil.Comparer.Equals(t.FilePath, file));
+        }
+
+        /// <summary>
+        /// Read-only properties that nothing sets yet, as in a class the model has just written: it needs a constructor. An 8B model kept "new ProductSales { Product = ... }"
+        /// and gave up the properties of the request instead.
+        /// </summary>
+        static string ByConstructor(INamedTypeSymbol type, TypeDeclarationSyntax owner, IPropertySymbol property)
+        {
+            if (owner.Members.OfType<ConstructorDeclarationSyntax>().Any(c => !c.Modifiers.Any(m => m.IsKind(SyntaxKind.StaticKeyword))))
+                return $"{property.Name} has no setter, and no constructor of {type.Name} sets it: add a parameter for it to the constructor, and give the value there.";
+            var set = owner.Members.OfType<PropertyDeclarationSyntax>().Where(p => p.Initializer is null && p.ExpressionBody is null && !p.Modifiers.Any(m => m.IsKind(SyntaxKind.StaticKeyword)) &&
+                p.AccessorList?.Accessors is { Count: 1 } only && only[0].IsKind(SyntaxKind.GetAccessorDeclaration) && only[0].Body is null && only[0].ExpressionBody is null).ToList();
+            var parameters = string.Join(", ", set.Select(p => OneLine(p.Type.ToString(), 60) + " " + Parameter(p.Identifier.ValueText)));
+            var body = string.Join(" ", set.Select(p => $"{p.Identifier.ValueText} = {Parameter(p.Identifier.ValueText)};"));
+            return $"{property.Name} has no setter, and {type.Name} has no constructor that sets it. Keep the properties as they are and add one: public {type.Name}({parameters}) {{ {body} }}. " +
+                   $"Then call new {type.Name}(...) here with the values instead of the braces.";
+        }
+
+        static string Parameter(string property)
+        {
+            var name = char.ToLowerInvariant(property[0]) + property.Substring(1);
+            return SyntaxFacts.GetKeywordKind(name) == SyntaxKind.None ? name : "@" + name;
         }
 
         /// <summary>The public member a caller uses to get to this one: itself, or the ones of its type that call it.</summary>
