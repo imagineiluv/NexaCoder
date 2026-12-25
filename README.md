@@ -851,6 +851,7 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `edit.shownFirst` | 읽지 않은(또는 읽은 뒤 바뀐) 파일을 고치려 해서 거절하고, 그 답에 파일 내용을 함께 보여 줌. 따로 읽는 한 단계가 줄어듦 |
 | `edit.stillErrors` | 새 오류는 없지만 앞선 수정이 만든 컴파일 오류가 그 파일에 아직 남아 있음. 남은 오류를 다시 보여 줌 |
 | `build.hint` | 실패한 빌드의 오류에 고칠 방법을 붙임(값을 반환하지 않는 길이 어디인지 등) |
+| `command.build` | 예전 형식 프로젝트를 `run_command`의 `dotnet build`나 `msbuild`로 빌드하다 실패해서, `build` 도구를 쓰라고 알려 줌 |
 | `edit.newInterface` | 새로 만든 인터페이스(`IInventory`)의 멤버가 그 이름의 클래스(`Inventory`)와 다르게 생김. 다른 멤버와 맞는 선언을 알려 줌 |
 | `edit.cultureLeft` | 클래스를 PC의 언어 설정과 관계없게(`CultureInfo.InvariantCulture`) 고치는 중인데, 숫자나 날짜를 아직 언어 설정대로 읽거나 쓰는 줄이 같은 클래스에 남아 있음 |
 | `edit.castBack`, `review.castBack` | 인터페이스로 받은 값을 원래 클래스로 다시 형 변환함(`_inventory = inventory as Inventory`, 다른 구현을 넣으면 null): 필드의 형식도 인터페이스로 바꾸라고 알림 |

@@ -129,6 +129,9 @@ namespace NexaCoder.Core.Tools
         /// <summary>A failed build came with what to do about one of its errors.</summary>
         public const string BuildHint = "build.hint";
 
+        /// <summary>A command that built the program failed, and the build tool would do it in another way.</summary>
+        public const string CommandBuild = "command.build";
+
         /// <summary>A new interface has members that the class it is named after has in another form.</summary>
         public const string EditNewInterface = "edit.newInterface";
 

@@ -28,6 +28,9 @@ namespace NexaCoder.Core.Build
         /// <summary>A project that starts with &lt;Project Sdk="..."&gt; (built by dotnet or MSBuild 15+).</summary>
         public bool IsSdkStyle { get; private set; }
 
+        /// <summary>A classic WPF project: only the MSBuild of Visual Studio compiles its XAML.</summary>
+        public bool IsClassicWpf => !IsSdkStyle && _document?.Root?.Descendants().Any(e => e.Name.LocalName is "ApplicationDefinition" or "Page") == true;
+
         public bool IsTestProject { get; private set; }
         public string AssemblyName { get; private set; } = "";
         public string? TargetFramework { get; private set; }

@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using NexaCoder.Core.Build;
@@ -220,7 +221,37 @@ namespace NexaCoder.Tools
                 : $"Exit code {result.ExitCode}").Append(' ')
               .Append('(').Append(result.Duration.TotalSeconds.ToString("0.0", CultureInfo.InvariantCulture)).Append("s).\n");
             AppendOutput(sb, result.Lines, Math.Max(2000, context.Limits.ToolOutputMaxChars - 500));
+            if (result.ExitCode != 0 && !result.TimedOut && BuildNote(command, result.Lines, context) is { } note)
+            {
+                context.Stats.Count(AgentStats.CommandBuild);
+                sb.Append("\n\n").Append(note);
+            }
+
             return new ToolResult(sb.ToString().TrimEnd(), result.TimedOut || result.ExitCode != 0);
+        }
+
+        static readonly Regex Builds = new(@"\bdotnet(?:\.exe)?""?\s+(?<what>build|msbuild|test|run)\b|\bmsbuild(?:\.exe)?\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+        static readonly Regex NoXaml = new(@"\bCS5001\b|\bInitializeComponent\b", RegexOptions.CultureInvariant);
+
+        /// <summary>
+        /// An 8B model built a classic WPF project with "dotnet build". That does not compile the XAML, so it reports errors in code that is right, and the model
+        /// changed App.xaml.cs until the real build failed too.
+        /// </summary>
+        static string? BuildNote(string command, IReadOnlyList<string> output, ToolContext context)
+        {
+            if (Builds.Match(command) is not { Success: true } match || context.Config.Build.BuildCommand is { Length: > 0 }) return null;
+            var path = BuildTarget.Find(context.Root, null, context.Config.Build.Target, context.Walker, out _);
+            var projects = path is null
+                ? context.Walker.EnumerateFiles(context.Root).Take(20000).Where(BuildTarget.IsProjectFile).Select(ProjectFile.Inspect).ToList()
+                : BuildTarget.Load(path).Projects;
+            if (projects.Count == 0 || projects.All(p => p.IsSdkStyle)) return null;
+
+            bool test = match.Groups["what"].Value.Equals("test", StringComparison.OrdinalIgnoreCase);
+            var why = match.Groups["what"].Success && projects.FirstOrDefault(p => p.IsClassicWpf) is { } wpf && output.Any(l => NoXaml.IsMatch(l))
+                ? $" The errors about InitializeComponent and Main come from this command, not from the code: dotnet does not compile the XAML of {context.Display(wpf.FullPath)}. Do not change the code for them."
+                : "";
+            return $"[note] This repository has classic projects.{why} Call the {(test ? "test" : "build")} tool instead of a command: it finds the right MSBuild and the solution by itself.";
         }
 
         /// <summary>Keeps the start and, above all, the end of long output (errors and summaries come last).</summary>
