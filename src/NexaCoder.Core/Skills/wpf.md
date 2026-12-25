@@ -27,13 +27,13 @@ projects: PresentationFramework, <UseWPF>true
 - Controls and an ObservableCollection on the screen are changed on the UI thread only: await Task.Run(...) for the slow part and change them after the await, or Dispatcher.BeginInvoke from an event of another thread.
 - Turn the command off while the work runs, and on again in finally.
 
-## Layout (크기, 배치, 높이, 너비, 스크롤, 잘려, 밀려, 넘치, 간격, 여백, 레이아웃, layout, resize, scroll, margin, size)
+## Layout (크기, 배치, 정렬, 맞춰, 맞추, 높이, 너비, 스크롤, 잘려, 밀려, 넘치, 간격, 여백, 레이아웃, layout, resize, scroll, margin, size)
 - A StackPanel gives its children all the height they ask for: a list in it does not scroll and pushes what follows out of the window. Use a Grid with RowDefinition Height="*" for the list and "Auto" for the rest.
 - Set Grid.Row on every child, and number the rows below again after inserting one.
 - ListView and DataGrid scroll by themselves: no ScrollViewer around them.
 - Margin and alignment instead of fixed sizes; MinWidth and MinHeight on the window.
 
-## Styles and resources (스타일, 색, 색상, 배경색, 글자색, 테마, 모양, 리소스, 브러시, style, styles, theme, resource, brush, color, StaticResource)
+## Styles and resources (스타일, 똑같이, 제각각, 색, 색상, 배경색, 글자색, 테마, 모양, 리소스, 브러시, style, styles, theme, resource, brush, color, StaticResource)
 - A value on the element itself (Width="80") wins over its style and over triggers: remove it from the element, and put the default into a Setter of the style.
 - A StaticResource has to be defined before it is used: earlier in the same file, or in a dictionary that App.xaml merges. A dictionary that uses the keys of another is merged after it.
 - A Style without x:Key applies to every control of its TargetType. BasedOn keeps what an existing style sets.

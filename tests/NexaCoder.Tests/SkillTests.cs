@@ -56,6 +56,9 @@ namespace NexaCoder.Tests
         [InlineData("WPF 창의 목표를 바꿔 주세요. 검색은 그대로 두세요", "wpf (Search and filter)")] // not "표를" and "색"
         [InlineData("Add the threading note to latest", null)] // not "thread" and "test"
         [InlineData("Rename Total to Sum", null)]
+        [InlineData("멀티스레드에서 써도 안전하게 바꿔 주세요", "csharp (Threads)")]
+        [InlineData("독일 PC에서 1.5가 15로 읽힙니다. 고쳐 주세요", "csharp (Numbers, dates and culture)")]
+        [InlineData("WPF 창의 버튼 간격을 맞춰 주세요", "wpf (Layout, Commands and buttons)")] // no word of a change, but no question either
         [InlineData("WPF 창의 높이는 어디서 정해지나요?", null)] // no change is asked for
         [InlineData("스레드 문제가 있나요? 코드는 고치지 마세요", null)]
         public void The_parts_that_fit_the_request_are_given(string request, string? from)
@@ -76,6 +79,52 @@ namespace NexaCoder.Tests
             Assert.Equal(new[] { "wpf (Layout)" }, For(repo, Request)!.From);
             repo.Write("Forms/Forms.csproj", Forms);
             Assert.Null(For(repo, Request)); // could be either: the first file tells
+        }
+
+        [Fact]
+        public void What_fits_best_comes_first()
+        {
+            using var repo = new TempRepo();
+            repo.Write("A/A.csproj", Wpf);
+            Assert.Equal("csharp (Collections and LINQ)", For(repo, "고객별로 묶어서 합계를 구하는 메서드를 추가해 주세요")!.From[0]);
+        }
+
+        [Fact]
+        public void The_name_of_a_window_tells_its_kind()
+        {
+            using var repo = new TempRepo();
+            repo.Write("A/A.csproj", Wpf);
+            repo.Write("A/MainWindow.xaml", "<Window />");
+            repo.Write("A/Both.xaml", "<Window />");
+            repo.Write("B/B.csproj", Forms);
+            repo.Write("B/MainForm.cs", "");
+            repo.Write("B/MainForm.Designer.cs", "");
+            repo.Write("B/Both.Designer.cs", "");
+            Assert.Equal("winforms (Layout)", For(repo, "MainForm의 크기를 바꿔 주세요")!.From.Single());
+            Assert.Equal("wpf (Layout)", For(repo, "MainWindow의 크기를 바꿔 주세요")!.From.Single());
+            Assert.Null(For(repo, "Both의 크기를 바꿔 주세요"));
+        }
+
+        const string Pdf = "---\nname: report-pdf\ndescription: 보고서를 PDF로 내보낼 때 사용합니다. Use when exporting reports or invoices.\n---\nMargins are 20 mm.\n";
+        const string Tables = "---\nname: db-migration\ndescription: Use this skill when the user changes a database table, adds a column or writes a migration script.\n---\nScripts have numbers.\n";
+
+        [Theory]
+        [InlineData("보고서를 PDF로 내보내는 기능을 추가해 주세요", "report-pdf")]
+        [InlineData("청구서를 pdf 파일로 저장하게 해 주세요", "report-pdf")]
+        [InlineData("월말 보고서를 내보내는 버튼이 필요해요. 추가해 주세요", "report-pdf")]
+        [InlineData("Add a method that exports the invoices", "report-pdf")]
+        [InlineData("Add a column to the orders table", "db-migration")]
+        [InlineData("db-migration 스킬로 열을 추가해 주세요", "db-migration")]
+        [InlineData("Add a new class to the project and use it", null)] // every request has these words
+        [InlineData("Add a column for the total", null)] // one word is not enough
+        [InlineData("보고서 이름을 바꿔 주세요", null)]
+        [InlineData("주문 취소 기능을 추가해 주세요", null)]
+        public void A_skill_of_another_agent_is_found_by_its_description(string request, string? name)
+        {
+            using var repo = new TempRepo();
+            repo.Write(".agents/skills/report-pdf/SKILL.md", Pdf);
+            repo.Write(".agents/skills/db-migration/SKILL.md", Tables);
+            Assert.Equal(name, For(repo, request)?.From.FirstOrDefault(f => f is "report-pdf" or "db-migration"));
         }
 
         [Fact]

@@ -26,7 +26,7 @@ projects: System.Windows.Forms, <UseWindowsForms>true
 - CurrentRow is null in an empty grid. Keep the object of a row in its Tag or DataBoundItem instead of reading it back from the cell texts.
 - With a DataSource use BindingList<T>: a List<T> does not report changes.
 
-## Layout (크기, 배치, 키우, 키워, 커지, 늘리, 붙어, 왼쪽, 오른쪽, 아래, 레이아웃, layout, resize, anchor, dock, size)
+## Layout (크기, 배치, 맞춰, 맞추, 키우, 키워, 커지, 늘리, 붙어, 왼쪽, 오른쪽, 아래, 레이아웃, layout, resize, anchor, dock, size)
 - Anchor names the edges a control keeps its distance to: all four for the list that grows, Bottom and Right for buttons at the lower right, Bottom and Left for text at the lower left. Without it: Top and Left.
 - The distances are those of the designer file: Location and Size have to fit into ClientSize there.
 - With Dock the control added last is docked first; the one with Fill is added to Controls first.
