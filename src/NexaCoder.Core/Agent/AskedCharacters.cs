@@ -77,7 +77,8 @@ namespace NexaCoder.Core.Agent
             return null;
         }
 
-        static List<(string Name, string Text, string Before)> Code(IEnumerable<ChangedFile> files, Func<string, string> display)
+        /// <summary>The changed C# files that are no tests: the name, the code without its comments (the lines stay), and the code before the change.</summary>
+        internal static List<(string Name, string Text, string Before)> Code(IEnumerable<ChangedFile> files, Func<string, string> display)
         {
             var code = new List<(string, string, string)>();
             foreach (var file in files.Where(f => f.Exists && f.Target.EndsWith(".cs", StringComparison.OrdinalIgnoreCase) && !BugReproduction.IsTestFile(display(f.Target))))
@@ -98,6 +99,6 @@ namespace NexaCoder.Core.Agent
         /// <summary>A string or a character, or a comment: a // inside a string begins none.</summary>
         static readonly Regex StringOrComment = new(@"(?<text>[@$]{0,2}@[@$]?""(?:[^""]|"""")*""|""(?:\\.|[^""\\\n])*""|'(?:\\.|[^'\\\n])+')|//[^\n]*|/\*.*?\*/", RegexOptions.CultureInvariant | RegexOptions.Singleline);
 
-        static string WithoutComments(string text) => StringOrComment.Replace(text, m => m.Groups["text"].Value);
+        static string WithoutComments(string text) => StringOrComment.Replace(text, m => m.Groups["text"].Success ? m.Value : new string('\n', m.Value.Count(c => c == '\n')));
     }
 }

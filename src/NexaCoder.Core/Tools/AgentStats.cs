@@ -264,6 +264,9 @@ namespace NexaCoder.Core.Tools
         /// <summary>The request speaks of a character, such as a double quote, and no string of the changed code has it.</summary>
         public const string ReviewNoCharacter = "review.noCharacter";
 
+        /// <summary>Changed code checks a text before its spaces are off, counts parts after the empty ones were dropped, or keeps spaces that do not count.</summary>
+        public const string ReviewTextParts = "review.textParts";
+
         /// <summary>A number for a file gets a fixed number of decimals that the request does not give.</summary>
         public const string ReviewRounding = "review.rounding";
 

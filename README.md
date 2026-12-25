@@ -902,6 +902,7 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `review.notMoved` | 옮기라는 요청인데 옮긴 형식이 원래 파일에도 남아 있다고 짚어 줌 |
 | `server.silent` | 서버가 답하지 않았거나 답이 중간에 끊겨 다시 물음 |
 | `review.noCharacter` | "큰따옴표로 감싸고"처럼 글자를 말하는 요청인데 바뀐 코드의 문자열에 그 글자가 없다고 짚어 줌 |
+| `review.textParts` | 줄을 나눠 읽는 코드의 실수를 짚어 줌: 공백을 떼기 전에 `StartsWith`나 빈 줄을 검사함, `RemoveEmptyEntries`로 빈 칸을 버린 뒤 칸 수를 셈, 공백을 무시하라는데 칸을 그대로 씀 |
 | `review.rounding` | 파일로 내보내는 수를 `F2`처럼 정해진 자릿수로 적었는데 요청에는 자릿수가 없다고 짚어 줌 |
 | `review.commentedOut` | 지우지 않고 주석으로 바꿔 둔 코드가 있다고 짚어 줌 |
 | `review.weakened` | 요청하지 않았는데 테스트를 끄거나 지웠다고, 또는 경고를 숨겼다고 짚어 줌 |
