@@ -103,6 +103,11 @@ namespace NexaCoder.Core.Agent
 
             public double Like(Place other) =>
                 PathUtil.Comparer.Equals(Path, other.Path) ? (double)Lines.Count(other.Lines.Contains) / Lines.Union(other.Lines).Count() : 0;
+
+            /// <summary>
+            /// The same lines, or the next ones: a check before the loop and a change in its first line are two ways to change one place, with at most a brace between them.
+            /// </summary>
+            public bool IsNear(Place other) => Like(other) >= SamePlace || PathUtil.Comparer.Equals(Path, other.Path) && Lines.Any(l => other.Lines.Any(o => Math.Abs(l - o) <= 2));
         }
 
         /// <summary>The answer to go on with: the given one, unless more of the others want to change another place.</summary>
@@ -142,6 +147,9 @@ namespace NexaCoder.Core.Agent
             if (chosen.Where is { } place) observer.OnNotice($"{agree} of {answers.Count} answers change {Name(place)}{(others.Count == 0 ? "" : "; others " + string.Join(", ", others))}.");
 
             // Answers without a vote (a test first, one more read, code that does not compile) speak for no other place.
+            // Whether the model guesses is another question than which answer is the best: here the line next to it is no other place.
+            others = answers.Where(a => a.Where is not null && chosen.Where is not null && !a.Where.IsNear(chosen.Where)).Select(a => Name(a.Where!)).Distinct().ToList();
+            if (chosen.Where is not null) agree = answers.Count(a => a.Where is not null && a.Where.IsNear(chosen.Where));
             bool split = others.Count > 0 ? agree * 2 <= answers.Count : agree < 2;
             if (Open && time && split)
             {
