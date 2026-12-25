@@ -244,6 +244,8 @@ namespace NexaCoder.Tools.Editing
 
             var usings = (IReadOnlyList<string>)Array.Empty<string>();
             if (errors.Count == 0 && AddsUsings(context, fullPath, semantic)) (content, usings) = await semantic!.AddUsingsAsync(context.Root, context.Walker, fullPath, null, content, cancellationToken);
+            var controls = (IReadOnlyList<string>)Array.Empty<string>();
+            if (errors.Count == 0) (content, controls) = await WithControlsAsync(context, fullPath, content, semantic, cancellationToken);
             var lines = TextFile.SplitLines(content);
             var preview = new StringBuilder($"new file {display} ({lines.Count} lines)\n");
             foreach (var line in lines.Take(60)) preview.Append('+').Append(line).Append('\n');
@@ -260,6 +262,7 @@ namespace NexaCoder.Tools.Editing
             var sb = new StringBuilder($"Created {display} ({lines.Count} lines).");
             await AddToProjectAsync(sb, context, fullPath, cancellationToken);
             AppendNamespace(sb, context, space);
+            AppendControls(sb, context, controls);
             AppendUsings(sb, context, usings);
             AppendBraces(sb, context, braces);
             AppendSyntaxWarning(sb, errors, SyntaxChecker.Language(fullPath));
@@ -327,6 +330,18 @@ namespace NexaCoder.Tools.Editing
             if (usings.Count == 0) return;
             context.Stats.Count(AgentStats.EditUsingAdded, usings.Count);
             sb.Append("\nNexaCoder also added what was missing at the top: ").Append(string.Join(" ", usings.Select(u => $"using {u};")));
+        }
+
+        /// <summary>The text of a window with the fields of its controls.</summary>
+        internal static async Task<(string Text, IReadOnlyList<string> Names)> WithControlsAsync(ToolContext context, string fullPath, string content, SemanticEditCheck? semantic, CancellationToken cancellationToken) =>
+            AddsUsings(context, fullPath, semantic) && DesignerGaps.MayHave(content)
+                ? await semantic!.DeclareControlsAsync(context.Root, context.Walker, fullPath, content, cancellationToken) : (content, Array.Empty<string>());
+
+        internal static void AppendControls(StringBuilder sb, ToolContext context, IReadOnlyList<string> names)
+        {
+            if (names.Count == 0) return;
+            context.Stats.Count(AgentStats.EditControlsDeclared);
+            sb.Append($"\nNexaCoder also declared the fields that were missing at the end of the class: {string.Join(", ", names)}. Do not declare them again.");
         }
 
         internal static void AppendNamespace(StringBuilder sb, ToolContext context, string? name)

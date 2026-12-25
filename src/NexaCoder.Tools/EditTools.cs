@@ -180,14 +180,17 @@ namespace NexaCoder.Tools
             if (original.Text.EndsWith('\n') && !content.EndsWith('\n')) content += "\n";
             string? space = null;
             if (context.Config.Agent.AutoUsing && SyntaxChecker.IsCSharp(full) && FolderNamespace.Keep(original.Text, content) is { } put) (content, space) = put;
+            IReadOnlyList<string> controls;
+            (content, controls) = await FileWriter.WithControlsAsync(context, full, content, _semantic, cancellationToken);
             if (ElisionGuard.CheckMarkers(context, full, original.Text, content) is { } elided) return ToolResult.Error(elided);
             if (ElisionGuard.CheckRemoval(context, args, full, original.Text, content) is { } removal) return ToolResult.Error(removal);
             if (await ElisionGuard.CheckUsesAsync(context, args, _semantic, full, original.Text, content, content, cancellationToken) is { } used) return ToolResult.Error(used);
             var result = await FileWriter.ApplyChangeAsync(context, full, original, content, "whole file", cancellationToken, _semantic);
-            if (space is not null && !result.IsError)
+            if ((space is not null || controls.Count > 0) && !result.IsError)
             {
                 var told = new StringBuilder(result.Output.TrimEnd('\n'));
                 FileWriter.AppendNamespace(told, context, space);
+                FileWriter.AppendControls(told, context, controls);
                 result = result with { Output = told.ToString() };
             }
 

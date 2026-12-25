@@ -906,6 +906,7 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `request.skill`, `file.skill` | 요청 앞에, 또는 모델이 연 파일 아래에 개발 스킬을 붙임(`agent.skills`) |
 | `request.compared` | 요청이 비교하는 두 프로젝트를 NexaCoder가 미리 비교해 모델에게 줌 |
 | `answer.missingClaim` | 있는 것을 없다고 한 답을 모델에게 돌려보냄 (`agent.checkMissing`) |
+| `edit.controlsDeclared` | 윈폼 디자이너 파일을 통째로 쓰면서 `InitializeComponent`에서 만들기만 하고 선언하지 않은 컨트롤의 필드를 클래스 끝에 넣음(`agent.autoUsing`) |
 | `edit.namespace` | 네임스페이스 없이 쓴 새 `.cs` 파일을 같은 폴더의 파일들이 쓰는 네임스페이스에 넣음. `X.Designer.cs`처럼 나뉜 클래스는 다른 쪽 파일의 네임스페이스를 따름(`agent.autoUsing`) |
 | `edit.braces` | 새 내용이 파일 맨 끝의 `}`만 빠졌거나 남아서, 거절하지 않고 맞춰서 저장함. 들여쓰기로 보아 중간의 `}`가 빠졌으면 고치지 않고 그 자리를 알려 줌 |
 | `edit.designer`, `build.designer`, `review.designer` | 윈폼 디자이너 파일에서 선언만 하고 만들지 않은 컨트롤, 창에 넣지 않은 컨트롤, 연결하지 않은 이벤트 메서드를 넣을 줄과 함께, 다른 컨트롤을 덮는 컨트롤을 빈자리와 함께 알려 줌 |

@@ -69,7 +69,14 @@ namespace NexaCoder.Tools.CSharp
         /// The new text of a file that is about to be written, with the using directives it lacks: those of types that only one
         /// namespace has, and that make no new error. Never throws; when it cannot tell, the text stays as it is.
         /// </summary>
-        public async Task<(string Text, IReadOnlyList<string> Added)> AddUsingsAsync(string root, FileWalker walker, string file, string? before, string updated, CancellationToken cancellationToken)
+        public Task<(string Text, IReadOnlyList<string> Added)> AddUsingsAsync(string root, FileWalker walker, string file, string? before, string updated, CancellationToken cancellationToken) =>
+            CompletedAsync(root, walker, snapshot => AddUsings(snapshot, file, before, updated), updated, cancellationToken);
+
+        /// <summary>The text of a window that is about to be written as a whole, with the fields of the controls that it makes and does not declare (see ControlFields). Never throws.</summary>
+        public Task<(string Text, IReadOnlyList<string> Added)> DeclareControlsAsync(string root, FileWalker walker, string file, string updated, CancellationToken cancellationToken) =>
+            CompletedAsync(root, walker, snapshot => DeclareControls(snapshot, file, updated), updated, cancellationToken);
+
+        async Task<(string Text, IReadOnlyList<string> Added)> CompletedAsync(string root, FileWalker walker, Func<SemanticWorkspace.Snapshot, (string, IReadOnlyList<string>)> complete, string updated, CancellationToken cancellationToken)
         {
             var none = (updated, (IReadOnlyList<string>)Array.Empty<string>());
             if (_slowRuns >= MaxSlowRuns) return none;
@@ -77,7 +84,7 @@ namespace NexaCoder.Tools.CSharp
             limit.CancelAfter(TimeLimit);
             try
             {
-                return await _workspace.UseAsync(root, walker, snapshot => AddUsings(snapshot, file, before, updated), limit.Token).ConfigureAwait(false);
+                return await _workspace.UseAsync(root, walker, complete, limit.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
@@ -367,20 +374,33 @@ namespace NexaCoder.Tools.CSharp
             return found;
         }
 
+        /// <summary>The project of a file without that file, for a new text of it.</summary>
+        static (CSharpCompilation Compilation, CSharpParseOptions Options)? Without(SemanticWorkspace.Snapshot snapshot, string file)
+        {
+            // A new file is in no project yet: the nearest one above it.
+            var project = snapshot.ProjectsContaining(file).FirstOrDefault()
+                ?? snapshot.Projects.Where(p => PathUtil.IsUnder(p.Directory, file)).OrderByDescending(p => p.Directory.Length).FirstOrDefault();
+            if (project is null || !IsComplete(snapshot, project)) return null;
+            var compilation = snapshot.Compile(project);
+            if (compilation.SyntaxTrees.FirstOrDefault() is not { } sample) return null;
+            var options = (CSharpParseOptions)sample.Options;
+            return (compilation.SyntaxTrees.FirstOrDefault(t => PathUtil.Comparer.Equals(t.FilePath, file)) is { } old ? compilation.RemoveSyntaxTrees(old) : compilation, options);
+        }
+
+        static (string, IReadOnlyList<string>) DeclareControls(SemanticWorkspace.Snapshot snapshot, string file, string updated)
+        {
+            if (Without(snapshot, file) is not { } rest) return (updated, Array.Empty<string>());
+            var tree = CSharpSyntaxTree.ParseText(SourceText.From(updated), rest.Options, file, snapshot.CancellationToken);
+            return ControlFields.Declare(rest.Compilation.AddSyntaxTrees(tree).GetSemanticModel(tree), updated, snapshot.CancellationToken);
+        }
+
         static (string, IReadOnlyList<string>) AddUsings(SemanticWorkspace.Snapshot snapshot, string file, string? before, string updated)
         {
             const int MaxAdded = 5;
             var added = new List<string>();
             var token = snapshot.CancellationToken;
-
-            // A new file is in no project yet: the nearest one above it.
-            var project = snapshot.ProjectsContaining(file).FirstOrDefault()
-                ?? snapshot.Projects.Where(p => PathUtil.IsUnder(p.Directory, file)).OrderByDescending(p => p.Directory.Length).FirstOrDefault();
-            if (project is null || !IsComplete(snapshot, project)) return (updated, added);
-            var compilation = snapshot.Compile(project);
-            if (compilation.SyntaxTrees.FirstOrDefault() is not { } sample) return (updated, added);
-            var options = (CSharpParseOptions)sample.Options;
-            if (compilation.SyntaxTrees.FirstOrDefault(t => PathUtil.Comparer.Equals(t.FilePath, file)) is { } old) compilation = compilation.RemoveSyntaxTrees(old);
+            if (Without(snapshot, file) is not { } rest) return (updated, added);
+            var (compilation, options) = rest;
 
             List<Diagnostic> ErrorsOf(string text, out SyntaxTree tree, out CSharpCompilation with)
             {
