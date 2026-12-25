@@ -28,9 +28,11 @@ namespace NexaCoder.Tools.CSharp
                 if (types.Count != 1) continue;
                 var other = made.GetMembers().Where(IsMember).Select(m => (Member: m, Has: Same(types[0], m))).Where(m => m.Has.Count > 0 && !m.Has.Any(h => Fits(h, m.Member))).ToList();
                 if (other.Count == 0) continue;
-                return $"{types[0].Name} has these members in another form than {made.Name}:\n" +
-                       string.Join("\n", other.Take(MaxShown).Select(m => $"  {string.Join(" and ", m.Has.Select(Declare))} {made.Name} has: {Declare(m.Member)}")) +
-                       $"\nIf {types[0].Name} is to implement {made.Name}, correct {made.Name} now, and leave the members of {types[0].Name} as they are: other code uses them.";
+                return $"{types[0].Name} has these members in another form than {made.Name}. If {types[0].Name} is to implement {made.Name}, change them in {made.Name} now:\n" +
+                       string.Join("\n", other.Take(MaxShown).Select(m => $"  line {Line(m.Member)}: {Declare(m.Member)} has to be {string.Join(" or ", m.Has.Select(Declare))}")) +
+                       $"\nLeave the members of {types[0].Name} as they are: other code uses them.";
+
+                static int Line(ISymbol member) => member.Locations[0].GetLineSpan().StartLinePosition.Line + 1;
             }
 
             return null;

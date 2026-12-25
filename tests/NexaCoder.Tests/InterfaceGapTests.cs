@@ -50,18 +50,31 @@ namespace Shop
         }
 
         [Theory]
-        [InlineData("void Add(string product);", "  void Add(string product, int quantity); IStock has: void Add(string product);")]
-        [InlineData("long Count { get; }", "  int Count { get; } IStock has: long Count { get; }")]
-        [InlineData("int Limit { get; set; }", "  int Limit { get; } IStock has: int Limit { get; set; }")]
-        [InlineData("List<string> Names(bool sorted);", "  IReadOnlyList<string> Names(bool sorted); IStock has: List<string> Names(bool sorted);")]
+        [InlineData("void Add(string product);", "  line 7: void Add(string product); has to be void Add(string product, int quantity);")]
+        [InlineData("long Count { get; }", "  line 7: long Count { get; } has to be int Count { get; }")]
+        [InlineData("int Limit { get; set; }", "  line 7: int Limit { get; set; } has to be int Limit { get; }")]
+        [InlineData("List<string> Names(bool sorted);", "  line 7: List<string> Names(bool sorted); has to be IReadOnlyList<string> Names(bool sorted);")]
         public async Task A_member_in_another_form_is_told(string member, string expected)
         {
             using var repo = new TempRepo();
             var context = Open(repo);
             var output = await Write(context, member);
-            Assert.Contains("WARNING: Stock has these members in another form than IStock:\n" + expected, output);
-            Assert.Contains("correct IStock now, and leave the members of Stock as they are: other code uses them.", output);
+            Assert.Contains("WARNING: Stock has these members in another form than IStock. If Stock is to implement IStock, change them in IStock now:\n" + expected, output);
+            Assert.Contains("Leave the members of Stock as they are: other code uses them.", output);
             Assert.Equal(1, context.Stats[AgentStats.EditNewInterface]);
+        }
+
+        [Fact]
+        public async Task The_same_interface_once_more_is_told_what_is_still_to_do()
+        {
+            using var repo = new TempRepo();
+            var context = Open(repo);
+            await Write(context, "void Add(string product);");
+            var again = await new EditTool(Check).Run(context, new { path = "Shop/IStock.cs", old_string = "void Add(string product);", new_string = "void Add(string product);" });
+            Assert.True(again.IsError);
+            Assert.Contains("identical. Nothing was changed, and this is still to do: Stock has these members in another form than IStock.", again.Output);
+            Assert.Contains("  line 7: void Add(string product); has to be void Add(string product, int quantity);", again.Output);
+            Assert.DoesNotContain("Nothing is left to do", again.Output);
         }
 
         [Theory]

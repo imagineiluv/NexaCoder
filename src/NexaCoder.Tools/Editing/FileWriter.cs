@@ -34,6 +34,11 @@ namespace NexaCoder.Tools.Editing
                 return ToolResult.Error($"{why}. Nothing was changed, and {context.Display(fullPath)} does not compile as it is:\n{errors}\nThe code has to be different at these lines.");
             }
 
+            if (ChecksCompile(context, fullPath, semantic) && FirstChange(context, fullPath) is { Backup: null } && await semantic!.NewInterfaceAsync(context.Root, context.Walker, fullPath, cancellationToken) is { } open)
+            {
+                return ToolResult.Error($"{why}. Nothing was changed, and this is still to do: {open}");
+            }
+
             if (FailingLine(context, fullPath, old) is { } failing) return ToolResult.Error(why + ". Nothing was changed. " + failing);
             if (NextStep.NewTestInstead(context, fullPath) is { } test) return ToolResult.Error(why + ". Nothing was changed. " + test);
             if (old is not null && SyntaxChecker.IsCSharp(fullPath) && File.Exists(fullPath) && MeantCode.SaysToAdd(context.Said) && WriteTool.HowToAdd(TextFile.Read(fullPath).Text) is { } add)
