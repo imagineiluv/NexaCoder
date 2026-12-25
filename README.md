@@ -884,6 +884,7 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `goal.attempts`, `goal.attemptsPassed` | 목표를 사본에서 푼 횟수, 그중 통과한 횟수(`agent.goal.attempts`). 다른 카운터는 모든 시도의 합 |
 | `goal.reproduced` | 버그 목표에서 고치기 전에 실패하는 테스트가 나와 그 테스트를 조건에 더함(`agent.goal.reproduceFirst`) |
 | `request.map` | 요청과 가까운 파일 목록을 앞에 붙임(`agent.requestMapChars`) |
+| `read.afterCheck` | 고친 코드가 테스트를 통과한 뒤에도 파일만 계속 보고 있어서, 빠진 것이 없으면 답하라고 알려 줌 |
 | `read.again` | 그 사이 바뀐 것이 없는데 같은 부분을 세 번 넘게 읽음. 아직 안 읽은 관련 파일을 알려 줌 |
 | `search.again` | 그 사이 바뀐 것이 없는데 같은 검색을 세 번 넘게 부름. 다시 하지 않고, 확인하지 않은 수정이 있으면 테스트를 하게 함 |
 | `calls.changeForced` | 알려 준 뒤에도 같은 곳만 돌아가며 읽어 수정 도구만 남겼는데 다른 도구를 부름. 거절하고 수정을 하게 함 |

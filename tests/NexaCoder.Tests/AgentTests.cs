@@ -701,6 +701,44 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public async Task A_change_that_passed_its_tests_is_named_when_the_model_looks_on()
+        {
+            const string done = "You changed Shelf.cs for this request, and the tests passed on the code as it is now. If something the request asks for is still missing, make that change now. " +
+                                "If nothing is, give your answer: what you did, in a few sentences.";
+            using var repo = new TempRepo();
+            repo.Write("Shelf.cs", Shelf);
+            foreach (var name in new[] { "A", "B", "C", "D", "E", "F" }) repo.Write(name + ".cs", $"class {name} {{ }}\n");
+            repo.Write("test.cmd", "@exit /b 0\r\n");
+            var config = new NexaConfig();
+            config.Agent.SelfReview = false;
+            config.Build.TestCommand = ".\\test.cmd";
+            var llm = new ScriptedLlm().ThenCall("read", new { path = "Shelf.cs" });
+            ThenEdit(llm, "Shelf.cs", "return a == b;", "return b == a;");
+            llm.ThenCall("test", new { });
+            foreach (var name in new[] { "A", "B", "C", "D", "Missing", "F" }) llm.ThenCall("read", new { path = name + ".cs" });
+            llm.Then(new ChatResponse { Content = "But the test expects 13. ", FinishReason = RepeatedText.FinishReason });
+            llm.ThenAnswer("Fixed.");
+            var agent = CreateAgent(repo, llm, config);
+            var result = await agent.RunAsync("Fix the bug in Shelf.", NullAgentObserver.Instance, CancellationToken.None);
+
+            var reads = agent.Session.History.Where(m => m.ToolName == "read").Select(m => m.Content!).ToList();
+            Assert.Equal(new[] { 5 }, Enumerable.Range(0, reads.Count).Where(i => reads[i].Contains("tests passed")));
+            Assert.StartsWith("ERROR: Missing.cs does not exist", reads[5]);
+            Assert.EndsWith("\n\n[note] " + done, reads[5]);
+            Assert.Equal(1, agent.Context.Stats[AgentStats.ReadAfterCheck]);
+            Assert.EndsWith("give your answer in a few sentences.\n" + done, agent.Session.History.Last(m => m.Kind == MessageKind.Note).Content);
+            Assert.Equal("Fixed.", result.FinalText);
+
+            // Reading in circles: no word of the most likely place, where right code would be changed.
+            var again = new ReadAgain(agent.Session.History, agent.Context, change: true);
+            for (int i = 0; i < 2; i++) Assert.Null(again.Refusal("grep", "x"));
+            Assert.EndsWith("its result is the same. " + done, again.Refusal("grep", "x"));
+            Assert.Null(new ReadAgain(agent.Session.History, agent.Context, change: false).Done);
+            agent.Context.Backups.Save(repo.Path_("Shelf.cs")); // changed again: not tested
+            Assert.Null(again.Done);
+        }
+
+        [Fact]
         public async Task A_vote_without_a_usable_answer_is_held_once_more()
         {
             using var repo = new TempRepo();

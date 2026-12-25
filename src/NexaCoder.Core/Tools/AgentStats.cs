@@ -86,6 +86,9 @@ namespace NexaCoder.Core.Tools
         /// <summary>A compile error is in a member that this request added, that nothing uses and that the request does not speak of.</summary>
         public const string EditUnasked = "edit.unasked";
 
+        /// <summary>The model went on looking at files after its change had passed the tests, and the result of a look said so.</summary>
+        public const string ReadAfterCheck = "read.afterCheck";
+
         /// <summary>A change of a file that was not read was refused, and the refusal showed the file.</summary>
         public const string EditShownFirst = "edit.shownFirst";
 
