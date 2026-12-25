@@ -103,6 +103,41 @@ namespace NexaCoder.Tests
         }
     }
 
+    /// <summary>Gives its bytes, then blocks like an open connection until it is disposed.</summary>
+    internal sealed class OpenStream : Stream
+    {
+        readonly MemoryStream _data;
+        readonly ManualResetEventSlim _disposed = new(false);
+
+        public OpenStream(string text) => _data = new MemoryStream(Encoding.UTF8.GetBytes(text));
+
+        public bool Disposed => _disposed.IsSet;
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            int n = _data.Read(buffer, offset, count);
+            if (n > 0) return n;
+            _disposed.Wait(TimeSpan.FromSeconds(30));
+            return 0;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            _disposed.Set();
+            base.Dispose(disposing);
+        }
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
     /// <summary>Serves a fixed HTTP response (SSE or JSON) and captures the request body.</summary>
     internal sealed class FakeHttpHandler : HttpMessageHandler
     {

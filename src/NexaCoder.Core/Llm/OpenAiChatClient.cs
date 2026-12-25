@@ -223,6 +223,7 @@ namespace NexaCoder.Core.Llm
             var idleSpan = TimeSpan.FromSeconds(Math.Max(5, _options.IdleTimeoutSeconds));
             using var idle = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             idle.CancelAfter(idleSpan);
+            var limit = (Span: idleSpan, Setting: "llm.idleTimeoutSeconds");
             try
             {
                 using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, idle.Token);
@@ -249,7 +250,7 @@ namespace NexaCoder.Core.Llm
                     }
                     else
                     {
-                        await ReadEventStreamAsync(stream, acc, idle, idleSpan);
+                        await ReadEventStreamAsync(stream, acc, Renew, idle.Token, cancellationToken);
 
                         // Closing a response that is not read to its end can wait for the rest of it on .NET Framework.
                         if (acc.Stopped) idle.Cancel();
@@ -266,7 +267,7 @@ namespace NexaCoder.Core.Llm
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
-                throw new LlmException($"The LLM server sent nothing for {idleSpan.TotalSeconds:0}s (llm.idleTimeoutSeconds).");
+                throw new LlmException($"The LLM server sent nothing for {limit.Span.TotalSeconds:0}s ({limit.Setting}).");
             }
             catch (HttpRequestException ex)
             {
@@ -276,16 +277,44 @@ namespace NexaCoder.Core.Llm
             {
                 throw new LlmException($"Connection to the LLM server was interrupted: {ex.Message}", null, ex);
             }
+
+            void Renew(ResponseAccumulator reply)
+            {
+                var pause = TimeSpan.FromSeconds(Math.Max(5, _options.StreamPauseSeconds));
+                if (reply.HasEnded && AfterEnd < idleSpan) limit.Span = AfterEnd;
+                else if (reply.HasBegun && _options.StreamPauseSeconds > 0 && pause < idleSpan) limit = (pause, "llm.streamPauseSeconds");
+                else limit = (idleSpan, "llm.idleTimeoutSeconds");
+                idle.CancelAfter(limit.Span);
+            }
         }
 
-        static async Task ReadEventStreamAsync(Stream stream, ResponseAccumulator acc, CancellationTokenSource idle, TimeSpan idleSpan)
+        /// <summary>How long to wait for what follows the end of a reply: the number of tokens, and the line that closes the stream.</summary>
+        static readonly TimeSpan AfterEnd = TimeSpan.FromSeconds(5);
+
+        /// <param name="renew">Starts the time for the next line.</param>
+        /// <param name="idle">Cancelled when that time is over, and by <paramref name="cancelled"/>.</param>
+        static async Task ReadEventStreamAsync(Stream stream, ResponseAccumulator acc, Action<ResponseAccumulator> renew, CancellationToken idle, CancellationToken cancelled)
         {
             using var reader = new StreamReader(stream, Encoding.UTF8);
             while (true)
             {
-                var line = await reader.ReadLineAsync();
-                if (line is null) return;
-                idle.CancelAfter(idleSpan);
+                renew(acc);
+                string? line;
+                try
+                {
+                    line = await reader.ReadLineAsync();
+                }
+                catch (Exception) when (acc.HasEnded && !cancelled.IsCancellationRequested)
+                {
+                    return; // the reply is complete; a connection that lost its last lines does not take it away again
+                }
+
+                if (line is null)
+                {
+                    if (!acc.HasEnded) idle.ThrowIfCancellationRequested();
+                    return;
+                }
+
                 if (line.Length == 0 || line[0] == ':') continue;
                 acc.AddRaw(line);
 
@@ -696,6 +725,12 @@ namespace NexaCoder.Core.Llm
 
             /// <summary>The reply was ended here, not by the server.</summary>
             public bool Stopped { get; private set; }
+
+            /// <summary>Something of the reply came: text, thoughts or a tool call.</summary>
+            public bool HasBegun => _content.Length > 0 || _reasoning.Length > 0 || _calls.Count > 0;
+
+            /// <summary>The server said that the reply is complete.</summary>
+            public bool HasEnded => !string.IsNullOrEmpty(_finishReason);
 
             /// <summary>Whether the reply only repeats itself by now; then it is cut after the first copy and ends here.</summary>
             public bool StopRepetition()

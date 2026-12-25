@@ -1006,6 +1006,7 @@ powershell -ExecutionPolicy Bypass -File evals\compare-options.ps1 -Options rout
 - `baseUrl`은 `/v1`까지 씁니다(예: `http://gpu01:8000/v1`).
 - 다른 PC의 서버라면 서버를 `--host 0.0.0.0`으로 띄웠는지 확인하세요.
 - 프록시를 거쳐야 하면 `llm.proxy`를 `"system"`이나 프록시 주소로 바꾸세요(기본 `"none"`).
+- 답이 나오다가 자주 멈추는 연결(VPN 등)이면 `llm.streamPauseSeconds`를 20 정도로 적으세요. 답이 시작된 뒤 그 시간 동안 아무것도 오지 않으면 바로 다시 요청합니다(기본은 `llm.idleTimeoutSeconds`와 같은 300초). 도구 호출을 다 만든 뒤에 한꺼번에 보내는 서버에서는 쓰지 마세요.
 
 **`HTTP 401` 또는 `HTTP 403` 오류가 납니다**: 서버가 키를 요구하거나 키가 틀린 경우입니다. `llm.apiKey`를 넣거나 고치세요([API 키](#설정-파일)). 데스크톱 앱에서는 `/settings`로 고친 뒤 `/reload`합니다.
 
