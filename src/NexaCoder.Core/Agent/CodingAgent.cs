@@ -551,7 +551,7 @@ namespace NexaCoder.Core.Agent
                 catch (LlmException ex)
                 {
                     observer.OnNotice("LLM error: " + ex.Message);
-                    return new AgentRunResult(ex.Message, step, AgentStopReason.Error) { Refused = ex.IsRefusal };
+                    return new AgentRunResult(ex.Message, step, AgentStopReason.Error) { Refused = ex.IsRefusal, ServerFailed = ex.IsTransient };
                 }
 
                 var reply = ChatMessage.Assistant(response.Content, response.ToolCalls, response.Reasoning, response.ToolCallsFromText, response.RawContent);
@@ -1059,9 +1059,11 @@ namespace NexaCoder.Core.Agent
         }
 
         /// <summary>For an answer that may not be used: the user sees what it cost and what went wrong, not its text.</summary>
-        sealed class UsageObserver : NullAgentObserver
+        sealed class UsageObserver : NullAgentObserver, IServerSilenceObserver
         {
             readonly IAgentObserver _inner;
+
+            public void OnServerSilent(TimeSpan lost) => (_inner as IServerSilenceObserver)?.OnServerSilent(lost);
 
             public UsageObserver(IAgentObserver inner) => _inner = inner;
 
@@ -1459,6 +1461,7 @@ namespace NexaCoder.Core.Agent
                 messages.AddRange(Session.History);
                 RepeatTodos(messages);
                 int estimated = fixedTokens + TokenEstimator.Estimate(Session.History);
+                var watch = System.Diagnostics.Stopwatch.StartNew();
                 try
                 {
                     var response = await _llm.CompleteAsync(new ChatRequest { Messages = messages, Tools = tools, KnownToolNames = _tools.KnownNames, MaxTokens = maxTokens, RequireTool = requireTool, RequiredToolName = requiredToolName, ThinkLess = thinkLess, Varied = varied }, observer, cancellationToken);
@@ -1471,10 +1474,15 @@ namespace NexaCoder.Core.Agent
 
                     return response;
                 }
-                catch (LlmException ex) when (ex.IsTransient && attempt < delays.Length && !cancellationToken.IsCancellationRequested)
+                catch (LlmException ex) when (ex.IsTransient && !cancellationToken.IsCancellationRequested)
                 {
+                    Stats.Count(AgentStats.ServerSilent);
+                    bool again = attempt < delays.Length;
+                    var pause = TimeSpan.FromSeconds(again ? delays[attempt] : 0);
+                    (observer as IServerSilenceObserver)?.OnServerSilent(watch.Elapsed + pause);
+                    if (!again) throw;
                     observer.OnNotice($"{ex.Message} Retrying in {delays[attempt]}s...");
-                    await Task.Delay(TimeSpan.FromSeconds(delays[attempt]), cancellationToken);
+                    await Task.Delay(pause, cancellationToken);
                 }
             }
         }
