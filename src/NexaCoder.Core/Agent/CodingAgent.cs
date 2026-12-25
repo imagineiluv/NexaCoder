@@ -267,6 +267,7 @@ namespace NexaCoder.Core.Agent
         public async Task<AgentRunResult> RunAsync(string input, IAgentObserver observer, CancellationToken cancellationToken)
         {
             BeginTurn(input);
+            _prompt.Code?.Request(input);
             try
             {
                 var result = await RunTurnAsync(input, observer, cancellationToken);
@@ -1662,7 +1663,12 @@ namespace NexaCoder.Core.Agent
         /// left for the conversation. Returns the message that carries them, or null when nothing was attached. Pictures are added
         /// to <paramref name="images"/>, for a model that sees them.
         /// </summary>
-        IReadOnlyList<ToolDefinition> OfferedTools() => ShortTools.Fit(_router.Definitions(_route, Session.Mode), Config);
+        IReadOnlyList<ToolDefinition> OfferedTools()
+        {
+            var tools = _router.Definitions(_route, Session.Mode);
+            if (_prompt.Code?.IsMissing(Config) == true) tools = tools.Where(t => !CodeInReach.IsForCode(t.Name, Config)).ToList();
+            return ShortTools.Fit(tools, Config);
+        }
 
         async Task<string?> ReadMentionsAsync(string input, List<ChatImage> images, IAgentObserver observer, CancellationToken cancellationToken)
         {

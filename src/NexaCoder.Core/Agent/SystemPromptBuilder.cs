@@ -63,6 +63,26 @@ Step 4: build reports no errors.
 Step 5: reply with one or two sentences on what is different now.
 Every step before the last is a tool call. Paths are relative to the repository root and use forward slashes.";
 
+        // The same without what only C# code needs (CodeInReach).
+        const string ShortCoreWithoutCode = @"You are NexaCoder, an agent working on the files of the user's folder through tools.
+
+# Rules
+1. Keep working until the request is completely done. A reply without a tool call ends your work, so when you say you will do something, make the tool call in the same reply.
+2. Look before you change: find files with glob and text with grep, then read them. Never guess what a file contains. When you need several files, read them all in one reply.
+3. Before you write a file of a format that you have not seen here, read one of the same kind, or what describes the format.
+4. To change a file use edit, with old_string copied exactly from read output, without the line-number prefix. Never leave parts out with a comment such as ""... rest as before ..."".
+5. Change only what the request needs, in the style of what is there.
+6. If a tool returns ERROR, read the message and change your call. Do not repeat the same call.
+7. When finished, reply with a short summary in the user's language. Do not paste whole files.
+
+# Example
+How a small change goes. The names come from the user's request and from what the tools show, never from these rules:
+Step 1: grep with a word the request is about gives the files and lines.
+Step 2: read that file at those lines shows the text.
+Step 3: edit with old_string set to the lines to change as read, and new_string to the same lines with the change.
+Step 4: reply with one or two sentences on what is different now.
+Every step before the last is a tool call. Paths are relative to the repository root and use forward slashes.";
+
         // What agent.editStyle puts in place of the sentences of Core and ShortCore about the edit tools.
         const string CoreEditRule = "- To rewrite a whole C# method, property, constructor or type, use replace_symbol. For smaller changes use edit with an old_string copied exactly from read output, without the line-number prefix.";
         const string ShortEditRule = "For a small change use edit, with old_string copied exactly from read output, without the line-number prefix. To rewrite a whole C# method or type use replace_symbol.";
@@ -119,6 +139,9 @@ Investigate the code, then reply with a concrete plan: the files and symbols to 
         /// <summary>The folders the user opened besides the repository; the prompt changes with them.</summary>
         public OtherFolders? Folders { get; init; }
 
+        /// <summary>Whether there is code to work on; without it, a small model gets neither the tools nor the rules for it.</summary>
+        public CodeInReach? Code { get; init; }
+
         /// <param name="toolchain">From <see cref="DescribeToolchainAsync"/>; started early, awaited by the first prompt.</param>
         /// <param name="instructions">AGENTS.md and the like, read again when they change; the prompt changes with them.</param>
         /// <param name="typeMap">From <see cref="ProjectScanner.BuildTypeMap"/>; built in the background, awaited by the first prompt.</param>
@@ -138,11 +161,11 @@ Investigate the code, then reply with a concrete plan: the files and symbols to 
         /// <param name="config">The settings with the subagent's model.</param>
         /// <param name="rules">When they start with a heading they also say what the last reply is like.</param>
         public SystemPromptBuilder ForSubagent(string rules, NexaConfig? config = null) =>
-            new(_root, config ?? _config, _projectContext, _toolchain, _instructions, _typeMap) { _subagentRules = rules, Folders = Folders };
+            new(_root, config ?? _config, _projectContext, _toolchain, _instructions, _typeMap) { _subagentRules = rules, Folders = Folders, Code = Code };
 
         /// <summary>The same prompt for another model: its profile and tool format.</summary>
         internal SystemPromptBuilder ForModel(NexaConfig config) =>
-            new(_root, config, _projectContext, _toolchain, _instructions, _typeMap) { _subagentRules = _subagentRules, Folders = Folders };
+            new(_root, config, _projectContext, _toolchain, _instructions, _typeMap) { _subagentRules = _subagentRules, Folders = Folders, Code = Code };
 
         public string Build(AgentMode mode, IReadOnlyList<ToolDefinition> tools)
         {
@@ -155,14 +178,15 @@ Investigate the code, then reply with a concrete plan: the files and symbols to 
 
             // In text mode the tools are part of the prompt.
             var folders = Folders is null ? "" : string.Join(", ", Folders.Added.Select(f => f.Replace('\\', '/')));
-            var key = mode + folders + (_config.Llm.IsTextToolMode ? "\n" + string.Join("\n", tools.Select(t => t.Name)) : "");
+            bool withoutCode = _subagentRules is null && Code?.IsMissing(_config) == true;
+            var key = mode + folders + (withoutCode ? "\nwithout code" : "") + (_config.Llm.IsTextToolMode ? "\n" + string.Join("\n", tools.Select(t => t.Name)) : "");
             if (_cache.TryGetValue(key, out var cached)) return cached;
-            var sb = new StringBuilder(_subagentRules is not null ? SubagentCore + (_subagentRules.StartsWith("#", StringComparison.Ordinal) ? "" : SubagentReply) + _subagentRules : WithEditRule(ModelProfile.For(_config).ShortRules ? ShortCore : Core, _config.Agent.EditStyle));
+            var sb = new StringBuilder(_subagentRules is not null ? SubagentCore + (_subagentRules.StartsWith("#", StringComparison.Ordinal) ? "" : SubagentReply) + _subagentRules : WithEditRule(withoutCode ? ShortCoreWithoutCode : ModelProfile.For(_config).ShortRules ? ShortCore : Core, _config.Agent.EditStyle));
             sb.Append("\n\n# Environment\n");
             sb.Append("Repository root: ").Append(_root.Replace('\\', '/')).Append('\n');
             if (folders.Length > 0) sb.Append("Other folders the user opened: ").Append(folders).Append(". Files there are given by their full path; to search or list there, set path to the full path.\n");
             sb.Append("OS: ").Append(Compat.OSName).Append('\n');
-            var toolchain = _toolchain?.GetAwaiter().GetResult() ?? "";
+            var toolchain = withoutCode && CodeInReach.IsForCode("build", _config) ? "" : _toolchain?.GetAwaiter().GetResult() ?? "";
             if (toolchain.Length > 0) sb.Append(toolchain.TrimEnd()).Append('\n');
             if (_subagentRules is null) sb.Append(DescribeChecks(_config.Build));
             if (mode == AgentMode.Plan && _subagentRules is null) sb.Append(PlanSection);

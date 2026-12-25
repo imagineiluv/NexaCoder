@@ -556,6 +556,12 @@ namespace NexaCoder.Core.Config
         /// </summary>
         public string ShortTools { get; set; } = "auto";
 
+        /// <summary>
+        /// The tools for C# (find_symbol, replace_symbol, build, test, ...) and the rules about them: "on" always, or "auto":
+        /// not for the small profile in a folder without .NET code, where they only take room.
+        /// </summary>
+        public string CsharpTools { get; set; } = "auto";
+
         /// <summary>Code page for files that are not valid UTF-8 (default: the system ANSI code page, e.g. 949).</summary>
         public int? FallbackCodePage { get; set; }
     }
