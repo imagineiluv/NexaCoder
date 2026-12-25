@@ -26,12 +26,12 @@ namespace NexaCoder.Tests
             public override void OnToolResult(ToolCall call, ToolResult result) => Results.Add(result);
         }
 
-        static CodingAgent CreateAgent(TempRepo repo, ILlmClient llm, NexaConfig? config = null)
+        static CodingAgent CreateAgent(TempRepo repo, ILlmClient llm, NexaConfig? config = null, ToolRegistry? tools = null)
         {
             config ??= new NexaConfig();
             var ctx = repo.Context(config: config);
             var prompt = new SystemPromptBuilder(repo.Root, config, ProjectScanner.BuildContext(repo.Root, ctx.Walker));
-            return new CodingAgent(llm, StandardTools.Create(), ctx, prompt);
+            return new CodingAgent(llm, tools ?? StandardTools.Create(), ctx, prompt);
         }
 
         [Fact]
@@ -859,6 +859,47 @@ namespace NexaCoder.Tests
             var results = llm.Requests.Last().Messages.Where(m => m.Role == Roles.Tool).Select(m => m.Content.Contains("to and fro between the same versions")).ToList();
             Assert.Equal(new[] { false, false, false, false, true, false }, results); // going back once can be right
             Assert.Equal(1, agent.Context.Stats[AgentStats.EditsBackAndForth]);
+        }
+
+        /// <summary>Told to read the last error again, an 8B model could not: with a window of 8K it had gone from the conversation.</summary>
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)] // the check passed since
+        public async Task The_last_error_is_shown_again_with_the_word_about_changing_to_and_fro(bool passed)
+        {
+            const string Error = "오류: a.txt: 되돌아가는 연결: \"b -> a\". 새 노드를 만들어 그리로 잇는다.";
+            using var repo = new TempRepo();
+            repo.Write("a.txt", "tag: start\nitem: STATE\n");
+            var llm = new ScriptedLlm().ThenCall("read", new { path = "a.txt" }).ThenCall("flow_check", new { });
+            if (passed) llm.ThenCall("flow_check", new { again = true });
+            var values = new[] { "start", "A", "B", "A", "B" };
+            for (int i = 1; i < values.Length; i++) ThenEdit(llm, "a.txt", "tag: " + values[i - 1] + "\n", "tag: " + values[i] + "\n");
+            llm.ThenAnswer("Done.");
+            var agent = CreateAgent(repo, llm, tools: StandardTools.Create().Add(new FlowCheckTool("검사 a.txt\n[A] " + Error + "\n오류 1개, 경고 0개.", passed ? "오류 0개, 경고 0개." : null)));
+            await agent.RunAsync("Correct a.txt", NullAgentObserver.Instance, CancellationToken.None);
+
+            var note = llm.Requests.Last().Messages.Last(m => m.Role == Roles.Tool).Content;
+            Assert.Contains("to and fro between the same versions", note);
+            Assert.Equal(!passed, note.EndsWith("\nThe last error, from flow_check: [A] " + Error));
+        }
+
+        sealed class FlowCheckTool : ITool
+        {
+            readonly Queue<string?> _outputs;
+
+            public FlowCheckTool(params string?[] outputs) => _outputs = new Queue<string?>(outputs.Where(o => o is not null));
+
+            public string Name => "flow_check";
+
+            public string Description => "Checks the flows.";
+
+            public JsonObject Parameters { get; } = Schema.Object(("again", Schema.Boolean("Once more."), false));
+
+            public bool IsReadOnly => true;
+
+            public string Summarize(ToolArgs args) => "flow_check";
+
+            public Task<ToolResult> ExecuteAsync(ToolArgs args, ToolContext context, CancellationToken cancellationToken) => Task.FromResult(ToolResult.Ok(_outputs.Dequeue()!));
         }
 
         sealed class PartsTool : ITool

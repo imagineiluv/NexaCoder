@@ -35,6 +35,15 @@ namespace NexaCoder.Core.Agent
         /// <summary>How often an edit may bring a file back to what it was before: once is taking a change back.</summary>
         public const int ReturnLimit = 2;
 
+        string? _checkTool, _lastError;
+
+        /// <summary>Remembers what the last build, test or other check said was wrong: its output may be gone from the conversation when it is needed.</summary>
+        public void AfterCheck(string tool, string output)
+        {
+            if (ToolGist.Of(tool, output) is { } error) (_checkTool, _lastError) = (tool, error);
+            else if (tool == _checkTool) _lastError = null; // it passed
+        }
+
         readonly Dictionary<string, HashSet<string>> _versions = new(StringComparer.OrdinalIgnoreCase);
         readonly Dictionary<string, int> _returns = new(StringComparer.OrdinalIgnoreCase);
 
@@ -51,7 +60,7 @@ namespace NexaCoder.Core.Agent
             if (returns < ReturnLimit) return null;
             return $"{path} is again exactly what it was after an earlier edit: you are changing it to and fro between the same versions, and none of them was right. " +
                    "So what you keep changing is not all that is wrong. Read the last error again, word by word, look at the other values next to that place, " +
-                   "and change everything the error is about in one edit.";
+                   "and change everything the error is about in one edit." + (_lastError is null ? "" : $"\nThe last error, from {_checkTool}: {_lastError}");
         }
 
         /// <summary>How many times in a row, just before now, the same call was made.</summary>

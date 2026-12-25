@@ -13,7 +13,8 @@ namespace NexaCoder.Core.Agent
     /// </summary>
     internal static class ToolGist
     {
-        const int MaxChars = 300;
+        /// <summary>Enough for a message that also says how to put it right: cut before that, it says nothing the model did not know.</summary>
+        const int MaxChars = 700;
 
         /// <summary>Their output is code, places and pages: the word "error" in it says nothing about how the call went.</summary>
         static readonly HashSet<string> Looks = new(StringComparer.Ordinal)
