@@ -363,6 +363,12 @@ namespace NexaCoder.Tools.Editing
         {
             if (XamlNames.IsXaml(fullPath) && semantic is not null && context.IsInsideRoot(fullPath) && !IsOff(context))
             {
+                if (XamlEmpty.Find(TextFile.Read(fullPath).Text, before) is { } empty)
+                {
+                    context.Stats.Count(AgentStats.EditXamlEmpty);
+                    sb.Append("\nWARNING: the project does not build with this:\n").Append(empty);
+                }
+
                 if (await semantic.XamlNamesAsync(context.Root, context.Walker, fullPath, before, cancellationToken) is not { } names) return;
                 context.Stats.Count(AgentStats.EditXamlNames);
                 sb.Append("\nWARNING: the build does not check this, but it does not work when the program runs:\n").Append(names);

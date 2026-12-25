@@ -23,7 +23,7 @@ namespace NexaCoder.Tools.CSharp
     internal static class XamlNames
     {
         const string X = "http://schemas.microsoft.com/winfx/2006/xaml";
-        const string Presentation = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
+        internal const string Presentation = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
         const string Designer = "http://schemas.microsoft.com/expression/blend/2008";
         const int MaxShown = 5;
         const int MaxFiles = 1000;
@@ -87,7 +87,7 @@ namespace NexaCoder.Tools.CSharp
             }
         }
 
-        static XDocument? Parse(string text)
+        internal static XDocument? Parse(string text)
         {
             try
             {

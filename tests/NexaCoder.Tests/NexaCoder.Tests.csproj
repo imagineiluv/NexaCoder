@@ -137,6 +137,7 @@
     <Compile Include="KeyComparerTests.cs" />
     <Compile Include="FilterRefreshTests.cs" />
     <Compile Include="NeverCalledTests.cs" />
+    <Compile Include="XamlEmptyTests.cs" />
     <Compile Include="RaisedNameTests.cs" />
     <Compile Include="TakenOutTests.cs" />
     <Compile Include="CastBackTests.cs" />

@@ -96,6 +96,9 @@ namespace NexaCoder.Core.Tools
         /// <summary>An edit tells that a property changed, with the name of the method or constructor it is written in.</summary>
         public const string EditRaisedName = "edit.raisedName";
 
+        /// <summary>A property element of XAML without a value, which the build refuses, was named in the result of the edit.</summary>
+        public const string EditXamlEmpty = "edit.xamlEmpty";
+
         /// <summary>An edit writes an object as text that has no text of its own: "Shop.Customer".</summary>
         public const string EditObjectAsText = "edit.objectAsText";
 
