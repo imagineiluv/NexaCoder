@@ -21,6 +21,7 @@ namespace NexaCoder.Tests
         [InlineData("CS0103 fix", "build")]
         [InlineData("OrderService 테스트 추가해줘", "tests")]
         [InlineData("write unit tests for Order", "tests")]
+        [InlineData("OrderService에 대한 단위 테스트를 tests/Shop.Tests에 추가해 주세요. 제품 코드는 고치지 마세요.", "tests")]
         [InlineData("OrderService를 리팩터링해줘", "refactor")]
         [InlineData("주문 취소 기능을 추가해줘", "feature")]
         [InlineData("Add cancel to orders", "feature")]

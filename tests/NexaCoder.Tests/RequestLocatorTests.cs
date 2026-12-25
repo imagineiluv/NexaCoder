@@ -110,6 +110,50 @@ namespace NexaCoder.Tests
             Assert.Null(await LocateAsync(repo.Context(autoApprove: false, rules: new[] { new PermissionRule("read", "**", PermissionEffect.Ask) }), "OrderService 고쳐 줘"));
         }
 
+        const string Test = "public class {0}\n{{\n    [Fact]\n    public void Works()\n    {{\n        // {1}\n    }}\n}}\n";
+
+        static TempRepo RepoWithTests()
+        {
+            var repo = Repo();
+            repo.Write("src/CustomerService.cs", "class CustomerService\n{\n    public void Record(int amount) { }\n}\n");
+            repo.Write("tests/Shop.Tests/OrderServiceTests.cs", string.Format(Test, "OrderServiceTests", new string('x', 900)));
+            repo.Write("tests/Shop.Tests/LedgerTests.cs", string.Format(Test, "LedgerTests", new string('x', 400)));
+            repo.Write("tests/Shop.Tests/SmokeTests.cs", string.Format(Test, "SmokeTests", ""));
+            repo.Write("tests/Shop.Tests/Fake.cs", "class Fake { }\n");
+            return repo;
+        }
+
+        const string NewFile = "- there are no tests of CustomerService yet: write them into a new file tests/Shop.Tests/CustomerServiceTests.cs, class CustomerServiceTests, in the style of tests/Shop.Tests/LedgerTests.cs";
+        const string OldFile = "- tests/Shop.Tests/OrderServiceTests.cs:1-8  the tests of OrderService: yours belong there";
+
+        [Theory]
+        [InlineData("CustomerService에 대한 단위 테스트를 추가해 주세요.", NewFile)]
+        [InlineData("Add unit tests for CustomerService.Record, please.", NewFile)]
+        [InlineData("OrderService.Submit의 단위 테스트를 tests/Shop.Tests에 추가해 주세요.", OldFile)]
+        // Next to a new method only what is there: the name may be one of a parameter.
+        [InlineData("OrderService에 Cancel 메서드를 추가해 주세요. CustomerService도 부릅니다. 테스트도 추가해 주세요.", OldFile)]
+        [InlineData("CustomerService에 Refund 메서드를 추가해 주세요. 테스트도 추가해 주세요.", "")]
+        // No tests are asked for.
+        [InlineData("CustomerService와 OrderService가 하는 일을 알려 주세요.", "")]
+        [InlineData("OrderService.Submit을 고쳐 주세요. 테스트는 추가하지 마세요.", "")]
+        public async Task A_request_for_tests_is_told_where_they_go(string request, string expected)
+        {
+            using var repo = RepoWithTests();
+            var note = await LocateAsync(repo.Context(), request);
+            Assert.Equal(expected, string.Join("\n", note!.Split('\n').Where(l => l.Contains("tests of"))));
+        }
+
+        [Fact]
+        public async Task The_folder_of_the_request_decides_between_two_with_tests()
+        {
+            using var repo = RepoWithTests();
+            repo.Write("tests/Slow.Tests/LoadTest.cs", string.Format(Test, "LoadTest", new string('x', 400)));
+
+            Assert.DoesNotContain("tests of", await LocateAsync(repo.Context(), "CustomerService에 대한 단위 테스트를 추가해 주세요."));
+            Assert.Contains(NewFile, await LocateAsync(repo.Context(), "CustomerService에 대한 단위 테스트를 tests/Shop.Tests에 추가해 주세요."));
+            Assert.Contains("new file tests/Slow.Tests/CustomerServiceTest.cs, class CustomerServiceTest,", await LocateAsync(repo.Context(), @"Add tests for CustomerService to tests\Slow.Tests."));
+        }
+
         [Fact]
         public async Task Long_lists_are_cut()
         {
