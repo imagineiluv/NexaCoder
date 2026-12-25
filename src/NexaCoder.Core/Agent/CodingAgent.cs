@@ -564,7 +564,7 @@ namespace NexaCoder.Core.Agent
             int brokenWrites = 0;
             var unknownNames = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
             string? limitSaid = null;
-            bool reviewed = false, saidAgain = false;
+            bool reviewed = false;
             bool answerChecked = false;
             ChatMessage? review = null;
             string reviewedAnswer = "";
@@ -727,9 +727,9 @@ namespace NexaCoder.Core.Agent
                     bool empty = string.IsNullOrWhiteSpace(response.Content);
                     if (review is not null && (empty || ReviewPassed.IsMatch(response.Content)))
                     {
-                        if (!saidAgain && step < maxSteps && await StillFoundAsync(input, cancellationToken) is { } left)
+                        if (step < maxSteps && await StillFoundAsync(input, cancellationToken) is { } left)
                         {
-                            saidAgain = requireTool = true;
+                            requireTool = true;
                             if (!empty) Append(reply);
                             observer.OnNotice("What the check of the changes found is still there; saying it once more.");
                             Append(review = ChatMessage.User(left, MessageKind.Note));
@@ -979,9 +979,9 @@ namespace NexaCoder.Core.Agent
                         continue;
                     }
 
-                    if (failure is null && reviewed && !saidAgain && !empty && !cutOff && step < maxSteps && await StillFoundAsync(input, cancellationToken) is { } still)
+                    if (failure is null && reviewed && !empty && !cutOff && step < maxSteps && await StillFoundAsync(input, cancellationToken) is { } still)
                     {
-                        saidAgain = requireTool = true;
+                        requireTool = true;
                         reviewedAnswer = text;
                         answer.Clear();
                         observer.OnNotice("What the check of the changes found is still there; saying it once more.");
@@ -1444,6 +1444,7 @@ namespace NexaCoder.Core.Agent
 
             var found = await FindAsync(input, files, diffs.ToString(), cancellationToken);
             _reviewNamed = found.Count > 0;
+            _saidAgain = 0;
             foreach (var (stat, _) in found) Stats.Count(stat);
             var rules = _rules.For(string.Join("\n", diffs.ToString().Split('\n').Where(l => l.StartsWith("+", StringComparison.Ordinal))));
             if (rules is not null) Stats.Count(AgentStats.ReviewRules);
@@ -1462,21 +1463,31 @@ namespace NexaCoder.Core.Agent
 
         /// <summary>
         /// After the review named something: what the same checks still find, for a small model. An 8B model corrected one of two points, and wrote that it had
-        /// corrected both. A large one that leaves a point has its reason, and gave it.
+        /// corrected both. So what is left is said again as long as something changes about it, and not when it stays the same. A large one that leaves a
+        /// point has its reason, and gave it.
         /// </summary>
         async Task<string?> StillFoundAsync(string input, CancellationToken cancellationToken)
         {
-            if (!_reviewNamed || ModelProfile.For(Config) != ModelProfile.Small) return null;
+            const int MaxTimes = 3;
+            if (!_reviewNamed || _saidAgain >= MaxTimes || ModelProfile.For(Config) != ModelProfile.Small) return null;
             var files = Undo.ChangedFiles(Session.Turns);
             var found = await FindAsync(input, files, DiffText(files), cancellationToken);
-            if (found.Count == 0) return null;
+            var left = string.Join("\n", found.Select(f => f.Text));
+            var same = Regex.Replace(left, @"\d+", "#"); // the lines move with every edit
+            if (found.Count == 0 || _saidAgain > 0 && same == _saidLast) return null;
+            _saidLast = same;
             Stats.Count(AgentStats.ReviewSaidAgain);
-            return "[note] This is not put right yet, the code still has it:\n" + string.Join("\n", found.Select(f => f.Text)) +
+            return (_saidAgain++ == 0 ? "[note] This is not put right yet, the code still has it:\n" : "[note] This still has to be put right:\n") + left +
                    "\nChange that code now with edit or replace_symbol, then build and test.";
         }
 
         /// <summary>The review of this request named something that has to be put right.</summary>
         bool _reviewNamed;
+
+        /// <summary>How many times what was left of it was said again, and what it was the last time.</summary>
+        int _saidAgain;
+
+        string? _saidLast;
 
         /// <summary>What can be seen in the changes of a request without a model: something it asks for that is not there, or something left half done. With the name each is counted by.</summary>
         async Task<List<(string Stat, string Text)>> FindAsync(string input, IReadOnlyList<ChangedFile> files, string changes, CancellationToken cancellationToken)

@@ -115,8 +115,35 @@ namespace NexaCoder.Tests
             Assert.Equal(edited, repo.Read("src/OrderCsv.cs"));
         }
 
+        [Fact]
+        public async Task One_point_after_the_other_until_nothing_is_left()
+        {
+            using var repo = new TempRepo();
+            var config = new NexaConfig();
+            config.Build.Verify = "off";
+            config.Llm.Model = "qwen3-8b";
+            var context = repo.Context(config: config);
+            static string Code(string price, string name) => "class OrderCsv\n{\n    string Price(decimal p) => p.ToString(" + price + ");\n    string Name(string n) => " + name + ";\n}\n";
+            const string rounded = "\"F2\"", exact = "CultureInfo.InvariantCulture", plain = "n", quoted = "\"\\\"\" + n + \"\\\"\"";
+            const string request = "주문을 CSV로 내보내는 클래스를 추가해 주세요. 쉼표가 들어 있는 값은 큰따옴표(\")로 감쌉니다.";
+
+            var llm = new ScriptedLlm().ThenCall("write", new { path = "src/OrderCsv.cs", content = Code(rounded, plain) }).ThenAnswer("Done.").ThenAnswer("OK")
+                .ThenCall("write", new { path = "src/OrderCsv.cs", content = Code(exact, plain) }).ThenAnswer("Both are right now.")
+                .ThenCall("write", new { path = "src/OrderCsv.cs", content = Code(exact, quoted) }).ThenAnswer("Now both are.");
+            var agent = new CodingAgent(llm, new ToolRegistry().Add(new WriteTool()), context, new SystemPromptBuilder(repo.Root, config, ""));
+            var result = await agent.RunAsync(request, NullAgentObserver.Instance, CancellationToken.None);
+
+            string first = llm.Requests[3].Messages.Last().Content!, second = llm.Requests[5].Messages.Last().Content!;
+            Assert.StartsWith("[note] This is not put right yet, the code still has it:\n", first);
+            Assert.Contains("F2", first);
+            Assert.StartsWith("[note] This still has to be put right:\n", second);
+            Assert.DoesNotContain("F2", second);
+            Assert.True(llm.Requests[5].RequireTool);
+            Assert.Equal(("Now both are.", 2), (result.FinalText, context.Stats[AgentStats.ReviewSaidAgain]));
+        }
+
         [Theory]
-        [InlineData("qwen3-8b", 4, "Done.")] // once, then the answer from before stands
+        [InlineData("qwen3-8b", 4, "Done.")] // nothing changed about it: then the answer from before stands
         [InlineData("big-model-400b", 3, "Done.")]
         public async Task Not_more_often_and_not_to_a_large_model(string model, int requests, string expected)
         {
