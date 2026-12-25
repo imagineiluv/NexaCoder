@@ -74,6 +74,25 @@ namespace NexaCoder.Tests
             Assert.Equal(text.Replace(old, code), after);
         }
 
+        /// <summary>
+        /// The same two lines stand in two places, the second time further in. The model changed the first place, sent the same edit for the second one,
+        /// and was told that old_string is gone.
+        /// </summary>
+        [Theory]
+        [InlineData("    \"tag\": \"NEW\",\n    \"item\": \"ITEM\"")]
+        [InlineData("    \"tag\": \"NEW\",\n    \"item\": \"ITEM\",")] // with the comma of the file
+        public async Task A_comma_at_the_end_does_not_hide_lines_that_stand_further_in(string code)
+        {
+            const string text = "{\n  \"trigger\": {\n    \"tag\": \"NEW\",\n    \"item\": \"ITEM\",\n    \"value\": \"3\"\n  },\n  \"wait\": {\n    \"properties\": {\n        \"tag\": \"REQ\",\n        \"item\": \"STATE\",\n        \"value\": \"0\"\n    }\n  }\n}\n";
+            var (result, after, _) = await Edit("a.workflow", text, "    \"tag\": \"REQ\",\n    \"item\": \"STATE\"", code);
+            Assert.False(result.IsError, result.Output);
+            Assert.Equal(text.Replace("        \"tag\": \"REQ\",\n        \"item\": \"STATE\",", "        \"tag\": \"NEW\",\n        \"item\": \"ITEM\","), after);
+
+            // The line goes on with more than that: it is another line.
+            (result, _, _) = await Edit("a.workflow", text.Replace("\"STATE\",", "\"STATE\", \"more\": 1,"), "    \"tag\": \"REQ\",\n    \"item\": \"STATE\"", code);
+            Assert.True(result.IsError);
+        }
+
         [Fact]
         public async Task A_new_json_file_can_be_read()
         {
