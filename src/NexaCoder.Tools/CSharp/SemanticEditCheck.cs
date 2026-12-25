@@ -12,6 +12,7 @@ using Microsoft.CodeAnalysis.Text;
 using NexaCoder.Core.Agent;
 using NexaCoder.Core.Files;
 using NexaCoder.Core.Text;
+using NexaCoder.Core.Tools;
 
 namespace NexaCoder.Tools.CSharp
 {
@@ -29,6 +30,7 @@ namespace NexaCoder.Tools.CSharp
 
         readonly SemanticWorkspace _workspace;
         int _slowRuns;
+        int _slowXamlRuns;
 
         public SemanticEditCheck(SemanticWorkspace workspace) => _workspace = workspace;
 
@@ -87,6 +89,71 @@ namespace NexaCoder.Tools.CSharp
                 return none;
             }
         }
+
+        /// <summary>
+        /// The names of a WPF file just written that lead nowhere when the program runs, as lines for the model; null when there are none, or it cannot tell.
+        /// Never throws.
+        /// </summary>
+        /// <param name="only">Not null: only bindings to these names, whatever the file had before.</param>
+        public async Task<string?> XamlNamesAsync(string root, FileWalker walker, string file, string? before, CancellationToken cancellationToken, IReadOnlyCollection<string>? only = null)
+        {
+            if (_slowXamlRuns >= MaxSlowRuns) return null;
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            limit.CancelAfter(TimeLimit);
+            try
+            {
+                return await _workspace.UseAsync(root, walker, snapshot => XamlNames.Check(snapshot, root, file, before, TextFile.Read(file).Text, only), limit.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                _slowXamlRuns++; // the check of C# goes on
+                return null;
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// What the changes of a request leave wrong in XAML: names in the files that changed, and bindings elsewhere to a property that the code
+        /// had before and has no more. Null when there is nothing.
+        /// </summary>
+        public async Task<string?> XamlAfterAsync(ToolContext context, IReadOnlyList<ChangedFile> files, CancellationToken cancellationToken)
+        {
+            const int MaxOthers = 200;
+            string? Old(ChangedFile f) => f.Original is null || !File.Exists(f.Original) ? null : TextFile.Read(f.Original).Text;
+            var found = new List<string>();
+            try
+            {
+                var changed = files.Where(f => XamlNames.IsXaml(f.Target) && f.Exists).ToList();
+                foreach (var file in changed)
+                {
+                    if (await XamlNamesAsync(context.Root, context.Walker, file.Target, Old(file), cancellationToken).ConfigureAwait(false) is { } names) found.Add(context.Display(file.Target) + "\n" + names);
+                }
+
+                var gone = new HashSet<string>(files.Where(f => SyntaxChecker.IsCSharp(f.Target)).SelectMany(f => Properties(Old(f)).Except(Properties(f.Exists ? TextFile.Read(f.Target).Text : null))), StringComparer.Ordinal);
+                if (gone.Count > 0)
+                {
+                    foreach (var path in context.Walker.EnumerateFiles(context.Root).Where(XamlNames.IsXaml).Where(p => !changed.Any(c => PathUtil.Comparer.Equals(c.Target, p))).Take(MaxOthers))
+                    {
+                        var text = TextFile.Read(path).Text;
+                        if (!gone.Any(n => text.IndexOf(n, StringComparison.Ordinal) >= 0)) continue;
+                        if (await XamlNamesAsync(context.Root, context.Walker, path, null, cancellationToken, gone).ConfigureAwait(false) is { } names) found.Add(context.Display(path) + "\n" + names);
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Only a hint.
+            }
+
+            return found.Count == 0 ? null : "The build does not check these names in XAML, but they do not work when the program runs:\n" + string.Join("\n", found);
+        }
+
+        static IEnumerable<string> Properties(string? code) =>
+            code is null ? Enumerable.Empty<string>() : CSharpSyntaxTree.ParseText(code).GetRoot().DescendantNodes().OfType<PropertyDeclarationSyntax>().Select(p => p.Identifier.ValueText);
 
         /// <summary>The calls that were refused because another file uses what they remove: sent again, they are meant.</summary>
         internal HashSet<string> Refused { get; } = new(StringComparer.Ordinal);

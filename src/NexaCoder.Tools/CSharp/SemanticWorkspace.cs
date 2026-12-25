@@ -71,6 +71,7 @@ namespace NexaCoder.Tools.CSharp
             readonly Dictionary<string, CSharpCompilation> _compiled = new(PathUtil.Comparer);
             readonly HashSet<string> _compiling = new(PathUtil.Comparer);
             List<ProjectInfo>? _projects;
+            List<string>? _files;
 
             internal Snapshot(SemanticWorkspace workspace, string root, FileWalker walker, CancellationToken cancellationToken)
             {
@@ -82,13 +83,16 @@ namespace NexaCoder.Tools.CSharp
 
             public CancellationToken CancellationToken { get; }
 
+            /// <summary>The files of the repository, listed once.</summary>
+            internal IReadOnlyList<string> Files => _files ??= _walker.EnumerateFiles(_root).Take(200_000).ToList();
+
             /// <summary>Every .csproj in the repository (or one stand-in project for loose .cs files).</summary>
             public IReadOnlyList<ProjectInfo> Projects
             {
                 get
                 {
                     if (_projects is not null) return _projects;
-                    var files = _walker.EnumerateFiles(_root).Take(200_000).ToList();
+                    var files = Files;
                     _projects = files
                         .Where(f => f.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase))
                         .OrderBy(f => f, StringComparer.OrdinalIgnoreCase)
@@ -147,11 +151,17 @@ namespace NexaCoder.Tools.CSharp
             public bool Mentions(ProjectInfo project, IEnumerable<string> words)
             {
                 var list = words.ToList();
+                return AnyFile(project, text => list.Any(w => text.IndexOf(w, StringComparison.Ordinal) >= 0));
+            }
+
+            /// <summary>True when the text of any of the project's files is what is asked for.</summary>
+            public bool AnyFile(ProjectInfo project, Func<string, bool> isMeant)
+            {
                 foreach (var file in project.SourceFiles)
                 {
                     CancellationToken.ThrowIfCancellationRequested();
                     var parsed = _workspace.TextOf(project, file);
-                    if (parsed is not null && list.Any(w => parsed.IndexOf(w, StringComparison.Ordinal) >= 0)) return true;
+                    if (parsed is not null && isMeant(parsed)) return true;
                 }
 
                 return false;

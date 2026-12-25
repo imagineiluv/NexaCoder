@@ -202,6 +202,9 @@ namespace NexaCoder.Core.Agent
         /// <summary>The steps for common kinds of requests (agent.recipes). Null: none.</summary>
         public Recipes? Recipes { get; set; }
 
+        /// <summary>What the changes of a request leave wrong in XAML, which no build says. Null: not looked for.</summary>
+        public Func<IReadOnlyList<ChangedFile>, CancellationToken, Task<string?>>? CheckXaml { get; set; }
+
         /// <summary>The guides for kinds of code (agent.skills). Null: none.</summary>
         public Skills? Skills { get; set; }
 
@@ -774,7 +777,7 @@ namespace NexaCoder.Core.Agent
                         continue;
                     }
 
-                    if (failure is null && !reviewed && !empty && !cutOff && step < maxSteps && ReviewRequest(input) is { } request)
+                    if (failure is null && !reviewed && !empty && !cutOff && step < maxSteps && await ReviewRequestAsync(input, cancellationToken) is { } request)
                     {
                         reviewed = true;
                         reviewedAnswer = text;
@@ -1194,7 +1197,7 @@ namespace NexaCoder.Core.Agent
         /// Shows the model its own changes of this request next to the request, to catch what a build cannot: a part of the
         /// request that was forgotten, a condition the wrong way round, leftovers. Null when there is little or nothing to review.
         /// </summary>
-        string? ReviewRequest(string input)
+        async Task<string?> ReviewRequestAsync(string input, CancellationToken cancellationToken)
         {
             if (!Config.Agent.SelfReview || Session.Mode != AgentMode.Build || _childSteps is not null) return null;
             var files = Undo.ChangedFiles(Session.Turns);
@@ -1251,6 +1254,12 @@ namespace NexaCoder.Core.Agent
             {
                 Stats.Count(AgentStats.ReviewWeakened);
                 found.Add(weakened);
+            }
+
+            if (CheckXaml is not null && await CheckXaml(files, cancellationToken) is { } xaml)
+            {
+                Stats.Count(AgentStats.ReviewXamlNames);
+                found.Add(xaml);
             }
 
             if (found.Count == 0 && (diffs.Length == 0 || (files.Count < MinReviewedFiles && lines < MinReviewedLines))) return null;

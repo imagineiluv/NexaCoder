@@ -96,6 +96,12 @@ namespace NexaCoder.Core.Tools
         /// <summary>An edit brought a file back, not for the first time, to what it was after an earlier edit of the request.</summary>
         public const string EditsBackAndForth = "edits.backAndForth";
 
+        /// <summary>An edit of a XAML file has a binding or a resource that leads nowhere, and its result said so.</summary>
+        public const string EditXamlNames = "edit.xamlNames";
+
+        /// <summary>The review before the end found such names, or bindings to a property that the change took away.</summary>
+        public const string ReviewXamlNames = "review.xamlNames";
+
         /// <summary>An edit put a number of the request on the wrong side ("5 or more" and "> 5"), and its result said so.</summary>
         public const string EditWrongLimit = "edit.wrongLimit";
         public const string NudgeTodos = "nudge.todos";
