@@ -77,6 +77,9 @@ namespace NexaCoder.Core.Tools
         /// <summary>A request makes a type independent of the language of the PC, and lines of it are left out.</summary>
         public const string EditCultureLeft = "edit.cultureLeft";
 
+        /// <summary>A new interface has members that the class it is named after has in another form.</summary>
+        public const string EditNewInterface = "edit.newInterface";
+
         /// <summary>Using directives added to an edit.</summary>
         public const string EditUsingAdded = "edit.usingAdded";
 

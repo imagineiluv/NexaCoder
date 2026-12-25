@@ -74,6 +74,7 @@
     <Compile Include="CSharp\RequestMap.cs" />
     <Compile Include="CSharp\AskedRemoval.cs" />
     <Compile Include="CSharp\CultureLeft.cs" />
+    <Compile Include="CSharp\InterfaceGaps.cs" />
     <Compile Include="CSharp\FrameworkGaps.cs" />
     <Compile Include="CSharp\ScopeHints.cs" />
     <Compile Include="CSharp\TextAsNumber.cs" />

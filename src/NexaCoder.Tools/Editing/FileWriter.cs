@@ -317,7 +317,8 @@ namespace NexaCoder.Tools.Editing
             }
 
             if (!ChecksCompile(context, fullPath, semantic)) return;
-            var errors = await semantic!.RunAsync(context.Root, context.Walker, fullPath, before, cancellationToken);
+            bool IsNew(string file) => FirstChange(context, file) is { Backup: null };
+            var errors = await semantic!.RunAsync(context.Root, context.Walker, fullPath, before, cancellationToken, isNew: IsNew);
             if (errors is null)
             {
                 var text = TextFile.Read(fullPath).Text;
@@ -327,7 +328,14 @@ namespace NexaCoder.Tools.Editing
                     sb.Append("\nWARNING: ").Append(number);
                 }
 
-                var first = context.Backups.Changes.FirstOrDefault(c => c.Turn == context.Backups.CurrentTurn && PathUtil.Comparer.Equals(c.Target, fullPath));
+                if (IsNew(fullPath) && await semantic.NewInterfaceAsync(context.Root, context.Walker, fullPath, cancellationToken) is { } other)
+                {
+                    context.Stats.Count(AgentStats.EditNewInterface);
+                    sb.Append("\nWARNING: ").Append(other);
+                    return;
+                }
+
+                var first = FirstChange(context, fullPath);
                 var original = first is { Backup: { } backup } && File.Exists(backup) ? TextFile.Read(backup).Text : first is null ? before ?? "" : "";
                 if (!CultureLeft.IsAdded(original, text) || await semantic.CultureLeftAsync(context.Root, context.Walker, fullPath, original, cancellationToken) is not { } left) return;
                 context.Stats.Count(AgentStats.EditCultureLeft);
@@ -338,6 +346,10 @@ namespace NexaCoder.Tools.Editing
             context.Stats.Count(AgentStats.EditCompileErrors);
             sb.Append("\nWARNING: this change adds compile errors to the file. Fix them next, unless another edit you still have to make resolves them:\n").Append(errors);
         }
+
+        /// <summary>What this request did to a file first: without a backup it created the file.</summary>
+        static FileChange? FirstChange(ToolContext context, string fullPath) =>
+            context.Backups.Changes.FirstOrDefault(c => c.Turn == context.Backups.CurrentTurn && PathUtil.Comparer.Equals(c.Target, fullPath));
 
         /// <summary>A longer change shows only its first and last lines: that is where a wrong place or a lost brace shows.</summary>
         const int MaxSnippetLines = 15;
