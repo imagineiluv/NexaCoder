@@ -417,6 +417,9 @@ namespace NexaCoder.Core.Agent
                 stopsSearch: toldToChange && ModelProfile.For(Config) == ModelProfile.Small && OfferedTools().Any(t => t.Name is "edit" or "write" or "replace_symbol"));
             var requoted = new HashSet<string>(StringComparer.Ordinal);
             int sameAgain = 0;
+            CodeAsText? asText = null; // the code for a call that could not be read is asked for as text
+            bool noBlockSaid = false;
+            var unreadable = new HashSet<string>(StringComparer.Ordinal);
 
             // The conversation keeps these calls as they were meant, so the model sees how the quotes have to be written.
             void Requote(ChatResponse from)
@@ -492,6 +495,13 @@ namespace NexaCoder.Core.Agent
                 if (changeNow) tools = tools.Where(t => !StepBudget.Searches(t.Name)).ToList();
                 bool onlyChange = again.ChangeNow && tools.Any(t => EditVote.EditTools.Contains(t.Name));
                 if (onlyChange) tools = tools.Where(t => EditVote.EditTools.Contains(t.Name)).ToList();
+                if (asText is not null)
+                {
+                    tools = new List<ToolDefinition>();
+                    forceTool = null;
+                    requireTool = false;
+                }
+
                 var system = _prompt.Build(Session.Mode, tools);
                 if (_childSteps is null) _log?.WritePrompt(system, tools, Config.Llm);
                 int fixedTokens = TokenEstimator.Estimate(system) + (Config.Llm.IsTextToolMode ? 0 : TokenEstimator.Estimate(tools));
@@ -510,9 +520,40 @@ namespace NexaCoder.Core.Agent
                     bool less = thinkLess || (adaptive && step > 1 && !wentWrong && Session.History[Session.History.Count - 1].Role == Roles.Tool);
                     thinkLess = false;
                     response = await CompleteWithRetryAsync(system, tools, fixedTokens, maxTokens, observer, cancellationToken, required, less, onlyTool);
+                    bool fromText = false;
+                    if (asText is { } wanted)
+                    {
+                        asText = null;
+                        bool isCutOff = response.FinishReason is "length" or RepeatedText.FinishReason;
+                        if (response.ToolCalls.Count == 0 && wanted.Read(response.Content, isCutOff) is { } written)
+                        {
+                            fromText = true;
+                            Stats.Count(AgentStats.CallsCodeAsText);
+                            response = new ChatResponse
+                            {
+                                Content = CodeAsText.Before(response.Content),
+                                RawContent = Config.Llm.IsTextToolMode ? response.Content : null,
+                                Reasoning = response.Reasoning,
+                                ToolCalls = new[] { written },
+                                FinishReason = response.FinishReason,
+                                Usage = response.Usage,
+                            };
+                        }
+                        else if (response.ToolCalls.Count == 0 && !noBlockSaid && response.Content.Trim().Length > 0)
+                        {
+                            noBlockSaid = true;
+                            if (!isCutOff) asText = wanted;
+                            Append(ChatMessage.Assistant(response.Content, null, response.Reasoning));
+                            Append(ChatMessage.User("[note] Nothing was changed: " + (isCutOff
+                                ? "the code was longer than a reply may be. Make the file with its first part, and add the rest with further calls."
+                                : "the answer does not have the code as asked for. " + wanted.Ask), MessageKind.Note));
+                            continue;
+                        }
+                    }
+
                     Requote(response);
                     MarkCutOff(response, maxTokens);
-                    if (vote is { Open: true } && response.ToolCalls.Count > 0 && !_context.Backups.Changes.Any(c => c.Turn == _context.Backups.CurrentTurn && !Goals.BugReproduction.IsTestFile(_context.Display(c.Target))))
+                    if (vote is { Open: true } && !fromText && response.ToolCalls.Count > 0 && !_context.Backups.Changes.Any(c => c.Turn == _context.Backups.CurrentTurn && !Goals.BugReproduction.IsTestFile(_context.Display(c.Target))))
                     {
                         var quiet = new UsageObserver(observer);
                         var voted = await vote.ChooseAsync(response, async () =>
@@ -866,7 +907,7 @@ namespace NexaCoder.Core.Agent
                     bool alternates = stuck.Alternates(signature);
                     stuck.Add(signature);
 
-                    int unchanged = Stats[AgentStats.EditUnchanged];
+                    int unchanged = Stats[AgentStats.EditUnchanged], badJson = Stats[AgentStats.CallsBadJson];
                     ToolResult result;
                     if (!alongside.ContainsKey(i)) StartAlongside(response.ToolCalls, i, stuck, alongside, observer, cancellationToken);
                     if (alongside.TryGetValue(i, out var running))
@@ -924,6 +965,15 @@ namespace NexaCoder.Core.Agent
 
                     wentWrong |= result.IsError;
                     var toolName = _tools.Find(call.Name)?.Name ?? call.Name;
+                    if (Config.Agent.FixToolCalls && Stats[AgentStats.CallsBadJson] > badJson && (!unreadable.Add(toolName) || ModelProfile.For(Config) == ModelProfile.Small) &&
+                        CodeAsText.For(toolName, call.Arguments) is { } text)
+                    {
+                        // Told what is wrong with the JSON, a small model sent it broken again in 8 of 10 runs.
+                        asText = text;
+                        result = result with { Output = "ERROR: Nothing was done, for the arguments are not valid JSON. " + text.Ask };
+                        observer.OnNotice($"The call of {toolName} could not be read; asking for the code as text.");
+                    }
+
                     unchanged = Stats[AgentStats.EditUnchanged] - unchanged;
                     if (unchanged > 0)
                     {

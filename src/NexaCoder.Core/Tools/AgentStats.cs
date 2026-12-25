@@ -83,6 +83,9 @@ namespace NexaCoder.Core.Tools
         public const string CallsArgumentsFixed = "calls.argumentsFixed";
         public const string CallsUnknownArgument = "calls.unknownArgument";
 
+        /// <summary>The code for a call that was not valid JSON was asked for as a block of text, and the call made from it.</summary>
+        public const string CallsCodeAsText = "calls.codeAsText";
+
         /// <summary>Quotes inside a text of the arguments were not escaped, and could be put right.</summary>
         public const string CallsQuotesFixed = "calls.quotesFixed";
 
