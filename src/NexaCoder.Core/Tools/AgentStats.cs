@@ -19,6 +19,9 @@ namespace NexaCoder.Core.Tools
         /// <summary>Refused: the file would be as it is.</summary>
         public const string EditUnchanged = "edit.unchanged";
 
+        /// <summary>One of those after the final review, answered with what the review found and is still there.</summary>
+        public const string EditUnchangedStillFound = "edit.unchangedStillFound";
+
         /// <summary>A reply with such a change was dropped and another one asked for; and that one did something else.</summary>
         public const string EditAskedAgain = "edit.askedAgain";
         public const string EditAskedAgainOther = "edit.askedAgainOther";

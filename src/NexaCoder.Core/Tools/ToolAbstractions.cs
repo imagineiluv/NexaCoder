@@ -194,6 +194,12 @@ namespace NexaCoder.Core.Tools
         /// <summary>Set: the edit tools only add here what they would write. Nothing is written, asked about or counted.</summary>
         public List<ChangePreview>? Previews { get; init; }
 
+        /// <summary>
+        /// Set after the final review named something in the changes: what of it is still there. An edit that changes nothing is answered with it. An 8B
+        /// model that corrected one of three points sent the next code as it was, heard that nothing was left to do, and answered OK.
+        /// </summary>
+        public Func<CancellationToken, Task<string?>>? StillFound { get; set; }
+
         /// <summary>With <see cref="Previews"/>: it is only asked whether the file would change (edit.unchanged in <see cref="Stats"/>). Then nothing is compiled, and there is no preview.</summary>
         public bool OnlyCompares { get; private init; }
 

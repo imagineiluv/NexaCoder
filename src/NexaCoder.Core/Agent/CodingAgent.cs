@@ -565,6 +565,7 @@ namespace NexaCoder.Core.Agent
             var unknownNames = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
             string? limitSaid = null;
             bool reviewed = false;
+            _context.StillFound = null;
             bool answerChecked = false;
             ChatMessage? review = null;
             string reviewedAnswer = "";
@@ -1445,6 +1446,7 @@ namespace NexaCoder.Core.Agent
             var found = await FindAsync(input, files, diffs.ToString(), cancellationToken);
             _reviewNamed = found.Count > 0;
             _saidAgain = 0;
+            _context.StillFound = found.Count == 0 ? null : token => FoundNowAsync(input, token);
             foreach (var (stat, _) in found) Stats.Count(stat);
             var rules = _rules.For(string.Join("\n", diffs.ToString().Split('\n').Where(l => l.StartsWith("+", StringComparison.Ordinal))));
             if (rules is not null) Stats.Count(AgentStats.ReviewRules);
@@ -1470,15 +1472,20 @@ namespace NexaCoder.Core.Agent
         {
             const int MaxTimes = 3;
             if (!_reviewNamed || _saidAgain >= MaxTimes || ModelProfile.For(Config) != ModelProfile.Small) return null;
-            var files = Undo.ChangedFiles(Session.Turns);
-            var found = await FindAsync(input, files, DiffText(files), cancellationToken);
-            var left = string.Join("\n", found.Select(f => f.Text));
+            if (await FoundNowAsync(input, cancellationToken) is not { } left) return null;
             var same = Regex.Replace(left, @"\d+", "#"); // the lines move with every edit
-            if (found.Count == 0 || _saidAgain > 0 && same == _saidLast) return null;
+            if (_saidAgain > 0 && same == _saidLast) return null;
             _saidLast = same;
             Stats.Count(AgentStats.ReviewSaidAgain);
             return (_saidAgain++ == 0 ? "[note] This is not put right yet, the code still has it:\n" : "[note] This still has to be put right:\n") + left +
                    "\nChange that code now with edit or replace_symbol, then build and test.";
+        }
+
+        async Task<string?> FoundNowAsync(string input, CancellationToken cancellationToken)
+        {
+            var files = Undo.ChangedFiles(Session.Turns);
+            var found = await FindAsync(input, files, DiffText(files), cancellationToken);
+            return found.Count == 0 ? null : string.Join("\n", found.Select(f => f.Text));
         }
 
         /// <summary>The review of this request named something that has to be put right.</summary>

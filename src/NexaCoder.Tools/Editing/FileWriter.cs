@@ -35,6 +35,12 @@ namespace NexaCoder.Tools.Editing
                 return ToolResult.Error($"{why}. Nothing was changed, and {context.Display(fullPath)} does not compile as it is:\n{errors}\n{Unasked.InErrors(context, fullPath, errors) ?? "The code has to be different at these lines."}");
             }
 
+            if (context.StillFound is { } ask && await ask(cancellationToken) is { } left)
+            {
+                context.Stats.Count(AgentStats.EditUnchangedStillFound);
+                return ToolResult.Error($"{why}. Nothing was changed, and this still has to be put right:\n{left}\nWrite new_string as the code has to be after that.");
+            }
+
             if (ChecksCompile(context, fullPath, semantic) && FirstChange(context, fullPath) is { Backup: null } && await semantic!.NewInterfaceAsync(context.Root, context.Walker, fullPath, cancellationToken) is { } open)
             {
                 return ToolResult.Error($"{why}. Nothing was changed, and this is still to do: {open}");
