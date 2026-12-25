@@ -52,7 +52,7 @@ namespace NexaCoder.Tools
             }
 
             if (!File.Exists(full)) return ToolResult.Error($"{display} does not exist. Use write to create it.{ToolHelpers.SuggestSimilar(full, context)}");
-            if (oldText == newText) return FileWriter.Unchanged(context, "old_string and new_string are identical");
+            if (oldText == newText) return FileWriter.Unchanged(context, "old_string and new_string are identical", full, oldText);
             if (context.Tracker.CheckBeforeWrite(full, display) is { } stale) return ToolResult.Error(stale);
 
             var file = TextFile.Read(full);
