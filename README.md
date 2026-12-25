@@ -857,6 +857,7 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `edit.castBack`, `review.castBack` | 인터페이스로 받은 값을 원래 클래스로 다시 형 변환함(`_inventory = inventory as Inventory`, 다른 구현을 넣으면 null): 필드의 형식도 인터페이스로 바꾸라고 알림 |
 | `edit.refusedFile` | 문법 오류로 만들지 않은 새 파일의 내용을 기억해 두었다가, 이어진 `edit`로 틀린 줄만 고쳐 파일을 만듦 |
 | `edit.quotes` | 새 C# 코드에 `"\""` 대신 `"""`를 써서, 앞뒤를 보고 뜻한 대로 고쳐 씀 |
+| `edit.digits`, `review.digits` | 요청에 자릿수 이야기가 없는데 `decimal` 값을 `ToString("F2", InvariantCulture)`처럼 고정 자릿수로 저장해 값이 달라진다고 짚어 줌 |
 | `edit.emptyBody`, `review.emptyBody` | 새 명령이나 메서드의 본문에 `/* Save logic */` 같은 주석만 있어 아무 일도 하지 않는다고 짚어 줌 |
 | `edit.xamlEmpty` | XAML의 `<UserControl.DataContext>` 같은 속성 요소가 비어 있어 빌드가 안 된다고 고친 직후에 알려 줌 |
 | `edit.raisedName`, `review.raisedName` | 생성자나 메서드 안에서 `Raise()`를 이름 없이 부름(`[CallerMemberName]`이라 속성이 아니라 `.ctor`가 바뀌었다고 알려서 화면이 그대로임): 넣을 속성 이름을 알려 줌 |
