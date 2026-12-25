@@ -207,6 +207,39 @@ namespace NexaCoder.Tests
             Assert.Null(next.After("build", null, ToolResult.Ok("Build succeeded")));
         }
 
+        /// <summary>A build passes with a test that fails: after a change of a test file, test is what comes next, each time.</summary>
+        [Fact]
+        public void Tests_that_did_not_run_come_next_after_a_build()
+        {
+            using var repo = new TempRepo();
+            repo.Write("src/A.cs", "class A { }\n");
+            repo.Write("tests/ATests.cs", "class ATests { }\n");
+            var context = repo.Context();
+            context.Backups.CurrentTurn = 1;
+            var next = new NextStep(context);
+            void Change(string file)
+            {
+                context.Backups.Save(repo.Path_(file));
+                repo.Write(file, "class Changed { }\n");
+            }
+
+            void Checked(bool test) => context.Verification.Record(new CheckJob { IsDefaultTarget = true, IsTest = test }, new CheckReport(CheckOutcome.Passed, ""), context.Backups.Version);
+
+            Change("src/A.cs");
+            Checked(test: false);
+            Assert.StartsWith("[next] If the change can break something, call test", next.After("build", null, ToolResult.Ok("Build succeeded")));
+
+            Change("tests/ATests.cs");
+            Assert.EndsWith("call test with filter \"related\" (it builds first).", next.After("write", repo.Path_("tests/ATests.cs"), ToolResult.Ok("Edited.")));
+            Checked(test: false);
+            Assert.StartsWith("[next] The tests in tests/ATests.cs did not run yet", next.After("build", null, ToolResult.Ok("Build succeeded")));
+
+            Checked(test: true);
+            Assert.Null(next.After("test", null, ToolResult.Ok("Tests passed")));
+            Checked(test: false);
+            Assert.Null(next.After("build", null, ToolResult.Ok("Build succeeded")));
+        }
+
         [Theory]
         [InlineData("New_test", "System.ArgumentOutOfRangeException : Out of range.", 5, true)]
         [InlineData("New_test(size: 1)", "Test method threw exception:\nSystem.ArgumentOutOfRangeException: Out of range.", 6, true)] // the statement after the throw

@@ -604,6 +604,20 @@ namespace NexaCoder.Core.Agent
                         continue;
                     }
 
+                    if (!empty && !cutOff && !notRunSaid && Session.Mode == AgentMode.Build && _childSteps is null && _tools.Find("test") is not null &&
+                        !response.Content.TrimEnd().EndsWith("?", StringComparison.Ordinal) && NewTests() is { Count: > 0 } notRun)
+                    {
+                        // A build says nothing about what a test expects. Before the todo list: told about its open items, a small model ticks off "add a test" and is done.
+                        notRunSaid = true;
+                        Stats.Count(AgentStats.NudgeTestsNotRun);
+                        if (ModelProfile.For(Config) == ModelProfile.Small) forceTool = "test";
+                        Append(reply);
+                        observer.OnNotice("The model finished without running the tests it wrote; asking it to run them.");
+                        Append(ChatMessage.User($"[note] {string.Join(", ", notRun.Take(3))}: tests were written or changed there, and they did not run since. " +
+                            "Call test with filter \"related\" now. If one fails, find out whether the test or the code is wrong, and correct that.", MessageKind.Note));
+                        continue;
+                    }
+
                     if (!empty && !cutOff && nudges < MaxNudges && Session.PlanInUse)
                     {
                         // Small models often stop half-way through their own plan.
@@ -631,10 +645,9 @@ namespace NexaCoder.Core.Agent
                         continue;
                     }
 
-                    if (!empty && !cutOff && failedLook is { } failedTool && !failedLookSaid && nudges < MaxNudges && AsksBack(response.Content))
+                    if (!empty && !cutOff && failedLook is { } failedTool && !failedLookSaid && AsksBack(response.Content))
                     {
                         // Told "there are several devices, name one", a small model asks the user which one, though the tools can find it out.
-                        nudges++;
                         failedLookSaid = true;
                         Stats.Count(AgentStats.NudgeCallFailed);
                         requireTool = true;
@@ -646,10 +659,9 @@ namespace NexaCoder.Core.Agent
                         continue;
                     }
 
-                    if (!empty && !cutOff && mustLook && !hasLooked && nudges < MaxNudges && !Session.History.Any(m => m.Role == Roles.Tool || m.Kind == MessageKind.Summary) && !response.Content.TrimEnd().EndsWith("?", StringComparison.Ordinal))
+                    if (!empty && !cutOff && mustLook && !hasLooked && !Session.History.Any(m => m.Role == Roles.Tool || m.Kind == MessageKind.Summary) && !response.Content.TrimEnd().EndsWith("?", StringComparison.Ordinal))
                     {
                         // The request is about code that is there, and nothing was read: the answer is a guess.
-                        nudges++;
                         mustLook = false;
                         Stats.Count(AgentStats.NudgeUnseen);
                         requireTool = true;
@@ -660,11 +672,10 @@ namespace NexaCoder.Core.Agent
                         continue;
                     }
 
-                    if (!empty && !cutOff && toldToChange && !notMadeSaid && nudges < MaxNudges && !Changed() && !acted && tools.Any(t => EditVote.EditTools.Contains(t.Name)) &&
+                    if (!empty && !cutOff && toldToChange && !notMadeSaid && !Changed() && !acted && tools.Any(t => EditVote.EditTools.Contains(t.Name)) &&
                         (response.Content.Contains("```") || vote is { Held: true }) && !response.Content.TrimEnd().EndsWith("?", StringComparison.Ordinal))
                     {
                         // The code of the fix is in the answer, or the model wanted to make a change before and was told to read on first.
-                        nudges++;
                         notMadeSaid = true;
                         Stats.Count(AgentStats.NudgeNotMade);
                         requireTool = true;
@@ -689,26 +700,10 @@ namespace NexaCoder.Core.Agent
                         continue;
                     }
 
-                    if (!empty && !cutOff && !notRunSaid && nudges < MaxNudges && Session.Mode == AgentMode.Build && _childSteps is null && _tools.Find("test") is not null &&
-                        !response.Content.TrimEnd().EndsWith("?", StringComparison.Ordinal) && NewTests() is { Count: > 0 } notRun)
-                    {
-                        // A build says nothing about what a test expects.
-                        nudges++;
-                        notRunSaid = true;
-                        Stats.Count(AgentStats.NudgeTestsNotRun);
-                        if (ModelProfile.For(Config) == ModelProfile.Small) forceTool = "test";
-                        Append(reply);
-                        observer.OnNotice("The model finished without running the tests it wrote; asking it to run them.");
-                        Append(ChatMessage.User($"[note] {string.Join(", ", notRun.Take(3))}: tests were written or changed there, and they did not run since. " +
-                            "Call test with filter \"related\" now. If one fails, find out whether the test or the code is wrong, and correct that.", MessageKind.Note));
-                        continue;
-                    }
-
-                    if (!empty && !cutOff && ranTests && !failSaid && nudges < MaxNudges && Session.Mode == AgentMode.Build && Changed() && _context.Verification.TestsFail(_context.Backups) is { } failing &&
+                    if (!empty && !cutOff && ranTests && !failSaid && Session.Mode == AgentMode.Build && Changed() && _context.Verification.TestsFail(_context.Backups) is { } failing &&
                         !response.Content.TrimEnd().EndsWith("?", StringComparison.Ordinal))
                     {
                         // "The test fails as expected. Done." Often it is a test the model wrote itself, which asks for the wrong thing.
-                        nudges++;
                         failSaid = true;
                         Stats.Count(AgentStats.NudgeTestsFail);
                         requireTool = ModelProfile.For(Config) == ModelProfile.Small;
@@ -1103,7 +1098,10 @@ namespace NexaCoder.Core.Agent
         /// <summary>How many times one request asks again for an answer that came back empty or cut off.</summary>
         const int MaxAnswerRetries = 2;
 
-        /// <summary>How many times one request asks the model to take the step it announced.</summary>
+        /// <summary>
+        /// How many times one request asks the model to go on with its todo list, or to take the step it announced. What is said once at most
+        /// (tests that did not run, a failed test run) does not count: the list must not use up the word about the tests.
+        /// </summary>
         const int MaxNudges = 2;
 
         static readonly Regex AskingBack = new(
@@ -1126,12 +1124,7 @@ namespace NexaCoder.Core.Agent
         const int MaxReviewDiffChars = 8000;
 
         /// <summary>The C# test files that this request changed after the last test run.</summary>
-        List<string> NewTests()
-        {
-            var since = new HashSet<string>(_context.Backups.ChangedSince(_context.Verification.TestRunVersion), PathUtil.Comparer);
-            return _context.Backups.Changes.Where(c => c.Turn == _context.Backups.CurrentTurn && since.Contains(c.Target) && File.Exists(c.Target))
-                .Select(c => _context.Display(c.Target)).Where(p => p.EndsWith(".cs", StringComparison.OrdinalIgnoreCase) && Goals.BugReproduction.IsTestFile(p)).Distinct().ToList();
-        }
+        List<string> NewTests() => NextStep.TestsNotRun(_context);
 
         static readonly Regex TestsAsked = new(
             @"테스트\s*(?:코드|케이스)?(?:도|를|을)?\s*(?:\S+에(?:다가?)?\s+)?(?:함께|같이|꼭|새로|하나|몇\s*개)?\s*(?:추가|작성|만들|만드|써|짜|넣)(?!\S{0,3}지\s*(?:마|말|않))" +

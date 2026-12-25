@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
@@ -46,7 +47,17 @@ namespace NexaCoder.Core.Agent
             // A warning already says what to do. Once until the next build: the edits of one change belong together.
             if (_saidBuild || result.Output.Contains("\nWARNING: ")) return null;
             _saidBuild = true;
-            return "[next] Make the other edits this change needs. When all are made, call build.";
+            return Goals.BugReproduction.IsTestFile(_context.Display(path))
+                ? "[next] Make the other edits this change needs. When all are made, call test with filter \"related\" (it builds first)."
+                : "[next] Make the other edits this change needs. When all are made, call build.";
+        }
+
+        /// <summary>The test files that this request wrote or changed and that did not run since.</summary>
+        internal static List<string> TestsNotRun(ToolContext context)
+        {
+            var since = new HashSet<string>(context.Backups.ChangedSince(context.Verification.TestRunVersion), PathUtil.Comparer);
+            return context.Backups.Changes.Where(c => c.Turn == context.Backups.CurrentTurn && since.Contains(c.Target) && File.Exists(c.Target))
+                .Select(c => context.Display(c.Target)).Where(p => p.EndsWith(".cs", StringComparison.OrdinalIgnoreCase) && Goals.BugReproduction.IsTestFile(p)).Distinct().ToList();
         }
 
         /// <summary>The hint for the build or test run that just ended, or null when it passed or did not run.</summary>
@@ -57,7 +68,14 @@ namespace NexaCoder.Core.Agent
             _seen = report;
             _saidBuild = false;
             var changed = _context.Backups.Changes.Where(c => c.Turn == _context.Backups.CurrentTurn).Select(c => c.Target).ToList();
-            if (report.Outcome == CheckOutcome.Passed && _context.Verification.LastJob is { IsTest: false } && !_saidTest && changed.Any(VerificationState.IsBuildInput))
+            bool built = report.Outcome == CheckOutcome.Passed && _context.Verification.LastJob is { IsTest: false };
+            if (built && TestsNotRun(_context) is { Count: > 0 } notRun)
+            {
+                _saidTest = true;
+                return $"[next] The tests in {string.Join(", ", notRun.Take(3))} did not run yet, and a build does not tell whether they pass: call test with filter \"related\" now.";
+            }
+
+            if (built && !_saidTest && changed.Any(VerificationState.IsBuildInput))
             {
                 _saidTest = true;
                 return "[next] If the change can break something, call test with filter \"related\". Otherwise give your answer.";
