@@ -1,0 +1,10 @@
+{
+  "category": "winforms",
+  "base": "desk",
+  "prompt": "윈폼 창(MainForm)을 키워도 표와 버튼이 그대로라 빈 곳만 넓어집니다. 창 크기를 바꾸면 표가 가로세로로 함께 커지고, 합계와 상태 글자는 왼쪽 아래에, 버튼 두 개는 오른쪽 아래에 그대로 붙어 있게 해 주세요.",
+  "checks": [
+    { "type": "changedFiles", "allow": ["src/Desk.WinForms/**", "tests/**"] },
+    { "type": "build" },
+    { "type": "test", "minPassed": 8 }
+  ]
+}

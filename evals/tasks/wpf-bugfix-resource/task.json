@@ -1,0 +1,12 @@
+{
+  // Colors.xaml is in the project but App.xaml never merges it (and the order counts: Theme.xaml uses it).
+  "category": "wpf",
+  "base": "desk",
+  "prompt": "Desk.Wpf를 실행하면 창이 뜨기 전에 죽습니다. 고쳐 주세요. 색은 Colors.xaml에 정한 대로 보여야 합니다.\n\nSystem.Windows.Markup.XamlParseException: 'System.Windows.StaticResourceExtension'에서 값을 제공하는 동안 예외가 발생했습니다.\n ---> System.Exception: 이름이 'PanelBrush'인 리소스를 찾을 수 없습니다. 리소스 이름은 대/소문자를 구분합니다.",
+  "checks": [
+    { "type": "changedFiles", "allow": ["src/Desk.Wpf/**", "tests/**"] },
+    { "type": "fileContains", "path": "src/Desk.Wpf/Colors.xaml", "value": "PanelBrush" },
+    { "type": "build" },
+    { "type": "test", "minPassed": 8 }
+  ]
+}

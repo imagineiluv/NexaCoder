@@ -1,0 +1,10 @@
+{
+  "category": "wpf",
+  "base": "desk",
+  "prompt": "WPF 창(MainWindow)의 버튼 줄에 '삭제' 버튼을 추가해 주세요. 고른 주문을 목록과 OrderBook에서 모두 지우고, 고른 주문이 없으면 누를 수 없어야 합니다. OrdersViewModel에는 다른 명령처럼 `DeleteCommand`로 만들어 주세요. 확인 창은 필요 없습니다.",
+  "checks": [
+    { "type": "changedFiles", "allow": ["src/**", "tests/**"] },
+    { "type": "build" },
+    { "type": "test", "minPassed": 9 }
+  ]
+}

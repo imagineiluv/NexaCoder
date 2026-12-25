@@ -1,0 +1,10 @@
+{
+  "category": "wpf",
+  "base": "desk",
+  "prompt": "WPF 창에서 수량에 0이나 음수를 넣어도 저장이 됩니다. 이렇게 바꿔 주세요.\n- 수량이 1보다 작은 주문이 하나라도 있으면 저장 버튼을 누를 수 없습니다. 되돌리기는 그대로 누를 수 있습니다.\n- 고른 주문의 수량이 1보다 작으면 MainWindow의 수량 칸 가까이에 \"수량은 1 이상이어야 합니다.\"를 빨간 글씨로 보여 줍니다. 그 밖에는 보이지 않습니다.",
+  "checks": [
+    { "type": "changedFiles", "allow": ["src/Desk.Wpf/**", "tests/**"] },
+    { "type": "build" },
+    { "type": "test", "minPassed": 10 }
+  ]
+}
