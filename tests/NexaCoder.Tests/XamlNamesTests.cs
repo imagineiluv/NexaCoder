@@ -192,6 +192,29 @@ namespace NexaCoder.Tests
             Assert.Equal(problem, found);
         }
 
+        const string Shows = "<Style.Triggers><DataTrigger Binding=\"{Binding Orders.Count}\" Value=\"0\"><Setter Property=\"Visibility\" Value=\"Visible\" /></DataTrigger></Style.Triggers></Style>";
+        const string Hidden = "<TextBlock x:Name=\"Empty\" Visibility=\"Collapsed\" ";
+        const string Never = "TextBlock Empty has Visibility=\"Collapsed\" itself, and that wins over the trigger in line 2: it never becomes \"Visible\". Take Visibility out of the TextBlock, and ";
+        const string IntoIt = "put <Setter Property=\"Visibility\" Value=\"Collapsed\" /> into the style, before <Style.Triggers>.";
+
+        [Theory]
+        [InlineData("<Window.Resources><Style TargetType=\"TextBlock\">" + Shows + "</Window.Resources>\n" + Hidden + "/>", Never + IntoIt)]
+        [InlineData("<Window.Resources><Style TargetType=\"{x:Type TextBlock}\">" + Shows + "</Window.Resources>\n<StackPanel><TextBlock />" + Hidden + "/></StackPanel>",
+            Never + "give it a style of its own: <TextBlock.Style><Style TargetType=\"TextBlock\"><Setter Property=\"Visibility\" Value=\"Collapsed\" /><Style.Triggers>...</Style.Triggers></Style></TextBlock.Style>. The one here is for 2 elements.")]
+        [InlineData("<Window.Resources><Style x:Key=\"Note\" TargetType=\"TextBlock\">" + Shows + "</Window.Resources>\n" + Hidden + "Style=\"{StaticResource Note}\" />", Never + IntoIt)]
+        [InlineData(Hidden + "><TextBlock.Style><Style TargetType=\"TextBlock\">" + Shows + "</TextBlock.Style></TextBlock>", Never + IntoIt)]
+        [InlineData("<TextBlock x:Name=\"Empty\"><TextBlock.Style><Style TargetType=\"TextBlock\"><Setter Property=\"Visibility\" Value=\"Collapsed\" />" + Shows + "</TextBlock.Style></TextBlock>", null)]
+        [InlineData("<Window.Resources><Style x:Key=\"Note\" TargetType=\"TextBlock\">" + Shows + "</Window.Resources>\n" + Hidden + "/>", null)] // has another style
+        [InlineData("<Window.Resources><Style TargetType=\"Button\">" + Shows + "</Window.Resources>\n" + Hidden + "/>", null)]
+        [InlineData("<Window.Resources><Style TargetType=\"TextBlock\">" + Shows + "</Window.Resources>\n<TextBlock Margin=\"4\" />", null)] // another property
+        public async Task A_value_of_the_element_wins_over_a_trigger(string content, string? problem)
+        {
+            using var repo = Repo();
+            var found = await CheckAsync(repo, $"<Window {Space}>\n{content}\n</Window>\n");
+            if (problem is null) Assert.DoesNotContain("that wins over", found ?? "");
+            else Assert.EndsWith(problem, found);
+        }
+
         [Fact]
         public async Task Only_what_the_edit_brought_is_said()
         {
@@ -219,7 +242,7 @@ namespace NexaCoder.Tests
 
             await agent.RunAsync("Change the binding", NullAgentObserver.Instance, CancellationToken.None);
 
-            Assert.Contains("WARNING: the build does not check these names, but they do not work when the program runs:\n  line 2: {Binding SearchText}: no class has", llm.Requests[2].Messages.Last().Content);
+            Assert.Contains("WARNING: the build does not check this, but it does not work when the program runs:\n  line 2: {Binding SearchText}: no class has", llm.Requests[2].Messages.Last().Content);
             Assert.Contains("App/Main.xaml\n  line 2: {Binding SearchText}: no class has", llm.Requests[3].Messages.Last().Content);
             Assert.Equal(1, context.Stats[AgentStats.EditXamlNames]);
             Assert.Equal(1, context.Stats[AgentStats.ReviewXamlNames]);

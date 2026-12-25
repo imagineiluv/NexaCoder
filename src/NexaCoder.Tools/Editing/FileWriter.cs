@@ -365,7 +365,7 @@ namespace NexaCoder.Tools.Editing
             {
                 if (await semantic.XamlNamesAsync(context.Root, context.Walker, fullPath, before, cancellationToken) is not { } names) return;
                 context.Stats.Count(AgentStats.EditXamlNames);
-                sb.Append("\nWARNING: the build does not check these names, but they do not work when the program runs:\n").Append(names);
+                sb.Append("\nWARNING: the build does not check this, but it does not work when the program runs:\n").Append(names);
                 return;
             }
 
