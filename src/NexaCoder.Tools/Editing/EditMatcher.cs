@@ -358,6 +358,9 @@ namespace NexaCoder.Tools.Editing
                 }
             }
 
+            // The first line alone does not tell: every test begins with [Fact].
+            if (best >= 0 && bestScore >= 0.5) best = Closest(lines, oldLines, bestScore);
+
             var sb = new StringBuilder("old_string was not found in the file, even ignoring whitespace differences.");
             if (best >= 0 && bestScore >= 0.5)
             {
@@ -374,6 +377,25 @@ namespace NexaCoder.Tools.Editing
             sb.Append("Read the file again and copy old_string exactly as it appears, without the line-number prefix.");
             return sb.ToString();
         }
+
+        /// <summary>Of the places whose first line is as close as the best one, the one where most of the other lines are.</summary>
+        static int Closest(string[] lines, string[] oldLines, double score)
+        {
+            var anchor = Bigrams(oldLines[0]);
+            int best = -1, most = -1;
+            for (int i = 0; i < lines.Length; i++)
+            {
+                if (Dice(anchor, Bigrams(lines[i].Trim())) < score) continue;
+                var near = new HashSet<string>(lines.Skip(i + 1).Take(oldLines.Length + 3).Select(l => l.Trim()));
+                int found = oldLines.Skip(1).Count(near.Contains);
+                if (found > most) (best, most) = (i, found);
+            }
+
+            return best;
+        }
+
+        /// <summary>How alike two lines are, from 0 to 1.</summary>
+        internal static double Alike(string a, string b) => Dice(Bigrams(a), Bigrams(b));
 
         static HashSet<int> Bigrams(string s)
         {

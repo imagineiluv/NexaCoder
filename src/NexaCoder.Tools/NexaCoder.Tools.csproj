@@ -94,6 +94,7 @@
     <Compile Include="Editing\OtherFiles.cs" />
     <Compile Include="Editing\SymbolCode.cs" />
     <Compile Include="Editing\FileWriter.cs" />
+    <Compile Include="Editing\FileLines.cs" />
     <Compile Include="Editing\KeptTests.cs" />
     <Compile Include="Editing\SentTwice.cs" />
     <Compile Include="Editing\Unasked.cs" />
