@@ -100,7 +100,7 @@ namespace NexaCoder.Core.Tools.Routing
             @"기능|버그|오류|메서드|함수|(?:와|과|및|하고|그리고|,)\s*(?:단위\s*)?테스트|테스트(?:\s*코드)?도|\b(?:feature|bug|method|function|class)\b|\b(?:and|with|plus)\s+(?:\w+\s+){0,3}tests?\b", Options);
 
         /// <summary>The request, one for tests, leaves the code as it is: it says so, or it asks for the tests alone.</summary>
-        internal static bool KeepsCode(string request)
+        public static bool KeepsCode(string request)
         {
             if (CodeKept.IsMatch(request)) return true;
             var text = WithoutNegated(request);

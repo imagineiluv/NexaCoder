@@ -211,6 +211,7 @@ namespace NexaCoder.Tools.CSharp
             var sources = all.Where(SyntaxChecker.IsCSharp).ToList();
             if (names.Count > 0 || mapChars > 0) _index.Refresh(sources, _context.Limits.MaxFileBytes, cancellationToken);
             if (names.Count > 0) AddNames(lines, "- ", sources, names, named, cancellationToken);
+            lines.AddRange(TestPlaces.Lines(_index, sources, request, names, _context.Display));
 
             var map = RequestMap.Build(_index, sources.Where(f => !ProjectScanner.IsGenerated(f)).ToList(), request, named, _context.Tracker.HasRead, _context.Display, mapChars, cancellationToken);
             if (map == _lastMap) map = null; // it is in the conversation already

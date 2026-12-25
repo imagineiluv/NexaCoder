@@ -16,6 +16,7 @@ namespace NexaCoder.Core.Agent
     {
         public const string Bug = "bug";
         internal const string Feature = "feature";
+        const string Tests = "tests";
 
         const int MaxChars = 1500;
         const RegexOptions Options = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
@@ -38,7 +39,7 @@ namespace NexaCoder.Core.Agent
                 "2. If there is a test project, write a test that fails because of the bug, and run it with test and its name as filter.\n" +
                 "3. Fix the cause, not only the case in the request; look for the same mistake nearby.\n" +
                 "4. Run that test again, then test with filter \"related\"."),
-            ("tests", new Regex(@"테스트.{0,10}(?:추가|작성|만들|써\s*줘|짜)|\b(?:add|write|create)\b.{0,30}\btests?\b", Options),
+            (Tests, new Regex(@"테스트.{0,10}(?:추가|작성|만들|써\s*줘|짜)|\b(?:add|write|create)\b.{0,30}\btests?\b", Options),
                 "1. Read the code under test, and one existing test class to copy its style, framework and names.\n" +
                 "2. Cover the normal case, the limits (empty, zero, null) and each error the code reports.\n" +
                 "3. Run them with test and the class name as filter.\n" +
@@ -94,6 +95,9 @@ namespace NexaCoder.Core.Agent
             var route = RuleClassifier.Classify(request);
             if (!route.Found || !route.Groups.Contains(ToolGroups.Edit)) return null;
             var text = RuleClassifier.WithoutNegated(request);
+
+            // "단위 테스트를 tests/Shop.Tests에 추가해 주세요": with a folder between the words the signs below take it for a feature, and the steps say to look for the most similar one.
+            if (CodingAgent.AsksForTests(request) && RuleClassifier.KeepsCode(request)) return Tests;
             var kind = KindBySigns(text);
             if (kind != Bug || MainVerb.Match(text) is not { Success: true } ask) return kind;
 

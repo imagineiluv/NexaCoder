@@ -883,7 +883,7 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `router.widened`, `router.hiddenCall` | 라우터가 도구를 더 보여 줌, 그중 모델이 숨긴 도구를 부른 경우 |
 | `subagent.explore`, `subagent.review`, `subagent.edit`, `subagent.steps`, `subagent.unfinished`, `subagent.unseen`, `subagent.reportChars` | 서브에이전트를 부른 횟수(종류별), 그 단계 수의 합, 한도에 걸려 끝내지 못한 횟수, 코드를 보지 않고 보고한 횟수(보고에 "추측"이라고 표시됨), 보고 길이의 합 |
 | `escalated` | 막혀서 `llm.escalation`의 모델로 넘어감 |
-| `request.located` | 요청에 나온 코드 이름을 찾아 위치를 알려 줌 |
+| `request.located` | 요청에 나온 코드 이름을 찾아 위치를 알려 줌. 테스트를 추가하라는 요청이면 그 클래스의 테스트가 있는 파일이나 새로 만들 파일도 |
 | `pipeline.started`, `pipeline.reproduced`, `pipeline.finished`, `pipeline.tries` | 정해진 단계로 시작한 버그 수정, 그중 실패하는 테스트로 재현한 것, 그대로 끝난 것, 시도한 수정의 수(`agent.pipeline`) |
 | `goal.attempts`, `goal.attemptsPassed` | 목표를 사본에서 푼 횟수, 그중 통과한 횟수(`agent.goal.attempts`). 다른 카운터는 모든 시도의 합 |
 | `goal.reproduced` | 버그 목표에서 고치기 전에 실패하는 테스트가 나와 그 테스트를 조건에 더함(`agent.goal.reproduceFirst`) |

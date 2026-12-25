@@ -1298,6 +1298,9 @@ namespace NexaCoder.Core.Agent
         /// <summary>"테스트도 추가해 주세요", "add a unit test for it"; not "테스트는 추가하지 마세요" or "the tests fail".</summary>
         public static bool AsksForTests(string request) => TestsAsked.IsMatch(request);
 
+        /// <summary>Whether a file, by its path, holds tests or belongs to a test project.</summary>
+        public static bool IsTestFile(string path) => Goals.BugReproduction.IsTestFile(path);
+
         static readonly Regex ReviewPassed = new(@"^\W*(?:ok|okay|all good|no problems?|이상 없음|문제 없음)\W*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
         /// <summary>
