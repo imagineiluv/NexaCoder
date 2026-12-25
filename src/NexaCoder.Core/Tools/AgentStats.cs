@@ -93,6 +93,9 @@ namespace NexaCoder.Core.Tools
         /// <summary>An edit casts an interface back to the class that it was made for.</summary>
         public const string EditCastBack = "edit.castBack";
 
+        /// <summary>An edit tells that a property changed, with the name of the method or constructor it is written in.</summary>
+        public const string EditRaisedName = "edit.raisedName";
+
         /// <summary>An edit writes an object as text that has no text of its own: "Shop.Customer".</summary>
         public const string EditObjectAsText = "edit.objectAsText";
 
@@ -354,6 +357,9 @@ namespace NexaCoder.Core.Tools
 
         /// <summary>Changed code casts an interface back to the class that it was made for.</summary>
         public const string ReviewCastBack = "review.castBack";
+
+        /// <summary>The review named a property change that is told with the name of a method or constructor.</summary>
+        public const string ReviewRaisedName = "review.raisedName";
 
         /// <summary>Changed code writes an object as text that has no text of its own.</summary>
         public const string ReviewObjectAsText = "review.objectAsText";

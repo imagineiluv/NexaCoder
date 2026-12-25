@@ -855,6 +855,7 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `edit.newInterface` | 새로 만든 인터페이스(`IInventory`)의 멤버가 그 이름의 클래스(`Inventory`)와 다르게 생김. 다른 멤버와 맞는 선언을 알려 줌 |
 | `edit.cultureLeft` | 클래스를 PC의 언어 설정과 관계없게(`CultureInfo.InvariantCulture`) 고치는 중인데, 숫자나 날짜를 아직 언어 설정대로 읽거나 쓰는 줄이 같은 클래스에 남아 있음 |
 | `edit.castBack`, `review.castBack` | 인터페이스로 받은 값을 원래 클래스로 다시 형 변환함(`_inventory = inventory as Inventory`, 다른 구현을 넣으면 null): 필드의 형식도 인터페이스로 바꾸라고 알림 |
+| `edit.raisedName`, `review.raisedName` | 생성자나 메서드 안에서 `Raise()`를 이름 없이 부름(`[CallerMemberName]`이라 속성이 아니라 `.ctor`가 바뀌었다고 알려서 화면이 그대로임): 넣을 속성 이름을 알려 줌 |
 | `edit.objectAsText`, `review.objectAsText` | `ToString()`이 없는 객체를 그대로 글자로 씀(`$"{order.Customer}"`은 고객 이름이 아니라 `Shop.Customer`가 됨): 수정 직후와 마지막 검토에서 알림 |
 | `edit.textAsNumber` | 글자를 숫자로 바꿨다가 다시 글자로만 쓰는 코드를 짚어 줌 (`A-002` 같은 ID에서 실행 중 오류) |
 | `edit.compileErrors` | 수정 직후 메모리 컴파일에서 새 오류를 찾음 |

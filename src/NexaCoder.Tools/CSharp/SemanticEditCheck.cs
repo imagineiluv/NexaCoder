@@ -152,6 +152,15 @@ namespace NexaCoder.Tools.CSharp
         public Task<string?> CastsBackAsync(ToolContext context, IReadOnlyList<ChangedFile> files, CancellationToken cancellationToken) =>
             InAsync(context, files, (file, before) => CastBackAsync(context.Root, context.Walker, file, before, cancellationToken));
 
+        /// <summary>A property change in a file just written that is told with the wrong name (see RaisedName). Never throws.</summary>
+        /// <param name="before">The file before the change, empty for a new one.</param>
+        public Task<string?> RaisedNameAsync(string root, FileWalker walker, string file, string before, CancellationToken cancellationToken) =>
+            AskAsync(root, walker, file, (model, token) => RaisedName.Find(model, before, token), cancellationToken);
+
+        /// <summary>The same for all files a request changed, for the review before the end.</summary>
+        public Task<string?> RaisedNamesAsync(ToolContext context, IReadOnlyList<ChangedFile> files, CancellationToken cancellationToken) =>
+            InAsync(context, files, (file, before) => RaisedNameAsync(context.Root, context.Walker, file, before, cancellationToken));
+
         /// <summary>For the review: keys that changed code tells apart, and that are one where they are looked up (see KeyComparer). Never throws.</summary>
         public Task<string?> OtherComparerAsync(ToolContext context, IReadOnlyList<ChangedFile> files, CancellationToken cancellationToken) =>
             InAsync(context, files, (file, before) => AskAsync(context.Root, context.Walker, file, (model, token) => KeyComparer.Find(model, before, token), cancellationToken));

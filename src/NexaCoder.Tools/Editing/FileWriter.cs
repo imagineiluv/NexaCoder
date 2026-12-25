@@ -397,6 +397,12 @@ namespace NexaCoder.Tools.Editing
                     sb.Append("\nWARNING: ").Append(cast);
                 }
 
+                if (await semantic.RaisedNameAsync(context.Root, context.Walker, fullPath, before ?? "", cancellationToken) is { } raised)
+                {
+                    context.Stats.Count(AgentStats.EditRaisedName);
+                    sb.Append("\nWARNING: ").Append(raised);
+                }
+
                 if (await semantic.ObjectAsTextAsync(context.Root, context.Walker, fullPath, before ?? "", cancellationToken) is { } objects)
                 {
                     context.Stats.Count(AgentStats.EditObjectAsText);
