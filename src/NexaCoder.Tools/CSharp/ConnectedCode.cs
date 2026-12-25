@@ -66,17 +66,20 @@ namespace NexaCoder.Tools.CSharp
                 }
             }
 
-            foreach (var name in CodeLinks.Collect(root).Sends.Where(s => s.Line >= first && s.Line <= last).Select(s => s.Name).Distinct())
+            foreach (var sent in CodeLinks.Collect(root).Sends.Where(s => s.Line >= first && s.Line <= last).GroupBy(s => s.Name))
             {
-                if (Declarations(e => e.IsType && e.Name == name) != 1) continue;
-                Add($"- {name}, sent here, goes to ", Takers(name));
+                if (Declarations(e => e.IsType && e.Name == sent.Key) != 1) continue;
+                var takers = Takers(sent.Key);
+                Add($"- {sent.Key}, sent here, goes to ", takers.Where(t => others.Contains(t.File) && sent.Any(s => Reaches(s, t.Method, takers))).Select(t => t.Place).ToList());
             }
 
             foreach (var method in root.DescendantNodes().OfType<MethodDeclarationSyntax>().Where(m => m.ParameterList.Parameters.Count == 1 && Shown(m)))
             {
                 var name = method.ParameterList.Parameters[0].Type?.ToString().Split('.').Last() ?? "";
                 if (Declarations(e => e.IsType && e.Name == name) != 1) continue;
-                Add($"- {method.Identifier.ValueText} gets its {name} from ", Places(f => index.Links(f).Sends, name));
+                if (Places(f => index.Links(f).Sends, name).Count == 0) continue;
+                var takers = Takers(name);
+                Add($"- {method.Identifier.ValueText} gets its {name} from ", Places(f => index.Links(f).Sends.Where(s => Reaches(s, method.Identifier.ValueText, takers)).ToList(), name));
             }
 
             if (lines.Count == 0) return null;
@@ -93,11 +96,15 @@ namespace NexaCoder.Tools.CSharp
 
             List<string> Places(Func<string, IReadOnlyList<CodeLinks.Link>> links, string name) => PlacesIn(context, others, links, name);
 
-            List<string> Takers(string name)
+            // order.Add(new OrderLine(...)) goes to the Add that takes one, and to no other method; what goes to a method of another kind, as Publish(object), can come out anywhere.
+            static bool Reaches(CodeLinks.Link sent, string method, List<(string Method, string File, string Place)> takers) =>
+                sent.To is null || sent.To == method || !takers.Any(t => t.Method == sent.To);
+
+            List<(string Method, string File, string Place)> Takers(string name)
             {
                 var takes = new Regex(@"[(,]\s*(?:in\s+)?(?:\w+\.)*" + Regex.Escape(name) + @"\s+\w+\s*[,)=]", RegexOptions.CultureInvariant);
-                return others.SelectMany(f => index.Entries(f).Where(e => e.Kind == "method" && takes.IsMatch(e.Signature))
-                    .Select(e => $"{e.Container.Split('.').Last()}.{e.Name} ({context.Display(f)}:{e.Line})")).ToList();
+                return sources.SelectMany(f => index.Entries(f).Where(e => e.Kind == "method" && e.Signature.Contains(name) && takes.IsMatch(e.Signature))
+                    .Select(e => (e.Name, f, $"{e.Container.Split('.').Last()}.{e.Name} ({context.Display(f)}:{e.Line})"))).ToList();
             }
 
             void Add(string start, List<string> places)

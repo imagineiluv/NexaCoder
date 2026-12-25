@@ -23,12 +23,13 @@ namespace NexaCoder.Tools.CSharp
 
         /// <param name="Name">The member that is set, or the type that is made.</param>
         /// <param name="Member">Where: "Type.Method".</param>
-        public sealed record Link(string Name, string Member, int Line);
+        /// <param name="To">The method it is handed to, by its name.</param>
+        public sealed record Link(string Name, string Member, int Line, string? To = null);
 
         /// <summary>order.Status = ..., customer.Outstanding -= ...; not object initializers.</summary>
         public IReadOnlyList<Link> Sets { get; }
 
-        /// <summary>Publish(new OrderPlaced(...)).</summary>
+        /// <summary>Publish(new OrderPlaced(...)); not new Order(new Customer(...)), which says itself where the customer goes.</summary>
         public IReadOnlyList<Link> Sends { get; }
 
         public static CodeLinks Collect(SyntaxNode root)
@@ -45,11 +46,22 @@ namespace NexaCoder.Tools.CSharp
                     _ => null,
                 };
                 if (set is not null) sets.Add(new Link(set.Name.Identifier.ValueText, MemberOf(node), Line(node)));
-                if (node is ObjectCreationExpressionSyntax { Parent: ArgumentSyntax } made && NameOf(made.Type) is { } type) sends.Add(new Link(type, MemberOf(node), Line(node)));
+                if (node is ObjectCreationExpressionSyntax { Parent: ArgumentSyntax { Parent: ArgumentListSyntax { Parent: InvocationExpressionSyntax call } } } made && NameOf(made.Type) is { } type)
+                {
+                    sends.Add(new Link(type, MemberOf(node), Line(node), CalledBy(call)));
+                }
             }
 
             return sets.Count + sends.Count == 0 ? None : new CodeLinks(sets, sends);
         }
+
+        static string? CalledBy(InvocationExpressionSyntax call) => call.Expression switch
+        {
+            MemberAccessExpressionSyntax m => m.Name.Identifier.ValueText,
+            MemberBindingExpressionSyntax b => b.Name.Identifier.ValueText,
+            SimpleNameSyntax s => s.Identifier.ValueText,
+            _ => null,
+        };
 
         static string? NameOf(TypeSyntax type) => type switch
         {
