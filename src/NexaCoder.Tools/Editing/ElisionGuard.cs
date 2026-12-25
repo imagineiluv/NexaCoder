@@ -118,7 +118,7 @@ namespace NexaCoder.Tools.Editing
             if (semantic is null || !SyntaxChecker.IsCSharp(path) || !context.IsInsideRoot(path) || args.GetBool(ConfirmArgument)) return null;
             if (SyntaxChecker.NewErrors(original, updated).Count > 0) return null; // what is still there is not known
             var (gone, added) = Unmatched(original, updated);
-            if (gone.Count == 0) return null;
+            if (gone.Count == 0) return await OtherParametersAsync(context, semantic, path, original, updated, path + "\n" + call, cancellationToken);
             var uses = await semantic.UsesElsewhereAsync(context.Root, context.Walker, path, gone, cancellationToken);
             var key = path + "\n" + call;
             if (uses.Count == 0) return Overwritten(context, semantic, path, gone, added, key);
@@ -138,6 +138,45 @@ namespace NexaCoder.Tools.Editing
                   (IsRename(symbol, instead) ? $" To give {symbol.Name} another name, call rename_symbol: it changes every use." : "");
             return $"This would take {symbol.Kind} {symbol.Name} out of {context.Display(path)}, but {places} still uses it.{others} Nothing was written. {keep} " +
                    $"If {symbol.Name} has to go, send the same call again and then change those places.";
+        }
+
+        static readonly Regex SpeaksOfParameters = new(@"매개\s?변수|파라미터|인자|인수|시그니처|오버로드|\b(?:parameters?|params?|arguments?|signatures?|overloads?)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+        /// <summary>
+        /// A method that stays, but no longer takes what other files give it. Asked for an interface of Inventory, an 8B model wrote the class again from its own interface:
+        /// Add(string product, int quantity) became Add(string product), with a body to match, and the calls failed in files it had not touched. Not when the request speaks of parameters.
+        /// </summary>
+        static async Task<string?> OtherParametersAsync(ToolContext context, SemanticEditCheck semantic, string path, string original, string updated, string key, CancellationToken cancellationToken)
+        {
+            if (SpeaksOfParameters.IsMatch(context.Request)) return null;
+            var after = CSharpStructure.Collect(CSharpStructure.Parse(updated)).Where(s => s.Node is BaseMethodDeclarationSyntax).ToLookup(s => s.QualifiedName);
+            var changed = CSharpStructure.Collect(CSharpStructure.Parse(original))
+                .Where(s => s.Node is BaseMethodDeclarationSyntax && !IsPrivate(s) && after[s.QualifiedName].Any() && !after[s.QualifiedName].Any(b => Types(b) == Types(s)) && WasThere(context, path, s)).ToList();
+            if (changed.Count == 0) return null;
+            var failing = await semantic.CallsElsewhereAsync(context.Root, context.Walker, path, changed, (symbol, given) => after[symbol.QualifiedName].Any(b => Takes(b, given)), cancellationToken);
+            if (failing.Count == 0) return null;
+            if (context.Previews is null)
+            {
+                if (!semantic.Refused.Add(key)) return null;
+                context.Stats.Count(AgentStats.EditOtherParameters);
+            }
+
+            var lines = failing.Take(4).Select(f => $"  {Head(f.Symbol)} would become {Head(after[f.Symbol.QualifiedName].First())}, but {string.Join(" and ", f.Hits.GroupBy(h => h.File, PathUtil.Comparer).Take(3).Select(g => $"{context.Display(g.Key)} (line {string.Join(", ", g.Select(h => h.Line).Distinct().OrderBy(l => l).Take(3))})"))} calls it as it is now.");
+            var names = string.Join(" and ", failing.Take(4).Select(f => f.Symbol.Name).Distinct());
+            return $"This would change what {names} in {context.Display(path)} takes, and the request does not ask for that:\n{string.Join("\n", lines)}\nNothing was written. Send the code again with {names} exactly as in the file now, parameters and body. " +
+                   "If the change is needed, send the same call again and then change those places.";
+
+            static string Types(CodeSymbol s) => string.Join(",", ((BaseMethodDeclarationSyntax)s.Node).ParameterList.Parameters.Select(p => p.Type?.ToString().Replace(" ", "")));
+
+            static string Head(CodeSymbol s) => s.Name + Regex.Replace(((BaseMethodDeclarationSyntax)s.Node).ParameterList.ToString(), @"\s+", " ");
+
+            static bool Takes(CodeSymbol s, int given)
+            {
+                var parameters = ((BaseMethodDeclarationSyntax)s.Node).ParameterList.Parameters;
+                bool open = parameters.Any(p => p.Modifiers.Any(m => m.Kind() == SyntaxKind.ParamsKeyword));
+                int least = parameters.Count(p => p.Default is null && !p.Modifiers.Any(m => m.Kind() is SyntaxKind.ParamsKeyword or SyntaxKind.ThisKeyword));
+                return given >= least && (open || given <= parameters.Count);
+            }
         }
 
         /// <summary>

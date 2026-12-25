@@ -82,6 +82,54 @@ namespace NexaCoder.Tests
             return context;
         }
 
+        /// <summary>Asked for an interface, an 8B model wrote the class again with fewer parameters. The file compiled, and the calls in other files failed.</summary>
+        [Theory]
+        [InlineData("public void Pay()", true)] // fewer
+        [InlineData("public void Pay(int amount, string currency)", true)] // more
+        [InlineData("public void Pay(int amount, string currency = \"\")", false)] // the calls still fit
+        [InlineData("public void Pay(long amount)", false)] // as many: the compiler has to say
+        [InlineData("public void Pay(params int[] amounts)", false)]
+        [InlineData("public void Pay(int sum)", false)] // only the name
+        [InlineData("public void Pay() { Pay(1); }\n        public void Pay(int amount)", false)] // an overload more
+        public async Task Parameters_that_other_files_give_stay_unless_sent_again(string head, bool refuses)
+        {
+            var (repo, context) = await OpenAsync(User.Replace("return 0;", "new Service().Pay(1); return 0;"));
+            using (repo)
+            {
+                await WithServiceAsync(repo, context);
+                var check = new SemanticEditCheck(new SemanticWorkspace());
+                context.Request = "Service를 정리해 주세요.";
+                var code = Service.Replace("public void Pay(int amount)", head).Replace("if (amount < 0) return;", "").Replace("_paid += amount;", "_paid++;");
+                foreach (bool whole in new[] { true, false })
+                {
+                    Task<ToolResult> Send() => whole
+                        ? new WriteTool(check).Run(context, new { path = "Shop/Service.cs", content = code })
+                        : new ReplaceSymbolTool(check).Run(context, new { path = "Shop/Service.cs", symbol = "Service", new_code = code });
+                    var result = await Send();
+                    Assert.Equal(refuses, result.IsError);
+                    if (!refuses) return;
+                    Assert.Contains("This would change what Pay in Shop/Service.cs takes, and the request does not ask for that:\n  Pay(int amount) would become " + head.Substring(12) + ", but Shop/User.cs (line 7) calls it as it is now.\nNothing was written.", result.Output);
+                    Assert.Equal(Service, repo.Read("Shop/Service.cs"));
+                    if (!whole) Assert.False((await Send()).IsError);
+                }
+
+                Assert.Equal(2, context.Stats[AgentStats.EditOtherParameters]);
+            }
+        }
+
+        [Fact]
+        public async Task A_request_that_speaks_of_parameters_may_change_them()
+        {
+            var (repo, context) = await OpenAsync(User.Replace("return 0;", "new Service().Pay(1); return 0;"));
+            using (repo)
+            {
+                await WithServiceAsync(repo, context);
+                context.Request = "Service.Pay에 통화 매개변수를 추가해 주세요.";
+                var result = await new EditTool(new SemanticEditCheck(new SemanticWorkspace())).Run(context, new { path = "Shop/Service.cs", old_string = "Pay(int amount)", new_string = "Pay(int amount, string currency)" });
+                Assert.False(result.IsError, result.Output);
+            }
+        }
+
         /// <summary>Asked to add Cancel, an 8B model wrote it over Pay. The file compiled, and it took the error in the tests for a missing Pay it could not find.</summary>
         [Theory]
         [InlineData("edit")]

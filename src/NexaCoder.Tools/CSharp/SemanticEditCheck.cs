@@ -228,6 +228,48 @@ namespace NexaCoder.Tools.CSharp
             }
         }
 
+        /// <summary>The calls in other files that give one of these methods a number of arguments which it would not take any more. Empty when it cannot tell. Never throws.</summary>
+        /// <param name="takes">Whether the new form of a method, or an overload, takes this many arguments.</param>
+        internal async Task<IReadOnlyList<(CodeSymbol Symbol, IReadOnlyList<ReferenceHit> Hits)>> CallsElsewhereAsync(string root, FileWalker walker, string file, IReadOnlyList<CodeSymbol> methods, Func<CodeSymbol, int, bool> takes, CancellationToken cancellationToken)
+        {
+            var none = Array.Empty<(CodeSymbol, IReadOnlyList<ReferenceHit>)>();
+            if (_slowRuns >= MaxSlowRuns) return none;
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            limit.CancelAfter(TimeLimit);
+            try
+            {
+                return await _workspace.UseAsync(root, walker, snapshot => UsesElsewhere(snapshot, file, methods)
+                    .Select(u => (u.Item1, (IReadOnlyList<ReferenceHit>)u.Item2.Where(h => Given(snapshot, h) is { } given && !takes(u.Item1, given)).ToList()))
+                    .Where(u => u.Item2.Count > 0).ToList(), limit.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                _slowRuns++;
+                return none;
+            }
+            catch (Exception)
+            {
+                return none;
+            }
+        }
+
+        /// <summary>How many arguments the call at this place gives; null when the name is not called there.</summary>
+        static int? Given(SemanticWorkspace.Snapshot snapshot, ReferenceHit hit)
+        {
+            var tree = snapshot.ProjectsContaining(hit.File).Select(snapshot.Compile).SelectMany(c => c.SyntaxTrees).FirstOrDefault(t => PathUtil.Comparer.Equals(t.FilePath, hit.File));
+            if (tree is null || hit.Line > tree.GetText(snapshot.CancellationToken).Lines.Count) return null;
+            var at = tree.GetRoot(snapshot.CancellationToken).FindToken(tree.GetText(snapshot.CancellationToken).Lines[hit.Line - 1].Start + Math.Max(0, hit.Column - 1));
+            foreach (var node in at.Parent?.AncestorsAndSelf() ?? Enumerable.Empty<SyntaxNode>())
+            {
+                if (node is InvocationExpressionSyntax call) return call.Expression.Span.Contains(at.Span) ? call.ArgumentList.Arguments.Count : null;
+                if (node is BaseObjectCreationExpressionSyntax made) return made.ArgumentList is null || !made.ArgumentList.Span.Contains(at.Span) ? made.ArgumentList?.Arguments.Count ?? 0 : null;
+                if (node is ArgumentSyntax or StatementSyntax or MemberDeclarationSyntax) return null;
+            }
+
+            return null;
+        }
+
         static IReadOnlyList<(CodeSymbol, IReadOnlyList<ReferenceHit>)> UsesElsewhere(SemanticWorkspace.Snapshot snapshot, string file, IReadOnlyList<CodeSymbol> declarations)
         {
             const int MaxDeclarations = 10, MaxHits = 20;
