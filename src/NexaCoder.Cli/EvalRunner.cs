@@ -79,6 +79,13 @@ namespace NexaCoder.Cli
                 Console.WriteLine($"  {runs.Length - missing} of {runs.Length} runs ended before that and count. The others are left out: they say nothing about the model.\n");
                 if (results.Count == 0) return StoppedEarly;
             }
+            else if (missing > 0)
+            {
+                Console.ForegroundColor = ConsoleColor.Yellow;
+                Console.WriteLine($"{missing} of {runs.Length} runs are left out: the server did not answer, also not in a second try.\n");
+                Console.ResetColor();
+                if (results.Count == 0) return StoppedEarly;
+            }
 
             var (score, categories) = Score(results);
             PrintSummary(results, score, categories);
@@ -112,19 +119,31 @@ namespace NexaCoder.Cli
                    ?? throw new ArgumentException("No evaluation tasks found. Looked in:\n  " + string.Join("\n  ", candidates));
         }
 
-        /// <summary>One run; null when the server took no more requests, before it or during it.</summary>
+        /// <summary>One run; null when the server took no more requests, before it or during it, or did not answer in two tries.</summary>
         static async Task<RunResult?> RunOnceAsync(EvalTask task, NexaConfig config, int run, int repeat, bool parallel, bool asGoal, string resultsDir, EvalStop stop)
         {
             if (stop.Reason is not null) return null;
             var output = new EvalOutput(hold: parallel);
             try
             {
-                return await RunOnceAsync(task, config, run, repeat, output, asGoal, resultsDir, stop);
+                return await ValidRunAsync(() => RunOnceAsync(task, config, run, repeat, output, asGoal, resultsDir, stop), output.Line);
             }
             finally
             {
                 output.Flush();
             }
+        }
+
+        /// <summary>A run that the server cut off says nothing about the model: it is made once more, and left out when that is cut off as well.</summary>
+        internal static async Task<RunResult?> ValidRunAsync(Func<Task<RunResult?>> run, Action<string> report)
+        {
+            var result = await run();
+            if (result is not { ServerFailed: true }) return result;
+            report("   Running it again.\n");
+            result = await run();
+            if (result is not { ServerFailed: true }) return result;
+            report("   The server failed again: this run is left out.\n");
+            return null;
         }
 
         static async Task<RunResult?> RunOnceAsync(EvalTask task, NexaConfig config, int run, int repeat, EvalOutput output, bool asGoal, string resultsDir, EvalStop stop)
@@ -141,7 +160,8 @@ namespace NexaCoder.Cli
             taskConfig.Agent.Memory = false; // every run starts from the same copy: nothing should carry over
 
             output.Line($"== {task.Name}" + (repeat > 1 ? $" ({run}/{repeat})" : "") + $"  [{task.Category}]");
-            var observer = new EvalObserver(output);
+            using var clock = new EvalClock(TimeSpan.FromMinutes(task.TimeoutMinutes));
+            var observer = new EvalObserver(output, clock);
             var sw = Stopwatch.StartNew();
             AgentRunResult agent;
             long promptTokens, completionTokens;
@@ -149,19 +169,18 @@ namespace NexaCoder.Cli
             long subagentTokens;
             JsonObject? route;
             IReadOnlyList<KeyValuePair<string, int>> counters;
-            using (var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(task.TimeoutMinutes)))
             using (var app = AppHost.Create(work, taskConfig, prompt: null))
             {
                 if (asGoal && task.GoalChecks.Count > 0)
                 {
                     var runner = new GoalRunner(app.Agent, taskConfig.Agent.Goal);
-                    goal = await runner.StartAsync(new GoalSpec(task.Prompt, task.GoalChecks.Select(GoalChecks.Parse)), observer, timeout.Token);
+                    goal = await runner.StartAsync(new GoalSpec(task.Prompt, task.GoalChecks.Select(GoalChecks.Parse)), observer, clock.Token);
                     var last = runner.LastRun ?? new AgentRunResult("", 0, AgentStopReason.Cancelled);
                     agent = last with { Steps = goal.Rounds.Sum(r => r.Steps) };
                 }
                 else
                 {
-                    agent = await app.Agent.RunAsync(task.Prompt, observer, timeout.Token);
+                    agent = await app.Agent.RunAsync(task.Prompt, observer, clock.Token);
                 }
 
                 promptTokens = app.Agent.Session.TotalPromptTokens;
@@ -182,6 +201,14 @@ namespace NexaCoder.Cli
                 return null;
             }
 
+            if (agent.ServerFailed)
+            {
+                output.Write("   CUT OFF", ConsoleColor.Yellow);
+                output.Line($"  {agent.Steps} steps, {agentSeconds:0}s. The server did not answer, so this run does not count: " + FirstLine(agent.FinalText));
+                TryDelete(work);
+                return new RunResult { ServerFailed = true };
+            }
+
             var changed = EvalGrader.Changes(before, EvalGrader.Snapshot(work));
             var failures = new List<string>();
             if (goal is not null && agent.Reason is not AgentStopReason.Cancelled and not AgentStopReason.Error)
@@ -192,7 +219,8 @@ namespace NexaCoder.Cli
             {
                 failures.Add(agent.Reason switch
                 {
-                    AgentStopReason.Cancelled => $"the agent did not finish within {task.TimeoutMinutes:0.#} minutes",
+                    AgentStopReason.Cancelled => $"the agent did not finish within {task.TimeoutMinutes:0.#} minutes" +
+                        (clock.Silent > TimeSpan.Zero ? $" (and {Math.Min(clock.Silent.TotalMinutes, task.TimeoutMinutes):0.#} more for the time the server did not answer)" : ""),
                     AgentStopReason.Error => "the agent stopped with an error: " + FirstLine(agent.FinalText),
                     _ => "the agent stopped: " + agent.Reason,
                 });
@@ -207,6 +235,7 @@ namespace NexaCoder.Cli
                 Pass = pass,
                 Steps = agent.Steps,
                 Seconds = agentSeconds,
+                SilentSeconds = clock.Silent.TotalSeconds,
                 Stop = goal is null ? agent.Reason.ToString() : "Goal" + goal.Status,
                 Rounds = goal?.Rounds.Count ?? 0,
                 PromptTokens = promptTokens,
@@ -227,7 +256,8 @@ namespace NexaCoder.Cli
 
             output.Write(pass ? "   PASS" : "   FAIL", pass ? ConsoleColor.Green : ConsoleColor.Red);
             output.Line($"  {agent.Steps} steps, {agentSeconds:0}s, {Tokens(promptTokens + completionTokens)} tokens, " +
-                              $"{observer.ToolCalls} tool calls ({observer.ToolErrors} errors), stop: {result.Stop}" + (goal is null ? "" : $", {goal.Rounds.Count} rounds"));
+                              $"{observer.ToolCalls} tool calls ({observer.ToolErrors} errors), stop: {result.Stop}" + (goal is null ? "" : $", {goal.Rounds.Count} rounds") +
+                              (result.SilentSeconds > 0 ? $", {result.SilentSeconds:0}s without an answer from the server" : ""));
             if (counters.Count > 0) output.Line("   " + string.Join(", ", counters.Select(c => $"{c.Key} {c.Value}")));
             foreach (var f in failures) output.Line("   - " + f);
             if (pass) KeepTranscript(resultsDir, work, task.Name);
@@ -478,6 +508,7 @@ namespace NexaCoder.Cli
                         ["pass"] = x.Pass,
                         ["steps"] = x.Steps,
                         ["seconds"] = Round(x.Seconds),
+                        ["silentSeconds"] = Round(x.SilentSeconds),
                         ["stop"] = x.Stop,
                         ["promptTokens"] = x.PromptTokens,
                         ["completionTokens"] = x.CompletionTokens,
@@ -579,6 +610,12 @@ namespace NexaCoder.Cli
             public bool Pass { get; set; }
             public int Steps { get; set; }
             public double Seconds { get; set; }
+
+            /// <summary>How much of it the server did not answer; the time limit was longer by that.</summary>
+            public double SilentSeconds { get; set; }
+
+            /// <summary>Cut off by the server: not a result.</summary>
+            public bool ServerFailed { get; set; }
             public string Stop { get; set; } = "";
             public long PromptTokens { get; set; }
             public long CompletionTokens { get; set; }
@@ -604,13 +641,21 @@ namespace NexaCoder.Cli
         }
 
         /// <summary>Prints the tool calls and counts them; the automatic build after a turn is counted apart.</summary>
-        sealed class EvalObserver : NullAgentObserver
+        sealed class EvalObserver : NullAgentObserver, IServerSilenceObserver
         {
             readonly HashSet<string> _automatic = new(StringComparer.Ordinal);
             readonly HashSet<string> _goalChecks = new(StringComparer.Ordinal);
             readonly EvalOutput _output;
 
-            public EvalObserver(EvalOutput output) => _output = output;
+            readonly EvalClock _clock;
+
+            public EvalObserver(EvalOutput output, EvalClock clock)
+            {
+                _output = output;
+                _clock = clock;
+            }
+
+            public void OnServerSilent(TimeSpan lost) => _clock.GiveBack(lost);
 
             readonly Stopwatch _watch = Stopwatch.StartNew();
             public double? FirstStepSeconds { get; private set; }
