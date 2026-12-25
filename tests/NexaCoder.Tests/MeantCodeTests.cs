@@ -58,7 +58,7 @@ namespace NexaCoder.Tests
             config.Llm.Model = "qwen3-8b";
             var context = repo.Context(config: config);
             var same = new { path = "Prices.cs", old_string = Line, new_string = Line };
-            var llm = new ScriptedLlm()
+            var llm = new ScriptedLlm { KeepsToIt = true }
                 .ThenCall("read", new { path = "Prices.cs" }).ThenCall("read", new { path = "Order.cs" })
                 .ThenCall("edit", same)
                 .ThenCall("edit", new { path = "Order.cs", old_string = "=> 1;", new_string = "=> 2;" })
@@ -81,7 +81,7 @@ namespace NexaCoder.Tests
             config.Llm.Model = model;
             var context = repo.Context(config: config);
             var same = new { path = "Prices.cs", old_string = edit ?? Line, new_string = edit ?? Line };
-            var llm = new ScriptedLlm()
+            var llm = new ScriptedLlm { KeepsToIt = true }
                 .ThenCall("read", new { path = "Prices.cs" })
                 .Then(new ChatResponse { Content = said, ToolCalls = new[] { new ToolCall("1", "edit", System.Text.Json.JsonSerializer.Serialize(same)) } })
                 .ThenAnswer("done");

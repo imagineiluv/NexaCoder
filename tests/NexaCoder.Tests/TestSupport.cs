@@ -78,6 +78,11 @@ namespace NexaCoder.Tests
 
         public List<ChatRequest> Requests { get; } = new();
 
+        /// <summary>Asked the same once more, it says the same once more; that is not in <see cref="Requests"/>.</summary>
+        public bool KeepsToIt { get; init; }
+
+        ChatResponse? _last;
+
         public ScriptedLlm Then(ChatResponse response)
         {
             _responses.Enqueue(_ => response);
@@ -95,11 +100,12 @@ namespace NexaCoder.Tests
         public Task<ChatResponse> CompleteAsync(ChatRequest request, IStreamObserver? observer, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (KeepsToIt && request.Varied && _last is not null) return Task.FromResult(_last);
             Requests.Add(new ChatRequest { Messages = request.Messages.ToList(), Tools = request.Tools, KnownToolNames = request.KnownToolNames, MaxTokens = request.MaxTokens, RequireTool = request.RequireTool, RequiredToolName = request.RequiredToolName, ThinkLess = request.ThinkLess, Varied = request.Varied, JsonSchema = request.JsonSchema });
             if (_responses.Count == 0) throw new InvalidOperationException("No scripted response left.");
             var response = _responses.Dequeue()(request);
             if (response.Content.Length > 0) observer?.OnTextDelta(response.Content);
-            return Task.FromResult(response);
+            return Task.FromResult(_last = response);
         }
     }
 
