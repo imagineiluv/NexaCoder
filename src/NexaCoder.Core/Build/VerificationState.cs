@@ -55,7 +55,8 @@ namespace NexaCoder.Core.Build
         /// <summary>The report of the last test run when it failed on the code as it is now; else null.</summary>
         public CheckReport? TestsFail(Files.BackupStore backups) => LastJob is { IsTest: true } ? Fails(backups) : null;
 
-        CheckReport? Fails(Files.BackupStore backups) =>
+        /// <summary>The report of the last build or test run when it failed on the code as it is now; else null.</summary>
+        public CheckReport? Fails(Files.BackupStore backups) =>
             LastReport is { Outcome: CheckOutcome.Failed, OnlySetupErrors: false } report && !backups.ChangedSince(_failed).Any(IsBuildInput) ? report : null;
 
         /// <summary>Where the last build or test run failed in this file, on the code as it is now, and with what; null when it did not.</summary>

@@ -185,6 +185,9 @@ namespace NexaCoder.Core.Agent
         }
 
         /// <summary>How the part of <see cref="Locate"/>'s note begins that lists the code a request names.</summary>
+        /// <summary>In the answer to an edit that an earlier one of the request made already.</summary>
+        public const string EditIsIn = "Nothing is left to do here, for your earlier edit put this code into the file";
+
         public const string NamesFound = "Names in the request that follows, found in this repository";
 
         /// <summary>The start of the list of files close to a request, which may name no code itself.</summary>
@@ -413,6 +416,7 @@ namespace NexaCoder.Core.Agent
             var budget = new StepBudget(maxSteps, ChangeRequest(input) is { } asked && Subagents.Architect.Fits(asked),
                 stopsSearch: toldToChange && ModelProfile.For(Config) == ModelProfile.Small && OfferedTools().Any(t => t.Name is "edit" or "write" or "replace_symbol"));
             var requoted = new HashSet<string>(StringComparer.Ordinal);
+            int sameAgain = 0;
 
             // The conversation keeps these calls as they were meant, so the model sees how the quotes have to be written.
             void Requote(ChatResponse from)
@@ -920,7 +924,18 @@ namespace NexaCoder.Core.Agent
 
                     wentWrong |= result.IsError;
                     var toolName = _tools.Find(call.Name)?.Name ?? call.Name;
-                    if (stuck.AfterResult(toolName, PathArgument(call), result.IsError && !OutcomeTools.Contains(toolName)) is { } advice)
+                    unchanged = Stats[AgentStats.EditUnchanged] - unchanged;
+                    if (unchanged > 0)
+                    {
+                        // Nothing failed: the code is there. "Copy old_string exactly" or "use replace_symbol" would have it sent once more.
+                        sameAgain++;
+                        if (sameAgain >= 2 && result.Output.Contains(EditIsIn) && ModelProfile.For(Config) == ModelProfile.Small && _context.Verification.Verified(_context.Backups) is null)
+                        {
+                            var check = _context.Verification.TestsOpen(_context.Backups) ? "test" : "build";
+                            if (_tools.Find(check) is not null) forceTool = check;
+                        }
+                    }
+                    else if (stuck.AfterResult(toolName, PathArgument(call), result.IsError && !OutcomeTools.Contains(toolName)) is { } advice)
                     {
                         result = result with { Output = result.Output + "\n\n" + advice };
                         if (stuck.EditKeepsFailing && toolName == "edit" && ModelProfile.For(Config) == ModelProfile.Small && tools.Any(t => t.Name == "replace_symbol") &&
@@ -952,7 +967,8 @@ namespace NexaCoder.Core.Agent
                         : called is not null ? Widen(called, "called " + called.Name, observer) : "";
                     if (widened.Length > 0) result = result with { Output = result.Output + widened };
                     if (fix is { Notes: { Count: > 0 } }) result = result with { Output = result.Output + "\n\n[note] " + string.Join(" ", fix.Notes) };
-                    if (requoted.Contains(asSent.Id)) result = result with { Output = result.Output + "\n\n[note] Some quotes in the arguments were not escaped; they were read as part of the text. Write a quote inside a JSON string as \\\"." };
+                    // Not under a call that worked: the model takes it for a fault of its edit, and makes that edit again until it is stopped.
+                    if (requoted.Contains(asSent.Id) && result.IsError && unchanged == 0) result = result with { Output = result.Output + "\n\n[note] Some quotes in the arguments were not escaped; they were read as part of the text. Write a quote inside a JSON string as \\\"." };
                     var hint = next?.After(toolName, PathArgument(call), result);
                     if (OutcomeTools.Contains(toolName) && worse?.AfterCheck() is { } reverted)
                     {
@@ -967,7 +983,6 @@ namespace NexaCoder.Core.Agent
                         Stats.Count(AgentStats.EditsBackAndForth);
                         result = result with { Output = result.Output + "\n\n[note] " + circle };
                     }
-                    unchanged = Stats[AgentStats.EditUnchanged] - unchanged;
                     if (EditVote.EditTools.Contains(toolName) && (!result.IsError || unchanged > 0) && PathArgument(call) is { } limited && WrongLimit(input, limited) is { } limit &&
                         (limit != limitSaid || unchanged > 0))
                     {
