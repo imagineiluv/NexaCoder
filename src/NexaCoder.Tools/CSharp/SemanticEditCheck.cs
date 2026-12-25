@@ -186,6 +186,15 @@ namespace NexaCoder.Tools.CSharp
             InAsync(context, files, (file, before) => before.Length == 0 ? Task.FromResult<string?>(null)
                 : AskAsync(context.Root, context.Walker, file, (model, token) => NeverCalled.Find(model, request, before, context.Walker.EnumerateFiles(context.Root), token), cancellationToken));
 
+        /// <summary>Code in a file just written that has only a comment in it (see EmptyBody). Never throws.</summary>
+        /// <param name="before">The file before the change, empty for a new one.</param>
+        public Task<string?> EmptyBodyAsync(string root, FileWalker walker, string file, string before, CancellationToken cancellationToken) =>
+            AskAsync(root, walker, file, (model, token) => EmptyBody.Find(model, before, token), cancellationToken);
+
+        /// <summary>The same for all files a request changed, for the review before the end.</summary>
+        public Task<string?> EmptyBodiesAsync(ToolContext context, IReadOnlyList<ChangedFile> files, CancellationToken cancellationToken) =>
+            InAsync(context, files, (file, before) => EmptyBodyAsync(context.Root, context.Walker, file, before, cancellationToken));
+
         /// <summary>For the review: a filter of a list that is not asked again when what it looks for changes (see FilterRefresh). Never throws.</summary>
         public Task<string?> FilterRefreshAsync(ToolContext context, IReadOnlyList<ChangedFile> files, CancellationToken cancellationToken) =>
             InAsync(context, files, (file, before) => AskAsync(context.Root, context.Walker, file, (model, token) => FilterRefresh.Find(model, before, token), cancellationToken));
