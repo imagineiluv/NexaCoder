@@ -65,14 +65,35 @@ namespace NexaCoder.Tools.CSharp
         /// </summary>
         static string ByConstructor(INamedTypeSymbol type, TypeDeclarationSyntax owner, IPropertySymbol property)
         {
-            if (owner.Members.OfType<ConstructorDeclarationSyntax>().Any(c => !c.Modifiers.Any(m => m.IsKind(SyntaxKind.StaticKeyword))))
-                return $"{property.Name} has no setter, and no constructor of {type.Name} sets it: add a parameter for it to the constructor, and give the value there.";
+            if (HasConstructor(owner)) return $"{property.Name} has no setter, and no constructor of {type.Name} sets it: add a parameter for it to the constructor, and give the value there.";
+            return $"{property.Name} has no setter, and {type.Name} has no constructor that sets it. Keep the properties as they are and add one: {NewConstructor(type, owner).Code}. " +
+                   $"Then call new {type.Name}(...) here with the values instead of the braces.";
+        }
+
+        /// <summary>For "new ProductSales(a, b, c)" of a class that has no such constructor: the ones it has, or the one it needs.</summary>
+        public static string? Constructors(SemanticModel model, SyntaxNode node, CancellationToken token)
+        {
+            if (node.AncestorsAndSelf().OfType<BaseObjectCreationExpressionSyntax>().FirstOrDefault() is not { } made || model.GetTypeInfo(made, token).Type is not INamedTypeSymbol type ||
+                type.OriginalDefinition.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax(token) is not TypeDeclarationSyntax owner) return null;
+            var file = System.IO.Path.GetFileName(owner.SyntaxTree.FilePath);
+            var has = type.InstanceConstructors.Where(c => !c.IsImplicitlyDeclared).Select(c => "new " + type.Name + OneLine("(" + string.Join(", ", c.Parameters.Select(p => p.Type.ToMinimalDisplayString(model, node.SpanStart) + " " + p.Name)) + ")", 200)).ToList();
+            if (has.Count > 0) return $"{type.Name} ({file}) has: {string.Join("; ", has.Take(MaxShown))}.";
+            var (code, count) = NewConstructor(type, owner);
+            int given = made.ArgumentList?.Arguments.Count ?? 0;
+            return $"{type.Name} ({file}, line {owner.Identifier.GetLocation().GetLineSpan().StartLinePosition.Line + 1}) has no constructor yet, only new {type.Name}(). " +
+                   (count == given && count > 0 ? $"Add one to {type.Name}, in a call of its own: {code}." : $"Add one with {given} parameter{(given == 1 ? "" : "s")} to {type.Name}, or set its properties in braces.");
+        }
+
+        static bool HasConstructor(TypeDeclarationSyntax owner) => owner.Members.OfType<ConstructorDeclarationSyntax>().Any(c => !c.Modifiers.Any(m => m.IsKind(SyntaxKind.StaticKeyword)));
+
+        /// <summary>The constructor that sets all read-only properties of a type, and how many they are.</summary>
+        static (string Code, int Count) NewConstructor(INamedTypeSymbol type, TypeDeclarationSyntax owner)
+        {
             var set = owner.Members.OfType<PropertyDeclarationSyntax>().Where(p => p.Initializer is null && p.ExpressionBody is null && !p.Modifiers.Any(m => m.IsKind(SyntaxKind.StaticKeyword)) &&
                 p.AccessorList?.Accessors is { Count: 1 } only && only[0].IsKind(SyntaxKind.GetAccessorDeclaration) && only[0].Body is null && only[0].ExpressionBody is null).ToList();
             var parameters = string.Join(", ", set.Select(p => OneLine(p.Type.ToString(), 60) + " " + Parameter(p.Identifier.ValueText)));
             var body = string.Join(" ", set.Select(p => $"{p.Identifier.ValueText} = {Parameter(p.Identifier.ValueText)};"));
-            return $"{property.Name} has no setter, and {type.Name} has no constructor that sets it. Keep the properties as they are and add one: public {type.Name}({parameters}) {{ {body} }}. " +
-                   $"Then call new {type.Name}(...) here with the values instead of the braces.";
+            return ($"public {type.Name}({parameters}) {{ {body} }}", set.Count);
         }
 
         static string Parameter(string property)
