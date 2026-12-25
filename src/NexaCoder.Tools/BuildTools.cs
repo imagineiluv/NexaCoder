@@ -8,6 +8,7 @@ using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using NexaCoder.Core.Build;
+using NexaCoder.Core.Agent;
 using NexaCoder.Core.Files;
 using NexaCoder.Core.Permissions;
 using NexaCoder.Core.Tools;
@@ -57,6 +58,13 @@ namespace NexaCoder.Tools
             var report = await runner.RunAsync(job, changed, cancellationToken);
             context.Verification.Record(job, report, version);
             var hints = check is null || job.Problem is not null ? null : await HintsAsync(check, report, context, cancellationToken);
+            if (check is not null && job.Problem is null && hints is null && !string.Equals(context.Config.Agent.SemanticCheck?.Trim(), "off", StringComparison.OrdinalIgnoreCase) &&
+                await check.DesignerGapsAsync(context, ChangedFile.In(context.Backups, context.Backups.CurrentTurn), cancellationToken) is { } gaps)
+            {
+                context.Stats.Count(AgentStats.BuildDesigner);
+                hints = "\nWARNING: " + gaps;
+            }
+
             return new ToolResult(report.Text + (job.Problem is null ? note : "") + hints, report.Outcome != CheckOutcome.Passed);
         }
 

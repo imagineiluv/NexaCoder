@@ -150,6 +150,15 @@ namespace NexaCoder.Core.Tools
         /// <summary>The review before the end found such names, or bindings to a property that the change took away.</summary>
         public const string ReviewXamlNames = "review.xamlNames";
 
+        /// <summary>A control of a Windows Forms window is declared and never made, is not on the window, or its event leads nowhere, and the result of an edit said so.</summary>
+        public const string EditDesigner = "edit.designer";
+
+        /// <summary>The same in the result of a build or of tests.</summary>
+        public const string BuildDesigner = "build.designer";
+
+        /// <summary>The same in the review before the end.</summary>
+        public const string ReviewDesigner = "review.designer";
+
         /// <summary>An edit put a number of the request on the wrong side ("5 or more" and "> 5"), and its result said so.</summary>
         public const string EditWrongLimit = "edit.wrongLimit";
         public const string NudgeTodos = "nudge.todos";

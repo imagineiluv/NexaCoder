@@ -126,6 +126,32 @@ namespace NexaCoder.Tools.CSharp
         public Task<string?> NewInterfaceAsync(string root, FileWalker walker, string file, CancellationToken cancellationToken) =>
             AskAsync(root, walker, file, InterfaceGaps.OfNew, cancellationToken);
 
+        /// <summary>What is left half done in the window of a file just written (see DesignerGaps). Never throws.</summary>
+        /// <param name="original">A file before the request: null when the request did not change it, empty for a new one.</param>
+        public Task<string?> DesignerGapsAsync(string root, FileWalker walker, string file, Func<string, string?> original, CancellationToken cancellationToken) =>
+            AskAsync(root, walker, file, (model, token) => DesignerGaps.Find(model, original, token), cancellationToken);
+
+        /// <summary>The same for all files a request changed, for the review before the end and for the result of a build.</summary>
+        public async Task<string?> DesignerGapsAsync(ToolContext context, IReadOnlyList<ChangedFile> files, CancellationToken cancellationToken)
+        {
+            string? Original(string path) => files.FirstOrDefault(f => PathUtil.Comparer.Equals(f.Target, path)) is not { } file ? null
+                : file.Original is null || !File.Exists(file.Original) ? "" : TextFile.Read(file.Original).Text;
+            var found = new List<string>();
+            try
+            {
+                foreach (var file in files.Where(f => SyntaxChecker.IsCSharp(f.Target) && f.Exists && context.IsInsideRoot(f.Target) && DesignerGaps.MayHave(TextFile.Read(f.Target).Text)))
+                {
+                    if (await DesignerGapsAsync(context.Root, context.Walker, file.Target, Original, cancellationToken).ConfigureAwait(false) is { } gaps && !found.Contains(gaps)) found.Add(gaps);
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Only a hint.
+            }
+
+            return found.Count == 0 ? null : string.Join("\n", found);
+        }
+
         /// <summary>Whether a file has no compile error at all; false also when it cannot tell. Never throws.</summary>
         public async Task<bool> CompilesAsync(string root, FileWalker walker, string file, CancellationToken cancellationToken) =>
             await AskAsync(root, walker, file, (model, token) => Errors(model, token).Count == 0 ? "" : null, cancellationToken).ConfigureAwait(false) is not null;

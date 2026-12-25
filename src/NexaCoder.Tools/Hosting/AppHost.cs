@@ -240,6 +240,7 @@ namespace NexaCoder.Tools.Hosting
             {
                 var xaml = new SemanticEditCheck(new SemanticWorkspace());
                 agent.CheckXaml = (files, token) => xaml.XamlAfterAsync(context, files, token);
+                agent.CheckDesigner = (files, token) => xaml.DesignerGapsAsync(context, files, token);
             }
 
             if (FixPipeline.Mode(config) is not { } pipeline) subagentNotices.Add($"agent.pipeline: '{config.Agent.Pipeline}' is not off or bugfix; it is off.");
