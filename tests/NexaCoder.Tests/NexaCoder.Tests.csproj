@@ -78,6 +78,7 @@
     <Compile Include="PromptCostTests.cs" />
     <Compile Include="AskedRemovalTests.cs" />
     <Compile Include="CultureLeftTests.cs" />
+    <Compile Include="DesignerGapsTests.cs" />
     <Compile Include="InterfaceGapTests.cs" />
     <Compile Include="NeedlessUsingTests.cs" />
     <Compile Include="AskedTestsTests.cs" />

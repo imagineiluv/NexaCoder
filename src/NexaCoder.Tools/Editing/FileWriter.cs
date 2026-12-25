@@ -359,6 +359,14 @@ namespace NexaCoder.Tools.Editing
                     return;
                 }
 
+                string? Original(string path) => FirstChange(context, path) is not { } change ? null : change.Backup is { } copy && File.Exists(copy) ? TextFile.Read(copy).Text : "";
+                if (DesignerGaps.MayHave(text) && await semantic.DesignerGapsAsync(context.Root, context.Walker, fullPath, Original, cancellationToken) is { } gaps)
+                {
+                    context.Stats.Count(AgentStats.EditDesigner);
+                    sb.Append("\nWARNING: ").Append(gaps);
+                    return;
+                }
+
                 var first = FirstChange(context, fullPath);
                 var original = first is { Backup: { } backup } && File.Exists(backup) ? TextFile.Read(backup).Text : first is null ? before ?? "" : "";
                 if (!CultureLeft.IsAdded(original, text) || await semantic.CultureLeftAsync(context.Root, context.Walker, fullPath, original, cancellationToken) is not { } left) return;

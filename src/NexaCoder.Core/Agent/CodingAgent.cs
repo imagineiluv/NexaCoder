@@ -214,6 +214,9 @@ namespace NexaCoder.Core.Agent
         /// <summary>What the changes of a request leave wrong in XAML, which no build says. Null: not looked for.</summary>
         public Func<IReadOnlyList<ChangedFile>, CancellationToken, Task<string?>>? CheckXaml { get; set; }
 
+        /// <summary>What the changes of a request leave half done in a Windows Forms window, which no build says. Null: not looked for.</summary>
+        public Func<IReadOnlyList<ChangedFile>, CancellationToken, Task<string?>>? CheckDesigner { get; set; }
+
         /// <summary>For the review: what the request tells to remove or to move and is still where it was, null when nothing is.</summary>
         public Func<string, IReadOnlyList<ChangedFile>, CancellationToken, Task<string?>>? CheckRemoved { get; set; }
 
@@ -1404,6 +1407,12 @@ namespace NexaCoder.Core.Agent
             {
                 Stats.Count(AgentStats.ReviewWeakened);
                 found.Add(weakened);
+            }
+
+            if (CheckDesigner is not null && await CheckDesigner(files, cancellationToken) is { } gaps)
+            {
+                Stats.Count(AgentStats.ReviewDesigner);
+                found.Add(char.ToUpperInvariant(gaps[0]) + gaps.Substring(1));
             }
 
             if (CheckXaml is not null && await CheckXaml(files, cancellationToken) is { } xaml)
