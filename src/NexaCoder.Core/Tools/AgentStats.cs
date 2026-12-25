@@ -83,6 +83,12 @@ namespace NexaCoder.Core.Tools
         /// <summary>An edit that only adds using directives the file does not need.</summary>
         public const string EditNeedlessUsing = "edit.needlessUsing";
 
+        /// <summary>replace_symbol with a member that the type did not have: it was added.</summary>
+        public const string EditMemberAdded = "edit.memberAdded";
+
+        /// <summary>A symbol asked for in one file was read from the file that declares it.</summary>
+        public const string ReadElsewhere = "read.elsewhere";
+
         /// <summary>Using directives added to an edit.</summary>
         public const string EditUsingAdded = "edit.usingAdded";
 

@@ -109,7 +109,17 @@ namespace NexaCoder.Tools
                 var matches = CSharpStructure.FindSymbols(symbols, symbol);
                 if (matches.Count == 0)
                 {
-                    return ToolResult.Error($"No declaration named '{symbol}' in {display}. Declared: {CSharpStructure.Brief(symbols)}");
+                    var elsewhere = await DeclaredElsewhere.FindAsync(_index, context, full, symbol, symbols, cancellationToken);
+                    if (elsewhere.Count > 0 && elsewhere.All(h => PathUtil.Comparer.Equals(h.File, elsewhere[0].File)))
+                    {
+                        var there = await ExecuteAsync(new ToolArgs(new JsonObject { ["path"] = elsewhere[0].File, ["symbol"] = symbol }), context, cancellationToken);
+                        if (there.IsError) return there;
+                        context.Stats.Count(AgentStats.ReadElsewhere);
+                        return there with { Output = $"[{symbol} is not in {display}, but in {context.Display(elsewhere[0].File)}]\n{there.Output}" };
+                    }
+
+                    var where = await DeclaredElsewhere.DescribeAsync(_index, context, full, symbol, elsewhere, cancellationToken);
+                    return ToolResult.Error($"No declaration named '{symbol}' in {display}. {(where is null ? "" : where + " ")}Declared: {CSharpStructure.Brief(symbols)}");
                 }
 
                 var target = matches[0];

@@ -46,6 +46,28 @@ namespace NexaCoder.Tools.Editing
             return (code, note.TrimEnd(), null);
         }
 
+        /// <summary>
+        /// The code of a member that <paramref name="symbol"/> names and the file does not have, with the type it goes into. Null when it is not clear that it is a new one:
+        /// the code declares something else, or a member of the type has nearly this name.
+        /// </summary>
+        /// <returns>IsPart: new_code has more than this member, all of it there already.</returns>
+        public static (string Code, string Name, CodeSymbol Type, bool IsPart)? New(string newCode, string symbol, IReadOnlyList<CodeSymbol> file)
+        {
+            var (container, name) = CSharpStructure.SplitQuery(symbol);
+            var types = file.Where(s => s.IsType && s.Kind is not ("enum" or "delegate" or "extension")).ToList();
+            if (container is not null) types = CSharpStructure.FindSymbols(types, container);
+            else if (types.Count > 1) types = types.Where(t => !types.Any(o => o.QualifiedName == t.Container)).ToList();
+            if (name.Length == 0 || types.Count != 1) return null;
+            var type = types[0];
+            bool IsNear(string other) => Math.Min(other.Length, name.Length) >= 4 && (other.Contains(name, StringComparison.OrdinalIgnoreCase) || name.Contains(other, StringComparison.OrdinalIgnoreCase));
+            var (given, _) = Given(ref newCode, new CodeSymbol("method", name, type.QualifiedName, "", 0, 0, 0, type.Node), file);
+            var own = given.Where(s => s.Name == name && !s.IsType).ToList();
+            var there = new HashSet<string>(file.Where(s => s.Container == type.QualifiedName).Select(s => s.Name), StringComparer.Ordinal);
+            if (own.Count == 0 || given.Any(s => s.Name != name && !there.Contains(s.Name))) return null; // more than one new member: which of them is meant?
+            if (file.Any(s => s.Container == type.QualifiedName && s.Kind == own[0].Kind && IsNear(s.Name))) return null;
+            return (string.Join("\n\n", own.Select(s => Text(s.Node))), name, type, given.Count > own.Count);
+        }
+
         /// <summary>The declarations in the new code on the level of the target, and what is written around them, when there is something.</summary>
         static (List<CodeSymbol> Symbols, string? Around) Given(ref string newCode, CodeSymbol target, IReadOnlyList<CodeSymbol> file)
         {
