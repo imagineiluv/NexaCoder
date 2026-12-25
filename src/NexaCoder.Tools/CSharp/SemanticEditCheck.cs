@@ -42,14 +42,15 @@ namespace NexaCoder.Tools.CSharp
         /// not tell. <paramref name="before"/> is the old text, null for a new file. Never throws: the edit is already done.
         /// </summary>
         /// <param name="updated">The new text when it is not written yet; null: the file has it.</param>
-        public async Task<string?> RunAsync(string root, FileWalker walker, string file, string? before, CancellationToken cancellationToken, string? updated = null)
+        /// <param name="isNew">Whether a file was created by this request; null: not known.</param>
+        public async Task<string?> RunAsync(string root, FileWalker walker, string file, string? before, CancellationToken cancellationToken, string? updated = null, Func<string, bool>? isNew = null)
         {
             if (_slowRuns >= MaxSlowRuns) return null;
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             limit.CancelAfter(TimeLimit);
             try
             {
-                var result = await _workspace.UseAsync(root, walker, snapshot => Check(snapshot, root, file, before, updated), limit.Token).ConfigureAwait(false);
+                var result = await _workspace.UseAsync(root, walker, snapshot => Check(snapshot, root, file, before, updated, isNew), limit.Token).ConfigureAwait(false);
                 _slowRuns = 0;
                 return result;
             }
@@ -118,7 +119,14 @@ namespace NexaCoder.Tools.CSharp
 
         /// <summary>The lines of a file just written that still depend on the language of the PC, where the request made the rest independent of it (see CultureLeft). Never throws.</summary>
         /// <param name="original">The file before the request, empty for a new one.</param>
-        public async Task<string?> CultureLeftAsync(string root, FileWalker walker, string file, string original, CancellationToken cancellationToken)
+        public Task<string?> CultureLeftAsync(string root, FileWalker walker, string file, string original, CancellationToken cancellationToken) =>
+            AskAsync(root, walker, file, (model, token) => CultureLeft.Find(model, original, token), cancellationToken);
+
+        /// <summary>The members of a new interface in a file just written that the class it is named after has in another form (see InterfaceGaps). Never throws.</summary>
+        public Task<string?> NewInterfaceAsync(string root, FileWalker walker, string file, CancellationToken cancellationToken) =>
+            AskAsync(root, walker, file, InterfaceGaps.OfNew, cancellationToken);
+
+        async Task<string?> AskAsync(string root, FileWalker walker, string file, Func<SemanticModel, CancellationToken, string?> ask, CancellationToken cancellationToken)
         {
             if (_slowRuns >= MaxSlowRuns) return null;
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -130,7 +138,7 @@ namespace NexaCoder.Tools.CSharp
                     if (snapshot.ProjectsContaining(file).FirstOrDefault() is not { } project) return null;
                     var compilation = snapshot.Compile(project);
                     return compilation.SyntaxTrees.FirstOrDefault(t => PathUtil.Comparer.Equals(t.FilePath, file)) is { } tree
-                        ? CultureLeft.Find(compilation.GetSemanticModel(tree), original, snapshot.CancellationToken) : null;
+                        ? ask(compilation.GetSemanticModel(tree), snapshot.CancellationToken) : null;
                 }, limit.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
@@ -290,7 +298,7 @@ namespace NexaCoder.Tools.CSharp
             return (updated, added);
         }
 
-        static string? Check(SemanticWorkspace.Snapshot snapshot, string root, string file, string? before, string? updated)
+        static string? Check(SemanticWorkspace.Snapshot snapshot, string root, string file, string? before, string? updated, Func<string, bool>? isNew)
         {
             var token = snapshot.CancellationToken;
             var project = snapshot.ProjectsContaining(file).FirstOrDefault();
@@ -341,7 +349,7 @@ namespace NexaCoder.Tools.CSharp
                 sb.Append($"  line {line + 1}: {d.Id} {d.GetMessage()}\n");
                 var code = lines[line].ToString().Trim();
                 sb.Append("    > ").Append(code.Length > 160 ? code.Substring(0, 160) + "..." : code).Append('\n');
-                if ((d.Id == "CS0101" ? DeclaredTwice(model, d, root, token) : WhoSets.Explains(d) ? WhoSets.Hint(snapshot, model, NodeAt(model, d, token), token) : Suggestion(model, d, root, listed, token)) is { } hint && listed.Add(hint)) sb.Append("    ").Append(hint).Append('\n');
+                if ((d.Id == "CS0101" ? DeclaredTwice(model, d, root, token) : InterfaceGaps.Explains(d) ? InterfaceGaps.Hint(model, d, NodeAt(model, d, token), isNew, token) : WhoSets.Explains(d) ? WhoSets.Hint(snapshot, model, NodeAt(model, d, token), token) : Suggestion(model, d, root, listed, token)) is { } hint && listed.Add(hint)) sb.Append("    ").Append(hint).Append('\n');
             }
 
             if (added.Count > MaxShown) sb.Append($"  ... and {added.Count - MaxShown} more\n");
