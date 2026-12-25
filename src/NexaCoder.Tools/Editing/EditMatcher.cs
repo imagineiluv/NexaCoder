@@ -85,7 +85,9 @@ namespace NexaCoder.Tools.Editing
                 if (match is not null) return match;
             }
 
-            return new EditMatch { Error = NotFoundMessage(content, oldText) };
+            // "item": "STATE" as the last line of old_string, and "item": "STATE", in the file: found when the spaces are the same, so also when they are not.
+            match = TryLines(content, oldText, newText, TrimLine, "trimmed lines, the end of the last one kept", openEnd: true);
+            return match ?? new EditMatch { Error = NotFoundMessage(content, oldText) };
         }
 
         public static string Apply(string content, EditMatch match)
@@ -229,10 +231,12 @@ namespace NexaCoder.Tools.Editing
             return match.Spans.Count > 0 ? match : null;
         }
 
-        static EditMatch? TryLines(string content, string oldText, string newText, Func<string, string> normalize, string strategy)
+        /// <param name="openEnd">The last line may go on in the file with a comma, a semicolon or closing brackets, which stay; for a <paramref name="normalize"/> that only trims.</param>
+        static EditMatch? TryLines(string content, string oldText, string newText, Func<string, string> normalize, string strategy, bool openEnd = false)
         {
             var oldLines = TrimBlankEdges(oldText.Split('\n'));
             if (oldLines.Length == 0 || oldLines.All(l => normalize(l).Length == 0)) return null;
+            if (openEnd && (oldLines.Length < 2 || newText.Trim().Length == 0)) return null;
 
             var lines = content.Split('\n');
             var starts = new int[lines.Length];
@@ -251,10 +255,17 @@ namespace NexaCoder.Tools.Editing
             for (int i = 0; i + target.Length <= lines.Length; i++)
             {
                 bool ok = true;
-                for (int k = 0; k < target.Length && ok; k++) ok = Norm(i + k) == target[k];
-                if (!ok) continue;
                 int last = i + target.Length - 1;
-                match.Spans.Add((starts[i], starts[last] + lines[last].Length - starts[i]));
+                for (int k = 0; k < target.Length && ok; k++) ok = Norm(i + k) == target[k] || (openEnd && i + k == last && GoesOn(Norm(last), target[k]));
+                if (!ok) continue;
+                int end = lines[last].Length;
+                if (openEnd)
+                {
+                    var more = Norm(last).Substring(target[target.Length - 1].Length);
+                    end = lines[last].TrimEnd().Length - (newText.TrimEnd().EndsWith(more, StringComparison.Ordinal) ? 0 : more.Length);
+                }
+
+                match.Spans.Add((starts[i], starts[last] + end - starts[i]));
                 if (firstLine < 0) firstLine = i;
                 i = last;
             }
@@ -299,6 +310,8 @@ namespace NexaCoder.Tools.Editing
             while (end > start && lines[end - 1].Trim().Length == 0) end--;
             return lines.SubArray(start, end);
         }
+
+        static bool GoesOn(string line, string start) => line.StartsWith(start, StringComparison.Ordinal) && line.Skip(start.Length).All(c => c is ',' or ';' or ')' or ']' or '}');
 
         static string TrimLine(string line) => line.Trim();
 
