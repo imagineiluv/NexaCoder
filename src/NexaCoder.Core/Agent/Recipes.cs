@@ -28,12 +28,12 @@ namespace NexaCoder.Core.Agent
                 "2. Rename it with rename_symbol: one call changes every use.\n" +
                 "3. Change what its result lists as left over (comments, strings, XAML), if it means the same thing.\n" +
                 "4. Call build."),
-            ("build", new Regex(@"(?:빌드|컴파일).{0,30}(?:오류|에러|실패|안\s*돼|안\s*되|깨)|\bCS\d{4}\b|\b(?:build|compil\w*)\b.{0,30}\b(?:errors?|fail\w*|broken)\b", Options),
+            ("build", new Regex(@"(?:빌드|컴파일).{0,30}(?:오류|에러|실패|안\s*(?:돼|되|됨|됩|된)|깨)|\bCS\d{4}\b|\b(?:build|compil\w*)\b.{0,30}\b(?:errors?|fail\w*|broken)\b", Options),
                 "1. Call build and take the first error; later ones often come from it.\n" +
                 "2. Read the code around that line, and the declaration of the name it is about.\n" +
                 "3. Fix the cause. Do not delete code to silence an error.\n" +
                 "4. Build again and go on until there are no errors."),
-            (Bug, new Regex(@"버그|고쳐|고치|안\s*(?:돼|되|됨|나와)|잘못|틀리|틀려|깨져|깨지|죽어|죽는|크래시|실패하|\b(?:bugs?|fix(?:es|ed)?|broken|crash\w*|wrong(?:ly)?|fails?|failing)\b", Options),
+            (Bug, new Regex(@"버그|고쳐|고치|안\s*(?:돼|되|됨|됩|된|나와|나옵)|잘못|틀리|틀려|틀립|틀린|깨져|깨지|죽어|죽는|크래시|실패하|\b(?:bugs?|fix(?:es|ed)?|broken|crash\w*|wrong(?:ly)?|fails?|failing)\b", Options),
                 "1. Find the code that does it, and read it with what calls it.\n" +
                 "2. If there is a test project, write a test that fails because of the bug, and run it with test and its name as filter.\n" +
                 "3. Fix the cause, not only the case in the request; look for the same mistake nearby.\n" +
@@ -54,6 +54,15 @@ namespace NexaCoder.Core.Agent
                 "3. Make the change in that order and call build.\n" +
                 "4. Add a test like the existing ones and run it."),
         };
+
+        // Words of a bug that a request for something else has too: "실패하면 다시 해 보는 도우미를 추가", "잘못된 줄은 건너뜁니다", "부르는 곳도 고치고".
+        static readonly Regex WeakBugSigns = new(
+            @"실패하(?:면|거나|더라도|여도|지)|(?:실패|잘못)(?:한|된|했을)(?=\s)|고쳐|고치|안\s*(?:돼|되|됨|됩|된)|\b(?:if|when|once|until|after|on)\b[^.\r\n]{0,40}?\bfail\w*|\b(?:broken|wrong|failing)\s+(?:lines?|rows?|values?|input|entr\w+|records?)\b|\bfix(?:es|ed)?\b", Options);
+
+        // What is asked for is said by the verb: "... 추가해 주세요". The first one, for the rest is about details.
+        static readonly Regex MainVerb = new(@"(?<verb>[^\s.,:;!?]+)\s*(?:주세요|주십시오|주시|주실|줘|주라)|(?:^|[.!?]\s+|\n)\s*(?:please\s+|can you\s+|could you\s+)?(?<verb>fix|repair|correct|find|add|implement|create|introduce|write|support|refactor|extract|split|move|simplify)\b", Options);
+        static readonly Regex Adds = new(@"^(?:추가해|구현해|만들어|넣어|작성해|add|implement|create|introduce|write|support)$", Options);
+        static readonly Regex Moves = new(@"^(?:옮겨|분리해|추출해|나눠|나누어|합쳐|정리해|리팩\w*|refactor|extract|split|move|simplify)$", Options);
 
         static readonly Regex Section = new(@"^#{2,6}[ \t]*(?:recipe|레시피)[ \t]*:[ \t]*(?<name>[^(\r\n]+?)[ \t]*(?:\((?<words>[^)\r\n]*)\))?[ \t]*\r?\n(?<text>.*?)(?=^#|\z)",
             Options | RegexOptions.Multiline | RegexOptions.Singleline);
@@ -85,8 +94,17 @@ namespace NexaCoder.Core.Agent
             var route = RuleClassifier.Classify(request);
             if (!route.Found || !route.Groups.Contains(ToolGroups.Edit)) return null;
             var text = RuleClassifier.WithoutNegated(request);
-            return BuiltIn.Where(r => r.Signs.IsMatch(text)).Select(r => r.Kind).FirstOrDefault();
+            var kind = KindBySigns(text);
+            if (kind != Bug || MainVerb.Match(text) is not { Success: true } ask) return kind;
+
+            // A bug has a procedure of its own: a test that fails first, and several answers for the fix. For a new class both are in the way.
+            var verb = ask.Groups["verb"].Value;
+            if (!Adds.IsMatch(verb) && !Moves.IsMatch(verb)) return kind;
+            var other = KindBySigns(WeakBugSigns.Replace(text, " "));
+            return other == Bug ? kind : Moves.IsMatch(verb) ? "refactor" : other ?? Feature;
         }
+
+        static string? KindBySigns(string text) => BuiltIn.Where(r => r.Signs.IsMatch(text)).Select(r => r.Kind).FirstOrDefault();
 
         /// <summary>The note for a request, or null when no recipe fits.</summary>
         public string? For(string request, NexaConfig config)
