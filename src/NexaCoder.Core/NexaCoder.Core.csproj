@@ -81,6 +81,7 @@
     <Compile Include="Agent\ProjectWiki.cs" />
     <Compile Include="Agent\TodoList.cs" />
     <Compile Include="Agent\SystemPromptBuilder.cs" />
+    <Compile Include="Agent\AskedLook.cs" />
     <Compile Include="Agent\AskedOrder.cs" />
     <Compile Include="Agent\Boundaries.cs" />
     <Compile Include="Agent\LeftInComments.cs" />

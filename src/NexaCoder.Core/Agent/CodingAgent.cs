@@ -1522,6 +1522,11 @@ namespace NexaCoder.Core.Agent
                 found.Add((AgentStats.ReviewNoOrder, order));
             }
 
+            if (AskedLook.Missing(input, files, _context) is { } look)
+            {
+                found.Add((AgentStats.ReviewNoLook, look));
+            }
+
             if (AskedCharacters.Missing(input, files, _context.Display) is { } character)
             {
                 found.Add((AgentStats.ReviewNoCharacter, character));
