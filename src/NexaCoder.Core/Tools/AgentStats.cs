@@ -358,6 +358,9 @@ namespace NexaCoder.Core.Tools
         /// <summary>Changed code casts an interface back to the class that it was made for.</summary>
         public const string ReviewCastBack = "review.castBack";
 
+        /// <summary>The request tells to take something out of a class, and the changed code calls nothing that does.</summary>
+        public const string ReviewNotTakenOut = "review.notTakenOut";
+
         /// <summary>The review named a property change that is told with the name of a method or constructor.</summary>
         public const string ReviewRaisedName = "review.raisedName";
 

@@ -249,6 +249,7 @@ namespace NexaCoder.Tools.Hosting
                     var found = await Task.Run(() => WrittenRows.Wrong(request, files, context.Display), token);
                     if (await xaml.HalfWayAsync(context, request, files, token) is { } halfWay) found.Add((AgentStats.ReviewHalfWay, halfWay));
                     if (await xaml.CastsBackAsync(context, files, token) is { } cast) found.Add((AgentStats.ReviewCastBack, cast));
+                    if (await xaml.NotTakenOutAsync(context, request, files, token) is { } left) found.Add((AgentStats.ReviewNotTakenOut, left));
                     if (await xaml.RaisedNamesAsync(context, files, token) is { } raised) found.Add((AgentStats.ReviewRaisedName, raised));
                     if (await xaml.OtherComparerAsync(context, files, token) is { } comparer) found.Add((AgentStats.ReviewOtherComparer, comparer));
                     if (await xaml.ObjectsAsTextAsync(context, files, token) is { } objects) found.Add((AgentStats.ReviewObjectAsText, objects));
