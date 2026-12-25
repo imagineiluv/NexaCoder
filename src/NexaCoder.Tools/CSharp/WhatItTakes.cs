@@ -25,7 +25,8 @@ namespace NexaCoder.Tools.CSharp
             if (error is "CS0029" or "CS0266")
             {
                 var value = node.AncestorsAndSelf().OfType<ExpressionSyntax>().FirstOrDefault();
-                return value is null ? null : Value(model, value, new[] { model.GetTypeInfo(value, token).ConvertedType }, null, token);
+                var wants = value is null ? null : model.GetTypeInfo(value, token).ConvertedType;
+                return value is null ? null : Value(model, value, new[] { wants }, null, token) ?? CastBack.Hint(model, value, wants, token);
             }
 
             var argument = error == "CS1503" ? node.FirstAncestorOrSelf<ArgumentSyntax>() : null;

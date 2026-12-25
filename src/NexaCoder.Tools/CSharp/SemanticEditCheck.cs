@@ -136,6 +136,15 @@ namespace NexaCoder.Tools.CSharp
             !HalfWay.IsAsked(request) ? Task.FromResult<string?>(null)
                 : InAsync(context, files, (file, before) => AskAsync(context.Root, context.Walker, file, (model, token) => HalfWay.Find(model, before, token), cancellationToken));
 
+        /// <summary>A cast in a file just written from an interface back to its class (see CastBack). Never throws.</summary>
+        /// <param name="before">The file before the change, empty for a new one.</param>
+        public Task<string?> CastBackAsync(string root, FileWalker walker, string file, string before, CancellationToken cancellationToken) =>
+            AskAsync(root, walker, file, (model, token) => CastBack.Find(model, before, token), cancellationToken);
+
+        /// <summary>The same for all files a request changed, for the review before the end.</summary>
+        public Task<string?> CastsBackAsync(ToolContext context, IReadOnlyList<ChangedFile> files, CancellationToken cancellationToken) =>
+            InAsync(context, files, (file, before) => CastBackAsync(context.Root, context.Walker, file, before, cancellationToken));
+
         /// <summary>For the review: keys that changed code tells apart, and that are one where they are looked up (see KeyComparer). Never throws.</summary>
         public Task<string?> OtherComparerAsync(ToolContext context, IReadOnlyList<ChangedFile> files, CancellationToken cancellationToken) =>
             InAsync(context, files, (file, before) => AskAsync(context.Root, context.Walker, file, (model, token) => KeyComparer.Find(model, before, token), cancellationToken));
