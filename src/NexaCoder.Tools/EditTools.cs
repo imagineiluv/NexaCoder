@@ -152,6 +152,7 @@ namespace NexaCoder.Tools
             if (original.Text.EndsWith('\n') && !content.EndsWith('\n')) content += "\n";
             if (ElisionGuard.CheckMarkers(context, full, original.Text, content) is { } elided) return ToolResult.Error(elided);
             if (ElisionGuard.CheckRemoval(context, args, full, original.Text, content) is { } removal) return ToolResult.Error(removal);
+            if (await ElisionGuard.CheckUsesAsync(context, args, _semantic, full, original.Text, content, content, cancellationToken) is { } used) return ToolResult.Error(used);
             var result = await FileWriter.ApplyChangeAsync(context, full, original, content, "whole file", cancellationToken, _semantic);
             if (!result.IsError || !result.Output.Contains(FileWriter.AddsErrors) || HowToAdd(original.Text) is not { } add) return result;
 
