@@ -331,6 +331,9 @@ namespace NexaCoder.Core.Tools
         /// <summary>The request says that a quote inside a value is doubled, and the changed code writes quotes and doubles none.</summary>
         public const string ReviewQuotes = "review.quotes";
 
+        /// <summary>The request says that nothing may change when it fails, and changed code changes something before it can throw.</summary>
+        public const string ReviewHalfWay = "review.halfWay";
+
         /// <summary>Changed code writes an object as text that has no text of its own.</summary>
         public const string ReviewObjectAsText = "review.objectAsText";
 

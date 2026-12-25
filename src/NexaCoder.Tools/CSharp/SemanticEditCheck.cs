@@ -128,7 +128,16 @@ namespace NexaCoder.Tools.CSharp
             AskAsync(root, walker, file, (model, token) => ObjectAsText.Find(model, before, token), cancellationToken);
 
         /// <summary>The same for all files a request changed, for the review before the end.</summary>
-        public async Task<string?> ObjectsAsTextAsync(ToolContext context, IReadOnlyList<ChangedFile> files, CancellationToken cancellationToken)
+        public Task<string?> ObjectsAsTextAsync(ToolContext context, IReadOnlyList<ChangedFile> files, CancellationToken cancellationToken) =>
+            InAsync(context, files, (file, before) => ObjectAsTextAsync(context.Root, context.Walker, file, before, cancellationToken));
+
+        /// <summary>For the review of a request that says that nothing may change when it fails: code that changes something and can throw after it (see HalfWay). Never throws.</summary>
+        public Task<string?> HalfWayAsync(ToolContext context, string request, IReadOnlyList<ChangedFile> files, CancellationToken cancellationToken) =>
+            !HalfWay.IsAsked(request) ? Task.FromResult<string?>(null)
+                : InAsync(context, files, (file, before) => AskAsync(context.Root, context.Walker, file, (model, token) => HalfWay.Find(model, before, token), cancellationToken));
+
+        /// <summary>What a check finds in the changed C# files that are no tests, given the path of one and what it was before.</summary>
+        static async Task<string?> InAsync(ToolContext context, IReadOnlyList<ChangedFile> files, Func<string, string, Task<string?>> check)
         {
             var found = new List<string>();
             try
@@ -136,7 +145,7 @@ namespace NexaCoder.Tools.CSharp
                 foreach (var file in files.Where(f => f.Exists && SyntaxChecker.IsCSharp(f.Target) && context.IsInsideRoot(f.Target) && !CodingAgent.IsTestFile(context.Display(f.Target))))
                 {
                     var before = file.Original is null || !File.Exists(file.Original) ? "" : TextFile.Read(file.Original).Text;
-                    if (await ObjectAsTextAsync(context.Root, context.Walker, file.Target, before, cancellationToken).ConfigureAwait(false) is { } objects) found.Add($"{context.Display(file.Target)}, {objects}");
+                    if (await check(file.Target, before).ConfigureAwait(false) is { } text) found.Add($"{context.Display(file.Target)}, {text}");
                 }
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

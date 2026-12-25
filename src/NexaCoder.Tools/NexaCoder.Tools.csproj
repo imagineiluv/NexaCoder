@@ -81,6 +81,7 @@
     <Compile Include="CSharp\DesignerGaps.cs" />
     <Compile Include="CSharp\DeclaredElsewhere.cs" />
     <Compile Include="CSharp\EveryPath.cs" />
+    <Compile Include="CSharp\HalfWay.cs" />
     <Compile Include="CSharp\InterfaceGaps.cs" />
     <Compile Include="CSharp\FrameworkGaps.cs" />
     <Compile Include="CSharp\ScopeHints.cs" />
