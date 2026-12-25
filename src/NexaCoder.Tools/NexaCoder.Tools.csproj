@@ -65,6 +65,7 @@
     <Compile Include="CSharp\References.cs" />
     <Compile Include="CSharp\RelatedTests.cs" />
     <Compile Include="CSharp\MissingClaims.cs" />
+    <Compile Include="CSharp\FolderNamespace.cs" />
     <Compile Include="CSharp\FoundFromHere.cs" />
     <Compile Include="CSharp\MissingUsings.cs" />
     <Compile Include="CSharp\ObjectAsText.cs" />
