@@ -65,6 +65,11 @@ namespace NexaCoder.Core.Agent
         static readonly Regex Adds = new(@"^(?:추가해|구현해|만들어|넣어|작성해|add|implement|create|introduce|write|support)$", Options);
         static readonly Regex Moves = new(@"^(?:옮겨|분리해|추출해|나눠|나누어|합쳐|정리해|리팩\w*|refactor|extract|split|move|simplify)$", Options);
 
+        // "... 메서드를 추가하고 테스트도 작성해 주세요": what stands before the tests is asked for too, unless it is only to be looked at.
+        static readonly Regex AskedBefore = new(@"(?:추가|구현|작성|분리|추출|정리|변경|수정|지원)하고\s|(?:만들|넣|옮기|나누|바꾸)고\s", Options);
+        static readonly Regex Looks = new(@"^(?:읽어|봐|확인해|살펴|살펴봐|찾아|알려|설명해|분석해|검토해|find)$", Options);
+        static readonly Regex CodeAndTests = new(@"\b(?:add|write|create)\b[^.\r\n]{0,30}(?<!\btests? )\b(?:method|class|property|function|option|service|form|window|screen)\b[^.\r\n]{0,20}\b(?:and|with|plus)\b[^.\r\n]{0,15}\btests?\b", Options);
+
         static readonly Regex Section = new(@"^#{2,6}[ \t]*(?:recipe|레시피)[ \t]*:[ \t]*(?<name>[^(\r\n]+?)[ \t]*(?:\((?<words>[^)\r\n]*)\))?[ \t]*\r?\n(?<text>.*?)(?=^#|\z)",
             Options | RegexOptions.Multiline | RegexOptions.Singleline);
 
@@ -99,6 +104,7 @@ namespace NexaCoder.Core.Agent
             // "단위 테스트를 tests/Shop.Tests에 추가해 주세요": with a folder between the words the signs below take it for a feature, and the steps say to look for the most similar one.
             if (CodingAgent.AsksForTests(request) && RuleClassifier.KeepsCode(request)) return Tests;
             var kind = KindBySigns(text);
+            if (kind == Tests) return KindBeforeTests(text) ?? Tests;
             if (kind != Bug || MainVerb.Match(text) is not { Success: true } ask) return kind;
 
             // A bug has a procedure of its own: a test that fails first, and several answers for the fix. For a new class both are in the way.
@@ -106,6 +112,14 @@ namespace NexaCoder.Core.Agent
             if (!Adds.IsMatch(verb) && !Moves.IsMatch(verb)) return kind;
             var other = KindBySigns(WeakBugSigns.Replace(text, " "));
             return other == Bug ? kind : Moves.IsMatch(verb) ? "refactor" : other ?? Feature;
+        }
+
+        /// <summary>For a request for tests: the kind of the change that it asks for as well, or null when it is about tests only.</summary>
+        static string? KindBeforeTests(string text)
+        {
+            var before = text.Substring(0, BuiltIn.First(r => r.Kind == Tests).Signs.Match(text).Index);
+            bool asked = AskedBefore.IsMatch(before + " ") || MainVerb.Matches(before).Cast<Match>().Any(m => !Looks.IsMatch(m.Groups["verb"].Value));
+            return asked ? KindBySigns(before) ?? Feature : CodeAndTests.IsMatch(text) ? Feature : null;
         }
 
         static string? KindBySigns(string text) => BuiltIn.Where(r => r.Signs.IsMatch(text)).Select(r => r.Kind).FirstOrDefault();
