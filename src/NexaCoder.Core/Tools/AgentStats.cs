@@ -171,6 +171,12 @@ namespace NexaCoder.Core.Tools
         /// <summary>A recipe went with the request.</summary>
         public const string RequestRecipe = "request.recipe";
 
+        /// <summary>Parts of one or more skills went with the request.</summary>
+        public const string RequestSkill = "request.skill";
+
+        /// <summary>A skill went under a file of its kind that the model opened or changed.</summary>
+        public const string FileSkill = "file.skill";
+
         /// <summary>The router offered more tools while a request ran; the model called a tool it had not been offered.</summary>
         public const string RouterWidened = "router.widened";
         public const string RouterHiddenCall = "router.hiddenCall";

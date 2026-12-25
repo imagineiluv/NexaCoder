@@ -473,6 +473,7 @@ namespace NexaCoder.Cli
                 ["revertWorseEdits"] = config.Agent.RevertWorseEdits,
                 ["nextStepHints"] = NexaCoder.Core.Agent.NextStep.IsOn(config),
                 ["recipes"] = Recipes.IsOn(config),
+                ["skills"] = Skills.IsOn(config) ? config.Agent.Skills : "off",
                 ["shortTools"] = ShortTools.IsOn(config),
                 ["connectedCode"] = NexaCoder.Tools.CSharp.ConnectedCode.IsOn(config),
                 ["editVotes"] = EditVote.Answers(config),
