@@ -21,8 +21,8 @@ projects: System.Windows.Forms, <UseWindowsForms>true
 - The form may be closed by then: unsubscribe in FormClosed, and check IsDisposed.
 
 ## DataGridView (표를, 표의, 표에, 표가, 그리드, 열 너비, 줄 배경, DataGridView, grid, column, columns, row, rows)
-- Columns: DefaultCellStyle.Alignment = MiddleRight and Format = "N0" for numbers. To use the whole width: grid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill, with FillWeight for each column. AutoResizeColumns does not do that.
-- Colour rows by their value in CellFormatting (e.CellStyle.BackColor) or right after filling the grid: a colour set once is gone after the rows are filled again.
+- Numbers: give their column (priceColumn.DefaultCellStyle) Alignment = MiddleRight and Format = "N0". The DefaultCellStyle of the grid is for all columns. To use the whole width: grid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill, with FillWeight for each column. AutoResizeColumns does not do that.
+- Colour rows by their value right after filling the grid (row.DefaultCellStyle.BackColor), each time it is filled, or in CellFormatting (e.CellStyle.BackColor). That runs for each cell: for the whole row read the value from grid.Rows[e.RowIndex] and do not test e.ColumnIndex.
 - CurrentRow is null in an empty grid. Keep the object of a row in its Tag or DataBoundItem instead of reading it back from the cell texts.
 - With a DataSource use BindingList<T>: a List<T> does not report changes.
 
