@@ -64,6 +64,9 @@ namespace NexaCoder.Core.Agent
 
         /// <summary>It ended because the server did not answer, also not when asked again: this says nothing about the model.</summary>
         public bool ServerFailed { get; init; }
+
+        /// <summary>The attempt is stuck, and the request is to begin again (see <see cref="FreshStart"/>).</summary>
+        internal bool StartAgain { get; init; }
     }
 
     public sealed class AgentSession

@@ -77,6 +77,8 @@ namespace NexaCoder.Core.Llm
         /// </summary>
         public int Turn { get; set; }
 
+        internal ChatMessage Copy() => (ChatMessage)MemberwiseClone();
+
         public static ChatMessage System(string content) => new() { Role = Roles.System, Content = content };
 
         public static ChatMessage User(string content, MessageKind kind = MessageKind.Normal) => new() { Role = Roles.User, Content = content, Kind = kind };

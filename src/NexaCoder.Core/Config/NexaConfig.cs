@@ -452,6 +452,13 @@ namespace NexaCoder.Core.Config
         public int? EditVotes { get; set; }
 
         /// <summary>
+        /// When the model goes round in circles with a change it was asked for: how many times its changes are taken back and the request begins again,
+        /// without what was said in between. All attempts together have <see cref="MaxSteps"/> steps. Not set: 1 with the small profile, else 0. Not after a command or
+        /// another tool that may have changed something itself, when someone else changed one of the files, or while the code passes the last build or tests.
+        /// </summary>
+        public int? FreshStarts { get; set; }
+
+        /// <summary>
         /// When a test that the model wrote for the request fails: how many times it is asked what the test has to expect, without seeing
         /// what it wrote there or what the code gives. When more than half of the answers are what the code gives, the model is told that
         /// the test is wrong and which line changes. Not for a bug. 0: not asked. At most 9. Off by default: compare with 'nexacoder eval' first.

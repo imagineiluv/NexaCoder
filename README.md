@@ -897,6 +897,7 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `read.connected` | 읽은 C# 파일 아래에, 그 속성을 바꾸는 다른 곳과 그 이벤트를 받는 메서드를 붙임. 버그 수정 요청이면 조건문이 쓰는 속성을 바꾸는 곳도 붙임(`agent.connectedCode`) |
 | `request.example` | 비슷한 성공 사례를 앞에 붙임(`agent.similarExample`) |
 | `picture.described` | 붙인 그림을 `llm.visionModel`의 모델이 글로 설명 |
+| `request.startedAgain` | 모델이 같은 자리를 맴돌아서, 바꾼 파일과 대화를 요청 전으로 되돌리고 처음부터 다시 시작함(`agent.freshStarts`) |
 | `request.recipe` | 요청 앞에 작업 레시피를 붙임(`agent.recipes`) |
 | `request.skillAsked` | 요청에 맞는 직접 만든 스킬을 모델에게 물어봄(`agent.askForSkills`) |
 | `request.skill`, `file.skill` | 요청 앞에, 또는 모델이 연 파일 아래에 개발 스킬을 붙임(`agent.skills`) |
@@ -1035,6 +1036,7 @@ powershell -ExecutionPolicy Bypass -File evals\compare-options.ps1 -Options rout
 - 다시 물을 때는 생각을 끄거나 줄입니다: `chat_template_kwargs.enable_thinking=false`, gpt-oss와 Gemini는 `reasoning_effort=low`. 서버가 거부하면 그 값 없이 다시 보냅니다.
 - 그래도 `The model ended without an answer` 경고가 나오면, 생각이 긴 모델(gpt-oss 등)은 `llm.maxOutputTokens`를 8192~16384로 올리거나 `"reasoningEffort": "low"`로 생각을 줄이세요(`reasoning_effort`로 보냅니다). 이때 모델이 마지막으로 하던 생각의 끝부분을 답 대신 보여 주고, 서버가 보낸 원본은 `.nexacoder/sessions/<id>.empty-replies.log`에 남깁니다(요청 설정 포함, 대화 내용과 API 키는 제외). 대화에는 `contextWindow`에서 출력 한도를 뺀 만큼만 쓰입니다.
 - 고쳐 달라는 요청에서 단계 한도(`agent.maxSteps`, 기본 40)의 절반을 쓰도록 바꾼 것이 없으면, 원인을 알면 이제 고치라고 도구 결과에 덧붙여 알립니다. 남은 단계가 적을 때도 알립니다.
+- 작은 모델이 고쳐 달라는 요청에서 같은 자리를 맴돌면(거절된 호출을 되풀이하거나, 단계의 절반을 쓴 뒤 같은 코드를 자꾸 다시 읽고 바뀌는 것 없는 수정을 보냄) 이번 요청에서 바꾼 파일과 대화를 요청 전으로 되돌리고 한 번 처음부터 다시 시작합니다(`agent.freshStarts`, 작은 모델 프로필은 1, 나머지는 0). 단계 한도는 두 번을 합쳐 셉니다. 명령을 실행했거나, 그 사이 다른 사람이 파일을 고쳤거나, 지금 코드가 빌드나 테스트를 통과한 상태면 되돌리지 않습니다.
 - 단계 한도(`agent.maxSteps`, 기본 40)에 닿거나 같은 호출을 반복해 멈추면, 도구 없이 한 번 더 물어 한 일과 남은 일을 정리하게 합니다. 이어서 시키려면 `-c`로 같은 세션을 엽니다.
 
 **vLLM + gpt-oss에서 `Unexpected token 200012 while expecting start token 200006` 오류가 납니다**

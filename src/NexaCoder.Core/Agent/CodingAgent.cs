@@ -310,11 +310,24 @@ namespace NexaCoder.Core.Agent
 
         public async Task<AgentRunResult> RunAsync(string input, IAgentObserver observer, CancellationToken cancellationToken)
         {
+            var beginning = FreshStart.Allowed(Config) > 0 && Session.Goal is not { Status: Goals.GoalStatus.Running } && _chosenTools is null ? new Beginning(Session, _pendingNotes) : null;
+            _freshStarts = beginning is null ? 0 : FreshStart.Allowed(Config);
+            _spentSteps = 0;
             BeginTurn(input);
             _prompt.Code?.Request(input);
             try
             {
                 var result = await RunTurnAsync(input, observer, cancellationToken);
+                while (result.StartAgain)
+                {
+                    if (TakeBack(beginning!, observer) is { } failed) return result with { FinalText = failed, StartAgain = false };
+                    _freshStarts--;
+                    _spentSteps += result.Steps;
+                    BeginTurn(input);
+                    result = await RunTurnAsync(input, observer, cancellationToken);
+                }
+
+                if (_spentSteps > 0) result = result with { Steps = result.Steps + _spentSteps };
                 bool changedCode = _context.Backups.Changes.Any(c => c.Turn == Session.Turns && VerificationState.IsBuildInput(c.Target));
                 _log?.WriteOutcome(Session.Turns, result.Reason, changedCode ? _context.Verification.Verified(_context.Backups) : null);
                 return result;
@@ -323,6 +336,29 @@ namespace NexaCoder.Core.Agent
             {
                 Checkpoint(observer);
             }
+        }
+
+        /// <summary>New attempts that this request still gets, and the steps that the earlier ones used.</summary>
+        int _freshStarts, _spentSteps;
+
+        /// <summary>Puts the files and the conversation back to what they were before the request. Null when that is done, else what to tell the user.</summary>
+        string? TakeBack(Beginning beginning, IAgentObserver observer)
+        {
+            Stats.Count(AgentStats.RequestStartedAgain);
+            int turn = Session.Turns;
+            var files = new UndoOutcome(Array.Empty<string>(), Array.Empty<string>());
+            if (Undo.PlanUndo() is { } plan && plan.Turn == turn) files = Undo.Undo(plan);
+            if (files.Failed.Count > 0)
+            {
+                return "The model was stuck, and its changes could not all be taken back to begin again: " + string.Join("; ", files.Failed) + ". /undo tries it once more.";
+            }
+
+            observer.OnNotice($"The model goes round in circles. {(files.Changed.Count == 0 ? "" : $"Its changes are taken back ({string.Join(", ", files.Changed.Select(_context.Display))}). ")}The request begins again (agent.freshStarts).");
+            foreach (var file in files.Changed) _context.DoNotCompile.Remove(file);
+            beginning.Restore(Session);
+            foreach (var note in beginning.Notes) _pendingNotes.Add(note);
+            KeepShown();
+            return null;
         }
 
         /// <summary>The checks of a goal passed after the last request.</summary>
@@ -365,7 +401,7 @@ namespace NexaCoder.Core.Agent
             bool mustLook = false;
             string? plan;
             FixPipeline.Run? pipeline = null;
-            int maxSteps = Math.Max(1, _childSteps ?? Math.Min(StepLimit ?? int.MaxValue, Config.Agent.MaxSteps));
+            int maxSteps = Math.Max(1, (_childSteps ?? Math.Min(StepLimit ?? int.MaxValue, Config.Agent.MaxSteps)) - _spentSteps);
             try
             {
                 attachments = await ReadMentionsAsync(input, images, observer, cancellationToken);
@@ -497,6 +533,8 @@ namespace NexaCoder.Core.Agent
             var next = NextStep.IsOn(Config) ? new NextStep(_context) : null;
             var values = next is not null && _childSteps is null && HideValue is { } hide && ExpectedValue.Fits(ChangeRequest(input) ?? input, Config) ? new ExpectedValue(_llm, Session, _context, hide) : null;
             int askedAgain = 0;
+            var fresh = _freshStarts > 0 && _childSteps is null && pipeline is null && toldToChange && Session.Mode == AgentMode.Build ? new FreshStart(Stats, maxSteps) : null;
+            bool byItself = false; // a command or another tool ran whose changes cannot be taken back
             var vote = _childSteps is null ? EditVote.For(ChangeRequest(input), Config, _tools, _context) : null;
             async Task<bool> JudgedAsync() => values is not null && next!.NewFailure() is { } own && await values.JudgeAsync(ChangeRequest(input) ?? input, own, cancellationToken);
             string? failedLook = null; // the read-only tool whose call was the last one and failed
@@ -1145,6 +1183,7 @@ namespace NexaCoder.Core.Agent
                         _context.Permissions.Refusals == refusals ? toolName : null;
                     ranTests |= toolName == "test";
                     acted |= called is { IsReadOnly: false } && !result.IsError;
+                    byItself |= called is { IsReadOnly: false } && !EditVote.EditTools.Contains(called.Name) && called.Name != "rename_symbol";
                     if (OutcomeTools.Contains(toolName) || called is { IsReadOnly: false }) again.Ran(check: OutcomeTools.Contains(toolName));
                     if (toolName == "read" && !result.IsError && again.After(result.Output) is { } circles)
                     {
@@ -1178,6 +1217,11 @@ namespace NexaCoder.Core.Agent
                     blockedRepeats = 0;
                     stuck = new StuckDetector();
                     Append(ChatMessage.User("[note] " + TakeOverNote, MessageKind.Note));
+                }
+                else if (fresh?.IsDue(step, blockedRepeats >= 3) == true && !byItself && _escalated is null &&
+                         (!Changed() || _context.Verification.Verified(_context.Backups) is null || _context.Verification.TestsOpen(_context.Backups)) && Undo.ConflictsSince(Session.Turns).Count == 0)
+                {
+                    return new AgentRunResult("", step, AgentStopReason.DoomLoop) { StartAgain = true };
                 }
                 else if (blockedRepeats >= 3)
                 {
@@ -1761,7 +1805,7 @@ namespace NexaCoder.Core.Agent
                 var watch = System.Diagnostics.Stopwatch.StartNew();
                 try
                 {
-                    var response = await _llm.CompleteAsync(new ChatRequest { Messages = messages, Tools = tools, KnownToolNames = _tools.KnownNames, MaxTokens = maxTokens, RequireTool = requireTool, RequiredToolName = requiredToolName, ThinkLess = thinkLess, Varied = varied }, observer, cancellationToken);
+                    var response = await _llm.CompleteAsync(new ChatRequest { Messages = messages, Tools = tools, KnownToolNames = _tools.KnownNames, MaxTokens = maxTokens, RequireTool = requireTool, RequiredToolName = requiredToolName, ThinkLess = thinkLess, Varied = varied || _spentSteps > 0 }, observer, cancellationToken);
                     if (response.Usage is { PromptTokens: > 0 } usage)
                     {
                         Session.AddUsage(usage);
