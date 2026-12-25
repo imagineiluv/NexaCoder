@@ -717,7 +717,10 @@ namespace NexaCoder.Tools.CSharp
             var members = model.LookupSymbols(d.Location.SourceSpan.Start, receiver, includeReducedExtensionMethods: true)
                 .Where(m => m.CanBeReferencedByName).Select(m => m.Name).Distinct(StringComparer.Ordinal).ToList();
             var close = NameSimilarity.Closest(name!, members);
-            var hint = close.Count > 0 ? "Did you mean " + string.Join(", ", close) + "?" : null;
+            var on = node.AncestorsAndSelf().OfType<MemberAccessExpressionSyntax>().FirstOrDefault(m => m.Name.Span.Contains(node.Span))?.Expression;
+            if (on is null && node.AncestorsAndSelf().OfType<MemberBindingExpressionSyntax>().FirstOrDefault() is { } binding) on = binding.Ancestors().OfType<ConditionalAccessExpressionSyntax>().FirstOrDefault()?.Expression;
+            var hint = on is IdentifierNameSyntax && FoundFromHere.InReach(model, d.Location.SourceSpan.Start, receiver, on, name!, token) is { } there ? there
+                : close.Count > 0 ? "Did you mean " + string.Join(", ", close) + "?" : null;
             var found = hint is null && receiver is INamedTypeSymbol owner ? FoundFromHere.Hint(model, d.Location.SourceSpan.Start, owner, name!, token) : null;
 
             // A similar name is often not the member that does what was meant: GetByCustomerId is like Get, but Unpaid(customerId) was
