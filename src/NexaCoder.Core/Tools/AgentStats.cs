@@ -361,6 +361,9 @@ namespace NexaCoder.Core.Tools
         /// <summary>The request tells to take something out of a class, and the changed code calls nothing that does.</summary>
         public const string ReviewNotTakenOut = "review.notTakenOut";
 
+        /// <summary>The request added a method, and nothing calls it.</summary>
+        public const string ReviewNeverCalled = "review.neverCalled";
+
         /// <summary>The review named a property change that is told with the name of a method or constructor.</summary>
         public const string ReviewRaisedName = "review.raisedName";
 
