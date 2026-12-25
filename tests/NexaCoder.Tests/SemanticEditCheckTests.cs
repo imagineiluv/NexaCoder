@@ -209,7 +209,7 @@ namespace NexaCoder.Tests
                 Assert.Contains("has exactly this code already. Nothing was changed, and Shop/User.cs does not compile as it is", symbol.Output);
 
                 Assert.False((await EditAsync(context, "order.Totalprice", "order.TotalPrice")).IsError);
-                Assert.Contains("its cause is in other code", (await EditAsync(context, "int Get(Order order)", "int Get(Order order)")).Output);
+                Assert.Contains("Nothing was built since you changed Shop/User.cs", (await EditAsync(context, "int Get(Order order)", "int Get(Order order)")).Output);
             }
         }
 

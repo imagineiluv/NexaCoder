@@ -77,7 +77,7 @@ namespace NexaCoder.Tests
             using (repo)
             {
                 Assert.False((await new EditTool().Run(context, new { path = "tests/T.cs", old_string = "Buy(300);", new_string = "Buy(200);" })).IsError);
-                Assert.Contains("its cause is in other code", (await Same(context, "Buy(999);")).Output);
+                Assert.Contains("Nothing was built since you changed tests/T.cs, so what is left to do is a guess: call test now", (await Same(context, "Buy(999);")).Output);
             }
 
             (repo, context) = await Failed();
