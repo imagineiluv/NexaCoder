@@ -145,7 +145,7 @@ namespace NexaCoder.Tools.Editing
             }
         }
 
-        const int MaxRepeatedLines = 6;
+        const int MaxRepeatedLines = 60;
         const int MaxBrackets = 2;
 
         /// <summary>

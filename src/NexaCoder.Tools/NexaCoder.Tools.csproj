@@ -67,6 +67,7 @@
     <Compile Include="CSharp\WhoSets.cs" />
     <Compile Include="CSharp\XamlNames.cs" />
     <Compile Include="CSharp\XmlChecker.cs" />
+    <Compile Include="CSharp\JsonChecker.cs" />
     <Compile Include="CSharp\ProjectItems.cs" />
     <Compile Include="CSharp\Renamer.cs" />
     <Compile Include="CSharp\RequestFolders.cs" />

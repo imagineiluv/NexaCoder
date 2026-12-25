@@ -834,7 +834,7 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `edit.otherParameters` | 요청에 없는데 메서드의 매개변수가 바뀌어 다른 파일의 호출이 깨지게 되어서 한 번 거절함 (같은 호출을 다시 보내면 진행) |
 | `edit.overwritten` | 요청에 없는데 새 멤버가 있던 멤버를 덮어써서 한 번 거절함 (같은 호출을 다시 보내면 진행) |
 | `edit.stillUsed` | 다른 파일이 쓰는 멤버가 수정으로 사라져서 한 번 거절함 (같은 호출을 다시 보내면 진행) |
-| `edit.brokenSyntax` | C# 문법 오류가 새로 생기거나 XML 파일(XAML, resx, csproj, config)이 깨지는 수정이라 거절함(`agent.syntaxCheck`) |
+| `edit.brokenSyntax` | C# 문법 오류가 새로 생기거나 XML 파일(XAML, resx, csproj, config)이나 JSON 파일이 깨지는 수정이라 거절함(`agent.syntaxCheck`) |
 | `edit.unwrapped` | `replace_symbol`에 클래스나 파일 전체, 이미 있는 멤버까지 보내서 필요한 선언만 씀. 그 코드가 부르는 다른 클래스의 새 생성자와 메서드는 함께 넣고, 쓰지 않은 것은 이름을 알려 줌 |
 | `edit.memberAdded` | `replace_symbol`이 클래스에 없는 멤버를 가리킴. 새 코드가 그 멤버 하나뿐이면 클래스 끝에 추가함 |
 | `read.elsewhere` | `read`가 다른 파일에 있는 심볼을 찾음(예: `MainForm.Designer.cs`의 컨트롤). 그 파일에서 읽어 줌 |
