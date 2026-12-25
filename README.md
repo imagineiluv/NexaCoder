@@ -838,6 +838,8 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `edit.memberAdded` | `replace_symbol`이 클래스에 없는 멤버를 가리킴. 새 코드가 그 멤버 하나뿐이면 클래스 끝에 추가함 |
 | `read.elsewhere` | `read`가 다른 파일에 있는 심볼을 찾음(예: `MainForm.Designer.cs`의 컨트롤). 그 파일에서 읽어 줌 |
 | `edit.needlessUsing` | 이미 있는 `using`이나 자기 네임스페이스의 `using`만 더하는 수정을 막음 |
+| `edit.stillErrors` | 새 오류는 없지만 앞선 수정이 만든 컴파일 오류가 그 파일에 아직 남아 있음. 남은 오류를 다시 보여 줌 |
+| `build.hint` | 실패한 빌드의 오류에 고칠 방법을 붙임(값을 반환하지 않는 길이 어디인지 등) |
 | `edit.newInterface` | 새로 만든 인터페이스(`IInventory`)의 멤버가 그 이름의 클래스(`Inventory`)와 다르게 생김. 다른 멤버와 맞는 선언을 알려 줌 |
 | `edit.cultureLeft` | 클래스를 PC의 언어 설정과 관계없게(`CultureInfo.InvariantCulture`) 고치는 중인데, 숫자나 날짜를 아직 언어 설정대로 읽거나 쓰는 줄이 같은 클래스에 남아 있음 |
 | `edit.textAsNumber` | 글자를 숫자로 바꿨다가 다시 글자로만 쓰는 코드를 짚어 줌 (`A-002` 같은 ID에서 실행 중 오류) |

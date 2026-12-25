@@ -328,6 +328,14 @@ namespace NexaCoder.Tools.Editing
             if (!ChecksCompile(context, fullPath, semantic)) return;
             bool IsNew(string file) => FirstChange(context, file) is { Backup: null };
             var errors = await semantic!.RunAsync(context.Root, context.Walker, fullPath, before, cancellationToken, isNew: IsNew);
+            if (errors is null && context.DoNotCompile.Contains(fullPath) &&
+                await semantic.RunAsync(context.Root, context.Walker, fullPath, null, cancellationToken, isNew: IsNew) is { } still)
+            {
+                context.Stats.Count(AgentStats.EditStillErrors);
+                sb.Append("\nWARNING: this file still does not compile:\n").Append(still);
+                return;
+            }
+
             if (errors is null)
             {
                 context.DoNotCompile.Remove(fullPath);

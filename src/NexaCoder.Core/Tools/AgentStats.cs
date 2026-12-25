@@ -77,6 +77,12 @@ namespace NexaCoder.Core.Tools
         /// <summary>A request makes a type independent of the language of the PC, and lines of it are left out.</summary>
         public const string EditCultureLeft = "edit.cultureLeft";
 
+        /// <summary>An edit made no new compile error, and those of an earlier edit are still in the file.</summary>
+        public const string EditStillErrors = "edit.stillErrors";
+
+        /// <summary>A failed build came with what to do about one of its errors.</summary>
+        public const string BuildHint = "build.hint";
+
         /// <summary>A new interface has members that the class it is named after has in another form.</summary>
         public const string EditNewInterface = "edit.newInterface";
 

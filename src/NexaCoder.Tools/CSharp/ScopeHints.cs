@@ -22,6 +22,7 @@ namespace NexaCoder.Tools.CSharp
             "CS0156" => Rethrow(model, node, token),
             "CS0103" => Elsewhere(model, node, token),
             "CS0246" => Nowhere(model, node, root, token),
+            _ when EveryPath.Explains(error.Id) => EveryPath.Hint(model, node),
             _ => null,
         };
 

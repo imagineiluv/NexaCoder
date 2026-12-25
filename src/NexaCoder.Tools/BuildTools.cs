@@ -25,7 +25,7 @@ namespace NexaCoder.Tools
         const string Related = "related";
         static readonly TimeSpan RelatedLimit = TimeSpan.FromSeconds(60);
 
-        public static async Task<ToolResult> RunAsync(bool test, ToolArgs args, ToolContext context, CancellationToken cancellationToken, SemanticWorkspace? workspace = null)
+        public static async Task<ToolResult> RunAsync(bool test, ToolArgs args, ToolContext context, CancellationToken cancellationToken, SemanticWorkspace? workspace = null, SemanticEditCheck? check = null)
         {
             var runner = new BuildRunner(context.Root, context.Config.Build, context.Walker);
 
@@ -56,7 +56,25 @@ namespace NexaCoder.Tools
 
             var report = await runner.RunAsync(job, changed, cancellationToken);
             context.Verification.Record(job, report, version);
-            return new ToolResult(report.Text + (job.Problem is null ? note : ""), report.Outcome != CheckOutcome.Passed);
+            var hints = check is null || job.Problem is not null ? null : await HintsAsync(check, report, context, cancellationToken);
+            return new ToolResult(report.Text + (job.Problem is null ? note : "") + hints, report.Outcome != CheckOutcome.Passed);
+        }
+
+        /// <summary>What to do about the errors of a failed build, where the message of the compiler does not say it.</summary>
+        static async Task<string?> HintsAsync(SemanticEditCheck check, CheckReport report, ToolContext context, CancellationToken cancellationToken)
+        {
+            const int MaxFiles = 2;
+            if (string.Equals(context.Config.Agent.SemanticCheck?.Trim(), "off", StringComparison.OrdinalIgnoreCase)) return null;
+            var sb = new StringBuilder();
+            foreach (var file in report.Diagnostics.Where(d => d.IsError && d.File is not null && d.File.EndsWith(".cs", StringComparison.OrdinalIgnoreCase) && context.IsInsideRoot(d.File)).GroupBy(d => d.File!, PathUtil.Comparer).Take(MaxFiles))
+            {
+                bool IsNew(string path) => context.Backups.Changes.FirstOrDefault(c => c.Turn == context.Backups.CurrentTurn && PathUtil.Comparer.Equals(c.Target, path)) is { Backup: null };
+                if (await check.HintsAsync(context.Root, context.Walker, file.Key, file.Select(d => (d.Line, d.Code)).ToList(), cancellationToken, IsNew) is not { } hints) continue;
+                context.Stats.Count(AgentStats.BuildHint);
+                sb.Append("\n[hint] ").Append(context.Display(file.Key)).Append(' ').Append(hints);
+            }
+
+            return sb.Length == 0 ? null : sb.ToString();
         }
 
         static async Task<IReadOnlyList<string>> RelatedAsync(SemanticWorkspace workspace, ToolContext context, CancellationToken cancellationToken)
@@ -90,6 +108,10 @@ namespace NexaCoder.Tools
 
     public sealed class BuildTool : ITool
     {
+        readonly SemanticEditCheck? _check;
+
+        public BuildTool(SemanticEditCheck? check = null) => _check = check;
+
         public string Name => "build";
 
         public string Description =>
@@ -105,14 +127,16 @@ namespace NexaCoder.Tools
         public string Summarize(ToolArgs args) => CheckToolRunner.Summarize("build", args);
 
         public Task<ToolResult> ExecuteAsync(ToolArgs args, ToolContext context, CancellationToken cancellationToken) =>
-            CheckToolRunner.RunAsync(test: false, args, context, cancellationToken);
+            CheckToolRunner.RunAsync(test: false, args, context, cancellationToken, check: _check);
     }
 
     public sealed class TestTool : ITool
     {
         readonly SemanticWorkspace? _workspace;
 
-        public TestTool(SemanticWorkspace? workspace = null) => _workspace = workspace;
+        readonly SemanticEditCheck? _check;
+
+        public TestTool(SemanticWorkspace? workspace = null, SemanticEditCheck? check = null) => (_workspace, _check) = (workspace, check);
 
         public string Name => "test";
 
@@ -129,7 +153,7 @@ namespace NexaCoder.Tools
         public string Summarize(ToolArgs args) => CheckToolRunner.Summarize("test", args);
 
         public Task<ToolResult> ExecuteAsync(ToolArgs args, ToolContext context, CancellationToken cancellationToken) =>
-            CheckToolRunner.RunAsync(test: true, args, context, cancellationToken, _workspace);
+            CheckToolRunner.RunAsync(test: true, args, context, cancellationToken, _workspace, _check);
     }
 
     public sealed class RunCommandTool : ITool

@@ -75,6 +75,7 @@
     <Compile Include="CSharp\AskedRemoval.cs" />
     <Compile Include="CSharp\CultureLeft.cs" />
     <Compile Include="CSharp\DeclaredElsewhere.cs" />
+    <Compile Include="CSharp\EveryPath.cs" />
     <Compile Include="CSharp\InterfaceGaps.cs" />
     <Compile Include="CSharp\FrameworkGaps.cs" />
     <Compile Include="CSharp\ScopeHints.cs" />
