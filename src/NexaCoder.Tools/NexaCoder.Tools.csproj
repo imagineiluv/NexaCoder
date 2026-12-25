@@ -51,6 +51,7 @@
     <Compile Include="ChangesTool.cs" />
     <Compile Include="CSharp\CSharpColorizer.cs" />
     <Compile Include="CSharp\CSharpStructure.cs" />
+    <Compile Include="CSharp\ClosingBraces.cs" />
     <Compile Include="CSharp\CodeLinks.cs" />
     <Compile Include="CSharp\CodeMap.cs" />
     <Compile Include="CSharp\ConnectedCode.cs" />

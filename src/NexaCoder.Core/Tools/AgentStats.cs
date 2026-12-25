@@ -96,6 +96,9 @@ namespace NexaCoder.Core.Tools
         /// <summary>An edit brought a file back, not for the first time, to what it was after an earlier edit of the request.</summary>
         public const string EditsBackAndForth = "edits.backAndForth";
 
+        /// <summary>The braces at the end of a C# file were one too few or too many, and the edit was made with them put right.</summary>
+        public const string EditBraces = "edit.braces";
+
         /// <summary>An edit of a XAML file has a binding or a resource that leads nowhere, and its result said so.</summary>
         public const string EditXamlNames = "edit.xamlNames";
 

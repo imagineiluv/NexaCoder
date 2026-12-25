@@ -77,10 +77,18 @@ namespace NexaCoder.Tools.Editing
             if (ElisionGuard.CheckMarkers(context, fullPath, original.Text, updated) is { } elided) return ToolResult.Error(elided);
 
             var syntaxMode = context.Config.Agent.SyntaxCheck.ToLowerInvariant();
+            string? braces = null;
             IReadOnlyList<SyntaxProblem> newErrors = Array.Empty<SyntaxProblem>();
             if (SyntaxChecker.Checks(fullPath) && syntaxMode != "off")
             {
                 newErrors = SyntaxChecker.NewErrors(fullPath, original.Text, updated);
+                if (newErrors.Count > 0 && SyntaxChecker.IsCSharp(fullPath) && SyntaxChecker.Errors(original.Text).Count == 0 && ClosingBraces.Repair(updated) is { } done)
+                {
+                    (updated, braces) = done;
+                    newErrors = Array.Empty<SyntaxProblem>();
+                    if (updated == original.Text) return await UnchangedAsync(context, $"Apart from the braces at its end, which are right in the file, the change would leave {display} as it is", fullPath, semantic, cancellationToken);
+                }
+
                 if (newErrors.Count > 0 && syntaxMode == "reject")
                 {
                     return Broken(context, $"{display} was not changed: {(SyntaxChecker.IsCSharp(fullPath) ? AddsErrors : "after the change it would not be valid XML")}", newErrors, updated, SyntaxChecker.IsCSharp(fullPath));
@@ -117,6 +125,7 @@ namespace NexaCoder.Tools.Editing
             sb.Append(").");
             int moved = usings.Count == 0 ? 0 : TextFile.SplitLines(updated).Count - ownLines;
             AppendUsings(sb, context, usings);
+            AppendBraces(sb, context, braces);
             AppendSnippet(sb, updated, own.FirstChangedNewLine + moved, own.LastChangedNewLine + moved);
             AppendSyntaxWarning(sb, newErrors);
             if (newErrors.Count == 0 && SyntaxChecker.IsCSharp(fullPath) && CSharpStructure.SameCode(original.Text, updated))
@@ -133,10 +142,17 @@ namespace NexaCoder.Tools.Editing
         {
             var display = context.Display(fullPath);
             var syntaxMode = context.Config.Agent.SyntaxCheck.ToLowerInvariant();
+            string? braces = null;
             IReadOnlyList<SyntaxProblem> errors = Array.Empty<SyntaxProblem>();
             if (SyntaxChecker.Checks(fullPath) && syntaxMode != "off")
             {
                 errors = SyntaxChecker.Errors(fullPath, content);
+                if (errors.Count > 0 && SyntaxChecker.IsCSharp(fullPath) && ClosingBraces.Repair(content) is { } done)
+                {
+                    (content, braces) = done;
+                    errors = Array.Empty<SyntaxProblem>();
+                }
+
                 if (errors.Count > 0 && syntaxMode == "reject")
                 {
                     bool code = SyntaxChecker.IsCSharp(fullPath);
@@ -168,6 +184,7 @@ namespace NexaCoder.Tools.Editing
             var sb = new StringBuilder($"Created {display} ({lines.Count} lines).");
             await AddToProjectAsync(sb, context, fullPath, cancellationToken);
             AppendUsings(sb, context, usings);
+            AppendBraces(sb, context, braces);
             AppendSyntaxWarning(sb, errors);
             if (errors.Count == 0) await AppendCompileErrorsAsync(sb, context, fullPath, null, semantic, cancellationToken);
             return ToolResult.Ok(sb.ToString());
@@ -181,6 +198,7 @@ namespace NexaCoder.Tools.Editing
             int at = Compat.Clamp(errors[0].Line, 1, Math.Max(1, lines.Count));
             var sb = new StringBuilder(what).Append(".\n").Append(SyntaxChecker.Format(errors)).Append("\nIt would have read:\n");
             for (int i = Math.Max(1, at - 4); i <= Math.Min(lines.Count, at + 2); i++) sb.Append($"{i,5}| {lines[i - 1]}\n");
+            if (code && ClosingBraces.Where(text) is { } where) sb.Append(where).Append('\n');
             sb.Append(code ? "Look for a brace or a line that is there twice or is missing" : "Look for a tag that is not closed or closed twice, an attribute that is there twice, a quote that is missing, or a < or & that has to be &lt; or &amp;")
                 .Append(", and send the corrected change. The file has to be valid after every single edit.");
             return ToolResult.Error(sb.ToString());
@@ -226,6 +244,13 @@ namespace NexaCoder.Tools.Editing
             if (usings.Count == 0) return;
             context.Stats.Count(AgentStats.EditUsingAdded, usings.Count);
             sb.Append("\nNexaCoder also added what was missing at the top: ").Append(string.Join(" ", usings.Select(u => $"using {u};")));
+        }
+
+        static void AppendBraces(StringBuilder sb, ToolContext context, string? braces)
+        {
+            if (braces is null) return;
+            context.Stats.Count(AgentStats.EditBraces);
+            sb.Append("\nNexaCoder also put the end of the file right: ").Append(braces).Append('.');
         }
 
         /// <summary>Compiles the project in memory and adds the errors this change brought into the file.</summary>
