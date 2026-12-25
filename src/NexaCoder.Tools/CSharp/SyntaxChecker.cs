@@ -13,6 +13,17 @@ namespace NexaCoder.Tools.CSharp
     {
         public static bool IsCSharp(string path) => path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase);
 
+        /// <summary>The files whose syntax is checked: C#, and the XML that the build and WPF read.</summary>
+        public static bool Checks(string path) => IsCSharp(path) || XmlChecker.IsXml(path);
+
+        public static IReadOnlyList<SyntaxProblem> Errors(string path, string text) =>
+            IsCSharp(path) ? Errors(text) : XmlChecker.IsXml(path) ? XmlChecker.Errors(text) : Array.Empty<SyntaxProblem>();
+
+        /// <summary>Errors that a change of the file at <paramref name="path"/> brings. In XML only the first error is known, so a broken file cannot get a new one.</summary>
+        public static IReadOnlyList<SyntaxProblem> NewErrors(string path, string before, string after) =>
+            IsCSharp(path) ? NewErrors(before, after)
+            : XmlChecker.IsXml(path) && XmlChecker.Errors(before).Count == 0 ? XmlChecker.Errors(after) : Array.Empty<SyntaxProblem>();
+
         public static IReadOnlyList<SyntaxProblem> Errors(string text) =>
             CSharpStructure.Parse(text).GetDiagnostics()
                 .Where(d => d.Severity == DiagnosticSeverity.Error)

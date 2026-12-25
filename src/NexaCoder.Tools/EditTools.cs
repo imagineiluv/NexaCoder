@@ -66,7 +66,7 @@ namespace NexaCoder.Tools
                     return ToolResult.Error(made);
                 }
 
-                if (match.Spans.Count == 0 && ChecksSyntax(context, full) && EditMatcher.DespiteBrackets(file.Text, oldText, newText, t => SyntaxChecker.NewErrors(file.Text, t).Count == 0) is { } near)
+                if (match.Spans.Count == 0 && ChecksSyntax(context, full) && SyntaxChecker.IsCSharp(full) && EditMatcher.DespiteBrackets(file.Text, oldText, newText, t => SyntaxChecker.NewErrors(file.Text, t).Count == 0) is { } near)
                 {
                     context.Stats.Count(AgentStats.EditMatchPrefix + "brackets");
                     return await FileWriter.ApplyChangeAsync(context, full, file, near, "old_string differed from the file in a bracket only; the brackets of the file were kept", cancellationToken, _semantic);
@@ -87,7 +87,7 @@ namespace NexaCoder.Tools
             if (match.ChosenLine is int chosen) detail = (detail is null ? "" : detail + ", ") + $"the occurrence at line {chosen}";
             if (match.Spans.Count > 1) detail = (detail is null ? "" : detail + ", ") + $"{match.Spans.Count} occurrences";
             if (ChecksSyntax(context, full) &&
-                SyntaxChecker.NewErrors(file.Text, updated).Count > 0 && EditMatcher.WithoutRepeatedLines(file.Text, match, t => SyntaxChecker.NewErrors(file.Text, t).Count == 0) is { } once)
+                SyntaxChecker.NewErrors(full, file.Text, updated).Count > 0 && EditMatcher.WithoutRepeatedLines(file.Text, match, t => SyntaxChecker.NewErrors(full, file.Text, t).Count == 0) is { } once)
             {
                 updated = once;
                 detail = (detail is null ? "" : detail + ", ") + "lines of new_string that stand next to old_string in the file already were not repeated";
@@ -98,7 +98,7 @@ namespace NexaCoder.Tools
         }
 
         static bool ChecksSyntax(ToolContext context, string full) =>
-            SyntaxChecker.IsCSharp(full) && !string.Equals(context.Config.Agent.SyntaxCheck?.Trim(), "off", StringComparison.OrdinalIgnoreCase);
+            SyntaxChecker.Checks(full) && !string.Equals(context.Config.Agent.SyntaxCheck?.Trim(), "off", StringComparison.OrdinalIgnoreCase);
 
         /// <summary>
         /// A model that saw an error after its edit often sends the same edit once more. What it wants to replace is gone then,

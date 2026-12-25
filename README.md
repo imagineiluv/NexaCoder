@@ -799,10 +799,10 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `edit.otherFile` | old_string이 다른 파일에 있어, 어느 파일 몇 번째 줄인지 모델에 알려 줌 |
 | `edit.elided`, `edit.wouldDelete` | 코드 대신 생략 주석을 써서 거절, 멤버나 많은 줄이 사라져서 확인을 요구함 |
 | `edit.stillUsed` | 다른 파일이 쓰는 멤버가 수정으로 사라져서 한 번 거절함 (같은 호출을 다시 보내면 진행) |
-| `edit.brokenSyntax` | C# 문법 오류가 새로 생기는 수정이라 거절함(`agent.syntaxCheck`) |
+| `edit.brokenSyntax` | C# 문법 오류가 새로 생기거나 XML 파일(XAML, resx, csproj, config)이 깨지는 수정이라 거절함(`agent.syntaxCheck`) |
 | `edit.unwrapped` | `replace_symbol`에 클래스나 파일 전체, 이미 있는 멤버까지 보내서 필요한 선언만 씀 |
 | `edit.compileErrors` | 수정 직후 메모리 컴파일에서 새 오류를 찾음 |
-| `edit.addedToProject` | 새 `.cs` 파일을 예전 형식 `.csproj`에 자동으로 등록함(`agent.autoAddToProject`) |
+| `edit.addedToProject` | 새 `.cs`, `.xaml`, `.resx` 파일을 예전 형식 `.csproj`에 자동으로 등록함(`agent.autoAddToProject`) |
 | `edit.usingAdded` | 빠진 `using`을 수정에 자동으로 더함(`agent.autoUsing`) |
 | `edit.reverted` | 빌드를 더 나쁘게 만든 수정을 되돌림 |
 | `calls.fromText` | 본문 글에서 살려 낸 도구 호출 |
