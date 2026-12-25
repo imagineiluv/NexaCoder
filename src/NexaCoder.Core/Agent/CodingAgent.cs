@@ -561,7 +561,7 @@ namespace NexaCoder.Core.Agent
             int brokenWrites = 0;
             var unknownNames = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
             string? limitSaid = null;
-            bool reviewed = false;
+            bool reviewed = false, saidAgain = false;
             bool answerChecked = false;
             ChatMessage? review = null;
             string reviewedAnswer = "";
@@ -724,6 +724,15 @@ namespace NexaCoder.Core.Agent
                     bool empty = string.IsNullOrWhiteSpace(response.Content);
                     if (review is not null && (empty || ReviewPassed.IsMatch(response.Content)))
                     {
+                        if (!saidAgain && step < maxSteps && await StillFoundAsync(input, cancellationToken) is { } left)
+                        {
+                            saidAgain = requireTool = true;
+                            if (!empty) Append(reply);
+                            observer.OnNotice("What the check of the changes found is still there; saying it once more.");
+                            Append(review = ChatMessage.User(left, MessageKind.Note));
+                            continue;
+                        }
+
                         // Nothing to fix: the answer from before the review stands, and the review leaves the conversation.
                         Session.History.Remove(review);
                         return new AgentRunResult(reviewedAnswer, step, AgentStopReason.Completed);
@@ -964,6 +973,16 @@ namespace NexaCoder.Core.Agent
                         Stats.Count(AgentStats.ReviewAsked);
                         observer.OnNotice("Checking the changes against the request once before finishing (agent.selfReview).");
                         Append(review);
+                        continue;
+                    }
+
+                    if (failure is null && reviewed && !saidAgain && !empty && !cutOff && step < maxSteps && await StillFoundAsync(input, cancellationToken) is { } still)
+                    {
+                        saidAgain = requireTool = true;
+                        reviewedAnswer = text;
+                        answer.Clear();
+                        observer.OnNotice("What the check of the changes found is still there; saying it once more.");
+                        Append(review = ChatMessage.User(still, MessageKind.Note));
                         continue;
                     }
 
@@ -1421,6 +1440,7 @@ namespace NexaCoder.Core.Agent
             }
 
             var found = await FindAsync(input, files, diffs.ToString(), cancellationToken);
+            _reviewNamed = found.Count > 0;
             foreach (var (stat, _) in found) Stats.Count(stat);
             var rules = _rules.For(string.Join("\n", diffs.ToString().Split('\n').Where(l => l.StartsWith("+", StringComparison.Ordinal))));
             if (rules is not null) Stats.Count(AgentStats.ReviewRules);
@@ -1430,9 +1450,30 @@ namespace NexaCoder.Core.Agent
                    "\n\nYour changes:\n" + diffs +
                    (found.Count == 0 ? "" : "\nThis was found in them and has to be put right:\n" + string.Join("\n", found.Select(f => f.Text)) + "\n") +
                    (rules is null ? "" : "\n" + rules + "\n") +
-                   "\nLook for: a part of the request that is not done, a wrong condition or value, callers or tests that were not updated, leftover code. " +
-                   "If something is wrong, fix it now with the tools. If everything is right, reply with only: OK";
+                   (found.Count == 0
+                       ? "\nLook for: a part of the request that is not done, a wrong condition or value, callers or tests that were not updated, leftover code. " +
+                         "If something is wrong, fix it now with the tools. If everything is right, reply with only: OK"
+                       // Offered an OK here, an 8B model took it, with the wrong lines named right above.
+                       : "\nMake the changes for it now with edit or replace_symbol, then build and test. Leave a point as it is only when the request itself wants it so, and say why.");
         }
+
+        /// <summary>
+        /// After the review named something: what the same checks still find, for a small model. An 8B model corrected one of two points, and wrote that it had
+        /// corrected both. A large one that leaves a point has its reason, and gave it.
+        /// </summary>
+        async Task<string?> StillFoundAsync(string input, CancellationToken cancellationToken)
+        {
+            if (!_reviewNamed || ModelProfile.For(Config) != ModelProfile.Small) return null;
+            var files = Undo.ChangedFiles(Session.Turns);
+            var found = await FindAsync(input, files, DiffText(files), cancellationToken);
+            if (found.Count == 0) return null;
+            Stats.Count(AgentStats.ReviewSaidAgain);
+            return "[note] This is not put right yet, the code still has it:\n" + string.Join("\n", found.Select(f => f.Text)) +
+                   "\nChange that code now with edit or replace_symbol, then build and test.";
+        }
+
+        /// <summary>The review of this request named something that has to be put right.</summary>
+        bool _reviewNamed;
 
         /// <summary>What can be seen in the changes of a request without a model: something it asks for that is not there, or something left half done. With the name each is counted by.</summary>
         async Task<List<(string Stat, string Text)>> FindAsync(string input, IReadOnlyList<ChangedFile> files, string changes, CancellationToken cancellationToken)
