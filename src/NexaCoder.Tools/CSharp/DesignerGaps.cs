@@ -34,8 +34,10 @@ namespace NexaCoder.Tools.CSharp
                 var now = new Window(parts);
                 var before = new Window(parts.SelectMany(p => original(p.SyntaxTree.FilePath) is { } old ? In(old, type.Name, token) : new[] { p }).ToList());
                 var lines = Missing(type, now, before, init).ToList();
+                var first = original(init.SyntaxTree.FilePath);
+                if (first is not null) lines.AddRange(ControlPlaces.Covered(init.Body!, In(first, type.Name, token).SelectMany(c => c.Members.OfType<MethodDeclarationSyntax>()).FirstOrDefault(m => m.Identifier.ValueText == Init)?.Body));
                 if (lines.Count == 0) continue;
-                return $"the build does not tell, but this is still missing in {Path.GetFileName(init.SyntaxTree.FilePath)}:\n" + string.Join("\n", lines.Take(MaxShown)) +
+                return $"the build does not tell, but this is still to do in {Path.GetFileName(init.SyntaxTree.FilePath)}:\n" + string.Join("\n", lines.Take(MaxShown)) +
                        (lines.Count > MaxShown ? $"\n  ... and {lines.Count - MaxShown} more" : "");
             }
 
