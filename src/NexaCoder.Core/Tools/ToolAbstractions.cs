@@ -183,6 +183,9 @@ namespace NexaCoder.Core.Tools
         /// <summary>What the user asked for last, empty when that is not known.</summary>
         public string Request { get; set; } = "";
 
+        /// <summary>What the model wrote with the calls that run now.</summary>
+        public string Said { get; set; } = "";
+
         public ToolLimits Limits => Config.Limits;
 
         /// <summary>Set: the edit tools only add here what they would write. Nothing is written, asked about or counted.</summary>
@@ -191,7 +194,7 @@ namespace NexaCoder.Core.Tools
         public ToolContext ForPreview(List<ChangePreview> previews) => new()
         {
             Root = Root, Config = Config, Permissions = Permissions, Tracker = Tracker, Backups = Backups, Walker = Walker,
-            Verification = Verification, Others = Others, Previews = previews, Request = Request,
+            Verification = Verification, Others = Others, Previews = previews, Request = Request, Said = Said,
         };
 
         readonly HashSet<string> _handedOver = new(PathUtil.Comparer);

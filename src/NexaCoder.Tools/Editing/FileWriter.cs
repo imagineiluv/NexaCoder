@@ -35,6 +35,7 @@ namespace NexaCoder.Tools.Editing
 
             if (FailingLine(context, fullPath, old) is { } failing) return ToolResult.Error(why + ". Nothing was changed. " + failing);
             if (NextStep.NewTestInstead(context, fullPath) is { } test) return ToolResult.Error(why + ". Nothing was changed. " + test);
+            if (NotAsSaid(context, fullPath, old) is { } said) return ToolResult.Error(why + ". Nothing was changed. " + said);
             if (IsMade(context, fullPath, old))
             {
                 var next = context.Verification.Verified(context.Backups) is { } passed ? $"answer the user: the last {passed} passed on this code" : $"call {(context.Verification.TestsOpen(context.Backups) ? "test" : "build")}";
@@ -43,6 +44,28 @@ namespace NexaCoder.Tools.Editing
 
             return ToolResult.Error(why + ". Nothing was changed. If something is still wrong, its cause is in other code: " +
                                     "look at what calls this and what reacts to it (find_references, grep), not at the same lines again.");
+        }
+
+        /// <summary>The longest member that a small model writes again without losing something on the way.</summary>
+        const int MaxMemberLines = 40;
+
+        /// <summary>The text of the model names code that it did not put into the edit. Names that the file declares are only what the text is about.</summary>
+        static string? NotAsSaid(ToolContext context, string fullPath, string? old)
+        {
+            if (old is null || !File.Exists(fullPath)) return null;
+            var text = TextFile.Read(fullPath).Text;
+            var symbols = SyntaxChecker.IsCSharp(fullPath) ? CSharpStructure.Collect(CSharpStructure.Parse(text)) : new List<CodeSymbol>();
+            var names = MeantCode.Missing(context.Said, old, name => symbols.Any(s => s.Name == name));
+            if (names.Count == 0) return null;
+            context.Stats.Count(AgentStats.EditNotAsSaid);
+            var note = $"You wrote about {MeantCode.List(names)}, but new_string is the old code once more, without {(names.Count == 1 ? "it" : "them")}. new_string has to be the code as it should be after the edit.";
+            int at = text.IndexOf(old, StringComparison.Ordinal);
+            if (at < 0) return note;
+            int first = EditMatcher.LineNumberAt(text, at + old.Length - old.TrimStart().Length), last = EditMatcher.LineNumberAt(text, at + old.TrimEnd().Length);
+            var member = symbols.Where(s => !s.IsType && s.StartLine <= first && last <= s.EndLine).OrderByDescending(s => s.Depth).FirstOrDefault();
+            if (member is null || member.EndLine - member.StartLine >= MaxMemberLines) return note;
+            var type = member.Container.Substring(member.Container.LastIndexOf('.') + 1);
+            return $"{note} {CodingAgent.WriteItWhole}: call replace_symbol with symbol \"{(type.Length > 0 ? type + "." : "")}{member.Name}\" and its complete new code.";
         }
 
         /// <summary>An edit of this request brought the text into the file, and no check failed since.</summary>

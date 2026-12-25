@@ -184,10 +184,13 @@ namespace NexaCoder.Core.Agent
             }
         }
 
-        /// <summary>How the part of <see cref="Locate"/>'s note begins that lists the code a request names.</summary>
         /// <summary>In the answer to an edit that an earlier one of the request made already.</summary>
         public const string EditIsIn = "Nothing is left to do here, for your earlier edit put this code into the file";
 
+        /// <summary>In the answer to an edit that has the old code as the new one, while the text with it names other code.</summary>
+        public const string WriteItWhole = "Now write the whole member, with nothing to copy";
+
+        /// <summary>How the part of <see cref="Locate"/>'s note begins that lists the code a request names.</summary>
         public const string NamesFound = "Names in the request that follows, found in this repository";
 
         /// <summary>The start of the list of files close to a request, which may name no code itself.</summary>
@@ -893,6 +896,7 @@ namespace NexaCoder.Core.Agent
                 answerRetries = 0; // the model works again
                 wentWrong = false;
                 int refusals = _context.Permissions.Refusals;
+                _context.Said = response.Content;
                 var alongside = new Dictionary<int, Task<ToolResult>>();
                 for (int i = 0; i < response.ToolCalls.Count; i++)
                 {
@@ -993,6 +997,7 @@ namespace NexaCoder.Core.Agent
                     {
                         // Nothing failed: the code is there. "Copy old_string exactly" or "use replace_symbol" would have it sent once more.
                         sameAgain++;
+                        if (result.Output.Contains(WriteItWhole) && ModelProfile.For(Config) == ModelProfile.Small && tools.Any(t => t.Name == "replace_symbol")) forceTool = "replace_symbol";
                         if (sameAgain >= 2 && result.Output.Contains(EditIsIn) && ModelProfile.For(Config) == ModelProfile.Small && _context.Verification.Verified(_context.Backups) is null)
                         {
                             var check = _context.Verification.TestsOpen(_context.Backups) ? "test" : "build";

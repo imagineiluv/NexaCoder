@@ -826,6 +826,7 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `edit.notFound`, `edit.ambiguous` | old_string을 못 찾음, 여러 곳에서 찾음 |
 | `edit.voted`, `edit.votedOther`, `edit.undecided` | 버그의 첫 수정 위치를 여러 번 물어 정함, 그중 첫 답이 아닌 다른 답을 택함, 답이 갈려 고치지 않고 코드를 더 읽게 함(`agent.editVotes`) |
 | `edit.unchanged`, `edit.onlyComments` | 파일이 그대로인 수정(거절), 주석이나 줄 맞춤만 바뀐 C# 수정. 둘 다 모델에 알려 줌 |
+| `edit.notAsSaid` | 모델이 설명에서는 어떤 코드를 넣겠다고 했는데 수정에는 옛 코드가 그대로 들어 있음. 빠진 이름을 알려 주고 메서드 전체를 새로 쓰게 함 |
 | `edit.alreadyMade` | 이미 한 수정을 똑같이 다시 보내, 그렇다고 모델에 알려 줌 |
 | `edit.otherFile` | old_string이 다른 파일에 있어, 어느 파일 몇 번째 줄인지 모델에 알려 줌 |
 | `edit.elided`, `edit.wouldDelete` | 코드 대신 생략 주석을 써서 거절, 멤버나 많은 줄이 사라져서 확인을 요구함 |
