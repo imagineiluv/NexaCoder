@@ -1198,6 +1198,12 @@ namespace NexaCoder.Core.Agent
                 found.Add(comments);
             }
 
+            if (WeakenedChecks.Found(input, files, _context.Display) is { } weakened)
+            {
+                Stats.Count(AgentStats.ReviewWeakened);
+                found.Add(weakened);
+            }
+
             if (found.Count == 0 && (diffs.Length == 0 || (files.Count < MinReviewedFiles && lines < MinReviewedLines))) return null;
             if (omitted > 0) diffs.Append($"... and {omitted} more changed file{(omitted == 1 ? "" : "s")}, too long to show\n");
             return "[review] Before you finish, check your changes against the request.\nThe request:\n" + input.Trim() +
