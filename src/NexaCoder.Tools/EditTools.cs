@@ -178,10 +178,19 @@ namespace NexaCoder.Tools
             if (context.Tracker.CheckBeforeWrite(full, display) is { } stale) return await Unread.RefuseAsync(context, full, stale, cancellationToken, next: ToAdd(full, content));
             var original = TextFile.Read(full);
             if (original.Text.EndsWith('\n') && !content.EndsWith('\n')) content += "\n";
+            string? space = null;
+            if (context.Config.Agent.AutoUsing && SyntaxChecker.IsCSharp(full) && FolderNamespace.Keep(original.Text, content) is { } put) (content, space) = put;
             if (ElisionGuard.CheckMarkers(context, full, original.Text, content) is { } elided) return ToolResult.Error(elided);
             if (ElisionGuard.CheckRemoval(context, args, full, original.Text, content) is { } removal) return ToolResult.Error(removal);
             if (await ElisionGuard.CheckUsesAsync(context, args, _semantic, full, original.Text, content, content, cancellationToken) is { } used) return ToolResult.Error(used);
             var result = await FileWriter.ApplyChangeAsync(context, full, original, content, "whole file", cancellationToken, _semantic);
+            if (space is not null && !result.IsError)
+            {
+                var told = new StringBuilder(result.Output.TrimEnd('\n'));
+                FileWriter.AppendNamespace(told, context, space);
+                result = result with { Output = told.ToString() };
+            }
+
             if (!result.IsError || !result.Output.Contains(FileWriter.AddsErrors) || HowToAdd(original.Text) is not { } add) return result;
 
             // A small model writes a long test file again as a whole to add one test, with the same mistake each time.

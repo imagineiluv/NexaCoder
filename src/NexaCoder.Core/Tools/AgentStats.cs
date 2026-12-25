@@ -75,6 +75,9 @@ namespace NexaCoder.Core.Tools
         /// <summary>Refused: the change would add C# syntax errors.</summary>
         public const string EditBrokenSyntax = "edit.brokenSyntax";
 
+        /// <summary>A file was written without a namespace, and got the one of its folder.</summary>
+        public const string EditNamespace = "edit.namespace";
+
         /// <summary>replace_symbol got more than the declaration, and took only what belongs there.</summary>
         public const string EditUnwrapped = "edit.unwrapped";
 

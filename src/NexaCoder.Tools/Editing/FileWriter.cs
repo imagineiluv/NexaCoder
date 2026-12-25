@@ -233,6 +233,8 @@ namespace NexaCoder.Tools.Editing
                 }
             }
 
+            string? space = null;
+            if (errors.Count == 0 && context.Config.Agent.AutoUsing && SyntaxChecker.IsCSharp(fullPath) && FolderNamespace.Add(fullPath, content) is { } put) (content, space) = put;
             if (context.OnlyCompares) return ToolResult.Ok("");
             if (context.Previews is { } previews)
             {
@@ -257,6 +259,7 @@ namespace NexaCoder.Tools.Editing
 
             var sb = new StringBuilder($"Created {display} ({lines.Count} lines).");
             await AddToProjectAsync(sb, context, fullPath, cancellationToken);
+            AppendNamespace(sb, context, space);
             AppendUsings(sb, context, usings);
             AppendBraces(sb, context, braces);
             AppendSyntaxWarning(sb, errors, SyntaxChecker.Language(fullPath));
@@ -324,6 +327,13 @@ namespace NexaCoder.Tools.Editing
             if (usings.Count == 0) return;
             context.Stats.Count(AgentStats.EditUsingAdded, usings.Count);
             sb.Append("\nNexaCoder also added what was missing at the top: ").Append(string.Join(" ", usings.Select(u => $"using {u};")));
+        }
+
+        internal static void AppendNamespace(StringBuilder sb, ToolContext context, string? name)
+        {
+            if (name is null) return;
+            context.Stats.Count(AgentStats.EditNamespace);
+            sb.Append($"\nNexaCoder also put the code into namespace {name}, which it was written without. Leave it there.");
         }
 
         static void AppendBraces(StringBuilder sb, ToolContext context, string? braces)
