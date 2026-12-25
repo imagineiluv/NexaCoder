@@ -167,6 +167,41 @@ namespace NexaCoder.Tests
             if (asked) Assert.StartsWith("[note] tests/CalcTests.cs: tests were written or changed there", llm.Requests[2].Messages.Last().Content);
         }
 
+        /// <summary>
+        /// An 8B model wrote a test, only built, and said "all tests pass". The two reminders of its todo list had used up what one request may say, so
+        /// nobody told it to run the test, which failed.
+        /// </summary>
+        [Fact]
+        public async Task Open_todos_do_not_hide_tests_that_did_not_run()
+        {
+            using var repo = RepoWithCalc();
+            var config = new NexaConfig();
+            config.Agent.SelfReview = false;
+            config.Build.Verify = "off";
+            var session = new AgentSession();
+            object Todos(string status) => new { todos = new[] { new { content = "Add a test", status } } };
+            var llm = new ScriptedLlm()
+                .ThenCall("todo_write", Todos("pending"))
+                .ThenAnswer("Done.")                         // 1st reminder of the list
+                .ThenCall("todo_write", Todos("in_progress"))
+                .ThenAnswer("Done.")                         // 2nd reminder of the list
+                .ThenCall("write", new { path = "tests/CalcTests.cs", content = "class CalcTests { }\n" })
+                .ThenAnswer("All tests pass.")
+                .ThenCall("test", new { })
+                .ThenCall("todo_write", Todos("completed"))
+                .ThenAnswer("Now they do.");
+            var context = repo.Context(config: config);
+            var tools = new ToolRegistry().Add(new WriteTool()).Add(new FakeTestTool(0)).Add(new TodoWriteTool(session));
+            var agent = new CodingAgent(llm, tools, context, new SystemPromptBuilder(repo.Root, config, ""), session);
+
+            var result = await agent.RunAsync("write tests for Calc", new Recorder(), CancellationToken.None);
+
+            Assert.Equal("Now they do.", result.FinalText);
+            Assert.Equal(2, context.Stats[AgentStats.NudgeTodos]);
+            Assert.Equal(1, context.Stats[AgentStats.NudgeTestsNotRun]);
+            Assert.StartsWith("[note] tests/CalcTests.cs: tests were written or changed there", llm.Requests[6].Messages.Last().Content);
+        }
+
         sealed class Recorder : NullAgentObserver
         {
             public List<string> Notices { get; } = new();
