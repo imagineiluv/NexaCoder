@@ -52,6 +52,7 @@
     <Compile Include="CSharp\CSharpColorizer.cs" />
     <Compile Include="CSharp\CSharpStructure.cs" />
     <Compile Include="CSharp\CastBack.cs" />
+    <Compile Include="CSharp\QuoteRuns.cs" />
     <Compile Include="CSharp\RaisedName.cs" />
     <Compile Include="CSharp\ClosingBraces.cs" />
     <Compile Include="CSharp\CodeLinks.cs" />

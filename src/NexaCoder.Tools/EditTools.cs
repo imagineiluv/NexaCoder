@@ -65,6 +65,8 @@ namespace NexaCoder.Tools
 
             var file = TextFile.Read(full);
             var match = EditMatcher.Find(file.Text, oldText, newText, args.GetBool("replace_all"), args.GetInt("near_line"));
+            if (match.Error is not null && match.Spans.Count == 0 && SyntaxChecker.IsCSharp(full) && QuoteRuns.Meant(oldText) is { } meant &&
+                EditMatcher.Find(file.Text, meant, QuoteRuns.Meant(newText) ?? newText, args.GetBool("replace_all"), args.GetInt("near_line")) is { Error: null } inFile) match = inFile;
             if (match.Error is not null && match.Spans.Count == 0 && !args.GetBool("replace_all") && FileLines.Correct(file.Text, oldText, newText) is { } right)
             {
                 var made = await ExecuteAsync(new ToolArgs(new JsonObject { ["path"] = display, ["old_string"] = right.Old, ["new_string"] = right.New }), context, cancellationToken);

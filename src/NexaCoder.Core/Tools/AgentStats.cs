@@ -96,6 +96,9 @@ namespace NexaCoder.Core.Tools
         /// <summary>An edit tells that a property changed, with the name of the method or constructor it is written in.</summary>
         public const string EditRaisedName = "edit.raisedName";
 
+        /// <summary>Three quotes in new C# code were written as the string with a quote that was meant.</summary>
+        public const string EditQuotes = "edit.quotes";
+
         /// <summary>New code with nothing but a comment in it was named in the result of the edit.</summary>
         public const string EditEmptyBody = "edit.emptyBody";
 

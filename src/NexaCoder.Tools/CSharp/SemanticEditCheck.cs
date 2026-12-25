@@ -186,6 +186,22 @@ namespace NexaCoder.Tools.CSharp
             InAsync(context, files, (file, before) => before.Length == 0 ? Task.FromResult<string?>(null)
                 : AskAsync(context.Root, context.Walker, file, (model, token) => NeverCalled.Find(model, request, before, context.Walker.EnumerateFiles(context.Root), token), cancellationToken));
 
+        /// <summary>The C# version of the project that a file belongs to; null when there is none or it cannot be told. Never throws.</summary>
+        public async Task<LanguageVersion?> LanguageVersionAsync(string root, FileWalker walker, string file, CancellationToken cancellationToken)
+        {
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            limit.CancelAfter(TimeLimit);
+            try
+            {
+                return await _workspace.UseAsync(root, walker, snapshot => snapshot.Projects.Where(p => PathUtil.IsUnder(p.Directory, file)).OrderByDescending(p => p.Directory.Length).FirstOrDefault() is { } project
+                    ? SemanticWorkspace.LanguageVersionOf(project) : (LanguageVersion?)null, limit.Token).ConfigureAwait(false);
+            }
+            catch (Exception) when (!cancellationToken.IsCancellationRequested)
+            {
+                return null;
+            }
+        }
+
         /// <summary>Code in a file just written that has only a comment in it (see EmptyBody). Never throws.</summary>
         /// <param name="before">The file before the change, empty for a new one.</param>
         public Task<string?> EmptyBodyAsync(string root, FileWalker walker, string file, string before, CancellationToken cancellationToken) =>
