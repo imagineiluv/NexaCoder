@@ -19,6 +19,10 @@ namespace NexaCoder.Core.Tools
         /// <summary>Refused: the file would be as it is.</summary>
         public const string EditUnchanged = "edit.unchanged";
 
+        /// <summary>A reply with such a change was dropped and another one asked for; and that one did something else.</summary>
+        public const string EditAskedAgain = "edit.askedAgain";
+        public const string EditAskedAgainOther = "edit.askedAgainOther";
+
         /// <summary>One of those, where the text of the model says that a member is added.</summary>
         public const string EditNothingAdded = "edit.nothingAdded";
 

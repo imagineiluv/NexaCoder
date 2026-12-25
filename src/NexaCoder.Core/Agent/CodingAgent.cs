@@ -496,6 +496,7 @@ namespace NexaCoder.Core.Agent
             bool Changed() => _context.Backups.Changes.Any(c => c.Turn == _context.Backups.CurrentTurn);
             var next = NextStep.IsOn(Config) ? new NextStep(_context) : null;
             var values = next is not null && _childSteps is null && HideValue is { } hide && ExpectedValue.Fits(ChangeRequest(input) ?? input, Config) ? new ExpectedValue(_llm, Session, _context, hide) : null;
+            int askedAgain = 0;
             var vote = _childSteps is null ? EditVote.For(ChangeRequest(input), Config, _tools, _context) : null;
             async Task<bool> JudgedAsync() => values is not null && next!.NewFailure() is { } own && await values.JudgeAsync(ChangeRequest(input) ?? input, own, cancellationToken);
             string? failedLook = null; // the read-only tool whose call was the last one and failed
@@ -594,18 +595,22 @@ namespace NexaCoder.Core.Agent
                         }
                     }
 
+                    async Task<ChatResponse> AskAgain(IAgentObserver silent)
+                    {
+                        var other = await CompleteWithRetryAsync(system, tools, fixedTokens, maxTokens, silent, cancellationToken, required, less, onlyTool, varied: true);
+                        Requote(other);
+                        MarkCutOff(other, maxTokens);
+                        return other;
+                    }
+
+                    bool voted = false;
                     Requote(response);
                     MarkCutOff(response, maxTokens);
                     if (vote is { Open: true } && !fromText && response.ToolCalls.Count > 0 && !_context.Backups.Changes.Any(c => c.Turn == _context.Backups.CurrentTurn && !Goals.BugReproduction.IsTestFile(_context.Display(c.Target))))
                     {
+                        voted = true;
                         var quiet = new UsageObserver(observer);
-                        var voted = await vote.ChooseAsync(response, async () =>
-                        {
-                            var other = await CompleteWithRetryAsync(system, tools, fixedTokens, maxTokens, quiet, cancellationToken, required, less, onlyTool, varied: true);
-                            Requote(other);
-                            MarkCutOff(other, maxTokens);
-                            return other;
-                        }, time: step * 2 <= maxSteps && !onlyChange, observer, cancellationToken);
+                        var picked = await vote.ChooseAsync(response, () => AskAgain(quiet), time: step * 2 <= maxSteps && !onlyChange, observer, cancellationToken);
                         if (vote.Undecided is { } undecided)
                         {
                             // Without the reply: it says where the cause is, and the model would keep to that.
@@ -620,8 +625,25 @@ namespace NexaCoder.Core.Agent
                             continue;
                         }
 
-                        if (!ReferenceEquals(voted, response) && voted.Content.Length > 0) observer.OnTextDelta(voted.Content);
-                        response = voted;
+                        if (!ReferenceEquals(picked, response) && picked.Content.Length > 0) observer.OnTextDelta(picked.Content);
+                        response = picked;
+                    }
+
+                    if (!voted && !fromText && askedAgain < EmptyEdit.PerRequest && ModelProfile.For(Config) == ModelProfile.Small && await EmptyEdit.IsFirstAsync(response, _tools, _context, cancellationToken))
+                    {
+                        observer.OnNotice("This change would leave the file as it is. Asking for another answer.");
+                        var quiet = new UsageObserver(observer);
+                        for (int n = 0; n < EmptyEdit.PerStep; n++)
+                        {
+                            askedAgain++;
+                            Stats.Count(AgentStats.EditAskedAgain);
+                            var other = await AskAgain(quiet);
+                            if (other.ToolCalls.Count == 0 || await EmptyEdit.IsFirstAsync(other, _tools, _context, cancellationToken)) continue;
+                            Stats.Count(AgentStats.EditAskedAgainOther);
+                            if (other.Content.Length > 0) observer.OnTextDelta(other.Content);
+                            response = other;
+                            break;
+                        }
                     }
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)

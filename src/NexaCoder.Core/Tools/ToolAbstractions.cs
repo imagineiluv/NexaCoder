@@ -194,8 +194,12 @@ namespace NexaCoder.Core.Tools
         /// <summary>Set: the edit tools only add here what they would write. Nothing is written, asked about or counted.</summary>
         public List<ChangePreview>? Previews { get; init; }
 
-        public ToolContext ForPreview(List<ChangePreview> previews) => new()
+        /// <summary>With <see cref="Previews"/>: it is only asked whether the file would change (edit.unchanged in <see cref="Stats"/>). Then nothing is compiled, and there is no preview.</summary>
+        public bool OnlyCompares { get; private init; }
+
+        public ToolContext ForPreview(List<ChangePreview> previews, bool onlyCompares = false) => new()
         {
+            OnlyCompares = onlyCompares,
             Root = Root, Config = Config, Permissions = Permissions, Tracker = Tracker, Backups = Backups, Walker = Walker,
             Verification = Verification, Others = Others, Previews = previews, Request = Request, Said = Said,
         };

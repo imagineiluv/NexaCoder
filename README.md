@@ -827,6 +827,7 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `edit.voted`, `edit.votedOther`, `edit.undecided` | 버그의 첫 수정 위치를 여러 번 물어 정함, 그중 첫 답이 아닌 다른 답을 택함, 답이 갈려 고치지 않고 코드를 더 읽게 함(`agent.editVotes`) |
 | `test.valueWrong`, `test.valueKept`, `test.valueOther` | 모델이 새로 쓴 테스트가 실패했을 때, 기대값을 가리고 다시 계산하게 한 답이 코드가 낸 값과 같음(테스트가 틀렸다고 알림), 테스트의 값과 같음, 둘 다 아님(`agent.testVotes`) |
 | `edit.unchanged`, `edit.onlyComments` | 파일이 그대로인 수정(거절), 주석이나 줄 맞춤만 바뀐 C# 수정. 둘 다 모델에 알려 줌 |
+| `edit.askedAgain`, `edit.askedAgainOther` | 파일이 그대로인 수정을 작은 모델이 보내, 그 답을 버리고 다시 물음(한 단계에 두 번까지), 새 답이 다른 일을 함 |
 | `edit.nothingAdded` | 모델이 테스트나 메서드를 추가하겠다고 했는데 수정에는 이미 있는 코드만 들어 있음. 파일 끝에 덧붙이는 수정 방법을 알려 줌 |
 | `edit.notAsSaid` | 모델이 설명에서는 어떤 코드를 넣겠다고 했는데 수정에는 옛 코드가 그대로 들어 있음. 빠진 이름을 알려 주고 메서드 전체를 새로 쓰게 함 |
 | `edit.alreadyMade` | 이미 한 수정을 똑같이 다시 보내, 그렇다고 모델에 알려 줌 |

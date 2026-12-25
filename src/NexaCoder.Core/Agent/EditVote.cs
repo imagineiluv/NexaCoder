@@ -195,7 +195,7 @@ namespace NexaCoder.Core.Agent
         {
             try
             {
-                return Arguments(call).GetString("path") is { Length: > 0 } path ? _context.ResolvePath(path) : null;
+                return Arguments(call, _tools, _context).GetString("path") is { Length: > 0 } path ? _context.ResolvePath(path) : null;
             }
             catch (Exception ex) when (ex is JsonException or ArgumentException or IOException or NotSupportedException)
             {
@@ -203,8 +203,8 @@ namespace NexaCoder.Core.Agent
             }
         }
 
-        ToolArgs Arguments(ToolCall call) =>
-            new(CodingAgent.ParseArguments((_context.Config.Agent.FixToolCalls ? ToolCallFixer.Fix(call, _tools).Call : call).Arguments));
+        internal static ToolArgs Arguments(ToolCall call, ToolRegistry tools, ToolContext context) =>
+            new(CodingAgent.ParseArguments((context.Config.Agent.FixToolCalls ? ToolCallFixer.Fix(call, tools).Call : call).Arguments));
 
         async Task<Answer> JudgeAsync(ChatResponse response, CancellationToken cancellationToken)
         {
@@ -212,7 +212,7 @@ namespace NexaCoder.Core.Agent
             var previews = new List<ChangePreview>();
             try
             {
-                await _tools.Find(call.Name)!.ExecuteAsync(Arguments(call), _context.ForPreview(previews), cancellationToken).ConfigureAwait(false);
+                await _tools.Find(call.Name)!.ExecuteAsync(Arguments(call, _tools, _context), _context.ForPreview(previews), cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is JsonException or ToolArgException or ArgumentException or IOException or UnauthorizedAccessException or NotSupportedException)
             {
