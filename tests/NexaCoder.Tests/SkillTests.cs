@@ -81,6 +81,31 @@ namespace NexaCoder.Tests
             Assert.Null(For(repo, Request)); // could be either: the first file tells
         }
 
+        [Theory]
+        [InlineData("설비의 이벤트 신호가 켜지면 응답을 켜는 워크플로우를 추가해 주세요", null)]
+        [InlineData("테스트를 추가해 주세요", null)]
+        [InlineData("이벤트를 구독하는 C# 코드를 추가해 주세요", "csharp (Events and disposal)")]
+        [InlineData("이벤트를 받는 클래스를 추가해 주세요", "csharp (Events and disposal, New files in .NET Framework 4.x)")]
+        public void The_rules_for_code_are_not_for_a_folder_without_any(string request, string? from)
+        {
+            using var repo = new TempRepo();
+            repo.Write("workflows/LINE/ack.workflow", "{}");
+            repo.Write("README.md", "");
+            Assert.Equal(from, For(repo, request)?.From.Single());
+        }
+
+        [Fact]
+        public void An_empty_folder_and_one_with_code_get_the_rules_for_code()
+        {
+            const string Request = "이벤트 신호가 켜지면 응답을 켜게 해 주세요";
+            using var repo = new TempRepo();
+            Assert.Equal("csharp (Events and disposal)", For(repo, Request)!.From.Single());
+            repo.Write("map.xml", "<map />");
+            Assert.Null(For(repo, Request));
+            repo.Write("src/Relay.cs", "class Relay { }");
+            Assert.Equal("csharp (Events and disposal)", For(repo, Request)!.From.Single());
+        }
+
         [Fact]
         public void What_fits_best_comes_first()
         {
