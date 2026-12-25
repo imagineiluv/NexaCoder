@@ -17,9 +17,11 @@ namespace NexaCoder.Core.Agent
         const int MaxFiles = 30;
         const int MaxReportLines = 6;
         const int MaxDiffChars = 2000;
+        const int MaxOpenChars = 1500;
 
         /// <summary>The facts as short lines, or null when there are none.</summary>
-        public static string? Build(AgentSession session, ToolContext context, UndoManager undo)
+        /// <param name="open">What the changes of the request in progress leave open, as far as it can be seen in them.</param>
+        public static string? Build(AgentSession session, ToolContext context, UndoManager undo, string? open = null)
         {
             var sb = new StringBuilder();
             var files = undo.ChangedFiles();
@@ -29,6 +31,7 @@ namespace NexaCoder.Core.Agent
                 foreach (var file in files.Take(MaxFiles)) sb.Append("- ").Append(Describe(file, context)).Append('\n');
                 if (files.Count > MaxFiles) sb.Append($"- ... and {files.Count - MaxFiles} more\n");
                 if (Changes(files, context) is { } changes) sb.Append("What these changes are, whatever they were meant to be:\n").Append(changes).Append('\n');
+                if (open is not null) sb.Append("Found in them, and still open:\n").Append(open.Length > MaxOpenChars ? open.Substring(0, MaxOpenChars) + "..." : open).Append('\n');
             }
 
             var state = context.Verification;

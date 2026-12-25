@@ -920,6 +920,7 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `review.weakened` | 요청하지 않았는데 테스트를 끄거나 지웠다고, 또는 경고를 숨겼다고 짚어 줌 |
 | `review.asked`, `review.continued` | 끝내기 전에 바꾼 내용을 다시 보게 함, 그 결과 모델이 작업을 더 함 |
 | `context.pruned`, `context.summarized`, `context.dropped` | 오래된 도구 결과 비우기, 대화 요약, 오래된 턴 버리기 |
+| `summary.open` | 작업 도중의 요약에, 지금까지 바꾼 코드에서 아직 빠졌거나 틀린 것으로 보이는 점을 함께 적음 |
 
 **여러 번 풀기 비교**: `eval --goal-rounds 3`과 `eval --goal-rounds 3 --attempts 3`의 보고서를 견줍니다. `goal.attemptsPassed / goal.attempts`가 한 번에 통과하는 비율이고, 점수가 그보다 얼마나 높은지가 이득입니다. 대가는 토큰입니다. 작업 시간 제한(`timeoutMinutes`)은 시도 전체에 걸립니다.
 

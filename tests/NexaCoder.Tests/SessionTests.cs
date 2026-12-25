@@ -346,6 +346,39 @@ namespace NexaCoder.Tests
             Assert.Contains("- a.cs (+2 -0)", Assert.Single(session.History).Content);
         }
 
+        [Theory]
+        [InlineData("> 5", true, true)] // not what the request says
+        [InlineData(">= 5", true, false)]
+        [InlineData("> 5", false, false)] // the user does not want the changes looked at
+        public async Task A_summary_in_the_middle_of_a_request_says_what_its_changes_leave_open(string limit, bool selfReview, bool said)
+        {
+            using var repo = new TempRepo();
+            repo.Write("Shop.cs", "class Shop\n{\n    bool Free(int count) => false;\n}\n");
+            var config = SmallConfig();
+            config.Llm.ContextWindow = 6_000;
+            config.Agent.SelfReview = selfReview;
+            var context = repo.Context(config: config);
+            var llm = new ScriptedLlm()
+                .ThenCall("read", new { path = "Shop.cs" })
+                .ThenCall("edit", new { path = "Shop.cs", old_string = "=> false;", new_string = $"=> count {limit};" });
+            for (int i = 0; i < 36; i++) // the text of one of them is taken for the summary
+            {
+                repo.Write($"F{i}.txt", "nothing\n");
+                llm.Then(new ChatResponse { Content = $"Part {i}. " + string.Join(" ", Enumerable.Range(i * 100, 100)), ToolCalls = new[] { new ToolCall("p" + i, "read", $"{{\"path\":\"F{i}.txt\"}}") } });
+            }
+
+            for (int i = 0; i < 12; i++) llm.ThenAnswer("It is free from five on.");
+            var session = new AgentSession();
+            var agent = new CodingAgent(llm, new ToolRegistry().Add(new ReadTool()).Add(new EditTool()), context, new SystemPromptBuilder(repo.Root, config, ""), session);
+            await agent.RunAsync("Shop.Free: 5개 이상이면 true를 돌려주게 바꿔 주세요.", NullAgentObserver.Instance, CancellationToken.None);
+
+            Assert.True(session.Summaries > 0);
+            var summary = llm.Requests.SelectMany(r => r.Messages).First(m => m.Kind == MessageKind.Summary).Content!;
+            Assert.Contains("- Shop.cs (+1 -1)", summary);
+            Assert.Equal(said, summary.Contains("Found in them, and still open:\n"));
+            Assert.Equal(said, context.Stats[AgentStats.SummaryOpen] > 0);
+        }
+
         [Fact]
         public async Task A_failed_summary_leaves_the_history_alone()
         {

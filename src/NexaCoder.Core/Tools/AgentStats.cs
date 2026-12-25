@@ -340,6 +340,9 @@ namespace NexaCoder.Core.Tools
         public const string ReviewContinued = "review.continued";
         public const string ContextPruned = "context.pruned";
         public const string ContextSummarized = "context.summarized";
+
+        /// <summary>A summary in the middle of a request said what its changes leave open, because the results that said so went away.</summary>
+        public const string SummaryOpen = "summary.open";
         public const string ContextDropped = "context.dropped";
 
         readonly object _lock = new();
