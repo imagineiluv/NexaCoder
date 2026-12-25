@@ -367,6 +367,9 @@ namespace NexaCoder.Core.Tools
         /// <summary>The request added a method, and nothing calls it.</summary>
         public const string ReviewNeverCalled = "review.neverCalled";
 
+        /// <summary>A new filter of a list asks for a property, and nothing calls Refresh() when that changes.</summary>
+        public const string ReviewNoRefresh = "review.noRefresh";
+
         /// <summary>The review named a property change that is told with the name of a method or constructor.</summary>
         public const string ReviewRaisedName = "review.raisedName";
 

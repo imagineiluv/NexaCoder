@@ -69,6 +69,7 @@
     <Compile Include="CSharp\FolderNamespace.cs" />
     <Compile Include="CSharp\FoundFromHere.cs" />
     <Compile Include="CSharp\MissingUsings.cs" />
+    <Compile Include="CSharp\FilterRefresh.cs" />
     <Compile Include="CSharp\NeverCalled.cs" />
     <Compile Include="CSharp\ObjectAsText.cs" />
     <Compile Include="CSharp\WhoSets.cs" />

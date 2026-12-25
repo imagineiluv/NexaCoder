@@ -251,6 +251,7 @@ namespace NexaCoder.Tools.Hosting
                     if (await xaml.CastsBackAsync(context, files, token) is { } cast) found.Add((AgentStats.ReviewCastBack, cast));
                     if (await xaml.NotTakenOutAsync(context, request, files, token) is { } left) found.Add((AgentStats.ReviewNotTakenOut, left));
                     if (await xaml.NeverCalledAsync(context, request, files, token) is { } unused) found.Add((AgentStats.ReviewNeverCalled, unused));
+                    if (await xaml.FilterRefreshAsync(context, files, token) is { } filter) found.Add((AgentStats.ReviewNoRefresh, filter));
                     if (await xaml.RaisedNamesAsync(context, files, token) is { } raised) found.Add((AgentStats.ReviewRaisedName, raised));
                     if (await xaml.OtherComparerAsync(context, files, token) is { } comparer) found.Add((AgentStats.ReviewOtherComparer, comparer));
                     if (await xaml.ObjectsAsTextAsync(context, files, token) is { } objects) found.Add((AgentStats.ReviewObjectAsText, objects));
