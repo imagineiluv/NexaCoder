@@ -87,7 +87,8 @@ namespace NexaCoder.Core.Agent
     /// <summary>
     /// Short guides for a kind of code (C#, WPF, Windows Forms), given to the model when a request or a file it opens is about that
     /// (agent.skills): a small model does not choose what to read, and all of them in the prompt would leave no room for the code. In a
-    /// small window only the parts whose words are in the request are given. Own ones are SKILL.md files in .agents/skills/name or
+    /// small window only the parts whose words are in the request are given. What was not given can be opened with the tool skill
+    /// (<see cref="SkillReader"/>). Own ones are SKILL.md files in .agents/skills/name or
     /// .nexacoder/skills/name of the repository, or in ~/.nexacoder/skills/name; one with the name of a built-in skill replaces it.
     /// </summary>
     public sealed class Skills
@@ -97,6 +98,8 @@ namespace NexaCoder.Core.Agent
         const int MaxChars = 6000;
         const int MaxProjects = 200;
         const int MaxDescribed = 2;
+        const int MinHead = 400;
+        const int MaxLeft = 12;
         const int MaxFiles = 20000;
         const string Resource = "NexaCoder.Skills.";
 
@@ -123,6 +126,17 @@ namespace NexaCoder.Core.Agent
         public static IReadOnlyList<Skill> BuiltIn => Included.Value;
 
         public static bool IsOn(NexaConfig config) => !string.Equals((config.Agent.Skills ?? "").Trim(), "off", StringComparison.OrdinalIgnoreCase);
+
+        public static bool IsSmall(NexaConfig config) => config.Llm.ContextWindow < SmallWindow;
+
+        /// <summary>The skills that agent.skills leaves on.</summary>
+        public IReadOnlyList<Skill> Usable(NexaConfig config) => IsOn(config) ? Active(_all ?? Read(), config) : Array.Empty<Skill>();
+
+        /// <summary>
+        /// Those the model is told about, to open them itself. In a small window only the own ones: the built-in ones are given by their words, and
+        /// every line about a tool is taken from the code.
+        /// </summary>
+        public IReadOnlyList<Skill> ToOpen(NexaConfig config) => Usable(config).Where(s => s.Path is not null || !IsSmall(config)).ToList();
 
         /// <summary>Every skill there is, the own ones read again.</summary>
         public IReadOnlyList<Skill> Read()
@@ -230,7 +244,7 @@ namespace NexaCoder.Core.Agent
         /// <param name="parts">Skills of which only the parts that the request has a word of are given.</param>
         static SkillNote? Note(IReadOnlyList<Skill> whole, IReadOnlyList<Skill> parts, string text, NexaConfig config, Func<string, bool> given)
         {
-            bool small = config.Llm.ContextWindow < SmallWindow;
+            bool small = IsSmall(config);
             int room = small ? SmallWindowChars : MaxChars;
             var sb = new StringBuilder();
             var from = new List<string>();
@@ -238,17 +252,39 @@ namespace NexaCoder.Core.Agent
             {
                 bool all = !small && whole.Contains(skill);
                 var titles = new List<string>();
-                bool added = Add(skill.Name, skill.Intro);
+                bool own = skill.Path is not null;
+                bool added = Add(skill.Name, skill.Intro) || (own && AddHead(skill));
+                var left = new List<string>();
                 foreach (var section in skill.Sections.Select(s => (Section: s, Hits: Hits(s.Words, text)))
                              .Where(s => all || s.Hits > 0 || (s.Section.Words.Count == 0 && whole.Contains(skill))).OrderByDescending(s => s.Hits).Select(s => s.Section))
                 {
                     if (Add(skill.Name + ", " + section.Title, section.Text)) titles.Add(section.Title);
+                    else if (own && !given(section.Text)) left.Add(section.Title);
+                }
+
+                if ((added || titles.Count > 0) && own)
+                {
+                    // No room, or no word of the request in them: the model sees that they are there.
+                    left.AddRange(skill.Sections.Select(s => s.Title).Where(t => !titles.Contains(t) && !left.Contains(t)));
+                    left.AddRange(SkillReader.FilesOf(skill).Take(MaxLeft));
+                    if (left.Count > 0) sb.Append($"\nMore of {skill.Name}, to open with the tool skill (name and part): ").Append(string.Join("; ", left.Take(MaxLeft))).Append('.');
                 }
 
                 if (added || titles.Count > 0) from.Add(titles.Count == 0 ? skill.Name : $"{skill.Name} ({string.Join(", ", titles)})");
             }
 
             return from.Count == 0 ? null : new SkillNote("What to watch for in this kind of code. Leave out what does not apply; the request itself comes first:" + sb, from);
+
+            // Longer than there is room for: its beginning, and how to get the rest.
+            bool AddHead(Skill skill)
+            {
+                if (skill.Intro.Length <= room || room < MinHead) return false;
+                var head = SkillReader.Head(skill.Intro, room);
+                if (given(head.TrimEnd())) return false;
+                room = 0;
+                sb.Append("\n[").Append(skill.Name).Append("]\n").Append(head.TrimEnd()).Append($"\n... The rest: call skill with name \"{skill.Name}\" and offset={head.Length}.");
+                return true;
+            }
 
             bool Add(string title, string lines)
             {

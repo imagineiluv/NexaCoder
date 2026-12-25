@@ -20,7 +20,7 @@ namespace NexaCoder.Core.Agent
         static readonly HashSet<string> Looks = new(StringComparer.Ordinal)
         {
             "read", "grep", "glob", "outline", "find_symbol", "find_references", "compare_projects", "changes", "web_fetch", "web_search",
-            "wiki_read", "wiki_search", "edit", "write", "replace_symbol", "rename_symbol", "todo_write", "remember",
+            "wiki_read", "wiki_search", "skill", "edit", "write", "replace_symbol", "rename_symbol", "todo_write", "remember",
         };
 
         static readonly Regex Wrong = new(@"\b(?:errors?|fail(?:s|ed|ure|ures)?|fatal|exception)\b|오류|실패", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);

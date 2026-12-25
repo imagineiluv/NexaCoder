@@ -209,6 +209,8 @@ namespace NexaCoder.Tools.Hosting
             if (config.Agent.Memory) tools.Add(new RememberTool(memory));
             tools.Add(new TodoWriteTool(session));
             if (wiki is not null) tools.Add(new WikiSearchTool(wiki)).Add(new WikiReadTool(wiki));
+            var skills = new Skills(root, walker, Skills.UserFolder);
+            tools.AddProvider(new SkillTool(skills, config));
             var web = new WebTools(config);
             tools.AddProvider(web);
             if (mcp is not null) tools.AddProvider(mcp);
@@ -232,7 +234,7 @@ namespace NexaCoder.Tools.Hosting
                 return (host.Agent, host);
             });
             agent.Recipes = new Recipes(instructions, wiki);
-            agent.Skills = new Skills(root, walker, Skills.UserFolder);
+            agent.Skills = skills;
             if (!string.Equals(config.Agent.SemanticCheck?.Trim(), "off", StringComparison.OrdinalIgnoreCase))
             {
                 var xaml = new SemanticEditCheck(new SemanticWorkspace());

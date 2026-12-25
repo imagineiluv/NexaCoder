@@ -81,6 +81,7 @@
     <Compile Include="ClosingBracesTests.cs" />
     <Compile Include="CodeAsTextTests.cs" />
     <Compile Include="SkillTests.cs" />
+    <Compile Include="SkillToolTests.cs" />
     <Compile Include="XamlFilesTests.cs" />
     <Compile Include="XamlNamesTests.cs" />
     <Compile Include="WeakenedChecksTests.cs" />
