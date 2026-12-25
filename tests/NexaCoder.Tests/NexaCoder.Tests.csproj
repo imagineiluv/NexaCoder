@@ -131,6 +131,7 @@
     <Compile Include="FreshStartTests.cs" />
     <Compile Include="WrittenRowsTests.cs" />
     <Compile Include="ObjectAsTextTests.cs" />
+    <Compile Include="HalfWayTests.cs" />
     <Compile Include="MeantCodeTests.cs" />
     <Compile Include="MentionTests.cs" />
     <Compile Include="ProjectFileTests.cs" />

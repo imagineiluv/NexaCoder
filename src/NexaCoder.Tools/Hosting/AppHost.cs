@@ -247,6 +247,7 @@ namespace NexaCoder.Tools.Hosting
                 agent.CheckCode = async (request, files, token) =>
                 {
                     var found = await Task.Run(() => WrittenRows.Wrong(request, files, context.Display), token);
+                    if (await xaml.HalfWayAsync(context, request, files, token) is { } halfWay) found.Add((AgentStats.ReviewHalfWay, halfWay));
                     if (await xaml.ObjectsAsTextAsync(context, files, token) is { } objects) found.Add((AgentStats.ReviewObjectAsText, objects));
                     return found;
                 };

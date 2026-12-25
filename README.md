@@ -918,6 +918,7 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `server.silent` | 서버가 답하지 않았거나 답이 중간에 끊겨 다시 물음 |
 | `review.noCharacter` | "큰따옴표로 감싸고"처럼 글자를 말하는 요청인데 바뀐 코드의 문자열에 그 글자가 없다고 짚어 줌 |
 | `review.saidAgain` | 검토가 짚은 것이 그대로 남아 있는데 모델이 끝났다고 답해서 한 번 더 알림(작은 모델 프로필) |
+| `review.halfWay` | 실패하면 아무것도 바뀌지 않아야 한다는 요청인데, 값을 먼저 바꾸고 그 뒤에 예외가 날 수 있는 코드(확인과 변경을 같은 반복문에서 함) |
 | `review.columns` | CSV처럼 칸을 나눠 쓰는 코드에서 데이터 줄의 칸 수가 머리글과 다름 |
 | `review.quotes` | 값 안의 따옴표를 두 번 쓰라는 요청인데 그렇게 하는 코드가 없음 |
 | `review.textParts` | 줄을 나눠 읽는 코드의 실수를 짚어 줌: 공백을 떼기 전에 `StartsWith`나 빈 줄을 검사함, `RemoveEmptyEntries`로 빈 칸을 버린 뒤 칸 수를 셈, 공백을 무시하라는데 칸을 그대로 씀 |
