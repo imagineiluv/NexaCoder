@@ -69,9 +69,14 @@ namespace NexaCoder.Tools
             foreach (var file in report.Diagnostics.Where(d => d.IsError && d.File is not null && d.File.EndsWith(".cs", StringComparison.OrdinalIgnoreCase) && context.IsInsideRoot(d.File)).GroupBy(d => d.File!, PathUtil.Comparer).Take(MaxFiles))
             {
                 bool IsNew(string path) => context.Backups.Changes.FirstOrDefault(c => c.Turn == context.Backups.CurrentTurn && PathUtil.Comparer.Equals(c.Target, path)) is { Backup: null };
-                if (await check.HintsAsync(context.Root, context.Walker, file.Key, file.Select(d => (d.Line, d.Code)).ToList(), cancellationToken, IsNew) is not { } hints) continue;
-                context.Stats.Count(AgentStats.BuildHint);
-                sb.Append("\n[hint] ").Append(context.Display(file.Key)).Append(' ').Append(hints);
+                var hints = await check.HintsAsync(context.Root, context.Walker, file.Key, file.Select(d => (d.Line, d.Code)).ToList(), cancellationToken, IsNew);
+                if (hints is not null)
+                {
+                    context.Stats.Count(AgentStats.BuildHint);
+                    sb.Append("\n[hint] ").Append(context.Display(file.Key)).Append(' ').Append(hints);
+                }
+
+                if (Editing.Unasked.InLines(context, file.Key, file.Select(d => d.Line).ToList()) is { } unasked) sb.Append("\n[hint] ").Append(context.Display(file.Key)).Append(": ").Append(unasked);
             }
 
             return sb.Length == 0 ? null : sb.ToString();

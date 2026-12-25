@@ -31,7 +31,7 @@ namespace NexaCoder.Tools.Editing
             if (File.Exists(fullPath) && ChecksCompile(context, fullPath, semantic) &&
                 await semantic!.RunAsync(context.Root, context.Walker, fullPath, before: null, cancellationToken) is { } errors)
             {
-                return ToolResult.Error($"{why}. Nothing was changed, and {context.Display(fullPath)} does not compile as it is:\n{errors}\nThe code has to be different at these lines.");
+                return ToolResult.Error($"{why}. Nothing was changed, and {context.Display(fullPath)} does not compile as it is:\n{errors}\n{Unasked.InErrors(context, fullPath, errors) ?? "The code has to be different at these lines."}");
             }
 
             if (ChecksCompile(context, fullPath, semantic) && FirstChange(context, fullPath) is { Backup: null } && await semantic!.NewInterfaceAsync(context.Root, context.Walker, fullPath, cancellationToken) is { } open)
@@ -338,6 +338,7 @@ namespace NexaCoder.Tools.Editing
             {
                 context.Stats.Count(AgentStats.EditStillErrors);
                 sb.Append("\nWARNING: this file still does not compile:\n").Append(still);
+                if (Unasked.InErrors(context, fullPath, still) is { } extra) sb.Append('\n').Append(extra);
                 return;
             }
 
@@ -369,6 +370,7 @@ namespace NexaCoder.Tools.Editing
             context.DoNotCompile.Add(fullPath);
             context.Stats.Count(AgentStats.EditCompileErrors);
             sb.Append("\nWARNING: this change adds compile errors to the file. Fix them next, unless another edit you still have to make resolves them:\n").Append(errors);
+            if (Unasked.InErrors(context, fullPath, errors) is { } unasked) sb.Append('\n').Append(unasked);
         }
 
         /// <summary>
