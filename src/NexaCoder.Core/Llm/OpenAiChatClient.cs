@@ -705,7 +705,7 @@ namespace NexaCoder.Core.Llm
                 if (text.Length < _checked) _checked = 0; // the reasoning is over, the answer begins
                 if (text.Length - _checked < CheckEvery) return false;
                 _checked = text.Length;
-                if (RepeatedText.FirstCopyEnd(text) is not { } end) return false;
+                if ((RepeatedText.BlankEnd(text) ?? RepeatedText.FirstCopyEnd(text)) is not { } end) return false;
                 text.Length = end;
                 _finishReason = RepeatedText.FinishReason;
                 return Stopped = true;

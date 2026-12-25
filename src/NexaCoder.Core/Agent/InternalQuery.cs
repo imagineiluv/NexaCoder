@@ -19,27 +19,30 @@ namespace NexaCoder.Core.Agent
         /// <summary>The answer, or null when the server failed or no JSON object came back.</summary>
         public static async Task<JsonObject?> AskAsync(ILlmClient llm, AgentSession session, string system, string question, JsonObject schema, CancellationToken cancellationToken)
         {
-            var request = new ChatRequest
+            var messages = new[]
             {
-                Messages = new[]
-                {
-                    ChatMessage.System(system),
-                    ChatMessage.User(question + "\n\nAnswer only with a JSON object of this schema:\n" + schema.ToJsonString()),
-                },
-                JsonSchema = schema,
+                ChatMessage.System(system),
+                ChatMessage.User(question + "\n\nAnswer only with a JSON object of this schema:\n" + schema.ToJsonString()),
             };
-            ChatResponse response;
-            try
-            {
-                response = await llm.CompleteAsync(request, null, cancellationToken);
-            }
-            catch (LlmException)
-            {
-                return null;
-            }
 
-            if (response.Usage is { } usage) session.AddSideUsage(usage);
-            return Read(response.Content) ?? Read(response.RawContent ?? "");
+            for (bool held = true; ; held = false)
+            {
+                ChatResponse response;
+                try
+                {
+                    response = await llm.CompleteAsync(new ChatRequest { Messages = messages, JsonSchema = held ? schema : null }, null, cancellationToken);
+                }
+                catch (LlmException)
+                {
+                    return null;
+                }
+
+                if (response.Usage is { } usage) session.AddSideUsage(usage);
+                var answer = Read(response.Content) ?? Read(response.RawContent ?? "");
+
+                // Held to the schema it wrote blank lines without an end (see RepeatedText): once more, held by the words only.
+                if (answer is not null || !held || response.FinishReason != RepeatedText.FinishReason) return answer;
+            }
         }
 
         /// <summary>The answer as text, for what does not go well into JSON (code); null when the server failed or it is empty.</summary>
