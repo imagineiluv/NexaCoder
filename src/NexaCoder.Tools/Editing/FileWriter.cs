@@ -409,6 +409,12 @@ namespace NexaCoder.Tools.Editing
                     sb.Append("\nWARNING: ").Append(raised);
                 }
 
+                if (await semantic.EmptyBodyAsync(context.Root, context.Walker, fullPath, before ?? "", cancellationToken) is { } nothing)
+                {
+                    context.Stats.Count(AgentStats.EditEmptyBody);
+                    sb.Append("\nWARNING: ").Append(nothing);
+                }
+
                 if (await semantic.ObjectAsTextAsync(context.Root, context.Walker, fullPath, before ?? "", cancellationToken) is { } objects)
                 {
                     context.Stats.Count(AgentStats.EditObjectAsText);

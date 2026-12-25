@@ -96,6 +96,9 @@ namespace NexaCoder.Core.Tools
         /// <summary>An edit tells that a property changed, with the name of the method or constructor it is written in.</summary>
         public const string EditRaisedName = "edit.raisedName";
 
+        /// <summary>New code with nothing but a comment in it was named in the result of the edit.</summary>
+        public const string EditEmptyBody = "edit.emptyBody";
+
         /// <summary>A property element of XAML without a value, which the build refuses, was named in the result of the edit.</summary>
         public const string EditXamlEmpty = "edit.xamlEmpty";
 
@@ -375,6 +378,9 @@ namespace NexaCoder.Core.Tools
 
         /// <summary>The request added a method, and nothing calls it.</summary>
         public const string ReviewNeverCalled = "review.neverCalled";
+
+        /// <summary>The review named new code with nothing but a comment in it.</summary>
+        public const string ReviewEmptyBody = "review.emptyBody";
 
         /// <summary>A new filter of a list asks for a property, and nothing calls Refresh() when that changes.</summary>
         public const string ReviewNoRefresh = "review.noRefresh";
