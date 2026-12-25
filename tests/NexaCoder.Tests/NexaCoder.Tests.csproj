@@ -129,6 +129,7 @@
     <Compile Include="ExcelTests.cs" />
     <Compile Include="EmptyEditTests.cs" />
     <Compile Include="FreshStartTests.cs" />
+    <Compile Include="WrittenRowsTests.cs" />
     <Compile Include="MeantCodeTests.cs" />
     <Compile Include="MentionTests.cs" />
     <Compile Include="ProjectFileTests.cs" />

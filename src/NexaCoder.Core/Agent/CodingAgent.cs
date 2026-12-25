@@ -223,6 +223,9 @@ namespace NexaCoder.Core.Agent
         /// <summary>For a request for tests at the limits: the values the code compares with that no changed test uses (see CodeLimits). Null: not looked for.</summary>
         public Func<string, IReadOnlyList<ChangedFile>, CancellationToken, Task<string?>>? CheckLimits { get; set; }
 
+        /// <summary>For the final review: mistakes that can be seen in the changed C# code itself, given the request, with the name each is counted by.</summary>
+        public Func<string, IReadOnlyList<ChangedFile>, CancellationToken, Task<List<(string Stat, string Text)>>>? CheckCode { get; set; }
+
         /// <summary>
         /// For agent.testVotes: the test around a line of a file with the value it expects taken out, given the texts of the code from
         /// before the request. Null: not asked.
@@ -1513,6 +1516,8 @@ namespace NexaCoder.Core.Agent
             {
                 found.Add((AgentStats.ReviewTextParts, part));
             }
+
+            if (CheckCode is not null) found.AddRange(await CheckCode(input, files, cancellationToken));
 
             if (MovedTypes.StillThere(input, files, _context) is { } left)
             {

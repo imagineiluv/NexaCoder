@@ -237,6 +237,7 @@ namespace NexaCoder.Tools.Hosting
             agent.Skills = skills;
             agent.CheckRemoved = (request, files, token) => AskedRemoval.FindAsync(context, request, files, token);
             agent.CheckLimits = (request, files, token) => CodeLimits.MissingAsync(context, index, request, files, token);
+            agent.CheckCode = (request, files, token) => Task.Run(() => WrittenRows.Wrong(request, files, context.Display), token);
             agent.HideValue = (path, line, before) => TestValue.Hide(TextFile.Read(path).Text, line, before);
             if (!string.Equals(config.Agent.SemanticCheck?.Trim(), "off", StringComparison.OrdinalIgnoreCase))
             {
