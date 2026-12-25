@@ -235,6 +235,7 @@ namespace NexaCoder.Tools.Hosting
             });
             agent.Recipes = new Recipes(instructions, wiki);
             agent.Skills = skills;
+            agent.CheckRemoved = (request, files, token) => AskedRemoval.FindAsync(context, request, files, token);
             if (!string.Equals(config.Agent.SemanticCheck?.Trim(), "off", StringComparison.OrdinalIgnoreCase))
             {
                 var xaml = new SemanticEditCheck(new SemanticWorkspace());

@@ -208,6 +208,9 @@ namespace NexaCoder.Core.Agent
         /// <summary>What the changes of a request leave wrong in XAML, which no build says. Null: not looked for.</summary>
         public Func<IReadOnlyList<ChangedFile>, CancellationToken, Task<string?>>? CheckXaml { get; set; }
 
+        /// <summary>For the review: what the request tells to remove or to move and is still where it was, null when nothing is.</summary>
+        public Func<string, IReadOnlyList<ChangedFile>, CancellationToken, Task<string?>>? CheckRemoved { get; set; }
+
         /// <summary>The guides for kinds of code (agent.skills). Null: none.</summary>
         public Skills? Skills { get; set; }
 
@@ -1318,6 +1321,12 @@ namespace NexaCoder.Core.Agent
             {
                 Stats.Count(AgentStats.ReviewNotMoved);
                 found.Add(left);
+            }
+
+            else if (CheckRemoved is not null && await CheckRemoved(input, files, cancellationToken) is { } there)
+            {
+                Stats.Count(AgentStats.ReviewNotRemoved);
+                found.Add(there);
             }
 
             if (LeftInComments.Found(input, files, _context.Display) is { } comments)
