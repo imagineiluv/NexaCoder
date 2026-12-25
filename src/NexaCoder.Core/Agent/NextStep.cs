@@ -88,6 +88,7 @@ namespace NexaCoder.Core.Agent
         public string? Failure()
         {
             if (_context.Verification.LastReport is not { Outcome: CheckOutcome.Failed, OnlySetupErrors: false } report) return null;
+            if (_context.Verification.Verdict is { } verdict) return "[next] " + verdict.Text;
             var changed = _context.Backups.Changes.Where(c => c.Turn == _context.Backups.CurrentTurn).Select(c => c.Target).ToList();
 
             // The order in which the report lists them: the files this request changed first.
@@ -123,10 +124,26 @@ namespace NexaCoder.Core.Agent
             return null;
         }
 
+        /// <summary>
+        /// The first failing test of the last run when this request wrote it and it failed in an assertion of its own, so that the test
+        /// can be wrong as well as the code; else null.
+        /// </summary>
+        public NewTestFailure? NewFailure()
+        {
+            if (CodeStays || _context.Verification.TestsFail(_context.Backups) is not { Tests: { Failures: { Count: > 0 } failures } }) return null;
+            var failure = failures[0];
+            var frames = BuildRunner.Frames(failure.StackTrace, _context.Root).ToList();
+            if (frames.Count == 0 || !PathUtil.Comparer.Equals(frames[0].Path, frames[frames.Count - 1].Path) || !IsNew(failure, frames[0].Path)) return null;
+            var (path, line) = frames[0];
+            return new NewTestFailure(ShortName(failure), path, _context.Display(path), line, failure.Message ?? "");
+        }
+
         /// <summary>The line of a new test that failed, when only the test can be wrong; else null.</summary>
         public string? LineToCorrect()
         {
-            if (!CodeStays || _context.Verification.TestsFail(_context.Backups) is not { } report) return null;
+            if (_context.Verification.TestsFail(_context.Backups) is not { } report) return null;
+            if (_context.Verification.Verdict is { } verdict) return Place(verdict.Path, verdict.Line);
+            if (!CodeStays) return null;
             foreach (var failure in report.Tests?.Failures ?? Enumerable.Empty<TestCaseResult>())
             {
                 var frames = BuildRunner.Frames(failure.StackTrace, _context.Root).ToList();
@@ -143,6 +160,7 @@ namespace NexaCoder.Core.Agent
         public static string? NewTestInstead(ToolContext context, string editedPath)
         {
             if (Goals.BugReproduction.IsTestFile(context.Display(editedPath)) || context.Verification.TestsFail(context.Backups) is not { Tests: { Failures: { Count: > 0 } failures } }) return null;
+            if (context.Verification.Verdict is { } verdict) return "You want this code to stay as it is, and it can. " + verdict.Text;
             var next = new NextStep(context);
             string? said = null;
             foreach (var failure in failures)

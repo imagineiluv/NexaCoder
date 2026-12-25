@@ -452,6 +452,13 @@ namespace NexaCoder.Core.Config
         public int? EditVotes { get; set; }
 
         /// <summary>
+        /// When a test that the model wrote for the request fails: how many times it is asked what the test has to expect, without seeing
+        /// what it wrote there or what the code gives. When more than half of the answers are what the code gives, the model is told that
+        /// the test is wrong and which line changes. Not for a bug. 0: not asked. At most 9. Off by default: compare with 'nexacoder eval' first.
+        /// </summary>
+        public int TestVotes { get; set; }
+
+        /// <summary>
         /// Under a C# file the model reads: where else its properties are set, and which methods take the events it sends.
         /// "auto": with the small profile. "on", "off".
         /// </summary>

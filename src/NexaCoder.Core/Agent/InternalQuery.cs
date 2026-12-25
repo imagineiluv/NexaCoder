@@ -70,7 +70,8 @@ namespace NexaCoder.Core.Agent
         /// Asks up to <paramref name="votes"/> times and returns an answer of the majority, stopping as soon as one is certain.
         /// Without randomness (temperature 0) every answer would be the same, so it asks once.
         /// </summary>
-        public static async Task<JsonObject?> AskMajorityAsync(ILlmClient llm, AgentSession session, LlmOptions options, int votes, string system, string question, JsonObject schema, Func<JsonObject, string?> vote, CancellationToken cancellationToken)
+        /// <param name="needMajority">Null when no answer got more than half of the votes, instead of the most frequent one.</param>
+        public static async Task<JsonObject?> AskMajorityAsync(ILlmClient llm, AgentSession session, LlmOptions options, int votes, string system, string question, JsonObject schema, Func<JsonObject, string?> vote, CancellationToken cancellationToken, bool needMajority = false)
         {
             if (options.EffectiveSampling().Temperature is 0) votes = 1;
             var answers = new Dictionary<string, (int Count, JsonObject First)>(StringComparer.Ordinal);
@@ -82,7 +83,7 @@ namespace NexaCoder.Core.Agent
                 if (answers[key].Count > votes / 2) return answers[key].First;
             }
 
-            return answers.Count == 0 ? null : answers.Values.OrderByDescending(a => a.Count).First().First;
+            return answers.Count == 0 || needMajority ? null : answers.Values.OrderByDescending(a => a.Count).First().First;
         }
 
         static JsonObject? Read(string text)

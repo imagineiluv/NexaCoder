@@ -89,6 +89,7 @@
     <Compile Include="CSharp\SymbolIndex.cs" />
     <Compile Include="CSharp\SyntaxChecker.cs" />
     <Compile Include="CSharp\TestPlaces.cs" />
+    <Compile Include="CSharp\TestValue.cs" />
     <Compile Include="CSharp\TestWriter.cs" />
     <Compile Include="CompareTools.cs" />
     <Compile Include="EditTools.cs" />

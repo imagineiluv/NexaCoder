@@ -223,6 +223,12 @@ namespace NexaCoder.Core.Agent
         /// <summary>For a request for tests at the limits: the values the code compares with that no changed test uses (see CodeLimits). Null: not looked for.</summary>
         public Func<string, IReadOnlyList<ChangedFile>, CancellationToken, Task<string?>>? CheckLimits { get; set; }
 
+        /// <summary>
+        /// For agent.testVotes: the test around a line of a file with the value it expects taken out, given the texts of the code from
+        /// before the request. Null: not asked.
+        /// </summary>
+        public Func<string, int, IReadOnlyList<string>, HiddenValue?>? HideValue { get; set; }
+
         /// <summary>The guides for kinds of code (agent.skills). Null: none.</summary>
         public Skills? Skills { get; set; }
 
@@ -489,7 +495,9 @@ namespace NexaCoder.Core.Agent
 
             bool Changed() => _context.Backups.Changes.Any(c => c.Turn == _context.Backups.CurrentTurn);
             var next = NextStep.IsOn(Config) ? new NextStep(_context) : null;
+            var values = next is not null && _childSteps is null && HideValue is { } hide && ExpectedValue.Fits(ChangeRequest(input) ?? input, Config) ? new ExpectedValue(_llm, Session, _context, hide) : null;
             var vote = _childSteps is null ? EditVote.For(ChangeRequest(input), Config, _tools, _context) : null;
+            async Task<bool> JudgedAsync() => values is not null && next!.NewFailure() is { } own && await values.JudgeAsync(ChangeRequest(input) ?? input, own, cancellationToken);
             string? failedLook = null; // the read-only tool whose call was the last one and failed
             bool failedLookSaid = false;
             var worked = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -916,6 +924,7 @@ namespace NexaCoder.Core.Agent
                     // Send the failure back as the next user message; the model fixes it in the same turn.
                     fixRounds++;
                     var where = next?.AfterCheck();
+                    if (await JudgedAsync()) where = next!.Failure();
                     if (worse?.AfterCheck() is { } takenBack)
                     {
                         observer.OnNotice("Took back the edits since the last build: they only added errors (agent.revertWorseEdits).");
@@ -1085,6 +1094,7 @@ namespace NexaCoder.Core.Agent
                     // Not under a call that worked: the model takes it for a fault of its edit, and makes that edit again until it is stopped.
                     if (requoted.Contains(asSent.Id) && result.IsError && unchanged == 0) result = result with { Output = result.Output + "\n\n[note] Some quotes in the arguments were not escaped; they were read as part of the text. Write a quote inside a JSON string as \\\"." };
                     var hint = next?.After(toolName, PathArgument(call), result);
+                    if (toolName == "test" && await JudgedAsync()) hint = next!.Failure();
                     if (OutcomeTools.Contains(toolName) && worse?.AfterCheck() is { } reverted)
                     {
                         observer.OnNotice("Took back the edits since the last build: they only added errors (agent.revertWorseEdits).");
