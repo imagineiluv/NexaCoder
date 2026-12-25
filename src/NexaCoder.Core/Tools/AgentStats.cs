@@ -84,6 +84,9 @@ namespace NexaCoder.Core.Tools
         /// <summary>An edit makes a number of a text only to make a text of it again.</summary>
         public const string EditTextAsNumber = "edit.textAsNumber";
 
+        /// <summary>An edit casts an interface back to the class that it was made for.</summary>
+        public const string EditCastBack = "edit.castBack";
+
         /// <summary>An edit writes an object as text that has no text of its own: "Shop.Customer".</summary>
         public const string EditObjectAsText = "edit.objectAsText";
 
@@ -339,6 +342,9 @@ namespace NexaCoder.Core.Tools
 
         /// <summary>Changed code tells keys apart by upper and lower case, and what it looks them up in does not.</summary>
         public const string ReviewOtherComparer = "review.otherComparer";
+
+        /// <summary>Changed code casts an interface back to the class that it was made for.</summary>
+        public const string ReviewCastBack = "review.castBack";
 
         /// <summary>Changed code writes an object as text that has no text of its own.</summary>
         public const string ReviewObjectAsText = "review.objectAsText";
