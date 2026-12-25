@@ -95,8 +95,11 @@ namespace NexaCoder.Tools
                 detail = (detail is null ? "" : detail + ", ") + "lines of new_string that stand next to old_string in the file already were not repeated";
             }
 
+            var kept = args.GetBool("replace_all") ? null : KeptTests.Keep(context, full, file.Text, updated);
+            if (kept is not null) updated = kept.Value.Text;
             if (await ElisionGuard.CheckUsesAsync(context, args, _semantic, full, file.Text, updated, oldText + "\n" + newText, cancellationToken) is { } used) return ToolResult.Error(used);
-            return await FileWriter.ApplyChangeAsync(context, full, file, updated, detail, cancellationToken, _semantic);
+            var result = await FileWriter.ApplyChangeAsync(context, full, file, updated, detail, cancellationToken, _semantic);
+            return kept is null || result.IsError ? result : result with { Output = result.Output.TrimEnd('\n') + kept.Value.Note };
         }
 
         static bool ChecksSyntax(ToolContext context, string full) =>

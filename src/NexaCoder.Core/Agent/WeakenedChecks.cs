@@ -82,6 +82,11 @@ namespace NexaCoder.Core.Agent
             {
                 found.Add($"{fewer} has fewer tests than before, and the request does not ask to remove one. Put the test back; if it fails, fix the code.");
             }
+            else if (CodingAgent.AsksForTests(request) && !AsksToRemove.IsMatch(request) && AskedTests.Lost(files) is { Count: > 0 } lost)
+            {
+                found.Add($"The request asks to add tests, and {string.Join(" and ", lost.Take(3))} {(lost.Count == 1 ? "was" : "were")} there before and {(lost.Count == 1 ? "is" : "are")} gone: another test was written over it. " +
+                          "Put it back as it was, next to the new ones.");
+            }
 
             return found.Count == 0 ? null : string.Join("\n", found.Take(3));
         }
