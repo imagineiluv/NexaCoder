@@ -142,6 +142,32 @@ namespace NexaCoder.Tests
             Assert.Equal(("Now both are.", 2), (result.FinalText, context.Stats[AgentStats.ReviewSaidAgain]));
         }
 
+        [Fact]
+        public async Task An_edit_that_changes_nothing_hears_what_is_left()
+        {
+            using var repo = new TempRepo();
+            var config = new NexaConfig();
+            config.Build.Verify = "off";
+            var context = repo.Context(config: config);
+            const string line = "    string Price(decimal p) => p.ToString(\"F2\");", exact = "    string Price(decimal p) => p.ToString(CultureInfo.InvariantCulture);";
+            var llm = new ScriptedLlm().ThenCall("write", new { path = "src/OrderCsv.cs", content = "class OrderCsv\n{\n" + line + "\n}\n" }).ThenAnswer("Done.")
+                .ThenCall("edit", new { path = "src/OrderCsv.cs", old_string = line, new_string = line })
+                .ThenCall("edit", new { path = "src/OrderCsv.cs", old_string = line, new_string = exact })
+                .ThenCall("edit", new { path = "src/OrderCsv.cs", old_string = exact, new_string = exact }).ThenAnswer("Now it is right.").ThenAnswer("Hello.");
+            var agent = new CodingAgent(llm, new ToolRegistry().Add(new WriteTool()).Add(new EditTool()), context, new SystemPromptBuilder(repo.Root, config, ""));
+            await agent.RunAsync("주문을 CSV로 내보내는 클래스를 추가해 주세요.", NullAgentObserver.Instance, CancellationToken.None);
+
+            string first = llm.Requests[3].Messages.Last().Content!, later = llm.Requests[5].Messages.Last().Content!;
+            Assert.Contains("Nothing was changed, and this still has to be put right:\nsrc/OrderCsv.cs: the format \"F2\" changes the number", first);
+            Assert.DoesNotContain(CodingAgent.EditIsIn, first);
+            Assert.Contains(CodingAgent.EditIsIn, later); // nothing is left then
+            Assert.Equal(1, context.Stats[AgentStats.EditUnchangedStillFound]);
+
+            // The next request starts without it.
+            await agent.RunAsync("안녕", NullAgentObserver.Instance, CancellationToken.None);
+            Assert.Null(context.StillFound);
+        }
+
         [Theory]
         [InlineData("qwen3-8b", 4, "Done.")] // nothing changed about it: then the answer from before stands
         [InlineData("big-model-400b", 3, "Done.")]
