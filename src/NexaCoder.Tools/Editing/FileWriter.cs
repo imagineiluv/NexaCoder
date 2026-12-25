@@ -23,9 +23,15 @@ namespace NexaCoder.Tools.Editing
         /// already is the sign that what it looks for is elsewhere: often a few lines on, where the last test run failed.
         /// </summary>
         /// <param name="old">The text the edit was for, when it is only a part of the file.</param>
-        public static ToolResult Unchanged(ToolContext context, string why, string fullPath, string? old = null)
+        public static async Task<ToolResult> UnchangedAsync(ToolContext context, string why, string fullPath, SemanticEditCheck? semantic, CancellationToken cancellationToken, string? old = null)
         {
             context.Stats.Count(AgentStats.EditUnchanged);
+            if (File.Exists(fullPath) && ChecksCompile(context, fullPath, semantic) &&
+                await semantic!.RunAsync(context.Root, context.Walker, fullPath, before: null, cancellationToken) is { } errors)
+            {
+                return ToolResult.Error($"{why}. Nothing was changed, and {context.Display(fullPath)} does not compile as it is:\n{errors}\nThe code has to be different at these lines.");
+            }
+
             if (FailingLine(context, fullPath, old) is { } failing) return ToolResult.Error(why + ". Nothing was changed. " + failing);
             return ToolResult.Error(why + ". Nothing was changed. If something is still wrong, its cause is in other code: " +
                                     "look at what calls this and what reacts to it (find_references, grep), not at the same lines again.");
@@ -65,7 +71,7 @@ namespace NexaCoder.Tools.Editing
                 given = Array.Empty<string>();
             }
 
-            if (updated == original.Text) return Unchanged(context, $"The change would leave the file unchanged: {display} has exactly this code already", fullPath);
+            if (updated == original.Text) return await UnchangedAsync(context, $"The change would leave the file unchanged: {display} has exactly this code already", fullPath, semantic, cancellationToken);
             if (ElisionGuard.CheckMarkers(context, fullPath, original.Text, updated) is { } elided) return ToolResult.Error(elided);
 
             var syntaxMode = context.Config.Agent.SyntaxCheck.ToLowerInvariant();

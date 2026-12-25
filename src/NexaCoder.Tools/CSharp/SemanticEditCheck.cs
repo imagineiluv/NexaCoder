@@ -273,6 +273,7 @@ namespace NexaCoder.Tools.CSharp
                 _ => node.DescendantTokens().LastOrDefault(t => t.IsKind(SyntaxKind.IdentifierToken)).ValueText,
             };
             if (string.IsNullOrEmpty(name) || Receiver(node, model, token) is not { } receiver) return null;
+            if (AfterSelect(node, name!, receiver, model, token) is { } selected) return selected;
 
             var members = model.LookupSymbols(d.Location.SourceSpan.Start, receiver, includeReducedExtensionMethods: true)
                 .Where(m => m.CanBeReferencedByName).Select(m => m.Name).Distinct(StringComparer.Ordinal).ToList();
@@ -294,6 +295,47 @@ namespace NexaCoder.Tools.CSharp
 
             list.Append(shown < own.Count ? "; ..." : ".");
             return hint is null ? list.ToString() : hint + " " + list;
+        }
+
+        // They give the elements on as they are.
+        static readonly HashSet<string> KeepElements = new(StringComparer.Ordinal)
+        {
+            "Where", "OrderBy", "OrderByDescending", "ThenBy", "ThenByDescending", "Distinct", "Skip", "SkipWhile", "Take", "TakeWhile", "Reverse",
+            "ToList", "ToArray", "AsEnumerable", "AsQueryable", "Concat", "Union", "Except", "Intersect",
+        };
+
+        /// <summary>
+        /// "pair.Key" in _stock.Select(pair => pair.Key).OrderBy(pair => pair.Key): the second pair is the key already. The compiler
+        /// says only that string has no Key; a small model took that for a mistake of the compiler.
+        /// </summary>
+        static string? AfterSelect(SyntaxNode node, string name, ITypeSymbol type, SemanticModel model, CancellationToken token)
+        {
+            if (node.AncestorsAndSelf().OfType<MemberAccessExpressionSyntax>().FirstOrDefault(m => m.Name.Span.Contains(node.Span))?.Expression is not IdentifierNameSyntax used ||
+                model.GetSymbolInfo(used, token).Symbol is not IParameterSymbol { DeclaringSyntaxReferences: { Length: 1 } declared } ||
+                declared[0].GetSyntax(token).FirstAncestorOrSelf<LambdaExpressionSyntax>() is not { Parent: ArgumentSyntax { Parent: { Parent: InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax call } } } })
+            {
+                return null;
+            }
+
+            var source = call.Expression;
+            while (source is InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax before } earlier)
+            {
+                if (before.Name.Identifier.ValueText == "Select" && earlier.ArgumentList.Arguments.Count == 1 && earlier.ArgumentList.Arguments[0].Expression is LambdaExpressionSyntax lambda)
+                {
+                    var element = used.Identifier.ValueText;
+                    var select = $".Select({string.Join(" ", lambda.ToString().Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))})";
+                    if (select.Length > 100) select = "the .Select(...)";
+                    return $"{element} is a {type.ToMinimalDisplayString(model, used.SpanStart)} here: {select} before it gives that. " +
+                           (lambda.Body is MemberAccessExpressionSyntax { Expression: IdentifierNameSyntax } taken && taken.Name.Identifier.ValueText == name
+                               ? $"It is the {name} already: write {element} instead of {element}.{name}."
+                               : $"Put .{call.Name.Identifier.ValueText}(...) before the .Select, or use {element} as it is now.");
+                }
+
+                if (!KeepElements.Contains(before.Name.Identifier.ValueText)) return null;
+                source = before.Expression;
+            }
+
+            return null;
         }
 
         const int MaxMembers = 16;
