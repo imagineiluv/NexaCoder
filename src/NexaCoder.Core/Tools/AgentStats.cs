@@ -86,6 +86,9 @@ namespace NexaCoder.Core.Tools
         /// <summary>old_string and new_string had the same line, the file has another one there; that one stayed, and the rest of the edit was made.</summary>
         public const string EditFileLines = "edit.fileLines";
 
+        /// <summary>The closing lines at the end of old_string that new_string left out were kept, for the code is not valid without them.</summary>
+        public const string EditClosingKept = "edit.closingKept";
+
         /// <summary>Asked to add tests, the model wrote one over another; the old one stayed, and the new one was put after it.</summary>
         public const string EditTestKept = "edit.testKept";
 

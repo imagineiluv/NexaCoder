@@ -95,7 +95,7 @@ namespace NexaCoder.Tools.CSharp
         /// Every brace that closes a block on a line of its own stands under the line that opens it. A brace that is missing further up moves
         /// those after it one level: the text compiles with one more at the end, but a method is then in another method, a class in another class.
         /// </summary>
-        static bool IsLaidOut(string text)
+        public static bool IsLaidOut(string text)
         {
             var lines = TextFile.SplitLines(text);
             foreach (var (open, close) in Pairs(CSharpStructure.Parse(text).GetRoot()))

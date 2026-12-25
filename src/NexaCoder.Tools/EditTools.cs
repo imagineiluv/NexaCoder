@@ -101,11 +101,21 @@ namespace NexaCoder.Tools
             var detail = match.Strategy == "exact" ? null : $"matched by {match.Strategy}";
             if (match.ChosenLine is int chosen) detail = (detail is null ? "" : detail + ", ") + $"the occurrence at line {chosen}";
             if (match.Spans.Count > 1) detail = (detail is null ? "" : detail + ", ") + $"{match.Spans.Count} occurrences";
-            if (ChecksSyntax(context, full, file.Text) &&
-                SyntaxChecker.NewErrors(full, file.Text, updated).Count > 0 && EditMatcher.WithoutRepeatedLines(file.Text, match, t => SyntaxChecker.NewErrors(full, file.Text, t).Count == 0) is { } once)
+            if (ChecksSyntax(context, full, file.Text) && SyntaxChecker.NewErrors(full, file.Text, updated).Count > 0)
             {
-                updated = once;
-                detail = (detail is null ? "" : detail + ", ") + "lines of new_string that stand next to old_string in the file already were not repeated";
+                bool Valid(string text) => SyntaxChecker.NewErrors(full, file.Text, text).Count == 0;
+                if (EditMatcher.WithoutRepeatedLines(file.Text, match, Valid) is { } once)
+                {
+                    updated = once;
+                    detail = (detail is null ? "" : detail + ", ") + "lines of new_string that stand next to old_string in the file already were not repeated";
+                }
+                else if ((!SyntaxChecker.IsCSharp(full) || ClosingBraces.Repair(updated) is null) &&
+                         EditMatcher.WithClosingLines(file.Text, match, t => Valid(t) && (!SyntaxChecker.IsCSharp(full) || ClosingBraces.IsLaidOut(t))) is { } closed)
+                {
+                    if (context.Previews is null) context.Stats.Count(AgentStats.EditClosingKept);
+                    updated = closed;
+                    detail = (detail is null ? "" : detail + ", ") + "the closing lines at the end of old_string, which new_string left out, were kept";
+                }
             }
 
             var kept = args.GetBool("replace_all") ? null : KeptTests.Keep(context, full, file.Text, updated);
