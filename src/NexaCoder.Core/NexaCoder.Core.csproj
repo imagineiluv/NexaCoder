@@ -46,6 +46,7 @@
     <Compile Include="Agent\Compactor.cs" />
     <Compile Include="Agent\ContextPruner.cs" />
     <Compile Include="Agent\AskedCharacters.cs" />
+    <Compile Include="Agent\TextParts.cs" />
     <Compile Include="Agent\AskedTests.cs" />
     <Compile Include="Agent\MeantCode.cs" />
     <Compile Include="Agent\Mentions.cs" />

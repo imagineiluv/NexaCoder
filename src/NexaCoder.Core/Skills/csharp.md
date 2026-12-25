@@ -19,6 +19,7 @@ description: C# code: threads, async, culture, files, changes that can fail half
 ## Files and CSV (파일을 읽, 파일에서 읽, 파일로 저장, 파일에 저장, 파일로 내보내, 내보내, 내보내기, 가져오기, 불러오, 인코딩, CSV, import, export, encoding, StreamReader, StreamWriter, TextReader)
 - Open readers and writers with using, and name the encoding.
 - CSV: a value with the separator, a quote or a line break goes in quotes, and a quote inside is doubled. Split(',') cannot read that back.
+- Reading lines: trim the line before you look at its first character, and trim each part. RemoveEmptyEntries hides an empty column, so a check of parts.Length does not see it.
 - Check a line completely before it changes anything. Say which line is wrong, by its number in the file.
 - Use the line end the request names; WriteLine writes that of the PC.
 

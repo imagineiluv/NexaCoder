@@ -1376,6 +1376,12 @@ namespace NexaCoder.Core.Agent
                 found.Add(rounding);
             }
 
+            foreach (var part in TextParts.Wrong(input, files, _context.Display))
+            {
+                Stats.Count(AgentStats.ReviewTextParts);
+                found.Add(part);
+            }
+
             if (MovedTypes.StillThere(input, files, _context) is { } left)
             {
                 Stats.Count(AgentStats.ReviewNotMoved);
