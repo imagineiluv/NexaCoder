@@ -936,6 +936,23 @@ namespace NexaCoder.Tests
         }
 
         [Theory]
+        [InlineData("Inventory.Remove의 문제를 해결했습니다. 이제 재고가 부족하면 예외를 던지도록 수정했습니다.", true)]
+        [InlineData("재고 확인이 추가되었습니다.", true)]
+        [InlineData("비교하는 부분을 고쳤습니다.", true)]
+        [InlineData("I've fixed the comparison in Shelf.", true)]
+        [InlineData("The bug has been fixed.", true)]
+        [InlineData("- Added a check for the stock", true)]
+        [InlineData("I have not changed anything.", false)]
+        [InlineData("코드는 수정하지 않았습니다.", false)]
+        [InlineData("수정했다가 되돌렸습니다.", false)]
+        [InlineData("The check has to be added.", false)]
+        [InlineData("재고를 확인하도록 수정해야 합니다.", false)]
+        public void An_answer_that_says_a_change_was_made(string answer, bool expected) => Assert.Equal(expected, CodingAgent.ClaimsChange.IsMatch(answer));
+
+        [Theory]
+        [InlineData("Fix the bug in Shelf.", "I have fixed the comparison, and all tests pass.", true)]
+        [InlineData("Shelf의 버그를 고쳐 주세요.", "Shelf의 비교를 수정했습니다.", true)]
+        [InlineData("What did you change in Shelf?", "I have fixed the comparison.", false)]
         [InlineData("Fix the bug in Shelf.", "The fix:\n```csharp\nreturn b == a;\n```\nThis solves it.", true)]
         [InlineData("Fix the bug in Shelf.", "The code is right as it is; no change is needed.", false)]
         [InlineData("Fix the bug in Shelf.", "This would do:\n```csharp\nreturn b == a;\n```\nShould null be equal to null?", false)]

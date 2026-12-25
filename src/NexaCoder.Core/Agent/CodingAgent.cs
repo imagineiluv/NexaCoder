@@ -789,14 +789,16 @@ namespace NexaCoder.Core.Agent
                     }
 
                     if (!empty && !cutOff && toldToChange && !notMadeSaid && !Changed() && !acted && tools.Any(t => EditVote.EditTools.Contains(t.Name)) &&
-                        (response.Content.Contains("```") || vote is { Held: true }) && !response.Content.TrimEnd().EndsWith("?", StringComparison.Ordinal))
+                        (response.Content.Contains("```") || vote is { Held: true } || ClaimsChange.IsMatch(response.Content)) && !response.Content.TrimEnd().EndsWith("?", StringComparison.Ordinal))
                     {
-                        // The code of the fix is in the answer, or the model wanted to make a change before and was told to read on first.
+                        // The code of the fix is in the answer, or the model wanted to make a change before and was told to read on first. Or it says that all is done: an 8B model
+                        // read the method, built, ran the tests, and reported the exception it had not written.
                         notMadeSaid = true;
                         Stats.Count(AgentStats.NudgeNotMade);
                         requireTool = true;
                         Append(reply);
-                        observer.OnNotice("The model described the change without making it; asking it to make it.");
+                        observer.OnNotice(ClaimsChange.IsMatch(response.Content) ? "The model says that it made the change, and no file is changed; asking it to make it."
+                            : "The model described the change without making it; asking it to make it.");
                         Append(ChatMessage.User("[note] No file is changed: what you wrote is only text. The request says to change the code. Check that your change is at the cause of " +
                             "the problem, then make it with edit or replace_symbol, and call test.", MessageKind.Note));
                         continue;
@@ -1449,6 +1451,15 @@ namespace NexaCoder.Core.Agent
             @"|\balready\s+(?:correct|ensure|handle|work|implement|behave|guarantee|prevent|do(?:es)?\b)\w*|\bnot\s+a\s+bug\b" +
             @"|(?:변경|수정|고칠|바꿀)[^.\n]{0,14}(?:필요[가는]?\s*없|것[은이도]?\s*없|않아도\s*(?:됩|돼|되))|이미[^.\n]{0,40}(?:되어\s*있|돼\s*있|하고\s*있|구현|처리됩|보장)",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+        /// <summary>"I have fixed ...", "수정했습니다": the answer says that a change was made.</summary>
+        internal static readonly Regex ClaimsChange = new(
+            @"\bI(?:'ve|\s+have)?\s+(?:(?:now|also|just|successfully)\s+)?" + Made + @"|\b(?:has|have)\s+(?:now\s+)?been\s+(?:successfully\s+)?" + Made + @"|^\W*" + Made +
+            @"|(?:수정|해결|변경|추가|구현|반영|적용|개선|교체|삭제|제거|작성)(?:을|를|이|가)?\s*(?:완료\s*)?(?:했|하였|되었|됐|해\s*(?:두었|뒀|놓았))(?:습니다|어요|음|다(?![가-힣]))" +
+            @"|(?:고쳤|바꿨|바꾸었|넣었)(?:습니다|어요|음|다(?![가-힣]))",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Multiline);
+
+        const string Made = @"(?:fixed|changed|updated|added|implemented|corrected|modified|resolved|replaced|removed|rewritten|rewrote|renamed)\b";
 
         static readonly Regex SentenceEnd = new(@"(?<=[.!。])\s+", RegexOptions.CultureInvariant);
 
