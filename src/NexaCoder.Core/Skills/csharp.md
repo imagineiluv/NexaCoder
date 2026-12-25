@@ -3,14 +3,14 @@ name: csharp
 description: C# code: threads, async, culture, files, changes that can fail half-way, LINQ, interfaces, .NET Framework 4.x
 ---
 
-## Threads (스레드, 쓰레드, 동시에, 경쟁 상태, 교착, lock, thread, threads, thread-safe, concurrent, race, deadlock)
+## Threads (스레드, 쓰레드, 멀티스레드, 멀티쓰레드, 동시에, 한꺼번에, 경쟁 상태, 교착, lock, thread, threads, thread-safe, concurrent, race, deadlock)
 - One private readonly object guards the fields that belong together. Every read and write of them is inside lock, also Count, lookups and enumeration.
 - Check and change in the same lock: two locked calls in a row are not safe together.
 - Return a copy (ToList()) of a collection, never the collection or a lazy query over it.
 - Raise events and call callbacks after the lock is released. Do not lock on this, a type or a string.
 - await is not allowed inside lock: use SemaphoreSlim(1, 1), WaitAsync, and Release in finally.
 
-## Async (비동기, 취소 토큰, 재시도, 다시 시도, 시간 초과, async, await, Task, CancellationToken, retry, timeout, cancellation)
+## Async (비동기, 멈춥, 멈추, 멈춰, 기다리는 동안, 취소 토큰, 재시도, 다시 시도, 시간 초과, async, await, Task, CancellationToken, retry, timeout, cancellation)
 - async all the way up: no .Result, .Wait() or GetAwaiter().GetResult(). async void only for event handlers.
 - Pass the CancellationToken to every call that takes one, Task.Delay too. A catch that retries or logs must let a cancellation through: catch (Exception ex) when (ex is not OperationCanceledException).
 - The last failure reaches the caller as it is: throw; and not throw ex;. No delay after the last attempt.
@@ -22,7 +22,7 @@ description: C# code: threads, async, culture, files, changes that can fail half
 - Check a line completely before it changes anything. Say which line is wrong, by its number in the file.
 - Use the line end the request names; WriteLine writes that of the PC.
 
-## Numbers, dates and culture (소수점, 언어 설정, 지역 설정, 문화권, 날짜 형식, 숫자 형식, 통화, 반올림, 환율, CSV, culture, locale, parse, format, rounding, invariant)
+## Numbers, dates and culture (소수점, 나라마다, 독일, 프랑스, 다른 언어, 언어 설정, 지역 설정, 문화권, 날짜 형식, 숫자 형식, 통화, 반올림, 환율, CSV, culture, locale, parse, format, rounding, invariant)
 - Text for files and other programs: format and parse with CultureInfo.InvariantCulture, on both sides. $"{x}" and x.ToString() use the PC's culture: write FormattableString.Invariant($"...") or x.ToString(format, CultureInfo.InvariantCulture). Text for people keeps the current culture.
 - decimal for money, never double. Math.Round rounds halves to the even digit: pass MidpointRounding.AwayFromZero for the usual rounding.
 - Compare names and keys with StringComparison.OrdinalIgnoreCase, not with ToLower().
@@ -38,7 +38,7 @@ description: C# code: threads, async, culture, files, changes that can fail half
 - Add up what belongs together before checking: the same item can be in several lines, and each of them alone would pass.
 - ArgumentException and its kinds for a wrong argument, InvalidOperationException for a call at the wrong time. Say the value in the message.
 
-## Collections and LINQ (집계, 묶어, 그룹, 이름순, 정렬, 순으로, 캐시, LINQ, GroupBy, OrderBy, Dictionary, sort, sorted, cache, distinct)
+## Collections and LINQ (집계, 묶어, 고객별, 상품별, 날짜별, 월별, 그룹, 이름순, 정렬, 순으로, 캐시, LINQ, GroupBy, OrderBy, Dictionary, sort, sorted, cache, distinct)
 - A query runs again each time it is enumerated: ToList() before returning it or using it twice.
 - Give equal items an order with ThenBy, and say how text is compared: OrderBy(x => x.Name, StringComparer.OrdinalIgnoreCase).
 - Max, Min, Average and First throw on an empty sequence.

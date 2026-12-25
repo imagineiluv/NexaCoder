@@ -84,6 +84,7 @@
     <Compile Include="Agent\ReadAgain.cs" />
     <Compile Include="Agent\Recipes.cs" />
     <Compile Include="Agent\SimilarExample.cs" />
+    <Compile Include="Agent\SkillDescription.cs" />
     <Compile Include="Agent\Skills.cs" />
     <Compile Include="Agent\ToolGist.cs" />
     <Compile Include="Agent\Trajectories.cs" />

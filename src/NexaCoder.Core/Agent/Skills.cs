@@ -40,6 +40,9 @@ namespace NexaCoder.Core.Agent
         /// <summary>The file it was read from; null for one that comes with NexaCoder.</summary>
         public string? Path { get; private init; }
 
+        /// <summary>Only its description says when it is for, as in a skill written for another agent.</summary>
+        public bool IsDescribed { get; private init; }
+
         /// <summary>Null when the text says nothing.</summary>
         /// <param name="name">Used when the text gives none.</param>
         public static Skill? Parse(string name, string text, string? path)
@@ -67,8 +70,9 @@ namespace NexaCoder.Core.Agent
             var projects = List(Value("projects"));
 
             // A skill written for another agent has only a name and a description.
-            if (words.Count == 0 && files.Count == 0 && projects.Count == 0 && sections.All(s => s.Words.Count == 0)) words = new[] { name };
-            return new Skill { Name = name, Description = Value("description"), Words = words, Files = files, Projects = projects, Intro = intro, Sections = sections, Path = path };
+            bool described = words.Count == 0 && files.Count == 0 && projects.Count == 0 && sections.All(s => s.Words.Count == 0);
+            if (described) words = new[] { name };
+            return new Skill { Name = name, Description = Value("description"), Words = words, Files = files, Projects = projects, Intro = intro, Sections = sections, Path = path, IsDescribed = described };
 
             string Value(string key) => values.TryGetValue(key, out var value) ? value : "";
         }
@@ -92,6 +96,8 @@ namespace NexaCoder.Core.Agent
         const int SmallWindowChars = 1500;
         const int MaxChars = 6000;
         const int MaxProjects = 200;
+        const int MaxDescribed = 2;
+        const int MaxFiles = 20000;
         const string Resource = "NexaCoder.Skills.";
 
         static readonly Lazy<IReadOnlyList<Skill>> Included = new(ReadIncluded);
@@ -166,12 +172,18 @@ namespace NexaCoder.Core.Agent
             if (!IsOn(config) || Wanted(request) is not { } text) return null;
             var skills = Active(Read(), config);
             var named = skills.Where(s => Hits(s.Words, text) > 0 || (s.Files.Count > 0 && NamesFile(s, text) && HasProject(s))).ToList();
+            named.AddRange(skills.Except(named).Where(s => s.IsDescribed).Select(s => (Skill: s, Score: SkillDescription.Score(s.Name, s.Description, text)))
+                .Where(s => s.Score >= SkillDescription.Enough).OrderByDescending(s => s.Score).Take(MaxDescribed).Select(s => s.Skill).ToList());
+            if (!named.Any(s => s.Projects.Count > 0) && OfNamedWindow(skills, text) is { } window) named.Add(window);
 
             // "WPF" says which of the two window kinds of a repository is meant. Without it and with both there, the first file tells.
             var others = skills.Except(named).Where(s => s.Sections.Any(p => Hits(p.Words, text) > 0)).ToList();
             var kinds = others.Where(s => s.Projects.Count > 0).ToList();
             if (kinds.Count > 0 && (named.Any(n => n.Projects.Count > 0) || (kinds = kinds.Where(HasProject).ToList()).Count > 1)) kinds.Clear();
-            return Note(named, kinds.Concat(others.Where(s => s.Projects.Count == 0)).ToList(), text, config, given);
+
+            // What fits best comes first, for the room may end: "고객별로 묶어서 합계를" is more about LINQ than about a total in a window.
+            var parts = kinds.Concat(others.Where(s => s.Projects.Count == 0)).OrderByDescending(s => s.Sections.Max(p => Hits(p.Words, text))).ToList();
+            return Note(named, parts, text, config, given);
         }
 
         /// <summary>The note under a file that the model opened or wrote, or null when there is none or the model has it already.</summary>
@@ -183,9 +195,28 @@ namespace NexaCoder.Core.Agent
             return skills.Count == 0 ? null : Note(skills, Array.Empty<Skill>(), text, config, given);
         }
 
-        /// <summary>The text to compare with, or null for a request that does not ask for a change.</summary>
+        /// <summary>
+        /// The text to compare with, or null for a request that does not ask for a change. One without any sign ("너비를 맞춰 주세요") is taken for
+        /// a change, as its tools are.
+        /// </summary>
         static string? Wanted(string request) =>
-            RuleClassifier.Classify(request) is { Found: true } route && route.Groups.Contains(ToolGroups.Edit) ? RuleClassifier.WithoutNegated(request) : null;
+            RuleClassifier.Classify(request).Groups.Contains(ToolGroups.Edit) ? RuleClassifier.WithoutNegated(request) : null;
+
+        /// <summary>"MainForm에 버튼을": the one kind of window that has files of that name here, MainForm.Designer.cs or MainForm.xaml.</summary>
+        Skill? OfNamedWindow(IEnumerable<Skill> skills, string text)
+        {
+            var kinds = skills.Where(s => s.Projects.Count > 0 && s.Files.Any(f => f.StartsWith("*.", StringComparison.Ordinal))).ToList();
+            var names = new HashSet<string>(Regex.Matches(text, @"(?<![A-Za-z0-9_./\\])[A-Z][A-Za-z0-9_]{3,}(?![A-Za-z0-9_/\\])", RegexOptions.CultureInvariant).Cast<Match>().Select(m => m.Value), StringComparer.OrdinalIgnoreCase);
+            if (kinds.Count == 0 || names.Count == 0) return null;
+            var found = new HashSet<Skill>();
+            foreach (var file in _walker.EnumerateFiles(_root).Take(MaxFiles).Select(Path.GetFileName))
+            {
+                int dot = file!.IndexOf('.');
+                if (dot > 0 && names.Contains(file.Substring(0, dot))) found.UnionWith(kinds.Where(k => k.Files.Any(f => Glob.IsMatch(f, file))));
+            }
+
+            return found.Count == 1 ? found.Single() : null;
+        }
 
         static IReadOnlyList<Skill> Active(IReadOnlyList<Skill> skills, NexaConfig config)
         {
