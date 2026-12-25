@@ -201,6 +201,9 @@ namespace NexaCoder.Core.Tools
         /// <summary>Code that was there before the request is a comment now.</summary>
         public const string ReviewCommentedOut = "review.commentedOut";
 
+        /// <summary>A test was switched off or deleted, or a warning hidden, without the request asking for it.</summary>
+        public const string ReviewWeakened = "review.weakened";
+
         /// <summary>The model went on working after the review instead of confirming.</summary>
         public const string ReviewContinued = "review.continued";
         public const string ContextPruned = "context.pruned";
