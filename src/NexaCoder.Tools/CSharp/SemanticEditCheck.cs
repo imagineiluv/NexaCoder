@@ -384,11 +384,12 @@ namespace NexaCoder.Tools.CSharp
                 .Where(m => m.CanBeReferencedByName).Select(m => m.Name).Distinct(StringComparer.Ordinal).ToList();
             var close = NameSimilarity.Closest(name!, members);
             var hint = close.Count > 0 ? "Did you mean " + string.Join(", ", close) + "?" : null;
+            var found = hint is null && receiver is INamedTypeSymbol owner ? FoundFromHere.Hint(model, d.Location.SourceSpan.Start, owner, name!, token) : null;
 
             // A similar name is often not the member that does what was meant: GetByCustomerId is like Get, but Unpaid(customerId) was
             // there. So for a type of this repository what it has is always said, once.
             var own = listed.Add(receiver.ToDisplayString()) ? OwnMembers(receiver, members) : new List<string>();
-            if (own.Count == 0) return hint;
+            if (own.Count == 0) return hint ?? found;
             var file = receiver.DeclaringSyntaxReferences[0].SyntaxTree.FilePath;
             var list = new StringBuilder($"{receiver.Name} ({Path.GetFileName(file)}) has: ");
             int shown = 0;
@@ -399,6 +400,7 @@ namespace NexaCoder.Tools.CSharp
             }
 
             list.Append(shown < own.Count ? "; ..." : ".");
+            if (found is not null) list.Append(' ').Append(found);
             return hint is null ? list.ToString() : hint + " " + list;
         }
 

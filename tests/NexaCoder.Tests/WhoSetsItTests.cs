@@ -41,4 +41,33 @@ namespace NexaCoder.Tests
             Assert.Equal(hint is null ? -1 : result.Output.IndexOf(hint, StringComparison.Ordinal), hint is null ? result.Output.IndexOf("Its value comes from", StringComparison.Ordinal) : result.Output.LastIndexOf(hint, StringComparison.Ordinal)); // once
         }
     }
+
+    /// <summary>
+    /// A cancelled order had to change the due date of its customer to the one of the oldest order left. An 8B model wrote customer.Orders, which is not there,
+    /// until its steps were used up. The class had _invoices.Unpaid(customerId) all the time.
+    /// </summary>
+    public class FoundFromHereTests
+    {
+        const string Project = "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net48</TargetFramework><LangVersion>9.0</LangVersion></PropertyGroup>{0}</Project>";
+        const string Data = "using System.Collections.Generic;\n\nnamespace Shop.Data\n{\n    public class Customer { public string Id { get; set; } = \"\"; }\n    public class Order { }\n    public class Invoice { }\n\n" +
+            "    public class Orders\n    {\n        public IEnumerable<Order> Of(string customerId) => new Order[0];\n        public bool Any(string customerId) => false;\n    }\n\n" +
+            "    public class Invoices\n    {\n        public List<Invoice> Unpaid(string customerId) => new();\n        public Invoice? ForOrder(string orderId) => null;\n        public void Drop(Customer customer) { }\n        List<Invoice> Old(Customer customer) => new();\n    }\n}\n";
+        const string Refunds = "using Shop.Data;\n\nnamespace Shop\n{\n    class Refunds\n    {\n        readonly Invoices _invoices = new();\n\n        void Cancel(Customer customer)\n        {\n            // here\n        }\n    }\n}\n";
+        const string Here = " What can be called here with a Customer: _invoices.Unpaid(string customerId) -> List<Invoice>.";
+
+        [Theory]
+        [InlineData("_ = customer.Orders;", "Customer (Data.cs) has: string Id." + Here + " Orders of a Customer come from Orders.Of(string customerId) -> IEnumerable<Order>, which this code does not have yet.")]
+        [InlineData("_ = customer.Payments;", "Customer (Data.cs) has: string Id." + Here)]
+        [InlineData("_ = customer.Idd;", "Did you mean Id? Customer (Data.cs) has: string Id.")] // a slip: nothing else is meant
+        [InlineData("_ = _invoices.Total;", "Invoices (Data.cs) has: List<Invoice> Unpaid(string customerId); Invoice? ForOrder(string orderId); void Drop(Customer customer).")]
+        public async Task A_member_that_is_not_there_comes_with_what_gives_it(string code, string hint)
+        {
+            using var repo = new TempRepo();
+            repo.Write("Data/Data.csproj", string.Format(Project, ""));
+            repo.Write("Data/Data.cs", Data);
+            repo.Write("Shop/Shop.csproj", string.Format(Project, "<ItemGroup><ProjectReference Include=\"..\\Data\\Data.csproj\" /></ItemGroup>"));
+            var result = await new WriteTool(new SemanticEditCheck(new SemanticWorkspace())).Run(repo.Context(), new { path = "Shop/Refunds.cs", content = Refunds.Replace("// here", code) });
+            Assert.EndsWith("\n    " + hint, result.Output.Split(new[] { "\n\n[" }, System.StringSplitOptions.None)[0].TrimEnd());
+        }
+    }
 }
