@@ -84,6 +84,8 @@ namespace NexaCoder.Tests
             Assert.StartsWith("[review]", review);
             Assert.Contains("This was found in them and has to be put right:\nThe request speaks of \"큰따옴표\", and no string or character in src/OrderCsv.cs has a double quote", review);
             Assert.Contains("\nsrc/OrderCsv.cs: the format \"F2\" changes the number", review);
+            Assert.EndsWith("Make the changes for it now with edit or replace_symbol, then build and test. Leave a point as it is only when the request itself wants it so, and say why.", review);
+            Assert.DoesNotContain("reply with only: OK", review); // offered when nothing was found
             Assert.Equal((1, 1), (context.Stats[AgentStats.ReviewNoCharacter], context.Stats[AgentStats.ReviewRounding]));
         }
     }
