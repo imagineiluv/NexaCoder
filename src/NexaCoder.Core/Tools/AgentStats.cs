@@ -131,6 +131,9 @@ namespace NexaCoder.Core.Tools
         /// <summary>The request says to change code, and the answer only showed the change; the model was told to make it.</summary>
         public const string NudgeNotMade = "nudge.notMade";
 
+        /// <summary>The request says to change code, and the answer says that nothing has to be changed; the model was told to look at the case again.</summary>
+        public const string NudgeNothingWrong = "nudge.nothingWrong";
+
         /// <summary>The model finished with tests that it wrote or changed and never ran; it was told to run them.</summary>
         public const string NudgeTestsNotRun = "nudge.testsNotRun";
 

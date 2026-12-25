@@ -477,7 +477,7 @@ namespace NexaCoder.Core.Agent
             var worked = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             bool hasLooked = false; // a tool showed something; a summary may have taken its result out of the conversation since
             bool ranTests = false; // in this loop: agent.pipeline says itself what still fails
-            bool notRunSaid = false, failSaid = false, notMadeSaid = false, acted = false; // acted: a command or another tool ran that may have changed files itself
+            bool notRunSaid = false, failSaid = false, notMadeSaid = false, nothingWrongSaid = false, acted = false; // acted: a command or another tool ran that may have changed files itself
             var again = new ReadAgain(Session.History, _context, toldToChange);
             var worse = Config.Agent.RevertWorseEdits && Session.Mode == AgentMode.Build ? new WorseEdits(_context) : null;
             int blockedRepeats = 0;
@@ -760,6 +760,21 @@ namespace NexaCoder.Core.Agent
                         observer.OnNotice("The model described the change without making it; asking it to make it.");
                         Append(ChatMessage.User("[note] No file is changed: what you wrote is only text. The request says to change the code. Check that your change is at the cause of " +
                             "the problem, then make it with edit or replace_symbol, and call test.", MessageKind.Note));
+                        continue;
+                    }
+
+                    if (!empty && !cutOff && toldToChange && !nothingWrongSaid && !notMadeSaid && ModelProfile.For(Config) == ModelProfile.Small && !Changed() && !acted && tools.Any(t => EditVote.EditTools.Contains(t.Name)) &&
+                        NothingWrong.IsMatch(response.Content) && !response.Content.TrimEnd().EndsWith("?", StringComparison.Ordinal))
+                    {
+                        // Told that the stock is reduced after a payment that failed, an 8B model read the code, and answered that it ensures the opposite.
+                        nothingWrongSaid = true;
+                        Stats.Count(AgentStats.NudgeNothingWrong);
+                        requireTool = true;
+                        Append(reply);
+                        observer.OnNotice("The model answered that nothing has to be changed; asking it to look at the case of the request again.");
+                        Append(ChatMessage.User("[note] No file is changed, so nothing is different for the user. The request says that something is wrong or missing: take that as a fact, the user has seen it. " +
+                            "Go through the code step by step with the case the request describes, and find the step that leads to it. Then change the code with edit or replace_symbol, and call test. " +
+                            "If you still find nothing, write a test that does exactly what the request describes, and run it.", MessageKind.Note));
                         continue;
                     }
 
@@ -1364,6 +1379,14 @@ namespace NexaCoder.Core.Agent
         const string ContinueNote =
             "You said what you would do next but made no tool call, so nothing ran. If there is more to do, make that tool call now. " +
             "If the request is done, give your final answer without a tool call.";
+
+        /// <summary>"No changes are needed", "이미 처리되어 있습니다": the answer to a request for a change that says there is nothing to do.</summary>
+        internal static readonly Regex NothingWrong = new(
+            @"\bno\s+(?:\w+\s+){0,2}(?:change|fix|modification|correction|action)(?:s|es)?\s+(?:\w+\s+){0,4}(?:needed|required|necessary)\b" +
+            @"|\b(?:(?:do|does|is|are|did)(?:n't| not)|no)\s+(?:need|require)\w*\s+(?:\w+\s+){0,3}(?:chang|fix|modif)\w*" +
+            @"|\balready\s+(?:correct|ensure|handle|work|implement|behave|guarantee|prevent|do(?:es)?\b)\w*|\bnot\s+a\s+bug\b" +
+            @"|(?:변경|수정|고칠|바꿀)[^.\n]{0,14}(?:필요[가는]?\s*없|것[은이도]?\s*없|않아도\s*(?:됩|돼|되))|이미[^.\n]{0,40}(?:되어\s*있|돼\s*있|하고\s*있|구현|처리됩|보장)",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
         static readonly Regex SentenceEnd = new(@"(?<=[.!。])\s+", RegexOptions.CultureInvariant);
 
