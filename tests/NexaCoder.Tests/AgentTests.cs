@@ -843,6 +843,43 @@ namespace NexaCoder.Tests
         }
 
         [Theory]
+        [InlineData("The current implementation already ensures that no stock is deducted. Therefore, no changes are needed.", true)]
+        [InlineData("No further code changes are required.", true)]
+        [InlineData("The code does not need to be changed.", true)]
+        [InlineData("This is not a bug.", true)]
+        [InlineData("코드를 확인했습니다. 수정할 필요가 없습니다.", true)]
+        [InlineData("이미 그렇게 처리되어 있습니다.", true)]
+        [InlineData("변경할 것은 없습니다.", true)]
+        [InlineData("I changed the method; the test passes.", false)]
+        [InlineData("Order.Pay has to be changed, for the check is missing.", false)]
+        [InlineData("재고를 먼저 확인하도록 수정했습니다.", false)]
+        public void An_answer_that_says_nothing_is_wrong(string answer, bool expected) => Assert.Equal(expected, CodingAgent.NothingWrong.IsMatch(answer));
+
+        [Theory]
+        [InlineData("Fix the bug in Shelf.", "qwen3-8b", true)]
+        [InlineData("Fix the bug in Shelf.", "big-model-400b", false)]
+        [InlineData("What is the bug in Shelf?", "qwen3-8b", false)]
+        public async Task A_small_model_that_finds_nothing_wrong_looks_once_more(string request, string model, bool asked)
+        {
+            using var repo = new TempRepo();
+            repo.Write("Shelf.cs", Shelf);
+            var config = new NexaConfig();
+            config.Agent.SelfReview = false;
+            config.Llm.Model = model;
+            var llm = new ScriptedLlm().ThenCall("read", new { path = "Shelf.cs" }).ThenAnswer("Shelf already does that. No changes are needed.");
+            if (asked) llm.ThenCall("read", new { path = "Shelf.cs", offset = 2 }).ThenAnswer("It is right: no changes are needed.");
+            var agent = CreateAgent(repo, llm, config);
+            var result = await agent.RunAsync(request, NullAgentObserver.Instance, CancellationToken.None);
+
+            Assert.Equal(AgentStopReason.Completed, result.Reason); // the second time it is believed
+            Assert.Equal(asked ? 4 : 2, llm.Requests.Count);
+            Assert.Equal(asked ? 1 : 0, agent.Context.Stats[AgentStats.NudgeNothingWrong]);
+            if (!asked) return;
+            Assert.True(llm.Requests[2].RequireTool);
+            Assert.Contains("take that as a fact", llm.Requests[2].Messages.Last().Content);
+        }
+
+        [Theory]
         [InlineData("Fix the bug in Shelf.", "The fix:\n```csharp\nreturn b == a;\n```\nThis solves it.", true)]
         [InlineData("Fix the bug in Shelf.", "The code is right as it is; no change is needed.", false)]
         [InlineData("Fix the bug in Shelf.", "This would do:\n```csharp\nreturn b == a;\n```\nShould null be equal to null?", false)]

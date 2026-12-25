@@ -845,6 +845,7 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `calls.repeatBlocked` | 같은 호출 반복을 막음 |
 | `nudge.todos`, `nudge.announced` | 할 일이 남았거나 말만 하고 멈춰서 계속하라고 함 |
 | `nudge.notMade` | 고치라고 한 요청인데 고칠 코드를 답에 적기만 해서, 실제로 고치라고 함 |
+| `nudge.nothingWrong` | 고치라고 한 요청인데 아무것도 바꾸지 않고 "고칠 것이 없다"고 답해서, 요청에 적힌 경우를 따라가며 다시 찾으라고 함 (작은 모델만, 요청마다 한 번) |
 | `nudge.testsNotRun` | 쓰거나 고친 테스트를 한 번도 돌리지 않고 끝내려고 해서 돌리라고 함 |
 | `nudge.testsAgain` | 테스트가 실패해서 고친 뒤 다시 돌리지 않고 끝내려고 해서 돌리라고 함 |
 | `nudge.testsFail` | 테스트가 실패한 채로 끝내려고 해서, 고치거나 전부터 실패하던 것인지 밝히라고 함 |
