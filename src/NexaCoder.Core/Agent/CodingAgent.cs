@@ -688,7 +688,7 @@ namespace NexaCoder.Core.Agent
                             observer.OnNotice("The model wrote the same sentences again and again; stopped it and asked it to decide.");
                             Append(ChatMessage.User("[note] You wrote the same sentences again and again, so your reply was stopped. Do not go through it once more: act on the conclusion you came to. " +
                                 "If something has to be changed, change it with the next tool call. If not, give your answer in a few sentences." +
-                                (testFails && next?.Failure() is { } hint ? "\n" + hint : ""), MessageKind.Note));
+                                (testFails && next?.Failure() is { } hint ? "\n" + hint : Session.Mode == AgentMode.Build && again.Done is { } done ? "\n" + done : ""), MessageKind.Note));
                             continue;
                         }
 
@@ -1113,6 +1113,10 @@ namespace NexaCoder.Core.Agent
                     {
                         result = result with { Output = result.Output + "\n\n[note] " + circles };
                         if (again.Unchecked && _tools.Find("test") is not null) forceTool = "test";
+                    }
+                    else if (called is { IsReadOnly: true } && !OutcomeTools.Contains(toolName) && toolName != "todo_write" && again.Looked() is { } enough)
+                    {
+                        result = result with { Output = result.Output + "\n\n[note] " + enough };
                     }
                     if (!result.IsError && toolName is "read" or "edit" or "write" && PathArgument(call) is { } opened && ChangeRequest(input) is { } forFile && Skills?.ForFile(opened, forFile, Config, Given) is { } guide)
                     {

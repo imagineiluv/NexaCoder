@@ -21,6 +21,9 @@ namespace NexaCoder.Core.Agent
 
         const int MaxNames = 4;
 
+        /// <summary>So many looks at the repository after a change that passed its tests: the model does not see that it is done.</summary>
+        const int LooksAfterCheck = 5;
+
         /// <summary>So many notes without a change after them: the model goes on in circles although it was told.</summary>
         const int Ignored = 3;
 
@@ -35,6 +38,7 @@ namespace NexaCoder.Core.Agent
         int _version;
         int _checked = -1;
         int _notes;
+        int _looks;
 
         /// <param name="history">The conversation up to and with the request.</param>
         /// <param name="change">The request says to change code. Else nothing pushes the model to do so.</param>
@@ -58,6 +62,31 @@ namespace NexaCoder.Core.Agent
             _notes++;
             return $"You have read this part of {read.Path} {times} times now, and nothing was changed in between: it is the same as before. " +
                    (ChangeNow ? $"Now you can only change code: send the change {Place} with edit or replace_symbol. Build and test will show what is wrong with it." : Next());
+        }
+
+        /// <summary>
+        /// What this request changed, and that its tests pass; null when it changed nothing, or they did not run or do not pass on the code as it is now. An 8B model fixed a
+        /// bug in its second edit, saw the tests pass, and read eleven files after that; told to make the change at the most likely place, it began to change right code.
+        /// </summary>
+        public string? Done
+        {
+            get
+            {
+                if (!_change || _context.Verification.Verified(_context.Backups) != "test") return null;
+                var files = _context.Backups.Changes.Where(c => c.Turn == _context.Backups.CurrentTurn).Select(c => _context.Display(c.Target)).Distinct().ToList();
+                if (files.Count == 0) return null;
+                return $"You changed {string.Join(", ", files.Take(MaxNames))}{(files.Count > MaxNames ? ", ..." : "")} for this request, and the tests passed on the code as it is now. " +
+                       "If something the request asks for is still missing, make that change now. If nothing is, give your answer: what you did, in a few sentences.";
+            }
+        }
+
+        /// <summary>A tool looked at the repository. What to add to its result, or null.</summary>
+        public string? Looked()
+        {
+            Follow();
+            if (++_looks % LooksAfterCheck != 0 || Done is not { } done) return null;
+            _context.Stats.Count(AgentStats.ReadAfterCheck);
+            return done;
         }
 
         /// <summary>
@@ -85,6 +114,7 @@ namespace NexaCoder.Core.Agent
         /// <param name="check">A build or a test; anything else may have changed files in a way NexaCoder does not see.</param>
         public void Ran(bool check)
         {
+            _looks = 0;
             if (check) _checked = _context.Backups.Version;
             else
             {
@@ -98,15 +128,19 @@ namespace NexaCoder.Core.Agent
 
         bool Changed => _context.Backups.Changes.Any(c => c.Turn == _context.Backups.CurrentTurn);
 
+        /// <summary>After a change everything may be read again.</summary>
+        void Follow()
+        {
+            if (_version == _context.Backups.Version) return;
+            _version = _context.Backups.Version;
+            _times.Clear();
+            _notes = 0;
+            _looks = 0;
+        }
+
         int Count(string what)
         {
-            if (_version != _context.Backups.Version)
-            {
-                _version = _context.Backups.Version;
-                _times.Clear();
-                _notes = 0;
-            }
-
+            Follow();
             _times.TryGetValue(what, out int times);
             return _times[what] = times + 1;
         }
@@ -116,6 +150,7 @@ namespace NexaCoder.Core.Agent
 
         string Next()
         {
+            if (Done is { } done) return done;
             if (Unchecked) return "Your change is not checked yet: call test now, it builds too.";
             var closed = _change && TestsFail && new NextStep(_context).LineToCorrect() is not null ? new List<string>() : Closed;
             return (closed.Count == 0 ? "" : $"Close to the request and not read yet: {string.Join(", ", closed)}. Read the one that fits best, or ") +
