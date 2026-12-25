@@ -161,6 +161,26 @@ namespace NexaCoder.Tools.CSharp
         public Task<string?> RaisedNamesAsync(ToolContext context, IReadOnlyList<ChangedFile> files, CancellationToken cancellationToken) =>
             InAsync(context, files, (file, before) => RaisedNameAsync(context.Root, context.Walker, file, before, cancellationToken));
 
+        /// <summary>For the review: a class that the request tells to take something out of, and that the changed code never does it for (see TakenOut). Never throws.</summary>
+        public async Task<string?> NotTakenOutAsync(ToolContext context, string request, IReadOnlyList<ChangedFile> files, CancellationToken cancellationToken)
+        {
+            var found = new List<string>();
+            foreach (var (type, words) in TakenOut.Names(request))
+            {
+                string? missing = null;
+                foreach (var file in files.Where(f => f.Exists && SyntaxChecker.IsCSharp(f.Target) && context.IsInsideRoot(f.Target) && !CodingAgent.IsTestFile(context.Display(f.Target))))
+                {
+                    var said = await AskAsync(context.Root, context.Walker, file.Target, (model, token) => TakenOut.Look(model, type, context.Display, token), cancellationToken).ConfigureAwait(false);
+                    if (said is null || missing is { Length: 0 }) continue;
+                    if (said.Length == 0 || missing is null || said.Length > missing.Length) missing = said;
+                }
+
+                if (missing is { Length: > 0 }) found.Add($"The request says \"{words}\", and the changed code takes nothing out of {type}. {missing}");
+            }
+
+            return found.Count == 0 ? null : string.Join("\n", found);
+        }
+
         /// <summary>For the review: keys that changed code tells apart, and that are one where they are looked up (see KeyComparer). Never throws.</summary>
         public Task<string?> OtherComparerAsync(ToolContext context, IReadOnlyList<ChangedFile> files, CancellationToken cancellationToken) =>
             InAsync(context, files, (file, before) => AskAsync(context.Root, context.Walker, file, (model, token) => KeyComparer.Find(model, before, token), cancellationToken));
