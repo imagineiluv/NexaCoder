@@ -154,13 +154,7 @@ public class C
             repo.Write("tests/LedgerTests.cs", "public class LedgerTests\n{\n    void Sets(Customer c) { c.Open = 1; }\n    void OnLevel(LevelChanged changed) { }\n}\n");
             var context = repo.Context();
             var read = new ReadTool(new SymbolIndex());
-            async Task<string> Connected(string path, int? offset = null)
-            {
-                await read.Run(context, new { path }); // a second read shows only the lines asked for
-                var output = (await read.Run(context, new { path, offset })).Output;
-                int at = output.IndexOf("[connected code", StringComparison.Ordinal);
-                return at < 0 ? "" : output.Substring(output.IndexOf('\n', at) + 1);
-            }
+            Task<string> Connected(string path, int? offset = null) => ConnectedAsync(read, context, path, offset);
 
             Assert.Equal("", await Connected("src/Customer.cs"));
             context.Config.Agent.ConnectedCode = "on";
@@ -176,6 +170,31 @@ public class C
             context.Config.Agent.ConnectedCode = "auto";
             context.Config.Llm.Model = "qwen3-8b";
             Assert.NotEqual("", await Connected("src/Customer.cs"));
+        }
+
+        static async Task<string> ConnectedAsync(ReadTool read, ToolContext context, string path, int? offset = null)
+        {
+            await read.Run(context, new { path }); // a second read shows only the lines asked for
+            var output = (await read.Run(context, new { path, offset })).Output;
+            int at = output.IndexOf("[connected code", StringComparison.Ordinal);
+            return at < 0 ? "" : output.Substring(output.IndexOf('\n', at) + 1);
+        }
+
+        /// <summary>For new Order(new Customer("Kim")) a model was told 68 times that the customer goes to two methods of a service, which nothing there calls.</summary>
+        [Fact]
+        public async Task An_object_goes_to_the_method_that_is_called_with_it()
+        {
+            using var repo = new TempRepo();
+            repo.Write("src/Order.cs", "public class Order\n{\n    public Order(Customer customer) { }\n    public void Add(Line line) { }\n}\npublic class Customer { }\npublic class Line { }\npublic class Placed { }\n");
+            repo.Write("src/Service.cs", "public class Service\n{\n    public void Promote(Customer customer) { }\n    public void Check(Line line) { }\n    public void OnPlaced(Placed placed) { }\n}\n");
+            repo.Write("src/Maker.cs", "public class Maker\n{\n    void Make(Bus bus)\n    {\n        var order = new Order(new Customer());\n        order.Add(new Line());\n        bus?.Publish(new Placed());\n    }\n}\n");
+            var context = repo.Context();
+            context.Config.Agent.ConnectedCode = "on";
+            var read = new ReadTool(new SymbolIndex());
+
+            Assert.Equal("- Line, sent here, goes to Order.Add (src/Order.cs:4)\n- Placed, sent here, goes to Service.OnPlaced (src/Service.cs:5)", await ConnectedAsync(read, context, "src/Maker.cs"));
+            Assert.Equal("- OnPlaced gets its Placed from Maker.Make (src/Maker.cs:7)", await ConnectedAsync(read, context, "src/Service.cs"));
+            Assert.Equal("- Add gets its Line from Maker.Make (src/Maker.cs:6)", await ConnectedAsync(read, context, "src/Order.cs"));
         }
 
         const string Stock = "using System;\nusing System.Collections.Generic;\n\nnamespace Shop\n{\n    public sealed class Inventory\n    {\n        readonly Dictionary<string, int> _stock = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);\n\n" +
