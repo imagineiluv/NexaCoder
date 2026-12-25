@@ -77,6 +77,9 @@ namespace NexaCoder.Core.Tools
         /// <summary>A request makes a type independent of the language of the PC, and lines of it are left out.</summary>
         public const string EditCultureLeft = "edit.cultureLeft";
 
+        /// <summary>A change of a file that was not read was refused, and the refusal showed the file.</summary>
+        public const string EditShownFirst = "edit.shownFirst";
+
         /// <summary>An edit made no new compile error, and those of an earlier edit are still in the file.</summary>
         public const string EditStillErrors = "edit.stillErrors";
 

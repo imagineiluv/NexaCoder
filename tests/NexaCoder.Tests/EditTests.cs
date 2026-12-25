@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using NexaCoder.Core.Agent;
 using NexaCoder.Core.Config;
 using NexaCoder.Core.Permissions;
+using NexaCoder.Core.Tools;
 using NexaCoder.Tools;
 using NexaCoder.Tools.CSharp;
 using NexaCoder.Tools.Editing;
@@ -383,13 +384,28 @@ namespace NexaCoder.Tests
 
             var blocked = await edit.Run(ctx, new { path = "a.txt", old_string = "hello", new_string = "bye" });
             Assert.True(blocked.IsError);
-            Assert.Contains("Read a.txt before modifying it", blocked.Output);
+            Assert.StartsWith("ERROR: Nothing was changed: you did not read a.txt. This is what it has now, you need not read it:\na.txt (lines 1-1 of 1)\n    1| hello\n", blocked.Output);
+            Assert.Equal("hello\n", repo.Read("a.txt"));
+            Assert.Equal(1, ctx.Stats[AgentStats.EditShownFirst]);
 
-            await new ReadTool().Run(ctx, new { path = "a.txt" });
+            // The file was shown, so the same call goes through now; and a change from outside is shown too.
+            Assert.False((await edit.Run(ctx, new { path = "a.txt", old_string = "hello", new_string = "hello" + "!" })).IsError);
             File.WriteAllText(repo.Path_("a.txt"), "hello world\n");
             File.SetLastWriteTimeUtc(repo.Path_("a.txt"), DateTime.UtcNow.AddMinutes(1));
             var stale = await edit.Run(ctx, new { path = "a.txt", old_string = "hello", new_string = "bye" });
-            Assert.Contains("changed on disk", stale.Output);
+            Assert.Contains("a.txt is not as you read it, it changed on disk since then. This is what it has now, you need not read it:\na.txt (lines 1-1 of 1)\n    1| hello world\n", stale.Output);
+        }
+
+        [Fact]
+        public async Task Of_a_long_file_only_the_declaration_to_replace_is_shown()
+        {
+            using var repo = new TempRepo();
+            repo.Write("Long.cs", "class Long\n{\n    int A() => 1;\n" + string.Concat(Enumerable.Range(0, 300).Select(i => $"    int M{i}() => {i};\n")) + "}\n");
+            var replaced = await new ReplaceSymbolTool().Run(repo.Context(), new { path = "Long.cs", symbol = "A", new_code = "int A() => 2;" });
+            Assert.True(replaced.IsError);
+            Assert.Contains("Long.cs (lines 3-3 of 304)\n    3|     int A() => 1;\nCompare your code with it.", replaced.Output);
+            Assert.DoesNotContain("M0", replaced.Output);
+            Assert.EndsWith("Read Long.cs before modifying it.", (await new EditTool().Run(repo.Context(), new { path = "Long.cs", old_string = "int A() => 1;", new_string = "int A() => 2;" })).Output);
         }
 
         [Fact]
