@@ -72,6 +72,7 @@
     <Compile Include="AgentTests.cs" />
     <Compile Include="AutoCheckTests.cs" />
     <Compile Include="ProjectItemsTests.cs" />
+    <Compile Include="AskedLookTests.cs" />
     <Compile Include="AskedOrderTests.cs" />
     <Compile Include="BoundariesTests.cs" />
     <Compile Include="CodeLimitsTests.cs" />

@@ -334,6 +334,9 @@ namespace NexaCoder.Core.Tools
         /// <summary>The request asks for tests at the limits, and the code has some that no changed test uses.</summary>
         public const string ReviewLimits = "review.limits";
 
+        /// <summary>The request says how something has to look in a window, and nothing about the look of anything was changed.</summary>
+        public const string ReviewNoLook = "review.noLook";
+
         /// <summary>The request asks for an order, and no changed code sorts.</summary>
         public const string ReviewNoOrder = "review.noOrder";
 
