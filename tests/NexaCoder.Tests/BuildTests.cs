@@ -484,6 +484,30 @@ Actual:   (No exception was thrown)</Message>
 
     public class RunCommandToolTests
     {
+        const string Classic = "<Project ToolsVersion=\"15.0\" xmlns=\"http://schemas.microsoft.com/developer/msbuild/2003\"><ItemGroup>{0}</ItemGroup></Project>";
+        const string Xaml = "<ApplicationDefinition Include=\"App.xaml\" />";
+        const string CodeIsRight = "The errors about InitializeComponent and Main come from this command, not from the code: dotnet does not compile the XAML of src/Desk.csproj. Do not change the code for them.";
+
+        [Theory]
+        [InlineData("echo error CS5001: no Main& exit /b 1 & dotnet build", Xaml, "projects. " + CodeIsRight + " Call the build tool instead")]
+        [InlineData("echo CS0103: InitializeComponent& exit /b 1 & dotnet test Desk.sln", Xaml, CodeIsRight + " Call the test tool instead")]
+        [InlineData("echo error CS0246: Foo& exit /b 1 & dotnet build", Xaml, "[note] This repository has classic projects. Call the build tool instead")]
+        [InlineData("echo error CS5001: no Main& exit /b 1 & dotnet build", "", "[note] This repository has classic projects. Call the build tool instead")]
+        [InlineData("echo not found& exit /b 1 & \"C:\\VS\\MSBuild.exe\" Desk.sln", Xaml, "[note] This repository has classic projects. Call the build tool instead")]
+        [InlineData("echo error CS5001: no Main& exit /b 0 & dotnet build", Xaml, null)] // did what it had to
+        [InlineData("echo error CS5001: no Main& exit /b 1 & dotnet --info", Xaml, null)]
+        [InlineData("echo error CS5001: no Main& exit /b 1 & dotnet build", null, null)] // dotnet is the right one
+        public async Task A_failed_build_by_command_points_to_the_build_tool(string command, string? items, string? note)
+        {
+            using var repo = new TempRepo();
+            repo.Write("src/Desk.csproj", items is null ? "<Project Sdk=\"Microsoft.NET.Sdk\"><ItemGroup><Page Include=\"A.xaml\" /></ItemGroup></Project>" : string.Format(Classic, items));
+            var context = repo.Context();
+            var result = await new RunCommandTool().Run(context, new { command });
+            if (note is null) Assert.DoesNotContain("[note]", result.Output);
+            else Assert.Contains(note, result.Output);
+            Assert.Equal(note is null ? 0 : 1, context.Stats["command.build"]);
+        }
+
         [Fact]
         public async Task Runs_an_approved_command_in_the_repository()
         {
