@@ -53,6 +53,7 @@ namespace NexaCoder.Tools
             }
 
             if (!File.Exists(full)) return ToolResult.Error($"{display} does not exist. Use write to create it.{ToolHelpers.SuggestSimilar(full, context)}");
+            if (oldText == newText && await SentTwice.ReplaceAsync(context, full, newText, _semantic, cancellationToken) is { } replaced) return replaced;
             if (oldText == newText) return await FileWriter.UnchangedAsync(context, "old_string and new_string are identical", full, _semantic, cancellationToken, oldText);
             if (context.Tracker.CheckBeforeWrite(full, display) is { } stale) return await Unread.RefuseAsync(context, full, stale, cancellationToken);
 

@@ -80,6 +80,9 @@ namespace NexaCoder.Core.Tools
         /// <summary>A request makes a type independent of the language of the PC, and lines of it are left out.</summary>
         public const string EditCultureLeft = "edit.cultureLeft";
 
+        /// <summary>old_string and new_string were the same whole member, the one in the file was another that did not compile, and it was replaced.</summary>
+        public const string EditSentTwice = "edit.sentTwice";
+
         /// <summary>A compile error is in a member that this request added, that nothing uses and that the request does not speak of.</summary>
         public const string EditUnasked = "edit.unasked";
 

@@ -135,6 +135,15 @@ namespace NexaCoder.Tools.Editing
             return (CSharpStructure.Collect(held).Where(s => s.Container == Holder).ToList(), null);
         }
 
+        /// <summary>The member that the code is, all of it, when it is one member of a type and not a type itself.</summary>
+        public static CodeSymbol? Single(string code)
+        {
+            var held = CSharpStructure.Parse($"class {Holder}\n{{\n{code}\n}}");
+            if (held.GetDiagnostics().Any(d => d.Severity == DiagnosticSeverity.Error)) return null;
+            var members = CSharpStructure.Collect(held).Where(s => s.Container == Holder).ToList();
+            return members.Count == 1 && !members[0].IsType ? members[0] : null;
+        }
+
         static CodeSymbol? Counterpart(CodeSymbol given, CodeSymbol target, IReadOnlyList<CodeSymbol> file) =>
             file.FirstOrDefault(s => s.Container == target.Container && s.Node != target.Node && Key(s) == Key(given));
 
