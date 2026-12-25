@@ -13,7 +13,7 @@ namespace NexaCoder.Core.Llm
     /// by the next argument, or by the end of the arguments, ends the string. What can be read in more than one way is refused,
     /// because the result is written to a file: an escape inside such a text ("\n" may be the code's or JSON's), a text that
     /// stays open, or one that seems to end where another argument begins. A text with only one of its two quotes escaped is
-    /// read when there is no other quote on its line.
+    /// read when there is no other quote on its line, and so is one of quotes only, as the code writes it: "\"".
     /// </summary>
     sealed class UnescapedQuotes
     {
@@ -136,7 +136,19 @@ namespace NexaCoder.Core.Llm
                         continue;
                     }
 
-                    bool character = At(_i - 1, '\'') && At(_i + length, '\'') && _json[_i + 1] != '"'; // '\n', which has to be '\\n'
+                    bool character = At(_i - 1, '\'') && At(_i + length, '\''); // '\n', which has to be '\\n'
+                    if (character && _json[_i + 1] == '"')
+                    {
+                        character = false;
+                        if (literal == Literal.None)
+                        {
+                            // c == '"': the quote is a character of the code and opens no text.
+                            _out.Append(_json, _i, length);
+                            _i += length - 1;
+                            continue;
+                        }
+                    }
+
                     if (literal == Literal.Open && _json[_i + 1] == '"' && !verbatim && LastOfLine(_i + length, escapedToo: false))
                     {
                         // $"No {name}\"; - it was opened without a backslash and closed with one.
@@ -181,6 +193,19 @@ namespace NexaCoder.Core.Llm
                     {
                         return false;
                     }
+                    else if (At(_i - 1, '\'') && At(_i + 1, '\''))
+                    {
+                        _repaired = true; // c == '"'
+                        _out.Append("\\\"");
+                    }
+                    else if (OnlyQuotes(_i) is { } end)
+                    {
+                        // Contains("\""): written as in the code. Two texts cannot stand side by side in C#, so the quotes inside belong to one.
+                        _repaired = true;
+                        _out.Append("\\\"");
+                        for (_i++; _i < end; _i += 2) _out.Append(@"\\\""");
+                        _out.Append("\\\"");
+                    }
                     else
                     {
                         literal = Literal.Open;
@@ -201,6 +226,18 @@ namespace NexaCoder.Core.Llm
             }
 
             return false;
+        }
+
+        /// <summary>
+        /// Where the text of code that starts at <paramref name="i"/> ends, when it holds nothing but quotes, as the code writes them: "\"" or "\"\"".
+        /// Null when it is another text, or when its last quote may be the end of the argument.
+        /// </summary>
+        int? OnlyQuotes(int i)
+        {
+            if (At(i - 1, '@') || (At(i - 1, '$') && At(i - 2, '@'))) return null; // @"\"" has a backslash in it
+            int end = i + 1;
+            while (At(end, '\\') && At(end + 1, '"')) end += 2;
+            return end > i + 1 && At(end, '"') && !Ends(end + 1, _open.Count - 1, anyName: true) ? end : null;
         }
 
         /// <summary>

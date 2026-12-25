@@ -58,6 +58,12 @@ namespace NexaCoder.Tests
         [InlineData("edit", @"{""path"":""a.cs"",""old_string"":""a.Text = $""합계 {n}원\"";"",""new_string"":""y""}", "old_string", "a.Text = $\"합계 {n}원\";")]
         [InlineData("edit", @"{""path"":""a.cs"",""old_string"":""x"",""new_string"":""a.Text = \""읽는 중"";\nb();""}", "new_string", "a.Text = \"읽는 중\";\nb();")]
         [InlineData("edit", @"{""path"":""a.cs"",""old_string"":""x"",""new_string"":""F($""a {n}\"", \""b\"");\nb();""}", "new_string", "F($\"a {n}\", \"b\");\nb();")]
+        // A text that holds a quote, as CSV code has it: a call with one was sent 23 times and refused each time.
+        [InlineData("edit", @"{""path"":""a.cs"",""old_string"":""x"",""new_string"":""if (v.Contains(\"",\"") || v.Contains(""\""""))\n    F($""{a},{b}"");""}", "new_string", "if (v.Contains(\",\") || v.Contains(\"\\\"\"))\n    F($\"{a},{b}\");")]
+        [InlineData("edit", @"{""path"":""a.cs"",""old_string"":""x"",""new_string"":""v = v.Replace(""\"""", ""\""\"""");\nb();""}", "new_string", "v = v.Replace(\"\\\"\", \"\\\"\\\"\");\nb();")]
+        [InlineData("edit", @"{""path"":""a.cs"",""old_string"":""x"",""new_string"":""if (c == '\""') F(""a"");""}", "new_string", "if (c == '\"') F(\"a\");")]
+        [InlineData("edit", @"{""path"":""a.cs"",""old_string"":""x"",""new_string"":""if (c == '""' || d == '""') F(\""a\"");""}", "new_string", "if (c == '\"' || d == '\"') F(\"a\");")]
+        [InlineData("edit", @"{""path"":""a.cs"",""old_string"":""x"",""new_string"":""s == ""\""""}", "new_string", "s == \"\"")] // the last quote ends the argument
         public void Quotes_that_can_be_read_in_one_way_are_text(string tool, string sent, string name, string expected)
         {
             Assert.Equal(expected, Repair(tool, sent)![name]!.GetValue<string>());
@@ -79,6 +85,7 @@ namespace NexaCoder.Tests
         [InlineData("edit", @"{""path"":""a.cs"",""old_string"":""x"",""new_string"":""P(@""D:\Work\"");\nb();""}")] // the backslash is one of the path
         [InlineData("edit", @"{""path"":""a.cs"",""old_string"":""x"",""new_string"":""F(\""a"", ""b\"");\nb();""}")]
         [InlineData("edit", @"{""path"":""a.cs"",""old_string"":""x"",""new_string"":""F(""a\"""");\nb();""}")] // ends with an escaped quote
+        [InlineData("edit", @"{""path"":""a.cs"",""old_string"":""x"",""new_string"":""P(@""\"""");\nb();""}")] // a backslash and the quote after it
         public void What_is_not_certain_is_refused(string tool, string sent)
         {
             Assert.Null(Repair(tool, sent));
