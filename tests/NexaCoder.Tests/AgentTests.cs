@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using NexaCoder.Cli;
@@ -840,6 +841,23 @@ namespace NexaCoder.Tests
             Assert.Contains("read this part of A.cs 3 times now", reads[4]);
             Assert.Contains("not read yet: C.cs.", reads[4]);
             Assert.Equal(2, agent.Context.Stats[AgentStats.ReadAgain]);
+        }
+
+        [Theory]
+        // The same lines, from a little further up each time.
+        [InlineData("1-60 60-63 59-63 54-63 50-63 45-63 40-63", "3 3 4 4")]
+        // What is new is read for the first time, whatever stands around it.
+        [InlineData("1-60 30-90 60-120 90-150 1-150", "")]
+        // Parts of a long file, each once more.
+        [InlineData("1-200 201-400 401-600 1-200 201-400 401-600", "")]
+        [InlineData("1-200 201-400 1-200 201-400 1-200", "3")]
+        [InlineData("1-300 10-20 100-110 200-210 10-20 12-20", "3 4")]
+        public void Lines_are_known_again_when_the_read_begins_elsewhere(string reads, string noted)
+        {
+            using var repo = new TempRepo();
+            var again = new ReadAgain(Array.Empty<ChatMessage>(), repo.Context(), change: true);
+            var notes = reads.Split(' ').Select(r => again.After($"A.cs (lines {r} of 1000)\n    1| x")).Where(n => n is not null);
+            Assert.Equal(noted, string.Join(" ", notes.Select(n => Regex.Match(n!, @"part of A\.cs (\d+) times").Groups[1].Value)));
         }
 
         [Fact]

@@ -35,6 +35,7 @@ namespace NexaCoder.Core.Agent
         readonly List<string> _close;
         readonly HashSet<string> _opened = new(StringComparer.OrdinalIgnoreCase);
         readonly Dictionary<string, int> _times = new(StringComparer.OrdinalIgnoreCase);
+        readonly List<(string Path, int From, int To)> _reads = new();
         int _version;
         int _checked = -1;
         int _notes;
@@ -56,7 +57,7 @@ namespace NexaCoder.Core.Agent
         {
             if (ContextPruner.ReadLines(result) is not { } read) return null;
             _opened.Add(read.Path);
-            int times = Count(read.Lines);
+            int times = Seen(read.Path, read.From, read.To);
             if (times < Limit) return null;
             _context.Stats.Count(AgentStats.ReadAgain);
             _notes++;
@@ -119,6 +120,7 @@ namespace NexaCoder.Core.Agent
             else
             {
                 _times.Clear();
+                _reads.Clear();
                 _notes = 0;
             }
         }
@@ -134,6 +136,7 @@ namespace NexaCoder.Core.Agent
             if (_version == _context.Backups.Version) return;
             _version = _context.Backups.Version;
             _times.Clear();
+            _reads.Clear();
             _notes = 0;
             _looks = 0;
         }
@@ -143,6 +146,24 @@ namespace NexaCoder.Core.Agent
             Follow();
             _times.TryGetValue(what, out int times);
             return _times[what] = times + 1;
+        }
+
+        /// <summary>
+        /// How many times these lines were shown, this read included. They need not be the same ones each time: an 8B model that did not find the place for its
+        /// change read a file of 63 lines from line 54 on, then from 50, 45, 40 and so on, 20 times. An earlier read counts when it had half of them or more, and
+        /// a read with a line that was not shown before is one for the first time.
+        /// </summary>
+        int Seen(string path, int from, int to)
+        {
+            Follow();
+            var earlier = _reads.Where(r => r.Path.Equals(path, StringComparison.OrdinalIgnoreCase)).ToList();
+            _reads.Add((path, from, to));
+            for (int line = from; line <= to; line++)
+            {
+                if (!earlier.Any(r => r.From <= line && line <= r.To)) return 1;
+            }
+
+            return 1 + earlier.Count(r => 2 * (Math.Min(r.To, to) - Math.Max(r.From, from) + 1) >= to - from + 1);
         }
 
         /// <summary>The first of the files close to the request that were not read yet.</summary>
