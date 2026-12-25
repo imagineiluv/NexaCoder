@@ -1473,6 +1473,9 @@ namespace NexaCoder.Desktop.ViewModels
                 case "/goal":
                     await GoalAsync(argument.Trim());
                     break;
+                case "/skills":
+                    if (Ready()) Feed.AddNotice(_app!.Agent.Skills?.Describe(_app.Config) ?? "No skills.");
+                    break;
                 case "/tools":
                     if (Ready()) Feed.AddNotice(_app!.Agent.RunToolsCommand(argument));
                     break;

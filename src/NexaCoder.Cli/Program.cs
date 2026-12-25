@@ -476,6 +476,9 @@ namespace NexaCoder.Cli
                 case "/mcp":
                     McpCommands.PrintStatus(app.Mcp, ui);
                     break;
+                case "/skills":
+                    ui.WriteLine(app.Agent.Skills?.Describe(app.Config) ?? "No skills.", ConsoleColor.DarkGray);
+                    break;
                 case "/tools":
                     ui.WriteLine(app.Agent.RunToolsCommand(argument), ConsoleColor.DarkGray);
                     break;
@@ -529,6 +532,7 @@ namespace NexaCoder.Cli
                         "/init          have the agent write AGENTS.md: how to build, test and work in this repository\n" +
                         "/remember <n>  add a note to AGENTS.md, which every request reads (--user <n>: ~/.nexacoder/AGENTS.md, every repository)\n" +
                         "/memory        what the model saved for later sessions (.nexacoder/memory.md); /memory clear deletes it\n" +
+                        "/skills        guides for kinds of code (C#, WPF, Windows Forms, your own) that go with a request\n" +
                         "/status        session, mode, context use, files\n" +
                         "/mcp           MCP servers and their tools\n" +
                         "/tools         which tools the last request got; /tools all (or ask, change, run, research) chooses for the next one\n" +
