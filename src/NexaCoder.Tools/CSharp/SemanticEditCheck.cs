@@ -18,7 +18,8 @@ namespace NexaCoder.Tools.CSharp
     /// <summary>
     /// Compiles the project in memory after an edit and reports the errors the edit added to that file, so a call to a
     /// member that does not exist comes back at once instead of with the build at the end of the turn. It says nothing
-    /// when it cannot be sure: unresolved references, a file that already had many errors, generated code it cannot see.
+    /// when it cannot be sure: a file that already had many errors, generated code it cannot see. In a project with unresolved
+    /// references (packages not restored yet, a library this PC does not have) it says only what does not depend on them.
     /// </summary>
     public sealed class SemanticEditCheck
     {
@@ -197,7 +198,9 @@ namespace NexaCoder.Tools.CSharp
         {
             var token = snapshot.CancellationToken;
             var project = snapshot.ProjectsContaining(file).FirstOrDefault();
-            if (project is null || !IsComplete(snapshot, project)) return null;
+            if (project is null) return null;
+            bool complete = IsComplete(snapshot, project);
+            List<Diagnostic> ErrorsOf(SemanticModel m) => complete ? Errors(m, token) : Errors(m, token).Where(d => IsSure(m, d, token)).ToList();
 
             var compilation = snapshot.Compile(project);
             var tree = compilation.SyntaxTrees.FirstOrDefault(t => PathUtil.Comparer.Equals(t.FilePath, file));
@@ -213,7 +216,7 @@ namespace NexaCoder.Tools.CSharp
             if (before is not null)
             {
                 var oldTree = CSharpSyntaxTree.ParseText(SourceText.From(before), (CSharpParseOptions)tree.Options, file, token);
-                var old = Errors(compilation.ReplaceSyntaxTree(tree, oldTree).GetSemanticModel(oldTree), token);
+                var old = ErrorsOf(compilation.ReplaceSyntaxTree(tree, oldTree).GetSemanticModel(oldTree));
                 if (old.Count > MaxErrorsBefore) return null;
                 foreach (var d in old)
                 {
@@ -224,7 +227,7 @@ namespace NexaCoder.Tools.CSharp
 
             var model = compilation.GetSemanticModel(tree);
             var added = new List<Diagnostic>();
-            foreach (var d in Errors(model, token))
+            foreach (var d in ErrorsOf(model))
             {
                 if (known.TryGetValue(Key(d), out var n) && n > 0) known[Key(d)] = n - 1;
                 else if (!MayBeGenerated(model, d, token)) added.Add(d);
@@ -271,6 +274,42 @@ namespace NexaCoder.Tools.CSharp
 
         static List<Diagnostic> Errors(SemanticModel model, CancellationToken token) =>
             model.GetDiagnostics(null, token).Where(d => d.Severity == DiagnosticSeverity.Error && d.Location.IsInSource).OrderBy(d => d.Location.SourceSpan.Start).ToList();
+
+        /// <summary>
+        /// An error that is one whatever the missing references have: it is about a member of a type whose source is here, down to its last base type.
+        /// A method that is not found may be an extension method of a missing library (order.Should()), so that is not one.
+        /// </summary>
+        static bool IsSure(SemanticModel model, Diagnostic d, CancellationToken token)
+        {
+            var node = NodeAt(model, d, token);
+            switch (d.Id)
+            {
+                case "CS1061" when node.AncestorsAndSelf().OfType<InvocationExpressionSyntax>().Any(i => i.Expression.Span.End == node.Span.End):
+                    return false;
+                case "CS1061" or "CS0117":
+                    return Receiver(node, model, token) is INamedTypeSymbol type && IsKnown(type);
+                case "CS0200" or "CS0272":
+                    return Symbols(node).FirstOrDefault() is IPropertySymbol property && IsKnown(property.ContainingType);
+                case "CS7036" or "CS1501" or "CS1729": // the number of arguments
+                    var call = node.AncestorsAndSelf().FirstOrDefault(n => n is InvocationExpressionSyntax or BaseObjectCreationExpressionSyntax);
+                    return call is not null && Symbols(call) is { Count: > 0 } methods && methods.All(m => IsKnown(m.ContainingType));
+                default:
+                    return false;
+            }
+
+            IReadOnlyList<ISymbol> Symbols(SyntaxNode n)
+            {
+                var info = model.GetSymbolInfo(n, token);
+                return info.Symbol is { } symbol ? new[] { symbol } : info.CandidateSymbols;
+            }
+
+            static bool IsKnown(INamedTypeSymbol? type)
+            {
+                if (type is null || type.DeclaringSyntaxReferences.Length == 0) return false;
+                for (; type is not null; type = type.BaseType) if (type.TypeKind == TypeKind.Error) return false;
+                return true;
+            }
+        }
 
         static string Key(Diagnostic d) => d.Id + "|" + d.GetMessage();
 

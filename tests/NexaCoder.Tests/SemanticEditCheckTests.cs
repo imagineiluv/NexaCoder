@@ -333,13 +333,8 @@ namespace NexaCoder.Tests
         [Fact]
         public async Task It_is_silent_when_it_cannot_tell()
         {
-            // A reference that is not there.
-            var broken = Project.Replace("</PropertyGroup>", "</PropertyGroup><ItemGroup><Reference Include=\"Gone\"><HintPath>lib\\Gone.dll</HintPath></Reference></ItemGroup>");
-            var (repo, context) = await OpenAsync(project: broken);
-            using (repo) Assert.DoesNotContain("compile errors", (await EditAsync(context, "return 0;", "return order.Nope;")).Output);
-
             // The other part of a partial class may be generated from XAML.
-            (repo, context) = await OpenAsync(User.Replace("class User", "partial class User"));
+            var (repo, context) = await OpenAsync(User.Replace("class User", "partial class User"));
             using (repo) Assert.DoesNotContain("compile errors", (await EditAsync(context, "return 0;", "InitializeComponent();\n            return this.Button;")).Output);
 
             var off = new NexaConfig();
@@ -353,6 +348,35 @@ namespace NexaCoder.Tests
             {
                 var slow = new SemanticEditCheck(new SemanticWorkspace()) { TimeLimit = TimeSpan.Zero };
                 Assert.DoesNotContain("compile errors", (await EditAsync(context, "return 0;", "return order.Nope;", slow)).Output);
+            }
+        }
+
+        /// <summary>
+        /// Before the first build of a new checkout no package is there, and a closed network may lack a library for good. The check said nothing then,
+        /// so a model wrote a test with an error in it and heard of it from the build.
+        /// </summary>
+        [Theory]
+        [InlineData("return order.Nope;", "CS1061")]
+        [InlineData("return new Order { Nope = 1 }.TotalPrice;", "CS0117")]
+        [InlineData("return Order.Nope();", "CS0117")]
+        [InlineData("return new Order(5).TotalPrice;", "CS1729")]
+        [InlineData("order.Submit(1); return 0;", "CS1501")]
+        [InlineData("order.Fixed = 1; return 0;", "CS0200")]
+        [InlineData("return order.Nope();", null)] // may be an extension method of what is missing
+        [InlineData("return Gone.Count(order);", null)]
+        [InlineData("return new Late().Nope;", null)] // its base type is missing
+        [InlineData("return \"\";", null)]
+        public async Task With_a_reference_missing_only_what_is_certain_is_said(string code, string? error)
+        {
+            var broken = Project.Replace("</PropertyGroup>", "</PropertyGroup><ItemGroup><Reference Include=\"Gone\"><HintPath>lib\\Gone.dll</HintPath></Reference></ItemGroup>");
+            var (repo, context) = await OpenAsync(project: broken);
+            using (repo)
+            {
+                repo.Write("Shop/Order.cs", Order.Replace("public void Submit() { }", "public void Submit() { }\n        public int Fixed { get; }"));
+                repo.Write("Shop/Late.cs", "namespace Shop\n{\n    class Late : Gone.Base { }\n}\n");
+                var output = (await EditAsync(context, "return 0;", code)).Output;
+                if (error is null) Assert.DoesNotContain("compile errors", output);
+                else Assert.Contains("line 7: " + error, output);
             }
         }
 
