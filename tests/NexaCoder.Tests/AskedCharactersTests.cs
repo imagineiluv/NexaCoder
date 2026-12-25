@@ -143,6 +143,23 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public async Task An_OK_after_more_changes_is_not_the_answer_for_the_user()
+        {
+            using var repo = new TempRepo();
+            var config = new NexaConfig();
+            config.Build.Verify = "off";
+            static string Code(string access) => "class Orders\n{\n" + string.Concat(Enumerable.Range(1, 12).Select(n => $"    {access} int Count{n};\n")) + "}\n"; // long enough for a review
+            var llm = new ScriptedLlm().ThenCall("write", new { path = "src/Orders.cs", content = Code("internal") }).ThenAnswer("Orders counts the orders.")
+                .ThenCall("write", new { path = "src/Orders.cs", content = Code("public") }).ThenAnswer("OK");
+            var agent = new CodingAgent(llm, new ToolRegistry().Add(new WriteTool()), repo.Context(config: config), new SystemPromptBuilder(repo.Root, config, ""));
+
+            var result = await agent.RunAsync("주문 수를 세는 클래스를 추가해 주세요.", NullAgentObserver.Instance, CancellationToken.None);
+
+            Assert.StartsWith("[review]", llm.Requests[2].Messages.Last().Content);
+            Assert.Equal((AgentStopReason.Completed, "Orders counts the orders."), (result.Reason, result.FinalText));
+        }
+
+        [Fact]
         public async Task An_edit_that_changes_nothing_hears_what_is_left()
         {
             using var repo = new TempRepo();
