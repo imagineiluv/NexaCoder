@@ -371,6 +371,33 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public void A_filter_that_matches_no_test_says_nothing_about_the_code()
+        {
+            using var repo = new TempRepo();
+            repo.Write("src/Shelf.cs", "class Shelf { }\n");
+            var context = repo.Context();
+            context.Backups.CurrentTurn = 1;
+            context.Backups.Save(repo.Path_("src/Shelf.cs"));
+            var tests = new CheckJob { IsDefaultTarget = true, IsTest = true };
+            var none = new CheckReport(CheckOutcome.Failed, "No tests ran") { Tests = new TestRunSummary(), NoTestMatched = true };
+            var state = context.Verification;
+
+            state.Record(tests, none, context.Backups.Version);
+            Assert.Null(state.Verified(context.Backups));
+            Assert.Null(state.TestsFail(context.Backups));
+            Assert.Equal(0, state.TestRunVersion);
+
+            state.Record(tests, new CheckReport(CheckOutcome.Passed, "Tests passed") { Tests = new TestRunSummary { Passed = 2 } }, context.Backups.Version);
+            state.Record(tests, none, context.Backups.Version);
+            Assert.Equal("test", state.Verified(context.Backups));
+            Assert.Equal("Tests passed", state.LastReport!.Text); // what a summary of the conversation says
+
+            state.Record(tests, new CheckReport(CheckOutcome.Failed, "Tests FAILED") { Tests = new TestRunSummary { Failed = 1 } }, context.Backups.Version);
+            state.Record(tests, none, context.Backups.Version);
+            Assert.Equal("Tests FAILED", state.TestsFail(context.Backups)!.Text);
+        }
+
+        [Fact]
         public void Hidden_tools_are_not_offered_but_still_work()
         {
             var tools = StandardTools.Create().Hide(ModelProfile.Small.WithoutTools);

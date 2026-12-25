@@ -57,7 +57,7 @@ namespace NexaCoder.Core.Build
 
         /// <summary>The report of the last build or test run when it failed on the code as it is now; else null.</summary>
         public CheckReport? Fails(Files.BackupStore backups) =>
-            LastReport is { Outcome: CheckOutcome.Failed, OnlySetupErrors: false } report && !backups.ChangedSince(_failed).Any(IsBuildInput) ? report : null;
+            LastReport is { Outcome: CheckOutcome.Failed, OnlySetupErrors: false, NoTestMatched: false } report && !backups.ChangedSince(_failed).Any(IsBuildInput) ? report : null;
 
         /// <summary>Where the last build or test run failed in this file, on the code as it is now, and with what; null when it did not.</summary>
         public (int Line, string What)? FailsIn(string fullPath, string root, Files.BackupStore backups)
@@ -87,6 +87,15 @@ namespace NexaCoder.Core.Build
 
         public void Record(CheckJob job, CheckReport report, int version)
         {
+            // It says nothing about the code. An 8B model had fixed a bug and seen the tests pass; then it asked for tests of a class that has none, that counted as tests
+            // that fail, and it looked for the mistake in its right change until the time was up.
+            if (report.NoTestMatched)
+            {
+                if (LastReport is null) (LastJob, LastReport, LastVersion) = (job, report, version);
+                Recorded?.Invoke(job, report);
+                return;
+            }
+
             LastJob = job;
             LastReport = report;
             LastVersion = version;
