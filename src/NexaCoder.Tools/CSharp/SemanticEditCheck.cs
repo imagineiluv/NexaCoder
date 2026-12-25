@@ -126,6 +126,10 @@ namespace NexaCoder.Tools.CSharp
         public Task<string?> NewInterfaceAsync(string root, FileWalker walker, string file, CancellationToken cancellationToken) =>
             AskAsync(root, walker, file, InterfaceGaps.OfNew, cancellationToken);
 
+        /// <summary>Whether a file has no compile error at all; false also when it cannot tell. Never throws.</summary>
+        public async Task<bool> CompilesAsync(string root, FileWalker walker, string file, CancellationToken cancellationToken) =>
+            await AskAsync(root, walker, file, (model, token) => Errors(model, token).Count == 0 ? "" : null, cancellationToken).ConfigureAwait(false) is not null;
+
         async Task<string?> AskAsync(string root, FileWalker walker, string file, Func<SemanticModel, CancellationToken, string?> ask, CancellationToken cancellationToken)
         {
             if (_slowRuns >= MaxSlowRuns) return null;

@@ -79,6 +79,7 @@
     <Compile Include="AskedRemovalTests.cs" />
     <Compile Include="CultureLeftTests.cs" />
     <Compile Include="InterfaceGapTests.cs" />
+    <Compile Include="NeedlessUsingTests.cs" />
     <Compile Include="FrameworkGapTests.cs" />
     <Compile Include="ScopeHintTests.cs" />
     <Compile Include="ServerSilenceTests.cs" />

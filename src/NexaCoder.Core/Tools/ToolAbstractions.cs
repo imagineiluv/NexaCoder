@@ -186,6 +186,9 @@ namespace NexaCoder.Core.Tools
         /// <summary>What the model wrote with the calls that run now.</summary>
         public string Said { get; set; } = "";
 
+        /// <summary>Files that an edit left with compile errors, until they are seen to compile.</summary>
+        public HashSet<string> DoNotCompile { get; } = new(PathUtil.Comparer);
+
         public ToolLimits Limits => Config.Limits;
 
         /// <summary>Set: the edit tools only add here what they would write. Nothing is written, asked about or counted.</summary>

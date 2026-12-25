@@ -79,6 +79,32 @@ namespace NexaCoder.Tools.CSharp
             return Of(code).Distinct(StringComparer.Ordinal).Except(Of(text), StringComparer.Ordinal).ToList();
         }
 
+        /// <summary>
+        /// The using directives that a change adds, when it adds nothing else and the file needs none of them: it has them already, or its code is in
+        /// that namespace. Empty when the change does more, or adds one that may be needed.
+        /// </summary>
+        public static IReadOnlyList<string> Needless(string text, string updated)
+        {
+            var none = Array.Empty<string>();
+            CompilationUnitSyntax before = CSharpStructure.Parse(text).GetCompilationUnitRoot(), after = CSharpStructure.Parse(updated).GetCompilationUnitRoot();
+            if (after.Usings.Count <= before.Usings.Count || !SyntaxFactory.AreEquivalent(before.WithUsings(default), after.WithUsings(default), topLevel: false)) return none;
+            static string Text(UsingDirectiveSyntax u) => u.WithoutTrivia().NormalizeWhitespace().ToString();
+            var had = before.Usings.Select(Text).ToList();
+            var added = after.Usings.ToList();
+            foreach (var directive in had)
+            {
+                int at = added.FindIndex(u => Text(u) == directive);
+                if (at < 0) return none; // it takes one away, too
+                added.RemoveAt(at);
+            }
+
+            var spaces = before.Members.OfType<BaseNamespaceDeclarationSyntax>().Select(n => n.Name.ToString()).ToList();
+            bool IsOwn(UsingDirectiveSyntax u) => u.Alias is null && u.StaticKeyword.IsKind(SyntaxKind.None) && spaces.Count == before.Members.Count && spaces.Count > 0 &&
+                                                  spaces.All(s => s == NameOf(u) || s.StartsWith(NameOf(u) + ".", StringComparison.Ordinal));
+            var seen = new HashSet<string>(had, StringComparer.Ordinal);
+            return added.All(u => !seen.Add(Text(u)) || IsOwn(u)) ? added.Select(Text).Distinct(StringComparer.Ordinal).ToList() : none;
+        }
+
         /// <summary>The text with these using directives added.</summary>
         public static string InsertAll(string text, IEnumerable<string> spaces) =>
             spaces.Aggregate(text, (now, space) => Insert(now, CSharpSyntaxTree.ParseText(now).GetCompilationUnitRoot(), space));

@@ -80,6 +80,9 @@ namespace NexaCoder.Core.Tools
         /// <summary>A new interface has members that the class it is named after has in another form.</summary>
         public const string EditNewInterface = "edit.newInterface";
 
+        /// <summary>An edit that only adds using directives the file does not need.</summary>
+        public const string EditNeedlessUsing = "edit.needlessUsing";
+
         /// <summary>Using directives added to an edit.</summary>
         public const string EditUsingAdded = "edit.usingAdded";
 
