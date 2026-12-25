@@ -889,6 +889,7 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `review.boundary` | 위와 같은 비교가 마지막 검토 때까지 남아 있어 다시 짚어 줌 |
 | `review.noTests` | 테스트도 추가하라는 요청인데 바뀐 테스트 파일이 없다고 짚어 줌 |
 | `review.noOrder` | "이름순으로"처럼 순서를 정해 달라는 요청인데 바뀐 코드에 정렬이 없다고 짚어 줌 |
+| `review.rules` | 마지막 점검에, 프로젝트의 스킬에서 읽은 규칙 가운데 새 코드에 관한 줄을 다시 보여 줌 |
 | `review.notRemoved` | 없애거나 옮기라고 한 멤버나 형식이 그대로 남아 있다고 짚어 줌 |
 | `review.notMoved` | 옮기라는 요청인데 옮긴 형식이 원래 파일에도 남아 있다고 짚어 줌 |
 | `server.silent` | 서버가 답하지 않았거나 답이 중간에 끊겨 다시 물음 |

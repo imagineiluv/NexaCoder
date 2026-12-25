@@ -217,6 +217,14 @@ namespace NexaCoder.Core.Agent
         /// <summary>The guides for kinds of code (agent.skills). Null: none.</summary>
         public Skills? Skills { get; set; }
 
+        /// <summary>The rules of the project's own skills that this session has seen, for the review.</summary>
+        readonly SkillRules _rules = new();
+
+        void Remember(string skillText)
+        {
+            if (Skills is { } skills) _rules.Add(skillText, name => skills.Usable(Config).Any(s => s.Path is not null && s.Name.Equals(name, StringComparison.OrdinalIgnoreCase)));
+        }
+
         /// <summary>Finds an earlier request like the new one (agent.similarExample). Null: no example.</summary>
         public SimilarExample? Example { get; set; }
 
@@ -407,6 +415,7 @@ namespace NexaCoder.Core.Agent
                     Stats.Count(AgentStats.RequestSkill);
                     observer.OnNotice("Skills: " + string.Join(", ", skill.From));
                     Append(ChatMessage.User("[note] " + skill.Text, MessageKind.Note));
+                    Remember(skill.Text);
                 }
             }
 
@@ -1091,7 +1100,9 @@ namespace NexaCoder.Core.Agent
                         Stats.Count(AgentStats.FileSkill);
                         observer.OnNotice("Skills: " + string.Join(", ", guide.From));
                         result = result with { Output = result.Output + "\n\n[note] " + guide.Text };
+                        Remember(guide.Text);
                     }
+                    if (toolName == "skill" && !result.IsError) Remember(result.Output);
                     if (i == response.ToolCalls.Count - 1 && budget.After(step, Changed()) is { } steps)
                     {
                         Stats.Count(AgentStats.NudgeSteps);
@@ -1367,11 +1378,14 @@ namespace NexaCoder.Core.Agent
                 found.Add(xaml);
             }
 
-            if (found.Count == 0 && (diffs.Length == 0 || (files.Count < MinReviewedFiles && lines < MinReviewedLines))) return null;
+            var rules = _rules.For(string.Join("\n", diffs.ToString().Split('\n').Where(l => l.StartsWith("+", StringComparison.Ordinal))));
+            if (rules is not null) Stats.Count(AgentStats.ReviewRules);
+            if (found.Count == 0 && rules is null && (diffs.Length == 0 || (files.Count < MinReviewedFiles && lines < MinReviewedLines))) return null;
             if (omitted > 0) diffs.Append($"... and {omitted} more changed file{(omitted == 1 ? "" : "s")}, too long to show\n");
             return "[review] Before you finish, check your changes against the request.\nThe request:\n" + input.Trim() +
                    "\n\nYour changes:\n" + diffs +
                    (found.Count == 0 ? "" : "\nThis was found in them and has to be put right:\n" + string.Join("\n", found) + "\n") +
+                   (rules is null ? "" : "\n" + rules + "\n") +
                    "\nLook for: a part of the request that is not done, a wrong condition or value, callers or tests that were not updated, leftover code. " +
                    "If something is wrong, fix it now with the tools. If everything is right, reply with only: OK";
         }
