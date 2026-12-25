@@ -43,6 +43,37 @@ namespace NexaCoder.Tools.CSharp
         }
 
         /// <summary>
+        /// An Anchor of None, and a property that is set again. An 8B model that was asked to let a grid grow with the window wrote "Set Anchor to fill available space" and
+        /// AnchorStyles.None below it, four times one after the other.
+        /// </summary>
+        public static IEnumerable<string> Settings(BlockSyntax now, BlockSyntax? before)
+        {
+            var old = before is null ? new List<(string Target, string Value, int Line)>() : Set(before).ToList();
+            foreach (var property in Set(now).GroupBy(s => s.Target, StringComparer.Ordinal))
+            {
+                var all = property.ToList();
+                var had = old.Where(o => o.Target == property.Key).ToList();
+                if (all.Count > 1 && had.Count <= 1)
+                {
+                    yield return $"  {property.Key} is set {all.Count} times, in lines {string.Join(", ", all.Select(s => s.Line))}, and only the last one counts. Keep one of them.";
+                }
+
+                var last = all[all.Count - 1];
+                if (!property.Key.EndsWith(".Anchor", StringComparison.Ordinal) || !IsNone(last.Value) || had.Any(o => IsNone(o.Value))) continue;
+                const string Style = "System.Windows.Forms.AnchorStyles.";
+                yield return $"  {property.Key} in line {last.Line} is None: the control keeps its size and stays at no edge of the window. To let it grow with the window: " +
+                             $"{property.Key} = {Style}Top | {Style}Bottom | {Style}Left | {Style}Right; To keep it at a corner, name only the two edges of that.";
+            }
+
+            static bool IsNone(string value) => value.EndsWith("AnchorStyles.None", StringComparison.Ordinal);
+
+            static IEnumerable<(string Target, string Value, int Line)> Set(BlockSyntax init) =>
+                init.Statements.OfType<ExpressionStatementSyntax>().Select(s => s.Expression).OfType<AssignmentExpressionSyntax>()
+                    .Where(a => a.IsKind(SyntaxKind.SimpleAssignmentExpression) && a.Left is MemberAccessExpressionSyntax { Expression: MemberAccessExpressionSyntax { Expression: ThisExpressionSyntax } })
+                    .Select(a => (a.Left.ToString(), a.Right.ToString(), a.GetLocation().GetLineSpan().StartLinePosition.Line + 1));
+        }
+
+        /// <summary>
         /// Where a control fits: in the row of the one that it covers, with the gap that the controls there have, or above and below it. A label that hangs into the box
         /// below it is meant to be above, a button at the height of another one beside it: the rest is only named when there is no such place.
         /// </summary>
