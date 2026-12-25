@@ -102,6 +102,9 @@ namespace NexaCoder.Core.Tools
         /// <summary>Three quotes in new C# code were written as the string with a quote that was meant.</summary>
         public const string EditQuotes = "edit.quotes";
 
+        /// <summary>A decimal written with a number of digits that the request does not ask for was named in the result of the edit.</summary>
+        public const string EditDigits = "edit.digits";
+
         /// <summary>New code with nothing but a comment in it was named in the result of the edit.</summary>
         public const string EditEmptyBody = "edit.emptyBody";
 
@@ -384,6 +387,9 @@ namespace NexaCoder.Core.Tools
 
         /// <summary>The request added a method, and nothing calls it.</summary>
         public const string ReviewNeverCalled = "review.neverCalled";
+
+        /// <summary>The review named a decimal written with a number of digits that the request does not ask for.</summary>
+        public const string ReviewDigits = "review.digits";
 
         /// <summary>The review named new code with nothing but a comment in it.</summary>
         public const string ReviewEmptyBody = "review.emptyBody";

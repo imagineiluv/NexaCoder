@@ -202,6 +202,16 @@ namespace NexaCoder.Tools.CSharp
             }
         }
 
+        /// <summary>A decimal in a file just written that loses digits the request says nothing about (see UnaskedDigits). Never throws.</summary>
+        /// <param name="before">The file before the change, empty for a new one.</param>
+        public Task<string?> UnaskedDigitsAsync(string root, FileWalker walker, string request, string file, string before, CancellationToken cancellationToken) =>
+            UnaskedDigits.IsAsked(request) || CodingAgent.IsTestFile(PathUtil.Relative(root, file)) ? Task.FromResult<string?>(null)
+                : AskAsync(root, walker, file, (model, token) => UnaskedDigits.Find(model, request, before, token), cancellationToken);
+
+        /// <summary>The same for all files a request changed, for the review before the end.</summary>
+        public Task<string?> UnaskedDigitsAsync(ToolContext context, string request, IReadOnlyList<ChangedFile> files, CancellationToken cancellationToken) =>
+            InAsync(context, files, (file, before) => UnaskedDigitsAsync(context.Root, context.Walker, request, file, before, cancellationToken));
+
         /// <summary>Code in a file just written that has only a comment in it (see EmptyBody). Never throws.</summary>
         /// <param name="before">The file before the change, empty for a new one.</param>
         public Task<string?> EmptyBodyAsync(string root, FileWalker walker, string file, string before, CancellationToken cancellationToken) =>
