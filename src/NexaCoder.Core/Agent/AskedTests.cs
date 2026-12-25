@@ -73,6 +73,38 @@ namespace NexaCoder.Core.Agent
             return (names, cases);
         }
 
+        /// <summary>The tests from before the request that no changed file has any more, not even under another name.</summary>
+        public static IReadOnlyList<string> Lost(IEnumerable<ChangedFile> files)
+        {
+            var before = new List<(string Name, string Code)>();
+            var now = new List<(string Name, string Code)>();
+            foreach (var file in files.Where(f => f.Target.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)))
+            {
+                try
+                {
+                    if (file.Original is not null && File.Exists(file.Original)) before.AddRange(Code(TextFile.Read(file.Original).Text));
+                    if (file.Exists) now.AddRange(Code(TextFile.Read(file.Target).Text));
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    return Array.Empty<string>();
+                }
+            }
+
+            return before.Where(b => !now.Any(n => n.Name == b.Name || n.Code == b.Code)).Select(b => b.Name).Distinct().ToList();
+        }
+
+        /// <summary>The test methods of a file with their code, up to the next one: without the name, the spaces and the braces at the end.</summary>
+        static IEnumerable<(string Name, string Code)> Code(string text)
+        {
+            var tests = Method.Matches(text).Cast<Match>().Where(m => IsTest.IsMatch(m.Groups["attributes"].Value)).ToList();
+            for (int i = 0; i < tests.Count; i++)
+            {
+                int start = tests[i].Groups["name"].Index + tests[i].Groups["name"].Length, end = i + 1 < tests.Count ? tests[i + 1].Index : text.Length;
+                yield return (tests[i].Groups["name"].Value, Regex.Replace(text.Substring(start, end - start), @"\s+", "").TrimEnd('}'));
+            }
+        }
+
         static IEnumerable<(string Name, int Cases, bool Open)> In(string text)
         {
             var code = string.Join("\n", TextFile.SplitLines(text).Where(l => !l.TrimStart().StartsWith("//", StringComparison.Ordinal)));

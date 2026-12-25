@@ -186,7 +186,7 @@ namespace NexaCoder.Tools.Editing
         static string? Overwritten(ToolContext context, SemanticEditCheck semantic, string path, List<CodeSymbol> gone, List<CodeSymbol> added, string key)
         {
             if (context.Request.Length == 0 || WeakenedChecks.MayRemove(context.Request)) return null;
-            var symbol = gone.FirstOrDefault(s => !IsPrivate(s) && context.Request.IndexOf(s.Name, StringComparison.Ordinal) < 0 && added.Any(b => b.Kind == s.Kind && !IsRename(s, b)));
+            var symbol = gone.FirstOrDefault(s => !IsPrivate(s) && context.Request.IndexOf(s.Name, StringComparison.Ordinal) < 0 && added.Any(b => Instead(s, b)));
             if (symbol is null || !WasThere(context, path, symbol)) return null;
             if (context.Previews is null)
             {
@@ -194,9 +194,12 @@ namespace NexaCoder.Tools.Editing
                 context.Stats.Count(AgentStats.EditOverwritten);
             }
 
-            var instead = added.First(b => b.Kind == symbol.Kind && !IsRename(symbol, b));
+            var instead = added.First(b => Instead(symbol, b));
             return $"This would write {instead.Name} over {symbol.Kind} {symbol.Name} in {context.Display(path)}, and the request does not say that {symbol.Name} goes. Nothing was written. " +
                    $"To add {instead.Name}, keep {symbol.Name}: the new code has to have both, {symbol.Name} as it is now and {instead.Name} after it. If {symbol.Name} has to go, send the same call again.";
+
+            // Half of the lines of two tests are often the same.
+            bool Instead(CodeSymbol a, CodeSymbol b) => a.Kind == b.Kind && (!IsRename(a, b) || KeptTests.IsOther(context, a, b));
         }
 
         static bool IsPrivate(CodeSymbol symbol) =>

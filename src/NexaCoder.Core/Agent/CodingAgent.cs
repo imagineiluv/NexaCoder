@@ -1296,7 +1296,7 @@ namespace NexaCoder.Core.Agent
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
         /// <summary>"테스트도 추가해 주세요", "add a unit test for it"; not "테스트는 추가하지 마세요" or "the tests fail".</summary>
-        internal static bool AsksForTests(string request) => TestsAsked.IsMatch(request);
+        public static bool AsksForTests(string request) => TestsAsked.IsMatch(request);
 
         static readonly Regex ReviewPassed = new(@"^\W*(?:ok|okay|all good|no problems?|이상 없음|문제 없음)\W*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
