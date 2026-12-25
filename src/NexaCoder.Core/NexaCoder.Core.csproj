@@ -48,6 +48,7 @@
     <Compile Include="Agent\Mentions.cs" />
     <Compile Include="Agent\PictureReader.cs" />
     <Compile Include="Agent\ProjectInstructions.cs" />
+    <Compile Include="Agent\PromptCost.cs" />
     <Compile Include="Agent\ProjectMemory.cs" />
     <Compile Include="Agent\ProjectScanner.cs" />
     <Compile Include="Agent\SessionStore.cs" />

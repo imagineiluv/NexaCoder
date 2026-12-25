@@ -1812,13 +1812,6 @@ namespace NexaCoder.Core.Agent
             for (int j = from; j < calls.Count; j++) Append(ChatMessage.Tool(calls[j].Id, calls[j].Name, "ERROR: " + message));
         }
 
-        /// <summary>
-        /// Reads the files and folders the request names with @ ("@src/OrderService.cs", "@OrderService.cs",
-        /// "@src/A.cs:10-40") with the read tool: the same permissions, limits and format as when the model reads them,
-        /// and the model may then edit them without reading them first. Together they take at most half of the room
-        /// left for the conversation. Returns the message that carries them, or null when nothing was attached. Pictures are added
-        /// to <paramref name="images"/>, for a model that sees them.
-        /// </summary>
         IReadOnlyList<ToolDefinition> OfferedTools()
         {
             var tools = _router.Definitions(_route, Session.Mode);
@@ -1826,6 +1819,21 @@ namespace NexaCoder.Core.Agent
             return ShortTools.Fit(tools, Config);
         }
 
+        /// <summary>What the next prompt starts with, before the conversation, for /status. Not while a request runs.</summary>
+        public string DescribePromptCost()
+        {
+            if (!_prompt.IsReady) return "What every prompt starts with is not known yet: the project is still being read.";
+            var tools = OfferedTools();
+            return PromptCost.Describe(_prompt.Build(Session.Mode, tools), _prompt.Instructions?.Text ?? "", tools, name => (_tools.Find(name) as Mcp.McpTool)?.ServerName, Config.Llm);
+        }
+
+        /// <summary>
+        /// Reads the files and folders the request names with @ ("@src/OrderService.cs", "@OrderService.cs",
+        /// "@src/A.cs:10-40") with the read tool: the same permissions, limits and format as when the model reads them,
+        /// and the model may then edit them without reading them first. Together they take at most half of the room
+        /// left for the conversation. Returns the message that carries them, or null when nothing was attached. Pictures are added
+        /// to <paramref name="images"/>, for a model that sees them.
+        /// </summary>
         async Task<string?> ReadMentionsAsync(string input, List<ChatImage> images, IAgentObserver observer, CancellationToken cancellationToken)
         {
             var mentions = Mentions.Find(input);
