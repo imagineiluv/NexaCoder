@@ -157,7 +157,7 @@ namespace NexaCoder.Tests
             repo.Write(".agents/skills/plc/SKILL.md", "---\nname: plc\nwords: [PLC, 설비 통신]\n---\n- Addresses go into PlcMap.cs.\n\n## Reconnect (재연결, timeout)\n- Drop the old values.\n");
             repo.Write(".agents/skills/wpf/SKILL.md", "---\nname: wpf\ndescription: ours\n---\nUse OurButton.\n");
             repo.Write(".agents/skills/empty/SKILL.md", "---\nname: empty\n---\n");
-            Assert.Equal("What to watch for in this kind of code. Leave out what does not apply; the request itself comes first:\n[plc]\n- Addresses go into PlcMap.cs.", For(repo, "PLC 주소를 추가해줘")!.Text);
+            Assert.Equal("What to watch for in this kind of code. Leave out what does not apply; the request itself comes first:\n[plc]\n- Addresses go into PlcMap.cs.\nMore of plc, to open with the tool skill (name and part): Reconnect.", For(repo, "PLC 주소를 추가해줘")!.Text);
             Assert.Equal(new[] { "plc (Reconnect)" }, For(repo, "PLC 재연결을 고쳐줘")!.From);
             Assert.EndsWith("[wpf]\nUse OurButton.", For(repo, "WPF 버튼을 추가해줘")!.Text);
             Assert.Equal(new[] { "plc", "wpf", "csharp", "winforms" }, new Skills(repo.Root, repo.Context().Walker).Read().Select(s => s.Name));
