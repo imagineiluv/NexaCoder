@@ -834,6 +834,7 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `edit.stillUsed` | 다른 파일이 쓰는 멤버가 수정으로 사라져서 한 번 거절함 (같은 호출을 다시 보내면 진행) |
 | `edit.brokenSyntax` | C# 문법 오류가 새로 생기거나 XML 파일(XAML, resx, csproj, config)이 깨지는 수정이라 거절함(`agent.syntaxCheck`) |
 | `edit.unwrapped` | `replace_symbol`에 클래스나 파일 전체, 이미 있는 멤버까지 보내서 필요한 선언만 씀 |
+| `edit.cultureLeft` | 클래스를 PC의 언어 설정과 관계없게(`CultureInfo.InvariantCulture`) 고치는 중인데, 숫자나 날짜를 아직 언어 설정대로 읽거나 쓰는 줄이 같은 클래스에 남아 있음 |
 | `edit.textAsNumber` | 글자를 숫자로 바꿨다가 다시 글자로만 쓰는 코드를 짚어 줌 (`A-002` 같은 ID에서 실행 중 오류) |
 | `edit.compileErrors` | 수정 직후 메모리 컴파일에서 새 오류를 찾음 |
 | `edit.addedToProject` | 새 `.cs`, `.xaml`, `.resx` 파일을 예전 형식 `.csproj`에 자동으로 등록함(`agent.autoAddToProject`) |
