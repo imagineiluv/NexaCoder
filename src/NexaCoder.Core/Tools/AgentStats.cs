@@ -358,7 +358,7 @@ namespace NexaCoder.Core.Tools
         /// <summary>A test was switched off or deleted, or a warning hidden, without the request asking for it.</summary>
         public const string ReviewWeakened = "review.weakened";
 
-        /// <summary>What the review named was still in the code when the model said it was done: said once more.</summary>
+        /// <summary>What the review named was still in the code when the model said it was done: said once more, and again as long as something about it changes.</summary>
         public const string ReviewSaidAgain = "review.saidAgain";
 
         /// <summary>The model went on working after the review instead of confirming.</summary>
