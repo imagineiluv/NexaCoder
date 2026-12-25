@@ -840,6 +840,7 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `read.elsewhere` | `read`가 다른 파일에 있는 심볼을 찾음(예: `MainForm.Designer.cs`의 컨트롤). 그 파일에서 읽어 줌 |
 | `edit.needlessUsing` | 이미 있는 `using`이나 자기 네임스페이스의 `using`만 더하는 수정을 막음 |
 | `edit.setElsewhere` | 버그를 고치면서 속성 값을 바꾸는 줄을 고쳤는데, 같은 속성을 바꾸는 다른 곳을 아직 읽지 않아 그곳을 알려 줌(`agent.connectedCode`) |
+| `edit.closingKept` | `old_string` 끝의 닫는 중괄호를 `new_string`이 빠뜨려 문법이 깨짐. 그 줄은 그대로 두고 고침 |
 | `edit.fileLines` | 모델이 한 줄을 잘못 기억해 `old_string`과 `new_string`에 똑같이 적음. 그 줄은 파일에 있는 대로 두고 나머지만 고침 |
 | `edit.testKept` | 테스트를 추가하라는 요청인데 모델이 기존 테스트를 새 테스트로 덮어써서, 기존 테스트는 두고 새 테스트를 그 뒤에 넣음 |
 | `edit.sentTwice` | 모델이 새 메서드를 `old_string`과 `new_string`에 똑같이 보냈고 파일의 같은 이름 메서드는 컴파일되지 않아서, 보낸 코드로 바꿔 줌 |

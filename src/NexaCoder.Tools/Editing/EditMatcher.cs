@@ -147,6 +147,31 @@ namespace NexaCoder.Tools.Editing
             }
         }
 
+        const int MaxClosingLines = 3;
+
+        /// <summary>
+        /// The other way round: old_string goes on to the brace that closes the class, and new_string, with a method more, ends before it. Told that a } is
+        /// missing, an 8B model looked for one too many and did not send the edit again. The text with the last lines of old_string that only close
+        /// something kept after new_string, when <paramref name="valid"/> holds for it; else null.
+        /// </summary>
+        public static string? WithClosingLines(string content, EditMatch match, Func<string, bool> valid)
+        {
+            if (match.Spans.Count != 1) return null;
+            var (start, length) = match.Spans[0];
+            var old = content.Substring(start, length);
+            var lines = old.TrimEnd('\n').Split('\n');
+            for (int count = 1; count <= MaxClosingLines && count < lines.Length && Closes(lines[lines.Length - count]); count++)
+            {
+                var closing = "\n" + string.Join("\n", lines.Skip(lines.Length - count)) + (old.EndsWith('\n') ? "\n" : "");
+                var updated = content.Substring(0, start) + match.Replacement.TrimEnd('\n') + closing + content.Substring(start + length);
+                if (valid(updated)) return updated;
+            }
+
+            return null;
+
+            static bool Closes(string line) => line.Trim() is { Length: > 0 } text && text.All(c => c is '}' or ')' or ']' or ';' or ',');
+        }
+
         const int MaxRepeatedLines = 60;
         const int MaxBrackets = 2;
 

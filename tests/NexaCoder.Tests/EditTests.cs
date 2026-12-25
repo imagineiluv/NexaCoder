@@ -510,6 +510,41 @@ namespace NexaCoder.Tests
             Assert.Equal("class A\n{\n    int M()\n    {\n        return 2;\n    }\n\n    int N()\n    {\n        return 3;\n    }\n}\n", repo.Read("a.cs"));
         }
 
+        [Theory]
+        // old_string ends with the brace of the class, new_string with that of its new method.
+        [InlineData("            return 1;\n        }\n    }", "            return 1;\n        }\n\n        int N()\n        {\n            return 3;\n        }")]
+        [InlineData("            return 1;\n        }\n    }\n", "            return 1;\n        }\n\n        int N()\n        {\n            return 3;\n        }\n")]
+        // Two of them.
+        [InlineData("            return 1;\n        }\n    }", "            return 1;\n        }\n\n        int N()\n        {\n            return 3;")]
+        public async Task Closing_lines_that_new_string_left_out_are_kept(string old, string now)
+        {
+            using var repo = new TempRepo();
+            repo.Write("a.cs", "namespace S\n{\n    class A\n    {\n        int M()\n        {\n            return 1;\n        }\n    }\n}\n");
+            var ctx = repo.Context();
+            await new ReadTool().Run(ctx, new { path = "a.cs" });
+            var result = await new EditTool().Run(ctx, new { path = "a.cs", old_string = old, new_string = now });
+            Assert.False(result.IsError, result.Output);
+            Assert.Contains("which new_string left out, were kept", result.Output);
+            Assert.Equal(1, ctx.Stats["edit.closingKept"]);
+            Assert.Equal("namespace S\n{\n    class A\n    {\n        int M()\n        {\n            return 1;\n        }\n\n        int N()\n        {\n            return 3;\n        }\n    }\n}\n", repo.Read("a.cs"));
+        }
+
+        [Theory]
+        // The new method is not closed: with the brace of the class it would be, and N would stand where it does not belong.
+        [InlineData("        return 1;\n    }\n}", "        return 1;\n    }\n\n    int N()\n    {\n        if (true)\n        {\n            return 3;\n    }")]
+        // A brace is missing that old_string does not have either.
+        [InlineData("        return 1;", "        if (true)\n        {\n            return 1;")]
+        public async Task A_brace_that_is_missing_elsewhere_is_not_made_up(string old, string now)
+        {
+            using var repo = new TempRepo();
+            repo.Write("a.cs", "class A\n{\n    int M()\n    {\n        return 1;\n    }\n}\n");
+            var ctx = repo.Context();
+            await new ReadTool().Run(ctx, new { path = "a.cs" });
+            var result = await new EditTool().Run(ctx, new { path = "a.cs", old_string = old, new_string = now });
+            Assert.StartsWith("ERROR: a.cs was not changed: the change would add C# syntax errors.", result.Output);
+            Assert.Equal(0, ctx.Stats["edit.closingKept"]);
+        }
+
         [Fact]
         public async Task Denied_edit_passes_feedback_to_the_model()
         {
