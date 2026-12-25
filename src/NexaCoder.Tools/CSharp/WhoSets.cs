@@ -1,0 +1,100 @@
+﻿using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text.RegularExpressions;
+using System.Threading;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+using NexaCoder.Core.Files;
+
+namespace NexaCoder.Tools.CSharp
+{
+    /// <summary>
+    /// What to call instead of "customer.TotalSpent = 5" when the property has no setter that can be used there. The compiler says only that the
+    /// setter is inaccessible; a small model that writes a test sends the same line again, because nothing tells it how the value gets there.
+    /// </summary>
+    static class WhoSets
+    {
+        const int MaxShown = 3;
+        const int MaxHits = 50;
+        const int MaxSteps = 3; // from a private method that sets it to the public one that is called
+
+        public static bool Explains(Diagnostic error) => error.Id is "CS0272" or "CS0200";
+
+        /// <summary>The hint for one of these errors, or null: a property that is not of this repository, or nothing found.</summary>
+        public static string? Hint(SemanticWorkspace.Snapshot snapshot, SemanticModel model, SyntaxNode node, CancellationToken token)
+        {
+            var info = model.GetSymbolInfo(node, token);
+            if ((info.Symbol ?? info.CandidateSymbols.FirstOrDefault()) is not IPropertySymbol { IsIndexer: false } property) return null;
+            property = property.OriginalDefinition;
+            var declaration = property.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax(token) as PropertyDeclarationSyntax;
+            if (declaration is null) return null;
+
+            var type = property.ContainingType;
+            var body = declaration.ExpressionBody?.Expression ?? declaration.AccessorList?.Accessors.FirstOrDefault(a => a.IsKind(SyntaxKind.GetAccessorDeclaration))?.ExpressionBody?.Expression;
+            if (property.SetMethod is null && body is not null) return $"{property.Name} is worked out from other values ({OneLine(body.ToString(), 100)}): give it those, not {property.Name} itself.";
+
+            var ways = new List<string>();
+            foreach (var hit in ReferenceFinder.Find(snapshot, new ISymbol[] { property }, MaxHits).References.Where(h => h.Kind is "write" or "read/write" && !h.Candidate))
+            {
+                token.ThrowIfCancellationRequested();
+                if (Tree(hit.File) is not { } tree || hit.Line > tree.GetText(token).Lines.Count) continue;
+                var at = tree.GetRoot(token).FindToken(tree.GetText(token).Lines[hit.Line - 1].Start + Math.Max(0, hit.Column - 1)).Parent;
+                foreach (var way in Ways(at?.FirstAncestorOrSelf<BaseMethodDeclarationSyntax>(), property.SetMethod is null, 0)) if (!ways.Contains(way)) ways.Add(way);
+            }
+
+            if (ways.Count == 0) return null;
+            var who = property.SetMethod?.DeclaredAccessibility switch
+            {
+                null => $"{property.Name} has no setter",
+                Accessibility.Private => $"Only {type.Name} itself can set {property.Name}",
+                Accessibility.Internal => $"Only code of the project {type.ContainingAssembly?.Name} can set {property.Name}",
+                _ => $"The setter of {property.Name} cannot be used here",
+            };
+            return $"{who}. Its value comes from: {string.Join("; ", ways.Take(MaxShown))}. Remove the assignment and use {(Math.Min(ways.Count, MaxShown) == 1 ? "that" : "one of them")}.";
+
+            SyntaxTree? Tree(string file) => snapshot.ProjectsContaining(file).Select(snapshot.Compile).SelectMany(c => c.SyntaxTrees).FirstOrDefault(t => PathUtil.Comparer.Equals(t.FilePath, file));
+        }
+
+        /// <summary>The public member a caller uses to get to this one: itself, or the ones of its type that call it.</summary>
+        static IEnumerable<string> Ways(BaseMethodDeclarationSyntax? member, bool onlyWhenMade, int step)
+        {
+            if (member?.Parent is not TypeDeclarationSyntax type || step > MaxSteps) yield break;
+            var parameters = OneLine(member.ParameterList.ToString(), 200);
+            if (member is ConstructorDeclarationSyntax)
+            {
+                if (IsPublic(member)) yield return $"new {type.Identifier.ValueText}{parameters}";
+                yield break;
+            }
+
+            if (onlyWhenMade || member is not MethodDeclarationSyntax method) yield break;
+            var name = method.Identifier.ValueText;
+            if (IsPublic(member) || type is InterfaceDeclarationSyntax)
+            {
+                yield return $"{type.Identifier.ValueText}.{name}{parameters}";
+                yield break;
+            }
+
+            foreach (var caller in type.Members.OfType<BaseMethodDeclarationSyntax>().Where(m => m != member && m.DescendantNodes().OfType<InvocationExpressionSyntax>().Any(i => NameOf(i) == name)))
+            {
+                foreach (var way in Ways(caller, false, step + 1)) yield return way;
+            }
+        }
+
+        static bool IsPublic(BaseMethodDeclarationSyntax member) => member.Modifiers.Any(m => m.IsKind(SyntaxKind.PublicKeyword));
+
+        static string? NameOf(InvocationExpressionSyntax call) => call.Expression switch
+        {
+            SimpleNameSyntax s => s.Identifier.ValueText,
+            MemberAccessExpressionSyntax m => m.Name.Identifier.ValueText,
+            _ => null,
+        };
+
+        static string OneLine(string text, int max)
+        {
+            text = Regex.Replace(Regex.Replace(text, @"\s+", " "), @"(?<=\() | (?=\))", "");
+            return text.Length > max ? text.Substring(0, max) + "..." : text;
+        }
+    }
+}
