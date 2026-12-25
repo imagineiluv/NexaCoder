@@ -130,7 +130,10 @@ namespace NexaCoder.Tools.CSharp
         public async Task<bool> CompilesAsync(string root, FileWalker walker, string file, CancellationToken cancellationToken) =>
             await AskAsync(root, walker, file, (model, token) => Errors(model, token).Count == 0 ? "" : null, cancellationToken).ConfigureAwait(false) is not null;
 
-        async Task<string?> AskAsync(string root, FileWalker walker, string file, Func<SemanticModel, CancellationToken, string?> ask, CancellationToken cancellationToken)
+        Task<string?> AskAsync(string root, FileWalker walker, string file, Func<SemanticModel, CancellationToken, string?> ask, CancellationToken cancellationToken) =>
+            AskAsync(root, walker, file, (_, model, token) => ask(model, token), cancellationToken);
+
+        async Task<string?> AskAsync(string root, FileWalker walker, string file, Func<SemanticWorkspace.Snapshot, SemanticModel, CancellationToken, string?> ask, CancellationToken cancellationToken)
         {
             if (_slowRuns >= MaxSlowRuns) return null;
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -142,7 +145,7 @@ namespace NexaCoder.Tools.CSharp
                     if (snapshot.ProjectsContaining(file).FirstOrDefault() is not { } project) return null;
                     var compilation = snapshot.Compile(project);
                     return compilation.SyntaxTrees.FirstOrDefault(t => PathUtil.Comparer.Equals(t.FilePath, file)) is { } tree
-                        ? ask(compilation.GetSemanticModel(tree), snapshot.CancellationToken) : null;
+                        ? ask(snapshot, compilation.GetSemanticModel(tree), snapshot.CancellationToken) : null;
                 }, limit.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
@@ -353,12 +356,36 @@ namespace NexaCoder.Tools.CSharp
                 sb.Append($"  line {line + 1}: {d.Id} {d.GetMessage()}\n");
                 var code = lines[line].ToString().Trim();
                 sb.Append("    > ").Append(code.Length > 160 ? code.Substring(0, 160) + "..." : code).Append('\n');
-                if ((d.Id == "CS0101" ? DeclaredTwice(model, d, root, token) : InterfaceGaps.Explains(d) ? InterfaceGaps.Hint(model, d, NodeAt(model, d, token), isNew, token) : WhoSets.Explains(d) ? WhoSets.Hint(snapshot, model, NodeAt(model, d, token), token) : Suggestion(model, d, root, listed, token)) is { } hint && listed.Add(hint)) sb.Append("    ").Append(hint).Append('\n');
+                if (HintFor(snapshot, model, d, root, listed, isNew, token) is { } hint && listed.Add(hint)) sb.Append("    ").Append(hint).Append('\n');
             }
 
             if (added.Count > MaxShown) sb.Append($"  ... and {added.Count - MaxShown} more\n");
             return sb.ToString().TrimEnd();
         }
+
+        static string? HintFor(SemanticWorkspace.Snapshot snapshot, SemanticModel model, Diagnostic d, string root, ISet<string> listed, Func<string, bool>? isNew, CancellationToken token) =>
+            d.Id == "CS0101" ? DeclaredTwice(model, d, root, token)
+            : InterfaceGaps.Explains(d) ? InterfaceGaps.Hint(model, d, NodeAt(model, d, token), isNew, token)
+            : WhoSets.Explains(d) ? WhoSets.Hint(snapshot, model, NodeAt(model, d, token), token)
+            : Suggestion(model, d, root, listed, token);
+
+        /// <summary>What to do about errors that a build found, as "line 9: ...", or null when nothing is known about them. Never throws.</summary>
+        /// <param name="errors">The line (from 1) and the code of each error in the file.</param>
+        public Task<string?> HintsAsync(string root, FileWalker walker, string file, IReadOnlyCollection<(int Line, string Code)> errors, CancellationToken cancellationToken, Func<string, bool>? isNew = null) =>
+            AskAsync(root, walker, file, (snapshot, model, token) =>
+            {
+                const int MaxHints = 3;
+                var listed = new HashSet<string>(StringComparer.Ordinal);
+                var hints = new List<string>();
+                foreach (var d in Errors(model, token))
+                {
+                    int line = d.Location.GetLineSpan().StartLinePosition.Line + 1;
+                    if (hints.Count == MaxHints || !errors.Contains((line, d.Id)) || HintFor(snapshot, model, d, root, listed, isNew, token) is not { } hint || !listed.Add(hint)) continue;
+                    hints.Add($"line {line}: {hint}");
+                }
+
+                return hints.Count == 0 ? null : string.Join("\n", hints);
+            }, cancellationToken);
 
         /// <summary>Whether everything the project needs was found; otherwise every use of a missing package looks like an error.</summary>
         static bool IsComplete(SemanticWorkspace.Snapshot snapshot, ProjectInfo project)
@@ -402,7 +429,7 @@ namespace NexaCoder.Tools.CSharp
                     var call = node.AncestorsAndSelf().FirstOrDefault(n => n is InvocationExpressionSyntax or BaseObjectCreationExpressionSyntax);
                     return call is not null && Symbols(call) is { Count: > 0 } methods && methods.All(m => IsKnown(m.ContainingType));
                 default:
-                    return false;
+                    return EveryPath.Explains(d.Id);
             }
 
             IReadOnlyList<ISymbol> Symbols(SyntaxNode n)

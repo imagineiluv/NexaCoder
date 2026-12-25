@@ -363,8 +363,8 @@ namespace NexaCoder.Tools
                 .Add(new ReplaceSymbolTool(check, index))
                 .Add(new WriteTool(check))
                 .Add(new RenameSymbolTool(workspace))
-                .Add(new BuildTool())
-                .Add(new TestTool(workspace))
+                .Add(new BuildTool(check))
+                .Add(new TestTool(workspace, check))
                 .Add(new ChangesTool())
                 .Add(new RunCommandTool());
         }
