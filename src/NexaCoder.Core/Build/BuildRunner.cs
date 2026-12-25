@@ -72,6 +72,9 @@ namespace NexaCoder.Core.Build
         public bool OnlySetupErrors { get; set; }
 
         public bool ProblemIsPermanent { get; set; }
+
+        /// <summary>The code was built and the filter matched no test: the call was wrong, not the code.</summary>
+        public bool NoTestMatched { get; set; }
     }
 
     /// <summary>
@@ -398,7 +401,7 @@ namespace NexaCoder.Core.Build
 
                 foreach (var m in summary.RunMessages) text.Append('\n').Append(Shorten(m, 400));
                 var outcome = job.Filter is not null || failedRun ? CheckOutcome.Failed : CheckOutcome.Passed;
-                return new CheckReport(outcome, text.ToString()) { Tests = summary };
+                return new CheckReport(outcome, text.ToString()) { Tests = summary, NoTestMatched = job.Filter is not null && !failedRun };
             }
 
             bool failed = summary.Failed > 0 || summary.RunFailed;
