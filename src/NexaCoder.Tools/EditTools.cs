@@ -59,6 +59,13 @@ namespace NexaCoder.Tools
 
             var file = TextFile.Read(full);
             var match = EditMatcher.Find(file.Text, oldText, newText, args.GetBool("replace_all"), args.GetInt("near_line"));
+            if (match.Error is not null && match.Spans.Count == 0 && !args.GetBool("replace_all") && FileLines.Correct(file.Text, oldText, newText) is { } right)
+            {
+                var made = await ExecuteAsync(new ToolArgs(new JsonObject { ["path"] = display, ["old_string"] = right.Old, ["new_string"] = right.New }), context, cancellationToken);
+                if (context.Previews is null && !made.IsError) context.Stats.Count(AgentStats.EditFileLines);
+                return made with { Output = made.Output.TrimEnd('\n') + FileLines.Note(display, right.Kept) };
+            }
+
             if (match.Error is not null)
             {
                 context.Stats.Count(match.Spans.Count > 1 ? AgentStats.EditAmbiguous : AgentStats.EditNotFound);

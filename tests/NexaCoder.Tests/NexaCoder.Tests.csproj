@@ -84,6 +84,7 @@
     <Compile Include="AskedTestsTests.cs" />
     <Compile Include="AskedCharactersTests.cs" />
     <Compile Include="TextPartsTests.cs" />
+    <Compile Include="FileLinesTests.cs" />
     <Compile Include="KeptTestsTests.cs" />
     <Compile Include="SentTwiceTests.cs" />
     <Compile Include="UnaskedTests.cs" />
