@@ -941,6 +941,8 @@ namespace NexaCoder.Core.Agent
 
                     Append(reply);
                     var text = answer.Append(final).ToString();
+                    // The OK the review asked for, given after more changes: no answer for the user. What was said before the review is one.
+                    if (reviewed && ReviewPassed.IsMatch(text) && reviewedAnswer.Length > 0) text = reviewedAnswer;
 
                     string? failure;
                     AnswerProblem? problem = null;
