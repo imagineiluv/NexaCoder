@@ -23,7 +23,7 @@ namespace NexaCoder.Core.Agent
     /// change the build and the tests that exist still pass, so nothing else brings the model back. Agentless and
     /// self-consistency decide in the same way.
     /// When the answers do not agree, the model is guessing. The change is then not made; the model reads on first, and the next
-    /// vote decides.
+    /// vote decides, together with the answers of the one before when it is split too.
     /// </summary>
     public sealed class EditVote
     {
@@ -40,6 +40,7 @@ namespace NexaCoder.Core.Agent
         readonly ToolRegistry _tools;
         readonly ToolContext _context;
         readonly int _answers;
+        readonly List<Answer> _earlier = new();
         int _rounds;
 
         EditVote(ToolRegistry tools, ToolContext context, int answers)
@@ -130,6 +131,13 @@ namespace NexaCoder.Core.Agent
 
             _context.Stats.Count(AgentStats.EditVoted);
             var chosen = Best(answers, out int agree);
+            if (_earlier.Count > 0 && agree * 2 <= answers.Count)
+            {
+                // The model has read more and still guesses: then all its answers count, and of places with as many the later one.
+                answers.AddRange(_earlier);
+                chosen = Best(answers, out agree);
+            }
+
             var others = answers.Where(a => a.Where is not null && chosen.Where is not null && a.Where.Like(chosen.Where) < SamePlace).Select(a => Name(a.Where!)).Distinct().ToList();
             if (chosen.Where is { } place) observer.OnNotice($"{agree} of {answers.Count} answers change {Name(place)}{(others.Count == 0 ? "" : "; others " + string.Join(", ", others))}.");
 
@@ -138,6 +146,7 @@ namespace NexaCoder.Core.Agent
             if (Open && time && split)
             {
                 Held = true;
+                _earlier.AddRange(answers);
                 _context.Stats.Count(AgentStats.EditUndecided);
                 observer.OnNotice("Not clear: the model reads more code before it changes anything.");
                 Undecided = "Nothing is changed yet. Asked several times for the first change, you " +
