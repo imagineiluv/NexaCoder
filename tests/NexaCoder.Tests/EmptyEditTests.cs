@@ -6,6 +6,7 @@ using NexaCoder.Core.Config;
 using NexaCoder.Core.Llm;
 using NexaCoder.Core.Tools;
 using NexaCoder.Tools;
+using NexaCoder.Tools.CSharp;
 using Xunit;
 
 namespace NexaCoder.Tests
@@ -52,6 +53,26 @@ namespace NexaCoder.Tests
 
             Assert.StartsWith("ERROR: old_string and new_string are identical.", llm.Requests[4].Messages.Last(m => m.Role == Roles.Tool).Content);
             Assert.Equal((2, 0, 1), (context.Stats[AgentStats.EditAskedAgain], context.Stats[AgentStats.EditAskedAgainOther], context.Stats[AgentStats.EditUnchanged]));
+        }
+
+        /// <summary>It is looked at before every change, so it must not cost a compilation.</summary>
+        [Fact]
+        public async Task The_look_at_a_change_compiles_nothing()
+        {
+            using var repo = new TempRepo();
+            repo.Write("Order.cs", File.Replace("=> 2;", "=> Missing;"));
+            var context = repo.Context();
+            await new ReadTool().Run(context, new { path = "Order.cs" });
+            var previews = new System.Collections.Generic.List<ChangePreview>();
+            var look = context.ForPreview(previews, onlyCompares: true);
+            var tool = new EditTool(new SemanticEditCheck(new SemanticWorkspace()));
+
+            Assert.False((await tool.Run(look, Right)).IsError);
+            Assert.Equal(0, look.Stats[AgentStats.EditUnchanged]);
+            Assert.Equal("ERROR: old_string and new_string are identical", (await tool.Run(look, Same)).Output); // without the errors of the file
+            Assert.Equal(1, look.Stats[AgentStats.EditUnchanged]);
+            Assert.Empty(previews);
+            Assert.Contains("=> 1;", repo.Read("Order.cs"));
         }
 
         [Fact]

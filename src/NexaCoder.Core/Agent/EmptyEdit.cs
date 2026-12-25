@@ -23,7 +23,7 @@ namespace NexaCoder.Core.Agent
         public static async Task<bool> IsFirstAsync(ChatResponse response, ToolRegistry tools, ToolContext context, CancellationToken cancellationToken)
         {
             if (response.ToolCalls.Count == 0 || tools.Find(response.ToolCalls[0].Name) is not { } tool || !EditVote.EditTools.Contains(tool.Name)) return false;
-            var trial = context.ForPreview(new List<ChangePreview>());
+            var trial = context.ForPreview(new List<ChangePreview>(), onlyCompares: true);
             try
             {
                 await tool.ExecuteAsync(EditVote.Arguments(response.ToolCalls[0], tools, context), trial, cancellationToken).ConfigureAwait(false);

@@ -28,6 +28,7 @@ namespace NexaCoder.Tools.Editing
         public static async Task<ToolResult> UnchangedAsync(ToolContext context, string why, string fullPath, SemanticEditCheck? semantic, CancellationToken cancellationToken, string? old = null)
         {
             context.Stats.Count(AgentStats.EditUnchanged);
+            if (context.OnlyCompares) return ToolResult.Error(why);
             if (File.Exists(fullPath) && ChecksCompile(context, fullPath, semantic) &&
                 await semantic!.RunAsync(context.Root, context.Walker, fullPath, before: null, cancellationToken) is { } errors)
             {
@@ -159,6 +160,7 @@ namespace NexaCoder.Tools.Editing
                 }
             }
 
+            if (context.OnlyCompares) return ToolResult.Ok("");
             if (context.Previews is { } previews)
             {
                 var text = MissingUsings.InsertAll(updated, given);
@@ -225,6 +227,7 @@ namespace NexaCoder.Tools.Editing
                 }
             }
 
+            if (context.OnlyCompares) return ToolResult.Ok("");
             if (context.Previews is { } previews)
             {
                 previews.Add(new ChangePreview(fullPath, "", content));
