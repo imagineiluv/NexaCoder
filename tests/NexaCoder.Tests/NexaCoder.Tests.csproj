@@ -88,6 +88,7 @@
     <Compile Include="WhoChangesItTests.cs" />
     <Compile Include="JsonFilesTests.cs" />
     <Compile Include="FileLinesTests.cs" />
+    <Compile Include="ExpectedValueTests.cs" />
     <Compile Include="KeptTestsTests.cs" />
     <Compile Include="SentTwiceTests.cs" />
     <Compile Include="UnaskedTests.cs" />

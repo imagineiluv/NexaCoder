@@ -5,6 +5,9 @@ using NexaCoder.Core.Files;
 
 namespace NexaCoder.Core.Build
 {
+    /// <summary>What was found out about a new test that fails: it is wrong, in this line, and not the code it calls.</summary>
+    public sealed record TestVerdict(string Path, int Line, string Text);
+
     /// <summary>
     /// Remembers when the repository was last built or tested (as a BackupStore version), so the agent can tell
     /// whether code changed since, and keeps the last report for the automatic check after a turn.
@@ -34,6 +37,9 @@ namespace NexaCoder.Core.Build
 
         public CheckReport? LastReport { get; private set; }
         public CheckJob? LastJob { get; private set; }
+
+        /// <summary>About the failure in the last report (agent.testVotes); null when nothing was found out.</summary>
+        public TestVerdict? Verdict { get; set; }
 
         int _buildPassed = -1;
         int _testsPassed = -1;
@@ -99,6 +105,7 @@ namespace NexaCoder.Core.Build
             LastJob = job;
             LastReport = report;
             LastVersion = version;
+            Verdict = null;
             Recorded?.Invoke(job, report);
             if (report.Outcome == CheckOutcome.Failed) _failed = version;
             if (job.IsTest)

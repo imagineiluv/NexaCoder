@@ -64,6 +64,7 @@
     <Compile Include="Agent\Subagents\SubagentRunner.cs" />
     <Compile Include="Agent\Subagents\SubagentTool.cs" />
     <Compile Include="Agent\EditVote.cs" />
+    <Compile Include="Agent\ExpectedValue.cs" />
     <Compile Include="Agent\FixPipeline.cs" />
     <Compile Include="Agent\FixPipeline.Reproduction.cs" />
     <Compile Include="Agent\InternalQuery.cs" />

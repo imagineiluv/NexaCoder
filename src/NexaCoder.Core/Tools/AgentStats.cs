@@ -159,6 +159,15 @@ namespace NexaCoder.Core.Tools
         /// <summary>An edit brought a file back, not for the first time, to what it was after an earlier edit of the request.</summary>
         public const string EditsBackAndForth = "edits.backAndForth";
 
+        /// <summary>A new test failed, and worked out again it was the value it expected that was wrong (agent.testVotes).</summary>
+        public const string TestValueWrong = "test.valueWrong";
+
+        /// <summary>A new test failed, and most answers were the value it expected: nothing was said (agent.testVotes).</summary>
+        public const string TestValueKept = "test.valueKept";
+
+        /// <summary>A new test failed, and most answers were neither the value it expected nor what came out: nothing was said (agent.testVotes).</summary>
+        public const string TestValueOther = "test.valueOther";
+
         /// <summary>The braces at the end of a C# file were one too few or too many, and the edit was made with them put right.</summary>
         public const string EditBraces = "edit.braces";
 
