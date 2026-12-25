@@ -534,6 +534,27 @@ namespace NexaCoder.Tests
         [InlineData("", false)]
         public void An_unfinished_object_is_known(string json, bool unfinished) => Assert.Equal(unfinished, LenientJson.IsUnfinished(json));
 
+        /// <summary>A check before the loop or a change in it: the model knew the place, and was told that it did not.</summary>
+        [Fact]
+        public async Task Answers_that_change_neighbouring_lines_keep_to_one_place()
+        {
+            using var repo = new TempRepo();
+            repo.Write("Cart.cs", "class Cart\n{\n    void Pay()\n    {\n        foreach (var line in Lines)\n        {\n            Remove(line);\n        }\n    }\n}\n");
+            var config = new NexaConfig();
+            config.Llm.Model = "qwen3-8b";
+            config.Agent.SelfReview = false;
+            var llm = new ScriptedLlm().ThenCall("read", new { path = "Cart.cs" });
+            for (int i = 0; i < 2; i++) ThenEdit(llm, "Cart.cs", "            Remove(line);", "            if (Has(line)) Remove(line);");
+            for (int i = 0; i < 2; i++) ThenEdit(llm, "Cart.cs", "foreach (var line in Lines)", "foreach (var line in Checked(Lines))");
+            llm.ThenCall("read", new { path = "Cart.cs" }).ThenAnswer("Fixed.");
+            var agent = CreateAgent(repo, llm, config);
+            await agent.RunAsync("Cart의 버그를 고쳐 주세요.", new CallRecorder(), CancellationToken.None);
+
+            Assert.Contains("if (Has(line)) Remove(line);", repo.Read("Cart.cs"));
+            Assert.Equal(1, agent.Context.Stats[AgentStats.EditVoted]);
+            Assert.Equal(0, agent.Context.Stats[AgentStats.EditUndecided]);
+        }
+
         [Theory]
         [InlineData(2, false)] // two for one place and none for another: that is the place
         [InlineData(1, true)]
