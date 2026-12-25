@@ -83,9 +83,11 @@ namespace NexaCoder.Tests
 
         ChatResponse? _last;
 
-        public ScriptedLlm Then(ChatResponse response)
+        public ScriptedLlm Then(ChatResponse response) => Then(_ => response);
+
+        public ScriptedLlm Then(Func<ChatRequest, ChatResponse> response)
         {
-            _responses.Enqueue(_ => response);
+            _responses.Enqueue(response);
             return this;
         }
 

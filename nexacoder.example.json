@@ -121,6 +121,7 @@
     // "requestMapChars": 1500,     // and list the files closest to them, by what uses what (0: off; default: 1500 with the small profile, else off)
     "showReasoning": false,         // print the model's thinking (otherwise only "(thinking...)")
     "doomLoopThreshold": 3,         // block a tool call repeated this many times in a row
+    "freshStarts": 1,               // when the model goes round in circles: how often its changes are taken back and the request begins again; not set: 1 with the small profile, else 0
     // "pruneThreshold": 0.8,       // shrink old tool output when the prompt passes this share of the context (not set: 0.8, or 0.5 with the small profile,
                                     // but 0.85 when less than 8,000 tokens are left for the conversation)
     "compaction": "summary",        // when that is not enough: "summary" (the model summarizes older turns) or "drop" (delete them)

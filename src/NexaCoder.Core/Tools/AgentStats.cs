@@ -224,6 +224,9 @@ namespace NexaCoder.Core.Tools
 
         /// <summary>Told that many steps are gone without the change, or that few are left (see StepBudget).</summary>
         public const string NudgeSteps = "nudge.steps";
+
+        /// <summary>The model was stuck: its changes were taken back, and the request began again.</summary>
+        public const string RequestStartedAgain = "request.startedAgain";
         public const string AnswerEmpty = "answer.empty";
 
         /// <summary>The answer or tool call was found in the reasoning.</summary>
