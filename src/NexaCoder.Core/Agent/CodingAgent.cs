@@ -1323,23 +1323,7 @@ namespace NexaCoder.Core.Agent
         string? WrongLimit(string input, string path)
         {
             if (!Config.Agent.SelfReview || Session.Mode != AgentMode.Build || _childSteps is not null || Goals.BugReproduction.IsTestFile(path)) return null;
-            return Boundaries.Wrong(input, () =>
-            {
-                var changes = new StringBuilder();
-                foreach (var file in Undo.ChangedFiles(Session.Turns))
-                {
-                    try
-                    {
-                        changes.Append(file.Diff(_context.Display(file.Target)).Text.TrimEnd()).Append('\n');
-                    }
-                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-                    {
-                        // Only a hint.
-                    }
-                }
-
-                return changes.ToString();
-            });
+            return Boundaries.Wrong(input, () => DiffText(Undo.ChangedFiles(Session.Turns)));
         }
 
         /// <summary>
@@ -1368,95 +1352,90 @@ namespace NexaCoder.Core.Agent
                 }
             }
 
-            var found = new List<string>();
-            if (Boundaries.Wrong(input, diffs.ToString()) is { } boundary)
-            {
-                Stats.Count(AgentStats.ReviewBoundary);
-                found.Add(boundary);
-            }
-
-            if (AsksForTests(input) && !files.Any(f => Goals.BugReproduction.IsTestFile(_context.Display(f.Target))))
-            {
-                Stats.Count(AgentStats.ReviewNoTests);
-                found.Add("The request asks for tests, and no test file was changed. Add the tests to the file that tests this code already, or next to it, and run them.");
-            }
-
-            else if (CheckLimits is not null && await CheckLimits(input, files, cancellationToken) is { } limits)
-            {
-                Stats.Count(AgentStats.ReviewLimits);
-                found.Add(limits);
-            }
-
-            if (AskedOrder.Missing(input, files, _context.Display) is { } order)
-            {
-                Stats.Count(AgentStats.ReviewNoOrder);
-                found.Add(order);
-            }
-
-            if (AskedCharacters.Missing(input, files, _context.Display) is { } character)
-            {
-                Stats.Count(AgentStats.ReviewNoCharacter);
-                found.Add(character);
-            }
-
-            if (AskedCharacters.Rounding(input, files, _context.Display) is { } rounding)
-            {
-                Stats.Count(AgentStats.ReviewRounding);
-                found.Add(rounding);
-            }
-
-            foreach (var part in TextParts.Wrong(input, files, _context.Display))
-            {
-                Stats.Count(AgentStats.ReviewTextParts);
-                found.Add(part);
-            }
-
-            if (MovedTypes.StillThere(input, files, _context) is { } left)
-            {
-                Stats.Count(AgentStats.ReviewNotMoved);
-                found.Add(left);
-            }
-
-            else if (CheckRemoved is not null && await CheckRemoved(input, files, cancellationToken) is { } there)
-            {
-                Stats.Count(AgentStats.ReviewNotRemoved);
-                found.Add(there);
-            }
-
-            if (LeftInComments.Found(input, files, _context.Display) is { } comments)
-            {
-                Stats.Count(AgentStats.ReviewCommentedOut);
-                found.Add(comments);
-            }
-
-            if (WeakenedChecks.Found(input, files, _context.Display) is { } weakened)
-            {
-                Stats.Count(AgentStats.ReviewWeakened);
-                found.Add(weakened);
-            }
-
-            if (CheckDesigner is not null && await CheckDesigner(files, cancellationToken) is { } gaps)
-            {
-                Stats.Count(AgentStats.ReviewDesigner);
-                found.Add(char.ToUpperInvariant(gaps[0]) + gaps.Substring(1));
-            }
-
-            if (CheckXaml is not null && await CheckXaml(files, cancellationToken) is { } xaml)
-            {
-                Stats.Count(AgentStats.ReviewXamlNames);
-                found.Add(xaml);
-            }
-
+            var found = await FindAsync(input, files, diffs.ToString(), cancellationToken);
+            foreach (var (stat, _) in found) Stats.Count(stat);
             var rules = _rules.For(string.Join("\n", diffs.ToString().Split('\n').Where(l => l.StartsWith("+", StringComparison.Ordinal))));
             if (rules is not null) Stats.Count(AgentStats.ReviewRules);
             if (found.Count == 0 && rules is null && (diffs.Length == 0 || (files.Count < MinReviewedFiles && lines < MinReviewedLines))) return null;
             if (omitted > 0) diffs.Append($"... and {omitted} more changed file{(omitted == 1 ? "" : "s")}, too long to show\n");
             return "[review] Before you finish, check your changes against the request.\nThe request:\n" + input.Trim() +
                    "\n\nYour changes:\n" + diffs +
-                   (found.Count == 0 ? "" : "\nThis was found in them and has to be put right:\n" + string.Join("\n", found) + "\n") +
+                   (found.Count == 0 ? "" : "\nThis was found in them and has to be put right:\n" + string.Join("\n", found.Select(f => f.Text)) + "\n") +
                    (rules is null ? "" : "\n" + rules + "\n") +
                    "\nLook for: a part of the request that is not done, a wrong condition or value, callers or tests that were not updated, leftover code. " +
                    "If something is wrong, fix it now with the tools. If everything is right, reply with only: OK";
+        }
+
+        /// <summary>What can be seen in the changes of a request without a model: something it asks for that is not there, or something left half done. With the name each is counted by.</summary>
+        async Task<List<(string Stat, string Text)>> FindAsync(string input, IReadOnlyList<ChangedFile> files, string changes, CancellationToken cancellationToken)
+        {
+            var found = new List<(string Stat, string Text)>();
+            if (Boundaries.Wrong(input, changes) is { } boundary)
+            {
+                found.Add((AgentStats.ReviewBoundary, boundary));
+            }
+
+            if (AsksForTests(input) && !files.Any(f => Goals.BugReproduction.IsTestFile(_context.Display(f.Target))))
+            {
+                found.Add((AgentStats.ReviewNoTests, "The request asks for tests, and no test file was changed. Add the tests to the file that tests this code already, or next to it, and run them."));
+            }
+
+            else if (CheckLimits is not null && await CheckLimits(input, files, cancellationToken) is { } limits)
+            {
+                found.Add((AgentStats.ReviewLimits, limits));
+            }
+
+            if (AskedOrder.Missing(input, files, _context.Display) is { } order)
+            {
+                found.Add((AgentStats.ReviewNoOrder, order));
+            }
+
+            if (AskedCharacters.Missing(input, files, _context.Display) is { } character)
+            {
+                found.Add((AgentStats.ReviewNoCharacter, character));
+            }
+
+            if (AskedCharacters.Rounding(input, files, _context.Display) is { } rounding)
+            {
+                found.Add((AgentStats.ReviewRounding, rounding));
+            }
+
+            foreach (var part in TextParts.Wrong(input, files, _context.Display))
+            {
+                found.Add((AgentStats.ReviewTextParts, part));
+            }
+
+            if (MovedTypes.StillThere(input, files, _context) is { } left)
+            {
+                found.Add((AgentStats.ReviewNotMoved, left));
+            }
+
+            else if (CheckRemoved is not null && await CheckRemoved(input, files, cancellationToken) is { } there)
+            {
+                found.Add((AgentStats.ReviewNotRemoved, there));
+            }
+
+            if (LeftInComments.Found(input, files, _context.Display) is { } comments)
+            {
+                found.Add((AgentStats.ReviewCommentedOut, comments));
+            }
+
+            if (WeakenedChecks.Found(input, files, _context.Display) is { } weakened)
+            {
+                found.Add((AgentStats.ReviewWeakened, weakened));
+            }
+
+            if (CheckDesigner is not null && await CheckDesigner(files, cancellationToken) is { } gaps)
+            {
+                found.Add((AgentStats.ReviewDesigner, char.ToUpperInvariant(gaps[0]) + gaps.Substring(1)));
+            }
+
+            if (CheckXaml is not null && await CheckXaml(files, cancellationToken) is { } xaml)
+            {
+                found.Add((AgentStats.ReviewXamlNames, xaml));
+            }
+
+            return found;
         }
 
         const string ContinueNote =
@@ -1654,7 +1633,7 @@ namespace NexaCoder.Core.Agent
         {
             int summaries = Session.Summaries;
             int freed = await Compactor.CompactAsync(Session, _llm, Config, fixedTokens, observer, mode, cancellationToken,
-                _childSteps is null ? () => SessionFacts.Build(Session, _context, Undo) : null);
+                _childSteps is null ? async () => SessionFacts.Build(Session, _context, Undo, mode == CompactMode.Manual ? null : await OpenAsync(cancellationToken)) : null);
 
             // Saved whenever the history was replaced, also when the summary came out no smaller (freed is then 0).
             if (Session.Summaries != summaries)
@@ -1666,6 +1645,39 @@ namespace NexaCoder.Core.Agent
             }
 
             return freed;
+        }
+
+        /// <summary>
+        /// For a summary in the middle of a request: what its changes leave open, as the review before the end would say it. The results of the edits and builds that said so
+        /// go away with the messages. Null when nothing is found.
+        /// </summary>
+        async Task<string?> OpenAsync(CancellationToken cancellationToken)
+        {
+            if (!Config.Agent.SelfReview || ChangeRequest(Session.CurrentRequest ?? "") is not { Length: > 0 } request) return null;
+            var files = Undo.ChangedFiles(Session.Turns);
+            if (files.Count == 0) return null;
+            var found = await FindAsync(request, files, DiffText(files), cancellationToken);
+            if (found.Count == 0) return null;
+            Stats.Count(AgentStats.SummaryOpen);
+            return string.Join("\n", found.Select(f => f.Text));
+        }
+
+        string DiffText(IEnumerable<ChangedFile> files)
+        {
+            var changes = new StringBuilder();
+            foreach (var file in files)
+            {
+                try
+                {
+                    changes.Append(file.Diff(_context.Display(file.Target)).Text.TrimEnd()).Append('\n');
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    // Only a hint.
+                }
+            }
+
+            return changes.ToString();
         }
 
         /// <summary>Saves the session so it can be continued later. A failure is reported once and never stops the agent.</summary>

@@ -57,7 +57,7 @@ namespace NexaCoder.Core.Agent
             IAgentObserver observer,
             CompactMode mode,
             CancellationToken cancellationToken,
-            Func<string?>? facts = null)
+            Func<Task<string?>>? facts = null)
         {
             var history = session.History;
             double scale = Compat.Clamp(session.EstimateScale, 0.5, 3.0);
@@ -122,7 +122,7 @@ namespace NexaCoder.Core.Agent
             if (summary.Length > MaxSummaryChars) summary = summary.Substring(0, MaxSummaryChars) + "\n...[summary truncated]";
 
             var text = new StringBuilder(SummaryHeader).Append('\n').Append(summary);
-            if (facts?.Invoke() is { Length: > 0 } known) text.Append("\n\n").Append(FactsHeader).Append('\n').Append(known);
+            if (facts is not null && await facts() is { Length: > 0 } known) text.Append("\n\n").Append(FactsHeader).Append('\n').Append(known);
             bool requestKept = history.Skip(split).Any(m => m.Role == Roles.User && m.Kind == MessageKind.Normal);
             if (mode != CompactMode.Manual && !requestKept && !string.IsNullOrWhiteSpace(session.CurrentRequest))
             {
