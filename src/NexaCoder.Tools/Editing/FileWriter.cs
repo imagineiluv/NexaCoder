@@ -360,6 +360,12 @@ namespace NexaCoder.Tools.Editing
                     sb.Append("\nWARNING: ").Append(number);
                 }
 
+                if (await semantic.ObjectAsTextAsync(context.Root, context.Walker, fullPath, before ?? "", cancellationToken) is { } objects)
+                {
+                    context.Stats.Count(AgentStats.EditObjectAsText);
+                    sb.Append("\nWARNING: ").Append(objects);
+                }
+
                 if (IsNew(fullPath) && await semantic.NewInterfaceAsync(context.Root, context.Walker, fullPath, cancellationToken) is { } other)
                 {
                     context.Stats.Count(AgentStats.EditNewInterface);
