@@ -231,6 +231,22 @@ namespace NexaCoder.Core.Build
 
                 if (File.Exists(full) && (IsSolutionFile(full) || IsProjectFile(full))) return full;
                 problem = $"{source} '{value}' is not an existing .sln, .slnx or project file.";
+                if (value != requested || !PathUtil.IsUnder(root, full)) return null;
+
+                // An 8B model writes the name of the project, "Desk.Wpf" for src/Desk.Wpf/Desk.Wpf.csproj
+                var all = walker.EnumerateFiles(root).Take(20000).Where(f => IsSolutionFile(f) || IsProjectFile(f)).ToList();
+                var name = Path.GetFileName(full);
+                var named = all.Where(f => name.Equals(Path.GetFileName(f), StringComparison.OrdinalIgnoreCase)).ToList();
+                if (named.Count == 0) named = all.Where(f => IsSolutionFile(f) && name.Equals(Path.GetFileNameWithoutExtension(f), StringComparison.OrdinalIgnoreCase)).ToList();
+                if (named.Count == 0) named = all.Where(f => name.Equals(Path.GetFileNameWithoutExtension(f), StringComparison.OrdinalIgnoreCase)).ToList();
+                if (named.Count == 1)
+                {
+                    problem = null;
+                    return named[0];
+                }
+
+                if (named.Count == 0) named = all;
+                if (named.Count > 0) problem += $" There are: {string.Join(", ", named.Take(8).Select(f => PathUtil.Relative(root, f)))}{(named.Count > 8 ? ", ..." : "")}.";
                 return null;
             }
 

@@ -230,6 +230,29 @@ Actual:   (No exception was thrown)</Message>
             Assert.Contains("not an existing", problem);
         }
 
+        [Theory]
+        [InlineData("Desk.Wpf", "src/Desk.Wpf/Desk.Wpf.csproj")]
+        [InlineData("desk.wpf.csproj", "src/Desk.Wpf/Desk.Wpf.csproj")]
+        [InlineData("Desk.Wpf/Desk.Wpf.csproj", "src/Desk.Wpf/Desk.Wpf.csproj")]
+        [InlineData("Desk", "Desk.sln")] // and not src/Desk/Desk.csproj: the solution has it all
+        [InlineData("Desk.csproj", "src/Desk/Desk.csproj")]
+        [InlineData("Tool", null, "There are: a/Tool.csproj, b/Tool.csproj.")]
+        [InlineData("Desk.Web", null, "There are: ")]
+        [InlineData("../Desk.Wpf", null, "is not an existing .sln, .slnx or project file.")]
+        public void Finds_a_project_by_its_name(string name, string? path, string? told = null)
+        {
+            using var repo = new TempRepo();
+            repo.Write("Desk.sln", Solution());
+            foreach (var project in new[] { "src/Desk/Desk", "src/Desk.Wpf/Desk.Wpf", "a/Tool", "b/Tool" }) repo.Write(project + ".csproj", SdkProject);
+
+            var found = BuildTarget.Find(repo.Root, name, null, new FileWalker(repo.Root), out var problem);
+
+            Assert.Equal(path, found is null ? null : PathUtil.Relative(repo.Root, found));
+            if (told is null) Assert.Null(problem);
+            else Assert.Contains(told, problem);
+            Assert.Null(BuildTarget.Find(repo.Root, null, "Desk.Wpf", new FileWalker(repo.Root), out _)); // a setting of the user is taken as it is
+        }
+
         [Fact]
         public void Detects_test_projects_and_their_output_assemblies()
         {
