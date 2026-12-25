@@ -179,15 +179,28 @@ namespace NexaCoder.Core.Agent
                 .Append(" for every repository. The name of a built-in one replaces it.").ToString();
         }
 
+        /// <summary>
+        /// The skills to ask the model about: only their descriptions say when they are for, and none of them has the words of the request. In a
+        /// large window the model has them all before it, in the description of the tool.
+        /// </summary>
+        public IReadOnlyList<Skill> Undecided(string request, NexaConfig config)
+        {
+            if (!IsOn(config) || !config.Agent.AskForSkills || !IsSmall(config) || Wanted(request) is not { } text || Recipes.KindOf(request) is "rename" or "build") return Array.Empty<Skill>();
+            var described = Active(Read(), config).Where(s => s.IsDescribed && s.Path is not null && s.Description.Length > 0).ToList();
+            return described.Any(s => Hits(s.Words, text) > 0 || SkillDescription.Score(s.Name, s.Description, text) >= SkillDescription.Enough) ? Array.Empty<Skill>() : described;
+        }
+
         /// <summary>The note for a request, or null when it asks for no change or no skill fits.</summary>
         /// <param name="given">Whether the conversation has a text already.</param>
-        public SkillNote? For(string request, NexaConfig config, Func<string, bool> given)
+        /// <param name="chosen">Names of skills that were found in another way (<see cref="SkillChoice"/>).</param>
+        public SkillNote? For(string request, NexaConfig config, Func<string, bool> given, IReadOnlyList<string>? chosen = null)
         {
             if (!IsOn(config) || Wanted(request) is not { } text) return null;
             var skills = Active(Read(), config);
             var named = skills.Where(s => Hits(s.Words, text) > 0 || (s.Files.Count > 0 && NamesFile(s, text) && HasProject(s))).ToList();
             named.AddRange(skills.Except(named).Where(s => s.IsDescribed).Select(s => (Skill: s, Score: SkillDescription.Score(s.Name, s.Description, text)))
                 .Where(s => s.Score >= SkillDescription.Enough).OrderByDescending(s => s.Score).Take(MaxDescribed).Select(s => s.Skill).ToList());
+            if (chosen is not null) named.InsertRange(0, skills.Where(s => chosen.Contains(s.Name, StringComparer.OrdinalIgnoreCase) && !named.Contains(s)).ToList());
             if (!named.Any(s => s.Projects.Count > 0) && OfNamedWindow(skills, text) is { } window) named.Add(window);
 
             // "WPF" says which of the two window kinds of a repository is meant. Without it and with both there, the first file tells.
