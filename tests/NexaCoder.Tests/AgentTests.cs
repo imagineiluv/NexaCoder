@@ -686,7 +686,8 @@ namespace NexaCoder.Tests
             Assert.All(searches.Take(6), s => Assert.Contains("Shelf.cs", s));
             Assert.StartsWith("ERROR: You have made this grep call before", searches[6]);
             Assert.Contains("call test now", searches[6]);
-            Assert.Equal(new[] { "test" }, llm.Requests.Select(r => r.RequiredToolName).Where(n => n is not null));
+            Assert.Contains("nothing was built or tested since", searches[5]);
+            Assert.Equal(new[] { "test", "test" }, llm.Requests.Select(r => r.RequiredToolName).Where(n => n is not null)); // after the sixth look, and when the seventh was refused
             Assert.StartsWith("ERROR: You have made this grep call before", searches[7]);
             Assert.DoesNotContain("call test now", searches[7]);
             Assert.Equal(2, agent.Context.Stats[AgentStats.SearchAgain]);
@@ -699,6 +700,36 @@ namespace NexaCoder.Tests
             Assert.EndsWith("make the change at the most likely place now.", again.Refusal("grep", "x"));
             again.Ran(check: false);
             Assert.Null(again.Refusal("grep", "x"));
+        }
+
+        [Theory]
+        [InlineData("Shelf.cs", true)]
+        [InlineData("README.md", false)] // nothing to build
+        public async Task A_change_that_nothing_has_built_is_tested_before_the_model_looks_on_and_on(string path, bool told)
+        {
+            using var repo = new TempRepo();
+            repo.Write("Shelf.cs", Shelf);
+            repo.Write("README.md", "return a == b;\n");
+            foreach (var name in new[] { "A", "B", "C", "D", "E", "F", "G" }) repo.Write(name + ".cs", $"class {name} {{ }}\n");
+            repo.Write("test.cmd", "@exit /b 0\r\n");
+            var config = new NexaConfig();
+            config.Agent.SelfReview = false;
+            config.Build.TestCommand = ".\test.cmd";
+            var llm = new ScriptedLlm().ThenCall("read", new { path });
+            ThenEdit(llm, path, "return a == b;", "return b == a;");
+            foreach (var name in new[] { "A", "B", "C", "D", "E", "F" }) llm.ThenCall("read", new { path = name + ".cs" });
+            llm.ThenCall("test", new { });
+            llm.ThenCall("read", new { path = "G.cs" });
+            for (int i = 0; i < 3; i++) llm.ThenAnswer("Fixed.");
+            var agent = CreateAgent(repo, llm, config);
+
+            await agent.RunAsync("Fix the comparison in " + path + ".", NullAgentObserver.Instance, CancellationToken.None);
+
+            var reads = agent.Session.History.Where(m => m.ToolName == "read").Select(m => m.Content!).ToList();
+            Assert.Equal(told ? new[] { 6 } : new int[0], Enumerable.Range(0, reads.Count).Where(i => reads[i].Contains("nothing was built or tested since")));
+            Assert.Equal(told ? 1 : 0, agent.Context.Stats[AgentStats.ReadBeforeCheck]);
+            Assert.Equal(told ? new[] { "test" } : new string[0], llm.Requests.Select(r => r.RequiredToolName).Where(n => n is not null));
+            if (told) Assert.EndsWith("\n\n[note] You changed Shelf.cs, and nothing was built or tested since. Looking at more files does not show whether it works. Call test now, it builds too, and correct what it finds.", reads[6]);
         }
 
         [Fact]

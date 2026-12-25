@@ -24,6 +24,12 @@ namespace NexaCoder.Core.Agent
         /// <summary>So many looks at the repository after a change that passed its tests: the model does not see that it is done.</summary>
         const int LooksAfterCheck = 5;
 
+        /// <summary>
+        /// So many looks after a change that nothing has built yet. In the saved evaluation runs, those with four or more passed 2 times out of 13: the model does not see
+        /// that its change does not build, and reads until its steps are used up.
+        /// </summary>
+        const int LooksBeforeCheck = 6;
+
         /// <summary>So many notes without a change after them: the model goes on in circles although it was told.</summary>
         const int Ignored = 3;
 
@@ -76,7 +82,7 @@ namespace NexaCoder.Core.Agent
                 if (!_change || _context.Verification.Verified(_context.Backups) != "test") return null;
                 var files = _context.Backups.Changes.Where(c => c.Turn == _context.Backups.CurrentTurn).Select(c => _context.Display(c.Target)).Distinct().ToList();
                 if (files.Count == 0) return null;
-                return $"You changed {string.Join(", ", files.Take(MaxNames))}{(files.Count > MaxNames ? ", ..." : "")} for this request, and the tests passed on the code as it is now. " +
+                return $"You changed {Names(files)} for this request, and the tests passed on the code as it is now. " +
                        "If something the request asks for is still missing, make that change now. If nothing is, give your answer: what you did, in a few sentences.";
             }
         }
@@ -85,7 +91,14 @@ namespace NexaCoder.Core.Agent
         public string? Looked()
         {
             Follow();
-            if (++_looks % LooksAfterCheck != 0 || Done is not { } done) return null;
+            _looks++;
+            if (_looks % LooksBeforeCheck == 0 && _change && Unchecked && Built().ToList() is { Count: > 0 } files)
+            {
+                _context.Stats.Count(AgentStats.ReadBeforeCheck);
+                return $"You changed {Names(files)}, and nothing was built or tested since. Looking at more files does not show whether it works. Call test now, it builds too, and correct what it finds.";
+            }
+
+            if (_looks % LooksAfterCheck != 0 || Done is not { } done) return null;
             _context.Stats.Count(AgentStats.ReadAfterCheck);
             return done;
         }
@@ -129,6 +142,11 @@ namespace NexaCoder.Core.Agent
         public bool Unchecked => _checked != _context.Backups.Version && Changed;
 
         bool Changed => _context.Backups.Changes.Any(c => c.Turn == _context.Backups.CurrentTurn);
+
+        static string Names(IReadOnlyList<string> files) => string.Join(", ", files.Take(MaxNames)) + (files.Count > MaxNames ? ", ..." : "");
+
+        /// <summary>The files changed for this request that a build looks at: not a README.</summary>
+        IEnumerable<string> Built() => _context.Backups.Changes.Where(c => c.Turn == _context.Backups.CurrentTurn && CodeInReach.IsBuilt(c.Target)).Select(c => _context.Display(c.Target)).Distinct();
 
         /// <summary>After a change everything may be read again.</summary>
         void Follow()

@@ -1218,6 +1218,7 @@ namespace NexaCoder.Core.Agent
                     else if (called is { IsReadOnly: true } && !OutcomeTools.Contains(toolName) && toolName != "todo_write" && again.Looked() is { } enough)
                     {
                         result = result with { Output = result.Output + "\n\n[note] " + enough };
+                        if (again.Unchecked && _tools.Find("test") is not null) forceTool = "test";
                     }
                     if (!result.IsError && toolName is "read" or "edit" or "write" && PathArgument(call) is { } opened && ChangeRequest(input) is { } forFile && Skills?.ForFile(opened, forFile, Config, Given) is { } guide)
                     {
