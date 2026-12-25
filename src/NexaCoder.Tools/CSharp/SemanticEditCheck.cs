@@ -437,6 +437,7 @@ namespace NexaCoder.Tools.CSharp
                 return $"{(d.Id is "CS1061" or "CS1935" ? "An extension method" : "A type")} of that name is in {string.Join(", ", spaces.Take(5))}: add the using directive you mean.";
             }
 
+            if (FrameworkGaps.Hint(model, d, node, token) is { } gap) return gap;
             if (!IsMissingMember(d)) return ScopeHints.Hint(model, d, node, root, token);
             var name = node switch
             {

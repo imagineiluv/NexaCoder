@@ -11,12 +11,14 @@ namespace NexaCoder.Tests
     {
         const string Project = "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net48</TargetFramework><LangVersion>9.0</LangVersion>{0}</PropertyGroup></Project>";
 
+        static readonly SemanticEditCheck Check = new(new SemanticWorkspace()); // one for all: reading the assemblies takes most of the time
+
         static async Task<string> Write(string code, string settings = "")
         {
             using var repo = new TempRepo();
             repo.Write("Shop/Shop.csproj", string.Format(Project, settings));
             repo.Write("Shop/OrderStatus.cs", "namespace Shop\n{\n    public enum OrderStatus { New, Paid }\n}\n");
-            return (await new WriteTool(new SemanticEditCheck(new SemanticWorkspace())).Run(repo.Context(), new { path = "Shop/Work/A.cs", content = code })).Output;
+            return (await new WriteTool(Check).Run(repo.Context(), new { path = "Shop/Work/A.cs", content = code })).Output;
         }
 
         static string Retry(string end) =>
