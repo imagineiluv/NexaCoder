@@ -127,6 +127,13 @@ namespace NexaCoder.Tools.Editing
 
             if (updated == original.Text) return await UnchangedAsync(context, $"The change would leave the file unchanged: {display} has exactly this code already", fullPath, semantic, cancellationToken);
             if (ElisionGuard.CheckMarkers(context, fullPath, original.Text, updated) is { } elided) return ToolResult.Error(elided);
+            if (SyntaxChecker.IsCSharp(fullPath) && MissingUsings.Needless(original.Text, updated) is { Count: > 0 } needless)
+            {
+                context.Stats.Count(AgentStats.EditNeedlessUsing);
+                bool compiles = ChecksCompile(context, fullPath, semantic) && await semantic!.CompilesAsync(context.Root, context.Walker, fullPath, cancellationToken);
+                return ToolResult.Error($"{display} was not changed: it needs no \"{string.Join(" ", needless)}\", for {(needless.Count == 1 ? "that is" : "those are")} there already, or the code is in that namespace. " +
+                                        (compiles ? $"{display} compiles as it is, so no using directive is missing. Go on with what is left of the request; when nothing is, call build." : "Call build to see what is missing."));
+            }
 
             var syntaxMode = context.Config.Agent.SyntaxCheck.ToLowerInvariant();
             string? braces = null;
@@ -187,6 +194,7 @@ namespace NexaCoder.Tools.Editing
             }
 
             if (newErrors.Count == 0) await AppendCompileErrorsAsync(sb, context, fullPath, original.Text, semantic, cancellationToken);
+            await AppendSolvedAsync(sb, context, fullPath, semantic, cancellationToken);
             return ToolResult.Ok(sb.ToString());
         }
 
@@ -239,6 +247,7 @@ namespace NexaCoder.Tools.Editing
             AppendBraces(sb, context, braces);
             AppendSyntaxWarning(sb, errors);
             if (errors.Count == 0) await AppendCompileErrorsAsync(sb, context, fullPath, null, semantic, cancellationToken);
+            await AppendSolvedAsync(sb, context, fullPath, semantic, cancellationToken);
             return ToolResult.Ok(sb.ToString());
         }
 
@@ -321,6 +330,7 @@ namespace NexaCoder.Tools.Editing
             var errors = await semantic!.RunAsync(context.Root, context.Walker, fullPath, before, cancellationToken, isNew: IsNew);
             if (errors is null)
             {
+                context.DoNotCompile.Remove(fullPath);
                 var text = TextFile.Read(fullPath).Text;
                 if (TextAsNumber.Found(before, text) is { } number)
                 {
@@ -343,8 +353,25 @@ namespace NexaCoder.Tools.Editing
                 return;
             }
 
+            context.DoNotCompile.Add(fullPath);
             context.Stats.Count(AgentStats.EditCompileErrors);
             sb.Append("\nWARNING: this change adds compile errors to the file. Fix them next, unless another edit you still have to make resolves them:\n").Append(errors);
+        }
+
+        /// <summary>
+        /// Files that did not compile after an earlier edit, and do now. An 8B model that had used a class before it wrote it was not told, and added using directives for it
+        /// until its steps were used up.
+        /// </summary>
+        static async Task AppendSolvedAsync(StringBuilder sb, ToolContext context, string fullPath, SemanticEditCheck? semantic, CancellationToken cancellationToken)
+        {
+            const int MaxFiles = 3;
+            if (!ChecksCompile(context, fullPath, semantic)) return;
+            foreach (var file in context.DoNotCompile.Where(f => !PathUtil.Comparer.Equals(f, fullPath)).Take(MaxFiles).ToList())
+            {
+                if (File.Exists(file) && !await semantic!.CompilesAsync(context.Root, context.Walker, file, cancellationToken)) continue;
+                context.DoNotCompile.Remove(file);
+                if (File.Exists(file)) sb.Append($"\n[note] {context.Display(file)} compiles now: the errors reported there are gone, and it needs no using directive.");
+            }
         }
 
         /// <summary>What this request did to a file first: without a backup it created the file.</summary>
