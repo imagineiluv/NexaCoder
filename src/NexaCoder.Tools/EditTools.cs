@@ -117,6 +117,8 @@ namespace NexaCoder.Tools
     {
         readonly SemanticEditCheck? _semantic;
 
+        internal const string OnlyAdd = "Call edit with this old_string";
+
         public WriteTool(SemanticEditCheck? semantic = null) => _semantic = semantic;
 
         public string Name => "write";
@@ -148,7 +150,15 @@ namespace NexaCoder.Tools
             if (original.Text.EndsWith('\n') && !content.EndsWith('\n')) content += "\n";
             if (ElisionGuard.CheckMarkers(context, full, original.Text, content) is { } elided) return ToolResult.Error(elided);
             if (ElisionGuard.CheckRemoval(context, args, full, original.Text, content) is { } removal) return ToolResult.Error(removal);
-            return await FileWriter.ApplyChangeAsync(context, full, original, content, "whole file", cancellationToken, _semantic);
+            var result = await FileWriter.ApplyChangeAsync(context, full, original, content, "whole file", cancellationToken, _semantic);
+            if (!result.IsError || !result.Output.Contains(FileWriter.AddsErrors) || CSharpStructure.EndOfLastType(original.Text) is not { } last) return result;
+
+            // A small model writes a long test file again as a whole to add one test, with the same mistake each time.
+            return result with
+            {
+                Output = result.Output + $"\nTo add to this file, do not write all of it again. {OnlyAdd}, the end of the file:\n{last.Before}{last.End.TrimEnd('\n')}\n" +
+                         $"and this new_string:\n{last.Before}<the new member>\n{last.End.TrimEnd('\n')}",
+            };
         }
     }
 

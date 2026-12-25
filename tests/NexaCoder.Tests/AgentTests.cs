@@ -838,6 +838,29 @@ namespace NexaCoder.Tests
             Assert.Contains("No edit was made for this request", llm.Requests[4].Messages.Last().Content);
         }
 
+        [Theory]
+        [InlineData("qwen3-8b", "edit")]
+        [InlineData("some-large-model", null)]
+        public async Task After_two_broken_rewrites_a_small_model_adds_with_an_edit(string model, string? tool)
+        {
+            using var repo = new TempRepo();
+            repo.Write("Shelf.cs", "class Shelf\n{\n    int a;\n}\n");
+            var config = new NexaConfig();
+            config.Llm.Model = model;
+            config.Llm.ContextWindow = 65536;
+            config.Agent.SelfReview = false;
+            config.Agent.EditVotes = 1;
+            var llm = new ScriptedLlm().ThenCall("read", new { path = "Shelf.cs" })
+                .ThenCall("write", new { path = "Shelf.cs", content = "class Shelf\n{\n    int a;\n    int B( { return 1; }\n}\n" })
+                .ThenCall("write", new { path = "Shelf.cs", content = "class Shelf\n{\n    int a;\n    int B() { return 1; \n}\n" })
+                .ThenAnswer("It does not work.");
+            for (int i = 0; i < 4; i++) llm.ThenAnswer("It does not work.");
+            await CreateAgent(repo, llm, config).RunAsync("Add B to Shelf.", NullAgentObserver.Instance, CancellationToken.None);
+
+            Assert.Null(llm.Requests[2].RequiredToolName);
+            Assert.Equal(tool, llm.Requests[3].RequiredToolName);
+        }
+
         [Fact]
         public async Task The_last_note_names_the_files_that_were_really_changed()
         {
