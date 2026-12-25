@@ -453,6 +453,48 @@ namespace NexaCoder.Tests
             Assert.Equal(RepeatedText.FinishReason, response.FinishReason);
         }
 
+        /// <summary>Four at a time, for each of them waits out a limit of five seconds or more.</summary>
+        [Fact]
+        public async Task A_stream_that_falls_silent_is_not_waited_for_longer_than_needed()
+        {
+            const string text = "data: {\"choices\":[{\"delta\":{\"content\":\"Done.\"},\"finish_reason\":null}]}\n\n";
+            const string end = "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n";
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+
+            var complete = AskAsync(text + end, new LlmOptions()); // only the number of tokens and [DONE] are missing
+            var begun = AskAsync(text, new LlmOptions { StreamPauseSeconds = 5 });
+            var notBegun = AskAsync("data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"\"}}]}\n\n", new LlmOptions { StreamPauseSeconds = 5, IdleTimeoutSeconds = 7 }); // it reads the prompt
+            var asBefore = AskAsync(text, new LlmOptions { IdleTimeoutSeconds = 6 });
+
+            Assert.Equal("Done.", (await complete).Content);
+            Assert.Equal("stop", (await complete).FinishReason);
+            Assert.Equal("The LLM server sent nothing for 5s (llm.streamPauseSeconds).", (await Assert.ThrowsAsync<LlmException>(() => begun)).Message);
+            Assert.Equal("The LLM server sent nothing for 7s (llm.idleTimeoutSeconds).", (await Assert.ThrowsAsync<LlmException>(() => notBegun)).Message);
+            Assert.Equal("The LLM server sent nothing for 6s (llm.idleTimeoutSeconds).", (await Assert.ThrowsAsync<LlmException>(() => asBefore)).Message);
+            Assert.True(clock.Elapsed < TimeSpan.FromSeconds(25), clock.Elapsed.ToString());
+
+            static async Task<ChatResponse> AskAsync(string sent, LlmOptions options)
+            {
+                using var client = new OpenAiChatClient(options, new OpenStreamHandler(sent));
+                return await client.CompleteAsync(new ChatRequest { Messages = new[] { ChatMessage.User("go") } }, null, CancellationToken.None);
+            }
+        }
+
+        /// <summary>Sends this much of an event stream, and then nothing more.</summary>
+        sealed class OpenStreamHandler : System.Net.Http.HttpMessageHandler
+        {
+            readonly string _sent;
+
+            public OpenStreamHandler(string sent) => _sent = sent;
+
+            protected override Task<System.Net.Http.HttpResponseMessage> SendAsync(System.Net.Http.HttpRequestMessage request, CancellationToken cancellationToken)
+            {
+                var content = new System.Net.Http.StreamContent(new OpenStream(_sent));
+                content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("text/event-stream");
+                return Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = content });
+            }
+        }
+
         [Theory]
         // Blank lines: once more without the schema. An answer that is no JSON for another reason, or that comes back the same way: no answer.
         [InlineData("{", RepeatedText.FinishReason, "{\"wrong\": \"test\"}", "test", 2)]

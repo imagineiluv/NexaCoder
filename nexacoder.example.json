@@ -38,6 +38,7 @@
                                     // differs from this section, e.g. { "model": "qwen3-vl-8b" }. Ignored in a repository's file
     "proxy": "none",                // "none", "system" or a proxy URL such as "http://proxy.local:3128"
     "idleTimeoutSeconds": 300,      // give up when the server sends nothing for this long
+    "streamPauseSeconds": 0,        // the same once a reply has begun, for connections that often break off (20); 0: as above
     "sendReasoning": null,          // send the model's reasoning back with its tool calls, within one request. null = for
                                     // gpt-oss, which needs it between tool calls; false = never
     "reasoningEffort": null,        // "low", "medium" or "high", sent as reasoning_effort (gpt-oss on vLLM or SGLang). Lower thinks
