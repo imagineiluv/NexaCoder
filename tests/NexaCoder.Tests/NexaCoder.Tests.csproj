@@ -90,6 +90,7 @@
     <Compile Include="DeclaredElsewhereTests.cs" />
     <Compile Include="FrameworkGapTests.cs" />
     <Compile Include="ScopeHintTests.cs" />
+    <Compile Include="WhatItTakesTests.cs" />
     <Compile Include="ServerSilenceTests.cs" />
     <Compile Include="WhoSetsItTests.cs" />
     <Compile Include="ClosingBracesTests.cs" />
