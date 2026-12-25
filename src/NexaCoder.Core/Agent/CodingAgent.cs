@@ -489,7 +489,7 @@ namespace NexaCoder.Core.Agent
             var worked = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             bool hasLooked = false; // a tool showed something; a summary may have taken its result out of the conversation since
             bool ranTests = false; // in this loop: agent.pipeline says itself what still fails
-            bool notRunSaid = false, failSaid = false, notMadeSaid = false, nothingWrongSaid = false, acted = false; // acted: a command or another tool ran that may have changed files itself
+            bool fewTestsSaid = false, notRunSaid = false, failSaid = false, notMadeSaid = false, nothingWrongSaid = false, acted = false; // acted: a command or another tool ran that may have changed files itself
             var again = new ReadAgain(Session.History, _context, toldToChange);
             var worse = Config.Agent.RevertWorseEdits && Session.Mode == AgentMode.Build ? new WorseEdits(_context) : null;
             int blockedRepeats = 0;
@@ -704,6 +704,19 @@ namespace NexaCoder.Core.Agent
                         observer.OnNotice("The model finished without running the tests it wrote; asking it to run them.");
                         Append(ChatMessage.User($"[note] {string.Join(", ", notRun.Take(3))}: tests were written or changed there, and they did not run since. " +
                             "Call test with filter \"related\" now. If one fails, find out whether the test or the code is wrong, and correct that.", MessageKind.Note));
+                        continue;
+                    }
+
+                    if (!empty && !cutOff && !fewTestsSaid && Session.Mode == AgentMode.Build && _childSteps is null && !response.Content.TrimEnd().EndsWith("?", StringComparison.Ordinal) &&
+                        AskedTests.Asked(input) is { } wantedTests && AskedTests.Added(ChangedFile.In(_context.Backups, _context.Backups.CurrentTurn)) is { Cases: > 0 } newTests && newTests.Cases < wantedTests)
+                    {
+                        fewTestsSaid = true;
+                        Stats.Count(AgentStats.NudgeFewTests);
+                        if (ModelProfile.For(Config) == ModelProfile.Small) requireTool = true;
+                        Append(reply);
+                        observer.OnNotice($"The request names {wantedTests} things to test, and {newTests.Cases} {(newTests.Cases == 1 ? "was" : "were")} added; asking for the rest.");
+                        Append(ChatMessage.User($"[note] The request names {wantedTests} things that the tests are to check. You added {(newTests.Cases == 1 ? "1 test" : $"{newTests.Cases} tests")}: {string.Join(", ", newTests.Names.DefaultIfEmpty("more cases of a test that was there").Take(6))}. " +
+                            "Read the request again, find what no test checks yet, and add a test for each of it now. Then call test with filter \"related\".", MessageKind.Note));
                         continue;
                     }
 

@@ -155,6 +155,9 @@ namespace NexaCoder.Core.Tools
         /// <summary>The model finished with tests that it wrote or changed and never ran; it was told to run them.</summary>
         public const string NudgeTestsNotRun = "nudge.testsNotRun";
 
+        /// <summary>The model wanted to end with fewer new tests than the request names things to check.</summary>
+        public const string NudgeFewTests = "nudge.fewTests";
+
         /// <summary>The model wanted to end after a change that followed a failed test run, without another run.</summary>
         public const string NudgeTestsAgain = "nudge.testsAgain";
 

@@ -147,7 +147,7 @@ namespace NexaCoder.Tools
             if (Directory.Exists(full)) return ToolResult.Error($"{display} is a directory.");
             if (!File.Exists(full)) return await FileWriter.CreateAsync(context, full, content, cancellationToken, _semantic);
 
-            if (context.Tracker.CheckBeforeWrite(full, display) is { } stale) return ToolResult.Error(stale);
+            if (context.Tracker.CheckBeforeWrite(full, display) is { } stale) return ToolResult.Error(context.Tracker.HasRead(full) ? stale : NotRead(full, display, content));
             var original = TextFile.Read(full);
             if (original.Text.EndsWith('\n') && !content.EndsWith('\n')) content += "\n";
             if (ElisionGuard.CheckMarkers(context, full, original.Text, content) is { } elided) return ToolResult.Error(elided);
@@ -157,6 +157,21 @@ namespace NexaCoder.Tools
 
             // A small model writes a long test file again as a whole to add one test, with the same mistake each time.
             return result with { Output = result.Output + "\nTo add to this file, do not write all of it again. " + add };
+        }
+
+        /// <summary>
+        /// A file that the model did not know to be there. It takes its own version for written, runs the tests in it, and forgets one of them on the way back:
+        /// so what the file does not have is named.
+        /// </summary>
+        static string NotRead(string full, string display, string content)
+        {
+            const int MaxNames = 8;
+            var message = $"Nothing was written: {display} is there already, and you did not read it. Read {display} before modifying it.";
+            if (!SyntaxChecker.IsCSharp(full)) return message;
+            var there = new HashSet<string>(CSharpStructure.Collect(CSharpStructure.Parse(TextFile.Read(full).Text)).Select(s => s.Name), StringComparer.Ordinal);
+            var missing = CSharpStructure.Collect(CSharpStructure.Parse(content)).Where(s => s.Kind != "namespace").Select(s => s.Name).Distinct().Where(n => !there.Contains(n)).ToList();
+            return missing.Count == 0 ? message
+                : $"{message} Then add with edit what it does not have, all of it: {string.Join(", ", missing.Take(MaxNames))}{(missing.Count > MaxNames ? $" and {missing.Count - MaxNames} more" : "")}. Leave the rest of the file as it is.";
         }
 
         /// <summary>The edit that puts a new member at the end of the last type of a file; null when its end is not plain.</summary>
