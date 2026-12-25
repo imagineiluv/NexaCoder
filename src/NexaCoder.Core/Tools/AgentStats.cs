@@ -80,6 +80,9 @@ namespace NexaCoder.Core.Tools
         /// <summary>A request makes a type independent of the language of the PC, and lines of it are left out.</summary>
         public const string EditCultureLeft = "edit.cultureLeft";
 
+        /// <summary>A change of a statement that sets a property, for a bug, while the model had not read another place that sets it: the result names it.</summary>
+        public const string EditSetElsewhere = "edit.setElsewhere";
+
         /// <summary>old_string and new_string had the same line, the file has another one there; that one stayed, and the rest of the edit was made.</summary>
         public const string EditFileLines = "edit.fileLines";
 

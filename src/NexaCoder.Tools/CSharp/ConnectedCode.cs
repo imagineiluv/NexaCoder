@@ -26,6 +26,7 @@ namespace NexaCoder.Tools.CSharp
         const int MaxSources = 5000;
         const int MaxLines = 6;
         const int MaxPlaces = 4;
+        const int MaxDeciding = 2;
 
         public static bool IsOn(NexaConfig config) => (config.Agent.ConnectedCode ?? "").Trim().ToLowerInvariant() switch
         {
@@ -38,11 +39,8 @@ namespace NexaCoder.Tools.CSharp
         /// <returns>Null when the lines have nothing to do with other files.</returns>
         public static string? Describe(SymbolIndex index, ToolContext context, string file, string text, int first, int last, CancellationToken cancellationToken)
         {
-            var sources = context.Walker.EnumerateFiles(context.Root).Where(f => SyntaxChecker.IsCSharp(f) && !ProjectScanner.IsGenerated(f)).Take(MaxSources + 1).ToList();
-            if (sources.Count > MaxSources || !sources.Contains(file, PathUtil.Comparer)) return null;
-            index.Refresh(sources, context.Limits.MaxFileBytes, cancellationToken);
-            var others = sources.Where(f => !PathUtil.Comparer.Equals(f, file) && !RequestMap.IsAside(context.Display(f)) &&
-                                            context.Permissions.Evaluate("read", context.Display(f)) == PermissionEffect.Allow).ToList();
+            if (Sources(index, context, file, cancellationToken) is not { } sources) return null;
+            var others = Others(context, sources, file);
             var root = CSharpStructure.Parse(text).GetRoot(cancellationToken);
             var lines = new List<string>();
 
@@ -51,6 +49,21 @@ namespace NexaCoder.Tools.CSharp
                 // By name only: when two types have a member of this name, who sets which is not known.
                 if (Declarations(e => e.Name == name && e.Kind is "property" or "field") > 1) continue;
                 Add($"- {name} is set in ", Places(f => index.Links(f).Sets, name));
+            }
+
+            // For a bug the condition is where the wrong value shows, and the cause is where it gets it. An 8B model found the condition and changed the code around it; the list
+            // above stands under the class of the property, which it had no reason to open.
+            if (IsBug(context))
+            {
+                int said = lines.Count;
+                foreach (var (name, owner, line) in Deciding(root).Where(d => d.Line >= first && d.Line <= last).GroupBy(d => d.Name).Select(g => g.First()))
+                {
+                    if (lines.Count >= said + MaxDeciding) break;
+                    if (Declarations(e => e.Name == name && e.Kind is "property" or "field") != 1 || index.Entries(file).Any(e => e.Name == name)) continue;
+                    if (owner is not null && Declarations(e => e.IsType && e.Name == owner) > 0) continue; // OrderStatus.Paid, not invoice.Paid
+                    var places = Places(f => index.Links(f).Sets, name);
+                    if (places.Count <= MaxPlaces) Add($"- {name}, which line {line} depends on, is set in ", places); // set all over the code: then no place says much
+                }
             }
 
             foreach (var name in CodeLinks.Collect(root).Sends.Where(s => s.Line >= first && s.Line <= last).Select(s => s.Name).Distinct())
@@ -78,8 +91,7 @@ namespace NexaCoder.Tools.CSharp
 
             int Declarations(Func<SymbolIndex.Entry, bool> which) => sources.Sum(f => index.Entries(f).Count(which));
 
-            List<string> Places(Func<string, IReadOnlyList<CodeLinks.Link>> links, string name) =>
-                others.SelectMany(f => links(f).Where(l => l.Name == name).GroupBy(l => l.Member).Select(g => $"{g.Key} ({context.Display(f)}:{g.First().Line})")).ToList();
+            List<string> Places(Func<string, IReadOnlyList<CodeLinks.Link>> links, string name) => PlacesIn(context, others, links, name);
 
             List<string> Takers(string name)
             {
@@ -93,6 +105,68 @@ namespace NexaCoder.Tools.CSharp
                 if (places.Count == 0) return;
                 lines.Add(start + string.Join(", ", places.Take(MaxPlaces)) + (places.Count > MaxPlaces ? $" and {places.Count - MaxPlaces} more places" : ""));
             }
+        }
+
+        /// <summary>
+        /// After a change of a statement that sets a property, for a bug: where else it is set, when the model has not read that file yet. An 8B model that knew both places changed
+        /// the first one of the list, never opened the other one, where the mistake was, and said that all is well.
+        /// </summary>
+        public static string? SetElsewhere(SymbolIndex index, ToolContext context, string file, string before, string after, CancellationToken cancellationToken)
+        {
+            if (!IsBug(context)) return null;
+            var (old, now) = (Sets(before), Sets(after));
+            var changed = now.Except(old).Concat(old.Except(now)).Select(s => s.Name).Distinct().ToList();
+            if (changed.Count == 0 || Sources(index, context, file, cancellationToken) is not { } sources) return null;
+            var others = Others(context, sources, file).Where(f => !context.Tracker.HasRead(f)).ToList();
+            foreach (var name in changed)
+            {
+                if (sources.Sum(f => index.Entries(f).Count(e => e.Name == name && e.Kind is "property" or "field")) != 1) continue;
+                var places = PlacesIn(context, others, f => index.Links(f).Sets, name);
+                if (places.Count is 0 or > MaxPlaces) continue; // set all over the code: then no place says much
+                context.Stats.Count(AgentStats.EditSetElsewhere);
+                return $"{name} is also set in {string.Join(", ", places)}, and you have not read {(places.Count == 1 ? "that" : "those")} yet. The cause can be there: read {(places.Count == 1 ? "it" : "them")} before you go on.";
+            }
+
+            return null;
+
+            List<(string Name, string Line)> Sets(string text)
+            {
+                var lines = text.Split('\n');
+                return CodeLinks.Collect(CSharpStructure.Parse(text).GetRoot(cancellationToken)).Sets.Select(s => (s.Name, lines[s.Line - 1].Trim())).ToList();
+            }
+        }
+
+        static bool IsBug(ToolContext context) => context.Request.Length > 0 && Recipes.KindOf(context.Request) == Recipes.Bug;
+
+        static List<string>? Sources(SymbolIndex index, ToolContext context, string file, CancellationToken cancellationToken)
+        {
+            var sources = context.Walker.EnumerateFiles(context.Root).Where(f => SyntaxChecker.IsCSharp(f) && !ProjectScanner.IsGenerated(f)).Take(MaxSources + 1).ToList();
+            if (sources.Count > MaxSources || !sources.Contains(file, PathUtil.Comparer)) return null;
+            index.Refresh(sources, context.Limits.MaxFileBytes, cancellationToken);
+            return sources;
+        }
+
+        static List<string> Others(ToolContext context, List<string> sources, string file) =>
+            sources.Where(f => !PathUtil.Comparer.Equals(f, file) && !RequestMap.IsAside(context.Display(f)) && context.Permissions.Evaluate("read", context.Display(f)) == PermissionEffect.Allow).ToList();
+
+        static List<string> PlacesIn(ToolContext context, List<string> files, Func<string, IReadOnlyList<CodeLinks.Link>> links, string name) =>
+            files.SelectMany(f => links(f).Where(l => l.Name == name).GroupBy(l => l.Member).Select(g => $"{g.Key} ({context.Display(f)}:{g.First().Line})")).ToList();
+
+        /// <summary>The members of other objects that a condition reads: customer.DueDate in "customer.DueDate &lt; now", not order.Lines in order.Lines.Count.</summary>
+        static IEnumerable<(string Name, string? Owner, int Line)> Deciding(SyntaxNode root)
+        {
+            foreach (var access in root.DescendantNodes().OfType<MemberAccessExpressionSyntax>())
+            {
+                if (access.Parent is InvocationExpressionSyntax called && called.Expression == access) continue;
+                if (access.Ancestors().TakeWhile(a => a is not (StatementSyntax or MemberDeclarationSyntax or AnonymousFunctionExpressionSyntax or ArgumentSyntax)).Any(IsTest) ||
+                    access.Ancestors().OfType<IfStatementSyntax>().FirstOrDefault() is { } branch && branch.Condition.Span.Contains(access.Span))
+                {
+                    yield return (access.Name.Identifier.ValueText, (access.Expression as IdentifierNameSyntax)?.Identifier.ValueText, access.GetLocation().GetLineSpan().StartLinePosition.Line + 1);
+                }
+            }
+
+            static bool IsTest(SyntaxNode node) => node is IsPatternExpressionSyntax || node.Kind() is SyntaxKind.LessThanExpression or SyntaxKind.LessThanOrEqualExpression or
+                SyntaxKind.GreaterThanExpression or SyntaxKind.GreaterThanOrEqualExpression or SyntaxKind.EqualsExpression or SyntaxKind.NotEqualsExpression;
         }
 
         /// <summary>The properties and fields other code can set.</summary>

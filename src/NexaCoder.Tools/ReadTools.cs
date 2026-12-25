@@ -25,7 +25,7 @@ namespace NexaCoder.Tools
         const int ShortFileLines = 200;
 
         /// <summary>A read does not wait longer than this for what the code is connected with; a large repository is indexed the first time.</summary>
-        static readonly TimeSpan ConnectedTimeLimit = TimeSpan.FromSeconds(5);
+        internal static readonly TimeSpan ConnectedTimeLimit = TimeSpan.FromSeconds(5);
 
         readonly SymbolIndex? _index;
 
@@ -716,6 +716,23 @@ namespace NexaCoder.Tools
 
     internal static class ToolHelpers
     {
+        /// <summary>The result of a change with the places that set the same property and were not read yet (see <see cref="ConnectedCode.SetElsewhere"/>).</summary>
+        public static async Task<ToolResult> WithSettersAsync(ToolResult result, SymbolIndex? index, ToolContext context, string full, string before, string after, CancellationToken cancellationToken)
+        {
+            if (result.IsError || index is null || context.Previews is not null || !SyntaxChecker.IsCSharp(full) || !ConnectedCode.IsOn(context.Config)) return result;
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            limit.CancelAfter(ReadTool.ConnectedTimeLimit);
+            try
+            {
+                var places = await Task.Run(() => ConnectedCode.SetElsewhere(index, context, full, before, after, limit.Token), limit.Token).ConfigureAwait(false);
+                return places is null ? result : result with { Output = result.Output.TrimEnd('\n') + "\n[note] " + places };
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or AggregateException || ex is OperationCanceledException && !cancellationToken.IsCancellationRequested)
+            {
+                return result; // a help only
+            }
+        }
+
         /// <summary>How many of the files that searches leave out are looked at after a search without a hit.</summary>
         public const int MaxSkippedFiles = 50_000;
 
