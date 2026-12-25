@@ -255,6 +255,12 @@ namespace NexaCoder.Core.Tools
         /// <summary>The request asks for an order, and no changed code sorts.</summary>
         public const string ReviewNoOrder = "review.noOrder";
 
+        /// <summary>The request speaks of a character, such as a double quote, and no string of the changed code has it.</summary>
+        public const string ReviewNoCharacter = "review.noCharacter";
+
+        /// <summary>A number for a file gets a fixed number of decimals that the request does not give.</summary>
+        public const string ReviewRounding = "review.rounding";
+
         /// <summary>A type that was to be moved is still in the old file too.</summary>
         public const string ReviewNotMoved = "review.notMoved";
 
