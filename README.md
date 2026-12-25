@@ -839,6 +839,7 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `edit.memberAdded` | `replace_symbol`이 클래스에 없는 멤버를 가리킴. 새 코드가 그 멤버 하나뿐이면 클래스 끝에 추가함 |
 | `read.elsewhere` | `read`가 다른 파일에 있는 심볼을 찾음(예: `MainForm.Designer.cs`의 컨트롤). 그 파일에서 읽어 줌 |
 | `edit.needlessUsing` | 이미 있는 `using`이나 자기 네임스페이스의 `using`만 더하는 수정을 막음 |
+| `edit.sentTwice` | 모델이 새 메서드를 `old_string`과 `new_string`에 똑같이 보냈고 파일의 같은 이름 메서드는 컴파일되지 않아서, 보낸 코드로 바꿔 줌 |
 | `edit.unasked` | 컴파일 오류가 요청에 없고 아무도 부르지 않는 새 메서드 안에 있어서, 고치지 말고 빼라고 알려 줌 |
 | `edit.shownFirst` | 읽지 않은(또는 읽은 뒤 바뀐) 파일을 고치려 해서 거절하고, 그 답에 파일 내용을 함께 보여 줌. 따로 읽는 한 단계가 줄어듦 |
 | `edit.stillErrors` | 새 오류는 없지만 앞선 수정이 만든 컴파일 오류가 그 파일에 아직 남아 있음. 남은 오류를 다시 보여 줌 |
