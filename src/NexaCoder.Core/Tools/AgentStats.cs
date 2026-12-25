@@ -53,6 +53,9 @@ namespace NexaCoder.Core.Tools
         /// <summary>Refused once: a member would disappear that another file uses.</summary>
         public const string EditStillUsed = "edit.stillUsed";
 
+        /// <summary>Refused once: a new member would take the place of another one, and the request does not ask for that.</summary>
+        public const string EditOverwritten = "edit.overwritten";
+
         /// <summary>Refused: the change would add C# syntax errors.</summary>
         public const string EditBrokenSyntax = "edit.brokenSyntax";
 

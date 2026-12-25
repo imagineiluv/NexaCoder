@@ -34,6 +34,9 @@ namespace NexaCoder.Core.Agent
 
         static readonly Regex AsksForWarnings = new(@"경고|억제|\b(?:warning|suppress|pragma|nowarn|nullable|analy[sz]er)|\bCS\d{4}\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
+        /// <summary>Whether a request speaks of removing, moving or replacing something.</summary>
+        public static bool MayRemove(string request) => AsksToRemove.IsMatch(request);
+
         static readonly Regex AsksToRemove = new(@"삭제|제거|지워|지우|없애|빼|정리|합쳐|합치|옮|이동|바꿔|교체|\b(?:delet|remov|drop|clean|merg|mov|replac|rewrit|consolidat)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
         /// <summary>What to tell the model about checks that the changes made weaker, or null. What the request asks for is not named.</summary>

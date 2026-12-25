@@ -180,6 +180,9 @@ namespace NexaCoder.Core.Tools
         /// <summary>The request asks for tests and says that the code stays as it is, or asks for nothing else.</summary>
         internal bool CodeStays { get; set; }
 
+        /// <summary>What the user asked for last, empty when that is not known.</summary>
+        public string Request { get; set; } = "";
+
         public ToolLimits Limits => Config.Limits;
 
         /// <summary>Set: the edit tools only add here what they would write. Nothing is written, asked about or counted.</summary>
@@ -188,7 +191,7 @@ namespace NexaCoder.Core.Tools
         public ToolContext ForPreview(List<ChangePreview> previews) => new()
         {
             Root = Root, Config = Config, Permissions = Permissions, Tracker = Tracker, Backups = Backups, Walker = Walker,
-            Verification = Verification, Others = Others, Previews = previews,
+            Verification = Verification, Others = Others, Previews = previews, Request = Request,
         };
 
         readonly HashSet<string> _handedOver = new(PathUtil.Comparer);

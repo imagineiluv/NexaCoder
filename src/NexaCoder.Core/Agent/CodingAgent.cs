@@ -422,6 +422,7 @@ namespace NexaCoder.Core.Agent
             var stuck = new StuckDetector();
             // Only then may anything push the model to a change: a question that is about a bug must not end with changed code.
             _context.CodeStays = AsksForTests(input) && RuleClassifier.KeepsCode(input);
+            _context.Request = input;
             bool toldToChange = ChangeRequest(input) is { } told && Subagents.Architect.Fits(told) && RuleClassifier.TellsToChange(told);
             var budget = new StepBudget(maxSteps, ChangeRequest(input) is { } asked && Subagents.Architect.Fits(asked),
                 stopsSearch: toldToChange && ModelProfile.For(Config) == ModelProfile.Small && OfferedTools().Any(t => t.Name is "edit" or "write" or "replace_symbol"));

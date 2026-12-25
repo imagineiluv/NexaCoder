@@ -129,6 +129,52 @@ namespace NexaCoder.Tests
             }
         }
 
+        /// <summary>Asked to add Temperature, an 8B model wrote it over Pressure, which nothing in the repository used.</summary>
+        [Theory]
+        [InlineData("주문 취소 기능을 추가해 주세요", "", true)]
+        [InlineData("Add a way to cancel a payment.", "", true)]
+        [InlineData("Pay 대신 쓸 Cancel을 만들어 주세요", "", false)] // named
+        [InlineData("결제 메서드를 없애고 취소를 추가해 주세요", "", false)]
+        [InlineData("주문 취소 기능을 추가해 주세요", "both", false)]
+        [InlineData("주문 취소 기능을 추가해 주세요", "rename", false)]
+        [InlineData("주문 취소 기능을 추가해 주세요", "private", false)]
+        [InlineData("주문 취소 기능을 추가해 주세요", "own", false)] // this request has added it
+        [InlineData("", "", false)]
+        public async Task A_member_is_not_overwritten_by_another_one_unless_sent_again(string request, string how, bool refused)
+        {
+            var (repo, context) = await OpenAsync(User);
+            using (repo)
+            {
+                await WithServiceAsync(repo, context);
+                var tool = new EditTool(new SemanticEditCheck(new SemanticWorkspace()));
+                var pay = Pay;
+                if (how == "private")
+                {
+                    pay = Pay.Replace("public void", "void");
+                    repo.Write("Shop/Service.cs", Service.Replace(Pay, pay));
+                    await new ReadTool().Run(context, new { path = "Shop/Service.cs" });
+                }
+
+                if (how == "own")
+                {
+                    pay = Pay.Replace("Pay(", "Refund(").Replace("+=", "*=");
+                    Assert.False((await tool.Run(context, new { path = "Shop/Service.cs", old_string = Pay, new_string = Pay + "\n" + pay })).IsError);
+                }
+
+                context.Request = request;
+                var code = how switch { "both" => Pay + "\n" + Cancel, "rename" => Pay.Replace("Pay(", "Settle("), _ => Cancel.Replace("if (amount < 0) return;", "_paid = 0;") };
+                var call = new { path = "Shop/Service.cs", old_string = pay, new_string = code };
+                var result = await tool.Run(context, call);
+
+                Assert.Equal(refused, result.IsError);
+                Assert.Equal(refused ? 1 : 0, context.Stats[AgentStats.EditOverwritten]);
+                if (!refused) return;
+                Assert.Contains("This would write Cancel over method Pay in Shop/Service.cs, and the request does not say that Pay goes. Nothing was written. To add Cancel, keep Pay:", result.Output);
+                Assert.Equal(Service, repo.Read("Shop/Service.cs"));
+                Assert.False((await tool.Run(context, call)).IsError);
+            }
+        }
+
         [Fact]
         public async Task A_preview_of_such_an_edit_is_no_candidate_and_does_not_count_as_refused()
         {
