@@ -3,6 +3,9 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+using NexaCoder.Core.Files;
 using NexaCoder.Core.Tools;
 using NexaCoder.Tools.CSharp;
 
@@ -102,8 +105,40 @@ namespace NexaCoder.Tools.Editing
 
         static int CodeLines(string text) => text.Split('\n').Count(l => l.Trim().Length > 0);
 
-        /// <summary>Declarations of the old text without a counterpart in the new one: same name, moved to another type, or renamed.</summary>
-        internal static List<string> RemovedMembers(string original, string updated, CodeSymbol? replaced = null)
+        /// <summary>
+        /// An error when an edit takes a member out of a file that another file uses, unless the model sends the same call again. Asked to add a
+        /// method, a model gives an existing one as old_string and the new one as new_string; the file still compiles, and the error shows up
+        /// later in a file it did not touch.
+        /// </summary>
+        public static async Task<string?> CheckUsesAsync(ToolContext context, ToolArgs args, SemanticEditCheck? semantic, string path, string original, string updated, string call, CancellationToken cancellationToken)
+        {
+            if (semantic is null || !SyntaxChecker.IsCSharp(path) || !context.IsInsideRoot(path) || args.GetBool(ConfirmArgument)) return null;
+            if (SyntaxChecker.NewErrors(original, updated).Count > 0) return null; // what is still there is not known
+            var (gone, added) = Unmatched(original, updated);
+            if (gone.Count == 0) return null;
+            var uses = await semantic.UsesElsewhereAsync(context.Root, context.Walker, path, gone, cancellationToken);
+            if (uses.Count == 0) return null;
+            var key = path + "\n" + call;
+            if (context.Previews is null)
+            {
+                if (!semantic.Refused.Add(key)) return null;
+                context.Stats.Count(AgentStats.EditStillUsed);
+            }
+
+            var (symbol, hits) = uses[0];
+            var places = string.Join(" and ", hits.GroupBy(h => h.File, PathUtil.Comparer).Take(3).Select(f => $"{context.Display(f.Key)} (line {string.Join(", ", f.Select(h => h.Line).Distinct().OrderBy(l => l).Take(3))})"));
+            var others = uses.Count == 1 ? "" : $" The same goes for {string.Join(", ", uses.Skip(1).Take(5).Select(u => u.Symbol.Name))}.";
+            var instead = added.FirstOrDefault(b => b.Kind == symbol.Kind);
+            var keep = instead is null
+                ? $"If {symbol.Name} must stay, leave it in the new code."
+                : $"To add {instead.Name}, keep {symbol.Name}: the new code has to have both, {symbol.Name} as it is now and {instead.Name} after it." +
+                  (IsRename(symbol, instead) ? $" To give {symbol.Name} another name, call rename_symbol: it changes every use." : "");
+            return $"This would take {symbol.Kind} {symbol.Name} out of {context.Display(path)}, but {places} still uses it.{others} Nothing was written. {keep} " +
+                   $"If {symbol.Name} has to go, send the same call again and then change those places.";
+        }
+
+        /// <summary>Declarations of the old text that the new one does not have, there or in another type of the file, and the new ones.</summary>
+        static (List<CodeSymbol> Gone, List<CodeSymbol> Added) Unmatched(string original, string updated)
         {
             var before = CSharpStructure.Collect(CSharpStructure.Parse(original)).Where(s => s.Kind != "namespace").ToList();
             var after = CSharpStructure.Collect(CSharpStructure.Parse(updated)).Where(s => s.Kind != "namespace").ToList();
@@ -114,7 +149,6 @@ namespace NexaCoder.Tools.Editing
                 (a, b) => a.QualifiedName == b.QualifiedName && a.Signature == b.Signature,
                 (a, b) => a.QualifiedName == b.QualifiedName,
                 (a, b) => a.Name == b.Name || (a.Kind == "ctor" && b.Kind == "ctor"),
-                (a, b) => a.Kind == b.Kind && IsRename(a, b),
             };
             foreach (var same in rules)
             {
@@ -125,6 +159,21 @@ namespace NexaCoder.Tools.Editing
                     after.RemoveAt(i);
                     before.Remove(symbol);
                 }
+            }
+
+            return (before, after);
+        }
+
+        /// <summary>Declarations of the old text without a counterpart in the new one: same name, moved to another type, or renamed.</summary>
+        internal static List<string> RemovedMembers(string original, string updated, CodeSymbol? replaced = null)
+        {
+            var (before, after) = Unmatched(original, updated);
+            foreach (var symbol in before.ToList())
+            {
+                int i = after.FindIndex(b => symbol.Kind == b.Kind && IsRename(symbol, b));
+                if (i < 0) continue;
+                after.RemoveAt(i);
+                before.Remove(symbol);
             }
 
             if (replaced is not null && after.Count > 0)

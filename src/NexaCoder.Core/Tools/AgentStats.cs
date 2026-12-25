@@ -50,6 +50,9 @@ namespace NexaCoder.Core.Tools
         /// <summary>Refused until confirmed: members or many lines would disappear.</summary>
         public const string EditWouldDelete = "edit.wouldDelete";
 
+        /// <summary>Refused once: a member would disappear that another file uses.</summary>
+        public const string EditStillUsed = "edit.stillUsed";
+
         /// <summary>Refused: the change would add C# syntax errors.</summary>
         public const string EditBrokenSyntax = "edit.brokenSyntax";
 

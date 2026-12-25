@@ -93,6 +93,7 @@ namespace NexaCoder.Tools
                 detail = (detail is null ? "" : detail + ", ") + "lines of new_string that stand next to old_string in the file already were not repeated";
             }
 
+            if (await ElisionGuard.CheckUsesAsync(context, args, _semantic, full, file.Text, updated, oldText + "\n" + newText, cancellationToken) is { } used) return ToolResult.Error(used);
             return await FileWriter.ApplyChangeAsync(context, full, file, updated, detail, cancellationToken, _semantic);
         }
 
@@ -252,6 +253,7 @@ namespace NexaCoder.Tools
             var updated = text.Substring(0, lineStart) + replacement + text.Substring(lineEnd);
             if (ElisionGuard.CheckMarkers(context, full, text, updated) is { } elided) return ToolResult.Error(elided);
             if (ElisionGuard.CheckRemoval(context, args, full, text, updated, target) is { } removal) return ToolResult.Error(removal);
+            if (await ElisionGuard.CheckUsesAsync(context, args, _semantic, full, text, updated, target.QualifiedName + "\n" + newCode, cancellationToken) is { } used) return ToolResult.Error(used);
             var result = await FileWriter.ApplyChangeAsync(context, full, file, updated, $"replaced {target.Kind} {target.QualifiedName}", cancellationToken, _semantic, usings);
             if (note is null || result.IsError) return result;
             context.Stats.Count(AgentStats.EditUnwrapped);

@@ -71,6 +71,81 @@ namespace NexaCoder.Tests
             }
         }
 
+        const string Service = "namespace Shop\n{\n    public class Service\n    {\n        int _paid;\n\n        public void Pay(int amount)\n        {\n            if (amount < 0) return;\n            _paid += amount;\n        }\n\n        public int Left() => 0;\n    }\n}\n";
+        const string Pay = "        public void Pay(int amount)\n        {\n            if (amount < 0) return;\n            _paid += amount;\n        }\n";
+        const string Cancel = "        public void Cancel(int amount)\n        {\n            if (amount < 0) return;\n            _paid -= amount;\n        }\n";
+
+        static async Task<ToolContext> WithServiceAsync(TempRepo repo, ToolContext context)
+        {
+            repo.Write("Shop/Service.cs", Service);
+            await new ReadTool().Run(context, new { path = "Shop/Service.cs" });
+            return context;
+        }
+
+        /// <summary>Asked to add Cancel, an 8B model wrote it over Pay. The file compiled, and it took the error in the tests for a missing Pay it could not find.</summary>
+        [Theory]
+        [InlineData("edit")]
+        [InlineData("replace_symbol")]
+        public async Task A_member_that_another_file_uses_is_not_overwritten_unless_sent_again(string tool)
+        {
+            var (repo, context) = await OpenAsync(User.Replace("return 0;", "new Service().Pay(1); return 0;"));
+            using (repo)
+            {
+                await WithServiceAsync(repo, context);
+                var check = new SemanticEditCheck(new SemanticWorkspace());
+                Task<ToolResult> Send(string code) => tool == "edit"
+                    ? new EditTool(check).Run(context, new { path = "Shop/Service.cs", old_string = Pay, new_string = code })
+                    : new ReplaceSymbolTool(check).Run(context, new { path = "Shop/Service.cs", symbol = "Service.Pay", new_code = code });
+
+                var refused = await Send(Cancel);
+                Assert.True(refused.IsError);
+                Assert.Contains("This would take method Pay out of Shop/Service.cs, but Shop/User.cs (line 7) still uses it. Nothing was written. To add Cancel, keep Pay:", refused.Output);
+                Assert.Contains("rename_symbol", refused.Output);
+                Assert.Equal(Service, repo.Read("Shop/Service.cs"));
+                Assert.Equal(1, context.Stats[AgentStats.EditStillUsed]);
+
+                Assert.False((await Send(Cancel)).IsError);
+                Assert.DoesNotContain("Pay", repo.Read("Shop/Service.cs"));
+                Assert.Equal(1, context.Stats[AgentStats.EditStillUsed]);
+            }
+        }
+
+        [Theory]
+        [InlineData("both")] // Pay stays
+        [InlineData("unused")]
+        [InlineData("moved")] // another file has it already
+        [InlineData("signature")]
+        public async Task Other_changes_of_members_are_made_at_once(string change)
+        {
+            var (repo, context) = await OpenAsync(change == "unused" ? User : User.Replace("return 0;", "new Service().Pay(1); return 0;"));
+            using (repo)
+            {
+                await WithServiceAsync(repo, context);
+                if (change == "moved") repo.Write("Shop/Payments.cs", "namespace Shop\n{\n    public class Payments\n    {\n        public void Pay(int amount) { }\n    }\n}\n");
+                var code = change switch { "both" => Pay + "\n" + Cancel, "signature" => Pay.Replace("int amount", "long amount"), _ => Cancel };
+                var result = await new EditTool(new SemanticEditCheck(new SemanticWorkspace())).Run(context, new { path = "Shop/Service.cs", old_string = Pay, new_string = code });
+                Assert.False(result.IsError, result.Output);
+                Assert.Equal(0, context.Stats[AgentStats.EditStillUsed]);
+            }
+        }
+
+        [Fact]
+        public async Task A_preview_of_such_an_edit_is_no_candidate_and_does_not_count_as_refused()
+        {
+            var (repo, context) = await OpenAsync(User.Replace("return 0;", "new Service().Pay(1); return 0;"));
+            using (repo)
+            {
+                await WithServiceAsync(repo, context);
+                var tool = new EditTool(new SemanticEditCheck(new SemanticWorkspace()));
+                var call = new { path = "Shop/Service.cs", old_string = Pay, new_string = Cancel };
+                var previews = new List<ChangePreview>();
+                Assert.True((await tool.Run(context.ForPreview(previews), call)).IsError);
+                Assert.Empty(previews);
+                Assert.True((await tool.Run(context, call)).IsError);
+                Assert.Equal(1, context.Stats[AgentStats.EditStillUsed]);
+            }
+        }
+
         [Fact]
         public async Task An_edit_that_changes_nothing_shows_why_the_file_does_not_compile()
         {

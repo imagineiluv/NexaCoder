@@ -87,6 +87,59 @@ namespace NexaCoder.Tools.CSharp
             }
         }
 
+        /// <summary>The calls that were refused because another file uses what they remove: sent again, they are meant.</summary>
+        internal HashSet<string> Refused { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>
+        /// Which of these declarations of a file other files use, and where. A declaration that another file has too is left out: it was moved
+        /// there. Empty when it cannot tell. Never throws.
+        /// </summary>
+        internal async Task<IReadOnlyList<(CodeSymbol Symbol, IReadOnlyList<ReferenceHit> Hits)>> UsesElsewhereAsync(string root, FileWalker walker, string file, IReadOnlyList<CodeSymbol> declarations, CancellationToken cancellationToken)
+        {
+            var none = Array.Empty<(CodeSymbol, IReadOnlyList<ReferenceHit>)>();
+            if (_slowRuns >= MaxSlowRuns) return none;
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            limit.CancelAfter(TimeLimit);
+            try
+            {
+                return await _workspace.UseAsync(root, walker, snapshot => UsesElsewhere(snapshot, file, declarations), limit.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                _slowRuns++;
+                return none;
+            }
+            catch (Exception)
+            {
+                return none;
+            }
+        }
+
+        static IReadOnlyList<(CodeSymbol, IReadOnlyList<ReferenceHit>)> UsesElsewhere(SemanticWorkspace.Snapshot snapshot, string file, IReadOnlyList<CodeSymbol> declarations)
+        {
+            const int MaxDeclarations = 10, MaxHits = 20;
+            var found = new List<(CodeSymbol, IReadOnlyList<ReferenceHit>)>();
+            if (snapshot.ProjectsContaining(file).FirstOrDefault() is not { } project) return found;
+            var compilation = snapshot.Compile(project);
+            if (compilation.SyntaxTrees.FirstOrDefault(t => PathUtil.Comparer.Equals(t.FilePath, file)) is not { } tree) return found;
+            var model = compilation.GetSemanticModel(tree);
+            foreach (var declaration in declarations.Take(MaxDeclarations))
+            {
+                var target = Enumerable.Range(declaration.StartLine, declaration.EndLine - declaration.StartLine + 1)
+                    .SelectMany(line => ReferenceFinder.SymbolsAt(model, line, null, declaration.Name, out _, snapshot.CancellationToken))
+                    .FirstOrDefault(s => s.Name == declaration.Name && s.Locations.Any(l => l.SourceTree == tree) || declaration.Kind == "ctor" && s is IMethodSymbol { MethodKind: MethodKind.Constructor });
+                if (target is null) continue;
+                bool moved = declaration.Kind != "ctor" && compilation.GetSymbolsWithName(target.Name, SymbolFilter.TypeAndMember, snapshot.CancellationToken)
+                    .Any(s => s.Kind == target.Kind && s.ContainingType?.TypeKind != TypeKind.Interface && !SymbolEqualityComparer.Default.Equals(s, target) && s.Locations.Any(l => l.SourceTree is not null && l.SourceTree != tree));
+                if (moved) continue;
+                var hits = ReferenceFinder.Find(snapshot, new[] { target }, MaxHits).References.Where(h => !h.Candidate && !PathUtil.Comparer.Equals(h.File, file)).ToList();
+                if (hits.Count > 0) found.Add((declaration, hits));
+            }
+
+            return found;
+        }
+
         static (string, IReadOnlyList<string>) AddUsings(SemanticWorkspace.Snapshot snapshot, string file, string? before, string updated)
         {
             const int MaxAdded = 5;
