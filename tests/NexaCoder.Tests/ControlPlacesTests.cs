@@ -44,20 +44,34 @@ namespace NexaCoder.Tests
         [Fact]
         public async Task A_button_on_another_one_is_told_the_free_place() =>
             Assert.Contains("WARNING: the build does not tell, but this is still to do in MainForm.Designer.cs:\n" +
-                "  deleteButton at (396, 338) with 85 x 28 covers refreshButton at (396, 338) with 85 x 28. Free in that row: this.deleteButton.Location = new System.Drawing.Point(305, 338); (line 16)",
+                "  deleteButton at (396, 338) with 85 x 28 covers refreshButton at (396, 338) with 85 x 28. Free beside it: this.deleteButton.Location = new System.Drawing.Point(305, 338); (line 16)",
                 await Edit(Buttons, Buttons + Delete(396)));
 
         [Fact]
         public async Task A_part_is_enough()
         {
-            Assert.Contains("covers refreshButton at (396, 338) with 85 x 28. Free in that row: this.deleteButton.Location = new System.Drawing.Point(305, 338);", await Edit(Buttons, Buttons + Delete(320, 340)));
-            Assert.Contains("covers refreshButton at (396, 338) with 85 x 28 and closeButton at (487, 338) with 85 x 28. Free in that row: ", await Edit(Buttons, Buttons + Delete(440, 320)));
+            Assert.Contains("covers refreshButton at (396, 338) with 85 x 28. Free beside it: this.deleteButton.Location = new System.Drawing.Point(305, 338);", await Edit(Buttons, Buttons + Delete(320, 340)));
+            Assert.Contains("covers refreshButton at (396, 338) with 85 x 28 and closeButton at (487, 338) with 85 x 28. Free beside it: ", await Edit(Buttons, Buttons + Delete(440, 320)));
         }
 
         [Fact]
-        public async Task Without_room_in_the_row_it_says_so() =>
-            Assert.Contains("closeButton at (10, 338) with 570 x 28. Change its Location in line 12, or make room for it.",
-                await Edit(Control("closeButton", "Button", 10, 338, 570, 28), Control("closeButton", "Button", 10, 338, 570, 28) + Delete(20)));
+        public async Task Without_room_it_says_so() =>
+            Assert.Contains("closeButton at (10, 20) with 570 x 340. Change its Location in line 12, or make room for it.",
+                await Edit(Control("closeButton", "Button", 10, 20, 570, 340), Control("closeButton", "Button", 10, 20, 570, 340) + Delete(20)));
+
+        [Fact]
+        public async Task A_label_that_hangs_into_the_box_below_it_goes_up()
+        {
+            var box = Control("closeButton", "Button", 12, 62, 200, 20);
+            Assert.Contains("label at (12, 48) with 100 x 20 covers closeButton at (12, 62) with 200 x 20. Free beside it: this.label.Location = new System.Drawing.Point(12, 42); (line 12)",
+                await Edit(box, box + Control("label", "Label", 12, 48, 100, 20)));
+            Assert.DoesNotContain("covers", await Edit(box, box + Control("label", "Label", 12, 44, 100, 20))); // two pixels are not seen
+
+            // Both are new, and the box has no other place: below it is the next label.
+            var after = Control("closeButton", "Button", 12, 22, 500, 20) + Control("label", "Label", 12, 8, 100, 20) + Control("refreshButton", "Button", 12, 44, 100, 20);
+            Assert.Contains("  label at (12, 8) with 100 x 20 covers closeButton at (12, 22) with 500 x 20. Free beside it: this.label.Location = new System.Drawing.Point(12, 2); (line 12)",
+                await Edit("            this.SuspendLayout();\n", after));
+        }
 
         [Fact]
         public async Task A_control_that_was_moved_or_made_larger_counts_too() =>
