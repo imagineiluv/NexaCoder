@@ -217,8 +217,9 @@ namespace NexaCoder.Tools.Editing
         static bool AddsUsings(ToolContext context, string fullPath, SemanticEditCheck? semantic) => context.Config.Agent.AutoUsing && ChecksCompile(context, fullPath, semantic);
 
         static bool ChecksCompile(ToolContext context, string fullPath, SemanticEditCheck? semantic) =>
-            semantic is not null && SyntaxChecker.IsCSharp(fullPath) && context.IsInsideRoot(fullPath) &&
-            !string.Equals(context.Config.Agent.SemanticCheck?.Trim(), "off", StringComparison.OrdinalIgnoreCase);
+            semantic is not null && SyntaxChecker.IsCSharp(fullPath) && context.IsInsideRoot(fullPath) && !IsOff(context);
+
+        static bool IsOff(ToolContext context) => string.Equals(context.Config.Agent.SemanticCheck?.Trim(), "off", StringComparison.OrdinalIgnoreCase);
 
         static void AppendUsings(StringBuilder sb, ToolContext context, IReadOnlyList<string> usings)
         {
@@ -230,6 +231,14 @@ namespace NexaCoder.Tools.Editing
         /// <summary>Compiles the project in memory and adds the errors this change brought into the file.</summary>
         static async Task AppendCompileErrorsAsync(StringBuilder sb, ToolContext context, string fullPath, string? before, SemanticEditCheck? semantic, CancellationToken cancellationToken)
         {
+            if (XamlNames.IsXaml(fullPath) && semantic is not null && context.IsInsideRoot(fullPath) && !IsOff(context))
+            {
+                if (await semantic.XamlNamesAsync(context.Root, context.Walker, fullPath, before, cancellationToken) is not { } names) return;
+                context.Stats.Count(AgentStats.EditXamlNames);
+                sb.Append("\nWARNING: the build does not check these names, but they do not work when the program runs:\n").Append(names);
+                return;
+            }
+
             if (!ChecksCompile(context, fullPath, semantic)) return;
             var errors = await semantic!.RunAsync(context.Root, context.Walker, fullPath, before, cancellationToken);
             if (errors is null) return;

@@ -484,7 +484,10 @@ namespace NexaCoder.Core.Config
         /// </summary>
         public string SyntaxCheck { get; set; } = "reject";
 
-        /// <summary>"warn": after an edit, compile the project in memory and report the errors it added to the file. "off".</summary>
+        /// <summary>
+        /// "warn": after an edit, compile the project in memory and report the errors it added to the file; for a WPF file the bindings
+        /// and resources that lead nowhere. "off".
+        /// </summary>
         public string SemanticCheck { get; set; } = "warn";
 
         /// <summary>

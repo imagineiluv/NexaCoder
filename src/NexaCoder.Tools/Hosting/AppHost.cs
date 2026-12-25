@@ -233,6 +233,12 @@ namespace NexaCoder.Tools.Hosting
             });
             agent.Recipes = new Recipes(instructions, wiki);
             agent.Skills = new Skills(root, walker, Skills.UserFolder);
+            if (!string.Equals(config.Agent.SemanticCheck?.Trim(), "off", StringComparison.OrdinalIgnoreCase))
+            {
+                var xaml = new SemanticEditCheck(new SemanticWorkspace());
+                agent.CheckXaml = (files, token) => xaml.XamlAfterAsync(context, files, token);
+            }
+
             if (FixPipeline.Mode(config) is not { } pipeline) subagentNotices.Add($"agent.pipeline: '{config.Agent.Pipeline}' is not off or bugfix; it is off.");
             else if (pipeline != "off") agent.Pipeline = new FixPipeline(context, new CodeMap(context, index), () => instructions.Text);
             if (config.Agent.SimilarExample) agent.Example = new SimilarExample(config.Agent.ExamplesFolder ?? store.Folder, session.Id);

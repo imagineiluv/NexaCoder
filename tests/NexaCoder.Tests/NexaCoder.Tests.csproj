@@ -80,6 +80,7 @@
     <Compile Include="WhoSetsItTests.cs" />
     <Compile Include="SkillTests.cs" />
     <Compile Include="XamlFilesTests.cs" />
+    <Compile Include="XamlNamesTests.cs" />
     <Compile Include="WeakenedChecksTests.cs" />
     <Compile Include="MovedTypesTests.cs" />
     <Compile Include="CodeInReachTests.cs" />

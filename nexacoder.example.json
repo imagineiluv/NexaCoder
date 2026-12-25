@@ -78,6 +78,7 @@
     "autoUsing": true,              // add the using directive to an edit that uses a type without it, when only one namespace has that type
     "autoAddToProject": true,       // list a new .cs file in the classic project file (.csproj) next to it or above it, as Visual Studio does
     "semanticCheck": "warn",        // after C# edits: compile the project in memory and report the errors the edit added, or "off"
+                                    // after XAML edits (WPF): report bindings and resources that lead nowhere, which no build says
     "selfReview": true,             // before finishing a request that changed 10+ lines or 3+ files, have the model check its
                                     // changes against the request once
     // Send each request with only the tools it seems to need, more when the model calls another one or gets stuck.
