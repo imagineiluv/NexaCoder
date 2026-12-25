@@ -16,6 +16,8 @@ namespace NexaCoder.Tools.CSharp
     {
         const int UsualGap = 6;
         const int MaxFree = 2;
+        const int SameRow = 8;
+        const int Slack = 2; // that much is not seen
 
         /// <summary>A line for each control that covers another one now and did not before.</summary>
         /// <param name="now">InitializeComponent with the change.</param>
@@ -25,27 +27,37 @@ namespace NexaCoder.Tools.CSharp
             var (boxes, client) = Read(now);
             var old = before is null ? new Dictionary<string, Box>() : Read(before).Boxes;
             var told = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var box in boxes.Values.Where(b => !old.TryGetValue(b.Name, out var was) || !was.IsAt(b)))
+            bool IsPlaced(Box b) => !old.TryGetValue(b.Name, out var was) || !was.IsAt(b);
+            List<(int X, int Y)> Room(Box b, Box covered) => Free(b, covered, boxes.Values.Where(o => o != b && o.Parent == b.Parent).ToList(), b.Parent == "this" ? client : null);
+            foreach (var placed in boxes.Values.Where(IsPlaced))
             {
+                var box = placed;
                 var covered = boxes.Values.Where(b => b != box && !told.Contains(b.Name) && b.Covers(box) && !(old.TryGetValue(b.Name, out var a) && old.TryGetValue(box.Name, out var c) && a.Covers(c))).ToList();
                 if (covered.Count == 0) continue;
                 told.Add(box.Name);
-                var free = Free(box, covered[0], boxes.Values.Where(b => b != box && b.Parent == box.Parent).ToList(), box.Parent == "this" ? client : null);
+                var free = Room(box, covered[0]);
+                if (free.Count == 0 && covered.Count == 1 && IsPlaced(covered[0]) && Room(covered[0], box) is { Count: > 0 } other) (box, covered[0], free) = (covered[0], box, other); // of two new ones, the one that has where to go
                 yield return $"  {box} covers {string.Join(" and ", covered)}. " + (free.Count == 0 ? $"Change its Location in line {box.Line}, or make room for it." :
-                    $"Free in that row: {string.Join(" or ", free.Select(x => $"this.{box.Name}.Location = new System.Drawing.Point({x}, {covered[0].Y});"))} (line {box.Line})");
+                    $"Free beside it: {string.Join(" or ", free.Select(p => $"this.{box.Name}.Location = new System.Drawing.Point({p.X}, {p.Y});"))} (line {box.Line})");
             }
         }
 
-        /// <summary>Where a control fits beside the others of a row, with the gap that they have, nearest first.</summary>
-        static List<int> Free(Box box, Box covered, IReadOnlyList<Box> others, (int Width, int Height)? client)
+        /// <summary>
+        /// Where a control fits: in the row of the one that it covers, with the gap that the controls there have, or above and below it. A label that hangs into the box
+        /// below it is meant to be above, a button at the height of another one beside it: the rest is only named when there is no such place.
+        /// </summary>
+        static List<(int X, int Y)> Free(Box box, Box covered, IReadOnlyList<Box> others, (int Width, int Height)? client)
         {
             var row = others.Where(b => b.Y == covered.Y).OrderBy(b => b.X).ToList();
             var gaps = row.Zip(row.Skip(1), (a, b) => b.X - a.X - a.Width).Where(g => g > 0).ToList();
             int gap = gaps.Count > 0 ? Math.Min(gaps.Min(), 2 * UsualGap) : UsualGap;
-            return row.SelectMany(b => new[] { b.X - gap - box.Width, b.X + b.Width + gap }).Distinct()
-                .Where(x => x >= 0 && (client is null || (x + box.Width <= client.Value.Width && covered.Y + box.Height <= client.Value.Height)))
-                .Where(x => !others.Any(b => b.Covers(box with { X = x, Y = covered.Y })))
-                .OrderBy(x => Math.Abs(x - box.X)).Take(MaxFree).ToList();
+            bool beside = Math.Abs(box.Y - covered.Y) <= SameRow;
+            var free = row.SelectMany(b => new[] { b.X - gap - box.Width, b.X + b.Width + gap }).Select(x => (X: x, Y: covered.Y))
+                .Concat(new[] { (X: box.X, Y: covered.Y - box.Height), (X: box.X, Y: covered.Y + covered.Height + UsualGap) }).Distinct()
+                .Where(p => p.X >= 0 && p.Y >= 0 && (client is null || (p.X + box.Width <= client.Value.Width && p.Y + box.Height <= client.Value.Height)))
+                .Where(p => !others.Any(b => b.Covers(box with { X = p.X, Y = p.Y })))
+                .OrderBy(p => Math.Abs(p.X - box.X) + Math.Abs(p.Y - box.Y)).ToLookup(p => (p.Y == covered.Y) == beside);
+            return free[free.Contains(true)].Take(beside ? MaxFree : 1).ToList();
         }
 
         static (Dictionary<string, Box> Boxes, (int, int)? Client) Read(BlockSyntax init)
@@ -117,7 +129,11 @@ namespace NexaCoder.Tools.CSharp
 
         sealed record Box(string Name, string Parent, int X, int Y, int Width, int Height, int Line)
         {
-            public bool Covers(Box other) => Parent == other.Parent && X < other.X + other.Width && other.X < X + Width && Y < other.Y + other.Height && other.Y < Y + Height;
+            public bool Covers(Box other)
+            {
+                int slack = Width == 1 || other.Width == 1 ? 0 : Slack;
+                return Parent == other.Parent && Math.Min(X + Width, other.X + other.Width) - Math.Max(X, other.X) > slack && Math.Min(Y + Height, other.Y + other.Height) - Math.Max(Y, other.Y) > slack;
+            }
 
             public bool IsAt(Box other) => (Parent, X, Y, Width, Height) == (other.Parent, other.X, other.Y, other.Width, other.Height);
 
