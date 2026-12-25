@@ -928,6 +928,7 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `review.halfWay` | 실패하면 아무것도 바뀌지 않아야 한다는 요청인데, 값을 먼저 바꾸고 그 뒤에 예외가 날 수 있는 코드(확인과 변경을 같은 반복문에서 함), 같은 항목이 여러 번 나올 때 합계가 아니라 하나씩만 확인하는 코드 |
 | `review.notTakenOut` | 요청이 어떤 클래스에서 지우라고 했는데(`OrderBook에서 지우고`) 바뀐 코드가 그 클래스의 `Remove` 같은 메서드를 부르지 않음 |
 | `review.neverCalled` | 이번 요청으로 추가한 메서드를 아무도 부르지 않음(요청에 이름이 있는 메서드는 빼고): 필요한 곳에서 부르거나 지우라고 알려 줌 |
+| `review.noRefresh` | WPF 목록에 건 `Filter`가 속성(`SearchText`)을 보는데 `Refresh()`를 부르는 곳이 없음: 값을 바꿔도 목록이 그대로임 |
 | `review.otherComparer` | 새 코드는 키의 대소문자를 구분하는데(`GroupBy(l => l.Product)`), 그 키로 찾는 쪽은 구분하지 않음(`StringComparer.OrdinalIgnoreCase`) |
 | `review.columns` | CSV처럼 칸을 나눠 쓰는 코드에서 데이터 줄의 칸 수가 머리글과 다름 |
 | `review.quotes` | 값 안의 따옴표를 두 번 쓰라는 요청인데 그렇게 하는 코드가 없음 |

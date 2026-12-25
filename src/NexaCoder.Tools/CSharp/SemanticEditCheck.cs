@@ -186,6 +186,10 @@ namespace NexaCoder.Tools.CSharp
             InAsync(context, files, (file, before) => before.Length == 0 ? Task.FromResult<string?>(null)
                 : AskAsync(context.Root, context.Walker, file, (model, token) => NeverCalled.Find(model, request, before, context.Walker.EnumerateFiles(context.Root), token), cancellationToken));
 
+        /// <summary>For the review: a filter of a list that is not asked again when what it looks for changes (see FilterRefresh). Never throws.</summary>
+        public Task<string?> FilterRefreshAsync(ToolContext context, IReadOnlyList<ChangedFile> files, CancellationToken cancellationToken) =>
+            InAsync(context, files, (file, before) => AskAsync(context.Root, context.Walker, file, (model, token) => FilterRefresh.Find(model, before, token), cancellationToken));
+
         /// <summary>For the review: keys that changed code tells apart, and that are one where they are looked up (see KeyComparer). Never throws.</summary>
         public Task<string?> OtherComparerAsync(ToolContext context, IReadOnlyList<ChangedFile> files, CancellationToken cancellationToken) =>
             InAsync(context, files, (file, before) => AskAsync(context.Root, context.Walker, file, (model, token) => KeyComparer.Find(model, before, token), cancellationToken));
