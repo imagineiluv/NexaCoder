@@ -244,6 +244,12 @@ namespace NexaCoder.Tools.Hosting
                 var xaml = new SemanticEditCheck(new SemanticWorkspace());
                 agent.CheckXaml = (files, token) => xaml.XamlAfterAsync(context, files, token);
                 agent.CheckDesigner = (files, token) => xaml.DesignerGapsAsync(context, files, token);
+                agent.CheckCode = async (request, files, token) =>
+                {
+                    var found = await Task.Run(() => WrittenRows.Wrong(request, files, context.Display), token);
+                    if (await xaml.ObjectsAsTextAsync(context, files, token) is { } objects) found.Add((AgentStats.ReviewObjectAsText, objects));
+                    return found;
+                };
             }
 
             if (FixPipeline.Mode(config) is not { } pipeline) subagentNotices.Add($"agent.pipeline: '{config.Agent.Pipeline}' is not off or bugfix; it is off.");

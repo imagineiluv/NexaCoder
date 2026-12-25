@@ -81,6 +81,9 @@ namespace NexaCoder.Core.Tools
         /// <summary>An edit makes a number of a text only to make a text of it again.</summary>
         public const string EditTextAsNumber = "edit.textAsNumber";
 
+        /// <summary>An edit writes an object as text that has no text of its own: "Shop.Customer".</summary>
+        public const string EditObjectAsText = "edit.objectAsText";
+
         /// <summary>A request makes a type independent of the language of the PC, and lines of it are left out.</summary>
         public const string EditCultureLeft = "edit.cultureLeft";
 
@@ -327,6 +330,9 @@ namespace NexaCoder.Core.Tools
 
         /// <summary>The request says that a quote inside a value is doubled, and the changed code writes quotes and doubles none.</summary>
         public const string ReviewQuotes = "review.quotes";
+
+        /// <summary>Changed code writes an object as text that has no text of its own.</summary>
+        public const string ReviewObjectAsText = "review.objectAsText";
 
         /// <summary>A number for a file gets a fixed number of decimals that the request does not give.</summary>
         public const string ReviewRounding = "review.rounding";

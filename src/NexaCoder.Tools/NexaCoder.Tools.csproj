@@ -66,6 +66,7 @@
     <Compile Include="CSharp\MissingClaims.cs" />
     <Compile Include="CSharp\FoundFromHere.cs" />
     <Compile Include="CSharp\MissingUsings.cs" />
+    <Compile Include="CSharp\ObjectAsText.cs" />
     <Compile Include="CSharp\WhoSets.cs" />
     <Compile Include="CSharp\XamlNames.cs" />
     <Compile Include="CSharp\XmlChecker.cs" />

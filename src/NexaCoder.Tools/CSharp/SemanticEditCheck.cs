@@ -122,6 +122,31 @@ namespace NexaCoder.Tools.CSharp
         public Task<string?> CultureLeftAsync(string root, FileWalker walker, string file, string original, CancellationToken cancellationToken) =>
             AskAsync(root, walker, file, (model, token) => CultureLeft.Find(model, original, token), cancellationToken);
 
+        /// <summary>Objects that a file just written makes a text of, and that have none (see ObjectAsText). Never throws.</summary>
+        /// <param name="before">The file before the change, empty for a new one.</param>
+        public Task<string?> ObjectAsTextAsync(string root, FileWalker walker, string file, string before, CancellationToken cancellationToken) =>
+            AskAsync(root, walker, file, (model, token) => ObjectAsText.Find(model, before, token), cancellationToken);
+
+        /// <summary>The same for all files a request changed, for the review before the end.</summary>
+        public async Task<string?> ObjectsAsTextAsync(ToolContext context, IReadOnlyList<ChangedFile> files, CancellationToken cancellationToken)
+        {
+            var found = new List<string>();
+            try
+            {
+                foreach (var file in files.Where(f => f.Exists && SyntaxChecker.IsCSharp(f.Target) && context.IsInsideRoot(f.Target) && !CodingAgent.IsTestFile(context.Display(f.Target))))
+                {
+                    var before = file.Original is null || !File.Exists(file.Original) ? "" : TextFile.Read(file.Original).Text;
+                    if (await ObjectAsTextAsync(context.Root, context.Walker, file.Target, before, cancellationToken).ConfigureAwait(false) is { } objects) found.Add($"{context.Display(file.Target)}, {objects}");
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Only a hint.
+            }
+
+            return found.Count == 0 ? null : string.Join("\n", found);
+        }
+
         /// <summary>The members of a new interface in a file just written that the class it is named after has in another form (see InterfaceGaps). Never throws.</summary>
         public Task<string?> NewInterfaceAsync(string root, FileWalker walker, string file, CancellationToken cancellationToken) =>
             AskAsync(root, walker, file, InterfaceGaps.OfNew, cancellationToken);
