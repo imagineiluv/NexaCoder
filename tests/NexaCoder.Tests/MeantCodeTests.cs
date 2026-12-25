@@ -25,6 +25,52 @@ namespace NexaCoder.Tests
         public void The_names_that_the_code_does_not_have(string said, string code, string names) =>
             Assert.Equal(names, string.Join("|", MeantCode.Missing(said, code, name => name == "Total")));
 
+        [Theory]
+        [InlineData("I need to add a test case that verifies the behavior when stock is insufficient.", true)]
+        [InlineData("I'll add the new `Cancel` method.", true)]
+        [InlineData("Adding a new property for the total.", true)]
+        [InlineData("재고가 모자란 경우의 테스트를 추가하겠습니다.", true)]
+        [InlineData("I need to add a check for null in this method.", false)]
+        [InlineData("I add the quantity to the stock in the `Refund` method.", false)]
+        [InlineData("The test is wrong. I change it.", false)]
+        [InlineData("검사를 추가합니다.", false)]
+        [InlineData("", false)]
+        public void A_text_that_says_a_member_is_added(string said, bool expected) => Assert.Equal(expected, MeantCode.SaysToAdd(said));
+
+        [Fact]
+        public async Task Told_how_to_add_a_member()
+        {
+            using var repo = new TempRepo();
+            var (result, llm, context) = await Run(repo, "I add a method that uses `CultureInfo.InvariantCulture`.");
+            Assert.Contains("you wrote that something is added, but new_string is only the code that is there already. Leave that code out of the edit. " +
+                            "Call edit with this old_string, the end of the file:\n    }\n}\nand this new_string:\n    }\n<the new member>\n}", result);
+            Assert.Null(llm.Requests[2].RequiredToolName);
+            Assert.Equal(1, context.Stats[AgentStats.EditNothingAdded]);
+        }
+
+        [Fact]
+        public async Task After_a_change_that_was_not_built_a_build_says_what_is_left()
+        {
+            using var repo = new TempRepo();
+            repo.Write("Prices.cs", File);
+            repo.Write("Order.cs", "class Order\n{\n    int Total() => 1;\n}\n");
+            var config = new NexaConfig();
+            config.Llm.Model = "qwen3-8b";
+            var context = repo.Context(config: config);
+            var same = new { path = "Prices.cs", old_string = Line, new_string = Line };
+            var llm = new ScriptedLlm()
+                .ThenCall("read", new { path = "Prices.cs" }).ThenCall("read", new { path = "Order.cs" })
+                .ThenCall("edit", same)
+                .ThenCall("edit", new { path = "Order.cs", old_string = "=> 1;", new_string = "=> 2;" })
+                .ThenCall("edit", same).ThenCall("edit", same).ThenAnswer("done");
+            await new CodingAgent(llm, StandardTools.Create(), context, new SystemPromptBuilder(repo.Root, config, "")).RunAsync("Change the total of Order.", NullAgentObserver.Instance, CancellationToken.None);
+
+            string Result(int request) => llm.Requests[request].Messages.Last(m => m.Role == Roles.Tool).Content!;
+            Assert.Contains("its cause is in other code", Result(3)); // nothing is changed yet
+            Assert.Contains("Nothing was built since you changed Order.cs, so what is left to do is a guess: call build now", Result(5));
+            Assert.Contains("build", llm.Requests.Skip(5).Select(r => r.RequiredToolName));
+        }
+
         const string File = "using System.Globalization;\nclass Prices\n{\n    string Write(decimal price)\n    {\n        return price.ToString();\n    }\n}\n";
         const string Line = "        return price.ToString();";
 

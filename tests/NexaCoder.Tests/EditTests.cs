@@ -295,9 +295,9 @@ namespace NexaCoder.Tests
 
             // What was there before is not the model's edit, and in the next request neither is.
             const string other = "    string Other() => null;";
-            Assert.Contains("its cause is in other code", (await new EditTool().Run(ctx, new { path = "Price.cs", old_string = other, new_string = other })).Output);
+            Assert.Contains("Nothing was built since you changed Price.cs", (await new EditTool().Run(ctx, new { path = "Price.cs", old_string = other, new_string = other })).Output);
             ctx.Backups.CurrentTurn = 2;
-            Assert.Contains("its cause is in other code", (await new EditTool().Run(ctx, new { path = "Price.cs", old_string = now, new_string = now })).Output);
+            Assert.Contains("Nothing was built since you changed Price.cs", (await new EditTool().Run(ctx, new { path = "Price.cs", old_string = now, new_string = now })).Output);
         }
 
         [Fact]

@@ -187,6 +187,9 @@ namespace NexaCoder.Core.Agent
         /// <summary>In the answer to an edit that an earlier one of the request made already.</summary>
         public const string EditIsIn = "Nothing is left to do here, for your earlier edit put this code into the file";
 
+        /// <summary>In the answer to an edit that changes nothing, when what is left to do is not known.</summary>
+        public const string NotBuilt = "Nothing was built since you changed";
+
         /// <summary>In the answer to an edit that has the old code as the new one, while the text with it names other code.</summary>
         public const string WriteItWhole = "Now write the whole member, with nothing to copy";
 
@@ -1022,7 +1025,7 @@ namespace NexaCoder.Core.Agent
                         // Nothing failed: the code is there. "Copy old_string exactly" or "use replace_symbol" would have it sent once more.
                         sameAgain++;
                         if (result.Output.Contains(WriteItWhole) && ModelProfile.For(Config) == ModelProfile.Small && tools.Any(t => t.Name == "replace_symbol")) forceTool = "replace_symbol";
-                        if (sameAgain >= 2 && result.Output.Contains(EditIsIn) && ModelProfile.For(Config) == ModelProfile.Small && _context.Verification.Verified(_context.Backups) is null)
+                        if (sameAgain >= 2 && (result.Output.Contains(EditIsIn) || result.Output.Contains(NotBuilt)) && ModelProfile.For(Config) == ModelProfile.Small && _context.Verification.Verified(_context.Backups) is null)
                         {
                             var check = _context.Verification.TestsOpen(_context.Backups) ? "test" : "build";
                             if (_tools.Find(check) is not null) forceTool = check;

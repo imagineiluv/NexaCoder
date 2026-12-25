@@ -20,6 +20,13 @@ namespace NexaCoder.Core.Agent
 
         static readonly Regex FileName = new(@"\.(cs|csproj|sln|xaml|resx|config|json|xml|txt|md|csv)$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
+        static readonly Regex Adds = new(
+            @"\b(?:add|adding|insert|append|include)\b(?:\s+(?!to\b)[^\s.]+){0,4}\s+(?:tests?|test\s+cases?|cases?|methods?|propert(?:y|ies)|fields?|constructors?|overloads?|handlers?|class(?:es)?)\b" +
+            @"|(?:테스트|케이스|메서드|메소드|속성|필드|생성자|클래스)[^.\n]{0,20}(?:추가|넣)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+        /// <summary>Whether the text says that a member is added. A check or a line is added inside of one.</summary>
+        public static bool SaysToAdd(string said) => Adds.IsMatch(Quoted.Replace(said ?? "", "$1"));
+
         /// <summary>The names in <paramref name="said"/> that <paramref name="code"/> does not have, in their order; without those of <paramref name="known"/>, which the text is only about.</summary>
         public static IReadOnlyList<string> Missing(string said, string code, Func<string, bool>? known = null)
         {

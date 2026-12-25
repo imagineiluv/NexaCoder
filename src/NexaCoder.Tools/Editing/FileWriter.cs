@@ -6,6 +6,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using NexaCoder.Core.Agent;
+using NexaCoder.Core.Build;
 using NexaCoder.Core.Files;
 using NexaCoder.Core.Text;
 using NexaCoder.Core.Tools;
@@ -35,11 +36,23 @@ namespace NexaCoder.Tools.Editing
 
             if (FailingLine(context, fullPath, old) is { } failing) return ToolResult.Error(why + ". Nothing was changed. " + failing);
             if (NextStep.NewTestInstead(context, fullPath) is { } test) return ToolResult.Error(why + ". Nothing was changed. " + test);
+            if (old is not null && SyntaxChecker.IsCSharp(fullPath) && File.Exists(fullPath) && MeantCode.SaysToAdd(context.Said) && WriteTool.HowToAdd(TextFile.Read(fullPath).Text) is { } add)
+            {
+                context.Stats.Count(AgentStats.EditNothingAdded);
+                return ToolResult.Error($"{why}: you wrote that something is added, but new_string is only the code that is there already. Leave that code out of the edit. {add}");
+            }
+
             if (NotAsSaid(context, fullPath, old) is { } said) return ToolResult.Error(why + ". Nothing was changed. " + said);
             if (IsMade(context, fullPath, old))
             {
                 var next = context.Verification.Verified(context.Backups) is { } passed ? $"answer the user: the last {passed} passed on this code" : $"call {(context.Verification.TestsOpen(context.Backups) ? "test" : "build")}";
                 return ToolResult.Error($"{why}. {CodingAgent.EditIsIn}: do not send it again. Make the edits that are still missing in other places; when there are none, {next}.");
+            }
+
+            if (context.Backups.ChangedSince(context.Verification.LastVersion).FirstOrDefault(VerificationState.IsBuildInput) is { } changed)
+            {
+                return ToolResult.Error($"{why}. Nothing was changed. {CodingAgent.NotBuilt} {context.Display(changed)}, so what is left to do is a guess: " +
+                                        $"call {(context.Verification.TestsOpen(context.Backups) ? "test" : "build")} now, it says what is wrong and where.");
             }
 
             return ToolResult.Error(why + ". Nothing was changed. If something is still wrong, its cause is in other code: " +

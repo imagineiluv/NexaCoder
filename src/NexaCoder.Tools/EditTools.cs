@@ -152,15 +152,16 @@ namespace NexaCoder.Tools
             if (ElisionGuard.CheckMarkers(context, full, original.Text, content) is { } elided) return ToolResult.Error(elided);
             if (ElisionGuard.CheckRemoval(context, args, full, original.Text, content) is { } removal) return ToolResult.Error(removal);
             var result = await FileWriter.ApplyChangeAsync(context, full, original, content, "whole file", cancellationToken, _semantic);
-            if (!result.IsError || !result.Output.Contains(FileWriter.AddsErrors) || CSharpStructure.EndOfLastType(original.Text) is not { } last) return result;
+            if (!result.IsError || !result.Output.Contains(FileWriter.AddsErrors) || HowToAdd(original.Text) is not { } add) return result;
 
             // A small model writes a long test file again as a whole to add one test, with the same mistake each time.
-            return result with
-            {
-                Output = result.Output + $"\nTo add to this file, do not write all of it again. {OnlyAdd}, the end of the file:\n{last.Before}{last.End.TrimEnd('\n')}\n" +
-                         $"and this new_string:\n{last.Before}<the new member>\n{last.End.TrimEnd('\n')}",
-            };
+            return result with { Output = result.Output + "\nTo add to this file, do not write all of it again. " + add };
         }
+
+        /// <summary>The edit that puts a new member at the end of the last type of a file; null when its end is not plain.</summary>
+        internal static string? HowToAdd(string text) =>
+            CSharpStructure.EndOfLastType(text) is not { } last ? null
+                : $"{OnlyAdd}, the end of the file:\n{last.Before}{last.End.TrimEnd('\n')}\nand this new_string:\n{last.Before}<the new member>\n{last.End.TrimEnd('\n')}";
     }
 
     public sealed class ReplaceSymbolTool : ITool
