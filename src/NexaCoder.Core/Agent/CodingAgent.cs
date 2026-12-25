@@ -944,6 +944,7 @@ namespace NexaCoder.Core.Agent
                         hint = "[note] " + reverted;
                     }
 
+                    stuck.AfterCheck(toolName, result.Output);
                     if (hint is not null) result = result with { Output = result.Output + "\n\n" + hint };
                     if (!result.IsError && EditVote.EditTools.Contains(toolName) && PathArgument(call) is { } edited && TextOf(edited) is { } now && stuck.AfterEdit(edited, now) is { } circle)
                     {
