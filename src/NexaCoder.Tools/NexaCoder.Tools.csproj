@@ -73,6 +73,7 @@
     <Compile Include="CSharp\NeverCalled.cs" />
     <Compile Include="CSharp\ObjectAsText.cs" />
     <Compile Include="CSharp\WhoSets.cs" />
+    <Compile Include="CSharp\XamlEmpty.cs" />
     <Compile Include="CSharp\XamlNames.cs" />
     <Compile Include="CSharp\XmlChecker.cs" />
     <Compile Include="CSharp\JsonChecker.cs" />
