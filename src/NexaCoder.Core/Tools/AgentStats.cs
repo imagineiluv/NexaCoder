@@ -95,6 +95,9 @@ namespace NexaCoder.Core.Tools
 
         /// <summary>An edit brought a file back, not for the first time, to what it was after an earlier edit of the request.</summary>
         public const string EditsBackAndForth = "edits.backAndForth";
+
+        /// <summary>An edit put a number of the request on the wrong side ("5 or more" and "> 5"), and its result said so.</summary>
+        public const string EditWrongLimit = "edit.wrongLimit";
         public const string NudgeTodos = "nudge.todos";
         public const string NudgeAnnounced = "nudge.announced";
 

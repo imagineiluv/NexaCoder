@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using NexaCoder.Core.Agent;
 using NexaCoder.Core.Files;
 using NexaCoder.Core.Text;
 using NexaCoder.Core.Tools;
@@ -33,6 +34,7 @@ namespace NexaCoder.Tools.Editing
             }
 
             if (FailingLine(context, fullPath, old) is { } failing) return ToolResult.Error(why + ". Nothing was changed. " + failing);
+            if (NextStep.NewTestInstead(context, fullPath) is { } test) return ToolResult.Error(why + ". Nothing was changed. " + test);
             return ToolResult.Error(why + ". Nothing was changed. If something is still wrong, its cause is in other code: " +
                                     "look at what calls this and what reacts to it (find_references, grep), not at the same lines again.");
         }

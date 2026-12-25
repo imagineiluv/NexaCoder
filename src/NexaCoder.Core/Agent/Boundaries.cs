@@ -42,7 +42,10 @@ namespace NexaCoder.Core.Agent
         /// What to tell the model about comparisons in the added lines of <paramref name="diff"/> that put a number of the
         /// request on the wrong side, or null when there is none or it is not clear.
         /// </summary>
-        public static string? Wrong(string request, string diff)
+        public static string? Wrong(string request, string diff) => Wrong(request, () => diff);
+
+        /// <param name="diff">Asked for only when the request has a limit.</param>
+        public static string? Wrong(string request, Func<string> diff)
         {
             var limits = new Dictionary<decimal, (string Words, bool WithHigher)>();
             var unclear = new HashSet<decimal>();
@@ -57,7 +60,7 @@ namespace NexaCoder.Core.Agent
             }
 
             if (limits.Count == 0) return null;
-            var added = diff.Split('\n').Where(l => l.StartsWith("+", StringComparison.Ordinal) && !l.StartsWith("+++", StringComparison.Ordinal))
+            var added = diff().Split('\n').Where(l => l.StartsWith("+", StringComparison.Ordinal) && !l.StartsWith("+++", StringComparison.Ordinal))
                 .Select(l => Comment.Replace(l.Substring(1), "").Trim()).ToList();
             var constants = new Dictionary<string, decimal>(StringComparer.Ordinal);
             foreach (var line in added)
