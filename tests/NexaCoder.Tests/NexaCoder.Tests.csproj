@@ -79,6 +79,7 @@
     <Compile Include="ServerSilenceTests.cs" />
     <Compile Include="WhoSetsItTests.cs" />
     <Compile Include="ClosingBracesTests.cs" />
+    <Compile Include="CodeAsTextTests.cs" />
     <Compile Include="SkillTests.cs" />
     <Compile Include="XamlFilesTests.cs" />
     <Compile Include="XamlNamesTests.cs" />

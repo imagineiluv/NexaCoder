@@ -79,6 +79,7 @@
     <Compile Include="Agent\LeftInComments.cs" />
     <Compile Include="Agent\WeakenedChecks.cs" />
     <Compile Include="Agent\MovedTypes.cs" />
+    <Compile Include="Agent\CodeAsText.cs" />
     <Compile Include="Agent\CodeInReach.cs" />
     <Compile Include="Agent\ReadAgain.cs" />
     <Compile Include="Agent\Recipes.cs" />
