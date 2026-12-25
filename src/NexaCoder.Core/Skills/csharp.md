@@ -24,6 +24,7 @@ description: C# code: threads, async, culture, files, changes that can fail half
 
 ## Numbers, dates and culture (소수점, 나라마다, 독일, 프랑스, 다른 언어, 언어 설정, 지역 설정, 문화권, 날짜 형식, 숫자 형식, 통화, 반올림, 환율, CSV, culture, locale, parse, format, rounding, invariant)
 - Text for files and other programs: format and parse with CultureInfo.InvariantCulture, on both sides. $"{x}" and x.ToString() use the PC's culture: write FormattableString.Invariant($"...") or x.ToString(format, CultureInfo.InvariantCulture). Text for people keeps the current culture.
+- Write a number for another program as it is. A format such as F2 rounds it: only when the number of decimals is given.
 - decimal for money, never double. Math.Round rounds halves to the even digit: pass MidpointRounding.AwayFromZero for the usual rounding.
 - Compare names and keys with StringComparison.OrdinalIgnoreCase, not with ToLower().
 

@@ -1,0 +1,90 @@
+﻿using System;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using NexaCoder.Core.Agent;
+using NexaCoder.Core.Config;
+using NexaCoder.Core.Tools;
+using NexaCoder.Tools;
+using Xunit;
+
+namespace NexaCoder.Tests
+{
+    /// <summary>A character that the request speaks of and no string has, and numbers with decimals that nobody asked for.</summary>
+    public class AskedCharactersTests
+    {
+        const string Quotes = "주문을 CSV로 내보내는 클래스를 추가해 주세요. 값에 쉼표나 큰따옴표가 있으면 큰따옴표로 감쌉니다.";
+
+        static T In<T>(string code, string? before, Func<ChangedFile[], Func<string, string>, T> check, string path = "src/OrderCsv.cs")
+        {
+            using var repo = new TempRepo();
+            var context = repo.Context();
+            repo.Write(path, code);
+            if (before is not null) repo.Write("before.cs", before);
+            var file = new ChangedFile(System.IO.Path.Combine(repo.Root, path.Replace('/', '\\')), before is null ? null : System.IO.Path.Combine(repo.Root, "before.cs"), new[] { 1 });
+            return check(new[] { file }, context.Display);
+        }
+
+        [Theory]
+        [InlineData(Quotes, "sb.Append(\",\"); return \"\";", true)]
+        [InlineData(Quotes, "// \"\\\"\"\n sb.Append(',');", true)] // only in a comment
+        [InlineData(Quotes, "return \"\\\"\" + value + \"\\\"\";", false)]
+        [InlineData(Quotes, "if (c == '\"') n++;", false)]
+        [InlineData(Quotes, "return @\"\"\"\" + value;", false)]
+        [InlineData(Quotes, "return $\"\" + @\"\" + \"\";", true)]
+        [InlineData(Quotes, "sb.Append(CsvText.Quote(value));", false)] // other code does it
+        [InlineData(Quotes, "sb.Append(Escape(value)); } static string Escape(string v) { return v;", true)]
+        [InlineData("Export the orders: add a tab-separated writer.", "sb.Append(\",\");", true)]
+        [InlineData("Export the orders: add a tab-separated writer.", "sb.Append('\\t');", false)]
+        [InlineData("설정 화면에 탭을 하나 추가해 주세요.", "sb.Append(\",\");", false)] // a tab of the screen
+        [InlineData("큰따옴표가 빠져서 컴파일이 안 됩니다. 고쳐 주세요.", "int a = 1;", false)]
+        [InlineData("주문을 CSV로 내보내는 클래스를 추가해 주세요.", "sb.Append(\",\");", false)]
+        public void Characters(string request, string code, bool found)
+        {
+            var text = In("class OrderCsv { string Write(string value) { " + code + " } }\n", null, (files, display) => AskedCharacters.Missing(request, files, display));
+            Assert.Equal(found, text is not null);
+            if (found) Assert.Contains("no string or character in src/OrderCsv.cs has a " + (request == Quotes ? "double quote (\"): " : "tab (\\t): "), text);
+        }
+
+        [Theory]
+        [InlineData("주문을 CSV로 내보내 주세요. 소수점은 점입니다.", "p.ToString(\"F2\", CultureInfo.InvariantCulture)", null, "the format \"F2\" changes the number: 1000 is written as 1000.00")]
+        [InlineData("Export the orders to a file.", "$\"{p:0.0}\"", null, "1000 is written as 1000.0,")]
+        [InlineData("Export the orders to a file.", "p.ToString(\"N0\")", null, "1.25 is written as 1.")]
+        [InlineData("주문을 CSV로 내보내 주세요. 가격은 소수점 둘째 자리까지.", "p.ToString(\"F2\")", null, null)]
+        [InlineData("Export the prices as 12.50.", "p.ToString(\"F2\")", null, null)]
+        [InlineData("합계를 보여 주는 클래스를 새 파일로 추가해 주세요.", "p.ToString(\"F2\")", null, null)] // for people
+        [InlineData("주문을 CSV로 내보내 주세요.", "p.ToString(CultureInfo.InvariantCulture) + $\"{day:yyyy-MM-dd}\"", null, null)]
+        [InlineData("주문을 CSV로 내보내 주세요.", "p.ToString(\"F2\")", "class OrderCsv { string Old(decimal p) => p.ToString(\"F2\"); }", null)] // as the file does already
+        public void Decimals(string request, string code, string? before, string? expected)
+        {
+            var text = In("class OrderCsv { string Write(decimal p) => " + code + "; }\n", before, (files, display) => AskedCharacters.Rounding(request, files, display));
+            if (expected is null) Assert.Null(text);
+            else Assert.Contains(expected, text);
+        }
+
+        [Fact]
+        public void Test_files_do_not_count() =>
+            Assert.Null(In("class OrderCsvTests { string a = \",\"; }\n", null, (files, display) => AskedCharacters.Missing(Quotes, files, display), "tests/OrderCsvTests.cs"));
+
+        [Fact]
+        public async Task The_review_names_both()
+        {
+            using var repo = new TempRepo();
+            var config = new NexaConfig();
+            config.Build.Verify = "off";
+            var context = repo.Context(config: config);
+            const string code = "using System.Globalization;\nusing System.Text;\n\nclass OrderCsv\n{\n    public static string Write(string name, decimal price)\n    {\n        var sb = new StringBuilder();\n        sb.Append(name);\n" +
+                                "        sb.Append(\",\");\n        sb.Append(price.ToString(\"F2\", CultureInfo.InvariantCulture));\n        return sb.ToString();\n    }\n}\n";
+            var llm = new ScriptedLlm().ThenCall("write", new { path = "src/OrderCsv.cs", content = code }).ThenAnswer("Done.").ThenAnswer("OK");
+            var agent = new CodingAgent(llm, new ToolRegistry().Add(new WriteTool()), context, new SystemPromptBuilder(repo.Root, config, ""));
+
+            await agent.RunAsync(Quotes, NullAgentObserver.Instance, CancellationToken.None);
+
+            var review = llm.Requests[2].Messages.Last().Content;
+            Assert.StartsWith("[review]", review);
+            Assert.Contains("This was found in them and has to be put right:\nThe request speaks of \"큰따옴표\", and no string or character in src/OrderCsv.cs has a double quote", review);
+            Assert.Contains("\nsrc/OrderCsv.cs: the format \"F2\" changes the number", review);
+            Assert.Equal((1, 1), (context.Stats[AgentStats.ReviewNoCharacter], context.Stats[AgentStats.ReviewRounding]));
+        }
+    }
+}

@@ -1364,6 +1364,18 @@ namespace NexaCoder.Core.Agent
                 found.Add(order);
             }
 
+            if (AskedCharacters.Missing(input, files, _context.Display) is { } character)
+            {
+                Stats.Count(AgentStats.ReviewNoCharacter);
+                found.Add(character);
+            }
+
+            if (AskedCharacters.Rounding(input, files, _context.Display) is { } rounding)
+            {
+                Stats.Count(AgentStats.ReviewRounding);
+                found.Add(rounding);
+            }
+
             if (MovedTypes.StillThere(input, files, _context) is { } left)
             {
                 Stats.Count(AgentStats.ReviewNotMoved);

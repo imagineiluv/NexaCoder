@@ -81,6 +81,7 @@
     <Compile Include="InterfaceGapTests.cs" />
     <Compile Include="NeedlessUsingTests.cs" />
     <Compile Include="AskedTestsTests.cs" />
+    <Compile Include="AskedCharactersTests.cs" />
     <Compile Include="DeclaredElsewhereTests.cs" />
     <Compile Include="FrameworkGapTests.cs" />
     <Compile Include="ScopeHintTests.cs" />
