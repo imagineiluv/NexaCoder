@@ -83,6 +83,7 @@
     <Compile Include="Agent\ReadAgain.cs" />
     <Compile Include="Agent\Recipes.cs" />
     <Compile Include="Agent\SimilarExample.cs" />
+    <Compile Include="Agent\Skills.cs" />
     <Compile Include="Agent\ToolGist.cs" />
     <Compile Include="Agent\Trajectories.cs" />
     <Compile Include="Agent\UndoManager.cs" />
@@ -130,6 +131,17 @@
     <Compile Include="Tools\Routing\ToolRouter.cs" />
     <Compile Include="Tools\OtherFolders.cs" />
     <Compile Include="Tools\ToolAbstractions.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="Skills\csharp.md">
+      <LogicalName>NexaCoder.Skills.csharp.md</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="Skills\winforms.md">
+      <LogicalName>NexaCoder.Skills.winforms.md</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="Skills\wpf.md">
+      <LogicalName>NexaCoder.Skills.wpf.md</LogicalName>
+    </EmbeddedResource>
   </ItemGroup>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
 </Project>

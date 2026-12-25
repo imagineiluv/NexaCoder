@@ -202,6 +202,9 @@ namespace NexaCoder.Core.Agent
         /// <summary>The steps for common kinds of requests (agent.recipes). Null: none.</summary>
         public Recipes? Recipes { get; set; }
 
+        /// <summary>The guides for kinds of code (agent.skills). Null: none.</summary>
+        public Skills? Skills { get; set; }
+
         /// <summary>Finds an earlier request like the new one (agent.similarExample). Null: no example.</summary>
         public SimilarExample? Example { get; set; }
 
@@ -375,6 +378,14 @@ namespace NexaCoder.Core.Agent
             {
                 Stats.Count(AgentStats.RequestExample);
                 Append(ChatMessage.User("[note] " + example, MessageKind.Note));
+            }
+
+            bool Given(string text) => Session.History.Any(m => m.Content?.Contains(text) == true);
+            if (!made && Skills is { } skills && ChangeRequest(input) is { } about && await Task.Run(() => skills.For(about, Config, Given)) is { } skill)
+            {
+                Stats.Count(AgentStats.RequestSkill);
+                observer.OnNotice("Skills: " + string.Join(", ", skill.From));
+                Append(ChatMessage.User("[note] " + skill.Text, MessageKind.Note));
             }
 
             // Instructions for this very request say more than the steps for its kind.
@@ -962,6 +973,12 @@ namespace NexaCoder.Core.Agent
                     {
                         result = result with { Output = result.Output + "\n\n[note] " + circles };
                         if (again.Unchecked && _tools.Find("test") is not null) forceTool = "test";
+                    }
+                    if (!result.IsError && toolName is "read" or "edit" or "write" && PathArgument(call) is { } opened && ChangeRequest(input) is { } forFile && Skills?.ForFile(opened, forFile, Config, Given) is { } guide)
+                    {
+                        Stats.Count(AgentStats.FileSkill);
+                        observer.OnNotice("Skills: " + string.Join(", ", guide.From));
+                        result = result with { Output = result.Output + "\n\n[note] " + guide.Text };
                     }
                     if (i == response.ToolCalls.Count - 1 && budget.After(step, Changed()) is { } steps)
                     {

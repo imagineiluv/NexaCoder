@@ -463,6 +463,12 @@ namespace NexaCoder.Core.Config
         /// </summary>
         public string Recipes { get; set; } = "auto";
 
+        /// <summary>
+        /// Short guides for a kind of code (csharp, wpf, winforms, and own ones), given with a request or a file that is about it.
+        /// "on", "off", or the names of those to use, separated by commas.
+        /// </summary>
+        public string Skills { get; set; } = "on";
+
         /// <summary>Send only the tools a request seems to need.</summary>
         public RouterOptions Router { get; set; } = new();
 
