@@ -55,6 +55,38 @@ namespace NexaCoder.Tests
             Assert.Equal((2, 0, 1), (context.Stats[AgentStats.EditAskedAgain], context.Stats[AgentStats.EditAskedAgainOther], context.Stats[AgentStats.EditUnchanged]));
         }
 
+        /// <summary>
+        /// The look at the change is refused as well when the file was not read, and it must not count as the read: an 8B model replaced a class it had never seen,
+        /// lost two checks and the comparer with it, and did not find back to them.
+        /// </summary>
+        [Fact]
+        public async Task A_file_that_was_not_read_is_shown_and_not_changed()
+        {
+            using var repo = new TempRepo();
+            var blind = new { path = "Order.cs", symbol = "Order", new_code = "class Order\n{\n    int Total() => 3;\n    int Count() => 0;\n}" };
+            var llm = new ScriptedLlm().ThenCall("replace_symbol", blind).ThenCall("edit", Right).ThenAnswer("done");
+            var context = await Run(repo, llm);
+
+            Assert.StartsWith("ERROR: Nothing was changed: you did not read Order.cs. This is what it has now, you need not read it:\n", llm.Requests[1].Messages.Last(m => m.Role == Roles.Tool).Content);
+            Assert.Equal(File.Replace("=> 1;", "=> 3;"), repo.Read("Order.cs"));
+            Assert.Equal(1, context.Stats[AgentStats.EditShownFirst]);
+        }
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)] // the vote on the first change
+        public async Task A_trial_is_no_read(bool onlyCompares)
+        {
+            using var repo = new TempRepo();
+            repo.Write("Order.cs", File);
+            var context = repo.Context();
+            var trial = context.ForPreview(new System.Collections.Generic.List<ChangePreview>(), onlyCompares);
+
+            Assert.Equal("ERROR: Read Order.cs before modifying it.", (await new EditTool().Run(trial, Right)).Output);
+            Assert.False(context.Tracker.HasRead(repo.Path_("Order.cs")));
+            Assert.False(context.Tracker.IsShown(repo.Path_("Order.cs")));
+        }
+
         /// <summary>It is looked at before every change, so it must not cost a compilation.</summary>
         [Fact]
         public async Task The_look_at_a_change_compiles_nothing()

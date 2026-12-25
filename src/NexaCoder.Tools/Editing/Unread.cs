@@ -21,6 +21,8 @@ namespace NexaCoder.Tools.Editing
         /// <param name="next">What to do then; null: to send the call again.</param>
         public static async Task<ToolResult> RefuseAsync(ToolContext context, string full, string refusal, CancellationToken cancellationToken, string? symbol = null, string? next = null)
         {
+            // Only a trial of the call (a vote, or whether it changes anything): the model does not get this answer, so the file must not count as read.
+            if (context.Previews is not null) return ToolResult.Error(refusal);
             var display = context.Display(full);
             bool known = context.Tracker.HasRead(full);
             var file = TextFile.Read(full);
