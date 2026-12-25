@@ -243,6 +243,9 @@ namespace NexaCoder.Core.Tools
         /// <summary>What the request tells to remove or to move is still there.</summary>
         public const string ReviewNotRemoved = "review.notRemoved";
 
+        /// <summary>The review showed the rules of the project's own skills that are about the new code.</summary>
+        public const string ReviewRules = "review.rules";
+
         /// <summary>The server did not answer, or not to the end: asked again, up to twice.</summary>
         public const string ServerSilent = "server.silent";
 
