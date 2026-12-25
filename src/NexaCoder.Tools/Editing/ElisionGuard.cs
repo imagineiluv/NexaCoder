@@ -5,6 +5,9 @@ using System.Linq;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+using NexaCoder.Core.Agent;
 using NexaCoder.Core.Files;
 using NexaCoder.Core.Tools;
 using NexaCoder.Tools.CSharp;
@@ -117,8 +120,8 @@ namespace NexaCoder.Tools.Editing
             var (gone, added) = Unmatched(original, updated);
             if (gone.Count == 0) return null;
             var uses = await semantic.UsesElsewhereAsync(context.Root, context.Walker, path, gone, cancellationToken);
-            if (uses.Count == 0) return null;
             var key = path + "\n" + call;
+            if (uses.Count == 0) return Overwritten(context, semantic, path, gone, added, key);
             if (context.Previews is null)
             {
                 if (!semantic.Refused.Add(key)) return null;
@@ -135,6 +138,46 @@ namespace NexaCoder.Tools.Editing
                   (IsRename(symbol, instead) ? $" To give {symbol.Name} another name, call rename_symbol: it changes every use." : "");
             return $"This would take {symbol.Kind} {symbol.Name} out of {context.Display(path)}, but {places} still uses it.{others} Nothing was written. {keep} " +
                    $"If {symbol.Name} has to go, send the same call again and then change those places.";
+        }
+
+        /// <summary>
+        /// The same with a member that nothing uses yet, such as one of a library: asked to add Temperature, an 8B model wrote it over Pressure. Nothing
+        /// fails then, now or later. Not when the request names the member or speaks of removing, or when this request has added it.
+        /// </summary>
+        static string? Overwritten(ToolContext context, SemanticEditCheck semantic, string path, List<CodeSymbol> gone, List<CodeSymbol> added, string key)
+        {
+            if (context.Request.Length == 0 || WeakenedChecks.MayRemove(context.Request)) return null;
+            var symbol = gone.FirstOrDefault(s => !IsPrivate(s) && context.Request.IndexOf(s.Name, StringComparison.Ordinal) < 0 && added.Any(b => b.Kind == s.Kind && !IsRename(s, b)));
+            if (symbol is null || !WasThere(context, path, symbol)) return null;
+            if (context.Previews is null)
+            {
+                if (!semantic.Refused.Add(key)) return null;
+                context.Stats.Count(AgentStats.EditOverwritten);
+            }
+
+            var instead = added.First(b => b.Kind == symbol.Kind && !IsRename(symbol, b));
+            return $"This would write {instead.Name} over {symbol.Kind} {symbol.Name} in {context.Display(path)}, and the request does not say that {symbol.Name} goes. Nothing was written. " +
+                   $"To add {instead.Name}, keep {symbol.Name}: the new code has to have both, {symbol.Name} as it is now and {instead.Name} after it. If {symbol.Name} has to go, send the same call again.";
+        }
+
+        static bool IsPrivate(CodeSymbol symbol) =>
+            symbol.Node is MemberDeclarationSyntax member && member.Parent is not InterfaceDeclarationSyntax &&
+            !member.Modifiers.Any(m => m.Kind() is SyntaxKind.PublicKeyword or SyntaxKind.InternalKeyword or SyntaxKind.ProtectedKeyword);
+
+        /// <summary>Whether a declaration is older than the request.</summary>
+        static bool WasThere(ToolContext context, string path, CodeSymbol symbol)
+        {
+            var first = context.Backups.Changes.FirstOrDefault(c => c.Turn == context.Backups.CurrentTurn && PathUtil.Comparer.Equals(c.Target, path));
+            if (first is null) return true;
+            if (first.Backup is null || !File.Exists(first.Backup)) return false;
+            try
+            {
+                return CSharpStructure.Collect(CSharpStructure.Parse(TextFile.Read(first.Backup).Text)).Any(s => s.Kind == symbol.Kind && s.Name == symbol.Name);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return false;
+            }
         }
 
         /// <summary>Declarations of the old text that the new one does not have, there or in another type of the file, and the new ones.</summary>
