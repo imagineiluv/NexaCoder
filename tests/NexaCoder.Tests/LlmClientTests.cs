@@ -469,7 +469,6 @@ namespace NexaCoder.Tests
             Assert.Equal(asked, llm.Requests.Count);
             Assert.Same(schema, llm.Requests[0].JsonSchema);
             if (asked == 2) Assert.Null(llm.Requests[1].JsonSchema);
-            Assert.All(llm.Requests, r => Assert.Contains("written on one line", r.Messages[1].Content));
         }
 
         [Theory]

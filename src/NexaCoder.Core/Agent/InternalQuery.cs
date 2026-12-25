@@ -19,11 +19,10 @@ namespace NexaCoder.Core.Agent
         /// <summary>The answer, or null when the server failed or no JSON object came back.</summary>
         public static async Task<JsonObject?> AskAsync(ILlmClient llm, AgentSession session, string system, string question, JsonObject schema, CancellationToken cancellationToken)
         {
-            // On one line: after a line break the next one is as likely, and a server that holds the answer to the schema allows any number of them.
             var messages = new[]
             {
                 ChatMessage.System(system),
-                ChatMessage.User(question + "\n\nAnswer only with a JSON object of this schema, written on one line without line breaks:\n" + schema.ToJsonString()),
+                ChatMessage.User(question + "\n\nAnswer only with a JSON object of this schema:\n" + schema.ToJsonString()),
             };
 
             for (bool held = true; ; held = false)
@@ -41,7 +40,7 @@ namespace NexaCoder.Core.Agent
                 if (response.Usage is { } usage) session.AddSideUsage(usage);
                 var answer = Read(response.Content) ?? Read(response.RawContent ?? "");
 
-                // It went round in circles (see RepeatedText): once more, held by the words only.
+                // Held to the schema it wrote blank lines without an end (see RepeatedText): once more, held by the words only.
                 if (answer is not null || !held || response.FinishReason != RepeatedText.FinishReason) return answer;
             }
         }
