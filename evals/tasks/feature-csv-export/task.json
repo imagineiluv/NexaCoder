@@ -1,0 +1,10 @@
+{
+  "category": "feature",
+  "base": "shop",
+  "prompt": "주문을 CSV로 내보내는 클래스를 새 파일로 추가해 주세요: Shop 네임스페이스의 `OrderCsv` 클래스에 `static string Write(IEnumerable<Order> orders)`.\n- 첫 줄은 Customer,Product,Price,Quantity이고, 주문의 줄(OrderLine)마다 한 줄입니다. 줄 끝은 모두 \\r\\n입니다.\n- 값에 쉼표, 큰따옴표, 줄바꿈이 있으면 값을 큰따옴표로 감싸고, 값 안의 큰따옴표는 두 번 씁니다. 그 밖의 값은 감싸지 않습니다.\n- 가격의 소수점은 Windows의 언어 설정과 관계없이 점입니다.",
+  "checks": [
+    { "type": "changedFiles", "allow": ["src/**", "tests/**"] },
+    { "type": "build" },
+    { "type": "test", "minPassed": 10 }
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "category": "bugfix",
+  "base": "shop",
+  "prompt": "여러 스레드에서 같은 Inventory의 Add와 Remove를 함께 부르면 재고 수가 맞지 않고 가끔 예외도 납니다. Inventory를 여러 스레드에서 써도 안전하게 고쳐 주세요. 공개 멤버의 이름과 동작은 그대로 두세요.",
+  "checks": [
+    { "type": "changedFiles", "allow": ["src/**", "tests/**"] },
+    { "type": "build" },
+    { "type": "test", "minPassed": 9 }
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "category": "wpf",
+  "base": "desk",
+  "prompt": "WPF 창(MainWindow)의 주문 목록 위에 고객 이름으로 찾는 칸을 추가해 주세요. TextBox의 x:Name은 `SearchBox`, OrdersViewModel의 속성은 `string SearchText`입니다. 글자를 입력하는 대로 고객 이름에 그 글자가 들어 있는 주문만 목록에 보이고(대소문자 무시), 칸을 비우면 모두 보입니다. 아래쪽 합계는 찾는 중에도 전체 주문의 합계입니다.",
+  "checks": [
+    { "type": "changedFiles", "allow": ["src/Desk.Wpf/**", "tests/**"] },
+    { "type": "build" },
+    { "type": "test", "minPassed": 9 }
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "category": "feature",
+  "base": "shop",
+  "prompt": "실패하면 다시 해 보는 비동기 도우미를 새 파일로 추가해 주세요: Shop 네임스페이스의 `Retry` 클래스에 `static Task<T> RunAsync<T>(Func<CancellationToken, Task<T>> action, int attempts, TimeSpan delay, CancellationToken cancel)`.\n- action을 최대 attempts번 부르고, 성공하면 바로 그 결과를 돌려줍니다. 다시 하기 전에는 delay만큼 기다립니다(마지막 실패 뒤에는 기다리지 않습니다).\n- 모두 실패하면 마지막 예외를 그대로 던집니다(AggregateException으로 감싸지 않습니다).\n- cancel이 취소되면 더 부르지 않고, 기다리는 중이어도 바로 OperationCanceledException으로 끝납니다. action에는 cancel을 넘깁니다.\n- attempts가 1보다 작으면 ArgumentOutOfRangeException을 던집니다.",
+  "checks": [
+    { "type": "changedFiles", "allow": ["src/**", "tests/**"] },
+    { "type": "build" },
+    { "type": "test", "minPassed": 12 }
+  ]
+}

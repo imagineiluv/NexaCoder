@@ -1,0 +1,15 @@
+{
+  // Writing tests: they must pass, and fail when Pay is broken (the mutants).
+  "category": "tests",
+  "base": "shop",
+  "prompt": "OrderService.Pay의 단위 테스트를 tests/Shop.Tests에 추가해 주세요. 두 가지를 확인해야 합니다: 취소된(Cancelled) 주문은 결제할 수 없다, 재고가 모자라 결제가 실패하면 고객의 구매 금액(TotalSpent)과 주문 상태가 그대로다. 제품 코드는 고치지 마세요.",
+  "checks": [
+    { "type": "changedFiles", "allow": ["tests/**"] },
+    { "type": "build" },
+    // 7 existing + at least 2 new.
+    { "type": "test", "minPassed": 9 },
+    { "type": "testFails", "mutant": "mutants/cancelled-is-paid" },
+    { "type": "testFails", "mutant": "mutants/customer-first" },
+    { "type": "testFails", "mutant": "mutants/status-first" }
+  ]
+}

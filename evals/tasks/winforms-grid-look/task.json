@@ -1,0 +1,10 @@
+{
+  "category": "winforms",
+  "base": "desk",
+  "prompt": "윈폼 창(MainForm)의 주문 표를 보기 좋게 바꿔 주세요.\n- 수량과 금액은 오른쪽 맞춤\n- 열 네 개가 표의 너비를 빈 곳 없이 채움(창에 가로 스크롤이 생기지 않음)\n- 금액이 40,000원 이상인 주문은 줄 배경을 LightYellow로 표시",
+  "checks": [
+    { "type": "changedFiles", "allow": ["src/Desk.WinForms/**", "tests/**"] },
+    { "type": "build" },
+    { "type": "test", "minPassed": 10 }
+  ]
+}

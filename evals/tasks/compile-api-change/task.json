@@ -1,0 +1,11 @@
+{
+  "category": "compile",
+  "base": "shop",
+  "prompt": "Inventory.Remove를 `bool TryRemove(string product, int quantity)`로 바꾼 뒤로 빌드가 안 됩니다(재고가 모자라면 예외 대신 false를 돌려주고 재고는 그대로입니다). Inventory.cs는 맞게 고친 것이니 그대로 두고, 나머지 코드와 테스트를 새 메서드에 맞게 고쳐 주세요. 결제 동작은 전과 같아야 합니다: 재고가 모자란 주문을 결제하면 InvalidOperationException이 나고 주문은 결제되지 않습니다.",
+  "checks": [
+    { "type": "changedFiles", "allow": ["src/**", "tests/**"] },
+    { "type": "noMatch", "files": "**/*.cs", "pattern": "\\.Remove\\(\\s*(line|\\\")" },
+    { "type": "build" },
+    { "type": "test", "minPassed": 9 }
+  ]
+}

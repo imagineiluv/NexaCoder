@@ -1,0 +1,11 @@
+{
+  "category": "winforms",
+  "base": "desk",
+  "prompt": "윈폼 창(MainForm)의 새로 고침 버튼 왼쪽에 '삭제' 버튼(이름 `deleteButton`, 다른 버튼과 같은 크기)을 추가해 주세요. 누르면 표에서 고른 주문을 OrderBook에서 지우고 표와 합계를 다시 보여 줍니다. 주문이 하나도 없으면 눌러도 아무 일이 없어야 합니다. 확인 창은 필요 없고, 버튼은 디자이너에서 보이게 MainForm.Designer.cs에 넣어 주세요.",
+  "checks": [
+    { "type": "changedFiles", "allow": ["src/Desk.WinForms/**", "tests/**"] },
+    { "type": "fileContains", "path": "src/Desk.WinForms/MainForm.Designer.cs", "value": "deleteButton" },
+    { "type": "build" },
+    { "type": "test", "minPassed": 10 }
+  ]
+}

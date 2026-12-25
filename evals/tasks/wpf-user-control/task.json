@@ -1,0 +1,12 @@
+{
+  // Classic csproj: the new .xaml needs a Page item and its code-behind a Compile item, or the build fails.
+  "category": "wpf",
+  "base": "desk",
+  "prompt": "WPF 창(MainWindow) 아래쪽의 버튼 세 개를 새 UserControl로 옮겨 주세요. 파일은 src/Desk.Wpf/OrderButtons.xaml과 OrderButtons.xaml.cs, 클래스는 `Desk.Wpf.OrderButtons`이고 MainWindow.xaml에서 이 컨트롤을 씁니다. 모양과 동작은 그대로여야 합니다(닫기 버튼은 창을 닫습니다).",
+  "checks": [
+    { "type": "changedFiles", "allow": ["src/Desk.Wpf/**", "tests/**"] },
+    { "type": "fileNotContains", "path": "src/Desk.Wpf/MainWindow.xaml", "value": "<Button" },
+    { "type": "build" },
+    { "type": "test", "minPassed": 9 }
+  ]
+}

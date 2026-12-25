@@ -883,23 +883,32 @@ powershell -ExecutionPolicy Bypass -File evals\compare-options.ps1 -Options rout
 - 학습은 NexaCoder 밖에서 합니다. 어댑터는 vLLM에 `--enable-lora --lora-modules nexa=<경로>`로 올리고 `llm.model`에 `nexa`를 적습니다.
 - eval 기록으로 학습한 모델을 같은 eval 작업으로 재면 점수가 부풀려집니다. 비교할 때는 `nexacoder.task`가 있는 줄을 빼고 학습하세요.
 
-**기본 작업**: `explore` 분야와 `run-program` 말고는 `evals/repos/shop`(.NET Framework 4.8, C# 9, 예전 형식 csproj, xUnit)에서 시작합니다.
+**기본 작업**: `explore`, `wpf`, `winforms` 분야와 `run-program` 말고는 `evals/repos/shop`(.NET Framework 4.8, C# 9, 예전 형식 csproj, xUnit)에서 시작합니다.
 
 | 분야 | 작업 | 보는 것 |
 |---|---|---|
 | bugfix | bugfix-total, bugfix-negative-stock | 실패하는 테스트나 증상에서 원인을 찾아 고치기 |
-| compile | compile-errors | 세 파일의 빌드 오류를 동작을 바꾸지 않고 고치기 |
+| bugfix | bugfix-partial-pay, bugfix-culture, bugfix-threads | 중간에 실패해도 아무것도 바뀌지 않기, 언어 설정과 관계없는 숫자·날짜, 여러 스레드에서 안전하기 |
+| compile | compile-errors, compile-api-change | 빌드 오류를 동작을 바꾸지 않고 고치기, 바뀐 메서드에 나머지 코드와 테스트 맞추기 |
 | feature | feature-discount, feature-low-stock, feature-cancel-order | 요구사항대로 구현하기, 경계값 |
+| feature | feature-csv-export, feature-stock-import, feature-sales-report | CSV 쓰기와 따옴표, 잘못된 줄이 있는 파일 읽기, LINQ 집계와 정렬 |
+| feature | feature-retry-async, feature-lru-cache, feature-business-days | async와 취소, 제네릭 자료 구조, 날짜 계산 |
 | refactor | refactor-rename, refactor-move-class | 호출하는 곳까지 이름 바꾸기, 새 파일을 csproj에 추가하기 |
+| refactor | refactor-interface, refactor-order-total | 인터페이스 뽑기, 메서드를 다른 클래스로 옮기고 테스트까지 고치기 |
 | constraints | constraints-shipping | C# 9(VS 2019)와 예전 형식 csproj 안에서 새 클래스 만들기 |
 | understand | understand-grade, understand-callers-en | 코드를 고치지 않고 질문에 답하기(한국어, 영어) |
 | run | run-program | 콘솔 프로그램을 빌드하고 실행해 출력을 답하기(자체 저장소 사용) |
-| tests | tests-customer | 경계값 테스트 쓰기. 일부러 망가뜨린 코드(뮤턴트)에서 실패해야 통과 |
+| tests | tests-customer, tests-order-service | 경계값과 실패할 때의 테스트 쓰기. 일부러 망가뜨린 코드(뮤턴트)에서 실패해야 통과 |
+| wpf | wpf-layout-resize, wpf-button-style, wpf-empty-message, wpf-unsaved-bold, wpf-user-control, wpf-bugfix-resource | XAML: 창 크기에 맞는 배치, 공통 스타일, 트리거, 새 UserControl, 리소스 사전 |
+| wpf | wpf-bugfix-total, wpf-delete-order, wpf-quantity-check, wpf-search-box | XAML과 뷰모델을 함께 고치기: 변경 알림, 명령, 입력 검사, 찾기 |
+| winforms | winforms-refresh-thread, winforms-resize, winforms-delete-button, winforms-grid-look, winforms-new-form | 다른 스레드에서 온 이벤트, 앵커, 디자이너 파일에 컨트롤 넣기, 표 모양, 새 폼 |
 | explore | depot-understand-flow, depot-understand-credit, depot-understand-reorder-en | 여러 프로젝트를 거치는 흐름과 값의 출처를 찾아 답하기 |
 | explore | depot-bugfix-waiting-order, depot-bugfix-due-date | 증상에서 멀리 떨어진 원인 찾기 |
 | explore | depot-feature-cancel-reason, depot-feature-carrier-email, depot-refactor-ledger-take | 여러 프로젝트에 걸친 수정, 이름만 같은 메서드 구분하기 |
 
 `explore` 작업은 `evals/repos/depot`(프로젝트 9개, C# 약 6,100줄, 창고 관리)에서 시작합니다. 넓게 찾아야 하는 작업이라 도구 라우터, 서브에이전트, 대화 요약의 효과를 볼 때 씁니다. 이것만 돌리려면 `nexacoder eval --filter depot --repeat 3`.
+
+`wpf`와 `winforms` 작업은 `evals/repos/desk`(같은 주문 목록을 보여 주는 WPF 창과 윈폼 창)에서 시작합니다. 숨은 테스트가 창을 화면 밖에 실제로 띄워서 배치, 스타일, 바인딩, 버튼 동작을 확인하므로 로그인한 Windows 세션에서 돌려야 합니다. 이것만 돌리려면 `--filter wpf`, `--filter winforms`.
 
 **작업 만들기**: `evals/tasks/<이름>/task.json` (주석 사용 가능)
 ```jsonc
