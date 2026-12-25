@@ -228,6 +228,9 @@ namespace NexaCoder.Core.Tools
         /// <summary>A type that was to be moved is still in the old file too.</summary>
         public const string ReviewNotMoved = "review.notMoved";
 
+        /// <summary>What the request tells to remove or to move is still there.</summary>
+        public const string ReviewNotRemoved = "review.notRemoved";
+
         /// <summary>The server did not answer, or not to the end: asked again, up to twice.</summary>
         public const string ServerSilent = "server.silent";
 
