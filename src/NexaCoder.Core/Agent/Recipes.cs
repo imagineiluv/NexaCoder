@@ -48,7 +48,7 @@ namespace NexaCoder.Core.Agent
                 "2. Run test with filter \"related\" first, so you know what passed before.\n" +
                 "3. Change one thing at a time and build after each. What the code does stays the same.\n" +
                 "4. Run the same tests again."),
-            (Feature, new Regex(@"추가|구현|만들|넣어|\b(?:add|implement|create|support|introduce)\b", Options),
+            (Feature, new Regex(@"추가|구현|만들|넣어|(?:보여|표시해|띄워)\s*(?:줘|주)|(?:보이|나오|뜨|사라지)게\s*(?:해|만들어)|\b(?:add|implement|create|support|introduce)\b", Options),
                 "1. Find the most similar thing that exists, and read it: the new code follows its structure, names and place.\n" +
                 "2. Write the steps with todo_write: the types, where they are used or registered, the tests.\n" +
                 "3. Make the change in that order and call build.\n" +

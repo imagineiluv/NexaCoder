@@ -49,6 +49,7 @@ namespace NexaCoder.Tests
         [InlineData("WPF 창의 목록 높이를 고쳐 주세요", "wpf (Layout)")]
         [InlineData("MainWindow.xaml에 검색 칸을 추가해 주세요", "wpf (Search and filter)")]
         [InlineData("윈폼의 버튼을 오른쪽 아래에 붙여 주세요. 크기도 바꿔 주세요", "winforms (Layout)")]
+        [InlineData("WPF 창에서 바뀐 주문의 줄을 굵은 글씨로 보여 주세요", "wpf (Triggers and visibility, Change notification)")]
         [InlineData("Make Inventory thread-safe", "csharp (Threads)")]
         [InlineData("가격표를 CSV로 내보내는 메서드를 추가해 주세요", "csharp (Files and CSV, Numbers, dates and culture)")]
         [InlineData("WPF 창에 찾는 칸을 추가하고 합계도 갱신해 주세요. 버튼도 필요합니다", "wpf (Change notification, Search and filter)")]
