@@ -242,7 +242,7 @@ namespace NexaCoder.Tools.CSharp
                 sb.Append($"  line {line + 1}: {d.Id} {d.GetMessage()}\n");
                 var code = lines[line].ToString().Trim();
                 sb.Append("    > ").Append(code.Length > 160 ? code.Substring(0, 160) + "..." : code).Append('\n');
-                if ((d.Id == "CS0101" ? DeclaredTwice(model, d, root, token) : Suggestion(model, d, listed, token)) is { } hint) sb.Append("    ").Append(hint).Append('\n');
+                if ((d.Id == "CS0101" ? DeclaredTwice(model, d, root, token) : WhoSets.Explains(d) ? WhoSets.Hint(snapshot, model, NodeAt(model, d, token), token) : Suggestion(model, d, listed, token)) is { } hint && listed.Add(hint)) sb.Append("    ").Append(hint).Append('\n');
             }
 
             if (added.Count > MaxShown) sb.Append($"  ... and {added.Count - MaxShown} more\n");
