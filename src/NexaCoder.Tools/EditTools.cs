@@ -6,6 +6,7 @@ using System.Text;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using NexaCoder.Core.Files;
 using NexaCoder.Core.Tools;
 using NexaCoder.Tools.CSharp;
@@ -168,7 +169,14 @@ namespace NexaCoder.Tools
     {
         readonly SemanticEditCheck? _semantic;
 
-        public ReplaceSymbolTool(SemanticEditCheck? semantic = null) => _semantic = semantic;
+        readonly SymbolIndex? _index;
+
+        /// <param name="index">To say in which file a name is that this one has not; null: it is not looked for.</param>
+        public ReplaceSymbolTool(SemanticEditCheck? semantic = null, SymbolIndex? index = null)
+        {
+            _semantic = semantic;
+            _index = index;
+        }
 
         public string Name => "replace_symbol";
 
@@ -211,7 +219,21 @@ namespace NexaCoder.Tools
                 if (containing.Count > 0) matches = new List<CodeSymbol> { containing[0] };
             }
 
-            if (matches.Count == 0) return ToolResult.Error($"No declaration named '{symbol}' in {display}. Declared: {CSharpStructure.Brief(symbols)}");
+            if (matches.Count == 0)
+            {
+                var elsewhere = await DeclaredElsewhere.FindAsync(_index, context, full, symbol, symbols, cancellationToken);
+                if (elsewhere.Count == 0 && SymbolCode.New(newCode, symbol, symbols) is { } add && WithMember(text, add.Type, add.Code) is { } with)
+                {
+                    var made = await FileWriter.ApplyChangeAsync(context, full, file, with, $"added {add.Type.QualifiedName}.{add.Name}", cancellationToken, _semantic, usings);
+                    if (made.IsError) return made;
+                    context.Stats.Count(AgentStats.EditMemberAdded);
+                    return made with { Output = made.Output.TrimEnd('\n') + $"\n[note] {add.Type.Name} had no {add.Name}: it was added at the end of {add.Type.Name}.{(add.IsPart ? " Nothing else was taken from new_code." : "")}" };
+                }
+
+                var where = await DeclaredElsewhere.DescribeAsync(_index, context, full, symbol, elsewhere, cancellationToken);
+                return ToolResult.Error($"No declaration named '{symbol}' in {display}. {(where is null ? "" : where + (elsewhere.Count > 0 ? " Read it there, and call replace_symbol with that path. " : " "))}Declared: {CSharpStructure.Brief(symbols)}");
+            }
+
             if (matches.Count > 1)
             {
                 var list = new StringBuilder($"'{symbol}' matches {matches.Count} declarations in {display}:\n");
@@ -259,6 +281,17 @@ namespace NexaCoder.Tools
             if (note is null || result.IsError) return result;
             context.Stats.Count(AgentStats.EditUnwrapped);
             return ToolResult.Ok(result.Output.TrimEnd('\n') + "\n[note] " + note);
+        }
+
+        /// <summary>The text with a new member at the end of a type; null when the type does not end on a line of its own.</summary>
+        static string? WithMember(string text, CodeSymbol type, string code)
+        {
+            if (type.Node is not TypeDeclarationSyntax { CloseBraceToken: { IsMissing: false } brace } || brace.SpanStart == 0) return null;
+            int line = text.LastIndexOf('\n', brace.SpanStart - 1) + 1;
+            var indent = text.Substring(line, brace.SpanStart - line);
+            if (line == 0 || !string.IsNullOrWhiteSpace(indent)) return null;
+            var above = text.Substring(0, line).TrimEnd('\n', ' ', '\t');
+            return above + (above.EndsWith("{", StringComparison.Ordinal) ? "\n" : "\n\n") + Reindent(code, indent + (indent.Contains('\t') ? "\t" : "    "), indentFirstLine: true) + "\n" + text.Substring(line);
         }
 
         /// <summary>The text without a declaration, its doc comment and the empty line that parted it from the others.</summary>
@@ -312,7 +345,7 @@ namespace NexaCoder.Tools
                 .Add(new FindReferencesTool(workspace))
                 .Add(new CompareProjectsTool())
                 .Add(new EditTool(check))
-                .Add(new ReplaceSymbolTool(check))
+                .Add(new ReplaceSymbolTool(check, index))
                 .Add(new WriteTool(check))
                 .Add(new RenameSymbolTool(workspace))
                 .Add(new BuildTool())
