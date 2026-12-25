@@ -65,6 +65,9 @@ namespace NexaCoder.Core.Tools
         /// <summary>The in-memory compilation found errors that an edit added.</summary>
         public const string EditCompileErrors = "edit.compileErrors";
 
+        /// <summary>An edit makes a number of a text only to make a text of it again.</summary>
+        public const string EditTextAsNumber = "edit.textAsNumber";
+
         /// <summary>Using directives added to an edit.</summary>
         public const string EditUsingAdded = "edit.usingAdded";
 

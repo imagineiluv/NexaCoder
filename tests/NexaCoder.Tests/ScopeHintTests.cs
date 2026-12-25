@@ -57,6 +57,22 @@ namespace NexaCoder.Tests
         }
 
         [Theory]
+        [InlineData("var id = Convert.ToInt32(cell.Value); Remove(id.ToString());", "line 8: Convert.ToInt32(cell.Value) makes a number of a text, and it is only used as a text again. A text that is no number, such as the id \"A-002\", throws a FormatException there when the program runs. If it does not have to be a number, keep the text: var id = Convert.ToString(cell.Value); and id instead of id.ToString().")]
+        [InlineData("int id = int.Parse(text);\n            if (id.ToString() != text) Remove(id.ToString());", "line 8: int.Parse(text) makes a number of a text, and it is only used as a text again (line 9).")]
+        [InlineData("Remove(int.Parse(text).ToString());", "keep the text: text instead of int.Parse(text).ToString().")]
+        [InlineData("var id = int.Parse(text); if (id > 0) Remove(id.ToString());", null)]
+        [InlineData("var id = int.Parse(text); Remove(id.ToString(\"000\"));", null)]
+        [InlineData("var id = int.Parse(text) + 1; Remove(id.ToString());", null)]
+        [InlineData("var id = int.Parse(text);", null)]
+        [InlineData("var id = int.Parse(text); Remove(id);", null)] // the error comes first
+        public async Task A_number_that_is_only_a_text_is_said(string statements, string? note)
+        {
+            var output = await Write("using System;\nnamespace Shop\n{\n    class Cell { public object Value { get; set; } }\n    class A\n    {\n        void Run(Cell cell, string text)\n            { " + statements + " }\n\n        void Remove(string id) { }\n    }\n}\n");
+            if (note is null) Assert.DoesNotContain("makes a number of a text", output);
+            else Assert.Contains(note, output);
+        }
+
+        [Theory]
         [InlineData("", "Product has no setter, and Sales has no constructor that sets it. Keep the properties as they are and add one: public Sales(string product, int @event) { Product = product; Event = @event; }. Then call new Sales(...) here with the values instead of the braces.")]
         [InlineData("public Sales() { } ", "Product has no setter, and no constructor of Sales sets it: add a parameter for it to the constructor, and give the value there.")]
         public async Task A_class_with_read_only_properties_needs_a_constructor(string constructor, string hint)
