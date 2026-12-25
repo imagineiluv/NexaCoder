@@ -137,6 +137,7 @@
     <Compile Include="KeyComparerTests.cs" />
     <Compile Include="EmptyBodyTests.cs" />
     <Compile Include="FilterRefreshTests.cs" />
+    <Compile Include="InReachTests.cs" />
     <Compile Include="NeverCalledTests.cs" />
     <Compile Include="QuoteRunsTests.cs" />
     <Compile Include="RefusedFileTests.cs" />

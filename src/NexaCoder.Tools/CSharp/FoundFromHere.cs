@@ -48,6 +48,48 @@ namespace NexaCoder.Tools.CSharp
             return text;
         }
 
+        /// <summary>
+        /// Another object in reach that has the member: "line.Customer" in a loop over the lines of an order, where order.Customer is meant. An 8B model was told what a
+        /// line has, and wrote line.Customer and line.Order in turns until its steps were used up. "line.Order" is the variable order itself.
+        /// </summary>
+        /// <param name="on">The expression that has no such member, as it is written.</param>
+        public static string? InReach(SemanticModel model, int position, ITypeSymbol owner, SyntaxNode on, string name, CancellationToken token)
+        {
+            var has = new List<(int Rank, string Text)>();
+            foreach (var symbol in model.LookupSymbols(position).Where(s => !s.IsImplicitlyDeclared))
+            {
+                token.ThrowIfCancellationRequested();
+                var (type, rank) = symbol switch
+                {
+                    ILocalSymbol l when l.Locations[0].SourceSpan.End <= position => (l.Type, 0),
+                    IParameterSymbol p => (p.Type, 0),
+                    IFieldSymbol f => (f.Type, 2),
+                    IPropertySymbol { IsIndexer: false } p => (p.Type, 2),
+                    _ => ((ITypeSymbol?)null, 0),
+                };
+                if (type is not INamedTypeSymbol { DeclaringSyntaxReferences: { Length: > 0 } } holder || SymbolEqualityComparer.Default.Equals(holder, owner) || symbol.Name == on.ToString()) continue;
+                if (holder.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) has.Add((rank, $"{symbol.Name} is {(IsVowel(holder.Name) ? "an" : "a")} {holder.Name}: write {symbol.Name}, not {on}.{name}."));
+                else if (Member(holder, name) is { } member && model.IsAccessible(position, member)) has.Add((rank + 1, $"{symbol.Name} has {member.Name}: write {symbol.Name}.{member.Name}, not {on}.{name}."));
+            }
+
+            if (has.Count == 0) return null;
+            var best = has.Min(h => h.Rank);
+            var found = has.Where(h => h.Rank == best).Select(h => h.Text).ToList();
+            return found.Count == 1 ? found[0] : null;
+        }
+
+        static ISymbol? Member(INamedTypeSymbol type, string name)
+        {
+            for (INamedTypeSymbol? t = type; t is not null; t = t.BaseType)
+            {
+                if (t.GetMembers(name).FirstOrDefault(m => !m.IsStatic && m is IPropertySymbol or IFieldSymbol) is { } member) return member;
+            }
+
+            return null;
+        }
+
+        static bool IsVowel(string name) => "AEIOU".IndexOf(char.ToUpperInvariant(name[0])) >= 0;
+
         /// <summary>The methods that take the object, or its id, and give something back.</summary>
         static IEnumerable<IMethodSymbol> Takers(INamedTypeSymbol holder, INamedTypeSymbol owner, SemanticModel model, int position)
         {
