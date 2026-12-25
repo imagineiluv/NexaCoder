@@ -505,6 +505,7 @@ namespace NexaCoder.Cli
                         $"(context {app.Config.Llm.ContextWindow:N0}), last prompt {session.LastUsage?.PromptTokens.ToString("N0") ?? "?"} tokens, " +
                         $"{session.Summaries} summar{(session.Summaries == 1 ? "y" : "ies")}, {Count(app.Agent.Undo.ChangedFiles().Count, "changed file")}, " +
                         $"automatic check: {app.Config.Build.Verify}, compaction: {app.Config.Agent.Compaction}.\n" +
+                        app.Agent.DescribePromptCost() + "\n" +
                         $"Instructions: {(app.Instructions.ExistingFiles.Count == 0 ? "none (/init writes AGENTS.md)" : string.Join(", ", app.Instructions.ExistingFiles))}\n" +
                         $"Memory: {app.Memory.Describe(app.Config.Agent.Memory)}\n" +
                         $"Wiki: {app.WikiStatus}\n" +

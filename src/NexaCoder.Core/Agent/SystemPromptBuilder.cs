@@ -157,6 +157,9 @@ Investigate the code, then reply with a concrete plan: the files and symbols to 
 
         public ProjectInstructions? Instructions => _instructions;
 
+        /// <summary>False while the project is still being looked at in the background: <see cref="Build"/> waits for that.</summary>
+        internal bool IsReady => _toolchain?.IsCompleted != false && _typeMap?.IsCompleted != false;
+
         /// <summary>The prompt of a subagent: rules of its own, the same facts about the repository.</summary>
         /// <param name="config">The settings with the subagent's model.</param>
         /// <param name="rules">When they start with a heading they also say what the last reply is like.</param>
