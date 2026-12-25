@@ -105,9 +105,34 @@ namespace NexaCoder.Tests
             Assert.Equal("say(\"hi\")\n", repo.Read("a.txt"));
             var history = llm.Requests[2].Messages;
             Assert.Equal(@"{""path"":""a.txt"",""old_string"":""old"",""new_string"":""say(\""hi\"")""}", history.Last(m => m.ToolCalls is not null).ToolCalls![0].Arguments);
-            Assert.EndsWith(@"Write a quote inside a JSON string as \"".", history.Last().Content);
+            Assert.DoesNotContain("JSON", history.Last().Content); // it worked: the model would take a remark for a fault of its edit
             Assert.Equal(1, context.Stats[AgentStats.CallsQuotesFixed]);
             Assert.Equal(0, context.Stats[AgentStats.CallsBadJson]);
+        }
+
+        [Fact]
+        public async Task Only_a_call_that_failed_says_that_quotes_were_not_escaped()
+        {
+            using var repo = new TempRepo();
+            repo.Write("a.txt", "old\n");
+            var context = repo.Context();
+            ToolCall Edit(string id, string from, string to) => new(id, "edit", $@"{{""path"":""a.txt"",""old_string"":""{from}"",""new_string"":""{to}""}}");
+            var llm = new ScriptedLlm()
+                .ThenCall("read", new { path = "a.txt" })
+                .Then(new ChatResponse { ToolCalls = new[] { Edit("1", "say(\"ho\")", "x") } })
+                .Then(new ChatResponse { ToolCalls = new[] { Edit("2", "old", "say(\"hi\")") } })
+                .Then(new ChatResponse { ToolCalls = new[] { Edit("3", "say(\"hi\")", "say(\"hi\")") } })
+                .Then(new ChatResponse { ToolCalls = new[] { Edit("4", "say(\"hi\")", "say(\"hi\")") } })
+                .ThenAnswer("done");
+            var agent = new CodingAgent(llm, StandardTools.Create(), context, new SystemPromptBuilder(repo.Root, context.Config, ""));
+
+            await agent.RunAsync("go", NullAgentObserver.Instance, CancellationToken.None);
+
+            var results = llm.Requests[5].Messages.Where(m => m.Role == Roles.Tool).Select(m => m.Content!).ToList();
+            Assert.EndsWith(@"Write a quote inside a JSON string as \"".", results[1]);
+            Assert.All(results.Skip(2), r => Assert.DoesNotContain("JSON", r));
+            Assert.All(results.Skip(3), r => Assert.Contains(CodingAgent.EditIsIn, r));
+            Assert.DoesNotContain("copy old_string", results[4]); // nothing failed, so there is no other way to try
         }
 
         [Fact]

@@ -273,6 +273,34 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public async Task An_edit_that_is_made_already_is_said_to_be_done()
+        {
+            using var repo = new TempRepo();
+            repo.Write("Price.cs", "class Price\n{\n    string Text(decimal d) => d.ToString();\n    string Other() => null;\n}\n");
+            var ctx = repo.Context();
+            ctx.Backups.CurrentTurn = 1;
+            await new ReadTool().Run(ctx, new { path = "Price.cs" });
+            const string old = "    string Text(decimal d) => d.ToString();", now = "    string Text(decimal d) => d.ToString(\"N0\");";
+            Assert.False((await new EditTool().Run(ctx, new { path = "Price.cs", old_string = old, new_string = now })).IsError);
+
+            foreach (var again in new[]
+                     {
+                         await new EditTool().Run(ctx, new { path = "Price.cs", old_string = now, new_string = now }),
+                         await new ReplaceSymbolTool().Run(ctx, new { path = "Price.cs", symbol = "Text", new_code = now }),
+                     })
+            {
+                Assert.True(again.IsError);
+                Assert.Contains(CodingAgent.EditIsIn + ": do not send it again. Make the edits that are still missing in other places; when there are none, call build.", again.Output);
+            }
+
+            // What was there before is not the model's edit, and in the next request neither is.
+            const string other = "    string Other() => null;";
+            Assert.Contains("its cause is in other code", (await new EditTool().Run(ctx, new { path = "Price.cs", old_string = other, new_string = other })).Output);
+            ctx.Backups.CurrentTurn = 2;
+            Assert.Contains("its cause is in other code", (await new EditTool().Run(ctx, new { path = "Price.cs", old_string = now, new_string = now })).Output);
+        }
+
+        [Fact]
         public async Task A_change_that_changes_nothing_says_that_the_cause_is_elsewhere()
         {
             using var repo = new TempRepo();

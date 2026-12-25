@@ -35,8 +35,24 @@ namespace NexaCoder.Tools.Editing
 
             if (FailingLine(context, fullPath, old) is { } failing) return ToolResult.Error(why + ". Nothing was changed. " + failing);
             if (NextStep.NewTestInstead(context, fullPath) is { } test) return ToolResult.Error(why + ". Nothing was changed. " + test);
+            if (IsMade(context, fullPath, old))
+            {
+                var next = context.Verification.Verified(context.Backups) is { } passed ? $"answer the user: the last {passed} passed on this code" : $"call {(context.Verification.TestsOpen(context.Backups) ? "test" : "build")}";
+                return ToolResult.Error($"{why}. {CodingAgent.EditIsIn}: do not send it again. Make the edits that are still missing in other places; when there are none, {next}.");
+            }
+
             return ToolResult.Error(why + ". Nothing was changed. If something is still wrong, its cause is in other code: " +
                                     "look at what calls this and what reacts to it (find_references, grep), not at the same lines again.");
+        }
+
+        /// <summary>An edit of this request brought the text into the file, and no check failed since.</summary>
+        static bool IsMade(ToolContext context, string fullPath, string? old)
+        {
+            if (context.Verification.Fails(context.Backups) is not null) return false;
+            var first = context.Backups.Changes.FirstOrDefault(c => c.Turn == context.Backups.CurrentTurn && PathUtil.Comparer.Equals(c.Target, fullPath));
+            if (first is null) return false;
+            if (first.Backup is null || old is null || !File.Exists(first.Backup)) return true;
+            return TextFile.Read(first.Backup).Text.IndexOf(old, StringComparison.Ordinal) < 0;
         }
 
         public const string AddsErrors = "the change would add C# syntax errors";
