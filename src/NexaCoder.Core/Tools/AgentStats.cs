@@ -115,6 +115,9 @@ namespace NexaCoder.Core.Tools
         public const string AnswerFromReasoning = "answer.fromReasoning";
         public const string AnswerCutOff = "answer.cutOff";
 
+        /// <summary>The answer was stopped because it only repeated itself (see RepeatedText).</summary>
+        public const string AnswerRepeated = "answer.repeated";
+
         /// <summary>The answer said that something is missing that is there, and went back to the model.</summary>
         public const string AnswerMissingClaim = "answer.missingClaim";
         public const string CheckFixRounds = "check.fixRounds";

@@ -560,7 +560,8 @@ namespace NexaCoder.Core.Agent
                     }
 
                     review = null;
-                    bool cutOff = response.FinishReason == "length";
+                    bool repeats = response.FinishReason == RepeatedText.FinishReason;
+                    bool cutOff = repeats || response.FinishReason == "length";
                     if (empty)
                     {
                         Stats.Count(AgentStats.AnswerEmpty);
@@ -568,7 +569,7 @@ namespace NexaCoder.Core.Agent
                         if (response.RawExchange is { } raw && _log is not null) rawLogged |= _log.WriteEmptyReply(raw);
                     }
 
-                    if (cutOff) Stats.Count(AgentStats.AnswerCutOff);
+                    if (cutOff) Stats.Count(repeats ? AgentStats.AnswerRepeated : AgentStats.AnswerCutOff);
                     if ((empty || cutOff) && answerRetries < MaxAnswerRetries)
                     {
                         // Ask again in the same turn. A blank reply is left out of the history: the model answers the request,
@@ -578,7 +579,18 @@ namespace NexaCoder.Core.Agent
                         if (!empty)
                         {
                             Append(reply);
-                            answer.Append(response.Content);
+                            if (!repeats) answer.Append(response.Content);
+                        }
+
+                        if (repeats)
+                        {
+                            bool testFails = Session.Mode == AgentMode.Build && _context.Verification.TestsFail(_context.Backups) is not null;
+                            requireTool = testFails && ModelProfile.For(Config) == ModelProfile.Small;
+                            observer.OnNotice("The model wrote the same sentences again and again; stopped it and asked it to decide.");
+                            Append(ChatMessage.User("[note] You wrote the same sentences again and again, so your reply was stopped. Do not go through it once more: act on the conclusion you came to. " +
+                                "If something has to be changed, change it with the next tool call. If not, give your answer in a few sentences." +
+                                (testFails && next?.Failure() is { } hint ? "\n" + hint : ""), MessageKind.Note));
+                            continue;
                         }
 
                         Append(ChatMessage.User("[note] " + AskForAnswer(empty, cutOff, observer, ref roomForAnswer), MessageKind.Note));

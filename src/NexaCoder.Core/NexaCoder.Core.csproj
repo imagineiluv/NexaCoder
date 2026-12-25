@@ -104,6 +104,7 @@
     <Compile Include="Llm\UnescapedQuotes.cs" />
     <Compile Include="Llm\OpenAiChatClient.cs" />
     <Compile Include="Llm\ReasoningRecovery.cs" />
+    <Compile Include="Llm\RepeatedText.cs" />
     <Compile Include="Llm\SamplingPresets.cs" />
     <Compile Include="Llm\ServerContext.cs" />
     <Compile Include="Llm\TextToolCallParser.cs" />

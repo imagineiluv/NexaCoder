@@ -250,6 +250,9 @@ namespace NexaCoder.Core.Llm
                     else
                     {
                         await ReadEventStreamAsync(stream, acc, idle, idleSpan);
+
+                        // Closing a response that is not read to its end can wait for the rest of it on .NET Framework.
+                        if (acc.Stopped) idle.Cancel();
                     }
 
                     bool thinkingOff = body["chat_template_kwargs"]?["enable_thinking"] is JsonValue on && on.TryGetValue<bool>(out var thinks) && !thinks;
@@ -291,6 +294,7 @@ namespace NexaCoder.Core.Llm
                     var payload = line.Substring(5).Trim();
                     if (payload == "[DONE]") return;
                     if (payload.Length > 0) Dispatch(payload, acc);
+                    if (acc.StopRepetition()) return;
                     continue;
                 }
 
@@ -687,6 +691,26 @@ namespace NexaCoder.Core.Llm
             string? _finishReason;
             TokenUsage? _usage;
 
+            const int CheckEvery = 100;
+            int _checked;
+
+            /// <summary>The reply was ended here, not by the server.</summary>
+            public bool Stopped { get; private set; }
+
+            /// <summary>Whether the reply only repeats itself by now; then it is cut after the first copy and ends here.</summary>
+            public bool StopRepetition()
+            {
+                if (_calls.Count > 0) return false;
+                var text = _content.Length > 0 ? _content : _reasoning;
+                if (text.Length < _checked) _checked = 0; // the reasoning is over, the answer begins
+                if (text.Length - _checked < CheckEvery) return false;
+                _checked = text.Length;
+                if (RepeatedText.FirstCopyEnd(text) is not { } end) return false;
+                text.Length = end;
+                _finishReason = RepeatedText.FinishReason;
+                return Stopped = true;
+            }
+
             public void AddChunk(JsonNode chunk)
             {
                 if (chunk["usage"] is JsonObject usage) _usage = ParseUsage(usage) ?? _usage;
@@ -876,7 +900,7 @@ namespace NexaCoder.Core.Llm
                         }
                     }
 
-                    if (calls.Count == 0 && _finishReason != "length" && ReasoningRecovery.Answer(reasoning, thinkingOff && !_tagged) is { } answer)
+                    if (calls.Count == 0 && _finishReason != "length" && !Stopped && ReasoningRecovery.Answer(reasoning, thinkingOff && !_tagged) is { } answer)
                     {
                         (content, reasoning) = answer;
                         recovered = true;
