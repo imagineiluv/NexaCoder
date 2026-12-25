@@ -134,6 +134,7 @@
     <Compile Include="HalfWayTests.cs" />
     <Compile Include="KeyComparerTests.cs" />
     <Compile Include="CastBackTests.cs" />
+    <Compile Include="ControlPlacesTests.cs" />
     <Compile Include="MeantCodeTests.cs" />
     <Compile Include="MentionTests.cs" />
     <Compile Include="ProjectFileTests.cs" />

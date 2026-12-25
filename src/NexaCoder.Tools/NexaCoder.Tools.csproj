@@ -80,6 +80,7 @@
     <Compile Include="CSharp\RequestMap.cs" />
     <Compile Include="CSharp\AskedRemoval.cs" />
     <Compile Include="CSharp\CultureLeft.cs" />
+    <Compile Include="CSharp\ControlPlaces.cs" />
     <Compile Include="CSharp\DesignerGaps.cs" />
     <Compile Include="CSharp\DeclaredElsewhere.cs" />
     <Compile Include="CSharp\EveryPath.cs" />

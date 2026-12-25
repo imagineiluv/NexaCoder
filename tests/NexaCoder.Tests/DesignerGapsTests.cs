@@ -16,7 +16,7 @@ namespace NexaCoder.Tests
         const string Designer = "App/MainForm.Designer.cs", Code = "App/MainForm.cs";
         const string Field = "        private System.Windows.Forms.Button closeButton;\n";
         const string NewField = Field + "        private System.Windows.Forms.Button deleteButton;\n";
-        const string Missing = "WARNING: the build does not tell, but this is still missing in MainForm.Designer.cs:\n";
+        const string Missing = "WARNING: the build does not tell, but this is still to do in MainForm.Designer.cs:\n";
         const string Make = "  deleteButton is null when the window opens, because nothing makes it. After line 8: this.deleteButton = new System.Windows.Forms.Button();";
         const string Put = "  deleteButton is not on the window. Before line 13: this.Controls.Add(this.deleteButton);";
 
@@ -80,8 +80,8 @@ namespace NexaCoder.Tests
                 await Edit(context, Designer, add, add + add.Replace("close", "delete")));
             Assert.EndsWith("\n" + Missing + "  Nothing calls deleteButton_Click. After line 12: this.deleteButton.Click += new System.EventHandler(this.deleteButton_Click);",
                 await Edit(context, Designer, name, name + name.Replace("close", "delete")));
-            Assert.DoesNotContain("still missing", await Edit(context, Designer, name, name + "            this.deleteButton.Click += new System.EventHandler(this.deleteButton_Click);\n"));
-            Assert.DoesNotContain("still missing", (await new BuildTool(Check).Run(context, new { })).Output);
+            Assert.DoesNotContain("still to do", await Edit(context, Designer, name, name + "            this.deleteButton.Click += new System.EventHandler(this.deleteButton_Click);\n"));
+            Assert.DoesNotContain("still to do", (await new BuildTool(Check).Run(context, new { })).Output);
             Assert.Equal(5, context.Stats[AgentStats.EditDesigner]);
             Assert.Equal(1, context.Stats[AgentStats.BuildDesigner]);
         }
@@ -112,7 +112,7 @@ namespace NexaCoder.Tests
         public async Task What_is_complete_or_no_control_is_not(string code)
         {
             using var repo = Repo();
-            Assert.DoesNotContain("still missing", await Edit(Open(repo), Designer, Field, Field + code));
+            Assert.DoesNotContain("still to do", await Edit(Open(repo), Designer, Field, Field + code));
         }
 
         [Fact]
@@ -120,8 +120,8 @@ namespace NexaCoder.Tests
         {
             using var repo = Repo(Form(NewField), Window("\n        void grid_Click(object sender, EventArgs e) { }\n"));
             var context = Open(repo);
-            Assert.DoesNotContain("still missing", await Edit(context, Designer, "\"closeButton\"", "\"close\""));
-            Assert.DoesNotContain("still missing", await Edit(context, Code, "Text = \"\"", "Text = \"App\""));
+            Assert.DoesNotContain("still to do", await Edit(context, Designer, "\"closeButton\"", "\"close\""));
+            Assert.DoesNotContain("still to do", await Edit(context, Code, "Text = \"\"", "Text = \"App\""));
         }
 
         [Fact]
@@ -138,7 +138,7 @@ namespace NexaCoder.Tests
 
             await agent.RunAsync("Add a delete button", NullAgentObserver.Instance, CancellationToken.None);
 
-            Assert.Contains("The build does not tell, but this is still missing in MainForm.Designer.cs:\n" + Make + "\n" + Put, llm.Requests[3].Messages.Last().Content);
+            Assert.Contains("The build does not tell, but this is still to do in MainForm.Designer.cs:\n" + Make + "\n" + Put, llm.Requests[3].Messages.Last().Content);
             Assert.Equal(1, context.Stats[AgentStats.ReviewDesigner]);
         }
     }
