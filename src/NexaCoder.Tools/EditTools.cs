@@ -270,6 +270,7 @@ namespace NexaCoder.Tools
 
             var (code, note, wrong) = SymbolCode.Take(newCode, target, symbols);
             if (wrong is not null) return ToolResult.Error(wrong);
+            var (more, left) = SymbolCode.ForOtherTypes(newCode, target, code, symbols);
             newCode = code;
             int spanStart = target.Node.SpanStart;
             if (newCode.TrimStart().StartsWith("///", StringComparison.Ordinal) && CSharpStructure.DocCommentStart(target.Node) is int docStart)
@@ -289,10 +290,28 @@ namespace NexaCoder.Tools
 
             var replacement = Reindent(newCode, indent, indentFirstLine: startsLine);
             var updated = text.Substring(0, lineStart) + replacement + text.Substring(lineEnd);
+            foreach (var (type, name, member) in more)
+            {
+                var into = CSharpStructure.Collect(CSharpStructure.Parse(updated)).FirstOrDefault(s => s.IsType && s.QualifiedName == type);
+                if (into is not null && WithMember(updated, into, member) is { } with)
+                {
+                    updated = with;
+                    newCode += "\n" + member;
+                    context.Stats.Count(AgentStats.EditMemberAdded);
+                    note = $"{note} Added too, because the new code uses it: {name}.".TrimStart();
+                }
+                else
+                {
+                    left.Add(name);
+                }
+            }
+
+            if (left.Count > 0) note = $"{note} Not taken from new_code: {string.Join(", ", left.Distinct().Take(10))}. To change that as well, make a call of its own for it.".TrimStart();
             if (ElisionGuard.CheckMarkers(context, full, text, updated) is { } elided) return ToolResult.Error(elided);
             if (ElisionGuard.CheckRemoval(context, args, full, text, updated, target) is { } removal) return ToolResult.Error(removal);
             if (await ElisionGuard.CheckUsesAsync(context, args, _semantic, full, text, updated, target.QualifiedName + "\n" + newCode, cancellationToken) is { } used) return ToolResult.Error(used);
             var result = await FileWriter.ApplyChangeAsync(context, full, file, updated, $"replaced {target.Kind} {target.QualifiedName}", cancellationToken, _semantic, usings);
+            if (result.IsError && left.Count > 0) return ToolResult.Error(result.Output.TrimEnd('\n') + "\n[note] " + note);
             if (note is null || result.IsError) return result;
             context.Stats.Count(AgentStats.EditUnwrapped);
             return ToolResult.Ok(result.Output.TrimEnd('\n') + "\n[note] " + note);

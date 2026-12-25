@@ -45,6 +45,16 @@ namespace NexaCoder.Tests
             Assert.Contains("keep it: InvalidOperationException? last = null; before line 9, last = ex; in the catch clause of line 16, and throw last!; here.", await Write(Retry("throw;"), "<Nullable>enable</Nullable>"));
 
         [Theory]
+        [InlineData("", "Item (A.cs, line 7) has no constructor yet, only new Item(). Add one to Item, in a call of its own: public Item(string name, int count) { Name = name; Count = count; }.")]
+        [InlineData("public Item(string name) { Name = name; }", "Item (A.cs) has: new Item(string name).")]
+        public async Task A_constructor_that_is_missing_comes_with_the_ones_there_are(string constructor, string hint)
+        {
+            var output = await Write("namespace Shop\n{\n    class A\n    {\n        Item Run(string name) => new Item(name, 1);\n    }\n    class Item\n    {\n        public string Name { get; }\n        public int Count { get; }\n        " + constructor + "\n    }\n}\n");
+            Assert.Contains("CS1729", output);
+            Assert.Contains(hint, output);
+        }
+
+        [Theory]
         [InlineData("int Run() => throw new StockException();", "There is no type StockException in this project or in what it uses, so there is nothing to look for. If this change needs it, create it now: write Shop/Work/StockException.cs. Otherwise use a type that is there.")]
         [InlineData("OrderStatuss _status;", "so there is nothing to look for. Did you mean OrderStatus? If this change needs it, create it now: ")]
         [InlineData("[Fact] void Test() { }", null)] // of a package, more likely
