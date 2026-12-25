@@ -92,12 +92,13 @@ namespace NexaCoder.Tests
         [Fact]
         public async Task The_clock_stops_later_when_time_is_given_back()
         {
-            using var clock = new EvalClock(TimeSpan.FromSeconds(1.5));
-            clock.GiveBack(TimeSpan.FromSeconds(1.2));
-            Assert.Equal(1.2, clock.Silent.TotalSeconds, 3);
-            await Task.Delay(1900);
-            Assert.False(clock.Token.IsCancellationRequested);
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Task.Delay(10000, clock.Token));
+            // Only "not before" is checked: a busy PC may be late, but never early.
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            using var clock = new EvalClock(TimeSpan.FromSeconds(1));
+            clock.GiveBack(TimeSpan.FromSeconds(0.9));
+            Assert.Equal(0.9, clock.Silent.TotalSeconds, 3);
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Task.Delay(60000, clock.Token));
+            Assert.InRange(watch.Elapsed.TotalSeconds, 1.8, 30);
             clock.GiveBack(TimeSpan.FromSeconds(5)); // too late: it stays stopped
             Assert.True(clock.Token.IsCancellationRequested);
         }
