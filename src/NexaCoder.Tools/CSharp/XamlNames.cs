@@ -132,6 +132,8 @@ namespace NexaCoder.Tools.CSharp
                 }
             }
 
+            foreach (var problem in resources.Order(document)) yield return problem;
+
             Problem? OfBinding(Markup binding, int line)
             {
                 if (binding.Get("ElementName") is { } target)
@@ -475,6 +477,52 @@ namespace NexaCoder.Tools.CSharp
                 else if (IsConverter(key) is { } type) why = $"{key} is a class, not a resource, {fails}. Give it an entry in the Resources of the root element first: <{type} x:Key=\"{key}\" />.";
                 else why = $"no file defines a resource with this key, {fails}.{Similar(key, Others.Select(o => o.Document).Append(document).SelectMany(Keys))}";
                 return new Problem(kind + " " + key, line, use + ": " + why);
+            }
+
+            /// <summary>
+            /// Dictionaries that are merged in the wrong order. Tried with .NET Framework 4.8: a StaticResource in one of them finds what is in the ones before it, and not what
+            /// is in the ones after it. Loading them works, the setter of the style has no value, and the first window with that style fails in its layout.
+            /// </summary>
+            public IEnumerable<Problem> Order(XDocument document)
+            {
+                foreach (var list in document.Root!.DescendantsAndSelf().Where(e => e.Name.LocalName.EndsWith(".MergedDictionaries", StringComparison.Ordinal)))
+                {
+                    var merged = list.Elements().Where(e => e.Name.LocalName == "ResourceDictionary" && e.Attribute("Source") is not null).Select(e => (Element: e, File: OfSource(e.Attribute("Source")!.Value))).ToList();
+                    for (int i = 0; i < merged.Count - 1; i++)
+                    {
+                        if (merged[i].File is not { } file) continue;
+                        foreach (var key in StaticKeys(file.Document).Distinct())
+                        {
+                            var definers = Others.Select(o => o.Document).Append(document).Where(d => Definitions(d, key).Any()).ToList();
+                            if (definers.Count == 0 || !definers.All(d => merged.FindIndex(m => m.File?.Document == d) > i) || IsOpen(document) || InCode(key)) continue;
+                            var later = merged.Skip(i + 1).First(m => m.File?.Document == definers[0]);
+                            string first = Path.GetFileName(later.File!.Value.Path), user = Path.GetFileName(file.Path);
+                            yield return new Problem($"order {user} {first}", LineOf(merged[i].Element),
+                                $"{user} uses {{StaticResource {key}}}, which is in {first}. A StaticResource finds only what is merged before it: here it has no value, and a window that uses it fails. Put the line of {first} (line {LineOf(later.Element)}) before the line of {user}.");
+                            break;
+                        }
+                    }
+                }
+            }
+
+            /// <summary>The only file of the repository with the name of a Source.</summary>
+            (string Path, XDocument Document)? OfSource(string source)
+            {
+                var files = Others.Where(o => Path.GetFileName(o.Path).Equals(FileName(source), StringComparison.OrdinalIgnoreCase)).Take(2).ToList();
+                return files.Count == 1 ? files[0] : null;
+            }
+
+            static IEnumerable<string> StaticKeys(XDocument document)
+            {
+                foreach (var value in document.Root!.DescendantsAndSelf().Attributes().Select(a => a.Value).Where(v => v.StartsWith("{", StringComparison.Ordinal) && !v.StartsWith("{}", StringComparison.Ordinal)))
+                {
+                    var all = new List<Markup>();
+                    Read(value, 0, all);
+                    foreach (var markup in all.Where(m => m.Name == "StaticResource"))
+                    {
+                        if ((markup.Get("ResourceKey") ?? markup.First) is { Length: > 0 } key) yield return key;
+                    }
+                }
             }
 
             string Display(string path) => PathUtil.IsUnder(_root, path) ? path.Substring(PathUtil.Normalize(_root).Length).TrimStart('\\', '/').Replace('\\', '/') : path;

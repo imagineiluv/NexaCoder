@@ -175,6 +175,23 @@ namespace NexaCoder.Tests
             Assert.Null(await CheckAsync(repo, text));
         }
 
+        [Theory]
+        [InlineData("Theme|Colors", "Value=\"{StaticResource PanelBrush}\"", "  line 3: Theme.xaml uses {StaticResource PanelBrush}, which is in Colors.xaml. A StaticResource finds only what is merged before it: here it has no value, and a window that uses it fails. Put the line of Colors.xaml (line 4) before the line of Theme.xaml.")]
+        [InlineData("Colors|Theme", "Value=\"{StaticResource PanelBrush}\"", null)]
+        [InlineData("Theme|Colors", "Value=\"{DynamicResource PanelBrush}\"", null)] // looked up when it is used
+        [InlineData("Theme|Colors", "Value=\"Black\"", null)]
+        [InlineData("Theme", "Value=\"{StaticResource PanelBrush}\"", null)] // said of the dictionary itself
+        [InlineData("Colors|Theme|Colors", "Value=\"{StaticResource PanelBrush}\"", null)]
+        public async Task Dictionaries_are_merged_before_those_that_use_them(string merged, string value, string? problem)
+        {
+            using var repo = Repo();
+            repo.Write("App/Theme.xaml", $"<ResourceDictionary {Space}>\n<Style x:Key=\"TitleText\" TargetType=\"TextBlock\"><Setter Property=\"Foreground\" {value} /></Style>\n</ResourceDictionary>\n");
+            repo.Write("App/App.xaml", $"<Application {Space}>\n<Application.Resources><ResourceDictionary><ResourceDictionary.MergedDictionaries>\n" +
+                string.Concat(merged.Split('|').Select(m => $"<ResourceDictionary Source=\"/App;component/{m}.xaml\" />\n")) + "</ResourceDictionary.MergedDictionaries></ResourceDictionary></Application.Resources>\n</Application>\n");
+            var found = await new SemanticEditCheck(new SemanticWorkspace()).XamlNamesAsync(repo.Root, repo.Context().Walker, repo.Path_("App/App.xaml"), null, CancellationToken.None);
+            Assert.Equal(problem, found);
+        }
+
         [Fact]
         public async Task Only_what_the_edit_brought_is_said()
         {
