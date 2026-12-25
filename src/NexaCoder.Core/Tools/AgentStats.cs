@@ -80,6 +80,9 @@ namespace NexaCoder.Core.Tools
         /// <summary>A request makes a type independent of the language of the PC, and lines of it are left out.</summary>
         public const string EditCultureLeft = "edit.cultureLeft";
 
+        /// <summary>A compile error is in a member that this request added, that nothing uses and that the request does not speak of.</summary>
+        public const string EditUnasked = "edit.unasked";
+
         /// <summary>A change of a file that was not read was refused, and the refusal showed the file.</summary>
         public const string EditShownFirst = "edit.shownFirst";
 
