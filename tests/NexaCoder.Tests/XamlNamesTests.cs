@@ -242,7 +242,7 @@ namespace NexaCoder.Tests
 
             await agent.RunAsync("Change the binding", NullAgentObserver.Instance, CancellationToken.None);
 
-            Assert.Contains("WARNING: the build does not check these names, but they do not work when the program runs:\n  line 2: {Binding SearchText}: no class has", llm.Requests[2].Messages.Last().Content);
+            Assert.Contains("WARNING: the build does not check this, but it does not work when the program runs:\n  line 2: {Binding SearchText}: no class has", llm.Requests[2].Messages.Last().Content);
             Assert.Contains("App/Main.xaml\n  line 2: {Binding SearchText}: no class has", llm.Requests[3].Messages.Last().Content);
             Assert.Equal(1, context.Stats[AgentStats.EditXamlNames]);
             Assert.Equal(1, context.Stats[AgentStats.ReviewXamlNames]);
