@@ -88,5 +88,49 @@ namespace NexaCoder.Tests
             Assert.DoesNotContain("reply with only: OK", review); // offered when nothing was found
             Assert.Equal((1, 1), (context.Stats[AgentStats.ReviewNoCharacter], context.Stats[AgentStats.ReviewRounding]));
         }
+
+        [Theory]
+        [InlineData("OK")]
+        [InlineData("I have put both right.")]
+        public async Task What_is_still_there_is_said_once_more(string answer)
+        {
+            using var repo = new TempRepo();
+            var config = new NexaConfig();
+            config.Build.Verify = "off";
+            config.Llm.Model = "qwen3-8b";
+            var context = repo.Context(config: config);
+            const string code = "class OrderCsv\n{\n    string Price(decimal p) => p.ToString(\"F2\");\n}\n";
+            const string edited = "class OrderCsv\n{\n    string Price(decimal p) => p.ToString(CultureInfo.InvariantCulture);\n}\n";
+            const string request = "주문을 CSV로 내보내는 클래스를 추가해 주세요.";
+
+            // It corrects it when it is told again.
+            var llm = new ScriptedLlm().ThenCall("write", new { path = "src/OrderCsv.cs", content = code }).ThenAnswer("Done.").ThenAnswer(answer)
+                .ThenCall("write", new { path = "src/OrderCsv.cs", content = edited }).ThenAnswer("The price is written as it is now.");
+            var agent = new CodingAgent(llm, new ToolRegistry().Add(new WriteTool()), context, new SystemPromptBuilder(repo.Root, config, ""));
+            var result = await agent.RunAsync(request, NullAgentObserver.Instance, CancellationToken.None);
+
+            Assert.StartsWith("[note] This is not put right yet, the code still has it:\nsrc/OrderCsv.cs: the format \"F2\" changes the number", llm.Requests[3].Messages.Last().Content);
+            Assert.True(llm.Requests[3].RequireTool);
+            Assert.Equal(("The price is written as it is now.", 1), (result.FinalText, context.Stats[AgentStats.ReviewSaidAgain]));
+            Assert.Equal(edited, repo.Read("src/OrderCsv.cs"));
+        }
+
+        [Theory]
+        [InlineData("qwen3-8b", 4, "Done.")] // once, then the answer from before stands
+        [InlineData("big-model-400b", 3, "Done.")]
+        public async Task Not_more_often_and_not_to_a_large_model(string model, int requests, string expected)
+        {
+            using var repo = new TempRepo();
+            var config = new NexaConfig();
+            config.Build.Verify = "off";
+            config.Llm.Model = model;
+            var llm = new ScriptedLlm().ThenCall("write", new { path = "src/OrderCsv.cs", content = "class OrderCsv\n{\n    string Price(decimal p) => p.ToString(\"F2\");\n}\n" })
+                .ThenAnswer("Done.").ThenAnswer("OK").ThenAnswer("OK");
+            var agent = new CodingAgent(llm, new ToolRegistry().Add(new WriteTool()), repo.Context(config: config), new SystemPromptBuilder(repo.Root, config, ""));
+
+            var result = await agent.RunAsync("주문을 CSV로 내보내는 클래스를 추가해 주세요.", NullAgentObserver.Instance, CancellationToken.None);
+
+            Assert.Equal((requests, expected), (llm.Requests.Count, result.FinalText));
+        }
     }
 }
