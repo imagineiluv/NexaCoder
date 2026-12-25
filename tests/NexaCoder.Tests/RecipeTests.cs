@@ -24,6 +24,8 @@ namespace NexaCoder.Tests
         [InlineData("OrderService를 리팩터링해줘", "refactor")]
         [InlineData("주문 취소 기능을 추가해줘", "feature")]
         [InlineData("Add cancel to orders", "feature")]
+        [InlineData("주문이 없으면 안내를 창에 보여 주세요", "feature")]
+        [InlineData("Total을 부르는 곳을 보여 주세요", null)]
         [InlineData("왜 합계가 잘못 나오나요? 코드는 고치지 마세요", null)]
         [InlineData("Where is the total computed?", null)]
         [InlineData("안녕", null)]

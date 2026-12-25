@@ -38,6 +38,18 @@ namespace NexaCoder.Core.Tools.Routing
             @"|(?:고치|바꾸|지우|옮기|(?:수정|추가|구현|변경|삭제|제거|적용|개선|해결|교체|반영)하)(?:세요|십시오|시오|도록)|(?:수정|추가|구현|변경|삭제|제거|적용|개선|해결|교체|반영)\s*(?:부탁|바랍|바람|요청)" +
             @"|(?:^|[.!?:\n]\s*|\bplease\s+|\b(?:can|could|would|will)\s+you\s+|\b(?:and|then)\s+(?=fix))(?:fix|add|implement|change|update|remove|delete|refactor|rename|move|replace)\b", Options);
 
+        // "안내를 창에 보여 주세요", "굵은 글씨로 보여 주세요": what the window shall show, not something to show in the answer ("표로 보여 주세요",
+        // "화면에 있는 버튼을 보여 주세요").
+        static readonly Regex Shows = new(
+            @"(?:(?:창|화면|폼|칸|목록|줄|위|아래|옆|가운데|제목|메뉴|표시줄|툴팁)에(?:도|만)?|(?:글씨|글자|글꼴|색|배경|아이콘)(?:\s*\([^)]*\))?으?로|굵게|흐리게|크게|작게)\s*(?:보여|표시해|띄워|나타내)\s*(?:줘(?!서|야)|주(?:세|십|시)|라(?![가-힣]))" +
+            @"|(?:보이|나오|뜨|사라지|커지|움직이|눌리)게\s*(?:해|만들어)\s*(?:줘(?!서|야)|주(?:세|십|시))" +
+            @"|\b(?:show|display)\b.{1,60}\b(?:in|on|under|above|below|next to)\s+(?:the|a)\s+(?:\w+\s+)?(?:window|screen|form|title bar|status bar|dialog|button|grid)\b|\b(?:show|display)\b.{1,60}\bin\s+(?:bold|red|grey|gray|green|yellow|italics)\b", Options);
+
+        static readonly Regex Asks = new(@"[?？]|어디|왜|무엇|어떻게|설명|알려|\b(?:where|why|what|which|who|how|explain|describe|me)\b", Options);
+
+        /// <summary>Whether a request says what a window has to show, and asks nothing.</summary>
+        static bool ChangesTheScreen(string text) => Shows.IsMatch(text) && !Asks.IsMatch(text) && !Runs.IsMatch(text);
+
         // "돌려" alone is mostly "돌려줍니다" (returns).
         static readonly Regex Runs = new(
             @"실행|커밋|명령|돌려\s*(?:봐|보)|(?:테스트|프로그램|스크립트|앱|빌드)[을를]?\s*돌려|\bgit\b|\b(?:run|execute|commit|launch)\b", Options);
@@ -72,7 +84,11 @@ namespace NexaCoder.Core.Tools.Routing
         /// Whether a request says in so many words to change code. <see cref="Classify"/> takes a request for a change when in
         /// doubt, which is right for offering tools; this is for what may push the model to change something.
         /// </summary>
-        public static bool TellsToChange(string request) => Instruction.IsMatch(WithoutNegated(request));
+        public static bool TellsToChange(string request)
+        {
+            var text = WithoutNegated(request);
+            return Instruction.IsMatch(text) || ChangesTheScreen(text);
+        }
 
         // "제품 코드는 고치지 마세요", "without changing the code". Not "테스트 코드는 고치지 말고".
         static readonly Regex CodeKept = new(
@@ -99,9 +115,8 @@ namespace NexaCoder.Core.Tools.Routing
             var text = WithoutNegated(request);
             bool negated = text.Length != request.Length;
 
-
             // "버그 원인만 찾아 줘. 고치지는 마": the bug is the topic, and what to do with it is said.
-            bool edit = Edits.IsMatch(negated ? Bugs.Replace(text, " ") : text) || Instruction.IsMatch(text), run = Runs.IsMatch(text), build = Builds.IsMatch(text);
+            bool edit = Edits.IsMatch(negated ? Bugs.Replace(text, " ") : text) || Instruction.IsMatch(text) || ChangesTheScreen(text), run = Runs.IsMatch(text), build = Builds.IsMatch(text);
             bool web = Webs.IsMatch(text), notes = Notes.IsMatch(text), question = Questions.IsMatch(text);
             bool found = edit || run || build || web || notes || question || negated;
 
