@@ -295,9 +295,34 @@ namespace NexaCoder.Tests
             await agent.RunAsync("Add only when b is 5 or more", new Recorder(), CancellationToken.None);
 
             Assert.Equal(right ? 0 : 1, agent.Context.Stats[AgentStats.ReviewBoundary]);
+            Assert.Equal(right ? 0 : 1, agent.Context.Stats[AgentStats.EditWrongLimit]);
+            Assert.Equal(!right, llm.Requests[2].Messages.Last().Content!.Contains("\n\n[note] The request says \"5 or more\"")); // right under the edit
             Assert.Contains("b >= 5", repo.Read("src/Calc.cs"));
             if (right) return;
             Assert.Contains("has to be put right:\nThe request says \"5 or more\", so exactly 5 goes with the higher values, but your change has `b > 5`", llm.Requests[3].Messages.Last().Content);
+        }
+
+        [Fact]
+        public async Task A_wrong_limit_is_said_once_and_again_when_the_model_keeps_it()
+        {
+            using var repo = RepoWithCalc();
+            const string Wrong = "b > 5 ? a + b : a";
+            var llm = new ScriptedLlm()
+                .ThenCall("read", new { path = "src/Calc.cs" })
+                .ThenCall("write", new { path = "tests/CalcTests.cs", content = "class CalcTests { bool Big(int b) => b > 5; }\n" }) // what a test compares is its own matter
+                .ThenCall("edit", new { path = "src/Calc.cs", old_string = "a + b", new_string = Wrong })
+                .ThenCall("write", new { path = "src/Other.cs", content = "class Other { }\n" })
+                .ThenCall("edit", new { path = "src/Calc.cs", old_string = Wrong, new_string = Wrong })
+                .ThenCall("edit", new { path = "src/Calc.cs", old_string = "b > 5", new_string = "b >= 5" })
+                .ThenAnswer("Done.").ThenAnswer("Done.").ThenAnswer("Done.");
+            var agent = CreateAgent(repo, llm, new FakeBuildTool());
+
+            await agent.RunAsync("Add only when b is 5 or more", new Recorder(), CancellationToken.None);
+
+            var said = Enumerable.Range(2, 5).Select(i => llm.Requests[i].Messages.Last().Content!.Contains("[note] The request says \"5 or more\"")).ToList();
+            Assert.Equal(new[] { false, true, false, true, false }, said);
+            Assert.Equal(2, agent.Context.Stats[AgentStats.EditWrongLimit]);
+            Assert.Equal(0, agent.Context.Stats[AgentStats.ReviewBoundary]);
         }
 
         [Theory]

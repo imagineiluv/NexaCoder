@@ -305,6 +305,38 @@ namespace NexaCoder.Tests
         }
 
         [Theory]
+        [InlineData("New_test", null, "src/Shelf.cs", true)]
+        [InlineData("New_test", "Old_test", "src/Shelf.cs", false)] // an older test fails too: the code can be wrong
+        [InlineData("New_test", null, "tests/ShelfTests.cs", false)]
+        public void Code_that_the_model_keeps_as_it_is_leaves_its_new_test_to_change(string failing, string? alsoFailing, string edited, bool said)
+        {
+            using var repo = new TempRepo();
+            repo.Write("src/Shelf.cs", "class Shelf { }\n");
+            repo.Write("tests/ShelfTests.cs", "class ShelfTests\n{\n    void Old_test() { }\n}\n");
+            var context = repo.Context();
+            context.Backups.CurrentTurn = 1;
+            context.Backups.Save(repo.Path_("src/Shelf.cs"));
+            context.Backups.Save(repo.Path_("tests/ShelfTests.cs"));
+            repo.Write("tests/ShelfTests.cs", "class ShelfTests\n{\n    void Old_test() { }\n    void New_test() => Assert.Equal(108000, 120000);\n}\n");
+            Assert.Null(NextStep.NewTestInstead(context, repo.Path_(edited))); // no run yet
+
+            var run = new TestRunSummary { Failed = 1 };
+            foreach (var name in new[] { failing, alsoFailing }.Where(n => n is not null))
+            {
+                run.Failures.Add(new TestCaseResult("Shop.ShelfTests." + name, "Failed", "Assert.Equal() Failure\r\nExpected: 108000\r\nActual:   120000",
+                    $"   at ShelfTests.{name}() in {repo.Path_("tests/ShelfTests.cs")}:line {(name == "New_test" ? 4 : 3)}\r\n", null));
+            }
+
+            context.Verification.Record(new CheckJob { IsDefaultTarget = true, IsTest = true }, new CheckReport(CheckOutcome.Failed, "Tests FAILED") { Tests = run }, context.Backups.Version);
+
+            var hint = NextStep.NewTestInstead(context, repo.Path_(edited));
+            Assert.Equal(said, hint is not null);
+            if (!said) return;
+            Assert.StartsWith("You want this code to stay as it is. What fails is New_test, a test you wrote for this request, at line 4 of tests/ShelfTests.cs", hint);
+            Assert.Contains("Assert.Equal() Failure Expected: 108000 Actual: 120000\nSo correct that test now", hint);
+        }
+
+        [Theory]
         [InlineData(true, "tests/ShelfTests.cs", true)]
         [InlineData(true, "src/Shelf.cs", false)] // the code was changed all the same: it can be wrong
         [InlineData(false, "tests/ShelfTests.cs", false)]

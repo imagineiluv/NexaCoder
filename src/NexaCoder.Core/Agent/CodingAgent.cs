@@ -468,6 +468,7 @@ namespace NexaCoder.Core.Agent
             bool wentWrong = false;
             int brokenWrites = 0;
             var unknownNames = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            string? limitSaid = null;
             bool reviewed = false;
             bool answerChecked = false;
             ChatMessage? review = null;
@@ -858,6 +859,7 @@ namespace NexaCoder.Core.Agent
                     bool alternates = stuck.Alternates(signature);
                     stuck.Add(signature);
 
+                    int unchanged = Stats[AgentStats.EditUnchanged];
                     ToolResult result;
                     if (!alongside.ContainsKey(i)) StartAlongside(response.ToolCalls, i, stuck, alongside, observer, cancellationToken);
                     if (alongside.TryGetValue(i, out var running))
@@ -961,6 +963,14 @@ namespace NexaCoder.Core.Agent
                     {
                         Stats.Count(AgentStats.EditsBackAndForth);
                         result = result with { Output = result.Output + "\n\n[note] " + circle };
+                    }
+                    unchanged = Stats[AgentStats.EditUnchanged] - unchanged;
+                    if (EditVote.EditTools.Contains(toolName) && (!result.IsError || unchanged > 0) && PathArgument(call) is { } limited && WrongLimit(input, limited) is { } limit &&
+                        (limit != limitSaid || unchanged > 0))
+                    {
+                        limitSaid = limit;
+                        Stats.Count(AgentStats.EditWrongLimit);
+                        result = result with { Output = result.Output + "\n\n[note] " + limit };
                     }
                     hasLooked |= !result.IsError;
                     if (!result.IsError) worked.Add(toolName);
@@ -1153,6 +1163,32 @@ namespace NexaCoder.Core.Agent
         internal static bool AsksForTests(string request) => TestsAsked.IsMatch(request);
 
         static readonly Regex ReviewPassed = new(@"^\W*(?:ok|okay|all good|no problems?|이상 없음|문제 없음)\W*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+        /// <summary>
+        /// Right after an edit, what the review would say about a limit of the request ("5 or more" and "> 5"). Later is too late for a
+        /// small model: the test it wrote for the limit fails, and it looks for the reason everywhere but at the sign.
+        /// </summary>
+        string? WrongLimit(string input, string path)
+        {
+            if (!Config.Agent.SelfReview || Session.Mode != AgentMode.Build || _childSteps is not null || Goals.BugReproduction.IsTestFile(path)) return null;
+            return Boundaries.Wrong(input, () =>
+            {
+                var changes = new StringBuilder();
+                foreach (var file in Undo.ChangedFiles(Session.Turns))
+                {
+                    try
+                    {
+                        changes.Append(file.Diff(_context.Display(file.Target)).Text.TrimEnd()).Append('\n');
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        // Only a hint.
+                    }
+                }
+
+                return changes.ToString();
+            });
+        }
 
         /// <summary>
         /// Shows the model its own changes of this request next to the request, to catch what a build cannot: a part of the

@@ -136,6 +136,31 @@ namespace NexaCoder.Core.Agent
             return null;
         }
 
+        /// <summary>
+        /// For an edit that leaves the code as it is while only tests of this request fail: the model finds the code right, so the test
+        /// has to change, and small models go back to the code all the same. Null when an older test fails too, or the edit is for a test.
+        /// </summary>
+        public static string? NewTestInstead(ToolContext context, string editedPath)
+        {
+            if (Goals.BugReproduction.IsTestFile(context.Display(editedPath)) || context.Verification.TestsFail(context.Backups) is not { Tests: { Failures: { Count: > 0 } failures } }) return null;
+            var next = new NextStep(context);
+            string? said = null;
+            foreach (var failure in failures)
+            {
+                var frames = BuildRunner.Frames(failure.StackTrace, context.Root).ToList();
+                if (frames.Count == 0 || !next.IsNew(failure, frames[frames.Count - 1].Path)) return null;
+                if (said is not null) continue;
+                var (path, line) = frames[frames.Count - 1];
+                var message = Regex.Replace(failure.Message ?? "", @"\s+", " ").Trim();
+                if (message.Length > 200) message = message.Substring(0, 200) + "...";
+                said = $"You want this code to stay as it is. What fails is {ShortName(failure)}, a test you wrote for this request, at {next.Place(path, line)}: {message}\n" +
+                       $"So correct that test now, its input or what it expects: {next.Read(path, line)}, and add up its input yourself, not from its comments. " +
+                       "Only when the request asks for exactly what the test expects, change the code, and then in another way than it is now.";
+            }
+
+            return said;
+        }
+
         /// <summary>The request leaves the code as it is, and nothing but tests was changed for it.</summary>
         bool CodeStays => _context.CodeStays && _context.Backups.Changes
             .Where(c => c.Turn == _context.Backups.CurrentTurn && c.Target.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
