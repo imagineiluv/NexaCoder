@@ -116,6 +116,35 @@ namespace NexaCoder.Tools.CSharp
             }
         }
 
+        /// <summary>The lines of a file just written that still depend on the language of the PC, where the request made the rest independent of it (see CultureLeft). Never throws.</summary>
+        /// <param name="original">The file before the request, empty for a new one.</param>
+        public async Task<string?> CultureLeftAsync(string root, FileWalker walker, string file, string original, CancellationToken cancellationToken)
+        {
+            if (_slowRuns >= MaxSlowRuns) return null;
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            limit.CancelAfter(TimeLimit);
+            try
+            {
+                return await _workspace.UseAsync(root, walker, snapshot =>
+                {
+                    if (snapshot.ProjectsContaining(file).FirstOrDefault() is not { } project) return null;
+                    var compilation = snapshot.Compile(project);
+                    return compilation.SyntaxTrees.FirstOrDefault(t => PathUtil.Comparer.Equals(t.FilePath, file)) is { } tree
+                        ? CultureLeft.Find(compilation.GetSemanticModel(tree), original, snapshot.CancellationToken) : null;
+                }, limit.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                _slowRuns++;
+                return null;
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
         /// <summary>
         /// What the changes of a request leave wrong in XAML: names in the files that changed, and bindings elsewhere to a property that the code
         /// had before and has no more. Null when there is nothing.

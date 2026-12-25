@@ -71,6 +71,9 @@ namespace NexaCoder.Core.Tools
         /// <summary>An edit makes a number of a text only to make a text of it again.</summary>
         public const string EditTextAsNumber = "edit.textAsNumber";
 
+        /// <summary>A request makes a type independent of the language of the PC, and lines of it are left out.</summary>
+        public const string EditCultureLeft = "edit.cultureLeft";
+
         /// <summary>Using directives added to an edit.</summary>
         public const string EditUsingAdded = "edit.usingAdded";
 

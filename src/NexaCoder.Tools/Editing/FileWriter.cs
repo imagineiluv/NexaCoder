@@ -307,9 +307,18 @@ namespace NexaCoder.Tools.Editing
             var errors = await semantic!.RunAsync(context.Root, context.Walker, fullPath, before, cancellationToken);
             if (errors is null)
             {
-                if (TextAsNumber.Found(before, TextFile.Read(fullPath).Text) is not { } number) return;
-                context.Stats.Count(AgentStats.EditTextAsNumber);
-                sb.Append("\nWARNING: ").Append(number);
+                var text = TextFile.Read(fullPath).Text;
+                if (TextAsNumber.Found(before, text) is { } number)
+                {
+                    context.Stats.Count(AgentStats.EditTextAsNumber);
+                    sb.Append("\nWARNING: ").Append(number);
+                }
+
+                var first = context.Backups.Changes.FirstOrDefault(c => c.Turn == context.Backups.CurrentTurn && PathUtil.Comparer.Equals(c.Target, fullPath));
+                var original = first is { Backup: { } backup } && File.Exists(backup) ? TextFile.Read(backup).Text : first is null ? before ?? "" : "";
+                if (!CultureLeft.IsAdded(original, text) || await semantic.CultureLeftAsync(context.Root, context.Walker, fullPath, original, cancellationToken) is not { } left) return;
+                context.Stats.Count(AgentStats.EditCultureLeft);
+                sb.Append("\nWARNING: ").Append(left);
                 return;
             }
 
