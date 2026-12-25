@@ -56,10 +56,11 @@ namespace NexaCoder.Tests
         [InlineData("foreach (var line in order.Lines) if (_stock.Of(line.Product) < line.Quantity) throw new Exception();\nforeach (var line in order.Lines) _stock.Take(line.Product, line.Quantity);", "_stock.Of(line.Product) < line.Quantity")]
         [InlineData("foreach (var line in order.Lines)\n{\nint there = _stock.Of(line.Product);\nif (line.Quantity > there) throw new Exception();\n}\nforeach (var l in order.Lines) _other.Take(l.Product, l.Quantity);", "line.Quantity > there")]
         [InlineData("if (order.Lines.Any(l => _stock.Of(l.Product) < l.Quantity)) throw new Exception();\nforeach (var line in order.Lines) _stock.Take(line.Product, line.Quantity);", "_stock.Of(l.Product) < l.Quantity")]
+        [InlineData("foreach (var line in order.Lines)\n{\nstring name = line.Product;\nint wanted = line.Quantity;\nint there = _stock.Of(name);\nif (there < wanted) throw new Exception();\n}\nforeach (var line in order.Lines) _stock.Take(line.Product, line.Quantity);", "there < wanted")]
         public async Task A_check_of_each_line_alone_is_named(string body, string check)
         {
             var found = await In(body);
-            Assert.StartsWith("Shop/Service.cs, Pay: the check in line 1", found);
+            Assert.StartsWith("Shop/Service.cs, Pay: the check in line ", found);
             Assert.Contains($"({check}) looks at each of order.Lines alone. Two of them with the same Product can each pass and be too much together", found);
             Assert.EndsWith("Add up Quantity for each Product first (order.Lines.GroupBy(x => x.Product)), and check the sums.", found);
         }

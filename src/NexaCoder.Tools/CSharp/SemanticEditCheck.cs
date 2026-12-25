@@ -136,6 +136,10 @@ namespace NexaCoder.Tools.CSharp
             !HalfWay.IsAsked(request) ? Task.FromResult<string?>(null)
                 : InAsync(context, files, (file, before) => AskAsync(context.Root, context.Walker, file, (model, token) => HalfWay.Find(model, before, token), cancellationToken));
 
+        /// <summary>For the review: keys that changed code tells apart, and that are one where they are looked up (see KeyComparer). Never throws.</summary>
+        public Task<string?> OtherComparerAsync(ToolContext context, IReadOnlyList<ChangedFile> files, CancellationToken cancellationToken) =>
+            InAsync(context, files, (file, before) => AskAsync(context.Root, context.Walker, file, (model, token) => KeyComparer.Find(model, before, token), cancellationToken));
+
         /// <summary>What a check finds in the changed C# files that are no tests, given the path of one and what it was before.</summary>
         static async Task<string?> InAsync(ToolContext context, IReadOnlyList<ChangedFile> files, Func<string, string, Task<string?>> check)
         {

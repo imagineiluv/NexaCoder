@@ -97,7 +97,7 @@ namespace NexaCoder.Tools.CSharp
                     string key = loop.Identifier.ValueText + "." + pair.Key, amount = loop.Identifier.ValueText + "." + pair.Amount;
                     if (!loop.Statement.DescendantNodesAndSelf().Any(n => n is ExpressionSyntax && n.ToString() is var text && text.Contains(key) && text.Contains(amount) && Changes(model, n, names ??= new Names(method), token))) continue;
                     return $"the check in line {Line(compared)} ({Short(compared)}) looks at each of {item.Over} alone. Two of them with the same {pair.Key} can each pass and be too much together, and then the loop in line {Line(loop)} takes too much. " +
-                           $"Add up {pair.Amount} for each {pair.Key} first ({item.Over}.GroupBy(x => x.{pair.Key})), and check the sums.";
+                           $"Add up {pair.Amount} for each {pair.Key} first ({item.Over}.GroupBy(x => x.{pair.Key}{(KeyComparer.Of(model, pair.There, token) is { } same ? ", " + same.Comparer : "")})), and check the sums.";
                 }
             }
 
@@ -118,17 +118,18 @@ namespace NexaCoder.Tools.CSharp
         }
 
         /// <summary>Product and Quantity of "stock.Of(line.Product) &lt; line.Quantity"; each side may be a variable that was set just before.</summary>
-        static (string Key, string Amount)? Pair(ExpressionSyntax there, ExpressionSyntax wanted, string item)
+        static (string Key, string Amount, ExpressionSyntax There)? Pair(ExpressionSyntax there, ExpressionSyntax wanted, string item)
         {
             if (Value(wanted) is not MemberAccessExpressionSyntax { Expression: IdentifierNameSyntax of, Name: { Identifier: { ValueText: var amount } } } || of.Identifier.ValueText != item) return null;
-            var arguments = Value(there) switch
+            there = Value(there);
+            var arguments = there switch
             {
                 InvocationExpressionSyntax call => call.ArgumentList.Arguments,
                 ElementAccessExpressionSyntax element => element.ArgumentList.Arguments,
                 _ => default,
             };
-            var key = arguments.Select(a => a.Expression).OfType<MemberAccessExpressionSyntax>().FirstOrDefault(m => m.Expression is IdentifierNameSyntax on && on.Identifier.ValueText == item);
-            return key is null || key.Name.Identifier.ValueText == amount ? null : (key.Name.Identifier.ValueText, amount);
+            var key = arguments.Select(a => Value(a.Expression)).OfType<MemberAccessExpressionSyntax>().FirstOrDefault(m => m.Expression is IdentifierNameSyntax on && on.Identifier.ValueText == item);
+            return key is null || key.Name.Identifier.ValueText == amount ? null : (key.Name.Identifier.ValueText, amount, there);
         }
 
         static ExpressionSyntax Value(ExpressionSyntax expression) =>
@@ -207,7 +208,7 @@ namespace NexaCoder.Tools.CSharp
         static bool Throws(SyntaxNode body) => body.DescendantNodes(n => n is not LambdaExpressionSyntax).Any(n => n is ThrowStatementSyntax or ThrowExpressionSyntax);
 
         /// <summary>The code of the method that is called; for one of an interface, of those that implement it.</summary>
-        static IEnumerable<SyntaxNode> Bodies(SemanticModel model, InvocationExpressionSyntax call, CancellationToken token)
+        internal static IEnumerable<SyntaxNode> Bodies(SemanticModel model, InvocationExpressionSyntax call, CancellationToken token)
         {
             if (model.GetSymbolInfo(call, token).Symbol is not IMethodSymbol { Locations: { Length: > 0 } } method || !method.Locations[0].IsInSource) return Enumerable.Empty<SyntaxNode>();
             IEnumerable<ISymbol> methods = method.ContainingType.TypeKind != TypeKind.Interface ? new[] { method }

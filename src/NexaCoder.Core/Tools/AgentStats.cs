@@ -334,6 +334,9 @@ namespace NexaCoder.Core.Tools
         /// <summary>The request says that nothing may change when it fails, and changed code changes something before it can throw.</summary>
         public const string ReviewHalfWay = "review.halfWay";
 
+        /// <summary>Changed code tells keys apart by upper and lower case, and what it looks them up in does not.</summary>
+        public const string ReviewOtherComparer = "review.otherComparer";
+
         /// <summary>Changed code writes an object as text that has no text of its own.</summary>
         public const string ReviewObjectAsText = "review.objectAsText";
 
