@@ -130,6 +130,8 @@ namespace NexaCoder.Tools.Editing
         {
             var display = context.Display(fullPath);
             given ??= Array.Empty<string>();
+            var quotes = await QuotesAsync(context, fullPath, updated, original.Text, semantic, cancellationToken);
+            if (quotes is { } written) updated = written.Text;
             if (updated == original.Text && given.Count > 0)
             {
                 // The code is there already, only its using directives were missing: they are the change.
@@ -198,6 +200,7 @@ namespace NexaCoder.Tools.Editing
             int moved = usings.Count == 0 ? 0 : TextFile.SplitLines(updated).Count - ownLines;
             AppendUsings(sb, context, usings);
             AppendBraces(sb, context, braces);
+            AppendQuotes(sb, context, quotes?.What);
             AppendSnippet(sb, updated, own.FirstChangedNewLine + moved, own.LastChangedNewLine + moved);
             AppendSyntaxWarning(sb, newErrors, SyntaxChecker.Language(fullPath));
             if (newErrors.Count == 0 && SyntaxChecker.IsCSharp(fullPath) && CSharpStructure.SameCode(original.Text, updated))
@@ -216,6 +219,8 @@ namespace NexaCoder.Tools.Editing
             var display = context.Display(fullPath);
             var syntaxMode = context.Config.Agent.SyntaxCheck.ToLowerInvariant();
             string? braces = null;
+            var quotes = await QuotesAsync(context, fullPath, content, null, semantic, cancellationToken);
+            if (quotes is { } written) content = written.Text;
             IReadOnlyList<SyntaxProblem> errors = Array.Empty<SyntaxProblem>();
             if (syntaxMode != "off" && SyntaxChecker.Checks(fullPath, null))
             {
@@ -265,6 +270,7 @@ namespace NexaCoder.Tools.Editing
             AppendControls(sb, context, controls);
             AppendUsings(sb, context, usings);
             AppendBraces(sb, context, braces);
+            AppendQuotes(sb, context, quotes?.What);
             AppendSyntaxWarning(sb, errors, SyntaxChecker.Language(fullPath));
             if (errors.Count == 0) await AppendCompileErrorsAsync(sb, context, fullPath, null, semantic, cancellationToken);
             await AppendSolvedAsync(sb, context, fullPath, semantic, cancellationToken);
@@ -356,6 +362,21 @@ namespace NexaCoder.Tools.Editing
             if (braces is null) return;
             context.Stats.Count(AgentStats.EditBraces);
             sb.Append("\nNexaCoder also put the end of the file right: ").Append(braces).Append('.');
+        }
+
+        /// <summary>New C# text with """ where "\"" was meant, put right (see QuoteRuns); null when there is nothing to do.</summary>
+        static async Task<(string Text, string What)?> QuotesAsync(ToolContext context, string fullPath, string text, string? before, SemanticEditCheck? semantic, CancellationToken cancellationToken)
+        {
+            if (!SyntaxChecker.IsCSharp(fullPath) || string.Equals(context.Config.Agent.SyntaxCheck?.Trim(), "off", StringComparison.OrdinalIgnoreCase) || text.IndexOf("\"\"\"", StringComparison.Ordinal) < 0) return null;
+            var version = semantic is null || IsOff(context) || !context.IsInsideRoot(fullPath) ? null : await semantic.LanguageVersionAsync(context.Root, context.Walker, fullPath, cancellationToken);
+            return QuoteRuns.Repair(text, before, version);
+        }
+
+        static void AppendQuotes(StringBuilder sb, ToolContext context, string? quotes)
+        {
+            if (quotes is null) return;
+            context.Stats.Count(AgentStats.EditQuotes);
+            sb.Append("\nNexaCoder also put the quotes right: ").Append(quotes).Append('.');
         }
 
         /// <summary>Compiles the project in memory and adds the errors this change brought into the file.</summary>
