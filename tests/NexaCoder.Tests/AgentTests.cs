@@ -477,6 +477,41 @@ namespace NexaCoder.Tests
         }
 
         [Theory]
+        [InlineData("tool_calls", 200, true)] // what vLLM says
+        [InlineData("length", 0, true)]
+        [InlineData("tool_calls", 90, false)]
+        public async Task A_call_that_was_cut_off_is_sent_again_shorter(string reason, int tokens, bool cutOff)
+        {
+            using var repo = new TempRepo();
+            repo.Write("a.txt", "one\ntwo\n");
+            var config = new NexaConfig();
+            config.Llm.MaxOutputTokens = 200;
+            var arguments = "{\"path\": \"a.txt\", \"old_string\": \"one\", \"new_string\": \"" + string.Concat(Enumerable.Repeat("one more line\\n", 200));
+            var llm = new ScriptedLlm()
+                .Then(new ChatResponse { ToolCalls = new[] { new ToolCall("c1", "edit", arguments) }, FinishReason = reason, Usage = new TokenUsage(10, tokens) })
+                .ThenAnswer("Too long.");
+            var agent = CreateAgent(repo, llm, config);
+
+            await agent.RunAsync("Make a.txt longer.", NullAgentObserver.Instance, CancellationToken.None);
+
+            var result = agent.Session.History.First(m => m.Role == Roles.Tool).Content!;
+            Assert.Equal(cutOff, result.Contains("longer than a reply may be (200 tokens). Nothing was done. Send it again, but shorter: old_string and new_string with only the lines that change"));
+            Assert.Equal(!cutOff, result.Contains("not valid JSON"));
+            Assert.Equal(cutOff ? 400 : arguments.Length, agent.Session.History.First(m => m.ToolCalls?.Count > 0).ToolCalls![0].Arguments.Length);
+            Assert.Equal(cutOff ? 1 : 0, agent.Context.Stats[AgentStats.CallsCutOff]);
+            Assert.Equal("one\ntwo\n", repo.Read("a.txt"));
+        }
+
+        [Theory]
+        [InlineData("{\"path\": \"a.cs\", \"new_string\": \"int a;\\n", true)]
+        [InlineData("{\"path\": \"a.cs\", \"new_string\": \"int a;\n int b", true)]
+        [InlineData("{\"path\": \"a.cs\"", true)]
+        [InlineData("{\"path\": \"a.cs\"}", false)]
+        [InlineData("{\"path\": a.cs", false)]
+        [InlineData("", false)]
+        public void An_unfinished_object_is_known(string json, bool unfinished) => Assert.Equal(unfinished, LenientJson.IsUnfinished(json));
+
+        [Theory]
         [InlineData(2, false)] // two for one place and none for another: that is the place
         [InlineData(1, true)]
         public async Task Answers_without_a_vote_do_not_speak_against_the_only_place(int votes, bool asks)
