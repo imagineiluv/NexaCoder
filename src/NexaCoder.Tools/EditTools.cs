@@ -173,7 +173,8 @@ namespace NexaCoder.Tools
         public string Description =>
             "Replace a whole C# declaration (method, property, constructor, class...) with new code. " +
             "symbol is \"Type.Member\" or \"Member\"; pass line to pick one overload. new_code is the complete declaration " +
-            "including attributes. The existing /// doc comment is kept unless new_code starts with ///.";
+            "including attributes. The existing /// doc comment is kept unless new_code starts with ///. " +
+            "Empty new_code with delete_members true deletes the declaration.";
 
         public bool IsReadOnly => false;
 
@@ -195,7 +196,7 @@ namespace NexaCoder.Tools
             if (context.Tracker.CheckBeforeWrite(full, display) is { } stale) return ToolResult.Error(stale);
 
             var symbol = args.RequireString("symbol");
-            var newCode = FileWriter.Normalize(args.RequireString("new_code")).Trim('\n');
+            var newCode = FileWriter.Normalize(args.GetString("new_code") ?? args.RequireString("new_code")).Trim('\n');
             var file = TextFile.Read(full);
             var text = file.Text;
             var usings = MissingUsings.NotIn(text, newCode); // only the declaration is taken from new_code, but it needs them
@@ -218,6 +219,16 @@ namespace NexaCoder.Tools
             }
 
             var target = matches[0];
+            if (newCode.Trim().Length == 0)
+            {
+                if (!args.GetBool(ElisionGuard.ConfirmArgument))
+                {
+                    return ToolResult.Error($"new_code is empty: that would delete {target.QualifiedName}. Nothing was written. If it must go, repeat the call with {ElisionGuard.ConfirmArgument}=true; otherwise send its complete new code.");
+                }
+
+                return await FileWriter.ApplyChangeAsync(context, full, file, Without(text, target), $"deleted {target.Kind} {target.QualifiedName}", cancellationToken, _semantic);
+            }
+
             var (code, note, wrong) = SymbolCode.Take(newCode, target, symbols);
             if (wrong is not null) return ToolResult.Error(wrong);
             newCode = code;
@@ -245,6 +256,19 @@ namespace NexaCoder.Tools
             if (note is null || result.IsError) return result;
             context.Stats.Count(AgentStats.EditUnwrapped);
             return ToolResult.Ok(result.Output.TrimEnd('\n') + "\n[note] " + note);
+        }
+
+        /// <summary>The text without a declaration, its doc comment and the empty line that parted it from the others.</summary>
+        static string Without(string text, CodeSymbol target)
+        {
+            int start = CSharpStructure.DocCommentStart(target.Node) ?? target.Node.SpanStart, end = target.Node.Span.End;
+            int lineStart = start == 0 ? 0 : text.LastIndexOf('\n', start - 1) + 1, lineEnd = text.IndexOf('\n', end);
+            if (lineEnd < 0) lineEnd = text.Length;
+            if (text.Substring(lineStart, start - lineStart).Trim().Length > 0 || text.Substring(end, lineEnd - end).Trim().Length > 0) return text.Remove(start, end - start);
+            var (above, below) = (text.Substring(0, lineStart), text.Substring(Math.Min(lineEnd + 1, text.Length)));
+            if (above.EndsWith("\n\n", StringComparison.Ordinal)) above = above.Substring(0, above.Length - 1);
+            else if (below.StartsWith("\n", StringComparison.Ordinal)) below = below.Substring(1);
+            return above + below;
         }
 
         /// <summary>Removes the code's own common indentation and applies the declaration's indentation.</summary>

@@ -183,6 +183,9 @@ namespace NexaCoder.Core.Tools
         /// <summary>The review pointed out that the request asks for tests and no test file was changed.</summary>
         public const string ReviewNoTests = "review.noTests";
 
+        /// <summary>A type that was to be moved is still in the old file too.</summary>
+        public const string ReviewNotMoved = "review.notMoved";
+
         /// <summary>The model went on working after the review instead of confirming.</summary>
         public const string ReviewContinued = "review.continued";
         public const string ContextPruned = "context.pruned";
