@@ -234,7 +234,8 @@ namespace NexaCoder.Tools.Editing
                 if (errors.Count > 0 && syntaxMode == "reject")
                 {
                     var language = SyntaxChecker.Language(fullPath);
-                    return Broken(context, $"{display} was not created: the content {(language == "C#" ? "has C# syntax errors" : "is not valid " + language)}", errors, content, language);
+                    if (context.Previews is null && !context.OnlyCompares) context.KeepRefused(fullPath, content);
+                    return Broken(context, $"{display} was not created: the content {(language == "C#" ? "has C# syntax errors" : "is not valid " + language)}", errors, content, language, isKept: true);
                 }
             }
 
@@ -278,7 +279,7 @@ namespace NexaCoder.Tools.Editing
         }
 
         /// <summary>The refusal, with the lines at the first error as they would have been: the model cannot read them anywhere else.</summary>
-        static ToolResult Broken(ToolContext context, string what, IReadOnlyList<SyntaxProblem> errors, string text, string language)
+        static ToolResult Broken(ToolContext context, string what, IReadOnlyList<SyntaxProblem> errors, string text, string language, bool isKept = false)
         {
             context.Stats.Count(AgentStats.EditBrokenSyntax);
             var lines = TextFile.SplitLines(text);
@@ -292,8 +293,42 @@ namespace NexaCoder.Tools.Editing
                     "XML" => "Look for a tag that is not closed or closed twice, an attribute that is there twice, a quote that is missing, or a < or & that has to be &lt; or &amp;",
                     _ => "Look for lines of the file that new_string has once more, a comma or a bracket that is missing or there twice, or a quote or \\ in a text that needs a \\ before it",
                 })
-                .Append(", and send the corrected change. The file has to be valid after every single edit.");
+                .Append(isKept ? $". The text is kept: {CorrectRefused}" : ", and send the corrected change. The file has to be valid after every single edit.");
             return ToolResult.Error(sb.ToString());
+        }
+
+        internal const string CorrectRefused = "correct only the wrong lines with edit, and the file is created as soon as it has no syntax errors.";
+
+        /// <summary>An edit of a new file that was refused: it changes the text that was kept, and creates the file when that is right now.</summary>
+        internal static async Task<ToolResult> CorrectRefusedAsync(ToolContext context, string fullPath, string kept, string oldText, string newText, ToolArgs args, SemanticEditCheck? semantic, CancellationToken cancellationToken)
+        {
+            var display = context.Display(fullPath);
+            if (oldText == newText) return await StillRefusedAsync(context, fullPath, kept, "old_string and new_string are identical, so nothing was corrected.", semantic, cancellationToken);
+            var match = EditMatcher.Find(kept, oldText, newText, args.GetBool("replace_all"), args.GetInt("near_line"));
+            if (match.Error is not null && match.Spans.Count == 0 && QuoteRuns.Meant(oldText) is { } meant &&
+                EditMatcher.Find(kept, meant, QuoteRuns.Meant(newText) ?? newText, args.GetBool("replace_all"), args.GetInt("near_line")) is { Error: null } inText) match = inText;
+            if (match.Error is not null) return ToolResult.Error($"{display} is not created yet. In the text that was kept for it: {match.Error}");
+            var result = await CreateAsync(context, fullPath, EditMatcher.Apply(kept, match), cancellationToken, semantic);
+            if (!result.IsError && context.Previews is null) context.Stats.Count(AgentStats.EditRefusedFile);
+            return result;
+        }
+
+        /// <summary>A call that cannot correct a new file that was refused: why, and once more what is wrong with the text.</summary>
+        internal static async Task<ToolResult> StillRefusedAsync(ToolContext context, string fullPath, string kept, string why, SemanticEditCheck? semantic, CancellationToken cancellationToken)
+        {
+            const string Error = "ERROR: ";
+            var again = await CreateAsync(context, fullPath, kept, cancellationToken, semantic);
+            return again.IsError && again.Output.StartsWith(Error, StringComparison.Ordinal) ? again with { Output = Error + why + " " + again.Output.Substring(Error.Length) } : again;
+        }
+
+        /// <summary>The text that was kept for a file that is not created yet, with line numbers as read shows them.</summary>
+        internal static string ShowRefused(string display, string kept, int? offset, int? limit, int maxChars)
+        {
+            var lines = TextFile.SplitLines(kept);
+            int first = Compat.Clamp(offset ?? 1, 1, Math.Max(1, lines.Count));
+            var sb = new StringBuilder($"{display} is not created yet: its text has syntax errors. This text was kept for it; {CorrectRefused}\n");
+            for (int i = first; i <= lines.Count && i < first + Math.Max(1, limit ?? lines.Count) && sb.Length < maxChars; i++) sb.Append($"{i,5}| {lines[i - 1]}\n");
+            return sb.ToString().TrimEnd('\n');
         }
 
         /// <summary>A classic project file lists its files: adds the new one, or says that it is missing there.</summary>

@@ -855,6 +855,7 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `edit.newInterface` | 새로 만든 인터페이스(`IInventory`)의 멤버가 그 이름의 클래스(`Inventory`)와 다르게 생김. 다른 멤버와 맞는 선언을 알려 줌 |
 | `edit.cultureLeft` | 클래스를 PC의 언어 설정과 관계없게(`CultureInfo.InvariantCulture`) 고치는 중인데, 숫자나 날짜를 아직 언어 설정대로 읽거나 쓰는 줄이 같은 클래스에 남아 있음 |
 | `edit.castBack`, `review.castBack` | 인터페이스로 받은 값을 원래 클래스로 다시 형 변환함(`_inventory = inventory as Inventory`, 다른 구현을 넣으면 null): 필드의 형식도 인터페이스로 바꾸라고 알림 |
+| `edit.refusedFile` | 문법 오류로 만들지 않은 새 파일의 내용을 기억해 두었다가, 이어진 `edit`로 틀린 줄만 고쳐 파일을 만듦 |
 | `edit.quotes` | 새 C# 코드에 `"\""` 대신 `"""`를 써서, 앞뒤를 보고 뜻한 대로 고쳐 씀 |
 | `edit.emptyBody`, `review.emptyBody` | 새 명령이나 메서드의 본문에 `/* Save logic */` 같은 주석만 있어 아무 일도 하지 않는다고 짚어 줌 |
 | `edit.xamlEmpty` | XAML의 `<UserControl.DataContext>` 같은 속성 요소가 비어 있어 빌드가 안 된다고 고친 직후에 알려 줌 |

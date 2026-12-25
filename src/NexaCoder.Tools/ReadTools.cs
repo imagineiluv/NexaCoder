@@ -67,6 +67,7 @@ namespace NexaCoder.Tools
                 return deniedDir is not null ? ToolResult.Error(deniedDir) : ToolResult.Ok(ListDirectory(full, context));
             }
 
+            if (context.Refused(full) is { } refused) return ToolResult.Ok(Editing.FileWriter.ShowRefused(display, refused, args.GetInt("offset"), args.GetInt("limit"), MaxChars(context)));
             if (!File.Exists(full)) return ToolResult.Error($"{display} does not exist.{ToolHelpers.SuggestSimilar(full, context)}");
 
             var denied = await context.AuthorizeAsync("read", full, $"Read {display}", null, cancellationToken);

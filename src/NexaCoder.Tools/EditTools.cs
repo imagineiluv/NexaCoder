@@ -58,6 +58,7 @@ namespace NexaCoder.Tools
                 return await FileWriter.CreateAsync(context, full, newText, cancellationToken, _semantic);
             }
 
+            if (context.Refused(full) is { } draft) return await FileWriter.CorrectRefusedAsync(context, full, draft, oldText, newText, args, _semantic, cancellationToken);
             if (!File.Exists(full)) return ToolResult.Error($"{display} does not exist. Use write to create it.{ToolHelpers.SuggestSimilar(full, context)}");
             if (oldText == newText && await SentTwice.ReplaceAsync(context, full, newText, _semantic, cancellationToken) is { } replaced) return replaced;
             if (oldText == newText) return await FileWriter.UnchangedAsync(context, "old_string and new_string are identical", full, _semantic, cancellationToken, oldText);
@@ -259,6 +260,7 @@ namespace NexaCoder.Tools
             var full = context.ResolvePath(args.RequireString("path"));
             var display = context.Display(full);
             if (!SyntaxChecker.IsCSharp(full)) return ToolResult.Error("replace_symbol only works on C# files; use edit.");
+            if (context.Refused(full) is { } refused) return await FileWriter.StillRefusedAsync(context, full, refused, "replace_symbol cannot change a file that is not created yet.", _semantic, cancellationToken);
             if (!File.Exists(full)) return ToolResult.Error($"{display} does not exist.{ToolHelpers.SuggestSimilar(full, context)}");
             var symbol = args.RequireString("symbol");
             if (context.Tracker.CheckBeforeWrite(full, display) is { } stale) return await Unread.RefuseAsync(context, full, stale, cancellationToken, symbol);

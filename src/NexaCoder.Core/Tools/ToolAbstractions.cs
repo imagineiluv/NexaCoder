@@ -189,6 +189,17 @@ namespace NexaCoder.Core.Tools
         /// <summary>Files that an edit left with compile errors, until they are seen to compile.</summary>
         public HashSet<string> DoNotCompile { get; } = new(PathUtil.Comparer);
 
+        readonly Dictionary<string, (string Text, int Turn)> _refused = new(PathUtil.Comparer);
+
+        /// <summary>
+        /// Keeps the text of a new file that was not created because of its syntax errors. The next call of a small model is an edit of that file nearly every time,
+        /// as if it was there.
+        /// </summary>
+        public void KeepRefused(string path, string text) => _refused[path] = (text, Backups.CurrentTurn);
+
+        /// <summary>The text kept for a file of this request that is still not there, or null.</summary>
+        public string? Refused(string path) => _refused.TryGetValue(path, out var kept) && kept.Turn == Backups.CurrentTurn && !File.Exists(path) ? kept.Text : null;
+
         public ToolLimits Limits => Config.Limits;
 
         /// <summary>Set: the edit tools only add here what they would write. Nothing is written, asked about or counted.</summary>
