@@ -469,6 +469,12 @@ namespace NexaCoder.Core.Config
         /// </summary>
         public string Skills { get; set; } = "on";
 
+        /// <summary>
+        /// In a small context window, ask the model in a short question of its own which skills fit, when there are skills with only a name and a
+        /// description and no word of the request is in them.
+        /// </summary>
+        public bool AskForSkills { get; set; } = true;
+
         /// <summary>Send only the tools a request seems to need.</summary>
         public RouterOptions Router { get; set; } = new();
 

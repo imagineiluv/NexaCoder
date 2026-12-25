@@ -88,6 +88,32 @@ namespace NexaCoder.Tests
             Assert.Contains("There is no skill 'sql'. There are: plc, csharp, winforms, wpf.", (await tool.Run(repo.Context(config: config), new { name = "sql" })).Output);
         }
 
+        [Theory]
+        [InlineData("설비에서 온도를 읽는 코드를 추가해 주세요", "{\"skills\": [\"plc-io\"]}", 1, true)]
+        [InlineData("설비에서 온도를 읽는 코드를 추가해 주세요", "{\"skills\": []}", 1, false)]
+        [InlineData("설비에서 온도를 읽는 코드를 추가해 주세요", "{\"skills\": [\"other\"]}", 1, false)]
+        [InlineData("설비에서 온도를 읽는 코드를 추가해 주세요", "I think plc", 1, false)]
+        [InlineData("Add a call that reads the handshake of the PLC", null, 0, true)] // its words tell
+        [InlineData("Order.Total 이름을 Sum으로 바꿔 주세요", null, 0, false)]
+        [InlineData("설비 온도는 어디서 읽나요?", null, 0, false)]
+        public async Task The_model_is_asked_when_no_word_tells(string request, string? answer, int asked, bool given)
+        {
+            using var repo = new TempRepo();
+            repo.Write(".agents/skills/plc-io/SKILL.md", "---\nname: plc-io\ndescription: Reading from and writing to a PLC, the handshake bits.\n---\nAddresses go into PlcMap.cs.\n");
+            var config = Config();
+            var context = repo.Context(config: config);
+            var llm = new ScriptedLlm();
+            if (answer is not null) llm.ThenAnswer(answer);
+            llm.ThenAnswer("Done.").ThenAnswer("Done.").ThenAnswer("Done.");
+            var agent = new CodingAgent(llm, StandardTools.Create(), context, new SystemPromptBuilder(repo.Root, config, "")) { Skills = new Skills(repo.Root, context.Walker) };
+
+            await agent.RunAsync(request, NullAgentObserver.Instance, CancellationToken.None);
+
+            Assert.Equal(asked, context.Stats[AgentStats.RequestSkillAsked]);
+            if (asked > 0) Assert.Contains("- plc-io: Reading from and writing to a PLC, the handshake bits.\n\nThe request:\n" + request, llm.Requests[0].Messages.Last().Content);
+            Assert.Equal(given, llm.Requests[asked].Messages.Any(m => m.Content?.Contains("[plc-io]\nAddresses go into PlcMap.cs.") == true));
+        }
+
         [Fact]
         public async Task The_model_sees_the_tool_and_opens_the_rest()
         {
@@ -95,6 +121,7 @@ namespace NexaCoder.Tests
             repo.Write(".agents/skills/db-migration/SKILL.md", Head + Rules);
             var config = Config();
             config.Agent.SelfReview = false;
+            config.Agent.AskForSkills = false;
             var context = repo.Context(config: config);
             var skills = new Skills(repo.Root, context.Walker);
             var llm = new ScriptedLlm().ThenCall("skill", new { name = "db-migration", offset = 1400 }).ThenAnswer("Done.");

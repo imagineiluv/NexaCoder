@@ -387,11 +387,21 @@ namespace NexaCoder.Core.Agent
             }
 
             bool Given(string text) => Session.History.Any(m => m.Content?.Contains(text) == true);
-            if (!made && Skills is { } skills && ChangeRequest(input) is { } about && await Task.Run(() => skills.For(about, Config, Given)) is { } skill)
+            if (!made && Skills is { } skills && ChangeRequest(input) is { } about)
             {
-                Stats.Count(AgentStats.RequestSkill);
-                observer.OnNotice("Skills: " + string.Join(", ", skill.From));
-                Append(ChatMessage.User("[note] " + skill.Text, MessageKind.Note));
+                IReadOnlyList<string>? fitting = null;
+                if (await Task.Run(() => skills.Undecided(about, Config)) is { Count: > 0 } undecided)
+                {
+                    Stats.Count(AgentStats.RequestSkillAsked);
+                    fitting = await SkillChoice.AskAsync(_llm, Session, about, undecided, cancellationToken);
+                }
+
+                if (await Task.Run(() => skills.For(about, Config, Given, fitting)) is { } skill)
+                {
+                    Stats.Count(AgentStats.RequestSkill);
+                    observer.OnNotice("Skills: " + string.Join(", ", skill.From));
+                    Append(ChatMessage.User("[note] " + skill.Text, MessageKind.Note));
+                }
             }
 
             // Instructions for this very request say more than the steps for its kind.

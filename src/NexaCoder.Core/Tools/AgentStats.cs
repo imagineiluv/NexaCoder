@@ -189,6 +189,9 @@ namespace NexaCoder.Core.Tools
         /// <summary>Parts of one or more skills went with the request.</summary>
         public const string RequestSkill = "request.skill";
 
+        /// <summary>The model was asked which of the skills that have only a description fit the request.</summary>
+        public const string RequestSkillAsked = "request.skillAsked";
+
         /// <summary>A skill went under a file of its kind that the model opened or changed.</summary>
         public const string FileSkill = "file.skill";
 
