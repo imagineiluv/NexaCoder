@@ -104,6 +104,36 @@ namespace NexaCoder.Tests
             Assert.Contains("    void N()\n    {\n        Log(3);\n    }", result);
         }
 
+        const string Columns = "        void Init()\n        {\n            this.grid.Columns.AddRange(new Column[] {\n            this.idColumn,\n            this.amountColumn});\n            this.grid.Name = \"grid\";\n        }\n";
+
+        /// <summary>A model writes the end of the list on a line of its own; the designer does not.</summary>
+        [Theory]
+        [InlineData("this.grid.Columns.AddRange(new Column[] {\n    this.idColumn,\n    this.amountColumn\n});\nthis.grid.Name = \"grid\";", "this.grid.Columns.AddRange(new Column[] {\n    this.idColumn,\n    this.amountColumn\n});\nthis.grid.Fill = true;\nthis.grid.Name = \"grid\";",
+            "            this.amountColumn});\n            this.grid.Fill = true;\n            this.grid.Name = \"grid\";\n        }\n")] // what it only copied stays as it was
+        [InlineData("this.grid.Columns.AddRange(new Column[] { this.idColumn, this.amountColumn });\nthis.grid.Name = \"grid\";", "this.grid.Columns.AddRange(new Column[] { this.idColumn, this.amountColumn });\nthis.grid.Name = \"orders\";",
+            "            this.amountColumn});\n            this.grid.Name = \"orders\";\n        }\n")]
+        [InlineData("this.idColumn,\nthis.amountColumn\n});", "this.idColumn,\nthis.dateColumn,\nthis.amountColumn\n});",
+            "            this.idColumn,\n            this.dateColumn,\n            this.amountColumn});\n            this.grid.Name = \"grid\";\n        }\n")]
+        public void Finds_the_text_with_other_line_breaks(string oldText, string newText, string end)
+        {
+            var m = EditMatcher.Find(Columns, oldText, newText, false);
+            Assert.Null(m.Error);
+            Assert.Equal("other line breaks", m.Strategy);
+            var result = EditMatcher.Apply(Columns, m);
+            Assert.EndsWith(end, result);
+            Assert.StartsWith("        void Init()\n        {\n            this.grid.Columns.AddRange(new Column[] {\n            this.idColumn,\n", result);
+        }
+
+        [Theory]
+        [InlineData("this.amountColumn\n});\nthis.grid", "this.amountColumn\n});\nthis.list")] // ends in the middle of a line
+        [InlineData("this.idColumn,\nthis.amountColumn,\n});", "this.idColumn\n});")] // a comma more is another text
+        [InlineData("this.grid.Columns.AddRange(new Column[] {\nthis.idColumn, this.amountColumn\n});", "this.grid.Columns.AddRange(new Column[] {\nthis.idColumn\n});")] // the change is within a line of the file: which part of it stays cannot be told
+        public void Otherwise_it_is_not_found(string oldText, string newText) => Assert.NotNull(EditMatcher.Find(Columns, oldText, newText, false).Error);
+
+        [Fact]
+        public void Nor_when_there_are_two_places() =>
+            Assert.NotNull(EditMatcher.Find(Columns + Columns, "this.idColumn,\nthis.amountColumn\n});", "this.amountColumn\n});", false).Error);
+
         [Fact]
         public void Collapses_inner_whitespace_differences()
         {
