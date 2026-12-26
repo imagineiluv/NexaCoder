@@ -214,6 +214,9 @@ namespace NexaCoder.Core.Agent
         /// <summary>What the changes of a request leave wrong in XAML, which no build says. Null: not looked for.</summary>
         public Func<IReadOnlyList<ChangedFile>, CancellationToken, Task<string?>>? CheckXaml { get; set; }
 
+        /// <summary>For a summary in the middle of a request: what the compiler says about the changed C# files (see CompileState). Null: not looked for.</summary>
+        public Func<IReadOnlyList<ChangedFile>, CancellationToken, Task<List<CompiledFile>>>? CheckCompiles { get; set; }
+
         /// <summary>What the changes of a request leave half done in a Windows Forms window, which no build says. Null: not looked for.</summary>
         public Func<IReadOnlyList<ChangedFile>, CancellationToken, Task<string?>>? CheckDesigner { get; set; }
 
@@ -1792,7 +1795,7 @@ namespace NexaCoder.Core.Agent
         {
             int summaries = Session.Summaries;
             int freed = await Compactor.CompactAsync(Session, _llm, Config, fixedTokens, observer, mode, cancellationToken,
-                _childSteps is null ? async () => SessionFacts.Build(Session, _context, Undo, mode == CompactMode.Manual ? null : await OpenAsync(cancellationToken)) : null);
+                _childSteps is null ? async summary => mode == CompactMode.Manual ? SessionFacts.Build(Session, _context, Undo) : SessionFacts.Build(Session, _context, Undo, await OpenAsync(cancellationToken), await CompilesAsync(summary, cancellationToken)) : null);
 
             // Saved whenever the history was replaced, also when the summary came out no smaller (freed is then 0).
             if (Session.Summaries != summaries)
@@ -1819,6 +1822,15 @@ namespace NexaCoder.Core.Agent
             if (found.Count == 0) return null;
             Stats.Count(AgentStats.SummaryOpen);
             return string.Join("\n", found.Select(f => f.Text));
+        }
+
+        /// <summary>For a summary in the middle of a request: whether the files it changed compile now (see CompileState). Null when it cannot be told.</summary>
+        async Task<string?> CompilesAsync(string summary, CancellationToken cancellationToken)
+        {
+            if (CheckCompiles is null || Undo.ChangedFiles(Session.Turns) is not { Count: > 0 } files) return null;
+            var text = CompileState.Describe(summary, await CheckCompiles(files, cancellationToken), out var solved);
+            if (solved) Stats.Count(AgentStats.SummarySolved);
+            return text;
         }
 
         string DiffText(IEnumerable<ChangedFile> files)

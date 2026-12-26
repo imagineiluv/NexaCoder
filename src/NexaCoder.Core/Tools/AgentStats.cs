@@ -452,6 +452,9 @@ namespace NexaCoder.Core.Tools
 
         /// <summary>A summary in the middle of a request said what its changes leave open, because the results that said so went away.</summary>
         public const string SummaryOpen = "summary.open";
+
+        /// <summary>A summary spoke of compile errors that are solved, and what goes under it says so.</summary>
+        public const string SummarySolved = "summary.solved";
         public const string ContextDropped = "context.dropped";
 
         readonly object _lock = new();
