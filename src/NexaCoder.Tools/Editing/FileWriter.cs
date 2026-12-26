@@ -175,6 +175,7 @@ namespace NexaCoder.Tools.Editing
             {
                 var text = MissingUsings.InsertAll(updated, given);
                 if (newErrors.Count == 0 && AddsUsings(context, fullPath, semantic)) (text, _) = await semantic!.AddUsingsAsync(context.Root, context.Walker, fullPath, original.Text, text, cancellationToken);
+                if (newErrors.Count == 0) (text, _) = await WithParametersAsync(context, fullPath, text, semantic, cancellationToken);
                 bool breaks = newErrors.Count > 0 || ChecksCompile(context, fullPath, semantic) && await semantic!.RunAsync(context.Root, context.Walker, fullPath, original.Text, cancellationToken, text) is not null;
                 previews.Add(new ChangePreview(fullPath, original.Text, updated, breaks));
                 return ToolResult.Ok("");
@@ -188,6 +189,8 @@ namespace NexaCoder.Tools.Editing
             if (newErrors.Count == 0 && AddsUsings(context, fullPath, semantic)) (updated, usings) = await semantic!.AddUsingsAsync(context.Root, context.Walker, fullPath, original.Text, updated, cancellationToken);
             if (given.Count > 0) usings = given.Concat(usings).ToList();
             int above = usings.Count == 0 ? 0 : TextFile.SplitLines(updated).Count - ownLines;
+            var kept = (IReadOnlyList<(int Line, string Name, string Code)>)Array.Empty<(int, string, string)>();
+            if (newErrors.Count == 0) (updated, kept) = await WithParametersAsync(context, fullPath, updated, semantic, cancellationToken);
             var controls = (IReadOnlyList<(int Line, string Name, string Code)>)Array.Empty<(int, string, string)>();
             if (newErrors.Count == 0 && AddsUsings(context, fullPath, semantic) && DesignerGaps.MayHave(updated))
             {
@@ -195,7 +198,7 @@ namespace NexaCoder.Tools.Editing
                 (updated, controls) = await semantic!.MakeControlsAsync(context.Root, context.Walker, fullPath, old, updated, cancellationToken);
             }
 
-            var diff = usings.Count == 0 && controls.Count == 0 ? own : LineDiff.Unified(original.Text, updated, display);
+            var diff = usings.Count + kept.Count + controls.Count == 0 ? own : LineDiff.Unified(original.Text, updated, display);
             var denied = await context.AuthorizeAsync("edit", fullPath, $"Edit {display}", diff.Text, cancellationToken);
             if (denied is not null) return ToolResult.Error(denied);
 
@@ -223,7 +226,8 @@ namespace NexaCoder.Tools.Editing
                     .Append(string.Join(" ", controls.Select(c => $"line {c.Line}: {c.Code}"))).Append(" Do not write it again.");
             }
 
-            int Now(int line) => controls.Aggregate(line + above, (at, c) => c.Line <= at ? at + 1 : at);
+            AppendParameters(sb, context, kept);
+            int Now(int line) => kept.Concat(controls).Aggregate(line + above, (at, c) => c.Line <= at ? at + 1 : at);
             AppendSnippet(sb, updated, Now(own.FirstChangedNewLine), Now(own.LastChangedNewLine));
             AppendSyntaxWarning(sb, newErrors, SyntaxChecker.Language(fullPath));
             if (newErrors.Count == 0 && SyntaxChecker.IsCSharp(fullPath) && CSharpStructure.SameCode(original.Text, updated))
@@ -275,6 +279,8 @@ namespace NexaCoder.Tools.Editing
             if (errors.Count == 0 && AddsUsings(context, fullPath, semantic)) (content, usings) = await semantic!.AddUsingsAsync(context.Root, context.Walker, fullPath, null, content, cancellationToken);
             var controls = (IReadOnlyList<string>)Array.Empty<string>();
             if (errors.Count == 0) (content, controls) = await WithControlsAsync(context, fullPath, content, semantic, cancellationToken);
+            var kept = (IReadOnlyList<(int Line, string Name, string Code)>)Array.Empty<(int, string, string)>();
+            if (errors.Count == 0) (content, kept) = await WithParametersAsync(context, fullPath, content, semantic, cancellationToken);
             var lines = TextFile.SplitLines(content);
             var preview = new StringBuilder($"new file {display} ({lines.Count} lines)\n");
             foreach (var line in lines.Take(60)) preview.Append('+').Append(line).Append('\n');
@@ -293,6 +299,7 @@ namespace NexaCoder.Tools.Editing
             AppendNamespace(sb, context, space);
             AppendControls(sb, context, controls);
             AppendUsings(sb, context, usings);
+            AppendParameters(sb, context, kept);
             AppendBraces(sb, context, braces);
             AppendQuotes(sb, context, quotes?.What);
             AppendSyntaxWarning(sb, errors, SyntaxChecker.Language(fullPath));
@@ -394,6 +401,19 @@ namespace NexaCoder.Tools.Editing
             if (usings.Count == 0) return;
             context.Stats.Count(AgentStats.EditUsingAdded, usings.Count);
             sb.Append("\nNexaCoder also added what was missing at the top: ").Append(string.Join(" ", usings.Select(u => $"using {u};")));
+        }
+
+        /// <summary>The text of a class with fields for the parameters of its constructor that other methods use. For a small model: a large one writes them itself, with the names it wants.</summary>
+        static async Task<(string Text, IReadOnlyList<(int Line, string Name, string Code)> Added)> WithParametersAsync(ToolContext context, string fullPath, string content, SemanticEditCheck? semantic, CancellationToken cancellationToken) =>
+            AddsUsings(context, fullPath, semantic) && ModelProfile.For(context.Config) == ModelProfile.Small
+                ? await semantic!.KeepParametersAsync(context.Root, context.Walker, fullPath, content, cancellationToken) : (content, Array.Empty<(int, string, string)>());
+
+        static void AppendParameters(StringBuilder sb, ToolContext context, IReadOnlyList<(int Line, string Name, string Code)> kept)
+        {
+            if (kept.Count == 0) return;
+            context.Stats.Count(AgentStats.EditParametersKept);
+            sb.Append($"\nNexaCoder also kept {string.Join(" and ", kept.Select(k => k.Name).Where(n => n.Length > 0).Distinct())} of the constructor in a field, for the methods that use it: ")
+                .Append(string.Join(" ", kept.Where(k => k.Name.Length > 0).Select(k => $"line {k.Line}: {k.Code}"))).Append(" Do not write it again.");
         }
 
         /// <summary>The text of a window with the fields of its controls.</summary>
