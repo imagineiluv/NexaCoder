@@ -51,7 +51,50 @@ namespace NexaCoder.Tools.CSharp
                 hint += $" To give it an {given.Name}, make the type of that parameter {given.Name}.";
             }
 
+            if (error == "CS7036" && candidates.Count == 1 && LeftOut(model, call, candidates[0], token) is { } missing) hint += " " + missing;
             return hint;
+        }
+
+        /// <summary>
+        /// The argument that really is missing. The compiler counts from the left: of "new Order(customerName, (int)quantityBox.Value, unitPrice)" for (id, customer, quantity, unitPrice) it says
+        /// that nothing corresponds to unitPrice, and an 8B model sent that same line seven times. The names tell that it is id.
+        /// </summary>
+        static string? LeftOut(SemanticModel model, SyntaxNode call, IMethodSymbol method, CancellationToken token)
+        {
+            const int MaxParameters = 8;
+            var list = call switch { InvocationExpressionSyntax i => i.ArgumentList, BaseObjectCreationExpressionSyntax o => o.ArgumentList, _ => null };
+            var parameters = method.Parameters;
+            if (list is not { Arguments: { Count: > 0 } arguments } || arguments.Count >= parameters.Length || parameters.Length > MaxParameters || arguments.Any(a => a.NameColon is not null) || parameters.Any(p => p.IsOptional || p.IsParams)) return null;
+
+            // Every way to give the arguments, in their order, to some of the parameters.
+            (int Score, int[] To)? best = null;
+            int first = 0;
+            bool isTie = false;
+            for (int set = 0; set < 1 << parameters.Length; set++)
+            {
+                var to = Enumerable.Range(0, parameters.Length).Where(p => (set & (1 << p)) != 0).ToArray();
+                if (to.Length != arguments.Count || !to.Select((p, i) => Fits(arguments[i].Expression, parameters[p].Type)).All(f => f)) continue;
+                int score = to.Select((p, i) => Alike(arguments[i].Expression, parameters[p].Name)).Sum();
+                if (to[to.Length - 1] == arguments.Count - 1) first = score;
+                isTie = best is { } b && b.Score == score || isTie && score <= best?.Score;
+                if (best is null || score > best.Value.Score) best = (score, to);
+            }
+
+            if (best is not { } found || isTie || found.Score <= first) return null;
+            var missing = parameters.Where((_, p) => !found.To.Contains(p)).Select(p => p.Name).ToList();
+            var written = string.Join(", ", parameters.Select((p, i) => Array.IndexOf(found.To, i) is >= 0 and var at ? arguments[at].ToString() : p.Name));
+            var name = call is InvocationExpressionSyntax invocation ? invocation.Expression.ToString() : "new " + method.ContainingType.Name;
+            var own = call.Ancestors().OfType<ClassDeclarationSyntax>().FirstOrDefault()?.Members.OfType<ConstructorDeclarationSyntax>().SelectMany(c => c.ParameterList.Parameters).Select(p => p.Identifier.ValueText).Where(missing.Contains).Distinct().ToList();
+            return $"By the names, what is missing is {string.Join(" and ", missing)}: {name}({written})." + (own is { Count: > 0 } ? $" {string.Join(" and ", own)} came with the constructor of this class: use {(own.Count == 1 ? "that" : "those")}." : "");
+
+            bool Fits(ExpressionSyntax value, ITypeSymbol type) => model.GetTypeInfo(value, token).Type is not { TypeKind: not TypeKind.Error } || model.ClassifyConversion(value, type) is { Exists: true, IsExplicit: false };
+
+            static int Alike(ExpressionSyntax value, string parameter)
+            {
+                var names = value.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>().Select(n => n.Identifier.ValueText.TrimStart('_')).ToList();
+                return names.Any(n => n.Equals(parameter, StringComparison.OrdinalIgnoreCase)) ? 3
+                    : names.Any(n => n.IndexOf(parameter, StringComparison.OrdinalIgnoreCase) >= 0 || n.Length > 2 && parameter.IndexOf(n, StringComparison.OrdinalIgnoreCase) >= 0) ? 2 : 0;
+            }
         }
 
         /// <summary>A value of another enum: the same name in the one that is wanted, or what that one has.</summary>
