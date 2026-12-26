@@ -93,6 +93,7 @@
     <Compile Include="JsonFilesTests.cs" />
     <Compile Include="FileLinesTests.cs" />
     <Compile Include="ExpectedValueTests.cs" />
+    <Compile Include="DesignerLinesTests.cs" />
     <Compile Include="KeptParametersTests.cs" />
     <Compile Include="KeptTestsTests.cs" />
     <Compile Include="SentTwiceTests.cs" />

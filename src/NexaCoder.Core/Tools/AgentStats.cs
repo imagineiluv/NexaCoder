@@ -135,6 +135,9 @@ namespace NexaCoder.Core.Tools
         /// <summary>old_string and new_string had the same line, the file has another one there; that one stayed, and the rest of the edit was made.</summary>
         public const string EditFileLines = "edit.fileLines";
 
+        /// <summary>An edit of InitializeComponent whose old_string is not in the file only set properties or the like; these were written.</summary>
+        public const string EditDesignerLines = "edit.designerLines";
+
         /// <summary>The closing lines at the end of old_string that new_string left out were kept, for the code is not valid without them.</summary>
         public const string EditClosingKept = "edit.closingKept";
 
