@@ -21,7 +21,8 @@ namespace NexaCoder.Core.Agent
 
         /// <summary>The facts as short lines, or null when there are none.</summary>
         /// <param name="open">What the changes of the request in progress leave open, as far as it can be seen in them.</param>
-        public static string? Build(AgentSession session, ToolContext context, UndoManager undo, string? open = null)
+        /// <param name="compiles">Whether the files that request changed compile.</param>
+        public static string? Build(AgentSession session, ToolContext context, UndoManager undo, string? open = null, string? compiles = null)
         {
             var sb = new StringBuilder();
             var files = undo.ChangedFiles();
@@ -31,6 +32,7 @@ namespace NexaCoder.Core.Agent
                 foreach (var file in files.Take(MaxFiles)) sb.Append("- ").Append(Describe(file, context)).Append('\n');
                 if (files.Count > MaxFiles) sb.Append($"- ... and {files.Count - MaxFiles} more\n");
                 if (Changes(files, context) is { } changes) sb.Append("What these changes are, whatever they were meant to be:\n").Append(changes).Append('\n');
+                if (compiles is not null) sb.Append(compiles).Append('\n');
                 if (open is not null) sb.Append("Found in them, and still open:\n").Append(open.Length > MaxOpenChars ? open.Substring(0, MaxOpenChars) + "..." : open).Append('\n');
             }
 

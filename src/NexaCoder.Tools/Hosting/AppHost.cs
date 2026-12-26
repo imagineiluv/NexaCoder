@@ -244,6 +244,7 @@ namespace NexaCoder.Tools.Hosting
                 var xaml = new SemanticEditCheck(new SemanticWorkspace());
                 agent.CheckXaml = (files, token) => xaml.XamlAfterAsync(context, files, token);
                 agent.CheckDesigner = (files, token) => xaml.DesignerGapsAsync(context, files, token);
+                agent.CheckCompiles = (files, token) => xaml.CompileStatesAsync(context, files, token);
                 agent.CheckCode = async (request, files, token) =>
                 {
                     var found = await Task.Run(() => WrittenRows.Wrong(request, files, context.Display), token);

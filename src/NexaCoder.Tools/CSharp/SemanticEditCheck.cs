@@ -312,6 +312,23 @@ namespace NexaCoder.Tools.CSharp
         public async Task<bool> CompilesAsync(string root, FileWalker walker, string file, CancellationToken cancellationToken) =>
             await AskAsync(root, walker, file, (model, token) => Errors(model, token).Count == 0 ? "" : null, cancellationToken).ConfigureAwait(false) is not null;
 
+        /// <summary>What the compiler says about each changed C# file (see CompileState). Never throws.</summary>
+        public async Task<List<CompiledFile>> CompileStatesAsync(ToolContext context, IReadOnlyList<ChangedFile> files, CancellationToken cancellationToken)
+        {
+            const int MaxFiles = 6;
+            var states = new List<CompiledFile>();
+            foreach (var file in files.Where(f => f.Exists && SyntaxChecker.IsCSharp(f.Target) && context.IsInsideRoot(f.Target)))
+            {
+                var name = context.Display(file.Target);
+                var codes = states.Count >= MaxFiles ? null : await AskAsync(context.Root, context.Walker, file.Target, (model, token) =>
+                    Errors(model, token).Count > 0 ? null : string.Join(" ", model.GetDiagnostics(null, token).Select(d => d.Id).Distinct()), cancellationToken).ConfigureAwait(false);
+                var errors = codes is not null || states.Count >= MaxFiles ? null : await RunAsync(context.Root, context.Walker, file.Target, null, cancellationToken).ConfigureAwait(false);
+                states.Add(new CompiledFile(name, codes is not null, errors, codes is null ? Array.Empty<string>() : codes.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries)));
+            }
+
+            return states;
+        }
+
         Task<string?> AskAsync(string root, FileWalker walker, string file, Func<SemanticModel, CancellationToken, string?> ask, CancellationToken cancellationToken) =>
             AskAsync(root, walker, file, (_, model, token) => ask(model, token), cancellationToken);
 

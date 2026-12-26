@@ -84,6 +84,7 @@
     <Compile Include="Agent\AskedCase.cs" />
     <Compile Include="Agent\AskedLook.cs" />
     <Compile Include="Agent\AskedNames.cs" />
+    <Compile Include="Agent\CompileState.cs" />
     <Compile Include="Agent\AskedOrder.cs" />
     <Compile Include="Agent\Boundaries.cs" />
     <Compile Include="Agent\LeftInComments.cs" />
