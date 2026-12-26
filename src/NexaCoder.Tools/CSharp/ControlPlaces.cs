@@ -74,6 +74,32 @@ namespace NexaCoder.Tools.CSharp
         }
 
         /// <summary>
+        /// A control that was given Dock = Fill and has others beside it: it takes their place as well, and they stand on top of it. An 8B model that was asked to let a grid grow with
+        /// the window wrote that: the last rows of the grid were behind the sum, the state and two buttons, and neither the build nor a test of the sizes says so.
+        /// </summary>
+        public static IEnumerable<string> Filled(BlockSyntax now, BlockSyntax? before)
+        {
+            const string Style = "System.Windows.Forms.AnchorStyles.";
+            var had = before is null ? new Dictionary<string, int>() : Fills(before);
+            var fills = Fills(now);
+            var boxes = Read(now, withFilled: true).Boxes;
+            foreach (var fill in fills.Where(f => !had.ContainsKey(f.Key)))
+            {
+                if (!boxes.TryGetValue(fill.Key, out var box) || box.Width == 1) continue;
+                var beside = boxes.Values.Where(b => b.Parent == box.Parent && !fills.ContainsKey(b.Name) && !b.Covers(box)).Select(b => b.Name).ToList(); // one that was on it before is meant to be
+                if (beside.Count == 0) continue;
+                yield return $"  Dock = Fill in line {fill.Value} lets {box.Name} take all of {(box.Parent == "this" ? "the window" : box.Parent)}: {string.Join(", ", beside)} {(beside.Count == 1 ? "stands" : "stand")} on top of it and {(beside.Count == 1 ? "hides" : "hide")} a part. " +
+                             $"To let it grow and leave them their room, take that line out and have this.{box.Name}.Anchor = {Style}Top | {Style}Bottom | {Style}Left | {Style}Right;";
+            }
+
+            static Dictionary<string, int> Fills(BlockSyntax init) =>
+                init.Statements.OfType<ExpressionStatementSyntax>().Select(s => s.Expression).OfType<AssignmentExpressionSyntax>()
+                    .Where(a => a.Left is MemberAccessExpressionSyntax { Name: { Identifier: { ValueText: "Dock" } }, Expression: var of } && Field(of) is not null)
+                    .GroupBy(a => Field(((MemberAccessExpressionSyntax)a.Left).Expression)!, StringComparer.Ordinal).Where(g => g.Last().Right.ToString().EndsWith("DockStyle.Fill", StringComparison.Ordinal))
+                    .ToDictionary(g => g.Key, g => g.Last().GetLocation().GetLineSpan().StartLinePosition.Line + 1, StringComparer.Ordinal);
+        }
+
+        /// <summary>
         /// Where a control fits: in the row of the one that it covers, with the gap that the controls there have, or above and below it. A label that hangs into the box
         /// below it is meant to be above, a button at the height of another one beside it: the rest is only named when there is no such place.
         /// </summary>
@@ -91,7 +117,8 @@ namespace NexaCoder.Tools.CSharp
             return free[free.Contains(true)].Take(beside ? MaxFree : 1).ToList();
         }
 
-        static (Dictionary<string, Box> Boxes, (int, int)? Client) Read(BlockSyntax init)
+        /// <param name="withFilled">Controls with Dock = Fill too, at the place that they have without it.</param>
+        static (Dictionary<string, Box> Boxes, (int, int)? Client) Read(BlockSyntax init, bool withFilled = false)
         {
             var places = new Dictionary<string, (int X, int Y, int Line)>(StringComparer.Ordinal);
             var sizes = new Dictionary<string, (int, int)>(StringComparer.Ordinal);
@@ -118,7 +145,7 @@ namespace NexaCoder.Tools.CSharp
                     case "Size" when Pair(right) is { } size: sizes[control] = size; break;
                     case "AutoSize" when right.IsKind(SyntaxKind.TrueLiteralExpression): grows.Add(control); break;
                     case "Visible" when right.IsKind(SyntaxKind.FalseLiteralExpression): skipped.Add(control); break; // one of two is shown at a time
-                    case "Dock" when !right.ToString().EndsWith(".None", StringComparison.Ordinal): skipped.Add(control); break;
+                    case "Dock" when !right.ToString().EndsWith(".None", StringComparison.Ordinal) && !(withFilled && right.ToString().EndsWith(".Fill", StringComparison.Ordinal)): skipped.Add(control); break;
                 }
             }
 
