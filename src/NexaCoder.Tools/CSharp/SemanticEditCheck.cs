@@ -76,9 +76,19 @@ namespace NexaCoder.Tools.CSharp
         public Task<(string Text, IReadOnlyList<string> Added)> DeclareControlsAsync(string root, FileWalker walker, string file, string updated, CancellationToken cancellationToken) =>
             CompletedAsync(root, walker, snapshot => DeclareControls(snapshot, file, updated), updated, cancellationToken);
 
-        async Task<(string Text, IReadOnlyList<string> Added)> CompletedAsync(string root, FileWalker walker, Func<SemanticWorkspace.Snapshot, (string, IReadOnlyList<string>)> complete, string updated, CancellationToken cancellationToken)
+        /// <summary>The new text of a designer file, with the lines that make a new control and put it on the window (see DesignerGaps.Complete). Never throws.</summary>
+        /// <param name="original">The file before the request.</param>
+        public Task<(string Text, IReadOnlyList<(int Line, string Name, string Code)> Added)> MakeControlsAsync(string root, FileWalker walker, string file, string original, string updated, CancellationToken cancellationToken) =>
+            CompletedAsync(root, walker, snapshot =>
+            {
+                if (Without(snapshot, file) is not { } rest) return (updated, Array.Empty<(int, string, string)>());
+                var tree = CSharpSyntaxTree.ParseText(SourceText.From(updated), rest.Options, file, snapshot.CancellationToken);
+                return DesignerGaps.Complete(rest.Compilation.AddSyntaxTrees(tree).GetSemanticModel(tree), updated, original, snapshot.CancellationToken);
+            }, updated, cancellationToken);
+
+        async Task<(string Text, IReadOnlyList<T> Added)> CompletedAsync<T>(string root, FileWalker walker, Func<SemanticWorkspace.Snapshot, (string, IReadOnlyList<T>)> complete, string updated, CancellationToken cancellationToken)
         {
-            var none = (updated, (IReadOnlyList<string>)Array.Empty<string>());
+            var none = (updated, (IReadOnlyList<T>)Array.Empty<T>());
             if (_slowRuns >= MaxSlowRuns) return none;
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             limit.CancelAfter(TimeLimit);

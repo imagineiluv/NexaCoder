@@ -50,22 +50,112 @@ namespace NexaCoder.Tools.CSharp
             return null;
         }
 
-        static IEnumerable<string> Missing(INamedTypeSymbol type, Window now, Window before, MethodDeclarationSyntax init)
+        /// <summary>
+        /// The text of a designer file that is about to be written, with the lines a new control lacks: the one that makes it, and the one that puts it on the window. Told
+        /// twelve times "after line 28: this.deleteButton = new System.Windows.Forms.Button();", an 8B model turned two other lines about until its time was over.
+        /// Only for a field that the request added to this file and that InitializeComponent uses already: before that the model may be about to write them.
+        /// </summary>
+        /// <param name="original">The file before the request.</param>
+        /// <returns>The lines that were added, with their numbers in the new text.</returns>
+        public static (string Text, IReadOnlyList<(int Line, string Name, string Code)> Added) Complete(SemanticModel model, string text, string original, CancellationToken token)
+        {
+            var none = (text, (IReadOnlyList<(int, string, string)>)Array.Empty<(int, string, string)>());
+            var init = model.SyntaxTree.GetRoot(token).DescendantNodes().OfType<MethodDeclarationSyntax>().FirstOrDefault(m => m.Identifier.ValueText == Init && m.Body is not null);
+            if (init?.Parent is not ClassDeclarationSyntax declared || model.GetDeclaredSymbol(declared, token) is not INamedTypeSymbol type) return none;
+            var now = new Window(type.DeclaringSyntaxReferences.Select(r => r.GetSyntax(token)).OfType<ClassDeclarationSyntax>().ToList());
+            var known = new HashSet<string>(CSharpStructure.Parse(original).GetRoot(token).DescendantTokens().Where(t => t.IsKind(SyntaxKind.IdentifierToken)).Select(t => t.ValueText), StringComparer.Ordinal);
+            var (made, added) = Blocks(init, now);
+            var lines = new List<(int At, string Name, string Code)>();
+            foreach (var field in type.GetMembers().OfType<IFieldSymbol>().Where(f => !known.Contains(f.Name) && f.DeclaringSyntaxReferences.Any(r => r.SyntaxTree == model.SyntaxTree)))
+            {
+                if (Component(field, now) is not { } kind) continue;
+                var first = init.Body!.Statements.FirstOrDefault(s => s.DescendantNodes().OfType<IdentifierNameSyntax>().Any(n => n.Identifier.ValueText == field.Name));
+                if (first is null) continue;
+                if (!now.Made.Contains(field.Name) && kind.InstanceConstructors.Any(c => c.Parameters.Length == 0 && c.DeclaredAccessibility == Accessibility.Public))
+                {
+                    int at = made is not null && made.SpanStart < first.SpanStart ? text.IndexOf('\n', made.Span.End) + 1 : LineStart(text, first);
+                    lines.Add((at, field.Name, $"this.{field.Name} = new {now.Fields[field.Name]}();"));
+                }
+
+                // The place on the window comes last: not before a property is set.
+                bool isSet = init.Body.Statements.Any(s => s is ExpressionStatementSyntax { Expression: AssignmentExpressionSyntax { Left: MemberAccessExpressionSyntax property } } && Name(property.Expression) == field.Name);
+                if (isSet && added is not null && !now.HasPanels && !now.Used.Contains(field.Name) && GoesOnWindow(kind)) lines.Add((LineStart(text, added), field.Name, $"this.Controls.Add(this.{field.Name});"));
+            }
+
+            if (lines.Count == 0 || LineStart(text, init.Body!.Statements[0]) is var start && text.Substring(start, init.Body.Statements[0].SpanStart - start) is var indent && indent.Trim().Length > 0) return none;
+            var done = new List<(int, string, string)>();
+            var result = new System.Text.StringBuilder();
+            int from = 0;
+            foreach (var (at, name, code) in lines.OrderBy(l => l.At))
+            {
+                result.Append(text, from, at - from);
+                from = at;
+                done.Add((result.ToString().Count(c => c == '\n') + 1, name, code));
+                result.Append(indent).Append(code).Append('\n');
+            }
+
+            return (result.Append(text, from, text.Length - from).ToString(), done);
+        }
+
+        /// <summary>
+        /// A line that makes a control or puts it on the window, and that an edit writes although it is there: it is left out. The second "new" would be another
+        /// control, without the name, the place and the text that the first one was given.
+        /// </summary>
+        /// <returns>Null when there is no such line.</returns>
+        public static (string Text, string LeftOut)? Once(string original, string updated)
+        {
+            if (!MayHave(updated) || !MayHave(original)) return null;
+            var before = Single(original).ToLookup(s => s.ToString());
+            var twice = Single(updated).GroupBy(s => s.ToString()).Where(g => g.Count() > 1 && before[g.Key].Count() == 1).ToList();
+            var text = updated;
+            foreach (var again in twice.SelectMany(g => g.Skip(1)).OrderByDescending(s => s.SpanStart))
+            {
+                int start = LineStart(text, again), end = text.IndexOf('\n', again.Span.End);
+                if (end < 0 || text.Substring(start, again.SpanStart - start).Trim().Length > 0 || text.Substring(again.Span.End, end - again.Span.End).Trim().Length > 0) return null;
+                text = text.Remove(start, end + 1 - start);
+            }
+
+            return twice.Count == 0 ? null : (text, string.Join(" ", twice.Select(g => g.Key)));
+        }
+
+        /// <summary>this.x = new T(); and this.Controls.Add(this.x);</summary>
+        static IEnumerable<StatementSyntax> Single(string text) =>
+            CSharpStructure.Parse(text).GetRoot().DescendantNodes().OfType<MethodDeclarationSyntax>().Where(m => m.Identifier.ValueText == Init && m.Body is not null).SelectMany(m => m.Body!.Statements).Where(s =>
+                s is ExpressionStatementSyntax { Expression: AssignmentExpressionSyntax { Right: ObjectCreationExpressionSyntax { Initializer: null } } assignment } && Name(assignment.Left) is not null ||
+                s is ExpressionStatementSyntax { Expression: InvocationExpressionSyntax { ArgumentList: { Arguments: { Count: 1 } } } call } && call.Expression.ToString() is "this.Controls.Add" or "Controls.Add");
+
+        static int LineStart(string text, SyntaxNode node) => node.SpanStart == 0 ? 0 : text.LastIndexOf('\n', node.SpanStart - 1) + 1;
+
+        /// <summary>The last of the statements at the top that make the controls, and the first that puts one on the window.</summary>
+        static (StatementSyntax? Made, StatementSyntax? Added) Blocks(MethodDeclarationSyntax init, Window now)
         {
             var statements = init.Body!.Statements;
             bool Makes(StatementSyntax s) => s is ExpressionStatementSyntax { Expression: AssignmentExpressionSyntax { Right: ObjectCreationExpressionSyntax } assignment } && Name(assignment.Left) is { } name && now.Fields.ContainsKey(name);
-            var made = statements.SkipWhile(s => !Makes(s)).TakeWhile(Makes).LastOrDefault();
-            var added = statements.FirstOrDefault(s => s is ExpressionStatementSyntax { Expression: InvocationExpressionSyntax call } && call.Expression.ToString() is "this.Controls.Add" or "Controls.Add");
+            return (statements.SkipWhile(s => !Makes(s)).TakeWhile(Makes).LastOrDefault(),
+                statements.FirstOrDefault(s => s is ExpressionStatementSyntax { Expression: InvocationExpressionSyntax call } && call.Expression.ToString() is "this.Controls.Add" or "Controls.Add"));
+        }
+
+        /// <summary>The type of a field that is a control, a timer or the like; null when it is something else.</summary>
+        static INamedTypeSymbol? Component(IFieldSymbol field, Window now) =>
+            now.Fields.ContainsKey(field.Name) && field.Type is INamedTypeSymbol { IsAbstract: false, TypeKind: TypeKind.Class } kind && kind.AllInterfaces.Any(i => i.ToDisplayString() == "System.ComponentModel.IComponent") ? kind : null;
+
+        static bool GoesOnWindow(INamedTypeSymbol kind) =>
+            Bases(kind).Any(b => b == "System.Windows.Forms.Control") && !Bases(kind).Any(b => b is "System.Windows.Forms.Form" or "System.Windows.Forms.ToolStripDropDown");
+
+        static IEnumerable<string> Missing(INamedTypeSymbol type, Window now, Window before, MethodDeclarationSyntax init)
+        {
+            var statements = init.Body!.Statements;
+            var (made, added) = Blocks(init, now);
             foreach (var field in type.GetMembers().OfType<IFieldSymbol>())
             {
-                if (!now.Fields.TryGetValue(field.Name, out var written) || field.Type is not INamedTypeSymbol { IsAbstract: false, TypeKind: TypeKind.Class } kind) continue;
-                if (!kind.AllInterfaces.Any(i => i.ToDisplayString() == "System.ComponentModel.IComponent")) continue;
+                if (Component(field, now) is not { } kind) continue;
+                var written = now.Fields[field.Name];
                 if (!now.Made.Contains(field.Name) && !before.IsOpen(field.Name, before.Made))
                 {
                     yield return $"  {field.Name} is null when the window opens, because nothing makes it. {Place("After", made)}: this.{field.Name} = new {written}();";
                 }
 
-                if (!now.Used.Contains(field.Name) && !before.IsOpen(field.Name, before.Used) && Bases(kind).Any(b => b == "System.Windows.Forms.Control") && !Bases(kind).Any(b => b is "System.Windows.Forms.Form" or "System.Windows.Forms.ToolStripDropDown"))
+                if (!now.Used.Contains(field.Name) && !before.IsOpen(field.Name, before.Used) && GoesOnWindow(kind))
                 {
                     yield return $"  {field.Name} is not on the window. {Place("Before", added)}: this.Controls.Add(this.{field.Name});" + (now.HasPanels ? " Or add it to the panel it belongs to." : "");
                 }

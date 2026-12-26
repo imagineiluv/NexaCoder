@@ -78,6 +78,12 @@ namespace NexaCoder.Core.Tools
         /// <summary>A window was written without the fields of its controls, and got them.</summary>
         public const string EditControlsDeclared = "edit.controlsDeclared";
 
+        /// <summary>A new control was used in InitializeComponent and nothing made it, or put it on the window: the lines were added.</summary>
+        public const string EditControlsMade = "edit.controlsMade";
+
+        /// <summary>An edit wrote a line once more that makes a control or puts it on the window: it was left out.</summary>
+        public const string EditControlsTwice = "edit.controlsTwice";
+
         /// <summary>A file was written without a namespace, and got the one of its folder.</summary>
         public const string EditNamespace = "edit.namespace";
 
