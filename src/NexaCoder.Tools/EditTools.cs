@@ -7,6 +7,7 @@ using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using NexaCoder.Core.Agent;
 using NexaCoder.Core.Files;
 using NexaCoder.Core.Tools;
 using NexaCoder.Tools.CSharp;
@@ -73,6 +74,14 @@ namespace NexaCoder.Tools
                 var made = await ExecuteAsync(new ToolArgs(new JsonObject { ["path"] = display, ["old_string"] = right.Old, ["new_string"] = right.New }), context, cancellationToken);
                 if (context.Previews is null && !made.IsError) context.Stats.Count(AgentStats.EditFileLines);
                 return made with { Output = made.Output.TrimEnd('\n') + FileLines.Note(display, right.Kept) };
+            }
+
+            if (match.Error is not null && match.Spans.Count == 0 && SyntaxChecker.IsCSharp(full) && context.Config.Agent.AutoUsing && ModelProfile.For(context.Config) == ModelProfile.Small &&
+                DesignerLines.Apply(file.Text, oldText, newText) is { } lines)
+            {
+                if (context.Previews is null) context.Stats.Count(AgentStats.EditDesignerLines);
+                var made = await FileWriter.ApplyChangeAsync(context, full, file, lines.Text, "only what the edit changes", cancellationToken, _semantic);
+                return made.IsError ? made : made with { Output = made.Output.TrimEnd('\n') + DesignerLines.Note(display, lines.Written, lines.Unknown) };
             }
 
             if (match.Error is not null)

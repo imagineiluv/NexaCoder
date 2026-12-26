@@ -402,12 +402,12 @@ namespace NexaCoder.Tools.Editing
         static string StripLineNumbers(string text) =>
             string.Join("\n", text.Split('\n').Select(l => LineNumberPrefix.Replace(l, "", 1)));
 
-        static bool LooksOverEscaped(string oldText, string content) =>
+        internal static bool LooksOverEscaped(string oldText, string content) =>
             (oldText.Contains("\\n") && !content.Contains("\\n"))
             || (oldText.Contains("\\t") && !content.Contains("\\t"))
             || (oldText.Contains("\\\"") && !content.Contains("\\\""));
 
-        static string Unescape(string s) => s.Replace("\\n", "\n").Replace("\\t", "\t").Replace("\\\"", "\"");
+        internal static string Unescape(string s) => s.Replace("\\n", "\n").Replace("\\t", "\t").Replace("\\\"", "\"");
 
         internal static int LineNumberAt(string content, int index)
         {

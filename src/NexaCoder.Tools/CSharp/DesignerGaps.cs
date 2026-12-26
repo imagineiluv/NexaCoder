@@ -21,6 +21,10 @@ namespace NexaCoder.Tools.CSharp
         /// <summary>Both parts of a window have the name: one declares the method, the other calls it.</summary>
         public static bool MayHave(string text) => text.IndexOf(Init, StringComparison.Ordinal) >= 0;
 
+        /// <summary>The method that sets up the window, in the text of its file; null when it is not there.</summary>
+        public static MethodDeclarationSyntax? InitOf(string text) =>
+            CSharpStructure.Parse(text).GetRoot().DescendantNodes().OfType<MethodDeclarationSyntax>().FirstOrDefault(m => m.Identifier.ValueText == Init && m.Body is not null);
+
         /// <summary>What to tell the model, or null.</summary>
         /// <param name="original">A file before the request: null when the request did not change it, empty for a new one.</param>
         public static string? Find(SemanticModel model, Func<string, string?> original, CancellationToken token)
