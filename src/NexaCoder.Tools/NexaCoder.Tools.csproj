@@ -81,6 +81,7 @@
     <Compile Include="CSharp\XamlNames.cs" />
     <Compile Include="CSharp\XmlChecker.cs" />
     <Compile Include="CSharp\JsonChecker.cs" />
+    <Compile Include="CSharp\KeptParameters.cs" />
     <Compile Include="CSharp\KeyComparer.cs" />
     <Compile Include="CSharp\ProjectItems.cs" />
     <Compile Include="CSharp\Renamer.cs" />

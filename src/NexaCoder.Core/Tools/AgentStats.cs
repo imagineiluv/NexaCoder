@@ -78,6 +78,9 @@ namespace NexaCoder.Core.Tools
         /// <summary>A window was written without the fields of its controls, and got them.</summary>
         public const string EditControlsDeclared = "edit.controlsDeclared";
 
+        /// <summary>A parameter of the constructor was used in another method, and got a field.</summary>
+        public const string EditParametersKept = "edit.parametersKept";
+
         /// <summary>A new control was used in InitializeComponent and nothing made it, or put it on the window: the lines were added.</summary>
         public const string EditControlsMade = "edit.controlsMade";
 

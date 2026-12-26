@@ -86,6 +86,15 @@ namespace NexaCoder.Tools.CSharp
                 return DesignerGaps.Complete(rest.Compilation.AddSyntaxTrees(tree).GetSemanticModel(tree), updated, original, snapshot.CancellationToken);
             }, updated, cancellationToken);
 
+        /// <summary>The new text of a file, with fields for the parameters of a constructor that other methods use (see KeptParameters). Never throws.</summary>
+        public Task<(string Text, IReadOnlyList<(int Line, string Name, string Code)> Added)> KeepParametersAsync(string root, FileWalker walker, string file, string updated, CancellationToken cancellationToken) =>
+            CompletedAsync(root, walker, snapshot =>
+            {
+                if (Without(snapshot, file) is not { } rest) return (updated, Array.Empty<(int, string, string)>());
+                var tree = CSharpSyntaxTree.ParseText(SourceText.From(updated), rest.Options, file, snapshot.CancellationToken);
+                return KeptParameters.Keep(rest.Compilation.AddSyntaxTrees(tree).GetSemanticModel(tree), updated, snapshot.CancellationToken);
+            }, updated, cancellationToken);
+
         async Task<(string Text, IReadOnlyList<T> Added)> CompletedAsync<T>(string root, FileWalker walker, Func<SemanticWorkspace.Snapshot, (string, IReadOnlyList<T>)> complete, string updated, CancellationToken cancellationToken)
         {
             var none = (updated, (IReadOnlyList<T>)Array.Empty<T>());
