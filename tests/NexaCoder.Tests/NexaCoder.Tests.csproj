@@ -139,6 +139,7 @@
     <Compile Include="FilterRefreshTests.cs" />
     <Compile Include="InReachTests.cs" />
     <Compile Include="UnaskedDigitsTests.cs" />
+    <Compile Include="UnboundRowTests.cs" />
     <Compile Include="NeverCalledTests.cs" />
     <Compile Include="QuoteRunsTests.cs" />
     <Compile Include="RefusedFileTests.cs" />

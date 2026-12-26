@@ -251,6 +251,7 @@ namespace NexaCoder.Tools.Hosting
                     if (await xaml.CastsBackAsync(context, files, token) is { } cast) found.Add((AgentStats.ReviewCastBack, cast));
                     if (await xaml.NotTakenOutAsync(context, request, files, token) is { } left) found.Add((AgentStats.ReviewNotTakenOut, left));
                     if (await xaml.NeverCalledAsync(context, request, files, token) is { } unused) found.Add((AgentStats.ReviewNeverCalled, unused));
+                    if (await xaml.UnboundRowsAsync(context, files, token) is { } unbound) found.Add((AgentStats.ReviewUnboundRow, unbound));
                     if (await xaml.UnaskedDigitsAsync(context, request, files, token) is { } digits) found.Add((AgentStats.ReviewDigits, digits));
                     if (await xaml.EmptyBodiesAsync(context, files, token) is { } empty) found.Add((AgentStats.ReviewEmptyBody, empty));
                     if (await xaml.FilterRefreshAsync(context, files, token) is { } filter) found.Add((AgentStats.ReviewNoRefresh, filter));

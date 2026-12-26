@@ -23,7 +23,7 @@ projects: System.Windows.Forms, <UseWindowsForms>true
 ## DataGridView (표를, 표의, 표에, 표가, 그리드, 열 너비, 줄 배경, DataGridView, grid, column, columns, row, rows)
 - Numbers: give their column (priceColumn.DefaultCellStyle) Alignment = MiddleRight and Format = "N0". The DefaultCellStyle of the grid is for all columns. To use the whole width: grid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill, with FillWeight for each column. AutoResizeColumns does not do that.
 - Colour rows by their value right after filling the grid (row.DefaultCellStyle.BackColor), each time it is filled, or in CellFormatting (e.CellStyle.BackColor). That runs for each cell: for the whole row read the value from grid.Rows[e.RowIndex] and do not test e.ColumnIndex.
-- CurrentRow is null in an empty grid. Keep the object of a row in its Tag or DataBoundItem instead of reading it back from the cell texts.
+- CurrentRow is null in an empty grid. DataBoundItem is null unless the grid has a DataSource: for rows from Rows.Add read the cell with the key, or keep the object in the Tag of the row.
 - With a DataSource use BindingList<T>: a List<T> does not report changes.
 
 ## Layout (크기, 배치, 맞춰, 맞추, 키우, 키워, 커지, 늘리, 붙어, 왼쪽, 오른쪽, 아래, 레이아웃, layout, resize, anchor, dock, size)
