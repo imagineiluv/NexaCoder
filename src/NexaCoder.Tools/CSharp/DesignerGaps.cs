@@ -44,6 +44,7 @@ namespace NexaCoder.Tools.CSharp
                     var old = In(first, type.Name, token).SelectMany(c => c.Members.OfType<MethodDeclarationSyntax>()).FirstOrDefault(m => m.Identifier.ValueText == Init)?.Body;
                     lines.AddRange(ControlPlaces.Covered(init.Body!, old));
                     lines.AddRange(ControlPlaces.Settings(init.Body!, old));
+                    lines.AddRange(ControlPlaces.Filled(init.Body!, old));
                 }
 
                 if (lines.Count == 0) continue;

@@ -21,7 +21,7 @@ namespace NexaCoder.Tests
         static string Form(string controls) =>
             "namespace App\n{\n    partial class MainForm : System.Windows.Forms.Form\n    {\n        private void InitializeComponent()\n        {\n" + controls +
             "            this.ClientSize = new System.Drawing.Size(584, 378);\n        }\n\n" +
-            string.Concat(new[] { "Button refreshButton", "Button closeButton", "Button deleteButton", "Label label", "Panel panel", "FlowLayoutPanel flow" }.Select(f => $"        private System.Windows.Forms.{f};\n")) + "    }\n}\n";
+            string.Concat(new[] { "Button refreshButton", "Button closeButton", "Button deleteButton", "Label label", "Panel panel", "FlowLayoutPanel flow", "DataGridView grid" }.Select(f => $"        private System.Windows.Forms.{f};\n")) + "    }\n}\n";
 
         /// <summary>Lines 7 to 10 and 11 to 14.</summary>
         static readonly string Buttons = Control("refreshButton", "Button", 396, 338, 85, 28) + Control("closeButton", "Button", 487, 338, 85, 28);
@@ -115,6 +115,30 @@ namespace NexaCoder.Tests
             Assert.EndsWith("  this.closeButton.Anchor is set 3 times, in lines 15, 16, 17, and only the last one counts. Keep one of them.\n" + grow.Replace("15", "17"), await Edit(Buttons, Buttons + None + None + None));
             Assert.DoesNotContain("WARNING", await Edit(Buttons, Buttons + None.Replace("None;", "Bottom | System.Windows.Forms.AnchorStyles.Right;")));
             Assert.DoesNotContain("WARNING", await Edit(Buttons + None + None, Buttons + None + None + Control("label", "Label", 12, 12, 60, 13))); // was so before
+        }
+
+        const string Fill = "            this.grid.Dock = System.Windows.Forms.DockStyle.Fill;\n";
+
+        static readonly string Grid = Control("grid", "DataGridView", 12, 12, 560, 300);
+
+        [Fact]
+        public async Task A_grid_that_fills_the_window_takes_the_place_of_the_others()
+        {
+            const string Rest = " To let it grow and leave them their room, take that line out and have this.grid.Anchor = System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Bottom | " +
+                "System.Windows.Forms.AnchorStyles.Left | System.Windows.Forms.AnchorStyles.Right;";
+            Assert.EndsWith("  Dock = Fill in line 19 lets grid take all of the window: refreshButton, closeButton, label stand on top of it and hide a part." + Rest,
+                await Edit(Buttons + Grid, Buttons + Grid + Fill + Control("label", "Label", 12, 322, 60, 13, "            this.label.AutoSize = true;\n")));
+            Assert.Contains("lets grid take all of the window: closeButton stands on top of it and hides a part.", await Edit(Control("closeButton", "Button", 487, 338, 85, 28), Control("closeButton", "Button", 487, 338, 85, 28) + Grid + Fill));
+        }
+
+        [Fact]
+        public async Task Alone_or_with_docked_ones_it_does_not()
+        {
+            Assert.DoesNotContain("WARNING", await Edit(Grid, Grid + Fill));
+            var bottom = Control("panel", "Panel", 0, 338, 584, 40, "            this.panel.Dock = System.Windows.Forms.DockStyle.Bottom;\n") + Control("closeButton", "Button", 487, 6, 85, 28, parent: "this.panel");
+            Assert.DoesNotContain("WARNING", await Edit(Grid + bottom, Grid + Fill + bottom)); // the button is on the panel
+            Assert.DoesNotContain("Dock = Fill", await Edit(Grid, Grid + Fill + Control("label", "Label", 200, 100, 120, 20))); // "no orders" in the middle of it
+            Assert.DoesNotContain("WARNING", await Edit(Buttons + Grid + Fill, Buttons + Grid + Fill + "            this.grid.ReadOnly = true;\n")); // was so before
         }
 
         [Fact]
