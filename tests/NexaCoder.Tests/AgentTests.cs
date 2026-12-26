@@ -526,6 +526,28 @@ namespace NexaCoder.Tests
             Assert.Equal("one\ntwo\n", repo.Read("a.txt"));
         }
 
+        [Fact]
+        public async Task The_log_has_all_of_a_call_that_was_cut_off()
+        {
+            using var repo = new TempRepo();
+            repo.Write("a.txt", "one\n");
+            var config = new NexaConfig();
+            config.Llm.MaxOutputTokens = 200;
+            var arguments = "{\"path\": \"a.txt\", \"content\": \"" + string.Concat(Enumerable.Repeat("one more line\\n", 200));
+            var llm = new ScriptedLlm()
+                .Then(new ChatResponse { ToolCalls = new[] { new ToolCall("c1", "write", arguments) }, FinishReason = "length", Usage = new TokenUsage(10, 200) })
+                .ThenAnswer("Too long.");
+            var path = repo.Path_("log/s.jsonl");
+            var context = repo.Context(config: config);
+            var agent = new CodingAgent(llm, new ToolRegistry().Add(new WriteTool()), context, new SystemPromptBuilder(repo.Root, config, ""), log: new TranscriptLog(path));
+
+            await agent.RunAsync("Make a.txt longer.", NullAgentObserver.Instance, CancellationToken.None);
+
+            var entry = Assert.Single(System.IO.File.ReadAllLines(path).Select(l => System.Text.Json.Nodes.JsonNode.Parse(l)!).Where(o => o["cutOff"] is not null));
+            Assert.Equal(("write", "c1", arguments), ((string?)entry["cutOff"], (string?)entry["tool_call_id"], (string?)entry["arguments"]));
+            Assert.Equal(400, agent.Session.History.First(m => m.ToolCalls?.Count > 0).ToolCalls![0].Arguments.Length);
+        }
+
         [Theory]
         [InlineData("{\"path\": \"a.cs\", \"new_string\": \"int a;\\n", true)]
         [InlineData("{\"path\": \"a.cs\", \"new_string\": \"int a;\n int b", true)]

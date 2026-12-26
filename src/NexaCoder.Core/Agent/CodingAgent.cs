@@ -531,6 +531,7 @@ namespace NexaCoder.Core.Agent
                 var last = calls[calls.Count - 1];
                 if (!LenientJson.IsUnfinished(last.Arguments)) return;
                 _cutOffCalls.Add(last.Id);
+                if (last.Arguments.Length > Kept) _log?.WriteCutOff(last);
                 if (last.Arguments.Length > Kept) calls[calls.Count - 1] = last with { Arguments = last.Arguments.Substring(0, Kept) };
                 from.ToolCalls = calls;
             }

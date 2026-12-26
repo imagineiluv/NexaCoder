@@ -213,6 +213,9 @@ namespace NexaCoder.Core.Agent
             Append(o);
         }
 
+        /// <summary>All that came of a call that was longer than a reply may be. The conversation keeps only its beginning, and that does not say what the model wanted.</summary>
+        public void WriteCutOff(ToolCall call) => Append(new JsonObject { ["time"] = DateTimeOffset.Now.ToString("O"), ["cutOff"] = call.Name, ["tool_call_id"] = call.Id, ["arguments"] = call.Arguments });
+
         /// <summary>A goal or an evaluation found the result of the last request right.</summary>
         public void WriteVerified(string by, string? task = null)
         {
