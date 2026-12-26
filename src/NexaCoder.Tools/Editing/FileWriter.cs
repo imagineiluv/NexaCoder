@@ -132,6 +132,8 @@ namespace NexaCoder.Tools.Editing
             given ??= Array.Empty<string>();
             var quotes = await QuotesAsync(context, fullPath, updated, original.Text, semantic, cancellationToken);
             if (quotes is { } written) updated = written.Text;
+            var twice = SyntaxChecker.IsCSharp(fullPath) ? DesignerGaps.Once(original.Text, updated) : null;
+            if (twice is { } once) updated = once.Text;
             if (updated == original.Text && given.Count > 0)
             {
                 // The code is there already, only its using directives were missing: they are the change.
@@ -185,7 +187,15 @@ namespace NexaCoder.Tools.Editing
             updated = MissingUsings.InsertAll(updated, given);
             if (newErrors.Count == 0 && AddsUsings(context, fullPath, semantic)) (updated, usings) = await semantic!.AddUsingsAsync(context.Root, context.Walker, fullPath, original.Text, updated, cancellationToken);
             if (given.Count > 0) usings = given.Concat(usings).ToList();
-            var diff = usings.Count == 0 ? own : LineDiff.Unified(original.Text, updated, display);
+            int above = usings.Count == 0 ? 0 : TextFile.SplitLines(updated).Count - ownLines;
+            var controls = (IReadOnlyList<(int Line, string Name, string Code)>)Array.Empty<(int, string, string)>();
+            if (newErrors.Count == 0 && AddsUsings(context, fullPath, semantic) && DesignerGaps.MayHave(updated))
+            {
+                var old = FirstChange(context, fullPath) is not { } change ? original.Text : change.Backup is { } copy && File.Exists(copy) ? TextFile.Read(copy).Text : "";
+                (updated, controls) = await semantic!.MakeControlsAsync(context.Root, context.Walker, fullPath, old, updated, cancellationToken);
+            }
+
+            var diff = usings.Count == 0 && controls.Count == 0 ? own : LineDiff.Unified(original.Text, updated, display);
             var denied = await context.AuthorizeAsync("edit", fullPath, $"Edit {display}", diff.Text, cancellationToken);
             if (denied is not null) return ToolResult.Error(denied);
 
@@ -197,11 +207,24 @@ namespace NexaCoder.Tools.Editing
             var sb = new StringBuilder($"Edited {display} (+{diff.Added} -{diff.Removed} lines");
             if (detail is not null) sb.Append("; ").Append(detail);
             sb.Append(").");
-            int moved = usings.Count == 0 ? 0 : TextFile.SplitLines(updated).Count - ownLines;
             AppendUsings(sb, context, usings);
             AppendBraces(sb, context, braces);
             AppendQuotes(sb, context, quotes?.What);
-            AppendSnippet(sb, updated, own.FirstChangedNewLine + moved, own.LastChangedNewLine + moved);
+            if (twice is { } again)
+            {
+                context.Stats.Count(AgentStats.EditControlsTwice);
+                sb.Append("\nNexaCoder left out what the file has already: ").Append(again.LeftOut);
+            }
+
+            if (controls.Count > 0)
+            {
+                context.Stats.Count(AgentStats.EditControlsMade);
+                sb.Append($"\nNexaCoder also wrote what {string.Join(" and ", controls.Select(c => c.Name).Distinct())} still needed in InitializeComponent: ")
+                    .Append(string.Join(" ", controls.Select(c => $"line {c.Line}: {c.Code}"))).Append(" Do not write it again.");
+            }
+
+            int Now(int line) => controls.Aggregate(line + above, (at, c) => c.Line <= at ? at + 1 : at);
+            AppendSnippet(sb, updated, Now(own.FirstChangedNewLine), Now(own.LastChangedNewLine));
             AppendSyntaxWarning(sb, newErrors, SyntaxChecker.Language(fullPath));
             if (newErrors.Count == 0 && SyntaxChecker.IsCSharp(fullPath) && CSharpStructure.SameCode(original.Text, updated))
             {
