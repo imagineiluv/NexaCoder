@@ -488,6 +488,12 @@ namespace NexaCoder.Tools.Editing
                     sb.Append("\nWARNING: ").Append(raised);
                 }
 
+                if (await semantic.UnboundRowAsync(context.Root, context.Walker, fullPath, before ?? "", cancellationToken) is { } unbound)
+                {
+                    context.Stats.Count(AgentStats.EditUnboundRow);
+                    sb.Append("\nWARNING: ").Append(unbound);
+                }
+
                 if (await semantic.UnaskedDigitsAsync(context.Root, context.Walker, context.Request, fullPath, before ?? "", cancellationToken) is { } digits)
                 {
                     context.Stats.Count(AgentStats.EditDigits);

@@ -212,6 +212,16 @@ namespace NexaCoder.Tools.CSharp
             }
         }
 
+        /// <summary>DataBoundItem in a file just written, of a grid that has no DataSource (see UnboundRow). Never throws.</summary>
+        /// <param name="before">The file before the change, empty for a new one.</param>
+        public Task<string?> UnboundRowAsync(string root, FileWalker walker, string file, string before, CancellationToken cancellationToken) =>
+            !UnboundRow.MayHave(TextFile.Read(file).Text) ? Task.FromResult<string?>(null)
+                : AskAsync(root, walker, file, (model, token) => UnboundRow.Find(model, before, token), cancellationToken);
+
+        /// <summary>The same for all files a request changed, for the review before the end.</summary>
+        public Task<string?> UnboundRowsAsync(ToolContext context, IReadOnlyList<ChangedFile> files, CancellationToken cancellationToken) =>
+            InAsync(context, files, (file, before) => UnboundRowAsync(context.Root, context.Walker, file, before, cancellationToken));
+
         /// <summary>A decimal in a file just written that loses digits the request says nothing about (see UnaskedDigits). Never throws.</summary>
         /// <param name="before">The file before the change, empty for a new one.</param>
         public Task<string?> UnaskedDigitsAsync(string root, FileWalker walker, string request, string file, string before, CancellationToken cancellationToken) =>

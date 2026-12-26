@@ -74,6 +74,7 @@
     <Compile Include="CSharp\FilterRefresh.cs" />
     <Compile Include="CSharp\NeverCalled.cs" />
     <Compile Include="CSharp\UnaskedDigits.cs" />
+    <Compile Include="CSharp\UnboundRow.cs" />
     <Compile Include="CSharp\ObjectAsText.cs" />
     <Compile Include="CSharp\WhoSets.cs" />
     <Compile Include="CSharp\XamlEmpty.cs" />
