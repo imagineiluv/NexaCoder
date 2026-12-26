@@ -367,6 +367,9 @@ namespace NexaCoder.Core.Tools
         /// <summary>The request says how something has to look in a window, and nothing about the look of anything was changed.</summary>
         public const string ReviewNoLook = "review.noLook";
 
+        /// <summary>The request names something, and no file has it.</summary>
+        public const string ReviewNoName = "review.noName";
+
         /// <summary>The request asks for an order, and no changed code sorts.</summary>
         public const string ReviewNoOrder = "review.noOrder";
 
