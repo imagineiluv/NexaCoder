@@ -85,6 +85,9 @@ namespace NexaCoder.Tools.Editing
                 if (match is not null) return match;
             }
 
+            match = TryOtherLines(content, oldText, newText);
+            if (match is not null) return match;
+
             // "item": "STATE" as the last line of old_string, and "item": "STATE", in the file: found when the spaces are the same, so also when they are not.
             match = TryLines(content, oldText, newText, TrimLine, "trimmed lines, the end of the last one kept", openEnd: true);
             return match ?? new EditMatch { Error = NotFoundMessage(content, oldText) };
@@ -302,6 +305,52 @@ namespace NexaCoder.Tools.Editing
                 string.Join("\n", replacementLines),
                 LeadingWhitespace(oldLines),
                 LeadingWhitespace(lines.SubArray(firstLine, (firstLine + oldLines.Length))));
+            return match;
+        }
+
+        /// <summary>
+        /// The same text with other line breaks: "this.amountColumn\n});" for "this.amountColumn});" of a designer file. The refusal said that it is not there "even ignoring whitespace
+        /// differences", and showed the model the lines it had sent. Whole lines only, in one place only, and what the edit does not change stays as the file has it.
+        /// </summary>
+        static EditMatch? TryOtherLines(string content, string oldText, string newText)
+        {
+            const int MinLength = 20;
+            var wanted = RemoveSpaces(oldText);
+            if (wanted.Length < MinLength || !oldText.Trim().Contains('\n')) return null;
+            var bare = new StringBuilder(content.Length);
+            var places = new List<int>(content.Length); // where each character that is no space is in the file
+            for (int i = 0; i < content.Length; i++)
+            {
+                if (char.IsWhiteSpace(content[i])) continue;
+                bare.Append(content[i]);
+                places.Add(i);
+            }
+
+            var all = bare.ToString();
+            int at = all.IndexOf(wanted, StringComparison.Ordinal);
+            if (at < 0 || all.IndexOf(wanted, at + 1, StringComparison.Ordinal) >= 0) return null;
+            int first = places[at], last = places[at + wanted.Length - 1];
+            int start = first == 0 ? 0 : content.LastIndexOf('\n', first - 1) + 1, end = content.IndexOf('\n', last);
+            if (end < 0) end = content.Length;
+            if (content.Substring(start, first - start).Trim().Length > 0 || content.Substring(last + 1, end - last - 1).Trim().Length > 0) return null;
+
+            // Only the lines that differ between old_string and new_string are written; those around them have a counterpart in the file.
+            string[] old = TrimBlankEdges(oldText.Split('\n')), now = TrimBlankEdges(newText.Split('\n'));
+            int same = 0, shorter = Math.Min(old.Length, now.Length), tail = 0;
+            while (same < shorter && RemoveSpaces(old[same]) == RemoveSpaces(now[same])) same++;
+            while (tail < shorter - same && RemoveSpaces(old[old.Length - 1 - tail]) == RemoveSpaces(now[now.Length - 1 - tail])) tail++;
+            int before = old.Take(same).Sum(l => RemoveSpaces(l).Length), after = old.Skip(old.Length - tail).Sum(l => RemoveSpaces(l).Length);
+
+            int from = before == 0 ? start : content.IndexOf('\n', places[at + before - 1]) + 1;
+            int to = after == 0 ? end + 1 : content.LastIndexOf('\n', places[at + wanted.Length - after]) + 1;
+            var written = now.Skip(same).Take(now.Length - same - tail).ToArray();
+            if (from == 0 && before > 0 || to < from || content.Substring(from, Math.Max(0, Math.Min(to, content.Length) - from)) is var region && RemoveSpaces(region) != RemoveSpaces(string.Concat(old.Skip(same).Take(old.Length - same - tail)))) return null;
+
+            var match = new EditMatch { Strategy = "other line breaks" };
+            var text = Reindent(string.Join("\n", written), LeadingWhitespace(old), LeadingWhitespace(new[] { content.Substring(start, end - start) }));
+            bool isLast = to > content.Length;
+            match.Spans.Add((from, Math.Min(to, content.Length) - from));
+            match.Replacement = written.Length == 0 ? "" : text + (isLast ? "" : "\n");
             return match;
         }
 
