@@ -74,6 +74,7 @@
     <Compile Include="ProjectItemsTests.cs" />
     <Compile Include="AskedCaseTests.cs" />
     <Compile Include="AskedLookTests.cs" />
+    <Compile Include="AskedNamesTests.cs" />
     <Compile Include="AskedOrderTests.cs" />
     <Compile Include="BoundariesTests.cs" />
     <Compile Include="CodeLimitsTests.cs" />

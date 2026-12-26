@@ -928,6 +928,7 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `review.limits` | 경계값을 확인하는 테스트를 추가하라는 요청인데, 코드가 비교하는 값 중 새 테스트에 없는 것을 짚어 줌 |
 | `review.noIgnoreCase` | "대소문자 무시"라는 요청인데 새 코드의 `Contains`나 `Equals`가 대소문자를 구분한다고 짚어 줌 |
 | `review.noLook` | "MainWindow에 빨간 글씨로"처럼 보이는 모양을 정한 요청인데 창 파일도 글꼴도 색도 바뀌지 않았다고 짚어 줌 |
+| `review.noName` | "줄 배경을 LightYellow로"처럼 요청에 적힌 코드 이름이 어느 파일에도 없다고 짚어 줌(글로만 쓰고 고치지 않은 코드) |
 | `review.noOrder` | "이름순으로"처럼 순서를 정해 달라는 요청인데 바뀐 코드에 정렬이 없다고 짚어 줌 |
 | `review.rules` | 마지막 점검에, 프로젝트의 스킬에서 읽은 규칙 가운데 새 코드에 관한 줄을 다시 보여 줌 |
 | `review.notRemoved` | 없애거나 옮기라고 한 멤버나 형식이 그대로 남아 있다고 짚어 줌 |

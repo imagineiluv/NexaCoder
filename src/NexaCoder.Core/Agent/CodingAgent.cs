@@ -1528,6 +1528,11 @@ namespace NexaCoder.Core.Agent
                 found.Add((AgentStats.ReviewNoIgnoreCase, ignored));
             }
 
+            if (AskedNames.Missing(input, files, _context) is { } name)
+            {
+                found.Add((AgentStats.ReviewNoName, name));
+            }
+
             if (AskedLook.Missing(input, files, _context) is { } look)
             {
                 found.Add((AgentStats.ReviewNoLook, look));
