@@ -214,7 +214,8 @@ namespace NexaCoder.Core.Tools
         public bool IsHandedOver(string fullPath)
         {
             lock (_handedOver) if (!_handedOver.Contains(fullPath) && !Others.IsAdded(fullPath)) return false;
-            return Permissions.Evaluate("external_directory", PathUtil.ToSlash(fullPath)) != PermissionEffect.Deny;
+            return Permissions.Evaluate("external_directory", PathUtil.ToSlash(fullPath)) != PermissionEffect.Deny
+                && !Permissions.RequiresExplicitApproval("external_directory", PathUtil.ToSlash(fullPath));
         }
 
         /// <summary>
@@ -262,6 +263,7 @@ namespace NexaCoder.Core.Tools
         /// <summary>Checks external-directory and action permissions. Returns an error message, or null when allowed.</summary>
         public async Task<string?> AuthorizeAsync(string action, string fullPath, string title, string? preview, CancellationToken cancellationToken)
         {
+            if (!PathUtil.IsSafePath(fullPath)) return "Unsafe path: links/reparse points and unverifiable paths are blocked.";
             if (!IsInsideRoot(fullPath) && !(action == "read" && IsHandedOver(fullPath)))
             {
                 var external = await Permissions.RequestAsync(
@@ -271,7 +273,7 @@ namespace NexaCoder.Core.Tools
             }
 
             var result = await Permissions.RequestAsync(new PermissionRequest(action, Display(fullPath), title, preview), cancellationToken);
-            return result.Allowed ? null : result.Reason;
+            return !result.Allowed ? result.Reason : !PathUtil.IsSafePath(fullPath) ? "Path changed or became unsafe while awaiting approval." : null;
         }
     }
 

@@ -74,24 +74,28 @@ namespace NexaCoder.Tools
             if (plan.Problem is not null) return ToolResult.Error($"Cannot rename {plan.Symbol} to {newName}, nothing was changed: {plan.Problem.Replace(PathUtil.Normalize(context.Root) + Path.DirectorySeparatorChar, "")}.");
             if (plan.Files.FirstOrDefault(f => !context.IsInsideRoot(f.File)).File is { } outside) return ToolResult.Error($"{outside} is outside the repository and uses the name; nothing was changed.");
 
-            var formats = new Dictionary<string, TextFileFormat>(PathUtil.Comparer);
+            var originals = new Dictionary<string, TextFileContent>(PathUtil.Comparer);
             foreach (var f in plan.Files)
             {
                 var now = TextFile.Read(f.File);
                 if (now.Text != f.Before) return ToolResult.Error($"{context.Display(f.File)} changed meanwhile; nothing was changed. Call rename_symbol again.");
-                formats[f.File] = now.Format;
+                originals[f.File] = now;
             }
 
             if (await AuthorizeAsync(plan, newName, context, cancellationToken) is { } denied) return ToolResult.Error(denied);
 
+            if (plan.Files.Any(f => !FileWriterSafe(f.File, originals[f.File].SourceHash)))
+                return ToolResult.Error("Files changed while awaiting approval; nothing was changed. Call rename_symbol again.");
+
+            var applied = new List<string>();
             foreach (var f in plan.Files)
             {
-                // A file the model has read stays read: it knows what changed. One it has not read stays unread.
+                // Preserve the model's read state; verify each file, including changes between the approval and its turn.
                 bool known = context.Tracker.HasRead(f.File) && context.Tracker.CheckBeforeWrite(f.File, "") is null;
-                context.Backups.Save(f.File);
-                TextFile.Write(f.File, f.After, formats[f.File]);
-                context.Backups.Written(f.File);
-                if (known) context.Tracker.Record(f.File);
+                if (!TextFile.WriteIfUnchanged(f.File, f.After, originals[f.File].Format, originals[f.File].SourceHash, context.Backups, context.Tracker))
+                    return ToolResult.Error($"{context.Display(f.File)} changed during rename; {applied.Count} file(s) already written. Review or /undo.");
+                applied.Add(f.File);
+                if (!known) context.Tracker.Forget(f.File);
             }
 
             var sb = new StringBuilder($"Renamed {plan.Symbol} to {newName}: {plan.Files.Sum(f => f.Places)} place(s) in {plan.Files.Count} file(s).\n");
@@ -104,6 +108,8 @@ namespace NexaCoder.Tools
             return ToolResult.Ok(sb.ToString().TrimEnd());
         }
 
+        static bool FileWriterSafe(string path, string? hash) => PathUtil.IsSafePath(path) && hash is not null && BackupStore.Hash(path) == hash;
+
         /// <summary>One question for all files: half a rename is worse than none. A file that a rule protects stops all of it.</summary>
         static async Task<string?> AuthorizeAsync(RenamePlan plan, string newName, ToolContext context, CancellationToken cancellationToken)
         {
@@ -114,7 +120,14 @@ namespace NexaCoder.Tools
             foreach (var f in plan.Files) preview.Append(LineDiff.Unified(f.Before, f.After, context.Display(f.File), context: 0, maxLines: PreviewLinesPerFile).Text.TrimEnd()).Append('\n');
             var result = await context.Permissions.RequestAsync(
                 new PermissionRequest("edit", resource, $"Rename {plan.Symbol} to {newName} in {plan.Files.Count} file(s)", preview.ToString()), cancellationToken);
-            return result.Allowed ? null : result.Reason;
+            if (!result.Allowed) return result.Reason;
+            foreach (var f in plan.Files.Where(f => !context.Display(f.File).Equals(resource, PathUtil.Comparison)
+                && context.Permissions.RequiresExplicitApproval("edit", context.Display(f.File))))
+            {
+                var denied = await context.AuthorizeAsync("edit", f.File, $"Rename in {context.Display(f.File)}", null, cancellationToken);
+                if (denied is not null) return denied;
+            }
+            return null;
         }
 
         /// <summary>Where the old name still stands: comments, strings, XAML, or another symbol with the same name.</summary>

@@ -85,12 +85,14 @@ namespace NexaCoder.Core.Files
         IEnumerable<string> Walk(string startDirectory, bool skipped)
         {
             var start = PathUtil.Normalize(startDirectory);
+            if (!PathUtil.IsSafePath(start)) yield break;
             var stack = new Stack<(string Directory, IgnoreRules[] Rules, bool Skipped)>();
             stack.Push((start, AncestorRules(start), false));
 
             while (stack.Count > 0)
             {
                 var (dir, inherited, inSkipped) = stack.Pop();
+                if (!PathUtil.IsSafePath(dir)) continue;
                 var own = LoadRules(dir);
                 var rules = own is null ? inherited : inherited.Append(own).ToArray();
 
@@ -114,7 +116,7 @@ namespace NexaCoder.Core.Files
 
                 foreach (var file in files)
                 {
-                    if ((inSkipped || IsIgnored(rules, file, isDirectory: false)) == skipped) yield return file;
+                    if (PathUtil.IsSafePath(file) && (inSkipped || IsIgnored(rules, file, isDirectory: false)) == skipped) yield return file;
                 }
 
                 for (int i = subdirectories.Length - 1; i >= 0; i--)
@@ -167,7 +169,7 @@ namespace NexaCoder.Core.Files
         IgnoreRules? LoadRules(string directory) => _rulesCache.GetOrAdd(directory, d =>
         {
             var path = Path.Combine(d, ".gitignore");
-            if (!File.Exists(path)) return null;
+            if (!PathUtil.IsSafePath(path) || !File.Exists(path)) return null;
             try
             {
                 var rules = IgnoreRules.Parse(d, File.ReadAllLines(path));

@@ -297,7 +297,7 @@ namespace NexaCoder.Tests
 
             transports[0].Close();
             await McpClientTests.WaitUntil(() => !manager.Servers[0].IsConnected);
-            var result = await echo.Run(repo.Context(), new { text = "back" });
+            var result = await echo.Run(repo.Context(rules: new[] { new PermissionRule("mcp", "srv/echo", PermissionEffect.Allow) }), new { text = "back" });
 
             Assert.Equal("echo: back", result.Output);
             Assert.Equal(2, transports.Count);
@@ -703,7 +703,7 @@ static class FakeMcp
             Assert.Equal("echo plain|with space", server.ServerInfo);
             var echo = manager.Tools.Single(t => t.Name == "echo_echo");
             var crash = manager.Tools.Single(t => t.Name == "echo_crash");
-            var context = repo.Context();
+            var context = repo.Context(rules: new[] { new PermissionRule("mcp", "echo/*", PermissionEffect.Allow) });
 
             var first = await echo.Run(context, new { text = "hello" });
             Assert.Equal("응답: hello env=from-config", first.Output);

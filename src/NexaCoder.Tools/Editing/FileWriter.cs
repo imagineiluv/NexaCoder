@@ -104,11 +104,12 @@ namespace NexaCoder.Tools.Editing
             var diff = usings.Count == 0 ? own : LineDiff.Unified(original.Text, updated, display);
             var denied = await context.AuthorizeAsync("edit", fullPath, $"Edit {display}", diff.Text, cancellationToken);
             if (denied is not null) return ToolResult.Error(denied);
+            if (context.Tracker.CheckBeforeWrite(fullPath, display) is { } stale) return ToolResult.Error(stale);
+            if (!MatchesOriginal(fullPath, original.SourceHash)) return ToolResult.Error($"{display} changed on disk while preparing or approving the edit. Nothing was changed.");
 
-            context.Backups.Save(fullPath);
-            TextFile.Write(fullPath, updated, original.Format);
-            context.Backups.Written(fullPath);
-            context.Tracker.Record(fullPath);
+            bool written = TextFile.WriteIfUnchanged(fullPath, updated, original.Format, original.SourceHash, context.Backups, context.Tracker);
+            context.Permissions.RecordFileWrite(display, written);
+            if (!written) return ToolResult.Error($"{display} changed on disk before writing. Nothing was changed.");
 
             var sb = new StringBuilder($"Edited {display} (+{diff.Added} -{diff.Removed} lines");
             if (detail is not null) sb.Append("; ").Append(detail);
@@ -156,11 +157,12 @@ namespace NexaCoder.Tools.Editing
 
             var denied = await context.AuthorizeAsync("edit", fullPath, $"Create {display}", preview.ToString(), cancellationToken);
             if (denied is not null) return ToolResult.Error(denied);
+            if (!MatchesOriginal(fullPath, null) || Directory.Exists(fullPath) || context.Tracker.HasRead(fullPath))
+                return ToolResult.Error($"{display} changed on disk while preparing or approving the creation. Nothing was changed.");
 
-            context.Backups.Save(fullPath);
-            TextFile.Write(fullPath, content, TextFileFormat.Utf8(TextFile.NewLineForNewFile(fullPath)));
-            context.Backups.Written(fullPath);
-            context.Tracker.Record(fullPath);
+            bool written = TextFile.WriteIfUnchanged(fullPath, content, TextFileFormat.Utf8(TextFile.NewLineForNewFile(fullPath)), null, context.Backups, context.Tracker);
+            context.Permissions.RecordFileWrite(display, written);
+            if (!written) return ToolResult.Error($"{display} changed on disk before creating it. Nothing was changed.");
 
             var sb = new StringBuilder($"Created {display} ({lines.Count} lines).");
             await AddToProjectAsync(sb, context, fullPath, cancellationToken);
@@ -169,6 +171,10 @@ namespace NexaCoder.Tools.Editing
             if (errors.Count == 0) await AppendCompileErrorsAsync(sb, context, fullPath, null, semantic, cancellationToken);
             return ToolResult.Ok(sb.ToString());
         }
+
+        // Hash comparison also detects same-length edits and timestamps restored by an external editor.
+        internal static bool MatchesOriginal(string path, string? expected) =>
+            PathUtil.IsSafePath(path) && expected != BackupStore.Unreadable && BackupStore.Hash(path) == expected;
 
         /// <summary>The refusal, with the lines at the first error as they would have been: the model cannot read them anywhere else.</summary>
         static ToolResult Broken(ToolContext context, string what, IReadOnlyList<SyntaxProblem> errors, string text)
@@ -195,14 +201,14 @@ namespace NexaCoder.Tools.Editing
             {
                 var file = TextFile.Read(projects[0]);
                 if (ProjectItems.WithCompile(file.Text, projects[0], fullPath) is { } updated &&
-                    await context.AuthorizeAsync("edit", projects[0], $"Add {Path.GetFileName(fullPath)} to {names}", LineDiff.Unified(file.Text, updated, names).Text, cancellationToken) is null)
+                    await context.AuthorizeAsync("edit", projects[0], $"Add {Path.GetFileName(fullPath)} to {names}", LineDiff.Unified(file.Text, updated, names).Text, cancellationToken) is null && MatchesOriginal(projects[0], file.SourceHash))
                 {
-                    context.Backups.Save(projects[0]);
-                    TextFile.Write(projects[0], updated, file.Format);
-                    context.Backups.Written(projects[0]);
-                    context.Stats.Count(AgentStats.EditAddedToProject);
-                    sb.Append($"\nNexaCoder also added it to {names}, without which it is not compiled. Do not add it there again.");
-                    return;
+                    if (TextFile.WriteIfUnchanged(projects[0], updated, file.Format, file.SourceHash, context.Backups, context.Tracker))
+                    {
+                        context.Stats.Count(AgentStats.EditAddedToProject);
+                        sb.Append($"\nNexaCoder also added it to {names}, without which it is not compiled. Do not add it there again.");
+                        return;
+                    }
                 }
             }
 

@@ -652,7 +652,7 @@ namespace NexaCoder.Desktop.ViewModels
             if (autoApprove is bool auto) _config.AutoApprove = auto;
             if (_config.AutoApprove)
             {
-                Feed.AddNotice("Auto-approve is on: edits and commands run without asking (deny rules still apply). /auto off or the sidebar switch turns it off.", NoticeLevel.Warning);
+                Feed.AddNotice("Auto-approve is on: ordinary edits/builds/tests can proceed; commands and sensitive resources still require approval or an owner rule. /auto off or the sidebar switch turns it off.", NoticeLevel.Warning);
             }
 
             RefreshAll();
@@ -1711,7 +1711,7 @@ namespace NexaCoder.Desktop.ViewModels
                 _ => !AutoApprove,
             };
             Feed.AddNotice(AutoApprove
-                ? "Auto-approve on: edits and commands run without asking (deny rules still apply) until you turn it off or quit."
+                ? "Auto-approve on: ordinary edits/builds/tests can proceed; sensitive resources and commands still require approval or an explicit owner rule."
                 : "Auto-approve off: each edit and command asks first, unless defaultPermissions allows it.");
         }
 

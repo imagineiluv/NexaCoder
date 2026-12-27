@@ -152,6 +152,49 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public async Task Deny_and_secret_fences_cannot_be_overridden_by_later_allow_or_autoapproval()
+        {
+            var engine = new PermissionEngine(new[] {
+                new PermissionRule("edit", "src/**", PermissionEffect.Deny),
+                new PermissionRule("edit", "**", PermissionEffect.Allow),
+                new PermissionRule("read", "**", PermissionEffect.Allow),
+            }, null, autoApprove: true);
+            Assert.Equal(PermissionEffect.Deny, engine.Evaluate("edit", "src/a.cs"));
+            Assert.Equal(PermissionEffect.Deny, engine.Evaluate("edit", ".git/config"));
+            Assert.False((await engine.RequestAsync(new PermissionRequest("read", "config/.env", "Read", null), default)).Allowed);
+            Assert.False((await engine.RequestAsync(new PermissionRequest("command", "git status", "Run", null), default)).Allowed);
+        }
+
+        [Fact]
+        public async Task Repository_rules_never_expand_owner_permission_and_can_force_approval()
+        {
+            using var repo = new TempRepo();
+            var app = repo.Write("app/owner.json", "{\"autoApprove\":true,\"defaultPermissions\":{\"edit\":\"deny\",\"read\":\"allow\"}}");
+            repo.Write("nexacoder.json", "{\"permissions\":[{\"action\":\"edit\",\"path\":\"**\",\"effect\":\"allow\"},{\"action\":\"read\",\"path\":\"restricted.txt\",\"effect\":\"ask\"}]}");
+            var config = NexaConfig.Load(repo.Root, appConfigPath: app);
+            var engine = new PermissionEngine(config.Permissions, null, config.AutoApprove, config.DefaultPermissions);
+            Assert.False((await engine.RequestAsync(new PermissionRequest("edit", "a.txt", "Edit", null), default)).Allowed);
+            Assert.False((await engine.RequestAsync(new PermissionRequest("read", "restricted.txt", "Read", null), default)).Allowed);
+            Assert.True((await engine.RequestAsync(new PermissionRequest("read", "ordinary.txt", "Read", null), default)).Allowed);
+        }
+
+        [Fact]
+        public async Task Command_approval_is_scoped_to_directory_and_audit_is_redacted()
+        {
+            var prompt = new FixedApproval(ApprovalAnswer.Always);
+            var engine = new PermissionEngine(Array.Empty<PermissionRule>(), prompt, autoApprove: true);
+            var first = new PermissionRequest("command", "cmd private-value", "Run", "private-preview") { Scope = "first" };
+            Assert.True((await engine.RequestAsync(first, default)).Allowed);
+            Assert.True((await engine.RequestAsync(first, default)).Allowed);
+            Assert.True((await engine.RequestAsync(first with { Scope = "second" }, default)).Allowed);
+            Assert.Equal(2, prompt.Requests.Count);
+            engine.RecordExecution(first, 0);
+            Assert.Equal(4, engine.Audit.Count);
+            Assert.All(engine.Audit, a => Assert.DoesNotContain("private-", a.ToString()));
+            Assert.Equal("exit-0", engine.Audit.Last().Outcome);
+        }
+
+        [Fact]
         public async Task Always_answer_is_remembered_but_never_overrides_deny()
         {
             var prompt = new FixedApproval(ApprovalAnswer.Always);
@@ -248,8 +291,8 @@ namespace NexaCoder.Tests
             Assert.Equal(0.7, config.Llm.Temperature);
             Assert.Equal("http://127.0.0.1:8080/v1", config.Llm.BaseUrl);
             Assert.Equal(20, config.Llm.ExtraBody!["top_k"]!.GetValue<int>());
-            Assert.Equal(2, config.Permissions.Count);
-            Assert.Equal(PermissionEffect.Deny, config.Permissions[1].Effect);
+            Assert.Single(config.Permissions);
+            Assert.Equal(PermissionEffect.Deny, config.Permissions[0].Effect);
         }
 
         [Fact]
@@ -320,11 +363,12 @@ namespace NexaCoder.Tests
             var config = NexaConfig.Load(repo.Root);
 
             Assert.False(config.AutoApprove);
-            Assert.Equal(PermissionEffect.Deny, config.DefaultPermissions["command"]);
+            Assert.False(config.DefaultPermissions.ContainsKey("command"));
             Assert.False(config.DefaultPermissions.ContainsKey("edit"));
             Assert.False(config.DefaultPermissions.ContainsKey("mcp"));
-            Assert.Equal(new[] { "mcp_start docs Deny", "edit src/** Allow" }, config.Permissions.Select(r => $"{r.Action} {r.Path} {r.Effect}"));
-            Assert.Equal(3, config.Notices.Count);
+            Assert.Equal(new[] { "command ** Deny", "mcp_start docs Deny" }, config.Permissions.Select(r => $"{r.Action} {r.Path} {r.Effect}"));
+            Assert.All(config.Permissions, rule => Assert.True(rule.RestrictsOnly));
+            Assert.Equal(4, config.Notices.Count);
             Assert.All(config.Notices, n => Assert.Contains("nexacoder.json", n));
         }
 
@@ -342,8 +386,8 @@ namespace NexaCoder.Tests
             Assert.Equal(32768, config.Llm.ContextWindow);
             Assert.Null(config.Llm.ApiKey);
             Assert.Contains("\"apiKey\": null", File.ReadAllText(path));
-            Assert.True(config.AutoApprove);
-            Assert.Equal(PermissionEffect.Allow, config.DefaultPermissions["command"]);
+            Assert.False(config.AutoApprove);
+            Assert.Equal(PermissionEffect.Ask, config.DefaultPermissions["command"]);
             Assert.False(NexaCoder.Tools.Hosting.AppHost.TryCreateAppConfig(Path.Combine(app.Root, "missing", "nexacoder.json")));
         }
 

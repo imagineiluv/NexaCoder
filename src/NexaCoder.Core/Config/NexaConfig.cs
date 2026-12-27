@@ -46,10 +46,10 @@ namespace NexaCoder.Core.Config
         /// <summary>The project wiki (markdown pages with an index.md) the agent reads before the code.</summary>
         public WikiOptions Wiki { get; set; } = new();
 
-        /// <summary>Added after the built-in defaults; the last matching rule wins.</summary>
+        /// <summary>Owner rules, followed by repository restrictions. Deny takes precedence.</summary>
         public List<PermissionRule> Permissions { get; set; } = new();
 
-        /// <summary>Treat every "ask" as "allow". Deny rules still apply.</summary>
+        /// <summary>Skip ordinary read/edit/build/test approval; sensitive actions and repository restrictions still ask.</summary>
         public bool AutoApprove { get; set; }
 
         /// <summary>
@@ -86,6 +86,7 @@ namespace NexaCoder.Core.Config
             var merged = new JsonObject();
             var loaded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var notices = new List<string>();
+            var repositoryRestrictions = new List<PermissionRule>();
 
             // The server as the user's own settings name it, without the repository's file: the one the API key may go to.
             string? ownServer = null;
@@ -106,7 +107,7 @@ namespace NexaCoder.Core.Config
                 if (node is not JsonObject obj) throw new InvalidDataException($"{path}: the root must be a JSON object.");
                 if (repository)
                 {
-                    RestrictRepositoryConfig(obj, path, notices);
+                    RestrictRepositoryConfig(obj, path, notices, repositoryRestrictions);
                     RestrictWikiPath(obj, path, notices);
                     RestrictOtherModels(obj, path, notices);
                 }
@@ -151,6 +152,7 @@ namespace NexaCoder.Core.Config
             }
 
             config.DefaultPermissions = defaults;
+            config.Permissions.AddRange(repositoryRestrictions);
             config.Notices.AddRange(notices);
             config.ApplyEnvironment();
             config.ExpandApiKey();
@@ -168,7 +170,7 @@ namespace NexaCoder.Core.Config
         /// the web tools or allow hosts for them (a way to send the code out).
         /// The user's own files and -y can. Nor can it hold the API key, which everyone who gets the repository could read.
         /// </summary>
-        static void RestrictRepositoryConfig(JsonObject config, string path, List<string> notices)
+        static void RestrictRepositoryConfig(JsonObject config, string path, List<string> notices, List<PermissionRule> restrictions)
         {
             const string Where = "set it in nexacoder.json next to nexacoder.exe or in ~/.nexacoder/config.json";
             foreach (var property in config.ToList())
@@ -192,25 +194,39 @@ namespace NexaCoder.Core.Config
                 }
                 else if (property.Key.Equals("defaultPermissions", StringComparison.OrdinalIgnoreCase) && property.Value is JsonObject defaults)
                 {
-                    var allowed = defaults.Where(d => IsAllow(d.Value)).Select(d => d.Key).ToList();
-                    foreach (var key in allowed) defaults.Remove(key);
-                    if (allowed.Count > 0) notices.Add($"{path}: defaultPermissions \"allow\" for {string.Join(", ", allowed)} is ignored in a repository's file (ask and deny apply); {Where}.");
+                    foreach (var pair in defaults)
+                    {
+                        var action = PermissionEngine.NormalizeAction(pair.Key) ?? throw new InvalidDataException("defaultPermissions: " + PermissionEngine.UnknownActionMessage(pair.Key));
+                        var effect = ReadEffect(pair.Value);
+                        if (effect != PermissionEffect.Allow) restrictions.Add(new PermissionRule(action, "**", effect) { RestrictsOnly = true });
+                        else notices.Add($"{path}: defaultPermissions allow for {action} is ignored in a repository's file; {Where}.");
+                    }
+                    config.Remove(property.Key);
                 }
                 else if (property.Key.Equals("permissions", StringComparison.OrdinalIgnoreCase) && property.Value is JsonArray rules)
                 {
-                    var starting = rules.OfType<JsonObject>()
-                        .Where(r => IsAllow(Get(r, "effect")) && (Glob.IsMatch(Get(r, "action")?.ToString() ?? "*", PermissionEngine.McpStartAction) || Glob.IsMatch(Get(r, "action")?.ToString() ?? "*", PermissionEngine.WebAction)))
-                        .ToList();
-                    foreach (var rule in starting) rules.Remove(rule);
-                    if (starting.Count > 0) notices.Add($"{path}: {starting.Count} permission rule(s) that would allow starting MCP servers or fetching web pages without asking are ignored in a repository's file; {Where}.");
+                    int ignored = 0;
+                    foreach (var node in rules)
+                    {
+                        if (node is not JsonObject rule) throw new InvalidDataException($"{path}: invalid permission rule.");
+                        var parsed = rule.Deserialize<PermissionRule>(JsonOptions) ?? throw new InvalidDataException($"{path}: invalid permission rule.");
+                        if (parsed.Effect == PermissionEffect.Allow) { ignored++; continue; }
+                        if (!Enum.IsDefined(typeof(PermissionEffect), parsed.Effect)) throw new InvalidDataException($"{path}: invalid permission effect.");
+                        parsed.RestrictsOnly = true;
+                        restrictions.Add(parsed);
+                    }
+                    if (ignored > 0) notices.Add($"{path}: {ignored} permission allow rule(s) are ignored in a repository's file; {Where}.");
+                    config.Remove(property.Key);
                 }
             }
 
-            // Effects may also be numbers (0 = allow).
-            static bool IsAllow(JsonNode? effect) =>
-                effect is JsonValue v && (v.TryGetValue<string>(out var text)
-                    ? string.Equals(text.Trim(), nameof(PermissionEffect.Allow), StringComparison.OrdinalIgnoreCase)
-                    : v.TryGetValue<int>(out var number) && number == (int)PermissionEffect.Allow);
+            static PermissionEffect ReadEffect(JsonNode? node)
+            {
+                if (node is null) throw new InvalidDataException("Missing permission effect.");
+                var effect = node.Deserialize<PermissionEffect>(JsonOptions);
+                if (!Enum.IsDefined(typeof(PermissionEffect), effect)) throw new InvalidDataException("Invalid permission effect.");
+                return effect;
+            }
         }
 
         /// <summary>The settings of a second model, with the name of the setting.</summary>

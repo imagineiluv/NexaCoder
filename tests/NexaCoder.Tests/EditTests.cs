@@ -365,6 +365,49 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public async Task Edit_detects_same_length_same_timestamp_external_change()
+        {
+            using var repo = new TempRepo();
+            var file = repo.Write("a.txt", "old");
+            var ctx = repo.Context();
+            await new ReadTool().Run(ctx, new { path = "a.txt" });
+            var time = File.GetLastWriteTimeUtc(file);
+            File.WriteAllText(file, "new");
+            File.SetLastWriteTimeUtc(file, time);
+            var result = await new WriteTool().Run(ctx, new { path = "a.txt", content = "overwrite" });
+            Assert.True(result.IsError);
+            Assert.Equal("new", repo.Read("a.txt"));
+        }
+
+        sealed class ConcurrentEditPrompt : NexaCoder.Core.Permissions.IApprovalPrompt
+        {
+            readonly Action _change;
+            public ConcurrentEditPrompt(Action change) => _change = change;
+            public Task<NexaCoder.Core.Permissions.ApprovalDecision> AskAsync(NexaCoder.Core.Permissions.PermissionRequest request, System.Threading.CancellationToken ct)
+            {
+                _change();
+                return Task.FromResult(new NexaCoder.Core.Permissions.ApprovalDecision(NexaCoder.Core.Permissions.ApprovalAnswer.Yes));
+            }
+        }
+
+        [Fact]
+        public async Task Edit_and_create_recheck_disk_after_approval()
+        {
+            using var repo = new TempRepo();
+            var file = repo.Write("a.txt", "old");
+            var ctx = repo.Context(autoApprove: false, prompt: new ConcurrentEditPrompt(() => File.WriteAllText(file, "IDE")));
+            await new ReadTool().Run(ctx, new { path = "a.txt" });
+            Assert.True((await new WriteTool().Run(ctx, new { path = "a.txt", content = "overwrite" })).IsError);
+            Assert.Equal("IDE", repo.Read("a.txt"));
+            Assert.Empty(ctx.Backups.Changes);
+
+            var fresh = repo.Context(autoApprove: false, prompt: new ConcurrentEditPrompt(() => repo.Write("new.txt", "IDE")));
+            Assert.True((await new WriteTool().Run(fresh, new { path = "new.txt", content = "overwrite" })).IsError);
+            Assert.Equal("IDE", repo.Read("new.txt"));
+            Assert.Empty(fresh.Backups.Changes);
+        }
+
+        [Fact]
         public async Task Edit_preserves_crlf_reports_snippet_and_can_be_undone()
         {
             using var repo = new TempRepo();

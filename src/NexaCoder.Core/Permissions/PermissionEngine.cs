@@ -36,9 +36,19 @@ namespace NexaCoder.Core.Permissions
         public string Action { get; set; } = "*";
         public string Path { get; set; } = "**";
         public PermissionEffect Effect { get; set; } = PermissionEffect.Ask;
+
+        /// <summary>A repository rule can only narrow the owner's permission, never grant it.</summary>
+        public bool RestrictsOnly { get; set; }
     }
 
-    public sealed record PermissionRequest(string Action, string Resource, string Title, string? Preview);
+    public sealed record PermissionRequest(string Action, string Resource, string Title, string? Preview)
+    {
+        /// <summary>Optional exact context, e.g. the command working directory.</summary>
+        public string? Scope { get; init; }
+    }
+
+    /// <summary>Bounded redacted evidence: command text, preview, paths and tool output are not retained here.</summary>
+    public sealed record PermissionAudit(DateTime AtUtc, string Action, string ResourceHash, string Event, string Outcome);
 
     public enum ApprovalAnswer
     {
@@ -61,7 +71,7 @@ namespace NexaCoder.Core.Permissions
     }
 
     /// <summary>
-    /// Evaluates rules in order (last match wins, default ask). "Always" answers allow the action for the rest
+    /// Evaluates rules in order (deny first, then owner rules and repository restrictions, default ask). "Always" answers allow the action for the rest
     /// of the session (for commands: that exact command line) but never override a deny rule.
     /// </summary>
     public sealed class PermissionEngine
@@ -95,8 +105,8 @@ namespace NexaCoder.Core.Permissions
                 ["command"] = PermissionEffect.Ask,
                 ["mcp"] = PermissionEffect.Ask,
                 ["external_directory"] = PermissionEffect.Ask,
-                ["build"] = PermissionEffect.Allow,
-                ["test"] = PermissionEffect.Allow,
+                ["build"] = PermissionEffect.Ask,
+                ["test"] = PermissionEffect.Ask,
                 ["web"] = PermissionEffect.Ask,
             };
 
@@ -107,13 +117,42 @@ namespace NexaCoder.Core.Permissions
             new("read", "**/.env.*", PermissionEffect.Ask),
             new("read", "**/*.{pfx,p12,key,pem}", PermissionEffect.Ask),
             new("edit", "**/.git/**", PermissionEffect.Deny),
+            new("edit", "**/.git", PermissionEffect.Deny),
+            new("edit", "**/.nexacoder/**", PermissionEffect.Deny),
+            new("edit", "**/.nexacoder", PermissionEffect.Deny),
         };
 
         readonly List<PermissionRule> _customRules;
         readonly Dictionary<string, PermissionEffect> _defaults = new(StringComparer.OrdinalIgnoreCase);
         List<PermissionRule> _rules;
-        readonly HashSet<string> _alwaysAllowed = new(StringComparer.OrdinalIgnoreCase);
+        readonly HashSet<string> _alwaysAllowed = new(StringComparer.Ordinal);
         readonly IApprovalPrompt? _prompt;
+        readonly Queue<PermissionAudit> _audit = new();
+        const int MaxAuditEntries = 2048;
+
+        /// <summary>Read-only snapshot; no raw arguments or content are stored in this audit trail.</summary>
+        public IReadOnlyList<PermissionAudit> Audit
+        {
+            get { lock (_audit) return _audit.ToArray(); }
+        }
+
+        public void RecordExecution(PermissionRequest request, int? exitCode = null, bool timedOut = false)
+            => AddAudit(request, "execution", timedOut ? "timeout" : exitCode.HasValue ? "exit-" + exitCode.Value.ToString(System.Globalization.CultureInfo.InvariantCulture) : "blocked-or-interrupted");
+
+        public void RecordFileWrite(string resource, bool written) =>
+            AddAudit(new PermissionRequest("edit", resource, "", null), "execution", written ? "written" : "blocked-conflict");
+
+        void AddAudit(PermissionRequest request, string kind, string outcome)
+        {
+            var action = ConfigurableActions.Contains(request.Action, StringComparer.OrdinalIgnoreCase) ? request.Action.ToLowerInvariant()
+                : request.Action.Equals(McpStartAction, StringComparison.OrdinalIgnoreCase) ? McpStartAction : "other";
+            var hash = BackupStore.HashBytes(System.Text.Encoding.UTF8.GetBytes(request.Resource + "\0" + request.Scope));
+            lock (_audit)
+            {
+                if (_audit.Count == MaxAuditEntries) _audit.Dequeue();
+                _audit.Enqueue(new PermissionAudit(DateTime.UtcNow, action, hash, kind, outcome));
+            }
+        }
 
         /// <summary>One question at a time: subagents that run at the same time may both have one.</summary>
         readonly SemaphoreSlim _asking = new(1, 1);
@@ -192,34 +231,73 @@ namespace NexaCoder.Core.Permissions
             return rules;
         }
 
+        static bool Matches(PermissionRule rule, string action, string resource) =>
+            Glob.IsMatch(rule.Action, action) && (action.Equals(CommandAction, StringComparison.OrdinalIgnoreCase)
+                ? CommandMatches(rule.Path, resource) : Glob.IsMatch(rule.Path, resource));
+
         public PermissionEffect Evaluate(string action, string resource)
         {
-            bool isCommand = action.Equals(CommandAction, StringComparison.OrdinalIgnoreCase);
             var effect = PermissionEffect.Ask;
-            foreach (var rule in _rules)
+            if (_defaults.TryGetValue(action, out var initial) && initial == PermissionEffect.Deny) return PermissionEffect.Deny;
+            foreach (var rule in _rules.Where(r => !r.RestrictsOnly && Matches(r, action, resource)))
             {
-                if (!Glob.IsMatch(rule.Action, action)) continue;
-                if (isCommand ? CommandMatches(rule.Path, resource) : Glob.IsMatch(rule.Path, resource)) effect = rule.Effect;
+                if (rule.Effect == PermissionEffect.Deny) return PermissionEffect.Deny;
+                effect = rule.Effect;
             }
-
-            // An allow rule such as "git *" must not also allow "git status & del ...": chained or redirected
-            // commands are asked about unless a rule denies them.
-            if (isCommand && effect == PermissionEffect.Allow && HasShellOperators(resource)) effect = PermissionEffect.Ask;
+            foreach (var rule in _customRules.Where(r => r.RestrictsOnly && Matches(r, action, resource)))
+                if (rule.Effect > effect) effect = rule.Effect;
+            if (Protections.Any(p => p.Effect == PermissionEffect.Deny && Matches(p, action, resource)))
+                return PermissionEffect.Deny;
+            if (RequiresExplicitApproval(action, resource) && effect == PermissionEffect.Allow)
+                return PermissionEffect.Ask;
             return effect;
+        }
+
+        /// <summary>These actions require a fresh, specific approval instead of a global auto-approve or cached Always.</summary>
+        public bool RequiresExplicitApproval(string action, string resource) =>
+            _customRules.Any(r => r.RestrictsOnly && r.Effect == PermissionEffect.Ask && Matches(r, action, resource))
+            || Protections.Any(p => p.Effect == PermissionEffect.Ask && Matches(p, action, resource))
+            || (action.Equals("edit", StringComparison.OrdinalIgnoreCase) && Protections.Any(p => p.Action == "read" && Matches(p, "read", resource)))
+            || (action.Equals(CommandAction, StringComparison.OrdinalIgnoreCase) && HasShellOperators(resource))
+            || (UntrustedInput && IsOutbound(action));
+
+        /// <summary>True for an actual noninteractive grant. Raw commands, external folders and MCP require an explicit rule or prompt.</summary>
+        public bool CanProceedWithoutPrompt(string action, string resource)
+        {
+            var effect = Evaluate(action, resource);
+            if (effect == PermissionEffect.Deny || RequiresExplicitApproval(action, resource)) return false;
+            return effect == PermissionEffect.Allow || (AutoApprove &&
+                (action.Equals("read", StringComparison.OrdinalIgnoreCase) || action.Equals("edit", StringComparison.OrdinalIgnoreCase)
+                 || action.Equals("build", StringComparison.OrdinalIgnoreCase) || action.Equals("test", StringComparison.OrdinalIgnoreCase)));
         }
 
         public async Task<PermissionResult> RequestAsync(PermissionRequest request, CancellationToken cancellationToken)
         {
+            try
+            {
+                var result = await RequestCoreAsync(request, cancellationToken);
+                AddAudit(request, "authorization", result.Allowed ? "allowed" : "denied");
+                return result;
+            }
+            catch (OperationCanceledException)
+            {
+                AddAudit(request, "authorization", "cancelled");
+                throw;
+            }
+        }
+
+        async Task<PermissionResult> RequestCoreAsync(PermissionRequest request, CancellationToken cancellationToken)
+        {
             var effect = Evaluate(request.Action, request.Resource);
             if (effect == PermissionEffect.Deny) return PermissionResult.Refused($"{request.Action} of {request.Resource} is blocked by a permission rule.");
             var alwaysKey = AlwaysKey(request);
-            bool web = request.Action.Equals(WebAction, StringComparison.OrdinalIgnoreCase);
+            bool explicitApproval = RequiresExplicitApproval(request.Action, request.Resource);
             if (UntrustedInput && IsOutbound(request.Action))
             {
                 request = request with { Title = "After reading web content: " + request.Title };
                 if (_prompt is null) return PermissionResult.Refused($"{request.Action} of {request.Resource} needs approval because this request read web content, but nobody can be asked.");
             }
-            else if (effect == PermissionEffect.Allow || (AutoApprove && !web) || IsAlwaysAllowed(alwaysKey))
+            else if (!explicitApproval && (CanProceedWithoutPrompt(request.Action, request.Resource) || IsAlwaysAllowed(alwaysKey)))
             {
                 return PermissionResult.Granted;
             }
@@ -232,9 +310,10 @@ namespace NexaCoder.Core.Permissions
             try
             {
                 // "Always" may have been the answer to the question before this one.
-                if (IsAlwaysAllowed(alwaysKey) && !(UntrustedInput && IsOutbound(request.Action))) return PermissionResult.Granted;
+                if (Evaluate(request.Action, request.Resource) == PermissionEffect.Deny) return PermissionResult.Refused("Blocked by a permission rule.");
+                if (IsAlwaysAllowed(alwaysKey) && !RequiresExplicitApproval(request.Action, request.Resource)) return PermissionResult.Granted;
                 decision = await _prompt.AskAsync(request, cancellationToken);
-                if (decision.Answer == ApprovalAnswer.Always)
+                if (decision.Answer == ApprovalAnswer.Always && !RequiresExplicitApproval(request.Action, request.Resource))
                 {
                     lock (_alwaysAllowed) _alwaysAllowed.Add(alwaysKey);
                 }
@@ -244,6 +323,7 @@ namespace NexaCoder.Core.Permissions
                 _asking.Release();
             }
 
+            if (Evaluate(request.Action, request.Resource) == PermissionEffect.Deny) return PermissionResult.Refused("Blocked by a permission rule.");
             switch (decision.Answer)
             {
                 case ApprovalAnswer.Always:
@@ -265,9 +345,10 @@ namespace NexaCoder.Core.Permissions
         /// <summary>"Always" covers an action, except for commands, MCP tools and the web, where it covers that command line, tool or host.</summary>
         static string AlwaysKey(PermissionRequest request) =>
             request.Action.Equals(CommandAction, StringComparison.OrdinalIgnoreCase) || request.Action.Equals(McpAction, StringComparison.OrdinalIgnoreCase) ||
-            request.Action.Equals(WebAction, StringComparison.OrdinalIgnoreCase)
-                ? request.Action.ToLowerInvariant() + "\u0000" + request.Resource.Trim()
-                : request.Action;
+            request.Action.Equals(WebAction, StringComparison.OrdinalIgnoreCase) || request.Action.Equals("external_directory", StringComparison.OrdinalIgnoreCase) ||
+            request.Action.Equals("build", StringComparison.OrdinalIgnoreCase) || request.Action.Equals("test", StringComparison.OrdinalIgnoreCase)
+                ? request.Action.ToLowerInvariant() + "\u0000" + request.Resource.Trim() + "\u0000" + request.Scope
+                : request.Action.ToLowerInvariant();
 
         /// <summary>Actions that can send data out of the PC: asked about again after web content was read.</summary>
         static bool IsOutbound(string action) =>

@@ -31,6 +31,8 @@ namespace NexaCoder.Tests
         static ToolContext Opened(TempRepo repo, bool autoApprove = true, bool other = true)
         {
             var config = new NexaConfig();
+            if (autoApprove) config.Permissions.Add(new PermissionRule("external_directory", PathUtil.ToSlash(repo.Path_("ShopB")) + "/**", PermissionEffect.Allow));
+            if (autoApprove) config.Permissions.Add(new PermissionRule("external_directory", PathUtil.ToSlash(repo.Path_("ShopB")), PermissionEffect.Allow));
             var root = PathUtil.Normalize(repo.Path_("ShopA"));
             var context = new ToolContext
             {

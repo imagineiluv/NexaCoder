@@ -10,14 +10,23 @@ namespace NexaCoder.Core.Files
     /// <summary>Remembers what the agent has read, so it cannot overwrite a file it has not seen or that changed since.</summary>
     public sealed class FileTracker
     {
-        readonly ConcurrentDictionary<string, (DateTime WriteTime, long Length)> _seen = new(PathUtil.Comparer);
+        readonly ConcurrentDictionary<string, string> _seen = new(PathUtil.Comparer);
         readonly ConcurrentDictionary<string, bool> _shown = new(PathUtil.Comparer);
 
         public void Record(string fullPath)
         {
-            var info = new FileInfo(fullPath);
-            if (info.Exists) _seen[fullPath] = (info.LastWriteTimeUtc, info.Length);
+            if (!PathUtil.IsSafePath(fullPath)) { Forget(fullPath); return; }
+            var hash = BackupStore.Hash(fullPath);
+            if (hash is not null && hash != BackupStore.Unreadable) _seen[fullPath] = hash;
+            else Forget(fullPath);
         }
+
+        /// <summary>The exact bytes returned by read, not a second read which may already be different.</summary>
+        public void Record(string fullPath, byte[] observedBytes) => _seen[fullPath] = BackupStore.HashBytes(observedBytes);
+
+        public void RecordHash(string fullPath, string hash) => _seen[fullPath] = hash;
+
+        public string? RecordedHash(string fullPath) => _seen.TryGetValue(fullPath, out var hash) ? hash : null;
 
         /// <summary>Requires a new read before the next edit (after /undo or /redo changed the file).</summary>
         public void Forget(string fullPath)
@@ -45,14 +54,12 @@ namespace NexaCoder.Core.Files
         /// <summary>Returns an error message, or null when the file may be modified.</summary>
         public string? CheckBeforeWrite(string fullPath, string displayPath)
         {
-            var info = new FileInfo(fullPath);
-            if (!info.Exists) return null;
-            if (!_seen.TryGetValue(fullPath, out var seen)) return $"Read {displayPath} before modifying it.";
-            if (seen.WriteTime != info.LastWriteTimeUtc || seen.Length != info.Length)
-            {
+            if (!PathUtil.IsSafePath(fullPath)) return $"Unsafe path: {displayPath} uses a link or cannot be validated.";
+            var current = BackupStore.Hash(fullPath);
+            if (!_seen.TryGetValue(fullPath, out var seen))
+                return current is null ? null : $"Read {displayPath} before modifying it.";
+            if (current != seen || current == BackupStore.Unreadable)
                 return $"{displayPath} changed on disk since you last read it. Read it again before modifying it.";
-            }
-
             return null;
         }
     }
@@ -140,13 +147,29 @@ namespace NexaCoder.Core.Files
             Touched(fullPath);
         }
 
+        /// <summary>Journal the exact bytes verified under the writer's open handle, rather than copying a possibly changed path.</summary>
+        public void SaveObserved(string fullPath, byte[]? original)
+        {
+            string? backup = null;
+            if (original is not null)
+            {
+                Directory.CreateDirectory(_directory);
+                backup = Path.Combine(_directory, $"{++_sequence:D4}_{Path.GetFileName(fullPath)}");
+                File.WriteAllBytes(backup, original);
+            }
+            _changes.Add(new FileChange(CurrentTurn, fullPath, backup));
+            Touched(fullPath);
+        }
+
         /// <summary>Call after the agent wrote a file: remembers what it wrote.</summary>
-        public void Written(string fullPath)
+        public void Written(string fullPath) => Written(fullPath, Hash(fullPath));
+
+        public void Written(string fullPath, string? hash)
         {
             for (int i = _changes.Count - 1; i >= 0; i--)
             {
                 if (!PathUtil.Comparer.Equals(_changes[i].Target, fullPath)) continue;
-                _changes[i].AfterHash = Hash(fullPath);
+                _changes[i].AfterHash = hash;
                 return;
             }
         }
@@ -209,6 +232,12 @@ namespace NexaCoder.Core.Files
             {
                 return Unreadable;
             }
+        }
+
+        public static string HashBytes(byte[] bytes)
+        {
+            using var sha = SHA256.Create();
+            return BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-", "");
         }
 
         /// <summary>True when the file is known to differ from the given hash; false when it matches or cannot be read.</summary>

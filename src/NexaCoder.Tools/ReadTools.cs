@@ -90,7 +90,7 @@ namespace NexaCoder.Tools
             if (TextFile.LooksBinary(bytes)) return ToolResult.Error($"{display} is a binary file.");
             var text = TextFile.Decode(bytes).Text;
             bool first = !context.Tracker.IsShown(full);
-            context.Tracker.Record(full);
+            context.Tracker.Record(full, bytes);
             context.Tracker.Shown(full);
             int maxChars = MaxChars(context);
 

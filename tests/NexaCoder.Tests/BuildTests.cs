@@ -459,11 +459,11 @@ Actual:   (No exception was thrown)</Message>
         static PermissionEngine Engine(params PermissionRule[] rules) => new(rules, prompt: null, autoApprove: false);
 
         [Fact]
-        public void Build_and_test_are_allowed_and_commands_ask_by_default()
+        public void Build_test_and_commands_ask_by_default()
         {
             var engine = Engine();
-            Assert.Equal(PermissionEffect.Allow, engine.Evaluate("build", "App.sln"));
-            Assert.Equal(PermissionEffect.Allow, engine.Evaluate("test", "App.sln"));
+            Assert.Equal(PermissionEffect.Ask, engine.Evaluate("build", "App.sln"));
+            Assert.Equal(PermissionEffect.Ask, engine.Evaluate("test", "App.sln"));
             Assert.Equal(PermissionEffect.Ask, engine.Evaluate("command", "git status"));
         }
 
@@ -522,11 +522,11 @@ Actual:   (No exception was thrown)</Message>
             Assert.True(denied.IsError);
             Assert.Contains("use build instead", denied.Output);
 
-            var failed = await new RunCommandTool().Run(repo.Context(), new { command = "exit /b 5" });
+            var failed = await new RunCommandTool().Run(repo.Context(prompt: new FixedApproval(ApprovalAnswer.Yes)), new { command = "exit /b 5" });
             Assert.True(failed.IsError);
             Assert.StartsWith("Exit code 5", failed.Output);
 
-            var slow = await new RunCommandTool().Run(repo.Context(), new { command = "ping -n 20 127.0.0.1", timeout_seconds = 1 });
+            var slow = await new RunCommandTool().Run(repo.Context(prompt: new FixedApproval(ApprovalAnswer.Yes)), new { command = "ping -n 20 127.0.0.1", timeout_seconds = 1 });
             Assert.True(slow.IsError);
             Assert.StartsWith("Timed out after 1s", slow.Output);
         }

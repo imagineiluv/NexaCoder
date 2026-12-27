@@ -41,6 +41,7 @@ namespace NexaCoder.Tools
         {
             var full = context.ResolvePath(args.RequireString("path"));
             var display = context.Display(full);
+            if (!PathUtil.IsSafePath(full)) return ToolResult.Error("Unsafe path: links/reparse points and unverifiable paths are blocked.");
             if (Workbook.IsWorkbook(full)) return ToolResult.Error(WorkbookText.CannotWrite(display));
             var oldText = FileWriter.Normalize(args.GetString("old_string") ?? "");
             var newText = FileWriter.Normalize(args.GetString("new_string") ?? throw new ToolArgException("Missing required parameter 'new_string'."));
@@ -140,6 +141,7 @@ namespace NexaCoder.Tools
         {
             var full = context.ResolvePath(args.RequireString("path"));
             var display = context.Display(full);
+            if (!PathUtil.IsSafePath(full)) return ToolResult.Error("Unsafe path: links/reparse points and unverifiable paths are blocked.");
             if (Workbook.IsWorkbook(full)) return ToolResult.Error(WorkbookText.CannotWrite(display));
             var content = FileWriter.Normalize(args.GetString("content") ?? throw new ToolArgException("Missing required parameter 'content'."));
             if (Directory.Exists(full)) return ToolResult.Error($"{display} is a directory.");
@@ -191,6 +193,7 @@ namespace NexaCoder.Tools
         {
             var full = context.ResolvePath(args.RequireString("path"));
             var display = context.Display(full);
+            if (!PathUtil.IsSafePath(full)) return ToolResult.Error("Unsafe path: links/reparse points and unverifiable paths are blocked.");
             if (!SyntaxChecker.IsCSharp(full)) return ToolResult.Error("replace_symbol only works on C# files; use edit.");
             if (!File.Exists(full)) return ToolResult.Error($"{display} does not exist.{ToolHelpers.SuggestSimilar(full, context)}");
             if (context.Tracker.CheckBeforeWrite(full, display) is { } stale) return ToolResult.Error(stale);
