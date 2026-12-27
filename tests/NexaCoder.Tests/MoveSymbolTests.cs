@@ -87,6 +87,7 @@ namespace NexaCoder.Tests
             Assert.Contains("class OrderLine", repo.Read("OrderLine.cs"));
             Assert.Contains("Compile Include=\"OrderLine.cs\"", repo.Read("Shop.csproj"));
             Assert.Equal(3, context.Backups.Count);
+            Assert.Equal(3, context.Permissions.Audit.Count(a => a.Action == "edit" && a.Event == "execution" && a.Outcome == "written"));
         }
 
         [Fact]
@@ -115,6 +116,41 @@ namespace NexaCoder.Tests
             var result = await new MoveSymbolTool().Run(repo.Context(), new { path = "Order.cs", symbol = "OrderLine", target_path = "OrderLine.cs" });
             Assert.False(result.IsError, result.Output);
             Assert.Contains("class OrderLine", repo.Read("OrderLine.cs"));
+        }
+
+        [Fact]
+        public async Task Ignored_project_metadata_is_not_silently_treated_as_absent()
+        {
+            using var repo = new TempRepo();
+            Setup(repo);
+            repo.Write(".gitignore", "hidden/\n");
+            repo.Write("hidden/Other.csproj", "<Project><ItemGroup><Compile Include=\"../Order.cs\" /></ItemGroup></Project>");
+            var context = repo.Context();
+            var result = await new MoveSymbolTool().Run(context, new { path = "Order.cs", symbol = "OrderLine", target_path = "OrderLine.cs" });
+            Assert.True(result.IsError);
+            Assert.Contains("ignored", result.Output, System.StringComparison.OrdinalIgnoreCase);
+            Assert.Equal(Source, repo.Read("Order.cs"));
+            Assert.False(File.Exists(repo.Path_("OrderLine.cs")));
+            Assert.Equal(0, context.Backups.Count);
+        }
+
+        [Fact]
+        public async Task Conditional_ancestor_cannot_move_a_class_into_an_unconditional_compile_group()
+        {
+            using var repo = new TempRepo();
+            const string project = "<Project><ItemGroup><Compile Include=\"Other.cs\" /><Compile Include=\"Third.cs\" /></ItemGroup>" +
+                "<Choose><When Condition=\"'$(Configuration)' == 'Debug'\"><ItemGroup><Compile Include=\"Order.cs\" /></ItemGroup></When></Choose></Project>";
+            Setup(repo, Source, project);
+            repo.Write("Other.cs", "class Other {}");
+            repo.Write("Third.cs", "class Third {}");
+            var context = repo.Context();
+            var result = await new MoveSymbolTool().Run(context, new { path = "Order.cs", symbol = "OrderLine", target_path = "OrderLine.cs" });
+            Assert.True(result.IsError);
+            Assert.Contains("conditional", result.Output);
+            Assert.Equal(Source, repo.Read("Order.cs"));
+            Assert.Equal(project, repo.Read("Shop.csproj"));
+            Assert.False(File.Exists(repo.Path_("OrderLine.cs")));
+            Assert.Equal(0, context.Backups.Count);
         }
 
         [Fact]
@@ -147,6 +183,7 @@ namespace NexaCoder.Tests
             Assert.True(result.IsError);
             Assert.Contains("All changes rolled back", result.Output);
             Assert.Equal(2, writes);
+            Assert.DoesNotContain(context.Permissions.Audit, a => a.Action == "edit" && a.Event == "execution" && a.Outcome == "written");
             Assert.Equal(Source, repo.Read("Order.cs"));
             Assert.Equal(Project, repo.Read("Shop.csproj"));
             Assert.False(File.Exists(repo.Path_("OrderLine.cs")));

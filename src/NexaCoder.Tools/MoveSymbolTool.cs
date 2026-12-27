@@ -11,6 +11,7 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using NexaCoder.Core.Files;
+using NexaCoder.Core.Permissions;
 using NexaCoder.Core.Text;
 using NexaCoder.Core.Tools;
 using NexaCoder.Tools.CSharp;
@@ -96,8 +97,9 @@ namespace NexaCoder.Tools
                 // Keep the two files in the identical directory and project; reject custom compile item evaluation.
                 var xml = XDocument.Parse(projectFile.Text).Root!;
                 var compile = xml.Descendants().Where(e => e.Name.LocalName == "Compile").ToList();
-                if (compile.Any(e => e.Attributes().Any(a => a.Name.LocalName != "Include")
-                    || e.Parent!.Attribute("Condition") is not null || e.Attribute("Include") is null
+                if (xml.Descendants().Any(e => e.Name.LocalName is "Choose" or "When" or "Otherwise") ||
+                    compile.Any(e => e.Attributes().Any(a => a.Name.LocalName != "Include")
+                    || e.Ancestors().Any(a => a.Attribute("Condition") is not null) || e.HasElements || e.Attribute("Include") is null
                     || e.Attribute("Include")!.Value.IndexOfAny(new[] {'*','?','$','@','%',';'}) >= 0))
                     return Refuse("Custom, conditional or globbed Compile items are unsupported.");
                 bool sdk = xml.Attribute("Sdk") is not null;
@@ -162,6 +164,11 @@ namespace NexaCoder.Tools
             if (files.Count > MaxScannedFiles) throw new IOException("Repository discovery limit exceeded; project ownership could not be established.");
             if (context.Walker.UnreadableUnder(context.Root).Count != 0)
                 throw new IOException("Unreadable repository directories; project ownership could not be established.");
+            var skipped = context.Walker.EnumerateSkipped(context.Root).Take(MaxScannedFiles + 1).ToList();
+            if (skipped.Count > MaxScannedFiles) throw new IOException("Ignored file discovery limit exceeded; project ownership could not be established.");
+            // Do not open ignored project files. Their mere presence means visible project ownership is unverified.
+            if (skipped.Any(f => f.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase)))
+                throw new IOException("Ignored project metadata exists; linked project ownership could not be established without manual review.");
             var projects = files.Where(f => f.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase)).ToList();
             if (projects.Count > MaxProjectFiles) throw new IOException("Project discovery limit exceeded; project ownership could not be established.");
             return projects;
@@ -291,6 +298,7 @@ namespace NexaCoder.Tools
                     context.Backups.Written(c.Path, hash);
                     context.Tracker.Forget(c.Path);
                 }
+                foreach (var c in changes) context.Permissions.RecordFileWrite(context.Display(c.Path), true);
                 return ToolResult.Ok($"Moved {symbol} into {context.Display(changes[1].Path)}; {changes.Count} file(s) changed. Build and test to verify compilation and behavior.");
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
@@ -316,6 +324,8 @@ namespace NexaCoder.Tools
                     }
                 }
                 if (failed.Count == 0) context.Backups.RemoveAfter(initialCount);
+                foreach (var c in changes.Where(c => c.Touched))
+                    context.Permissions.RecordExecution(new PermissionRequest("edit", context.Display(c.Path), "", null));
                 return ToolResult.Error(failed.Count == 0 ? $"Move failed: {ex.Message}. All changes rolled back."
                     : $"Move failed: {ex.Message}. Rollback incomplete for {string.Join(", ", failed)}. Inspect backups before proceeding.");
             }
