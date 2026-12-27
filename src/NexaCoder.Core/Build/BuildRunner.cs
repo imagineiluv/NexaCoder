@@ -48,6 +48,9 @@ namespace NexaCoder.Core.Build
         public string Display { get; set; } = "";
 
         public string? Filter { get; set; }
+
+        /// <summary>A custom command cannot prove it selected every test merely because its filter argument is absent.</summary>
+        public bool IsFullTestScope => IsTest && IsDefaultTarget && Filter is null && Tool != "custom";
         public string? VsTestPath { get; set; }
         public string? ResultsDirectory { get; set; }
     }
@@ -67,6 +70,9 @@ namespace NexaCoder.Core.Build
 
         public IReadOnlyList<BuildDiagnostic> Diagnostics { get; set; } = Array.Empty<BuildDiagnostic>();
         public TestRunSummary? Tests { get; set; }
+
+        /// <summary>Fingerprint of the observed working-tree inputs, null when the run could not be attributed to stable inputs.</summary>
+        public string? InputFingerprint { get; set; }
 
         /// <summary>The build failed only with NuGet, .NET SDK or MSBuild errors (no source code errors).</summary>
         public bool OnlySetupErrors { get; set; }
@@ -243,10 +249,15 @@ namespace NexaCoder.Core.Build
             if (job.Problem is not null) return new CheckReport(CheckOutcome.Unavailable, job.Problem) { ProblemIsPermanent = job.ProblemIsPermanent };
             try
             {
-                if (!job.IsTest) return await BuildAsync(job, changedFiles, cancellationToken).ConfigureAwait(false);
-                return job.Tool == "msbuild"
-                    ? await MsBuildTestAsync(job, changedFiles, cancellationToken).ConfigureAwait(false)
+                using var observation = new VerificationInputs(job.WorkingDirectory);
+                var report = !job.IsTest ? await BuildAsync(job, changedFiles, cancellationToken).ConfigureAwait(false)
+                    : job.Tool == "msbuild" ? await MsBuildTestAsync(job, changedFiles, cancellationToken).ConfigureAwait(false)
                     : await DotnetTestAsync(job, changedFiles, cancellationToken).ConfigureAwait(false);
+                report.InputFingerprint = observation.StableFingerprint();
+                if (report.InputFingerprint is null)
+                    return new CheckReport(CheckOutcome.Unavailable, "Verification unavailable: inputs changed during the run or could not be fingerprinted. Rerun on stable inputs.\n" + report.Text)
+                    { Tests = report.Tests, Diagnostics = report.Diagnostics, OnlySetupErrors = report.OnlySetupErrors };
+                return report;
             }
             finally
             {
@@ -333,9 +344,11 @@ namespace NexaCoder.Core.Build
             var missing = new List<string>();
             foreach (var p in testProjects)
             {
-                var dll = p.OutputAssembly(Configuration);
-                if (File.Exists(dll)) assemblies.Add(dll);
-                else missing.Add(PathUtil.Relative(_root, dll));
+                foreach (var dll in p.OutputAssemblies(Configuration))
+                {
+                    if (File.Exists(dll)) assemblies.Add(dll);
+                    else missing.Add(PathUtil.Relative(_root, dll));
+                }
             }
 
             if (assemblies.Count == 0)
@@ -355,7 +368,7 @@ namespace NexaCoder.Core.Build
             if (run.TimedOut) return TimedOut("Tests", job, run);
             var report = TestReport(job, run, Array.Empty<BuildDiagnostic>(), changedFiles, TimeSpan.FromTicks(build.Duration.Ticks + run.Duration.Ticks));
             if (missing.Count == 0) return report;
-            return new CheckReport(report.Outcome, report.Text + $"\nNot run (assembly not found): {string.Join(", ", missing)}") { Tests = report.Tests };
+            return new CheckReport(report.Outcome == CheckOutcome.Failed ? CheckOutcome.Failed : CheckOutcome.Unavailable, report.Text + $"\nIncomplete: assembly not found: {string.Join(", ", missing)}") { Tests = report.Tests };
         }
 
         CheckReport TestReport(CheckJob job, ProcessResult run, IReadOnlyList<BuildDiagnostic> diagnostics, IReadOnlyCollection<string> changedFiles, TimeSpan? duration = null)
@@ -378,7 +391,7 @@ namespace NexaCoder.Core.Build
                 if (run.ExitCode == 0)
                 {
                     if (job.Tool != "custom" && job.Target is not null && !job.Target.TestProjects.Any()) return NoTestProjects(job);
-                    return new CheckReport(CheckOutcome.Passed, $"Tests passed: {job.Display} ({elapsed}). (No result file; exit code 0.)");
+                    return new CheckReport(CheckOutcome.Unavailable, $"Test evidence unavailable: {job.Display} ({elapsed}). Exit code 0, but no readable TRX result file.");
                 }
 
                 var sb = new StringBuilder($"Tests FAILED: {job.Display} ({elapsed}). Exit code {run.ExitCode}. Last lines of the output:\n");
@@ -397,13 +410,22 @@ namespace NexaCoder.Core.Build
                 }
 
                 foreach (var m in summary.RunMessages) text.Append('\n').Append(Shorten(m, 400));
-                var outcome = job.Filter is not null || failedRun ? CheckOutcome.Failed : CheckOutcome.Passed;
+                var outcome = failedRun ? CheckOutcome.Failed : CheckOutcome.Unavailable;
                 return new CheckReport(outcome, text.ToString()) { Tests = summary };
             }
 
-            bool failed = summary.Failed > 0 || summary.RunFailed;
-            text.Append(failed ? "Tests FAILED: " : "Tests passed: ").Append(job.Display).Append($" ({elapsed}). ")
+            bool failed = summary.Failed > 0 || summary.RunFailed || run.ExitCode != 0 || diagnostics.Any(d => d.IsError);
+            // For an unfiltered known target, verify that each discovered test project/TFM actually
+            // produced case evidence. Unknown/custom output layouts are incomplete, not green.
+            var missingSources = job.IsFullTestScope && job.Target is not null
+                ? MissingTestSources(job, summary) : new List<string>();
+            bool incomplete = summary.Passed == 0 || summary.Skipped > 0 || missingSources.Count > 0;
+            var label = failed ? "Tests FAILED: " : incomplete ? "Test evidence incomplete: " :
+                !job.IsFullTestScope ? "Scoped tests passed: " : "Tests passed: ";
+            text.Append(label).Append(job.Display).Append($" ({elapsed}). ")
                 .Append($"{summary.Failed} failed, {summary.Passed} passed, {summary.Skipped} skipped.\n");
+            if (missingSources.Count > 0)
+                text.Append("No case evidence from expected test assembly: ").Append(string.Join(", ", missingSources.Take(10))).Append('\n');
 
             foreach (var f in summary.Failures.Take(MaxFailuresShown))
             {
@@ -419,11 +441,26 @@ namespace NexaCoder.Core.Build
                 foreach (var m in summary.RunMessages) text.Append("  ").Append(Shorten(m, 400)).Append('\n');
             }
 
-            return new CheckReport(failed ? CheckOutcome.Failed : CheckOutcome.Passed, text.ToString().TrimEnd()) { Tests = summary };
+            return new CheckReport(failed ? CheckOutcome.Failed : incomplete ? CheckOutcome.Unavailable : CheckOutcome.Passed, text.ToString().TrimEnd()) { Tests = summary };
+        }
+
+        List<string> MissingTestSources(CheckJob job, TestRunSummary summary)
+        {
+            var sources = new HashSet<string>(PathUtil.Comparer);
+            foreach (var c in summary.Cases)
+            {
+                if (string.IsNullOrWhiteSpace(c.Source)) continue;
+                try { sources.Add(PathUtil.Normalize(Path.Combine(job.WorkingDirectory, c.Source!))); }
+                catch (Exception ex) when (ex is ArgumentException or IOException or NotSupportedException) { /* unknown test source */ }
+            }
+
+            return job.Target!.TestProjects.SelectMany(p => p.OutputAssemblies(Configuration)).Distinct(PathUtil.Comparer)
+                .Where(path => !sources.Contains(PathUtil.Normalize(path)))
+                .Select(path => PathUtil.Relative(_root, path)).ToList();
         }
 
         CheckReport NoTestProjects(CheckJob job) =>
-            new(CheckOutcome.Passed, $"No test projects in {PathUtil.Relative(_root, job.Target!.FullPath)}; nothing to test. The build succeeded.");
+            new(CheckOutcome.Unavailable, $"No test projects in {PathUtil.Relative(_root, job.Target!.FullPath)}; nothing to test. The build succeeded.");
 
         CheckReport TimedOut(string what, CheckJob job, ProcessResult run)
         {
@@ -535,7 +572,7 @@ namespace NexaCoder.Core.Build
 
         string NewResultsDirectory()
         {
-            var dir = Path.Combine(StateDirectory.Ensure(_root), "test-results", DateTime.Now.ToString("yyyyMMdd-HHmmss-fff", CultureInfo.InvariantCulture));
+            var dir = Path.Combine(StateDirectory.Ensure(_root), "test-results", DateTime.Now.ToString("yyyyMMdd-HHmmss-fff", CultureInfo.InvariantCulture) + "-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(dir);
             return dir;
         }

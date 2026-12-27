@@ -730,7 +730,8 @@ namespace NexaCoder.Tests
             Assert.True(VerificationState.IsBuildInput(@"C:\r\Directory.Build.props"));
             Assert.True(VerificationState.IsBuildInput(@"C:\r\global.json"));
             Assert.False(VerificationState.IsBuildInput(@"C:\r\README.md"));
-            Assert.False(VerificationState.IsBuildInput(@"C:\r\appsettings.json"));
+            Assert.True(VerificationState.IsBuildInput(@"C:\r\appsettings.json"));
+            Assert.True(VerificationState.IsBuildInput(@"C:\r\.github\workflows\ci.yml"));
         }
     }
 }

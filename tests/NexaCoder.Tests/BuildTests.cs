@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -126,6 +126,42 @@ Actual:   (No exception was thrown)</Message>
 </TestRun>";
 
         [Fact]
+        public void Passing_rows_keep_full_identity_and_do_not_prove_sibling_cases()
+        {
+            var red = TrxReader.Parse(@"<TestRun><TestDefinitions><UnitTest id=""1"" storage=""A/net48/Tests.dll""><TestMethod className=""Shop.Ui.Checks"" name=""CheckIssue"" /></UnitTest></TestDefinitions>
+                <Results><UnitTestResult testId=""1"" testName=""CheckIssue(1)"" outcome=""Failed"" /></Results></TestRun>");
+            var expected = Assert.Single(red.Failures);
+            Assert.Equal("Shop.Ui.Checks.CheckIssue", expected.MethodName);
+            TestRunSummary Green(string name, string storage, string row, string outcome = "Passed") => TrxReader.Parse(
+                $@"<TestRun><TestDefinitions><UnitTest id=""2"" storage=""{storage}""><TestMethod className=""{name}"" name=""CheckIssue"" /></UnitTest></TestDefinitions>
+                <Results><UnitTestResult testId=""2"" testName=""CheckIssue({row})"" outcome=""{outcome}"" /></Results></TestRun>");
+            Assert.True(Green("Shop.Ui.Checks", "A/net48/Tests.dll", "1").ProvesPassed(expected));
+            Assert.False(Green("Shop.Core.Checks", "A/net48/Tests.dll", "1").ProvesPassed(expected));
+            Assert.False(Green("Shop.Ui.Checks", "A/net8.0/Tests.dll", "1").ProvesPassed(expected));
+            Assert.False(Green("Shop.Ui.Checks", "A/net48/Tests.dll", "2").ProvesPassed(expected));
+            Assert.False(Green("Shop.Ui.Checks", "A/net48/Tests.dll", "1", "NotExecuted").ProvesPassed(expected));
+            Assert.False(Green("Shop.Ui.Checks", "A/net48/Tests.dll", "1", "Failed").ProvesPassed(expected));
+        }
+
+        [Fact]
+        public void Filtered_pass_is_not_default_suite_verification()
+        {
+            using var repo = new TempRepo();
+            var context = repo.Context();
+            context.Backups.Save(repo.Path_("A.cs"));
+            repo.Write("A.cs", "class A {}");
+            context.Backups.Written(repo.Path_("A.cs"));
+            var job = new CheckJob { IsTest = true, IsDefaultTarget = true, Filter = "FullyQualifiedName=A.Test" };
+            var report = new CheckReport(CheckOutcome.Passed, "") { Tests = new TestRunSummary { Total = 1, Passed = 1 } };
+            context.Verification.Record(job, report, context.Backups.Version);
+            Assert.Null(context.Verification.Verified(context.Backups));
+            Assert.True(context.Verification.NeedsCheck(true, context.Backups));
+            job.Filter = null;
+            context.Verification.Record(job, report, context.Backups.Version);
+            Assert.Equal("test", context.Verification.Verified(context.Backups));
+        }
+
+        [Fact]
         public void Counts_results_and_keeps_failure_details()
         {
             var summary = TrxReader.Parse(SampleTrx);
@@ -245,6 +281,7 @@ Actual:   (No exception was thrown)</Message>
             Assert.True(sdk.IsSdkStyle);
             Assert.True(sdk.IsTestProject);
             Assert.Equal(repo.Path_("tests/Api.Tests/bin/Debug/net48/Api.Tests.dll"), sdk.OutputAssembly("Debug"));
+            Assert.Equal(new[] { repo.Path_("tests/Api.Tests/bin/Debug/net48/Api.Tests.dll"), repo.Path_("tests/Api.Tests/bin/Debug/net8.0/Api.Tests.dll") }, sdk.OutputAssemblies("Debug"));
 
             repo.Write("tests/Old.Tests/packages.config", "<?xml version=\"1.0\"?><packages><package id=\"MSTest.TestFramework\" version=\"2.2.10\" /></packages>");
             Assert.True(ProjectFile.Inspect(repo.Write("tests/Old.Tests/Old.Tests.csproj", "<Project ToolsVersion=\"15.0\" xmlns=\"http://schemas.microsoft.com/developer/msbuild/2003\" />")).IsTestProject);

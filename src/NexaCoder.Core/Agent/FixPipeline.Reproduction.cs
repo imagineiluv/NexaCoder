@@ -42,6 +42,9 @@ namespace NexaCoder.Core.Agent
 
             /// <summary>The test that fails because of the bug; null while there is none.</summary>
             NewTest? _test;
+            TestCaseResult? _reproducerCase;
+            string? _reproducerFileHash;
+            bool _reproducerPassed;
             string _testPath = "";
 
             async Task ReproduceAsync(CancellationToken cancellationToken)
@@ -118,16 +121,25 @@ namespace NexaCoder.Core.Agent
             /// <summary>Runs the new test. Null when it fails as it should, or else why it does not show the bug; empty when it cannot run here.</summary>
             async Task<(string? Doubt, CheckReport? Report)> DoubtAsync(TestClass target, NewTest test)
             {
-                var report = await CheckAsync("test", "FullyQualifiedName~" + test.Name);
+                _reproducerCase = null;
+                var path = Context.ResolvePath(target.Path);
+                var before = BackupStore.Hash(path);
+                var report = await CheckAsync("test", "FullyQualifiedName=" + test.Name);
+                if (before is null || before == BackupStore.Unreadable || before != BackupStore.Hash(path)) return ("", report);
                 if (report is null || report.Outcome == CheckOutcome.Unavailable || report.OnlySetupErrors) return ("", report);
-                if (report.Outcome == CheckOutcome.Passed) return (report.Tests is { Total: 0 } ? "" : "It passes although the bug is there, so it does not show it.", report);
+                if (report.Outcome == CheckOutcome.Passed)
+                    return (report.Tests?.Cases.Any(c => Is(test, c.MethodName) && c.IsPassed) == true
+                        ? "It passes although the bug is there, so it does not show it." : "", report);
                 if (report.Tests is not { Failures: { Count: > 0 } failures })
                 {
                     NoteTypes(report);
                     return ("It does not build:\n" + Clip(report.Text, MaxEvidenceChars), report);
                 }
 
-                if (failures.FirstOrDefault(f => Is(test, f.Name)) is not { } failure) return ("", report);
+                var exact = failures.Where(f => Is(test, f.MethodName)).ToList();
+                if (exact.Count != 1 || string.IsNullOrWhiteSpace(exact[0].Source)) return ("", report);
+                var failure = exact[0];
+                if (report.Tests.Cases.Count(c => c.SameCase(failure)) != 1) return ("", report);
                 bool asserted = Asserted.IsMatch(failure.Message ?? "");
                 if (asserted && NotReached(target, test, failure) is { } early)
                 {
@@ -135,7 +147,10 @@ namespace NexaCoder.Core.Agent
                             "Set it up so that this assertion holds, with other values where it needs them. If that assertion does show the bug, end the test with it.\n" + Clip(report.Text, MaxEvidenceChars), report);
                 }
 
-                return (asserted || AboutErrors.IsMatch(_request) ? null : "It stops with an error before it gets to what the request is about:\n" + Clip(report.Text, MaxEvidenceChars), report);
+                if (!asserted && !AboutErrors.IsMatch(_request)) return ("It stops with an error before it gets to what the request is about:\n" + Clip(report.Text, MaxEvidenceChars), report);
+                _reproducerCase = failure;
+                _reproducerFileHash = before;
+                return (null, report);
             }
 
             (string Failed, string Next)? NotReached(TestClass target, NewTest test, TestCaseResult failure)
@@ -155,10 +170,10 @@ namespace NexaCoder.Core.Agent
                 return sb.ToString();
             }
 
-            bool ShowsBug(string failed) => _test is not null && Is(_test, failed);
+            bool ShowsBug(string failed) => _test is not null && (_reproducerCase?.Name == failed || Is(_test, failed));
 
-            /// <summary>Test runners name a test with its class, or alone; with parameters after it.</summary>
-            static bool Is(NewTest test, string name) => ShortName(name.Split('(')[0].Trim()) == ShortName(test.Name);
+            /// <summary>Short names are ambiguous across classes and projects; use the full method name.</summary>
+            static bool Is(NewTest test, string name) => string.Equals(name.Split('(')[0].Trim(), test.Name, StringComparison.Ordinal);
 
             static string ShortName(string name) => name.Substring(name.LastIndexOf('.') + 1);
         }

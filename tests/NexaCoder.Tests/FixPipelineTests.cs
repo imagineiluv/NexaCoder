@@ -52,11 +52,26 @@ namespace NexaCoder.Tests
                 Filters.Add(args.GetString("filter"));
                 var problem = _problem(_repo, args.GetString("filter"));
                 var report = new CheckReport(problem is null ? CheckOutcome.Passed : problem == "none" ? CheckOutcome.Unavailable : CheckOutcome.Failed, problem ?? Name + " passed");
-                if (Name == "test" && problem is not null)
+                if (Name == "test")
                 {
                     report.Tests = new TestRunSummary();
                     int line = _repo.Read("tests/OrderServiceTests.cs").Split('\n').ToList().FindIndex(l => l.Contains("// fails here")) is >= 0 and var at ? at + 1 : 5;
-                    foreach (var name in problem.Split(' ')) report.Tests.Failures.Add(new TestCaseResult(name, "Failed", "Assert.Equal() Failure", $"   at X.Y() in {_repo.Path_("tests/OrderServiceTests.cs")}:line {line}", null));
+                    if (problem is not null)
+                    {
+                        foreach (var name in problem.Split(' '))
+                        {
+                            var row = new TestCaseResult(name, "Failed", "Assert.Equal() Failure", $"   at X.Y() in {_repo.Path_("tests/OrderServiceTests.cs")}:line {line}", null) { Source = "tests/OrderTests.dll" };
+                            report.Tests.Cases.Add(row);
+                            report.Tests.Failures.Add(row);
+                            report.Tests.Total++;
+                            report.Tests.Failed++;
+                        }
+                    }
+                    else if (args.GetString("filter") is { Length: > 0 } f && f.StartsWith("FullyQualifiedName=", StringComparison.Ordinal))
+                    {
+                        report.Tests.Cases.Add(new TestCaseResult(f.Substring("FullyQualifiedName=".Length), "Passed", null, null, null) { Source = "tests/OrderTests.dll" });
+                        report.Tests.Total = report.Tests.Passed = 1;
+                    }
                 }
 
                 context.Verification.Record(new CheckJob { IsTest = Name == "test", Display = "fake" }, report, context.Backups.Version);
@@ -135,7 +150,7 @@ namespace NexaCoder.Tests
             Assert.Equal("read edit build test", s.Tools);
             Assert.Equal(Request, s.History[0].Content);
             Assert.Equal("첫 줄을 건너뛰었습니다.", s.History[3].Content);
-            Assert.Contains("[note] The change is made. The build and the tests passed. But no test shows the bug, and they passed with it too", s.Asked(2));
+            Assert.Contains("[note] The change is made. The build and the selected related tests passed. But no test shows the bug, and they passed with it too", s.Asked(2));
             Assert.Equal(new string?[] { "related" }, s.Test.Filters);
 
             // Gemini refuses calls it did not make when they come after the last user message.
@@ -350,8 +365,8 @@ namespace NexaCoder.Tests
             Assert.Contains("int i = 0;", s.Repo.Read("src/OrderService.cs"));
             Assert.Equal(Tests.Replace("New());\n        }\n", "New());\n        }\n\n        [Fact]\n        public void The_first_line_counts()\n        {\n            Assert.Equal(3, New().Total(new[] { 1, 2 }));\n        }\n"), s.Repo.Read(TestFile));
 
-            Assert.Equal("read read edit test edit build test", s.Tools);
-            Assert.Equal(new[] { "FullyQualifiedName~Shop.Tests.OrderServiceTests.The_first_line_counts", "related" }, s.Test.Filters);
+            Assert.Equal("read read edit test edit build test test", s.Tools);
+            Assert.Equal(new[] { "FullyQualifiedName=Shop.Tests.OrderServiceTests.The_first_line_counts", "FullyQualifiedName=Shop.Tests.OrderServiceTests.The_first_line_counts", "related" }, s.Test.Filters);
             Assert.Contains("The new test Shop.Tests.OrderServiceTests.The_first_line_counts failed before the change and passes now. If the request asks for nothing else", s.Asked(3));
             Assert.Equal((1, 1), (s.Stats[AgentStats.PipelineReproduced], s.Stats[AgentStats.PipelineFinished]));
         }
@@ -368,7 +383,7 @@ namespace NexaCoder.Tests
             Assert.Contains("The_first_line_counts", s.Repo.Read(TestFile));
 
             // That it fails without the change too is what it is for: no run to find that out.
-            Assert.Equal(3, s.Test.Filters.Count);
+            Assert.Equal(4, s.Test.Filters.Count);
         }
 
         [Fact]
@@ -381,7 +396,7 @@ namespace NexaCoder.Tests
                 Assert.Contains("What is wrong with it:\nIt passes although the bug is there", s.Asked(2));
                 Assert.DoesNotContain("Something_else", s.Repo.Read(TestFile));
                 Assert.Contains("The_first_line_counts", s.Repo.Read(TestFile));
-                Assert.Equal("read read edit test edit build test", s.Tools);
+                Assert.Equal("read read edit test edit build test test", s.Tools);
             }
 
             using (var s = WithTests(Files("src/OrderService.cs").ThenAnswer(passing).ThenAnswer("I would call Total.").ThenAnswer(Right).ThenAnswer("Done.")))

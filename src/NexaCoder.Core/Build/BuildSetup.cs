@@ -31,6 +31,7 @@ namespace NexaCoder.Core.Build
         public bool IsTestProject { get; private set; }
         public string AssemblyName { get; private set; } = "";
         public string? TargetFramework { get; private set; }
+        public IReadOnlyList<string> TargetFrameworks { get; private set; } = Array.Empty<string>();
 
         XDocument? _document;
 
@@ -58,8 +59,9 @@ namespace NexaCoder.Core.Build
                 || root.Elements().Any(e => e.Name.LocalName == "Import" && e.Attribute("Sdk") is not null);
 
             if (Prop("AssemblyName") is { Length: > 0 } name && name.IndexOf("$(", StringComparison.Ordinal) < 0) project.AssemblyName = name;
-            var tfm = Prop("TargetFramework") ?? Prop("TargetFrameworks")?.Split(';').FirstOrDefault(t => t.Trim().Length > 0)?.Trim();
-            project.TargetFramework = tfm is { Length: > 0 } ? tfm : null;
+            project.TargetFrameworks = (Prop("TargetFramework") ?? Prop("TargetFrameworks") ?? "").Split(';')
+                .Select(t => t.Trim()).Where(t => t.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            project.TargetFramework = project.TargetFrameworks.FirstOrDefault();
 
             var references = root.Descendants()
                 .Where(e => e.Name.LocalName is "PackageReference" or "Reference")
@@ -78,7 +80,13 @@ namespace NexaCoder.Core.Build
         /// Best guess at the built assembly for vstest.console: OutputPath for the configuration (old-style projects),
         /// or bin\&lt;configuration&gt;\&lt;target framework&gt;\ (SDK-style projects).
         /// </summary>
-        public string OutputAssembly(string configuration)
+        public string OutputAssembly(string configuration) => OutputAssembly(configuration, TargetFramework);
+
+        public IEnumerable<string> OutputAssemblies(string configuration) => TargetFrameworks.Count == 0
+            ? new[] { OutputAssembly(configuration) }
+            : TargetFrameworks.Select(tfm => OutputAssembly(configuration, tfm));
+
+        string OutputAssembly(string configuration, string? framework)
         {
             var dir = Path.GetDirectoryName(FullPath)!;
             string? outputPath = null;
@@ -104,7 +112,7 @@ namespace NexaCoder.Core.Build
             }
 
             var output = Path.Combine(dir, outputPath ?? Path.Combine("bin", configuration));
-            if (IsSdkStyle && TargetFramework is not null) output = Path.Combine(output, TargetFramework);
+            if (IsSdkStyle && framework is not null) output = Path.Combine(output, framework);
             return Path.GetFullPath(Path.Combine(output, AssemblyName + ".dll"));
         }
 

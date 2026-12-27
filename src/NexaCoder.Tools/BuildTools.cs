@@ -55,7 +55,7 @@ namespace NexaCoder.Tools
             }
 
             var report = await runner.RunAsync(job, changed, cancellationToken);
-            context.Verification.Record(job, report, version);
+            report = context.Verification.Record(job, report, version);
             return new ToolResult(report.Text + (job.Problem is null ? note : ""), report.Outcome != CheckOutcome.Passed);
         }
 
