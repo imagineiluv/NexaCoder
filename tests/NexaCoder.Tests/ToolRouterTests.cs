@@ -129,11 +129,11 @@ namespace NexaCoder.Tests
 
             Assert.Equal(AskTools, Sent(llm, 0));
             var sent = llm.Requests[0].Messages;
-            Assert.Equal("[note] Other tools, if you need them (call them by name): edit, replace_symbol, write, rename_symbol, build, test, changes, run_command.", sent[1].Content);
+            Assert.Equal("[note] Other tools, if you need them (call them by name): edit, replace_symbol, write, rename_symbol, move_symbol, build, test, changes, run_command.", sent[1].Content);
             Assert.Equal("어디서 등급이 바뀌나요?", sent[2].Content);
             Assert.Equal("a\n", repo.Read("a.txt"));
             Assert.Equal(AskTools + " edit replace_symbol write rename_symbol move_symbol", Sent(llm, 1));
-            Assert.EndsWith("[note] You can now also use: edit, replace_symbol, write, rename_symbol.", llm.Requests[1].Messages.Last().Content);
+            Assert.EndsWith("[note] You can now also use: edit, replace_symbol, write, rename_symbol, move_symbol.", llm.Requests[1].Messages.Last().Content);
             Assert.Equal(AllTools, Sent(llm, 2));
             Assert.Equal(2, context.Stats[AgentStats.RouterWidened]);
 
