@@ -38,7 +38,8 @@ namespace NexaCoder.Tools.Editing
                 incomplete = evidence.Incomplete;
             }
 
-            if (FailingLine(context, fullPath, old) is { } failing) return ToolResult.Error(why + ". Nothing was changed. " + failing);
+            if (FailingLine(context, fullPath, old) is { } failing) return ToolResult.Error(why + ". Nothing was changed. " + failing +
+                (incomplete is null ? "" : "\n" + IncompleteMessage(incomplete)));
             if (incomplete is not null) return ToolResult.Error(why + ". Nothing was changed. " + IncompleteMessage(incomplete));
             return ToolResult.Error(why + ". Nothing was changed. If something is still wrong, its cause is in other code: " +
                                     "look at what calls this and what reacts to it (find_references, grep), not at the same lines again.");
@@ -96,8 +97,13 @@ namespace NexaCoder.Tools.Editing
             {
                 var text = MissingUsings.InsertAll(updated, given);
                 if (newErrors.Count == 0 && AddsUsings(context, fullPath, semantic)) (text, _) = await semantic!.AddUsingsAsync(context.Root, context.Walker, fullPath, original.Text, text, cancellationToken);
-                bool breaks = newErrors.Count > 0 || ChecksCompile(context, fullPath, semantic) && await semantic!.RunAsync(context.Root, context.Walker, fullPath, original.Text, cancellationToken, text) is not null;
-                previews.Add(new ChangePreview(fullPath, original.Text, updated, breaks));
+                var evidence = newErrors.Count == 0 && ChecksCompile(context, fullPath, semantic)
+                    ? await semantic!.AnalyzeAsync(context.Root, context.Walker, fullPath, original.Text, cancellationToken, text) : null;
+                bool breaks = newErrors.Count > 0 || evidence?.Errors is not null;
+                previews.Add(new ChangePreview(fullPath, original.Text, text, breaks)
+                {
+                    VerificationIncomplete = evidence?.Incomplete is not null,
+                });
                 return ToolResult.Ok("");
             }
 

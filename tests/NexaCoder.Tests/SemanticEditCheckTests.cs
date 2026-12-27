@@ -330,6 +330,31 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public async Task Incomplete_preview_does_not_trigger_repeated_model_votes_or_claim_it_compiles()
+        {
+            var project = PortableProject.Replace("</Project>", "<ItemGroup><Reference Include=\"Gone\"><HintPath>lib/Gone.dll</HintPath></Reference></ItemGroup></Project>");
+            var (repo, context) = await OpenAsync(project: project);
+            using (repo)
+            {
+                context.Config.Agent.EditVotes = 3;
+                context.Config.Agent.AutoUsing = false;
+                var tools = new ToolRegistry().Add(new EditTool(new SemanticEditCheck(new SemanticWorkspace())));
+                var vote = EditVote.For("Fix the bug in total price", context.Config, tools, context);
+                Assert.NotNull(vote);
+                var first = new NexaCoder.Core.Llm.ChatResponse { ToolCalls = new[] { new NexaCoder.Core.Llm.ToolCall("id", "edit",
+                    "{\"path\":\"Shop/User.cs\",\"old_string\":\"return 0;\",\"new_string\":\"return order.TotalPrice;\"}") } };
+                int extra = 0;
+                var result = await vote!.ChooseAsync(first, () => { extra++; return Task.FromResult(first); }, false,
+                    NullAgentObserver.Instance, System.Threading.CancellationToken.None);
+                Assert.Same(first, result);
+                Assert.Equal(0, extra);
+                Assert.Null(vote.Undecided);
+                Assert.Equal(User, repo.Read("Shop/User.cs"));
+                Assert.Equal(0, context.Backups.Count);
+            }
+        }
+
+        [Fact]
         public async Task Multi_target_project_is_explicitly_incomplete_when_only_one_target_is_evaluated()
         {
             var project = PortableProject.Replace("<TargetFramework>net8.0</TargetFramework>", "<TargetFrameworks>net8.0;net7.0</TargetFrameworks>");

@@ -155,7 +155,11 @@ namespace NexaCoder.Core.Tools
 
     /// <param name="Before">Empty for a new file.</param>
     /// <param name="Breaks">The code would not compile any more.</param>
-    public sealed record ChangePreview(string Path, string Before, string After, bool Breaks = false);
+    public sealed record ChangePreview(string Path, string Before, string After, bool Breaks = false)
+    {
+        /// <summary>Project/semantic evidence is unavailable; this is not a verified nonbreaking preview.</summary>
+        public bool VerificationIncomplete { get; init; }
+    }
 
     /// <summary>Everything a tool needs: repository root, limits, permissions and file state.</summary>
     public sealed class ToolContext
