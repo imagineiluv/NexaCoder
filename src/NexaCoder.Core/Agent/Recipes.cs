@@ -32,7 +32,7 @@ namespace NexaCoder.Core.Agent
                 "2. Read the code around that line, and the declaration of the name it is about.\n" +
                 "3. Fix the cause. Do not delete code to silence an error.\n" +
                 "4. Build again and go on until there are no errors."),
-            (Bug, new Regex(@"버그|고쳐|고치|안\s*(?:돼|되|됨|나와)|잘못|틀리|틀려|깨져|깨지|죽어|죽는|크래시|실패하|\b(?:bugs?|fix(?:es|ed)?|broken|crash\w*|wrong(?:ly)?|fails?|failing)\b", Options),
+            (Bug, new Regex(@"버그|고쳐|고치|안\s*(?:돼|되|됨|나와)|잘못|틀리|틀려|깨져|깨지|죽어|죽는|크래시|실패하|(?:오류|에러|오작동|오버플로(?:우)?|언더플로(?:우)?|교착(?:상태)?|데드락|타임\s*아웃|메모리\s*누수|널\s*참조)(?:[을를]|[이가]\s*발생하는\s*문제[을를]?)?\s*(?:수정|해결|복구)|\b(?:bugs?|fix(?:es|ed)?|broken|crash\w*|wrong(?:ly)?|fails?|failing)\b", Options),
                 "1. Find the code that does it, and read it with what calls it.\n" +
                 "2. Reproduce the bug before fixing it. If a test project exists, create and run the exact failing test; record its full identity and why it failed.\n" +
                 "3. Fix the cause with the smallest safe change; check nearby paths for the same mistake.\n" +
@@ -55,7 +55,7 @@ namespace NexaCoder.Core.Agent
             ("refactor", new Regex(@"리팩|정리해|분리|추출|나눠|옮겨|옮기|\b(?:refactor\w*|extract|split|clean\s?up|simplify|move)\b", Options),
                 "1. Call find_references for what you will move or change, and read those places.\n" +
                 "2. Record a baseline with relevant existing tests before the refactor; identify the behavior to preserve.\n" +
-                "3. Change one thing at a time and build after each. Preserve behavior and public contracts.\n" +
+                "3. For moving a top-level C# class to a new file, use move_symbol once if offered, after reading the source; do not manually create the destination or delete the source first. If refused, inspect why. For other refactors change one thing at a time. Build after each step; preserve behavior and public contracts.\n" +
                 "4. Run the same tests again. Related tests are not the full suite; report the tested scope and any unverified behavior."),
             ("feature", new Regex(@"추가|구현|만들|넣어|\b(?:add|implement|create|support|introduce)\b", Options),
                 "1. Find the most similar thing that exists, and read it: the new code follows its structure, names and place.\n" +

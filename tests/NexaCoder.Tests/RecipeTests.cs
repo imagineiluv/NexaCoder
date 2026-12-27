@@ -62,6 +62,29 @@ namespace NexaCoder.Tests
             Assert.Null(recipes.For("버그 고쳐줘", config));
         }
 
+        [Theory]
+        [InlineData("Stats.Median 계산의 정수 오버플로를 수정하세요.")]
+        [InlineData("SensorCache.Apply가 늦게 도착한 이전 이벤트로 최신 값을 덮어쓰는 오류를 수정하세요.")]
+        [InlineData("통신 타임아웃을 수정해 주세요.")]
+        public void Korean_explicit_symptom_repair_uses_bug_recipe(string request)
+        {
+            Assert.Equal(Recipes.Bug, Recipes.KindOf(request));
+            Assert.True(FixPipeline.Fits(request));
+        }
+
+        [Theory]
+        [InlineData("설정값을 수정해 주세요.")]
+        [InlineData("오류 메시지 문구를 수정해 주세요.")]
+        [InlineData("오류 원인을 설명해 주세요. 코드를 수정하지 마세요.")]
+        [InlineData("센서 캐시 기능을 추가해 주세요.")]
+        [InlineData("변수 이름을 변경해 주세요.")]
+        [InlineData("클래스를 다른 파일로 분리해 주세요.")]
+        public void Regular_changes_and_read_only_requests_do_not_enter_bug_pipeline(string request)
+        {
+            Assert.NotEqual(Recipes.Bug, Recipes.KindOf(request));
+            Assert.False(FixPipeline.Fits(request));
+        }
+
         [Fact]
         public void Bug_recipe_requires_the_same_regression_and_does_not_claim_unrun_tests_passed()
         {
@@ -92,6 +115,7 @@ namespace NexaCoder.Tests
             var note = new Recipes().For("refactor OrderService", config)!;
             Assert.Contains("baseline", note);
             Assert.Contains("same tests", note);
+            Assert.Contains("move_symbol", note);
             Assert.Contains("not the full suite", note);
         }
 
