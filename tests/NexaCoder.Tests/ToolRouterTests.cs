@@ -22,7 +22,7 @@ namespace NexaCoder.Tests
         {
             var tools = StandardTools.Create().Add(new TodoWriteTool(new AgentSession()));
             Assert.Equal(
-                "read glob grep outline find_symbol todo_write find_references compare_projects edit replace_symbol write rename_symbol build test changes run_command",
+                "read glob grep outline find_symbol todo_write find_references compare_projects edit replace_symbol write rename_symbol move_symbol build test changes run_command",
                 string.Join(" ", tools.Definitions(AgentMode.Build).Select(t => t.Name)));
             Assert.All(tools.All, t => Assert.NotEqual(ToolGroups.Other, ToolGroups.Of(t)));
         }
@@ -111,7 +111,7 @@ namespace NexaCoder.Tests
         static string Sent(ScriptedLlm llm, int request) => string.Join(" ", llm.Requests[request].Tools.Select(t => t.Name));
 
         const string AskTools = "read glob grep outline find_symbol find_references compare_projects";
-        const string AllTools = AskTools + " edit replace_symbol write rename_symbol build test changes run_command";
+        const string AllTools = AskTools + " edit replace_symbol write rename_symbol move_symbol build test changes run_command";
 
         [Fact]
         public async Task A_hidden_tool_runs_when_called_and_brings_its_group_then_everything()
@@ -132,7 +132,7 @@ namespace NexaCoder.Tests
             Assert.Equal("[note] Other tools, if you need them (call them by name): edit, replace_symbol, write, rename_symbol, build, test, changes, run_command.", sent[1].Content);
             Assert.Equal("어디서 등급이 바뀌나요?", sent[2].Content);
             Assert.Equal("a\n", repo.Read("a.txt"));
-            Assert.Equal(AskTools + " edit replace_symbol write rename_symbol", Sent(llm, 1));
+            Assert.Equal(AskTools + " edit replace_symbol write rename_symbol move_symbol", Sent(llm, 1));
             Assert.EndsWith("[note] You can now also use: edit, replace_symbol, write, rename_symbol.", llm.Requests[1].Messages.Last().Content);
             Assert.Equal(AllTools, Sent(llm, 2));
             Assert.Equal(2, context.Stats[AgentStats.RouterWidened]);
