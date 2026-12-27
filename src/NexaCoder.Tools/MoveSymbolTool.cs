@@ -101,9 +101,8 @@ namespace NexaCoder.Tools
                 bool sdk = xml.Attribute("Sdk") is not null;
                 string? updatedProject = null;
                 // Imports and Directory.Build files can alter inclusion in ways a simple XML edit cannot establish.
-                for (var dir = Path.GetDirectoryName(project); dir is not null && PathUtil.IsUnder(context.Root, dir); dir = Path.GetDirectoryName(dir))
-                    if (File.Exists(Path.Combine(dir, "Directory.Build.props")) || File.Exists(Path.Combine(dir, "Directory.Build.targets")))
-                        return Refuse("Custom Directory.Build rules are unsupported.");
+                if (HasDirectoryBuildRules(project))
+                    return Refuse("Custom Directory.Build rules are unsupported.");
                 if (xml.Descendants().Any(e => e.Name.LocalName == "Import" && e.Attribute("Project")?.Value is not
                     ("$(MSBuildExtensionsPath)\\$(MSBuildToolsVersion)\\Microsoft.Common.props" or "$(MSBuildToolsPath)\\Microsoft.CSharp.targets")))
                     return Refuse("Custom project imports are unsupported.");
@@ -148,6 +147,26 @@ namespace NexaCoder.Tools
             {
                 return Refuse(ex.Message);
             }
+        }
+
+        // MSBuild searches above the project all the way to the volume root, not just the agent root.
+        // Inspect only the two exact path entries, never their contents. GetAttributes throws on access errors;
+        // only a missing file is treated as absent, so an uninspectable ancestor fails closed.
+        static bool HasDirectoryBuildRules(string project)
+        {
+            for (var dir = Path.GetDirectoryName(project); dir is not null; dir = Path.GetDirectoryName(dir))
+            {
+                foreach (var name in new[] { "Directory.Build.props", "Directory.Build.targets" })
+                {
+                    try
+                    {
+                        File.GetAttributes(Path.Combine(dir, name));
+                        return true;
+                    }
+                    catch (FileNotFoundException) { }
+                }
+            }
+            return false;
         }
 
         sealed class Change
