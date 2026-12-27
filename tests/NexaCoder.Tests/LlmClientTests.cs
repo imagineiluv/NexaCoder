@@ -26,6 +26,97 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public async Task Stream_eof_without_generation_or_terminal_is_retryable()
+        {
+            const string body = ": keep-alive\n\ndata: {\"choices\":[{\"delta\":{\"role\":\"assistant\"},\"finish_reason\":null}]}\n\n";
+            using var client = new OpenAiChatClient(new LlmOptions(), new FakeHttpHandler(body));
+            var recorder = new Recorder();
+
+            var error = await Assert.ThrowsAsync<LlmException>(() => client.CompleteAsync(new ChatRequest(), recorder, CancellationToken.None));
+
+            Assert.True(error.IsTransient);
+            Assert.Empty(recorder.Text);
+            Assert.Empty(recorder.Reasoning);
+        }
+
+        [Fact]
+        public async Task Partial_visible_text_without_terminal_is_not_success_or_retryable()
+        {
+            const string body = "data: {\"choices\":[{\"delta\":{\"content\":\"Partial answer\"}}]}\n\n";
+            var handler = new SequenceHttpHandler(body, Sse("{\"choices\":[{\"delta\":{\"content\":\"replacement\"}}]}"));
+            using var client = new OpenAiChatClient(new LlmOptions(), handler);
+            var recorder = new Recorder();
+
+            var error = await Assert.ThrowsAsync<LlmException>(() => client.CompleteAsync(new ChatRequest(), recorder, CancellationToken.None));
+
+            Assert.False(error.IsTransient);
+            Assert.Equal("Partial answer", recorder.Text);
+            Assert.Single(handler.RequestBodies);
+            Assert.Contains("incomplete", error.Message, StringComparison.OrdinalIgnoreCase);
+        }
+
+        [Fact]
+        public async Task Incomplete_native_tool_call_is_never_returned_to_the_executor()
+        {
+            const string body = "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\"}}]}}]}\n\n";
+            using var client = new OpenAiChatClient(new LlmOptions(), new FakeHttpHandler(body));
+
+            var error = await Assert.ThrowsAsync<LlmException>(() => client.CompleteAsync(new ChatRequest { Tools = new[] { ReadTool } }, null, CancellationToken.None));
+
+            Assert.False(error.IsTransient);
+            Assert.Contains("incomplete", error.Message, StringComparison.OrdinalIgnoreCase);
+        }
+
+        [Fact]
+        public async Task Error_after_reasoning_was_emitted_is_not_retryable()
+        {
+            const string first = "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"Some reasoning\"}}]}\n\n";
+            const string errorEvent = "data: {\"error\":{\"message\":\"upstream failed\"}}\n\n";
+            using var client = new OpenAiChatClient(new LlmOptions(), new FakeHttpHandler(first + errorEvent));
+            var recorder = new Recorder();
+
+            var error = await Assert.ThrowsAsync<LlmException>(() => client.CompleteAsync(new ChatRequest(), recorder, CancellationToken.None));
+
+            Assert.False(error.IsTransient);
+            Assert.Equal("Some reasoning", recorder.Reasoning);
+        }
+
+        [Fact]
+        public async Task A_finish_reason_is_a_valid_terminal_even_without_done()
+        {
+            const string body = "data: {\"choices\":[{\"delta\":{\"content\":\"Complete answer\"}}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n";
+            using var client = new OpenAiChatClient(new LlmOptions(), new FakeHttpHandler(body));
+
+            var response = await client.CompleteAsync(new ChatRequest(), null, CancellationToken.None);
+
+            Assert.Equal("Complete answer", response.Content);
+            Assert.Equal("stop", response.FinishReason);
+        }
+
+        [Fact]
+        public async Task Gateway_error_without_generation_remains_retryable()
+        {
+            using var client = new OpenAiChatClient(new LlmOptions(), new FakeHttpHandler(
+                "{\"error\":{\"message\":\"upstream unavailable\"}}", "application/json", System.Net.HttpStatusCode.BadGateway));
+
+            var error = await Assert.ThrowsAsync<LlmException>(() => client.CompleteAsync(new ChatRequest(), null, CancellationToken.None));
+
+            Assert.True(error.IsTransient);
+            Assert.Equal(502, error.StatusCode);
+        }
+
+        [Fact]
+        public async Task Corrupt_json_event_cannot_hide_a_truncated_call_behind_done()
+        {
+            const string body = "data: {\"choices\":[{\"delta\":{\"content\":\"Partial answer\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\n\ndata: [DONE]\n\n";
+            using var client = new OpenAiChatClient(new LlmOptions(), new FakeHttpHandler(body));
+
+            var error = await Assert.ThrowsAsync<LlmException>(() => client.CompleteAsync(new ChatRequest(), null, CancellationToken.None));
+
+            Assert.False(error.IsTransient);
+        }
+
+        [Fact]
         public async Task Streams_text_and_accumulates_tool_call_deltas_by_index()
         {
             var body = Sse(

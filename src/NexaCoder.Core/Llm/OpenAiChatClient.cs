@@ -74,17 +74,17 @@ namespace NexaCoder.Core.Llm
                     {
                         return await StreamCompletionAsync(request, observer, cancellationToken);
                     }
-                    catch (LlmException ex) when (!RefusesImages(request, ex) && LeaveOutRefusedField(request, ex))
+                    catch (LlmException ex) when (ex.RetrySafe && !RefusesImages(request, ex) && LeaveOutRefusedField(request, ex))
                     {
                         // Once more without the field; each can be left out only once, so this ends.
                     }
                 }
             }
-            catch (LlmException ex) when (HarmonyErrorPattern.IsMatch(ex.Message))
+            catch (LlmException ex) when (ex.RetrySafe && HarmonyErrorPattern.IsMatch(ex.Message))
             {
                 throw HarmonyFailure(ex);
             }
-            catch (LlmException ex) when (RefusesImages(request, ex))
+            catch (LlmException ex) when (ex.RetrySafe && RefusesImages(request, ex))
             {
                 throw new LlmException(
                     ex.Message + $" (the conversation has a picture in it. If {_options.Model} cannot see pictures, set llm.vision to false: they are then left out. " +
@@ -223,6 +223,13 @@ namespace NexaCoder.Core.Llm
             var idleSpan = TimeSpan.FromSeconds(Math.Max(5, _options.IdleTimeoutSeconds));
             using var idle = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             idle.CancelAfter(idleSpan);
+            ResponseAccumulator? acc = null;
+
+            LlmException StreamFailure(string message, int? status = null, Exception? inner = null) =>
+                acc?.HasGeneration == true
+                    ? new LlmException(message + " Partial generation discarded; cannot safely replay the request.", status, inner, retrySafe: false)
+                    : new LlmException(message, status, inner);
+
             try
             {
                 using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, idle.Token);
@@ -237,7 +244,7 @@ namespace NexaCoder.Core.Llm
                         throw new LlmException($"HTTP {(int)resp.StatusCode}: {ExtractError(error)}", (int)resp.StatusCode);
                     }
 
-                    var acc = new ResponseAccumulator(observer, body);
+                    acc = new ResponseAccumulator(observer, body);
                     using var stream = await resp.Content.ReadAsStreamAsync();
                     if (resp.Content.Headers.ContentType?.MediaType == "application/json")
                     {
@@ -255,6 +262,7 @@ namespace NexaCoder.Core.Llm
                         if (acc.Stopped) idle.Cancel();
                     }
 
+                    cancellationToken.ThrowIfCancellationRequested();
                     bool thinkingOff = body["chat_template_kwargs"]?["enable_thinking"] is JsonValue on && on.TryGetValue<bool>(out var thinks) && !thinks;
                     return acc.Build(request.Tools.Count == 0 ? Array.Empty<string>() : request.KnownToolNames ?? request.Tools.Select(t => t.Name).ToList(), thinkingOff);
                 }
@@ -266,15 +274,21 @@ namespace NexaCoder.Core.Llm
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
-                throw new LlmException($"The LLM server sent nothing for {idleSpan.TotalSeconds:0}s (llm.idleTimeoutSeconds).");
+                throw StreamFailure($"The LLM server sent nothing for {idleSpan.TotalSeconds:0}s (llm.idleTimeoutSeconds).");
             }
             catch (HttpRequestException ex)
             {
-                throw new LlmException($"Cannot reach the LLM server at {_options.BaseUrl}: {ex.Message}", null, ex);
+                cancellationToken.ThrowIfCancellationRequested();
+                throw StreamFailure($"Cannot reach the LLM server at {_options.BaseUrl}: {ex.Message}", null, ex);
             }
             catch (IOException ex) when (!cancellationToken.IsCancellationRequested)
             {
-                throw new LlmException($"Connection to the LLM server was interrupted: {ex.Message}", null, ex);
+                throw StreamFailure($"Connection to the LLM server was interrupted: {ex.Message}", null, ex);
+            }
+            catch (LlmException ex) when (acc?.HasGeneration == true && ex.RetrySafe)
+            {
+                // Never replay a generation after the observer may have received deltas or a partial tool call exists.
+                throw StreamFailure(ex.Message, ex.StatusCode, ex);
             }
         }
 
@@ -284,7 +298,13 @@ namespace NexaCoder.Core.Llm
             while (true)
             {
                 var line = await reader.ReadLineAsync();
-                if (line is null) return;
+                if (line is null)
+                {
+                    // Some compatible servers omit [DONE] but send a final finish_reason. An unmarked EOF is not a completion.
+                    if (!acc.HasFinishReason) throw new LlmException("The LLM event stream ended with an incomplete response (no [DONE] or finish_reason).");
+                    return;
+                }
+
                 idle.CancelAfter(idleSpan);
                 if (line.Length == 0 || line[0] == ':') continue;
                 acc.AddRaw(line);
@@ -293,7 +313,7 @@ namespace NexaCoder.Core.Llm
                 {
                     var payload = line.Substring(5).Trim();
                     if (payload == "[DONE]") return;
-                    if (payload.Length > 0) Dispatch(payload, acc);
+                    if (payload.Length > 0) Dispatch(payload, acc, allowNoise: true);
                     if (acc.StopRepetition()) return;
                     continue;
                 }
@@ -303,19 +323,25 @@ namespace NexaCoder.Core.Llm
             }
         }
 
-        static void Dispatch(string json, ResponseAccumulator acc)
+        static void Dispatch(string json, ResponseAccumulator acc, bool allowNoise = false)
         {
-            JsonNode? node;
+            JsonNode? parsed;
             try
             {
-                node = JsonNode.Parse(json);
+                parsed = JsonNode.Parse(json);
             }
-            catch (JsonException)
+            catch (JsonException ex)
             {
-                return; // tolerate keep-alive noise
+                // Compatible servers sometimes write non-JSON keep-alives. Never silently drop a corrupt JSON event.
+                if (allowNoise && !json.StartsWith("{", StringComparison.Ordinal) && !json.StartsWith("[", StringComparison.Ordinal)) return;
+                throw new LlmException("Invalid or incomplete JSON in the LLM response.", null, ex);
             }
 
-            if (node is null) return;
+            if (parsed is not JsonObject node)
+            {
+                if (allowNoise) return;
+                throw new LlmException("The LLM response is not a JSON object.");
+            }
             if (node["error"] is { } error)
             {
                 var message = error is JsonObject eo ? eo["message"]?.ToString() ?? eo.ToJsonString() : error.ToString();
@@ -697,6 +723,11 @@ namespace NexaCoder.Core.Llm
             /// <summary>The reply was ended here, not by the server.</summary>
             public bool Stopped { get; private set; }
 
+            /// <summary>Any generated content, reasoning, or tool fragment may have been observed; do not automatically replay.</summary>
+            public bool HasGeneration { get; private set; }
+
+            public bool HasFinishReason => !string.IsNullOrEmpty(_finishReason);
+
             /// <summary>Whether the reply only repeats itself by now; then it is cut after the first copy and ends here.</summary>
             public bool StopRepetition()
             {
@@ -727,15 +758,21 @@ namespace NexaCoder.Core.Llm
                 var reasoning = Str(delta["reasoning_content"]) ?? Str(delta["reasoning"]);
                 if (reasoning is { Length: > 0 })
                 {
+                    HasGeneration = true;
                     _reasoning.Append(reasoning);
                     _observer.OnReasoningDelta(reasoning);
                 }
 
                 var content = Str(delta["content"]);
-                if (content is { Length: > 0 }) Emit(_think.Push(content));
+                if (content is { Length: > 0 })
+                {
+                    HasGeneration = true;
+                    Emit(_think.Push(content));
+                }
 
                 if (delta["tool_calls"] is JsonArray toolCalls)
                 {
+                    if (toolCalls.Count > 0) HasGeneration = true;
                     for (int i = 0; i < toolCalls.Count; i++)
                     {
                         if (toolCalls[i] is JsonObject tc) AddToolCallDelta(tc, i);

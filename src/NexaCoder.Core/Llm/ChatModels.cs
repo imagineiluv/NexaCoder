@@ -177,17 +177,27 @@ namespace NexaCoder.Core.Llm
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
         public LlmException(string message, int? statusCode = null, Exception? inner = null)
-            : base(message, inner) => StatusCode = statusCode;
+            : this(message, statusCode, inner, retrySafe: true) { }
+
+        public LlmException(string message, int? statusCode, Exception? inner, bool retrySafe)
+            : base(message, inner)
+        {
+            StatusCode = statusCode;
+            RetrySafe = retrySafe;
+        }
 
         public int? StatusCode { get; }
 
-        /// <summary>Connection failures, timeouts, 5xx and 429 are worth retrying.</summary>
-        public bool IsTransient => StatusCode is null or >= 500 or 429;
+        /// <summary>False when generation already started: retrying the same request could duplicate partial output.</summary>
+        public bool RetrySafe { get; }
+
+        /// <summary>Connection failures, timeouts, 5xx and 429 are worth retrying only before generation.</summary>
+        public bool IsTransient => RetrySafe && (StatusCode is null or >= 500 or 429);
 
         /// <summary>No credit left, or not let in: the next request gets the same answer.</summary>
         public bool IsRefusal => StatusCode is 401 or 402 or 403;
 
-        public bool IsContextOverflow => StatusCode is 400 or 413 && OverflowPattern.IsMatch(Message);
+        public bool IsContextOverflow => RetrySafe && (StatusCode is 400 or 413) && OverflowPattern.IsMatch(Message);
     }
 
     public static class ToolCallIds
