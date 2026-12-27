@@ -1,0 +1,128 @@
+using System.IO;
+using System.Linq;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using NexaCoder.Core.Tools.Routing;
+using System.Threading.Tasks;
+using NexaCoder.Tools;
+using NexaCoder.Core.Permissions;
+using Xunit;
+
+namespace NexaCoder.Tests
+{
+    public class MoveSymbolTests
+    {
+        const string Source = "using System;\nnamespace Shop\n{\n    using System.Collections.Generic;\n    /// <summary>Line</summary>\n    public sealed class OrderLine { public List<int> Items = new List<int>(); }\n    public class Order { public OrderLine Line = new OrderLine(); }\n}\n";
+        const string Project = "<Project>\n  <ItemGroup>\n    <Compile Include=\"Order.cs\" />\n  </ItemGroup>\n</Project>\n";
+        static void Setup(TempRepo repo, string text = Source, string project = Project)
+        {
+            repo.Write("Order.cs", text);
+            repo.Write("Shop.csproj", project);
+        }
+
+        [Fact]
+        public async Task Moves_class_and_classic_project_item_in_one_call()
+        {
+            using var repo = new TempRepo();
+            Setup(repo);
+            var tool = StandardTools.Create().Find("move_symbol");
+            Assert.NotNull(tool);
+            var context = repo.Context();
+            var result = await tool!.Run(context, new { path = "Order.cs", symbol = "OrderLine", target_path = "OrderLine.cs" });
+            Assert.False(result.IsError, result.Output);
+            Assert.DoesNotContain("class OrderLine", repo.Read("Order.cs"));
+            Assert.Contains("class Order", repo.Read("Order.cs"));
+            Assert.Contains("namespace Shop", repo.Read("OrderLine.cs"));
+            Assert.Contains("using System.Collections.Generic", repo.Read("OrderLine.cs"));
+            Assert.Contains("/// <summary>Line</summary>", repo.Read("OrderLine.cs"));
+            Assert.Contains("class OrderLine", repo.Read("OrderLine.cs"));
+            Assert.Contains("Compile Include=\"OrderLine.cs\"", repo.Read("Shop.csproj"));
+            Assert.Equal(3, context.Backups.Count);
+        }
+
+        [Fact]
+        public async Task Existing_destination_never_overwritten()
+        {
+            using var repo = new TempRepo();
+            Setup(repo);
+            repo.Write("OrderLine.cs", "unrelated");
+            var result = await StandardTools.Create().Find("move_symbol")!.Run(repo.Context(), new { path = "Order.cs", symbol = "OrderLine", target_path = "OrderLine.cs" });
+            Assert.True(result.IsError);
+            Assert.Equal(Source, repo.Read("Order.cs"));
+            Assert.Equal("unrelated", repo.Read("OrderLine.cs"));
+            Assert.Equal(Project, repo.Read("Shop.csproj"));
+        }
+        [Fact]
+        public async Task Failed_second_write_restores_source_target_and_project()
+        {
+            using var repo = new TempRepo();
+            Setup(repo);
+            int writes = 0;
+            var tool = new MoveSymbolTool((stream, bytes) =>
+            {
+                stream.Position = 0;
+                stream.Write(bytes, 0, bytes.Length);
+                stream.SetLength(bytes.Length);
+                if (++writes == 2) throw new IOException("injected second write failure");
+            });
+            var context = repo.Context();
+            var result = await tool.Run(context, new { path = "Order.cs", symbol = "OrderLine", target_path = "OrderLine.cs" });
+            Assert.True(result.IsError);
+            Assert.Contains("All changes rolled back", result.Output);
+            Assert.Equal(2, writes);
+            Assert.Equal(Source, repo.Read("Order.cs"));
+            Assert.Equal(Project, repo.Read("Shop.csproj"));
+            Assert.False(File.Exists(repo.Path_("OrderLine.cs")));
+            Assert.Equal(0, context.Backups.Count);
+        }
+
+        [Theory]
+        [InlineData("OrderLine.cs")]
+        [InlineData("Shop.csproj")]
+        [InlineData("Order.cs")]
+        public async Task Denied_edit_stops_all_files(string denied)
+        {
+            using var repo = new TempRepo();
+            Setup(repo);
+            var context = repo.Context(rules: new[] { new PermissionRule("edit", denied, PermissionEffect.Deny) });
+            var result = await new MoveSymbolTool().Run(context, new { path = "Order.cs", symbol = "OrderLine", target_path = "OrderLine.cs" });
+            Assert.True(result.IsError);
+            Assert.Equal(Source, repo.Read("Order.cs"));
+            Assert.Equal(Project, repo.Read("Shop.csproj"));
+            Assert.False(File.Exists(repo.Path_("OrderLine.cs")));
+            Assert.Equal(0, context.Backups.Count);
+        }
+
+        [Theory]
+        [InlineData("namespace Shop { partial class OrderLine {} class Order {} }")]
+        [InlineData("namespace Shop { class OrderLine {} } namespace Other { class Order {} }")]
+        [InlineData("#if DEBUG\nclass OrderLine {}\n#endif\nclass Order {}")]
+        [InlineData("file class Hidden {} class OrderLine {} class Order {}")]
+        public async Task Unsupported_syntax_does_not_mutate(string source)
+        {
+            using var repo = new TempRepo();
+            Setup(repo, source);
+            var result = await new MoveSymbolTool().Run(repo.Context(), new { path = "Order.cs", symbol = "OrderLine", target_path = "OrderLine.cs" });
+            Assert.True(result.IsError);
+            Assert.Equal(source, repo.Read("Order.cs"));
+            Assert.False(File.Exists(repo.Path_("OrderLine.cs")));
+        }
+
+        [Fact]
+        public async Task Sdk_file_scoped_namespace_compiles_without_project_edit()
+        {
+            using var repo = new TempRepo();
+            const string source = "using System.Collections.Generic;\nnamespace Shop;\npublic class OrderLine { public List<int> Items = new(); }\npublic class Order { public OrderLine Line = new(); }\n";
+            const string project = "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>";
+            Setup(repo, source, project);
+            var tool = new MoveSymbolTool();
+            Assert.Equal(ToolGroups.Edit, ToolGroups.Of(tool));
+            var result = await tool.Run(repo.Context(), new { path = "Order.cs", symbol = "OrderLine", target_path = "OrderLine.cs" });
+            Assert.False(result.IsError, result.Output);
+            Assert.Equal(project, repo.Read("Shop.csproj"));
+            var compile = CSharpCompilation.Create("Shop", new[] { CSharpSyntaxTree.ParseText(repo.Read("Order.cs")), CSharpSyntaxTree.ParseText(repo.Read("OrderLine.cs")) },
+                new[] { MetadataReference.CreateFromFile(typeof(object).Assembly.Location) }, new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+            Assert.Empty(compile.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error));
+        }
+    }
+}

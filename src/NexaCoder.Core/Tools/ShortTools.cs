@@ -37,6 +37,8 @@ namespace NexaCoder.Core.Tools
             ["write"] = ("Create a file, or replace all of it.", new[] { ("path", ""), ("content", "The complete file.") }),
             ["rename_symbol"] = ("Rename a C# symbol everywhere it is used, resolved by the compiler.",
                 new[] { ("new_name", "Without the type."), ("name", "\"Type.Member\", or a type."), ("path", "With line: where the symbol is."), ("line", "") }),
+            ["move_symbol"] = ("Move an existing top-level C# class to a NEW same-directory file; preserve namespace/usings/project item. Never overwrite.",
+                new[] { ("path", "Source .cs file."), ("symbol", "Class name."), ("target_path", "New .cs file named after class.") }),
             ["build"] = ("Build the solution, or one project, and list the compiler errors.", new[] { ("project", "") }),
             ["test"] = ("Build and run the tests, and list those that fail.",
                 new[] { ("filter", "\"related\" (the tests of the code you changed), or part of the test names. Default: all."), ("project", "") }),

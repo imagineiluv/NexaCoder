@@ -315,6 +315,7 @@ namespace NexaCoder.Tools
                 .Add(new ReplaceSymbolTool(check))
                 .Add(new WriteTool(check))
                 .Add(new RenameSymbolTool(workspace))
+                .Add(new MoveSymbolTool())
                 .Add(new BuildTool())
                 .Add(new TestTool(workspace))
                 .Add(new ChangesTool())
