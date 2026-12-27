@@ -54,7 +54,7 @@ namespace NexaCoder.Tests
             var llm = new ScriptedLlm()
                 .ThenCall("write", new { path = "a.txt", content = "one\n" }).ThenAnswer("Finished.")
                 .ThenCall("write", new { path = "b.txt", content = "two\n" }).ThenAnswer("Now it is.");
-            var (agent, runner) = Create(repo, llm);
+            var (agent, runner) = Create(repo, llm, prompt: new FixedApproval(ApprovalAnswer.Yes));
             var state = await runner.StartAsync(GoalSpec.Parse("Write both, see @note.txt --check file a.txt has one --check file b.txt has two --check run exit 0"), NullAgentObserver.Instance, CancellationToken.None);
 
             Assert.Equal(GoalStatus.Done, state.Status);

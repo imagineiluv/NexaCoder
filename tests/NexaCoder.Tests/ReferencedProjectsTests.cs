@@ -33,6 +33,13 @@ namespace NexaCoder.Tests
         static ToolContext Opened(TempRepo repo, bool autoApprove = true)
         {
             var config = new NexaConfig();
+            // This fixture owns the synthetic secondary folder; authorize only that folder when requested.
+            if (autoApprove)
+            {
+                var outside = PathUtil.ToSlash(repo.Path_("libs"));
+                config.Permissions.Add(new PermissionRule("external_directory", outside, PermissionEffect.Allow));
+                config.Permissions.Add(new PermissionRule("external_directory", outside + "/**", PermissionEffect.Allow));
+            }
             var root = PathUtil.Normalize(repo.Path_("App"));
             return new ToolContext
             {

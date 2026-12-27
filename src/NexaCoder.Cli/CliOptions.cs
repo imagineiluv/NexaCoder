@@ -152,7 +152,7 @@ Options:
   -c, --continue         continue the most recently used session (chat or run)
   -s, --session <id>     continue a saved session; a unique part of the id is enough
       --plan             start in plan mode (read-only tools)
-  -y, --yes              approve every edit and command without asking (deny rules still apply)
+  -y, --yes              auto-approve ordinary edits/builds/tests; sensitive actions still ask
       --max-steps <n>    tool-loop step limit
       --filter <text>    eval: only tasks whose name contains <text>; check --test: only matching tests
       --repeat <n>       eval: run every task n times; the score uses the pass rate

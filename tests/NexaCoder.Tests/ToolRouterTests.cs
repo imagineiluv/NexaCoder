@@ -6,6 +6,7 @@ using NexaCoder.Core.Agent;
 using NexaCoder.Core.Config;
 using NexaCoder.Core.Llm;
 using NexaCoder.Core.Mcp;
+using NexaCoder.Core.Permissions;
 using NexaCoder.Core.Tools;
 using NexaCoder.Core.Tools.Routing;
 using NexaCoder.Tools;
@@ -99,6 +100,7 @@ namespace NexaCoder.Tests
         {
             var config = new NexaConfig();
             config.Agent.Router.Enabled = true;
+            config.Permissions.Add(new PermissionRule("command", "echo hi", PermissionEffect.Allow));
             config.Agent.SelfReview = false;
             config.Build.Verify = "off";
             set?.Invoke(config.Agent.Router);
@@ -245,6 +247,7 @@ namespace NexaCoder.Tests
             using var repo = new TempRepo();
             var config = new NexaConfig();
             config.Agent.Router.Enabled = true;
+            config.Permissions.Add(new PermissionRule("command", "echo hi", PermissionEffect.Allow));
             var log = new TranscriptLog(repo.Path_("log/s.jsonl"));
             var llm = new ScriptedLlm().ThenCall("run_command", new { command = "echo hi" }).ThenAnswer("ok");
             await new CodingAgent(llm, StandardTools.Create(), repo.Context(config: config), new SystemPromptBuilder(repo.Root, config, ""), log: log)

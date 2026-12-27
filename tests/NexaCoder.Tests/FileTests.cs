@@ -178,6 +178,21 @@ namespace NexaCoder.Tests
             Assert.True((await engine.RequestAsync(new PermissionRequest("read", "ordinary.txt", "Read", null), default)).Allowed);
         }
 
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task Cli_refs_respects_owner_default_read_deny_even_with_yes(bool yes)
+        {
+            using var repo = new TempRepo();
+            var owner = repo.Write("owner-settings.json", "{\"defaultPermissions\":{\"read\":\"deny\"},\"autoApprove\":false}");
+            var args = new System.Collections.Generic.List<string> { "refs", "--root", repo.Root, "--config", owner, "NoSuchSymbol" };
+            if (yes) args.Add("-y");
+            var code = await NexaCoder.Cli.CodeCommands.RefsAsync(NexaCoder.Cli.CliOptions.Parse(args.ToArray()));
+            // On an empty repository an authorized absent-symbol lookup returns 0.
+            // A denied read must stop before semantic search regardless of -y.
+            Assert.Equal(1, code);
+        }
+
         [Fact]
         public async Task Command_approval_is_scoped_to_directory_and_audit_is_redacted()
         {

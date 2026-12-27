@@ -147,7 +147,8 @@ namespace NexaCoder.Tests
             repo.Write("Shop.Tests/A.cs", "// one\n// two\n");
             repo.Write("Shop/B.cs", "// wrong\n");
             ScriptedLlm Edits(string path, string content) => new ScriptedLlm().ThenCall("read", new { path }).ThenCall("write", new { path, content }).ThenAnswer("Done.");
-            var setup = new Setup(repo, new[] { Edits("Shop.Tests/A.cs", "// one\n"), Edits("Shop/B.cs", "// right\n// and\n// longer\n"), new ScriptedLlm().ThenAnswer("Nothing to do.") });
+            var setup = new Setup(repo, new[] { Edits("Shop.Tests/A.cs", "// one\n"), Edits("Shop/B.cs", "// right\n// and\n// longer\n"), new ScriptedLlm().ThenAnswer("Nothing to do.") },
+                set: c => c.Permissions.Add(new PermissionRule("command", "exit 0", PermissionEffect.Allow)));
             await setup.Start("Fix it --check run exit 0");
             Assert.Equal("// one\n// two\n", repo.Read("Shop.Tests/A.cs"));
             Assert.Equal("// right\n// and\n// longer\n", repo.Read("Shop/B.cs"));
@@ -179,7 +180,8 @@ namespace NexaCoder.Tests
             repo.Write("a.txt", "old\n");
             var llm = new ScriptedLlm().ThenCall("read", new { path = "a.txt" }).ThenCall("write", new { path = "a.txt", content = "yes\n" })
                 .ThenCall("run_command", new { command = $"echo mine>\"{repo.Path_("a.txt")}\"" }).ThenAnswer("Done.");
-            var setup = new Setup(repo, new[] { llm, new ScriptedLlm().ThenAnswer("BLOCKED: x") });
+            // The redirected command represents an outsider's edit in this disposable fixture, and needs specific approval.
+            var setup = new Setup(repo, new[] { llm, new ScriptedLlm().ThenAnswer("BLOCKED: x") }, prompt: new Prompt(ApprovalAnswer.Yes));
             var state = await setup.Start("Say yes --check file a.txt has yes");
             Assert.Equal(GoalStatus.Stopped, state.Status);
             Assert.Contains("changed in the repository in the meantime: a.txt", state.Detail);

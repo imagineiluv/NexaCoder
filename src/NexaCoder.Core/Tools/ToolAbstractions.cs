@@ -264,6 +264,11 @@ namespace NexaCoder.Core.Tools
         public async Task<string?> AuthorizeAsync(string action, string fullPath, string title, string? preview, CancellationToken cancellationToken)
         {
             if (!PathUtil.IsSafePath(fullPath)) return "Unsafe path: links/reparse points and unverifiable paths are blocked.";
+            if (Permissions.Evaluate(action, Display(fullPath)) == PermissionEffect.Deny)
+            {
+                var denied = await Permissions.RequestAsync(new PermissionRequest(action, Display(fullPath), title, preview), cancellationToken);
+                return denied.Reason ?? "Blocked by a permission rule.";
+            }
             if (!IsInsideRoot(fullPath) && !(action == "read" && IsHandedOver(fullPath)))
             {
                 var external = await Permissions.RequestAsync(
