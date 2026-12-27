@@ -495,7 +495,7 @@ namespace NexaCoder.Core.Build
             var sorted = items.Select((d, i) => (d, i))
                 .OrderBy(x => order[x.d.File ?? ""]).ThenBy(x => x.d.Line).ThenBy(x => x.i)
                 .Select(x => x.d)
-                .GroupBy(d => (d.Severity, d.Code, d.Message))
+                .GroupBy(d => (d.Project, d.Severity, d.Code, d.Message))
                 .Select(g => g.ToList()).ToList();
 
             var cache = new Dictionary<string, IReadOnlyList<string>?>(PathUtil.Comparer);
@@ -504,6 +504,10 @@ namespace NexaCoder.Core.Build
             {
                 var d = same[0];
                 sb.Append(Format(d));
+                // Project scope disambiguates identical shared-file errors without repeating the full diagnostic.
+                if (d.Project is not null && sorted.Any(other => other[0].Project != d.Project &&
+                    other[0].Code == d.Code && other[0].Message == d.Message))
+                    sb.Append(" [").Append(PathUtil.IsUnder(_root, d.Project) ? PathUtil.Relative(_root, d.Project) : PathUtil.ToSlash(d.Project)).Append(']');
                 if (same.Count > 1)
                 {
                     sb.Append($" (and {Count(same.Count - 1, "more place")}: ")

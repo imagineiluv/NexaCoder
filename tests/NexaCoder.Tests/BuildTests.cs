@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -42,6 +42,23 @@ namespace NexaCoder.Tests
 
             Assert.Equal(@"C:\repo\App\Models\Order.cs", d.File);
             Assert.Equal("warning", d.Severity);
+        }
+
+        [Fact]
+        public void Same_source_span_in_two_projects_is_not_the_same_diagnostic()
+        {
+            var root = Path.GetTempPath();
+            var file = Path.Combine(root, "Shared.cs");
+            var a = Path.Combine(root, "A.csproj");
+            var b = Path.Combine(root, "B.csproj");
+            var rows = BuildOutputParser.Parse(new[]
+            {
+                $"{file}(12,5): error CS1023: Embedded declaration [{a}]",
+                $"{file}(12,5): error CS1023: Embedded declaration [{a}::TargetFramework=net8.0]",
+                $"{file}(12,5): error CS1023: Embedded declaration [{b}]",
+            }, root);
+            Assert.Equal(2, rows.Count);
+            Assert.Equal(new[] { a, b }, rows.Select(r => r.Project));
         }
 
         [Fact]

@@ -50,7 +50,9 @@ namespace NexaCoder.Core.Build
             foreach (var line in lines)
             {
                 if (TryParse(line, workingDirectory) is not { } d) continue;
-                var key = $"{d.Severity}|{d.Code}|{d.File}|{d.Line}|{d.Column}|{d.Message}";
+                // Collapse duplicated summary/TFM output only within the same project and source span.
+                // A shared source file may be compiled under different references in two projects.
+                var key = $"{d.Project}|{d.Severity}|{d.Code}|{d.File ?? d.Origin}|{d.Line}|{d.Column}|{d.Message}";
                 if (seen.Add(key)) result.Add(d);
             }
 

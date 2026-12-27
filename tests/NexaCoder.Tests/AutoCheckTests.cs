@@ -421,6 +421,66 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public void Compiling_checkpoint_is_preserved_when_a_later_edit_breaks_compilation()
+        {
+            using var repo = new TempRepo();
+            repo.Write("A.cs", "original");
+            var context = repo.Context();
+            var path = repo.Path_("A.cs");
+            var worse = new WorseEdits(context);
+            void Edit(string text)
+            {
+                context.Backups.Save(path);
+                System.IO.File.WriteAllText(path, text);
+                context.Backups.Written(path);
+            }
+            void Build(bool compile)
+            {
+                context.Verification.Record(new CheckJob(), new CheckReport(compile ? CheckOutcome.Passed : CheckOutcome.Failed, "")
+                {
+                    Diagnostics = compile ? Array.Empty<BuildDiagnostic>() : new[] { new BuildDiagnostic("error", "CS1023", "Embedded declaration", path, 12, 5, null, null) },
+                }, context.Backups.Version);
+            }
+            Edit("candidate still fails its business test but compiles");
+            Build(true);
+            Assert.Null(worse.AfterCheck());
+            Edit("broken repair; no compilation");
+            Build(false);
+            Assert.Contains("last compiling change", worse.AfterCheck());
+            Assert.Equal("candidate still fails its business test but compiles", repo.Read("A.cs"));
+        }
+
+        [Fact]
+        public void Same_error_message_at_a_different_span_is_not_proof_old_error_remains()
+        {
+            using var repo = new TempRepo();
+            repo.Write("A.cs", "original");
+            var context = repo.Context();
+            var path = repo.Path_("A.cs");
+            var worse = new WorseEdits(context);
+            void Edit(string text)
+            {
+                context.Backups.Save(path);
+                System.IO.File.WriteAllText(path, text);
+                context.Backups.Written(path);
+            }
+            void Build(params int[] lines)
+            {
+                context.Verification.Record(new CheckJob(), new CheckReport(CheckOutcome.Failed, "")
+                {
+                    Diagnostics = lines.Select(line => new BuildDiagnostic("error", "CS0103", "name does not exist", path, line, 5, null, null)).ToArray(),
+                }, context.Backups.Version);
+            }
+            Edit("one");
+            Build(12);
+            Assert.Null(worse.AfterCheck());
+            Edit("two");
+            Build(30, 40);
+            Assert.Null(worse.AfterCheck());
+            Assert.Equal("two", repo.Read("A.cs"));
+        }
+
+        [Fact]
         public async Task Gives_up_after_max_fix_attempts()
         {
             using var repo = RepoWithCalc();

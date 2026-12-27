@@ -44,6 +44,7 @@ namespace NexaCoder.Tests
             public JsonObject Parameters { get; } = Schema.Object();
             public bool IsReadOnly => true;
             public List<string?> Filters { get; } = new();
+            public Action<CheckReport, string?>? AlterReport { get; set; }
             public string Summarize(ToolArgs args) => Name;
 
             /// <summary>A problem is "CS..." for a build, the names of the failing tests for a test run.</summary>
@@ -69,12 +70,21 @@ namespace NexaCoder.Tests
                     }
                     else if (args.GetString("filter") is { Length: > 0 } f && f.StartsWith("FullyQualifiedName=", StringComparison.Ordinal))
                     {
-                        report.Tests.Cases.Add(new TestCaseResult(f.Substring("FullyQualifiedName=".Length), "Passed", null, null, null) { Source = "tests/OrderTests.dll" });
-                        report.Tests.Total = report.Tests.Passed = 1;
+                        foreach (var filter in f.Split('|'))
+                            report.Tests.Cases.Add(new TestCaseResult(filter.Substring("FullyQualifiedName=".Length), "Passed", null, null, null) { Source = "tests/OrderTests.dll" });
+                        report.Tests.Total = report.Tests.Passed = report.Tests.Cases.Count;
+                    }
+                    else if (args.GetString("filter") is null)
+                    {
+                        report.Tests.Cases.Add(new TestCaseResult("Shop.Tests.OrderServiceTests.Independent", "Passed", null, null, null) { Source = "tests/OrderTests.dll" });
+                        if (_repo.Read("tests/OrderServiceTests.cs").Contains("The_first_line_counts"))
+                            report.Tests.Cases.Add(new TestCaseResult("Shop.Tests.OrderServiceTests.The_first_line_counts", "Passed", null, null, null) { Source = "tests/OrderTests.dll" });
+                        report.Tests.Total = report.Tests.Passed = report.Tests.Cases.Count;
                     }
                 }
 
-                context.Verification.Record(new CheckJob { IsTest = Name == "test", Display = "fake" }, report, context.Backups.Version);
+                AlterReport?.Invoke(report, args.GetString("filter"));
+                context.Verification.Record(new CheckJob { IsTest = Name == "test", Display = "fake", IsDefaultTarget = true, Filter = args.GetString("filter"), Tool = "dotnet" }, report, context.Backups.Version);
                 return Task.FromResult(new ToolResult(report.Text, problem is not null));
             }
         }
@@ -288,12 +298,30 @@ namespace NexaCoder.Tests
             using var s = new Setup(Files("src/OrderService.cs").ThenAnswer(Right).ThenAnswer("Done."),
                 test: (r, _) => r.Read("src/OrderService.cs") == Service ? "OrderServiceTests.Adds OrderServiceTests.Other" : "OrderServiceTests.Other");
             await s.Run("OrderServiceTests가 실패해요. 고쳐 주세요.");
-            Assert.Equal(new string?[] { "OrderServiceTests", "related" }, s.Test.Filters);
+            Assert.Equal(new string?[] { "OrderServiceTests", "FullyQualifiedName=OrderServiceTests.Adds|FullyQualifiedName=OrderServiceTests.Other", null }, s.Test.Filters);
             Assert.Contains("The tests, as they are now:\nOrderServiceTests.Adds", s.Asked(0));
             Assert.Contains("FILE: tests/OrderServiceTests.cs (lines 5-5)", s.Asked(1));
 
             // One of two fixed is a step forward; the model decides whether the other one matters.
             Assert.Contains("fewer tests fail than before. Still failing: OrderServiceTests.Other", s.Asked(2));
+        }
+
+        [Fact]
+        public async Task Existing_failing_test_must_execute_exactly_not_only_another_green_case()
+        {
+            using var s = new Setup(Files("src/OrderService.cs").ThenAnswer(Right).ThenAnswer("Done."),
+                test: (r, _) => r.Read("src/OrderService.cs") == Service ? "OrderServiceTests.Adds" : null);
+            s.Test.AlterReport = (report, filter) =>
+            {
+                if (filter != "FullyQualifiedName=OrderServiceTests.Adds") return;
+                report.Tests!.Cases.Clear();
+                report.Tests.Cases.Add(new TestCaseResult("OtherTests.Adds", "Passed", null, null, null) { Source = "tests/OrderTests.dll" });
+                report.Tests.Total = report.Tests.Passed = 1;
+            };
+            await s.Run("OrderServiceTests가 실패해요. 고쳐 주세요.");
+            Assert.Contains("FullyQualifiedName=OrderServiceTests.Adds", s.Test.Filters);
+            Assert.Null(s.Test.Filters.Last());
+            Assert.Contains("do not claim", s.Asked(2));
         }
 
         [Fact]
@@ -367,9 +395,44 @@ namespace NexaCoder.Tests
             Assert.Equal(Tests.Replace("New());\n        }\n", "New());\n        }\n\n        [Fact]\n        public void The_first_line_counts()\n        {\n            Assert.Equal(3, New().Total(new[] { 1, 2 }));\n        }\n"), s.Repo.Read(TestFile));
 
             Assert.Equal("read read edit test edit build test test", s.Tools);
-            Assert.Equal(new[] { "FullyQualifiedName=Shop.Tests.OrderServiceTests.The_first_line_counts", "FullyQualifiedName=Shop.Tests.OrderServiceTests.The_first_line_counts", "related" }, s.Test.Filters);
+            Assert.Equal(new string?[] { "FullyQualifiedName=Shop.Tests.OrderServiceTests.The_first_line_counts", "FullyQualifiedName=Shop.Tests.OrderServiceTests.The_first_line_counts", null }, s.Test.Filters);
             Assert.Contains("The new test Shop.Tests.OrderServiceTests.The_first_line_counts failed before the change and passes now. If the request asks for nothing else", s.Asked(3));
             Assert.Equal((1, 1), (s.Stats[AgentStats.PipelineReproduced], s.Stats[AgentStats.PipelineFinished]));
+        }
+
+        [Fact]
+        public async Task Named_reproducer_is_not_independent_regression_evidence()
+        {
+            using var s = WithTests(Files("src/OrderService.cs", TestFile).ThenAnswer(Showing).ThenAnswer(Right).ThenAnswer("Done."));
+            s.Test.AlterReport = (report, filter) =>
+            {
+                if (filter != null || report.Outcome != CheckOutcome.Passed) return;
+                report.Tests!.Cases.Clear();
+                report.Tests.Cases.Add(new TestCaseResult("Shop.Tests.OrderServiceTests.The_first_line_counts", "Passed", null, null, null) { Source = "tests/OrderTests.dll" });
+                report.Tests.Total = report.Tests.Passed = 1;
+            };
+            await s.Run();
+            Assert.Equal(new string?[] { "FullyQualifiedName=Shop.Tests.OrderServiceTests.The_first_line_counts", "FullyQualifiedName=Shop.Tests.OrderServiceTests.The_first_line_counts", null }, s.Test.Filters);
+            Assert.Contains("independent regression", s.Asked(3));
+            Assert.Contains("do not claim", s.Asked(3));
+        }
+
+        [Fact]
+        public async Task Named_reproducer_and_full_independent_regression_prove_candidate()
+        {
+            using var s = WithTests(Files("src/OrderService.cs", TestFile).ThenAnswer(Showing).ThenAnswer(Right).ThenAnswer("Done."));
+            s.Test.AlterReport = (report, filter) =>
+            {
+                if (filter != null || report.Outcome != CheckOutcome.Passed) return;
+                report.Tests!.Cases.Clear();
+                foreach (var method in new[] { "Shop.Tests.OrderServiceTests.The_first_line_counts", "Shop.Tests.OrderServiceTests.Independent" })
+                    report.Tests!.Cases.Add(new TestCaseResult(method, "Passed", null, null, null) { Source = "tests/OrderTests.dll" });
+                report.Tests!.Total = report.Tests.Passed = 2;
+            };
+            await s.Run();
+            Assert.Null(s.Test.Filters.Last());
+            Assert.Contains("independent regression", s.Asked(3));
+            Assert.DoesNotContain("do not claim", s.Asked(3));
         }
 
         [Fact]

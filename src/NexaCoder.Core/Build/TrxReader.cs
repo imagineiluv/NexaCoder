@@ -43,6 +43,15 @@ namespace NexaCoder.Core.Build
             return !RunFailed && !string.IsNullOrWhiteSpace(expected.Source) && matches.Count == 1 && matches[0].IsPassed;
         }
 
+        /// <summary>Full, consistent case rows proving the reproduced case and at least one different method.
+        /// Source and full method names distinguish independent tests from additional data of the reproducer.</summary>
+        internal bool ProvesIndependentRegression(IReadOnlyCollection<TestCaseResult> reproduced) =>
+            reproduced.Count > 0 && reproduced.All(ProvesPassed) && !RunFailed && Failed == 0 && Skipped == 0 &&
+            Total == Cases.Count && Passed == Total && Cases.All(c => c.IsPassed) &&
+            Cases.Any(c => c.IsPassed && !string.IsNullOrWhiteSpace(c.Source) &&
+                reproduced.All(r => !string.Equals(c.MethodName, r.MethodName, StringComparison.Ordinal) ||
+                    !string.Equals(c.Source, r.Source, Files.PathUtil.Comparison)));
+
         /// <summary>Run-level messages such as "test host crashed" or "no test matches the filter".</summary>
         public List<string> RunMessages { get; } = new();
 

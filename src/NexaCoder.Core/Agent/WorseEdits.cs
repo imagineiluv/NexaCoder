@@ -26,6 +26,8 @@ namespace NexaCoder.Core.Agent
         string _target = "";
         int _changes;
         int _times;
+        int _compilingChanges = -1;
+        string _compilingTarget = "";
 
         public WorseEdits(ToolContext context)
         {
@@ -41,10 +43,37 @@ namespace NexaCoder.Core.Agent
             if (report is null || ReferenceEquals(report, _seen)) return null;
             _seen = report;
             var errors = report.Outcome == CheckOutcome.Failed && !report.OnlySetupErrors
-                ? report.Diagnostics.Where(d => d.IsError).Select(d => $"{d.File}|{d.Code}|{d.Message}").ToList()
+                ? report.Diagnostics.Where(d => d.IsError && !d.IsSetupProblem)
+                    .Select(d => $"{d.Project}|{d.File ?? d.Origin}|{d.Line}|{d.Column}|{d.Code}|{d.Message}")
+                    .Distinct(StringComparer.Ordinal).ToList()
                 : new List<string>();
             var target = _context.Verification.LastJob?.Target?.FullPath ?? "";
             var backups = _context.Backups;
+            var job = _context.Verification.LastJob;
+
+            // Only an explicit successful build proves the whole selected target compiled. A test run
+            // might execute cases in just one assembly even when another failed to compile.
+            if (errors.Count == 0 && !report.OnlySetupErrors && job?.IsTest != true && report.Outcome == CheckOutcome.Passed)
+            {
+                _compilingChanges = backups.Count;
+                _compilingTarget = target;
+            }
+
+            // Within the revert budget, keep a compiling candidate over a later one with source errors on the same target.
+            // A restored candidate may still have a business/test failure: it is not a verified fix.
+            if (errors.Count > 0 && _compilingChanges > _start && backups.Count > _compilingChanges &&
+                target == _compilingTarget && _times < MaxTimes &&
+                TakeBack(_context, _compilingChanges) is { } restored)
+            {
+                _times++;
+                _context.Stats.Count(AgentStats.EditReverted);
+                _errors = new List<string>();
+                _changes = backups.Count;
+                _target = target;
+                return $"NexaCoder restored the last compiling change ({string.Join(", ", restored.Select(_context.Display))}). " +
+                       "The latest edit introduced compiler errors. The restored change is only known to compile; its original failing test and regressions must still pass. " +
+                       "Read the restored code before a smaller repair.";
+            }
 
             // Errors from before this request's first edit are not the ones it is fixing.
             bool worse = _errors is { Count: > 0 } && target == _target && _changes > _start && backups.Count > _changes &&

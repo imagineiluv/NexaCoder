@@ -156,8 +156,13 @@ namespace NexaCoder.Core.Agent
             IReadOnlyList<CodeFile> _files = Array.Empty<CodeFile>();
             readonly List<string> _typesInErrors = new();
             HashSet<string>? _failedBefore;
+            IReadOnlyList<TestCaseResult> _initialFailures = Array.Empty<TestCaseResult>();
+            readonly Dictionary<string, string?> _originalTestHashes = new(PathUtil.Comparer);
+            bool _originalSourcesKnown;
             string _checked = "";
             bool _passed;
+            bool _regressionsPassed;
+            bool NeedsRegression => _test is not null || _initialFailures.Count > 0;
 
             /// <summary>Lines of a file to show; End 0: all of it.</summary>
             sealed record Place(string Path, int Start, int End);
@@ -204,10 +209,10 @@ namespace NexaCoder.Core.Agent
                     Context.Stats.Count(AgentStats.PipelineFinished);
                     // A message of its own: Gemini refuses calls it did not make itself (they have no thought signature), but only
                     // looks at those after the last user message.
-                    bool proven = _test is not null ? _reproducerPassed : !_passed || _evidence.Length > 0;
+                    bool proven = NeedsRegression ? _reproducerPassed && _regressionsPassed : !_passed || _evidence.Length > 0;
                     _messages.Add(ChatMessage.User("[note] The change is made. " + _checked + (proven
                         ? "If the request asks for nothing else, give your final answer now: the cause, what was changed, and how it was checked."
-                        : (_test is not null ? "The original reproducer has not been verified green on this change; do not claim the bug is fixed. " : "But no test shows the bug, and they passed with it too: nothing proves yet that this was the cause. ") + "Before you answer, look at the code that sets what the request is about. " +
+                        : (NeedsRegression ? "The original failing case and independent regression checks have not both been verified green on this change; do not claim the bug is fixed. " : "But no test shows the bug, and they passed with it too: nothing proves yet that this was the cause. ") + "Before you answer, look at the code that sets what the request is about. " +
                           "When the cause is there, correct the change. Then give your answer: what was changed and what was not verified."), MessageKind.Note));
                     return;
                 }
@@ -267,6 +272,18 @@ namespace NexaCoder.Core.Agent
                 }
 
                 _failedBefore = new HashSet<string>(failures.Select(f => f.Name), StringComparer.Ordinal);
+                _initialFailures = failures.ToArray();
+                // Keep the observed test sources unchanged; a green result after changing the original test
+                // cannot prove the same failure was corrected. The stack trace gives the source when available.
+                _originalSourcesKnown = failures.All(f => !string.IsNullOrWhiteSpace(f.Source) &&
+                    report.Tests!.Cases.Count(c => c.SameCase(f)) == 1);
+                foreach (var failure in failures)
+                {
+                    var sourceFrames = BuildRunner.Frames(failure.StackTrace, Context.Root)
+                        .Where(f => BugReproduction.IsTestFile(Context.Display(f.Path))).ToList();
+                    if (sourceFrames.Count == 0) _originalSourcesKnown = false;
+                    foreach (var frame in sourceFrames) _originalTestHashes[frame.Path] = BackupStore.Hash(frame.Path);
+                }
                 _evidence = "The tests, as they are now:\n" + Clip(report.Text, MaxEvidenceChars);
                 var frames = failures.Take(3).SelectMany(f => BuildRunner.Frames(f.StackTrace, Context.Root)).Take(MaxFiles).ToList();
                 foreach (var (path, line) in frames)
@@ -666,6 +683,8 @@ namespace NexaCoder.Core.Agent
             async Task<(string? Problem, List<string>? Failing)> ProblemAsync()
             {
                 _reproducerPassed = false;
+                _regressionsPassed = false;
+                _passed = false;
                 var build = await CheckAsync("build", null);
                 if (build is { Outcome: CheckOutcome.Failed, OnlySetupErrors: false })
                 {
@@ -694,7 +713,24 @@ namespace NexaCoder.Core.Agent
                         _reproducerFileHash == BackupStore.Hash(Context.ResolvePath(_testPath));
                 }
 
-                var test = await CheckAsync("test", "related");
+                if (_test is null && _initialFailures.Count > 0)
+                {
+                    // Full names are exact VSTest filter terms, never a related/substr match. Avoid interpreting
+                    // filter metacharacters supplied by a display name as a different query.
+                    var names = _initialFailures.Select(c => c.MethodName).Distinct(StringComparer.Ordinal).ToList();
+                    if (names.Count <= 20 && names.All(n => Regex.IsMatch(n, @"^[\w.]+$")))
+                    {
+                        var reproduction = await CheckAsync("test", string.Join("|", names.Select(n => "FullyQualifiedName=" + n)));
+                        reproductionFingerprint = reproduction?.InputFingerprint;
+                        _reproducerPassed = reproduction is { Outcome: CheckOutcome.Passed } &&
+                            reproduction.Tests is { } summary && _initialFailures.All(summary.ProvesPassed) &&
+                            OriginalTestsUnchanged();
+                    }
+                }
+
+                // A narrow reproducer is evidence of the specific red-to-green transition, not a regression suite.
+                // Run all tests on the default build target separately for any observed failing case.
+                var test = await CheckAsync("test", NeedsRegression ? null : "related");
                 if (_reproducerPassed && reproductionFingerprint is not null &&
                     (reproductionFingerprint != VerificationInputs.Capture(Context.Root) ||
                     test is not null && reproductionFingerprint != test.InputFingerprint))
@@ -702,14 +738,25 @@ namespace NexaCoder.Core.Agent
                 if (test is null || test.Outcome == CheckOutcome.Unavailable)
                 {
                     DropLastCall();
-                    _checked = "The build passed; related test verification did not complete. " + ShownBy;
+                    _checked = "The build passed; " + (NeedsRegression ? "independent regression" : "related test") + " verification did not complete. " + ShownBy;
                     return (null, null);
                 }
 
                 if (test.Outcome == CheckOutcome.Passed)
                 {
-                    _checked = "The build and the selected related tests passed. " + ShownBy;
                     _passed = true;
+                    if (NeedsRegression)
+                    {
+                        var reproduced = _reproducerCase is not null ? new[] { _reproducerCase } : _initialFailures;
+                        _regressionsPassed = _reproducerPassed &&
+                            (_test is not null ? _reproducerFileHash == BackupStore.Hash(Context.ResolvePath(_testPath)) : OriginalTestsUnchanged()) &&
+                            Context.Verification.LastJob?.IsFullTestScope == true &&
+                            test.Tests?.ProvesIndependentRegression(reproduced) == true;
+                        _checked = _regressionsPassed
+                            ? "The build and independent regression tests passed. " + ShownBy
+                            : "The build passed, but independent regression evidence is incomplete. " + ShownBy;
+                    }
+                    else _checked = "The build and the selected related tests passed. ";
                     return (null, null);
                 }
 
@@ -724,7 +771,11 @@ namespace NexaCoder.Core.Agent
                 return ("The build passed, but tests fail:\n" + Clip(test.Text, MaxEvidenceChars), failing);
             }
 
-            string ShownBy => _test is null ? "" : _reproducerPassed
+            bool OriginalTestsUnchanged() => _originalSourcesKnown && _originalTestHashes.Count > 0 &&
+                _originalTestHashes.All(p => p.Value is not null && p.Value != BackupStore.Unreadable && p.Value == BackupStore.Hash(p.Key));
+
+            string ShownBy => _test is null ? (_initialFailures.Count == 0 ? "" :
+                _reproducerPassed ? "The original failing cases executed and passed. " : "The original failing cases were not proven to pass. ") : _reproducerPassed
                 ? $"The new test {_test.Name} failed before the change and passes now. "
                 : $"The original test {_test.Name} was not proven to pass after the change. ";
 
