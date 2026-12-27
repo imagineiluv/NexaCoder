@@ -275,6 +275,33 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public async Task State_mutations_are_shown_before_the_first_reproducer()
+        {
+            const string reader = "class StatusReader { public bool IsLate(Stock stock) => stock.Due > 30; }";
+            using var s = WithTests(Files("src/StatusReader.cs").ThenAnswer("NONE").ThenAnswer(
+                "CAUSE: Boundary.\nFILE: src/StatusReader.cs\n<<<<<<< SEARCH\n" + reader + "\n=======\n" + reader.Replace("> 30", ">= 30") + "\n>>>>>>> REPLACE").ThenAnswer("Done."));
+            s.Repo.Write("src/StatusReader.cs", reader);
+            s.Repo.Write("src/Stock.cs", "class Stock { public int Due { get; set; } }");
+            s.Repo.Write("src/Refunds.cs", Refunds.Replace("_stock.Count == 0", "_stock.Due == 0"));
+            await s.Run("StatusReader reports the wrong status after cancelling an order. Fix it.");
+
+            Assert.Contains("FILE: src/Refunds.cs", s.Asked(1));
+            Assert.Contains("Refunds.Cancel (sets Due)", s.Asked(1));
+            Assert.Contains("if (_stock.Due == 0) _stock.Due = 0;", s.Asked(1));
+        }
+
+        [Fact]
+        public async Task Renaming_a_rejected_reproducer_does_not_run_the_same_test_again()
+        {
+            var passing = Showing.Replace("The_first_line_counts", "Something_else");
+            using var s = WithTests(Files("src/OrderService.cs").ThenAnswer(passing)
+                .ThenAnswer(passing.Replace("Something_else", "Same_behavior")).ThenAnswer(Right).ThenAnswer("Done."));
+            await s.Run();
+            Assert.Single(s.Test.Filters.Where(f => f?.StartsWith("FullyQualifiedName=", StringComparison.Ordinal) == true));
+            Assert.Equal(Tests, s.Repo.Read(TestFile));
+        }
+
+        [Fact]
         public void What_sets_a_value_is_found()
         {
             using var repo = new TempRepo();
@@ -453,7 +480,8 @@ namespace NexaCoder.Tests
         [Fact]
         public async Task A_test_that_does_not_show_the_bug_is_written_again_or_left_out()
         {
-            var passing = Showing.Replace("The_first_line_counts", "Something_else");
+            // Different expected behavior, not merely a different method name.
+            var passing = Showing.Replace("The_first_line_counts", "Something_else").Replace("Assert.Equal(3,", "Assert.Equal(2,");
             using (var s = WithTests(Files("src/OrderService.cs").ThenAnswer(passing).ThenAnswer(Showing).ThenAnswer(Right).ThenAnswer("Done.")))
             {
                 await s.Run();
@@ -476,6 +504,19 @@ namespace NexaCoder.Tests
                 await s.Run();
                 Assert.Equal("read edit build test", s.Tools);
             }
+        }
+
+        [Fact]
+        public async Task A_filtered_run_with_other_failures_is_not_isolated_reproduction_evidence()
+        {
+            using var s = WithTests(Files("src/OrderService.cs").ThenAnswer(Showing).ThenAnswer("NONE")
+                .ThenAnswer(Right).ThenAnswer("Done."),
+                test: (repo, filter) => filter?.StartsWith("FullyQualifiedName=", StringComparison.Ordinal) == true
+                    ? "Shop.Tests.OrderServiceTests.The_first_line_counts Shop.Tests.OrderServiceTests.Unrelated" : null);
+            await s.Run();
+            Assert.Contains("also failed unrelated tests", s.Asked(2));
+            Assert.Equal(0, s.Stats[AgentStats.PipelineReproduced]);
+            Assert.Equal(Tests, s.Repo.Read(TestFile));
         }
 
         [Fact]

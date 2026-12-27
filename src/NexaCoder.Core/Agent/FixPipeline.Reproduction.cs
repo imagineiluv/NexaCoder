@@ -37,7 +37,10 @@ namespace NexaCoder.Core.Agent
                 "You write one test that shows a bug in a C# code base, before the bug is fixed. You get the request, the code it is about, and a test class. " +
                 "The test does what the request describes, step by step, and asserts what should come out according to the request. It must fail now because of the bug, " +
                 "and pass once the bug is fixed, wherever the cause turns out to be: assert what the user of the code sees, not how it works inside. " +
-                "Use the helpers, the test framework and the style of the class, and only members that are shown.\n\n" +
+                "Use the helpers, the test framework and the style of the class, and only members that are shown. " +
+                "For a stateful bug, perform every operation in the request in order through the real production entry points (including the event or callback that changes state). " +
+                "Do not assign the stale state directly to imitate the bug, mock the behavior under test, or assert an unrelated precondition. " +
+                "Choose a final assertion that distinguishes the reported bad outcome from the stated correct outcome. Arrange data so the symptom is actually reached.\n\n" +
                 "Answer only with the new test method, with its attribute, in a ```csharp block. When the request does not say enough to tell what is right, answer only NONE.";
 
             /// <summary>The test that fails because of the bug; null while there is none.</summary>
@@ -46,17 +49,25 @@ namespace NexaCoder.Core.Agent
             string? _reproducerFileHash;
             bool _reproducerPassed;
             string _testPath = "";
+            string _reproductionFeedback = "";
 
             async Task ReproduceAsync(CancellationToken cancellationToken)
             {
                 // Tests that fail already show it as well.
                 if (!Checks || _evidence.Length > 0 || NoNewTests.IsMatch(_request)) return;
                 var classes = await Task.Run(() => _p._map.TestClasses(_files), cancellationToken);
+                if (_causalWriters.Count > 0)
+                {
+                    var terms = _causalWriters.SelectMany(w => w.Member.Name.Split('.')).Where(n => n.Length >= 3).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                    classes = classes.OrderByDescending(c => terms.Count(n => c.Name.IndexOf(n, StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        c.Tests.Any(t => t.IndexOf(n, StringComparison.OrdinalIgnoreCase) >= 0))).ToList();
+                }
                 if (classes.Count == 0) return;
                 var target = await ChooseTestClassAsync(classes, cancellationToken);
                 _observer.OnNotice($"Writing a test that fails because of the bug, in {target.Path}.");
                 string tried = "", problem = "";
                 bool unanswered = false;
+                var attemptedBodies = new HashSet<string>(StringComparer.Ordinal);
                 for (int i = 0; i < MaxTests; i++)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
@@ -72,12 +83,21 @@ namespace NexaCoder.Core.Agent
                         continue;
                     }
 
+                    // A renamed or re-indented identical rejected method is not a different reproducer.
+                    var body = Regex.Replace(test.Code, @"\b" + Regex.Escape(ShortName(test.Name)) + @"(?=\s*\()", "<test>");
+                    if (!attemptedBodies.Add(Trimmed(body.Split('\n'))))
+                    {
+                        _reproductionFeedback = "No valid reproducer: the model repeated a previously rejected test body. Do not treat that test as evidence. Trace the requested behavior instead.";
+                        break;
+                    }
+
                     int start = Context.Backups.Count, messages = _messages.Count;
                     if (!await AddAsync(target, test)) break;
                     var (doubt, report) = await DoubtAsync(target, test);
                     if (doubt is null)
                     {
                         (_test, _testPath) = (test, target.Path);
+                        _reproductionFeedback = "";
                         _typesInErrors.Clear();
                         _evidence = $"This test shows the bug. It was added to {target.Path} and fails; it has to pass with the change, and is not part of it:\n```csharp\n{test.Code}\n```\nHow it fails:\n{Clip(report!.Text, 1500)}";
                         Context.Stats.Count(AgentStats.PipelineReproduced);
@@ -90,6 +110,7 @@ namespace NexaCoder.Core.Agent
                     _messages.RemoveRange(messages, _messages.Count - messages);
                     if (doubt.Length == 0) break;
                     (tried, problem) = (test.Code, doubt);
+                    _reproductionFeedback = "The previous reproducer did not demonstrate the reported bug. Do not use it as evidence or change product code merely to satisfy it. Failure: " + Clip(doubt, 1000);
                 }
 
                 _typesInErrors.Clear();
@@ -101,7 +122,7 @@ namespace NexaCoder.Core.Agent
                 if (classes.Count == 1) return classes[0];
                 var list = string.Concat(classes.Take(MaxListed).Select(c => $"- {ShortName(c.Name)} ({c.Path}): {string.Join(", ", c.Tests.Take(12))}\n"));
                 var answer = await AskAsync("You find the test class that a new test for a bug belongs in. You see the classes with the names of their tests.",
-                    About() + $"\n\nTest classes:\n{list}\nWhich one tests the code the request is about, in the way a user of it would call it? One class name.", "classes", cancellationToken);
+                    About() + (CausalHint.Length > 0 ? "\n\n" + CausalHint : "") + $"\n\nTest classes:\n{list}\nWhich one exercises the whole scenario through production entry points, including the operation that changes state rather than only the code observing it? One class name.", "classes", cancellationToken);
                 return classes.FirstOrDefault(c => answer.Any(a => string.Equals(ShortName(a.Trim(' ', '`', '"')), ShortName(c.Name), StringComparison.OrdinalIgnoreCase))) ?? classes[0];
             }
 
@@ -138,13 +159,14 @@ namespace NexaCoder.Core.Agent
 
                 var exact = failures.Where(f => Is(test, f.MethodName)).ToList();
                 if (exact.Count != 1 || string.IsNullOrWhiteSpace(exact[0].Source)) return ("", report);
+                if (failures.Count != 1) return ("The selected test run also failed unrelated tests, so its failure is not isolated evidence of the reported bug.\n" + Clip(report.Text, MaxEvidenceChars), report);
                 var failure = exact[0];
                 if (report.Tests.Cases.Count(c => c.SameCase(failure)) != 1) return ("", report);
                 bool asserted = Asserted.IsMatch(failure.Message ?? "");
                 if (asserted && NotReached(target, test, failure) is { } early)
                 {
                     return ($"It fails at {early.Failed} and never gets to {early.Next}, so what it sets up is not what it takes for granted; that is not the bug. " +
-                            "Set it up so that this assertion holds, with other values where it needs them. If that assertion does show the bug, end the test with it.\n" + Clip(report.Text, MaxEvidenceChars), report);
+                            "Set it up so that this assertion holds, with other values where it needs them. Do not shorten the scenario to a setup failure; reach the reported symptom.\n" + Clip(report.Text, MaxEvidenceChars), report);
                 }
 
                 if (!asserted && !AboutErrors.IsMatch(_request)) return ("It stops with an error before it gets to what the request is about:\n" + Clip(report.Text, MaxEvidenceChars), report);
@@ -166,6 +188,7 @@ namespace NexaCoder.Core.Agent
                 var sb = new StringBuilder();
                 WriteCode(sb, tests, target.Path);
                 sb.Append("\nThe test class, ").Append(target.Path).Append(":\n```csharp\n").Append(tests).Append("```\n\n").Append(About());
+                if (CausalHint.Length > 0) sb.Append("\n\n").Append(CausalHint);
                 if (problem.Length > 0) sb.Append("\n\nThis was your answer before:\n").Append(tried).Append("\nWhat is wrong with it:\n").Append(problem).Append("\n\nWrite the whole test again, corrected.");
                 return sb.ToString();
             }

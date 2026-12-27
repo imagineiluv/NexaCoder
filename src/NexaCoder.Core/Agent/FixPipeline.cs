@@ -155,6 +155,12 @@ namespace NexaCoder.Core.Agent
             string _hint = "";
             IReadOnlyList<CodeFile> _files = Array.Empty<CodeFile>();
             readonly List<string> _typesInErrors = new();
+            readonly List<(string Name, CodeMember Member)> _causalWriters = new();
+            readonly Dictionary<string, IReadOnlyList<(string Name, CodeMember Member)>> _setterCache = new(StringComparer.Ordinal);
+            string CausalHint => _causalWriters.Count == 0 ? "" :
+                "State writers to investigate (candidates, not established causes): " +
+                string.Join(", ", _causalWriters.Select(w => $"{w.Member.Name} (sets {w.Name})")) +
+                ". Follow the state-changing operation and its event handlers before changing the code that merely reads the value.";
             HashSet<string>? _failedBefore;
             IReadOnlyList<TestCaseResult> _initialFailures = Array.Empty<TestCaseResult>();
             readonly Dictionary<string, string?> _originalTestHashes = new(PathUtil.Comparer);
@@ -202,7 +208,11 @@ namespace NexaCoder.Core.Agent
                 Context.Stats.Count(AgentStats.PipelineStarted);
                 _observer.OnNotice("Fixing this in fixed steps: find the place, change it, check it (agent.pipeline).");
                 bool found = await FindAsync(cancellationToken);
-                if (found) await ReproduceAsync(cancellationToken);
+                if (found)
+                {
+                    await GatherCausalWritersAsync(cancellationToken);
+                    await ReproduceAsync(cancellationToken);
+                }
                 if (found && await ChangeAsync(cancellationToken))
                 {
                     Finished = true;
@@ -557,6 +567,60 @@ namespace NexaCoder.Core.Agent
                 else _slip = (answer, why);
             }
 
+            // Read concrete state writers before the first reproducer. A symptom may be observed by
+            // a policy/getter, while the incorrect state was persisted earlier by a different lifecycle operation.
+            static readonly Regex StateAccess = new(@"\.(?<name>[A-Za-z_]\w*)\b(?!\s*\()", RegexOptions.CultureInvariant);
+
+            async Task GatherCausalWritersAsync(CancellationToken cancellationToken)
+            {
+                var selected = Merged().Where(p => !BugReproduction.IsTestFile(p.Path)).ToList();
+                var mentions = AnyName.Matches(_request).Cast<Match>().Select(m => m.Value);
+                var accesses = selected.SelectMany(p => StateAccess.Matches(string.Join("\n", Slice(p))).Cast<Match>())
+                    .Select(m => m.Groups["name"].Value).Distinct(StringComparer.Ordinal)
+                    .OrderByDescending(n => n.Length);
+                // Bound work even for a large selected type. Bare field/property names declared in
+                // the selected code are also candidates, after explicit/member-access names.
+                var locals = selected.SelectMany(p => _p._map.Members(p.Path))
+                    .Where(m => m.Kind is "property" or "field").Select(m => ShortName(m.Name));
+                var names = mentions.Concat(accesses).Concat(locals).Distinct(StringComparer.Ordinal).Take(32).ToList();
+                if (names.Count == 0) return;
+                var setters = await FindSettersAsync(names, cancellationToken);
+                var candidates = setters.Where(w => !_places.Any(p => Covers(p, w.Member))).ToList();
+                if (candidates.Count == 0) return;
+
+                // Reserve a small additional budget for the cause rather than exhausting the
+                // ordinary edit/reproducer context with every setter in the repository.
+                _codeTokens += _codeTokens / 4;
+                _settersShown = true;
+                // Include different files first, so one property with several routine writers
+                // cannot crowd out a separate event/lifecycle handler.
+                var diverse = candidates.GroupBy(w => w.Member.Path, PathUtil.Comparer).Select(g => g.First())
+                    .Concat(candidates).Distinct();
+                foreach (var writer in diverse)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (_causalWriters.Count >= MaxSetters) break;
+                    if (_places.Any(p => Covers(p, writer.Member))) continue;
+                    AddMember(writer.Member);
+                    if (_places.Any(p => Covers(p, writer.Member))) _causalWriters.Add(writer);
+                }
+                if (_causalWriters.Count == 0) return;
+                await ReadAsync(cancellationToken);
+                _causalWriters.RemoveAll(w => !_places.Any(p => Covers(p, w.Member)));
+                if (_causalWriters.Count > 0) _observer.OnNotice(CausalHint);
+            }
+
+            async Task<IReadOnlyList<(string Name, CodeMember Member)>> FindSettersAsync(IReadOnlyList<string> names, CancellationToken cancellationToken)
+            {
+                var missing = names.Distinct(StringComparer.Ordinal).Where(n => !_setterCache.ContainsKey(n)).ToList();
+                if (missing.Count > 0)
+                {
+                    var found = await Task.Run(() => _p._map.Setters(missing, BugReproduction.IsTestFile), cancellationToken);
+                    foreach (var name in missing) _setterCache[name] = found.Where(w => w.Name == name).ToList();
+                }
+                return names.Distinct(StringComparer.Ordinal).SelectMany(n => _setterCache[n]).ToList();
+            }
+
             /// <summary>
             /// The cause was another one. Often the answer names the value that is wrong, but the code that sets it was never shown:
             /// here it is.
@@ -571,7 +635,7 @@ namespace NexaCoder.Core.Agent
                 foreach (var text in new[] { answer.Cause, string.Join("\n", answer.Edits.Select(e => e.Old + "\n" + e.New)) })
                 {
                     var names = AnyName.Matches(text).Cast<Match>().Select(m => m.Value).Distinct().ToList();
-                    foreach (var (name, member) in await Task.Run(() => _p._map.Setters(names, BugReproduction.IsTestFile), cancellationToken))
+                    foreach (var (name, member) in await FindSettersAsync(names, cancellationToken))
                     {
                         if (added.Count == MaxSetters) break;
                         if (_places.Any(p => Covers(p, member))) continue;
@@ -835,6 +899,8 @@ namespace NexaCoder.Core.Agent
 
                 if (_slip is var (unused, why)) sb.Append("\n\nYour last answer could not be used; nothing was changed:\n").Append(Clip(unused, 3000)).Append("\nWhy:\n").Append(why);
                 if (_tries.Count > 0 || _slip is not null) sb.Append("\n\nWrite the whole change again, corrected, or a different one if the cause is another.");
+                if (CausalHint.Length > 0) sb.Append("\n\n").Append(CausalHint);
+                if (_reproductionFeedback.Length > 0) sb.Append("\n\n").Append(_reproductionFeedback);
                 if (_hint.Length > 0) sb.Append("\n\n").Append(_hint);
                 if (mayAskForMore) sb.Append("\n\nWhen the cause is not in the code shown, answer only with a line \"MORE: \" and the names of the types or members to show (Type.Member, separated by commas).");
                 return sb.ToString();
