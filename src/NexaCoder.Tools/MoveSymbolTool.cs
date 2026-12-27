@@ -65,6 +65,8 @@ namespace NexaCoder.Tools
                 if (context.Tracker.HasRead(source) && context.Tracker.CheckBeforeWrite(source, context.Display(source)) is { } stale) return Refuse(stale);
                 var original = TextFile.Read(source);
                 var projectFile = TextFile.Read(project);
+                var scope = await ProjectScopeAsync(context, project, projectFile.SourceHash, source, target, cancellationToken);
+                if (scope.Error is not null) return Refuse(scope.Error);
                 var root = CSharpSyntaxTree.ParseText(original.Text).GetCompilationUnitRoot();
                 if (root.ContainsDiagnostics || root.ContainsDirectives || root.AttributeLists.Count > 0
                     || root.Usings.Any(u => u.GlobalKeyword.RawKind != 0)
@@ -101,9 +103,8 @@ namespace NexaCoder.Tools
                 bool sdk = xml.Attribute("Sdk") is not null;
                 string? updatedProject = null;
                 // Imports and Directory.Build files can alter inclusion in ways a simple XML edit cannot establish.
-                for (var dir = Path.GetDirectoryName(project); dir is not null && PathUtil.IsUnder(context.Root, dir); dir = Path.GetDirectoryName(dir))
-                    if (File.Exists(Path.Combine(dir, "Directory.Build.props")) || File.Exists(Path.Combine(dir, "Directory.Build.targets")))
-                        return Refuse("Custom Directory.Build rules are unsupported.");
+                if (HasDirectoryBuildRules(project))
+                    return Refuse("Custom Directory.Build rules are unsupported.");
                 if (xml.Descendants().Any(e => e.Name.LocalName == "Import" && e.Attribute("Project")?.Value is not
                     ("$(MSBuildExtensionsPath)\\$(MSBuildToolsVersion)\\Microsoft.Common.props" or "$(MSBuildToolsPath)\\Microsoft.CSharp.targets")))
                     return Refuse("Custom project imports are unsupported.");
@@ -140,14 +141,97 @@ namespace NexaCoder.Tools
                 }
                 cancellationToken.ThrowIfCancellationRequested();
                 // Also check the unchanged SDK project did not change while approvals were pending.
-                if (BackupStore.Hash(project) != projectFile.SourceHash || !PathUtil.IsSafePath(project))
-                    return Refuse("Project changed while awaiting approval.");
+                if (!ProjectScopeUnchanged(context, scope.Hashes!) || HasDirectoryBuildRules(project))
+                    return Refuse("Project scope or build rules changed while awaiting approval.");
                 return Commit(changes, context, symbol);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Xml.XmlException or ArgumentException or InvalidOperationException)
             {
                 return Refuse(ex.Message);
             }
+        }
+
+        const int MaxScannedFiles = 200000;
+        const int MaxProjectFiles = 256;
+
+        // A linked source may be compiled by a different project, even under another directory.
+        // Inspect only visible project metadata; do not read all C# files or compile every project.
+        static List<string> ProjectPaths(ToolContext context)
+        {
+            var files = context.Walker.EnumerateFiles(context.Root).Take(MaxScannedFiles + 1).ToList();
+            if (files.Count > MaxScannedFiles) throw new IOException("Repository discovery limit exceeded; project ownership could not be established.");
+            if (context.Walker.UnreadableUnder(context.Root).Count != 0)
+                throw new IOException("Unreadable repository directories; project ownership could not be established.");
+            var projects = files.Where(f => f.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase)).ToList();
+            if (projects.Count > MaxProjectFiles) throw new IOException("Project discovery limit exceeded; project ownership could not be established.");
+            return projects;
+        }
+
+        static async Task<(Dictionary<string, string?>? Hashes, string? Error)> ProjectScopeAsync(
+            ToolContext context, string owner, string? ownerHash, string source, string target, CancellationToken token)
+        {
+            var paths = ProjectPaths(context);
+            if (!paths.Contains(owner, PathUtil.Comparer) || ownerHash is null || ownerHash == BackupStore.Unreadable)
+                return (null, "The owner project was not found in visible repository project discovery.");
+            var hashes = new Dictionary<string, string?>(PathUtil.Comparer) { [owner] = ownerHash };
+            foreach (var path in paths.Where(p => !PathUtil.Comparer.Equals(p, owner)))
+            {
+                token.ThrowIfCancellationRequested();
+                var display = context.Display(path);
+                if (!PathUtil.IsSafePath(path) || new FileInfo(path).Length > context.Limits.MaxFileBytes)
+                    return (null, "Unsafe or oversized project metadata: " + display);
+                var denied = await context.AuthorizeAsync("read", path, $"Check {display} for linked source ownership", null, token);
+                if (denied is not null) return (null, "Project ownership is unverified: " + display + ". " + denied);
+                var file = TextFile.Read(path);
+                var root = XDocument.Parse(file.Text).Root!;
+                bool sdk = root.Attribute("Sdk") is not null || root.Descendants().Any(e => e.Name.LocalName == "Sdk" || e.Attribute("Sdk") is not null);
+                if (sdk && PathUtil.IsUnder(Path.GetDirectoryName(path)!, source))
+                    return (null, "Another SDK project may compile this source: " + display);
+                if (HasDirectoryBuildRules(path) || root.Descendants().Any(e => e.Name.LocalName == "Import" && e.Attribute("Project")?.Value is not
+                    ("$(MSBuildExtensionsPath)\\$(MSBuildToolsVersion)\\Microsoft.Common.props" or "$(MSBuildToolsPath)\\Microsoft.CSharp.targets")))
+                    return (null, "Project ownership cannot be established through custom build rules in " + display);
+                foreach (var item in root.Descendants().Where(e => e.Name.LocalName == "Compile" && e.Attribute("Include") is not null))
+                {
+                    // Include may be conditional; do not guess configuration or expansion.
+                    var include = item.Attribute("Include")!.Value;
+                    if (include.IndexOfAny(new[] { '*', '?', '$', '@', '%', ';' }) >= 0)
+                        return (null, "Ambiguous Compile inclusion in " + display + "; linked ownership is unverified.");
+                    var linked = PathUtil.Normalize(Path.Combine(Path.GetDirectoryName(path)!, include.Replace('\\', Path.DirectorySeparatorChar).Replace('/', Path.DirectorySeparatorChar)));
+                    if (PathUtil.Comparer.Equals(linked, source) || PathUtil.Comparer.Equals(linked, target))
+                        return (null, "Another project compiles or may compile the source/destination: " + display + ". Move it manually with all linked project items updated.");
+                }
+                if (file.SourceHash is null || file.SourceHash == BackupStore.Unreadable)
+                    return (null, "Cannot fingerprint project metadata: " + display);
+                hashes.Add(path, file.SourceHash);
+            }
+            return (hashes, null);
+        }
+
+        static bool ProjectScopeUnchanged(ToolContext context, Dictionary<string, string?> hashes)
+        {
+            var paths = ProjectPaths(context);
+            return paths.Count == hashes.Count && paths.All(p => hashes.TryGetValue(p, out var hash) &&
+                PathUtil.IsSafePath(p) && BackupStore.Hash(p) == hash && !HasDirectoryBuildRules(p));
+        }
+
+        // MSBuild searches above the project all the way to the volume root, not just the agent root.
+        // Inspect only the two exact path entries, never their contents. GetAttributes throws on access errors;
+        // only a missing file is treated as absent, so an uninspectable ancestor fails closed.
+        static bool HasDirectoryBuildRules(string project)
+        {
+            for (var dir = Path.GetDirectoryName(project); dir is not null; dir = Path.GetDirectoryName(dir))
+            {
+                foreach (var name in new[] { "Directory.Build.props", "Directory.Build.targets" })
+                {
+                    try
+                    {
+                        File.GetAttributes(Path.Combine(dir, name));
+                        return true;
+                    }
+                    catch (FileNotFoundException) { }
+                }
+            }
+            return false;
         }
 
         sealed class Change

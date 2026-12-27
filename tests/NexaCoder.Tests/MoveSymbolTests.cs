@@ -20,6 +20,55 @@ namespace NexaCoder.Tests
             repo.Write("Shop.csproj", project);
         }
 
+        const string NestedSource = "namespace Fixture; public class Moved {} public class Original { public Moved Value = new Moved(); }";
+        const string NestedProject = "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>";
+
+        static NexaCoder.Core.Tools.ToolContext NestedSdk(TempRepo repo)
+        {
+            repo.Write("agentroot/Original.cs", NestedSource);
+            repo.Write("agentroot/Fixture.csproj", NestedProject);
+            string root = repo.Path_("agentroot");
+            var parent = repo.Context();
+            return new NexaCoder.Core.Tools.ToolContext
+            {
+                Root = root, Config = parent.Config, Permissions = parent.Permissions,
+                Walker = new NexaCoder.Core.Files.FileWalker(root), Tracker = new NexaCoder.Core.Files.FileTracker(),
+                Backups = new NexaCoder.Core.Files.BackupStore(Path.Combine(root, ".nexacoder", "backups", "test")),
+            };
+        }
+
+        [Theory]
+        [InlineData("Directory.Build.props", "<Project><PropertyGroup><DefaultItemExcludes>$(DefaultItemExcludes);Moved.cs</DefaultItemExcludes></PropertyGroup></Project>")]
+        [InlineData("Directory.Build.targets", "<Project><ItemGroup><Compile Remove=\"Moved.cs\" /></ItemGroup></Project>")]
+        public async Task Ancestor_directory_build_rules_refuse_before_mutation(string file, string rules)
+        {
+            using var repo = new TempRepo();
+            var context = NestedSdk(repo);
+            repo.Write(file, rules);
+            var sourceBytes = File.ReadAllBytes(repo.Path_("agentroot/Original.cs"));
+            var projectBytes = File.ReadAllBytes(repo.Path_("agentroot/Fixture.csproj"));
+            var result = await new MoveSymbolTool().Run(context, new { path = "Original.cs", symbol = "Moved", target_path = "Moved.cs" });
+            Assert.True(result.IsError, result.Output);
+            Assert.Contains("Custom Directory.Build rules", result.Output);
+            Assert.Equal(sourceBytes, File.ReadAllBytes(repo.Path_("agentroot/Original.cs")));
+            Assert.Equal(projectBytes, File.ReadAllBytes(repo.Path_("agentroot/Fixture.csproj")));
+            Assert.False(File.Exists(repo.Path_("agentroot/Moved.cs")));
+            Assert.Equal(rules, repo.Read(file));
+            Assert.Equal(0, context.Backups.Count);
+        }
+
+        [Fact]
+        public async Task Nested_sdk_project_without_custom_rules_can_move()
+        {
+            using var repo = new TempRepo();
+            var context = NestedSdk(repo);
+            var result = await new MoveSymbolTool().Run(context, new { path = "Original.cs", symbol = "Moved", target_path = "Moved.cs" });
+            Assert.False(result.IsError, result.Output);
+            Assert.DoesNotContain("class Moved", repo.Read("agentroot/Original.cs"));
+            Assert.Contains("class Moved", repo.Read("agentroot/Moved.cs"));
+            Assert.Equal(NestedProject, repo.Read("agentroot/Fixture.csproj"));
+        }
+
         [Fact]
         public async Task Moves_class_and_classic_project_item_in_one_call()
         {
@@ -38,6 +87,34 @@ namespace NexaCoder.Tests
             Assert.Contains("class OrderLine", repo.Read("OrderLine.cs"));
             Assert.Contains("Compile Include=\"OrderLine.cs\"", repo.Read("Shop.csproj"));
             Assert.Equal(3, context.Backups.Count);
+        }
+
+        [Fact]
+        public async Task Linked_source_in_another_project_is_not_split_without_updating_that_project()
+        {
+            using var repo = new TempRepo();
+            Setup(repo);
+            repo.Write("Consumer/Consumer.csproj", "<Project><ItemGroup><Compile Include=\"../Order.cs\"><Link>Order.cs</Link></Compile></ItemGroup></Project>");
+            var context = repo.Context();
+            var result = await new MoveSymbolTool().Run(context, new { path = "Order.cs", symbol = "OrderLine", target_path = "OrderLine.cs" });
+            Assert.True(result.IsError);
+            Assert.Contains("Consumer.csproj", result.Output);
+            Assert.Equal(Source, repo.Read("Order.cs"));
+            Assert.Equal(Project, repo.Read("Shop.csproj"));
+            Assert.False(File.Exists(repo.Path_("OrderLine.cs")));
+            Assert.Equal(0, context.Backups.Count);
+        }
+
+        [Fact]
+        public async Task Unrelated_sibling_project_does_not_prevent_class_extraction()
+        {
+            using var repo = new TempRepo();
+            Setup(repo);
+            repo.Write("Consumer/Consumer.csproj", "<Project><ItemGroup><Compile Include=\"Consumer.cs\" /></ItemGroup></Project>");
+            repo.Write("Consumer/Consumer.cs", "class Consumer {}");
+            var result = await new MoveSymbolTool().Run(repo.Context(), new { path = "Order.cs", symbol = "OrderLine", target_path = "OrderLine.cs" });
+            Assert.False(result.IsError, result.Output);
+            Assert.Contains("class OrderLine", repo.Read("OrderLine.cs"));
         }
 
         [Fact]

@@ -330,6 +330,21 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public async Task Multi_target_project_is_explicitly_incomplete_when_only_one_target_is_evaluated()
+        {
+            var project = PortableProject.Replace("<TargetFramework>net8.0</TargetFramework>", "<TargetFrameworks>net8.0;net7.0</TargetFrameworks>");
+            var (repo, context) = await OpenAsync(project: project);
+            using (repo)
+            {
+                context.Config.Agent.SemanticCheck = "reject";
+                var result = await EditAsync(context, "return 0;", "return order.TotalPrice;");
+                Assert.False(result.IsError);
+                Assert.Contains("Semantic check incomplete", result.Output);
+                Assert.Contains("target", result.Output);
+            }
+        }
+
+        [Fact]
         public async Task Missing_reference_requires_a_build_but_does_not_refuse_the_edit()
         {
             var broken = PortableProject.Replace("</Project>", "<ItemGroup><Reference Include=\"Gone\"><HintPath>lib/Gone.dll</HintPath></Reference></ItemGroup></Project>");

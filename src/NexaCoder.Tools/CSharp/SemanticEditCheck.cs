@@ -241,6 +241,7 @@ namespace NexaCoder.Tools.CSharp
             {
                 var p = queue.Dequeue();
                 if (p.Problems.Count > 0) return p.Name + ": " + string.Join("; ", p.Problems.Take(3));
+                if (p.MultipleTargets) return p.Name + ": multiple target frameworks are configured; the in-memory check evaluates only one target";
                 foreach (var path in p.ProjectReferences)
                 {
                     if (!seen.Add(path)) continue;
