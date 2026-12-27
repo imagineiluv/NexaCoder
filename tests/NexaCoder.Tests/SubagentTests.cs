@@ -142,13 +142,14 @@ namespace NexaCoder.Tests
                 .ThenCall("write", new { path = "x.txt", content = "x" })
                 .ThenCall("run_command", new { command = "echo x> x.txt" })
                 .ThenCall("subagent", new { task = "you do it" })
+                .ThenCall("move_symbol", new { path = "Original.cs", symbol = "Moved", target_path = "Moved.cs" })
                 .ThenAnswer("not possible")
                 .ThenAnswer("done");
             var (agent, _) = Create(repo, llm, Config());
             await agent.RunAsync("go", NullAgentObserver.Instance, CancellationToken.None);
 
             Assert.Equal(new[] { "read", "glob", "grep", "outline", "find_symbol", "find_references", "compare_projects", "build", "test", "changes" }, Names(llm, 1));
-            Assert.All(new[] { 2, 3, 4 }, i => Assert.StartsWith("ERROR: Unknown tool", LastResult(llm, i)));
+            Assert.All(new[] { 2, 3, 4, 5 }, i => Assert.StartsWith("ERROR: Unknown tool", LastResult(llm, i)));
             Assert.False(System.IO.File.Exists(repo.Path_("x.txt")));
         }
 
@@ -179,7 +180,7 @@ namespace NexaCoder.Tests
             Assert.Equal("Fix a.txt: it should say two", asked.Messages.Last().Content);
             Assert.Contains("Instructions of at most 800 words", asked.Messages[0].Content);
             Assert.DoesNotContain("At most 300 words", asked.Messages[0].Content);
-            Assert.DoesNotContain(asked.Tools, t => t.Name is "edit" or "write" or "run_command" or "build");
+            Assert.DoesNotContain(asked.Tools, t => t.Name is "edit" or "write" or "move_symbol" or "run_command" or "build");
             Assert.All(big.Requests, r => Assert.False(r.ThinkLess));
             Assert.Contains("unknown tool", big.Requests[2].Messages.Last().Content!, System.StringComparison.OrdinalIgnoreCase);
 
@@ -217,7 +218,7 @@ namespace NexaCoder.Tests
             await agent.RunAsync("hi", NullAgentObserver.Instance, CancellationToken.None);
             await agent.RunAsync("change it", NullAgentObserver.Instance, CancellationToken.None);
 
-            Assert.Equal(new[] { "read", "glob", "grep", "outline", "find_symbol", "find_references", "compare_projects", "edit", "replace_symbol", "write", "rename_symbol", "build", "test", "changes" }, Names(llm, 3));
+            Assert.Equal(new[] { "read", "glob", "grep", "outline", "find_symbol", "find_references", "compare_projects", "edit", "replace_symbol", "write", "rename_symbol", "move_symbol", "build", "test", "changes" }, Names(llm, 3));
             Assert.Equal("[subagent edit: 3 steps]\nchanged a.txt:1\n\n[note] It changed: a.txt. Read these files again before you edit them.", LastResult(llm, 6));
             Assert.StartsWith("ERROR", LastResult(llm, 7)); // the parent read it before the change
             Assert.Equal(2, Assert.Single(context.Backups.Changes).Turn);
