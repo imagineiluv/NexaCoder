@@ -198,6 +198,7 @@ namespace NexaCoder.Tests
             using var repo = new TempRepo();
             var config = new NexaConfig();
             config.Agent.Router.Enabled = router;
+            config.Permissions.Add(new PermissionRule("mcp", "srv/echo", PermissionEffect.Allow));
             config.McpServers["srv"] = new McpServerOptions { Command = "unused", Offer = offer };
             using var manager = new McpManager(config, repo.Root, c => new FakeMcpTransport(FakeMcpTransport.DefaultHandler));
             await manager.StartAsync(null, CancellationToken.None);

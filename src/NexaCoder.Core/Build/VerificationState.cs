@@ -15,11 +15,16 @@ namespace NexaCoder.Core.Build
     /// </summary>
     public sealed class VerificationState
     {
-        static readonly string[] BuildInputExtensions =
+        static readonly string[] CopySourceExtensions =
         {
             ".cs", ".vb", ".fs", ".fsi", ".csx", ".xaml", ".resx", ".razor", ".cshtml", ".settings",
             ".csproj", ".vbproj", ".fsproj", ".vcxproj", ".props", ".targets", ".sln", ".slnx", ".config", ".json",
-            ".c", ".cpp", ".h", ".hpp", ".yaml", ".yml", ".xml", ".runsettings", ".editorconfig", ".sql", ".csv",
+            ".c", ".cpp", ".h", ".hpp",
+        };
+
+        static readonly string[] AdditionalVerificationExtensions =
+        {
+            ".yaml", ".yml", ".xml", ".runsettings", ".editorconfig", ".sql", ".csv",
         };
 
         static readonly string[] ProjectExtensions = { ".csproj", ".vbproj", ".fsproj", ".vcxproj", ".props", ".targets", ".sln", ".slnx" };
@@ -154,8 +159,11 @@ namespace NexaCoder.Core.Build
         public static bool IsBuildInput(string path)
         {
             var ext = Path.GetExtension(path);
-            return BuildInputExtensions.Contains(ext, StringComparer.OrdinalIgnoreCase);
+            return IsCopySource(path) || AdditionalVerificationExtensions.Contains(ext, StringComparer.OrdinalIgnoreCase);
         }
+
+        // Generated reports may affect verification without being source to copy back.
+        internal static bool IsCopySource(string path) => CopySourceExtensions.Contains(Path.GetExtension(path), StringComparer.OrdinalIgnoreCase);
 
         public static bool IsProjectFile(string path) => ProjectExtensions.Contains(Path.GetExtension(path), StringComparer.OrdinalIgnoreCase);
     }
@@ -174,7 +182,9 @@ namespace NexaCoder.Core.Build
             {
                 _watcher = new FileSystemWatcher(root) { IncludeSubdirectories = true,
                     NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName | NotifyFilters.LastWrite | NotifyFilters.Size };
-                _watcher.Changed += (_, e) => Notice(e.FullPath);
+                // Windows can report a directory timestamp change for earlier writes to its children.
+                // Child file writes and directory create/delete/rename have their own notifications.
+                _watcher.Changed += (_, e) => { if (!Directory.Exists(e.FullPath)) Notice(e.FullPath); };
                 _watcher.Created += (_, e) => Notice(e.FullPath);
                 _watcher.Deleted += (_, e) => Notice(e.FullPath);
                 _watcher.Renamed += (_, e) => { Notice(e.OldFullPath); Notice(e.FullPath); };

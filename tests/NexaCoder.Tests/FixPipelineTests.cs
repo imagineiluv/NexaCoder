@@ -303,7 +303,8 @@ namespace NexaCoder.Tests
             await s.Run();
             Assert.Contains("i = 0;", s.Repo.Read("src/OrderService.cs"));
             Assert.Equal(new[] { "related", "FullyQualifiedName~Old.Broken" }, s.Test.Filters);
-            Assert.Contains("fail with and without it: Old.Broken(1)", s.Asked(2));
+            Assert.Contains("failed in the earlier runs with and without it: Old.Broken(1)", s.Asked(2));
+            Assert.Contains("Verify it again before claiming success.", s.Asked(2));
             Assert.Equal("read edit", s.Tools.Substring(0, 9));
         }
 
