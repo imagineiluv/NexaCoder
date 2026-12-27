@@ -154,13 +154,7 @@ public class C
             repo.Write("tests/LedgerTests.cs", "public class LedgerTests\n{\n    void Sets(Customer c) { c.Open = 1; }\n    void OnLevel(LevelChanged changed) { }\n}\n");
             var context = repo.Context();
             var read = new ReadTool(new SymbolIndex());
-            async Task<string> Connected(string path, int? offset = null)
-            {
-                await read.Run(context, new { path }); // a second read shows only the lines asked for
-                var output = (await read.Run(context, new { path, offset })).Output;
-                int at = output.IndexOf("[connected code", StringComparison.Ordinal);
-                return at < 0 ? "" : output.Substring(output.IndexOf('\n', at) + 1);
-            }
+            Task<string> Connected(string path, int? offset = null) => ConnectedAsync(read, context, path, offset);
 
             Assert.Equal("", await Connected("src/Customer.cs"));
             context.Config.Agent.ConnectedCode = "on";
@@ -176,6 +170,31 @@ public class C
             context.Config.Agent.ConnectedCode = "auto";
             context.Config.Llm.Model = "qwen3-8b";
             Assert.NotEqual("", await Connected("src/Customer.cs"));
+        }
+
+        static async Task<string> ConnectedAsync(ReadTool read, ToolContext context, string path, int? offset = null)
+        {
+            await read.Run(context, new { path }); // a second read shows only the lines asked for
+            var output = (await read.Run(context, new { path, offset })).Output;
+            int at = output.IndexOf("[connected code", StringComparison.Ordinal);
+            return at < 0 ? "" : output.Substring(output.IndexOf('\n', at) + 1);
+        }
+
+        /// <summary>For new Order(new Customer("Kim")) a model was told 68 times that the customer goes to two methods of a service, which nothing there calls.</summary>
+        [Fact]
+        public async Task An_object_goes_to_the_method_that_is_called_with_it()
+        {
+            using var repo = new TempRepo();
+            repo.Write("src/Order.cs", "public class Order\n{\n    public Order(Customer customer) { }\n    public void Add(Line line) { }\n}\npublic class Customer { }\npublic class Line { }\npublic class Placed { }\n");
+            repo.Write("src/Service.cs", "public class Service\n{\n    public void Promote(Customer customer) { }\n    public void Check(Line line) { }\n    public void OnPlaced(Placed placed) { }\n}\n");
+            repo.Write("src/Maker.cs", "public class Maker\n{\n    void Make(Bus bus)\n    {\n        var order = new Order(new Customer());\n        order.Add(new Line());\n        bus?.Publish(new Placed());\n    }\n}\n");
+            var context = repo.Context();
+            context.Config.Agent.ConnectedCode = "on";
+            var read = new ReadTool(new SymbolIndex());
+
+            Assert.Equal("- Line, sent here, goes to Order.Add (src/Order.cs:4)\n- Placed, sent here, goes to Service.OnPlaced (src/Service.cs:5)", await ConnectedAsync(read, context, "src/Maker.cs"));
+            Assert.Equal("- OnPlaced gets its Placed from Maker.Make (src/Maker.cs:7)", await ConnectedAsync(read, context, "src/Service.cs"));
+            Assert.Equal("- Add gets its Line from Maker.Make (src/Maker.cs:6)", await ConnectedAsync(read, context, "src/Order.cs"));
         }
 
         const string Stock = "using System;\nusing System.Collections.Generic;\n\nnamespace Shop\n{\n    public sealed class Inventory\n    {\n        readonly Dictionary<string, int> _stock = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);\n\n" +
@@ -238,6 +257,37 @@ public class C
             Assert.False(result.IsError, result.Output);
             Assert.Contains("        public int Products => _stock.Count;\n", text);
             Assert.DoesNotContain("[note]", result.Output);
+        }
+
+        const string Sales = "using System.Collections.Generic;\n\nnamespace Shop\n{\n    public static class Report\n    {\n        public static Line Make(string name)\n        {\n            return new Line();\n        }\n    }\n\n    public class Line\n    {\n        public string Name { get; }\n    }\n}\n";
+
+        [Fact]
+        public async Task Replace_symbol_takes_the_constructor_of_the_class_below_too()
+        {
+            const string constructor = "        public Line(string name)\n        {\n            Name = name;\n        }\n";
+            var whole = Sales.Replace("new Line()", "new Line(name)").Replace("Name { get; }\n", "Name { get; }\n" + constructor);
+            var (result, text, _) = await ReplaceIn(Sales, "Report.Make", whole);
+            Assert.False(result.IsError, result.Output);
+            Assert.Equal(whole.Replace("Name { get; }\n", "Name { get; }\n\n"), text);
+            Assert.EndsWith("[note] new_code was a whole class Report; only Make was taken from it. Added too, because the new code uses it: the constructor of Line.", result.Output);
+        }
+
+        [Fact]
+        public async Task Replace_symbol_names_what_it_did_not_take_from_other_types()
+        {
+            // A property that the class does not have may be a mistake of memory: named, not added. The same for a class the file does not have.
+            var whole = Sales.Replace("new Line()", "new Line { Title = name }").Replace("Name { get; }\n", "Name { get; set; }\n        public string Title { get; set; }\n").TrimEnd('\n', '}') + "}\n\n    class Extra { }\n}\n";
+            var (result, text, _) = await ReplaceIn(Sales, "Report.Make", whole);
+            Assert.False(result.IsError, result.Output);
+            Assert.Equal(Sales.Replace("new Line()", "new Line { Title = name }"), text);
+            Assert.EndsWith("Not taken from new_code: Line.Name, Line.Title, class Extra (the file has none). To change that as well, make a call of its own for it.", result.Output);
+
+            // Nothing else changes: the error says what the code had besides.
+            (result, text, _) = await ReplaceIn(Sales, "Report.Make", Sales.Replace("Name { get; }", "Name { get; set; }"));
+            Assert.True(result.IsError);
+            Assert.Contains("has exactly this code already", result.Output);
+            Assert.Contains("Not taken from new_code: Line.Name.", result.Output);
+            Assert.Equal(Sales, text);
         }
 
         [Fact]

@@ -1,0 +1,10 @@
+{
+  "category": "wpf",
+  "base": "desk",
+  "prompt": "WPF 창(MainWindow)은 주문이 하나도 없으면 빈 목록만 보여서 고장 난 것처럼 보입니다. 주문이 없을 때 \"주문이 없습니다.\"라는 안내를 창에 보여 주세요. 주문이 생기면 안내가 사라지고, 다시 없어지면 또 보여야 합니다.",
+  "checks": [
+    { "type": "changedFiles", "allow": ["src/Desk.Wpf/**", "tests/**"] },
+    { "type": "build" },
+    { "type": "test", "minPassed": 9 }
+  ]
+}

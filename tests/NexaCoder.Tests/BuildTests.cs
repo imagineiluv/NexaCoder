@@ -283,6 +283,29 @@ Actual:   (No exception was thrown)</Message>
             Assert.Contains("not an existing", problem);
         }
 
+        [Theory]
+        [InlineData("Desk.Wpf", "src/Desk.Wpf/Desk.Wpf.csproj")]
+        [InlineData("desk.wpf.csproj", "src/Desk.Wpf/Desk.Wpf.csproj")]
+        [InlineData("Desk.Wpf/Desk.Wpf.csproj", "src/Desk.Wpf/Desk.Wpf.csproj")]
+        [InlineData("Desk", "Desk.sln")] // and not src/Desk/Desk.csproj: the solution has it all
+        [InlineData("Desk.csproj", "src/Desk/Desk.csproj")]
+        [InlineData("Tool", null, "There are: a/Tool.csproj, b/Tool.csproj.")]
+        [InlineData("Desk.Web", null, "There are: ")]
+        [InlineData("../Desk.Wpf", null, "is not an existing .sln, .slnx or project file.")]
+        public void Finds_a_project_by_its_name(string name, string? path, string? told = null)
+        {
+            using var repo = new TempRepo();
+            repo.Write("Desk.sln", Solution());
+            foreach (var project in new[] { "src/Desk/Desk", "src/Desk.Wpf/Desk.Wpf", "a/Tool", "b/Tool" }) repo.Write(project + ".csproj", SdkProject);
+
+            var found = BuildTarget.Find(repo.Root, name, null, new FileWalker(repo.Root), out var problem);
+
+            Assert.Equal(path, found is null ? null : PathUtil.Relative(repo.Root, found));
+            if (told is null) Assert.Null(problem);
+            else Assert.Contains(told, problem);
+            Assert.Null(BuildTarget.Find(repo.Root, null, "Desk.Wpf", new FileWalker(repo.Root), out _)); // a setting of the user is taken as it is
+        }
+
         [Fact]
         public void Detects_test_projects_and_their_output_assemblies()
         {
@@ -515,6 +538,32 @@ Actual:   (No exception was thrown)</Message>
 
     public class RunCommandToolTests
     {
+        const string Classic = "<Project ToolsVersion=\"15.0\" xmlns=\"http://schemas.microsoft.com/developer/msbuild/2003\"><ItemGroup>{0}</ItemGroup></Project>";
+        const string Xaml = "<ApplicationDefinition Include=\"App.xaml\" />";
+        const string CodeIsRight = "The errors about InitializeComponent and Main come from this command, not from the code: dotnet does not compile the XAML of src/Desk.csproj. Do not change the code for them.";
+
+        [Theory]
+        [InlineData("echo error CS5001: no Main& exit /b 1 & dotnet build", Xaml, "projects. " + CodeIsRight + " Call the build tool instead")]
+        [InlineData("echo CS0103: InitializeComponent& exit /b 1 & dotnet test Desk.sln", Xaml, CodeIsRight + " Call the test tool instead")]
+        [InlineData("echo error CS0246: Foo& exit /b 1 & dotnet build", Xaml, "[note] This repository has classic projects. Call the build tool instead")]
+        [InlineData("echo error CS5001: no Main& exit /b 1 & dotnet build", "", "[note] This repository has classic projects. Call the build tool instead")]
+        [InlineData("echo not found& exit /b 1 & \"C:\\VS\\MSBuild.exe\" Desk.sln", Xaml, "[note] This repository has classic projects. Call the build tool instead")]
+        [InlineData("echo error CS5001: no Main& exit /b 0 & dotnet build", Xaml, null)] // did what it had to
+        [InlineData("echo error CS5001: no Main& exit /b 1 & dotnet --info", Xaml, null)]
+        [InlineData("echo error CS5001: no Main& exit /b 1 & dotnet build", null, null)] // dotnet is the right one
+        public async Task A_failed_build_by_command_points_to_the_build_tool(string command, string? items, string? note)
+        {
+            using var repo = new TempRepo();
+            repo.Write("src/Desk.csproj", items is null ? "<Project Sdk=\"Microsoft.NET.Sdk\"><ItemGroup><Page Include=\"A.xaml\" /></ItemGroup></Project>" : string.Format(Classic, items));
+            var prompt = new FixedApproval(ApprovalAnswer.Yes);
+            var context = repo.Context(autoApprove: false, prompt: prompt);
+            var result = await new RunCommandTool().Run(context, new { command });
+            Assert.Equal(command, Assert.Single(prompt.Requests).Resource);
+            if (note is null) Assert.DoesNotContain("[note]", result.Output);
+            else Assert.Contains(note, result.Output);
+            Assert.Equal(note is null ? 0 : 1, context.Stats["command.build"]);
+        }
+
         [Fact]
         public async Task Runs_an_approved_command_in_the_repository()
         {

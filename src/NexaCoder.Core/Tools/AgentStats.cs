@@ -19,6 +19,19 @@ namespace NexaCoder.Core.Tools
         /// <summary>Refused: the file would be as it is.</summary>
         public const string EditUnchanged = "edit.unchanged";
 
+        /// <summary>One of those after the final review, answered with what the review found and is still there.</summary>
+        public const string EditUnchangedStillFound = "edit.unchangedStillFound";
+
+        /// <summary>A reply with such a change was dropped and another one asked for; and that one did something else.</summary>
+        public const string EditAskedAgain = "edit.askedAgain";
+        public const string EditAskedAgainOther = "edit.askedAgainOther";
+
+        /// <summary>One of those, where the text of the model says that a member is added.</summary>
+        public const string EditNothingAdded = "edit.nothingAdded";
+
+        /// <summary>One of those, where the text of the model names code that the edit does not have.</summary>
+        public const string EditNotAsSaid = "edit.notAsSaid";
+
         /// <summary>The same lines were read a third time or more, and nothing was changed in between; the result says so.</summary>
         public const string ReadAgain = "read.again";
 
@@ -51,14 +64,122 @@ namespace NexaCoder.Core.Tools
         /// <summary>Refused until confirmed: members or many lines would disappear.</summary>
         public const string EditWouldDelete = "edit.wouldDelete";
 
+        /// <summary>Refused once: a member would disappear that another file uses.</summary>
+        public const string EditStillUsed = "edit.stillUsed";
+
+        /// <summary>Refused once: a method would no longer take what other files give it, and the request does not speak of parameters.</summary>
+        public const string EditOtherParameters = "edit.otherParameters";
+
+        /// <summary>Refused once: a new member would take the place of another one, and the request does not ask for that.</summary>
+        public const string EditOverwritten = "edit.overwritten";
+
         /// <summary>Refused: the change would add C# syntax errors.</summary>
         public const string EditBrokenSyntax = "edit.brokenSyntax";
+
+        /// <summary>A window was written without the fields of its controls, and got them.</summary>
+        public const string EditControlsDeclared = "edit.controlsDeclared";
+
+        /// <summary>A parameter of the constructor was used in another method, and got a field.</summary>
+        public const string EditParametersKept = "edit.parametersKept";
+
+        /// <summary>A new control was used in InitializeComponent and nothing made it, or put it on the window: the lines were added.</summary>
+        public const string EditControlsMade = "edit.controlsMade";
+
+        /// <summary>An edit wrote a line once more that makes a control or puts it on the window: it was left out.</summary>
+        public const string EditControlsTwice = "edit.controlsTwice";
+
+        /// <summary>A file was written without a namespace, and got the one of its folder.</summary>
+        public const string EditNamespace = "edit.namespace";
 
         /// <summary>replace_symbol got more than the declaration, and took only what belongs there.</summary>
         public const string EditUnwrapped = "edit.unwrapped";
 
         /// <summary>The in-memory compilation found errors that an edit added.</summary>
         public const string EditCompileErrors = "edit.compileErrors";
+
+        /// <summary>An edit makes a number of a text only to make a text of it again.</summary>
+        public const string EditTextAsNumber = "edit.textAsNumber";
+
+        /// <summary>An edit casts an interface back to the class that it was made for.</summary>
+        public const string EditCastBack = "edit.castBack";
+
+        /// <summary>An edit tells that a property changed, with the name of the method or constructor it is written in.</summary>
+        public const string EditRaisedName = "edit.raisedName";
+
+        /// <summary>A new file that was refused for its syntax errors was created by an edit of the text that was kept.</summary>
+        public const string EditRefusedFile = "edit.refusedFile";
+
+        /// <summary>Three quotes in new C# code were written as the string with a quote that was meant.</summary>
+        public const string EditQuotes = "edit.quotes";
+
+        /// <summary>DataBoundItem of a grid that has no DataSource was named in the result of the edit.</summary>
+        public const string EditUnboundRow = "edit.unboundRow";
+
+        /// <summary>A decimal written with a number of digits that the request does not ask for was named in the result of the edit.</summary>
+        public const string EditDigits = "edit.digits";
+
+        /// <summary>New code with nothing but a comment in it was named in the result of the edit.</summary>
+        public const string EditEmptyBody = "edit.emptyBody";
+
+        /// <summary>A property element of XAML without a value, which the build refuses, was named in the result of the edit.</summary>
+        public const string EditXamlEmpty = "edit.xamlEmpty";
+
+        /// <summary>An edit writes an object as text that has no text of its own: "Shop.Customer".</summary>
+        public const string EditObjectAsText = "edit.objectAsText";
+
+        /// <summary>A request makes a type independent of the language of the PC, and lines of it are left out.</summary>
+        public const string EditCultureLeft = "edit.cultureLeft";
+
+        /// <summary>A change of a statement that sets a property, for a bug, while the model had not read another place that sets it: the result names it.</summary>
+        public const string EditSetElsewhere = "edit.setElsewhere";
+
+        /// <summary>old_string and new_string had the same line, the file has another one there; that one stayed, and the rest of the edit was made.</summary>
+        public const string EditFileLines = "edit.fileLines";
+
+        /// <summary>An edit of InitializeComponent whose old_string is not in the file only set properties or the like; these were written.</summary>
+        public const string EditDesignerLines = "edit.designerLines";
+
+        /// <summary>The closing lines at the end of old_string that new_string left out were kept, for the code is not valid without them.</summary>
+        public const string EditClosingKept = "edit.closingKept";
+
+        /// <summary>Asked to add tests, the model wrote one over another; the old one stayed, and the new one was put after it.</summary>
+        public const string EditTestKept = "edit.testKept";
+
+        /// <summary>old_string and new_string were the same whole member, the one in the file was another that did not compile, and it was replaced.</summary>
+        public const string EditSentTwice = "edit.sentTwice";
+
+        /// <summary>A compile error is in a member that this request added, that nothing uses and that the request does not speak of.</summary>
+        public const string EditUnasked = "edit.unasked";
+
+        /// <summary>The model went on looking at files after its change had passed the tests, and the result of a look said so.</summary>
+        public const string ReadAfterCheck = "read.afterCheck";
+
+        /// <summary>The model went on looking at files after a change that nothing had built, and the result of a look said so.</summary>
+        public const string ReadBeforeCheck = "read.beforeCheck";
+
+        /// <summary>A change of a file that was not read was refused, and the refusal showed the file.</summary>
+        public const string EditShownFirst = "edit.shownFirst";
+
+        /// <summary>An edit made no new compile error, and those of an earlier edit are still in the file.</summary>
+        public const string EditStillErrors = "edit.stillErrors";
+
+        /// <summary>A failed build came with what to do about one of its errors.</summary>
+        public const string BuildHint = "build.hint";
+
+        /// <summary>A command that built the program failed, and the build tool would do it in another way.</summary>
+        public const string CommandBuild = "command.build";
+
+        /// <summary>A new interface has members that the class it is named after has in another form.</summary>
+        public const string EditNewInterface = "edit.newInterface";
+
+        /// <summary>An edit that only adds using directives the file does not need.</summary>
+        public const string EditNeedlessUsing = "edit.needlessUsing";
+
+        /// <summary>replace_symbol with a member that the type did not have: it was added.</summary>
+        public const string EditMemberAdded = "edit.memberAdded";
+
+        /// <summary>A symbol asked for in one file was read from the file that declares it.</summary>
+        public const string ReadElsewhere = "read.elsewhere";
 
         /// <summary>Using directives added to an edit.</summary>
         public const string EditUsingAdded = "edit.usingAdded";
@@ -81,6 +202,9 @@ namespace NexaCoder.Core.Tools
         public const string CallsArgumentsFixed = "calls.argumentsFixed";
         public const string CallsUnknownArgument = "calls.unknownArgument";
 
+        /// <summary>The code for a call that was not valid JSON was asked for as a block of text, and the call made from it.</summary>
+        public const string CallsCodeAsText = "calls.codeAsText";
+
         /// <summary>Quotes inside a text of the arguments were not escaped, and could be put right.</summary>
         public const string CallsQuotesFixed = "calls.quotesFixed";
 
@@ -90,8 +214,44 @@ namespace NexaCoder.Core.Tools
         /// <summary>The same unknown tool was called again, so the next reply was made to call the one that was meant.</summary>
         public const string CallsToolForced = "calls.toolForced";
         public const string CallsRepeatBlocked = "calls.repeatBlocked";
+
+        /// <summary>An edit brought a file back, not for the first time, to what it was after an earlier edit of the request.</summary>
+        public const string EditsBackAndForth = "edits.backAndForth";
+
+        /// <summary>A new test failed, and worked out again it was the value it expected that was wrong (agent.testVotes).</summary>
+        public const string TestValueWrong = "test.valueWrong";
+
+        /// <summary>A new test failed, and most answers were the value it expected: nothing was said (agent.testVotes).</summary>
+        public const string TestValueKept = "test.valueKept";
+
+        /// <summary>A new test failed, and most answers were neither the value it expected nor what came out: nothing was said (agent.testVotes).</summary>
+        public const string TestValueOther = "test.valueOther";
+
+        /// <summary>The braces at the end of a C# file were one too few or too many, and the edit was made with them put right.</summary>
+        public const string EditBraces = "edit.braces";
+
+        /// <summary>An edit of a XAML file has a binding or a resource that leads nowhere, and its result said so.</summary>
+        public const string EditXamlNames = "edit.xamlNames";
+
+        /// <summary>The review before the end found such names, or bindings to a property that the change took away.</summary>
+        public const string ReviewXamlNames = "review.xamlNames";
+
+        /// <summary>A control of a Windows Forms window is declared and never made, is not on the window, or its event leads nowhere, and the result of an edit said so.</summary>
+        public const string EditDesigner = "edit.designer";
+
+        /// <summary>The same in the result of a build or of tests.</summary>
+        public const string BuildDesigner = "build.designer";
+
+        /// <summary>The same in the review before the end.</summary>
+        public const string ReviewDesigner = "review.designer";
+
+        /// <summary>An edit put a number of the request on the wrong side ("5 or more" and "> 5"), and its result said so.</summary>
+        public const string EditWrongLimit = "edit.wrongLimit";
         public const string NudgeTodos = "nudge.todos";
         public const string NudgeAnnounced = "nudge.announced";
+
+        /// <summary>The last call to look something up failed, and the model asked the user instead of correcting the call.</summary>
+        public const string NudgeCallFailed = "nudge.callFailed";
 
         /// <summary>Answered about code the request names without having looked at anything.</summary>
         public const string NudgeUnseen = "nudge.unseen";
@@ -99,8 +259,17 @@ namespace NexaCoder.Core.Tools
         /// <summary>The request says to change code, and the answer only showed the change; the model was told to make it.</summary>
         public const string NudgeNotMade = "nudge.notMade";
 
+        /// <summary>The request says to change code, and the answer says that nothing has to be changed; the model was told to look at the case again.</summary>
+        public const string NudgeNothingWrong = "nudge.nothingWrong";
+
         /// <summary>The model finished with tests that it wrote or changed and never ran; it was told to run them.</summary>
         public const string NudgeTestsNotRun = "nudge.testsNotRun";
+
+        /// <summary>The model wanted to end with fewer new tests than the request names things to check.</summary>
+        public const string NudgeFewTests = "nudge.fewTests";
+
+        /// <summary>The model wanted to end after a change that followed a failed test run, without another run.</summary>
+        public const string NudgeTestsAgain = "nudge.testsAgain";
 
         /// <summary>The answer came right after a failed test run, with nothing changed since; the model was told to look at it again.</summary>
         public const string NudgeTestsFail = "nudge.testsFail";
@@ -110,6 +279,9 @@ namespace NexaCoder.Core.Tools
 
         /// <summary>Told that many steps are gone without the change, or that few are left (see StepBudget).</summary>
         public const string NudgeSteps = "nudge.steps";
+
+        /// <summary>The model was stuck: its changes were taken back, and the request began again.</summary>
+        public const string RequestStartedAgain = "request.startedAgain";
         public const string AnswerEmpty = "answer.empty";
 
         /// <summary>The answer or tool call was found in the reasoning.</summary>
@@ -160,6 +332,15 @@ namespace NexaCoder.Core.Tools
         /// <summary>A recipe went with the request.</summary>
         public const string RequestRecipe = "request.recipe";
 
+        /// <summary>Parts of one or more skills went with the request.</summary>
+        public const string RequestSkill = "request.skill";
+
+        /// <summary>The model was asked which of the skills that have only a description fit the request.</summary>
+        public const string RequestSkillAsked = "request.skillAsked";
+
+        /// <summary>A skill went under a file of its kind that the model opened or changed.</summary>
+        public const string FileSkill = "file.skill";
+
         /// <summary>The router offered more tools while a request ran; the model called a tool it had not been offered.</summary>
         public const string RouterWidened = "router.widened";
         public const string RouterHiddenCall = "router.hiddenCall";
@@ -184,13 +365,100 @@ namespace NexaCoder.Core.Tools
         /// <summary>The review pointed out that the request asks for tests and no test file was changed.</summary>
         public const string ReviewNoTests = "review.noTests";
 
+        /// <summary>The request asks for tests at the limits, and the code has some that no changed test uses.</summary>
+        public const string ReviewLimits = "review.limits";
+
+        /// <summary>The request wants upper and lower case to be the same, and the new code tells them apart.</summary>
+        public const string ReviewNoIgnoreCase = "review.noIgnoreCase";
+
+        /// <summary>The request says how something has to look in a window, and nothing about the look of anything was changed.</summary>
+        public const string ReviewNoLook = "review.noLook";
+
+        /// <summary>The request names something, and no file has it.</summary>
+        public const string ReviewNoName = "review.noName";
+
+        /// <summary>The request asks for an order, and no changed code sorts.</summary>
+        public const string ReviewNoOrder = "review.noOrder";
+
+        /// <summary>The request speaks of a character, such as a double quote, and no string of the changed code has it.</summary>
+        public const string ReviewNoCharacter = "review.noCharacter";
+
+        /// <summary>Changed code checks a text before its spaces are off, counts parts after the empty ones were dropped, or keeps spaces that do not count.</summary>
+        public const string ReviewTextParts = "review.textParts";
+
+        /// <summary>Changed code writes rows with fewer or more columns than the header.</summary>
+        public const string ReviewColumns = "review.columns";
+
+        /// <summary>The request says that a quote inside a value is doubled, and the changed code writes quotes and doubles none.</summary>
+        public const string ReviewQuotes = "review.quotes";
+
+        /// <summary>The request says that nothing may change when it fails, and changed code changes something before it can throw.</summary>
+        public const string ReviewHalfWay = "review.halfWay";
+
+        /// <summary>Changed code tells keys apart by upper and lower case, and what it looks them up in does not.</summary>
+        public const string ReviewOtherComparer = "review.otherComparer";
+
+        /// <summary>Changed code casts an interface back to the class that it was made for.</summary>
+        public const string ReviewCastBack = "review.castBack";
+
+        /// <summary>The request tells to take something out of a class, and the changed code calls nothing that does.</summary>
+        public const string ReviewNotTakenOut = "review.notTakenOut";
+
+        /// <summary>The request added a method, and nothing calls it.</summary>
+        public const string ReviewNeverCalled = "review.neverCalled";
+
+        /// <summary>The review named DataBoundItem of a grid that has no DataSource.</summary>
+        public const string ReviewUnboundRow = "review.unboundRow";
+
+        /// <summary>The review named a decimal written with a number of digits that the request does not ask for.</summary>
+        public const string ReviewDigits = "review.digits";
+
+        /// <summary>The review named new code with nothing but a comment in it.</summary>
+        public const string ReviewEmptyBody = "review.emptyBody";
+
+        /// <summary>A new filter of a list asks for a property, and nothing calls Refresh() when that changes.</summary>
+        public const string ReviewNoRefresh = "review.noRefresh";
+
+        /// <summary>The review named a property change that is told with the name of a method or constructor.</summary>
+        public const string ReviewRaisedName = "review.raisedName";
+
+        /// <summary>Changed code writes an object as text that has no text of its own.</summary>
+        public const string ReviewObjectAsText = "review.objectAsText";
+
+        /// <summary>A number for a file gets a fixed number of decimals that the request does not give.</summary>
+        public const string ReviewRounding = "review.rounding";
+
         /// <summary>A type that was to be moved is still in the old file too.</summary>
         public const string ReviewNotMoved = "review.notMoved";
+
+        /// <summary>What the request tells to remove or to move is still there.</summary>
+        public const string ReviewNotRemoved = "review.notRemoved";
+
+        /// <summary>The review showed the rules of the project's own skills that are about the new code.</summary>
+        public const string ReviewRules = "review.rules";
+
+        /// <summary>The server did not answer, or not to the end: asked again, up to twice.</summary>
+        public const string ServerSilent = "server.silent";
+
+        /// <summary>Code that was there before the request is a comment now.</summary>
+        public const string ReviewCommentedOut = "review.commentedOut";
+
+        /// <summary>A test was switched off or deleted, or a warning hidden, without the request asking for it.</summary>
+        public const string ReviewWeakened = "review.weakened";
+
+        /// <summary>What the review named was still in the code when the model said it was done: said once more, and again as long as something about it changes.</summary>
+        public const string ReviewSaidAgain = "review.saidAgain";
 
         /// <summary>The model went on working after the review instead of confirming.</summary>
         public const string ReviewContinued = "review.continued";
         public const string ContextPruned = "context.pruned";
         public const string ContextSummarized = "context.summarized";
+
+        /// <summary>A summary in the middle of a request said what its changes leave open, because the results that said so went away.</summary>
+        public const string SummaryOpen = "summary.open";
+
+        /// <summary>A summary spoke of compile errors that are solved, and what goes under it says so.</summary>
+        public const string SummarySolved = "summary.solved";
         public const string ContextDropped = "context.dropped";
 
         readonly object _lock = new();

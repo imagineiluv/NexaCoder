@@ -53,6 +53,17 @@ namespace NexaCoder.Tests
         [InlineData("edit", @"{""file_path"":""a.cs"",""old_str"":""x"",""new_str"":""F(""a"")""}", "new_str", @"F(""a"")")] // names that are put right later
         [InlineData("write", @"{""path"":""a.json"",""content"":""{""a"": ""b"", ""c"": ""d""}""}", "content", @"{""a"": ""b"", ""c"": ""d""}")]
         [InlineData("run_command", @"{""command"":""dotnet test --filter ""Name~Order""""}", "command", @"dotnet test --filter ""Name~Order""")]
+        // Only one of the two quotes is escaped, and no other one is on that line of code.
+        [InlineData("edit", @"{""path"":""a.cs"",""old_string"":""x"",""new_string"":""a.Text = \""읽는 중\"";\n  b.Text = $""새 주문 {n}건\"";\n}""}}", "new_string", "a.Text = \"읽는 중\";\n  b.Text = $\"새 주문 {n}건\";\n}")]
+        [InlineData("edit", @"{""path"":""a.cs"",""old_string"":""a.Text = $""합계 {n}원\"";"",""new_string"":""y""}", "old_string", "a.Text = $\"합계 {n}원\";")]
+        [InlineData("edit", @"{""path"":""a.cs"",""old_string"":""x"",""new_string"":""a.Text = \""읽는 중"";\nb();""}", "new_string", "a.Text = \"읽는 중\";\nb();")]
+        [InlineData("edit", @"{""path"":""a.cs"",""old_string"":""x"",""new_string"":""F($""a {n}\"", \""b\"");\nb();""}", "new_string", "F($\"a {n}\", \"b\");\nb();")]
+        // A text that holds a quote, as CSV code has it: a call with one was sent 23 times and refused each time.
+        [InlineData("edit", @"{""path"":""a.cs"",""old_string"":""x"",""new_string"":""if (v.Contains(\"",\"") || v.Contains(""\""""))\n    F($""{a},{b}"");""}", "new_string", "if (v.Contains(\",\") || v.Contains(\"\\\"\"))\n    F($\"{a},{b}\");")]
+        [InlineData("edit", @"{""path"":""a.cs"",""old_string"":""x"",""new_string"":""v = v.Replace(""\"""", ""\""\"""");\nb();""}", "new_string", "v = v.Replace(\"\\\"\", \"\\\"\\\"\");\nb();")]
+        [InlineData("edit", @"{""path"":""a.cs"",""old_string"":""x"",""new_string"":""if (c == '\""') F(""a"");""}", "new_string", "if (c == '\"') F(\"a\");")]
+        [InlineData("edit", @"{""path"":""a.cs"",""old_string"":""x"",""new_string"":""if (c == '""' || d == '""') F(\""a\"");""}", "new_string", "if (c == '\"' || d == '\"') F(\"a\");")]
+        [InlineData("edit", @"{""path"":""a.cs"",""old_string"":""x"",""new_string"":""s == ""\""""}", "new_string", "s == \"\"")] // the last quote ends the argument
         public void Quotes_that_can_be_read_in_one_way_are_text(string tool, string sent, string name, string expected)
         {
             Assert.Equal(expected, Repair(tool, sent)![name]!.GetValue<string>());
@@ -71,6 +82,10 @@ namespace NexaCoder.Tests
         [InlineData("edit", @"{""path"":""a.cs"",""path"":""b.cs"",""old_string"":""x"",""new_string"":""F(""a"")""}")]
         [InlineData("edit", @"{""path"":""a.cs"",""old_string"":""x"",""new_string"":}")] // not about quotes
         [InlineData("nothing", @"{""path"":""a""b""c""}")]
+        [InlineData("edit", @"{""path"":""a.cs"",""old_string"":""x"",""new_string"":""P(@""D:\Work\"");\nb();""}")] // the backslash is one of the path
+        [InlineData("edit", @"{""path"":""a.cs"",""old_string"":""x"",""new_string"":""F(\""a"", ""b\"");\nb();""}")]
+        [InlineData("edit", @"{""path"":""a.cs"",""old_string"":""x"",""new_string"":""F(""a\"""");\nb();""}")] // ends with an escaped quote
+        [InlineData("edit", @"{""path"":""a.cs"",""old_string"":""x"",""new_string"":""P(@""\"""");\nb();""}")] // a backslash and the quote after it
         public void What_is_not_certain_is_refused(string tool, string sent)
         {
             Assert.Null(Repair(tool, sent));
@@ -105,9 +120,34 @@ namespace NexaCoder.Tests
             Assert.Equal("say(\"hi\")\n", repo.Read("a.txt"));
             var history = llm.Requests[2].Messages;
             Assert.Equal(@"{""path"":""a.txt"",""old_string"":""old"",""new_string"":""say(\""hi\"")""}", history.Last(m => m.ToolCalls is not null).ToolCalls![0].Arguments);
-            Assert.EndsWith(@"Write a quote inside a JSON string as \"".", history.Last().Content);
+            Assert.DoesNotContain("JSON", history.Last().Content); // it worked: the model would take a remark for a fault of its edit
             Assert.Equal(1, context.Stats[AgentStats.CallsQuotesFixed]);
             Assert.Equal(0, context.Stats[AgentStats.CallsBadJson]);
+        }
+
+        [Fact]
+        public async Task Only_a_call_that_failed_says_that_quotes_were_not_escaped()
+        {
+            using var repo = new TempRepo();
+            repo.Write("a.txt", "old\n");
+            var context = repo.Context();
+            ToolCall Edit(string id, string from, string to) => new(id, "edit", $@"{{""path"":""a.txt"",""old_string"":""{from}"",""new_string"":""{to}""}}");
+            var llm = new ScriptedLlm()
+                .ThenCall("read", new { path = "a.txt" })
+                .Then(new ChatResponse { ToolCalls = new[] { Edit("1", "say(\"ho\")", "x") } })
+                .Then(new ChatResponse { ToolCalls = new[] { Edit("2", "old", "say(\"hi\")") } })
+                .Then(new ChatResponse { ToolCalls = new[] { Edit("3", "say(\"hi\")", "say(\"hi\")") } })
+                .Then(new ChatResponse { ToolCalls = new[] { Edit("4", "say(\"hi\")", "say(\"hi\")") } })
+                .ThenAnswer("done");
+            var agent = new CodingAgent(llm, StandardTools.Create(), context, new SystemPromptBuilder(repo.Root, context.Config, ""));
+
+            await agent.RunAsync("go", NullAgentObserver.Instance, CancellationToken.None);
+
+            var results = llm.Requests[5].Messages.Where(m => m.Role == Roles.Tool).Select(m => m.Content!).ToList();
+            Assert.EndsWith(@"Write a quote inside a JSON string as \"".", results[1]);
+            Assert.All(results.Skip(2), r => Assert.DoesNotContain("JSON", r));
+            Assert.All(results.Skip(3), r => Assert.Contains(CodingAgent.EditIsIn, r));
+            Assert.DoesNotContain("copy old_string", results[4]); // nothing failed, so there is no other way to try
         }
 
         [Fact]

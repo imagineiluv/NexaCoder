@@ -209,6 +209,8 @@ namespace NexaCoder.Tools.Hosting
             if (config.Agent.Memory) tools.Add(new RememberTool(memory));
             tools.Add(new TodoWriteTool(session));
             if (wiki is not null) tools.Add(new WikiSearchTool(wiki)).Add(new WikiReadTool(wiki));
+            var skills = new Skills(root, walker, Skills.UserFolder, context);
+            tools.AddProvider(new SkillTool(skills, config));
             var web = new WebTools(config);
             tools.AddProvider(web);
             if (mcp is not null) tools.AddProvider(mcp);
@@ -232,6 +234,35 @@ namespace NexaCoder.Tools.Hosting
                 return (host.Agent, host);
             });
             agent.Recipes = new Recipes(instructions, wiki);
+            agent.Skills = skills;
+            agent.CheckRemoved = (request, files, token) => AskedRemoval.FindAsync(context, request, files, token);
+            agent.CheckLimits = (request, files, token) => CodeLimits.MissingAsync(context, index, request, files, token);
+            agent.CheckCode = (request, files, token) => Task.Run(() => WrittenRows.Wrong(request, files, context.Display), token);
+            agent.HideValue = (path, line, before) => TestValue.Hide(TextFile.Read(path).Text, line, before);
+            if (!string.Equals(config.Agent.SemanticCheck?.Trim(), "off", StringComparison.OrdinalIgnoreCase))
+            {
+                var xaml = new SemanticEditCheck(new SemanticWorkspace());
+                agent.CheckXaml = (files, token) => xaml.XamlAfterAsync(context, files, token);
+                agent.CheckDesigner = (files, token) => xaml.DesignerGapsAsync(context, files, token);
+                agent.CheckCompiles = (files, token) => xaml.CompileStatesAsync(context, files, token);
+                agent.CheckCode = async (request, files, token) =>
+                {
+                    var found = await Task.Run(() => WrittenRows.Wrong(request, files, context.Display), token);
+                    if (await xaml.HalfWayAsync(context, request, files, token) is { } halfWay) found.Add((AgentStats.ReviewHalfWay, halfWay));
+                    if (await xaml.CastsBackAsync(context, files, token) is { } cast) found.Add((AgentStats.ReviewCastBack, cast));
+                    if (await xaml.NotTakenOutAsync(context, request, files, token) is { } left) found.Add((AgentStats.ReviewNotTakenOut, left));
+                    if (await xaml.NeverCalledAsync(context, request, files, token) is { } unused) found.Add((AgentStats.ReviewNeverCalled, unused));
+                    if (await xaml.UnboundRowsAsync(context, files, token) is { } unbound) found.Add((AgentStats.ReviewUnboundRow, unbound));
+                    if (await xaml.UnaskedDigitsAsync(context, request, files, token) is { } digits) found.Add((AgentStats.ReviewDigits, digits));
+                    if (await xaml.EmptyBodiesAsync(context, files, token) is { } empty) found.Add((AgentStats.ReviewEmptyBody, empty));
+                    if (await xaml.FilterRefreshAsync(context, files, token) is { } filter) found.Add((AgentStats.ReviewNoRefresh, filter));
+                    if (await xaml.RaisedNamesAsync(context, files, token) is { } raised) found.Add((AgentStats.ReviewRaisedName, raised));
+                    if (await xaml.OtherComparerAsync(context, files, token) is { } comparer) found.Add((AgentStats.ReviewOtherComparer, comparer));
+                    if (await xaml.ObjectsAsTextAsync(context, files, token) is { } objects) found.Add((AgentStats.ReviewObjectAsText, objects));
+                    return found;
+                };
+            }
+
             if (FixPipeline.Mode(config) is not { } pipeline) subagentNotices.Add($"agent.pipeline: '{config.Agent.Pipeline}' is not off or bugfix; it is off.");
             else if (pipeline != "off") agent.Pipeline = new FixPipeline(context, new CodeMap(context, index), () => instructions.Text);
             if (config.Agent.SimilarExample) agent.Example = new SimilarExample(config.Agent.ExamplesFolder ?? store.Folder, session.Id);

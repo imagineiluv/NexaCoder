@@ -469,6 +469,20 @@ namespace NexaCoder.Core.Config
         public int? EditVotes { get; set; }
 
         /// <summary>
+        /// When the model goes round in circles with a change it was asked for: how many times its changes are taken back and the request begins again,
+        /// without what was said in between. All attempts together have <see cref="MaxSteps"/> steps. Not set: 1 with the small profile, else 0. Not after a command or
+        /// another tool that may have changed something itself, when someone else changed one of the files, or while the code passes the last build or tests.
+        /// </summary>
+        public int? FreshStarts { get; set; }
+
+        /// <summary>
+        /// When a test that the model wrote for the request fails: how many times it is asked what the test has to expect, without seeing
+        /// what it wrote there or what the code gives. When more than half of the answers are what the code gives, the model is told that
+        /// the test is wrong and which line changes. Not for a bug. 0: not asked. At most 9. Off by default: compare with 'nexacoder eval' first.
+        /// </summary>
+        public int TestVotes { get; set; }
+
+        /// <summary>
         /// Under a C# file the model reads: where else its properties are set, and which methods take the events it sends.
         /// "auto": with the small profile. "on", "off".
         /// </summary>
@@ -480,6 +494,18 @@ namespace NexaCoder.Core.Config
         /// </summary>
         public string Recipes { get; set; } = "auto";
 
+        /// <summary>
+        /// Short guides for a kind of code (csharp, wpf, winforms, and own ones), given with a request or a file that is about it.
+        /// "on", "off", or the names of those to use, separated by commas.
+        /// </summary>
+        public string Skills { get; set; } = "on";
+
+        /// <summary>
+        /// In a small context window, ask the model in a short question of its own which skills fit, when there are skills with only a name and a
+        /// description and no word of the request is in them.
+        /// </summary>
+        public bool AskForSkills { get; set; } = true;
+
         /// <summary>Send only the tools a request seems to need.</summary>
         public RouterOptions Router { get; set; } = new();
 
@@ -490,12 +516,15 @@ namespace NexaCoder.Core.Config
         public GoalOptions Goal { get; set; } = new();
 
         /// <summary>
-        /// "reject": refuse an edit that adds C# syntax errors, so that the file always stays one that can be read and built.
+        /// "reject": refuse an edit that adds C# syntax errors or breaks an XML file (XAML, resx, csproj, config) or a JSON file, so that the file always stays one that can be read and built.
         /// "warn": make the edit and report them. "off".
         /// </summary>
         public string SyntaxCheck { get; set; } = "reject";
 
-        /// <summary>"warn": after an edit, compile the project in memory and report the errors it added to the file. "off".</summary>
+        /// <summary>
+        /// "warn": after an edit, compile the project in memory and report the errors it added to the file; for a WPF file the bindings
+        /// and resources that lead nowhere. "off".
+        /// </summary>
         public string SemanticCheck { get; set; } = "warn";
 
         /// <summary>

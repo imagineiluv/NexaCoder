@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
@@ -46,7 +47,17 @@ namespace NexaCoder.Core.Agent
             // A warning already says what to do. Once until the next build: the edits of one change belong together.
             if (_saidBuild || result.Output.Contains("\nWARNING: ")) return null;
             _saidBuild = true;
-            return "[next] Make the other edits this change needs. When all are made, call build.";
+            return Goals.BugReproduction.IsTestFile(_context.Display(path))
+                ? "[next] Make the other edits this change needs. When all are made, call test with filter \"related\" (it builds first)."
+                : "[next] Make the other edits this change needs. When all are made, call build.";
+        }
+
+        /// <summary>The test files that this request wrote or changed and that did not run since.</summary>
+        internal static List<string> TestsNotRun(ToolContext context)
+        {
+            var since = new HashSet<string>(context.Backups.ChangedSince(context.Verification.TestRunVersion), PathUtil.Comparer);
+            return context.Backups.Changes.Where(c => c.Turn == context.Backups.CurrentTurn && since.Contains(c.Target) && File.Exists(c.Target))
+                .Select(c => context.Display(c.Target)).Where(p => p.EndsWith(".cs", StringComparison.OrdinalIgnoreCase) && Goals.BugReproduction.IsTestFile(p)).Distinct().ToList();
         }
 
         /// <summary>The hint for the build or test run that just ended, or null when it passed or did not run.</summary>
@@ -57,7 +68,14 @@ namespace NexaCoder.Core.Agent
             _seen = report;
             _saidBuild = false;
             var changed = _context.Backups.Changes.Where(c => c.Turn == _context.Backups.CurrentTurn).Select(c => c.Target).ToList();
-            if (report.Outcome == CheckOutcome.Passed && _context.Verification.LastJob is { IsTest: false } && !_saidTest && changed.Any(VerificationState.IsBuildInput))
+            bool built = report.Outcome == CheckOutcome.Passed && _context.Verification.LastJob is { IsTest: false };
+            if (built && TestsNotRun(_context) is { Count: > 0 } notRun)
+            {
+                _saidTest = true;
+                return $"[next] The tests in {string.Join(", ", notRun.Take(3))} did not run yet, and a build does not tell whether they pass: call test with filter \"related\" now.";
+            }
+
+            if (built && !_saidTest && changed.Any(VerificationState.IsBuildInput))
             {
                 _saidTest = true;
                 return "[next] If the change can break something, call test with filter \"related\". Otherwise give your answer.";
@@ -70,6 +88,7 @@ namespace NexaCoder.Core.Agent
         public string? Failure()
         {
             if (_context.Verification.LastReport is not { Outcome: CheckOutcome.Failed, OnlySetupErrors: false } report) return null;
+            if (_context.Verification.Verdict is { } verdict) return "[next] " + verdict.Text;
             var changed = _context.Backups.Changes.Where(c => c.Turn == _context.Backups.CurrentTurn).Select(c => c.Target).ToList();
 
             // The order in which the report lists them: the files this request changed first.
@@ -89,6 +108,12 @@ namespace NexaCoder.Core.Agent
                 // The model wrote the expected value too, minutes ago: when it miscounted, no change of the code helps.
                 if (PathUtil.Comparer.Equals(frame.Path, frames[frames.Count - 1].Path) && IsNew(failure, frame.Path))
                 {
+                    if (CodeStays)
+                    {
+                        return $"[next] The test {ShortName(failure)} is new, and the code it calls is from before this request and stays as it is: correct the test. {Capital(Read(frame.Path, frame.Line))}, " +
+                               $"and work out from its input, value by value, what that code gives at {Place(frame.Path, frame.Line)}. If the code contradicts the request there, leave it and say so in your answer.";
+                    }
+
                     return $"[next] The test {ShortName(failure)} is new, so it can be wrong itself: {Read(frame.Path, frame.Line)}, and work out from its input, value by value, what the request asks for. " +
                            "If the test expects something else, correct the test. Otherwise fix the code it calls.";
                 }
@@ -98,6 +123,75 @@ namespace NexaCoder.Core.Agent
 
             return null;
         }
+
+        /// <summary>
+        /// The first failing test of the last run when this request wrote it and it failed in an assertion of its own, so that the test
+        /// can be wrong as well as the code; else null.
+        /// </summary>
+        public NewTestFailure? NewFailure()
+        {
+            if (CodeStays || _context.Verification.TestsFail(_context.Backups) is not { Tests: { Failures: { Count: > 0 } failures } }) return null;
+            var failure = failures[0];
+            var frames = BuildRunner.Frames(failure.StackTrace, _context.Root).ToList();
+            if (frames.Count == 0 || !PathUtil.Comparer.Equals(frames[0].Path, frames[frames.Count - 1].Path) || !IsNew(failure, frames[0].Path)) return null;
+            var (path, line) = frames[0];
+            return new NewTestFailure(ShortName(failure), path, _context.Display(path), line, failure.Message ?? "");
+        }
+
+        /// <summary>The line of a new test that failed, when only the test can be wrong; else null.</summary>
+        public string? LineToCorrect()
+        {
+            if (_context.Verification.TestsFail(_context.Backups) is not { } report) return null;
+            if (_context.Verification.Verdict is { } verdict) return Place(verdict.Path, verdict.Line);
+            if (!CodeStays) return null;
+            foreach (var failure in report.Tests?.Failures ?? Enumerable.Empty<TestCaseResult>())
+            {
+                var frames = BuildRunner.Frames(failure.StackTrace, _context.Root).ToList();
+                if (frames.Count > 0 && IsNew(failure, frames[frames.Count - 1].Path)) return Place(frames[frames.Count - 1].Path, frames[frames.Count - 1].Line);
+            }
+
+            return null;
+        }
+
+        /// <summary>
+        /// For an edit that leaves the code as it is while only tests of this request fail: the model finds the code right, so the test
+        /// has to change, and small models go back to the code all the same. Null when an older test fails too, or the edit is for a test.
+        /// </summary>
+        public static string? NewTestInstead(ToolContext context, string editedPath)
+        {
+            if (Goals.BugReproduction.IsTestFile(context.Display(editedPath)) || context.Verification.TestsFail(context.Backups) is not { Tests: { Failures: { Count: > 0 } failures } }) return null;
+            if (context.Verification.Verdict is { } verdict) return "You want this code to stay as it is, and it can. " + verdict.Text;
+            var next = new NextStep(context);
+            string? said = null;
+            foreach (var failure in failures)
+            {
+                var frames = BuildRunner.Frames(failure.StackTrace, context.Root).ToList();
+                if (frames.Count == 0 || !next.IsNew(failure, frames[frames.Count - 1].Path)) return null;
+                if (said is not null) continue;
+                var (path, line) = frames[frames.Count - 1];
+                var message = Regex.Replace(failure.Message ?? "", @"\s+", " ").Trim();
+                if (message.Length > 200) message = message.Substring(0, 200) + "...";
+                said = $"You want this code to stay as it is. What fails is {ShortName(failure)}, a test you wrote for this request, at {next.Place(path, line)}: {message}\n" +
+                       $"So correct that test now, its input or what it expects: {next.Read(path, line)}, and add up its input yourself, not from its comments. " +
+                       "Only when the request asks for exactly what the test expects, change the code, and then in another way than it is now.";
+            }
+
+            return said;
+        }
+
+        /// <summary>The request leaves the code as it is, and nothing but tests was changed for it.</summary>
+        bool CodeStays => _context.CodeStays && _context.Backups.Changes
+            .Where(c => c.Turn == _context.Backups.CurrentTurn && c.Target.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
+            .All(c => Goals.BugReproduction.IsTestFile(_context.Display(c.Target)));
+
+        string Place(string path, int line)
+        {
+            var lines = TextFile.SplitLines(TextFile.Read(path).Text);
+            var text = line > 0 && line <= lines.Count ? lines[line - 1].Trim() : "";
+            return $"line {line} of {_context.Display(Path.GetFullPath(path))}" + (text.Length is > 0 and <= 200 ? $", `{text}`" : "");
+        }
+
+        static string Capital(string text) => char.ToUpperInvariant(text[0]) + text.Substring(1);
 
         /// <summary>The compiler says that a type is defined already, but not where.</summary>
         string? DeclaredTwice(BuildDiagnostic error)

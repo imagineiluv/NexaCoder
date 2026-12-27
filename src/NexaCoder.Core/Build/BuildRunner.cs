@@ -78,6 +78,9 @@ namespace NexaCoder.Core.Build
         public bool OnlySetupErrors { get; set; }
 
         public bool ProblemIsPermanent { get; set; }
+
+        /// <summary>The code was built and the filter matched no test: the call was wrong, not the code.</summary>
+        public bool NoTestMatched { get; set; }
     }
 
     /// <summary>
@@ -402,16 +405,23 @@ namespace NexaCoder.Core.Build
             var text = new StringBuilder();
             if (summary.Total == 0)
             {
-                bool failedRun = summary.RunFailed || run.ExitCode != 0;
+                bool failedRun = summary.RunFailed || run.ExitCode != 0 || diagnostics.Any(d => d.IsError);
                 text.Append($"No tests ran: {job.Display} ({elapsed}).");
-                if (job.Filter is not null)
+                if (job.Filter is not null && !failedRun)
                 {
                     text.Append($" No test matched the filter \"{job.Filter}\". It is matched against full test names (Namespace.Class.Method); use part of a class or method name.");
                 }
 
                 foreach (var m in summary.RunMessages) text.Append('\n').Append(Shorten(m, 400));
+                // A clean unmatched filter tells us nothing about the source, and zero executed rows
+                // never prove a passing suite. Preserve the explicit no-match signal for the agent.
                 var outcome = failedRun ? CheckOutcome.Failed : CheckOutcome.Unavailable;
-                return new CheckReport(outcome, text.ToString()) { Tests = summary };
+                return new CheckReport(outcome, text.ToString())
+                {
+                    Tests = summary,
+                    Diagnostics = diagnostics,
+                    NoTestMatched = job.Filter is not null && !failedRun,
+                };
             }
 
             bool failed = summary.Failed > 0 || summary.RunFailed || run.ExitCode != 0 || diagnostics.Any(d => d.IsError);

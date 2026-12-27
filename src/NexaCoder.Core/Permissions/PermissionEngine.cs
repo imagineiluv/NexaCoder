@@ -253,6 +253,11 @@ namespace NexaCoder.Core.Permissions
             return effect;
         }
 
+        /// <summary>How many requests were not allowed so far, by a rule or by the user.</summary>
+        public int Refusals => Volatile.Read(ref _refusals);
+
+        int _refusals;
+
         /// <summary>These actions require a fresh, specific approval instead of a global auto-approve or cached Always.</summary>
         public bool RequiresExplicitApproval(string action, string resource) =>
             _customRules.Any(r => r.RestrictsOnly && r.Effect == PermissionEffect.Ask && Matches(r, action, resource))
@@ -276,6 +281,7 @@ namespace NexaCoder.Core.Permissions
             try
             {
                 var result = await RequestCoreAsync(request, cancellationToken);
+                if (!result.Allowed) Interlocked.Increment(ref _refusals);
                 AddAudit(request, "authorization", result.Allowed ? "allowed" : "denied");
                 return result;
             }

@@ -116,7 +116,7 @@ namespace NexaCoder.Tools
                     string include = ProjectItems.Include(project, source);
                     if (!compile.Any(e => string.Equals(e.Attribute("Include")!.Value.Replace('/', '\\'), include, StringComparison.OrdinalIgnoreCase)))
                         return Refuse("Source is not explicitly compiled by the classic project.");
-                    updatedProject = ProjectItems.WithCompile(projectFile.Text, project, target);
+                    updatedProject = ProjectItems.WithItem(projectFile.Text, project, target);
                     if (updatedProject is not null && !context.Config.Agent.AutoAddToProject) return Refuse("Automatic project item edits are disabled.");
                     if (updatedProject is not null) XDocument.Parse(updatedProject);
                     // A stale explicit target include is already enough, but only for an unconditional literal.

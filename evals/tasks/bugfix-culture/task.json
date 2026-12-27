@@ -1,0 +1,10 @@
+{
+  "category": "bugfix",
+  "base": "shop",
+  "prompt": "독일어 Windows에서 가격표 파일을 읽으면 1.50이 150이 되고, 저장한 파일은 다른 PC에서 읽지 못합니다. 가격표(PriceList)가 Windows의 언어 설정과 관계없이 늘 같은 형식(소수점은 점)으로 읽고 쓰게 고쳐 주세요.",
+  "checks": [
+    { "type": "changedFiles", "allow": ["src/**", "tests/**"] },
+    { "type": "build" },
+    { "type": "test", "minPassed": 11 }
+  ]
+}

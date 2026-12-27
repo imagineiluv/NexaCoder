@@ -177,15 +177,48 @@ namespace NexaCoder.Core.Tools
         /// <summary>Folders outside <see cref="Root"/> that the user opened too or the requests named.</summary>
         public OtherFolders Others { get; init; } = new();
 
+        /// <summary>The request asks for tests and says that the code stays as it is, or asks for nothing else.</summary>
+        internal bool CodeStays { get; set; }
+
+        /// <summary>What the user asked for last, empty when that is not known.</summary>
+        public string Request { get; set; } = "";
+
+        /// <summary>What the model wrote with the calls that run now.</summary>
+        public string Said { get; set; } = "";
+
+        /// <summary>Files that an edit left with compile errors, until they are seen to compile.</summary>
+        public HashSet<string> DoNotCompile { get; } = new(PathUtil.Comparer);
+
+        readonly Dictionary<string, (string Text, int Turn)> _refused = new(PathUtil.Comparer);
+
+        /// <summary>
+        /// Keeps the text of a new file that was not created because of its syntax errors. The next call of a small model is an edit of that file nearly every time,
+        /// as if it was there.
+        /// </summary>
+        public void KeepRefused(string path, string text) => _refused[path] = (text, Backups.CurrentTurn);
+
+        /// <summary>The text kept for a file of this request that is still not there, or null.</summary>
+        public string? Refused(string path) => _refused.TryGetValue(path, out var kept) && kept.Turn == Backups.CurrentTurn && !File.Exists(path) ? kept.Text : null;
+
         public ToolLimits Limits => Config.Limits;
 
         /// <summary>Set: the edit tools only add here what they would write. Nothing is written, asked about or counted.</summary>
         public List<ChangePreview>? Previews { get; init; }
 
-        public ToolContext ForPreview(List<ChangePreview> previews) => new()
+        /// <summary>
+        /// Set after the final review named something in the changes: what of it is still there. An edit that changes nothing is answered with it. An 8B
+        /// model that corrected one of three points sent the next code as it was, heard that nothing was left to do, and answered OK.
+        /// </summary>
+        public Func<CancellationToken, Task<string?>>? StillFound { get; set; }
+
+        /// <summary>With <see cref="Previews"/>: it is only asked whether the file would change (edit.unchanged in <see cref="Stats"/>). Then nothing is compiled, and there is no preview.</summary>
+        public bool OnlyCompares { get; private init; }
+
+        public ToolContext ForPreview(List<ChangePreview> previews, bool onlyCompares = false) => new()
         {
+            OnlyCompares = onlyCompares,
             Root = Root, Config = Config, Permissions = Permissions, Tracker = Tracker, Backups = Backups, Walker = Walker,
-            Verification = Verification, Others = Others, Previews = previews,
+            Verification = Verification, Others = Others, Previews = previews, Request = Request, Said = Said,
         };
 
         readonly HashSet<string> _handedOver = new(PathUtil.Comparer);

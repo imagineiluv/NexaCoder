@@ -1,0 +1,10 @@
+{
+  "category": "wpf",
+  "base": "desk",
+  "prompt": "WPF 창(MainWindow)의 주문 목록에서, 수량을 고쳤지만 아직 저장하지 않은 주문의 줄을 굵은 글씨(Bold)로 보여 주세요. 저장하거나 되돌리면 바로 보통 글씨로 돌아와야 합니다.",
+  "checks": [
+    { "type": "changedFiles", "allow": ["src/Desk.Wpf/**", "tests/**"] },
+    { "type": "build" },
+    { "type": "test", "minPassed": 8 }
+  ]
+}

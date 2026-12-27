@@ -55,6 +55,7 @@
     <Compile Include="ConsoleUi.cs" />
     <Compile Include="Diagnostics.cs" />
     <Compile Include="EvalCompare.cs" />
+    <Compile Include="EvalClock.cs" />
     <Compile Include="EvalJobs.cs" />
     <Compile Include="EvalGrader.cs" />
     <Compile Include="EvalRunner.cs" />

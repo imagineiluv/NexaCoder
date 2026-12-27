@@ -272,8 +272,10 @@ namespace NexaCoder.Tests
         [Theory]
         [InlineData("on", false, true)]
         [InlineData("on", true, false)] // files changed since then
+        [InlineData("on", true, false, false)] // the same when it was a run of one project
+        [InlineData("on", false, true, false)]
         [InlineData("off", false, false)]
-        public async Task The_hint_for_a_failed_test_is_kept_after_a_summary(string hints, bool stale, bool kept)
+        public async Task The_hint_for_a_failed_test_is_kept_after_a_summary(string hints, bool stale, bool kept, bool defaultTarget = true)
         {
             using var repo = new TempRepo();
             repo.Write("ATests.cs", "class ATests\n{\n}\n");
@@ -291,13 +293,13 @@ namespace NexaCoder.Tests
             var run = new NexaCoder.Core.Build.TestRunSummary { Failed = 1 };
             run.Failures.Add(new NexaCoder.Core.Build.TestCaseResult("ATests.New_test", "Failed", "Assert.Equal() Failure", $"   at ATests.New_test() in {repo.Path_("ATests.cs")}:line 3\r\n", null));
             context.Verification.Record(
-                new NexaCoder.Core.Build.CheckJob { IsDefaultTarget = true, IsTest = true },
+                new NexaCoder.Core.Build.CheckJob { IsDefaultTarget = defaultTarget, IsTest = true },
                 new NexaCoder.Core.Build.CheckReport(NexaCoder.Core.Build.CheckOutcome.Failed, "Tests FAILED") { Tests = run }, stale ? 0 : context.Backups.Version);
 
             await agent.CompactAsync(NullAgentObserver.Instance, CancellationToken.None);
 
             var summary = Assert.Single(agent.Session.History).Content!;
-            Assert.Contains("Last test run" + (stale ? " (not current verification)" : "") + ":\n  Tests FAILED", summary);
+            Assert.Contains("Last test run" + (defaultTarget ? "" : " (scoped)") + (stale ? " (not current verification)" : "") + ":\n  Tests FAILED", summary);
             Assert.Equal(kept, summary.Contains("  Tests FAILED\n[next] The test New_test is new, so it can be wrong itself: read ATests.cs"));
             Assert.Equal(kept, summary.Contains("[next]"));
         }
@@ -342,6 +344,39 @@ namespace NexaCoder.Tests
             Assert.DoesNotContain(Compactor.FactsHeader, llm.Requests.Last().Messages[1].Content);
             Assert.Contains("nothing at all was changed.", llm.Requests.Last().Messages[1].Content);
             Assert.Contains("- a.cs (+2 -0)", Assert.Single(session.History).Content);
+        }
+
+        [Theory]
+        [InlineData("> 5", true, true)] // not what the request says
+        [InlineData(">= 5", true, false)]
+        [InlineData("> 5", false, false)] // the user does not want the changes looked at
+        public async Task A_summary_in_the_middle_of_a_request_says_what_its_changes_leave_open(string limit, bool selfReview, bool said)
+        {
+            using var repo = new TempRepo();
+            repo.Write("Shop.cs", "class Shop\n{\n    bool Free(int count) => false;\n}\n");
+            var config = SmallConfig();
+            config.Llm.ContextWindow = 6_000;
+            config.Agent.SelfReview = selfReview;
+            var context = repo.Context(config: config);
+            var llm = new ScriptedLlm()
+                .ThenCall("read", new { path = "Shop.cs" })
+                .ThenCall("edit", new { path = "Shop.cs", old_string = "=> false;", new_string = $"=> count {limit};" });
+            for (int i = 0; i < 36; i++) // the text of one of them is taken for the summary
+            {
+                repo.Write($"F{i}.txt", "nothing\n");
+                llm.Then(new ChatResponse { Content = $"Part {i}. " + string.Join(" ", Enumerable.Range(i * 100, 100)), ToolCalls = new[] { new ToolCall("p" + i, "read", $"{{\"path\":\"F{i}.txt\"}}") } });
+            }
+
+            for (int i = 0; i < 12; i++) llm.ThenAnswer("It is free from five on.");
+            var session = new AgentSession();
+            var agent = new CodingAgent(llm, new ToolRegistry().Add(new ReadTool()).Add(new EditTool()), context, new SystemPromptBuilder(repo.Root, config, ""), session);
+            await agent.RunAsync("Shop.Free: 5개 이상이면 true를 돌려주게 바꿔 주세요.", NullAgentObserver.Instance, CancellationToken.None);
+
+            Assert.True(session.Summaries > 0);
+            var summary = llm.Requests.SelectMany(r => r.Messages).First(m => m.Kind == MessageKind.Summary).Content!;
+            Assert.Contains("- Shop.cs (+1 -1)", summary);
+            Assert.Equal(said, summary.Contains("Found in them, and still open:\n"));
+            Assert.Equal(said, context.Stats[AgentStats.SummaryOpen] > 0);
         }
 
         [Fact]

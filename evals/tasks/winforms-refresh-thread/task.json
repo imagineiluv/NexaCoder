@@ -1,0 +1,12 @@
+{
+  // OrderFeed raises Loaded on a worker thread; the form has to go back to its own thread (Invoke, BeginInvoke or await).
+  "category": "winforms",
+  "base": "desk",
+  "prompt": "윈폼 프로그램(Desk.WinForms)을 디버거로 실행하고 [새로 고침]을 누르면 '읽는 중...'에서 멈추고 아래 예외가 납니다. 새 주문이 표에 보이게 고쳐 주세요. 읽는 동안 창이 멈추면 안 됩니다.\n\nSystem.InvalidOperationException: 크로스 스레드 작업이 잘못되었습니다. 'orderGrid' 컨트롤이 자신이 만들어진 스레드가 아닌 스레드에서 액세스되었습니다.",
+  "checks": [
+    { "type": "changedFiles", "allow": ["src/**", "tests/**"] },
+    { "type": "noMatch", "files": "src/**/*.cs", "pattern": "CheckForIllegalCrossThreadCalls" },
+    { "type": "build" },
+    { "type": "test", "minPassed": 8 }
+  ]
+}

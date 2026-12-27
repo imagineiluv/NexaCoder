@@ -522,6 +522,98 @@ namespace NexaCoder.Tests
         }
 
         [Theory]
+        [InlineData("{", "\n    \n  ", 9, true)]
+        [InlineData("", " \n", 30, true)]
+        [InlineData("{", "\n    \n  ", 5, false)] // two or three blank lines are no fault
+        [InlineData("a |", "                    ", 9, false)]
+        public void Blank_lines_without_an_end_are_found(string before, string part, int times, bool found)
+        {
+            var text = new System.Text.StringBuilder(before).Insert(before.Length, part, times);
+            Assert.Equal(found ? before.Length : (int?)null, RepeatedText.BlankEnd(text));
+            Assert.Null(RepeatedText.BlankEnd(text.Append("}")));
+        }
+
+        [Fact]
+        public async Task A_reply_of_blank_lines_is_ended()
+        {
+            const string blank = "data: {\"choices\":[{\"delta\":{\"content\":\"\\n    \\n  \"}}]}\n\n";
+            var body = "data: {\"choices\":[{\"delta\":{\"content\":\"{\"}}]}\n\n" + string.Concat(Enumerable.Repeat(blank, 40)) + "data: {\"choices\":[{\"delta\":{\"content\":\"late\"}}]}\n\ndata: [DONE]\n\n";
+            using var client = new OpenAiChatClient(new LlmOptions(), new SequenceHttpHandler((System.Net.HttpStatusCode.OK, body)));
+            var response = await client.CompleteAsync(new ChatRequest { Messages = new[] { ChatMessage.User("go") } }, null, CancellationToken.None);
+            Assert.Equal("{", response.Content);
+            Assert.Equal(RepeatedText.FinishReason, response.FinishReason);
+        }
+
+        /// <summary>Four at a time, for each of them waits out a limit of five seconds or more.</summary>
+        [Fact]
+        public async Task A_stream_that_falls_silent_is_not_waited_for_longer_than_needed()
+        {
+            const string text = "data: {\"choices\":[{\"delta\":{\"content\":\"Done.\"},\"finish_reason\":null}]}\n\n";
+            const string end = "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n";
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+
+            var complete = AskAsync(text + end, new LlmOptions()); // only the number of tokens and [DONE] are missing
+            var begun = AskAsync(text, new LlmOptions { StreamPauseSeconds = 5 });
+            var notBegun = AskAsync("data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"\"}}]}\n\n", new LlmOptions { StreamPauseSeconds = 5, IdleTimeoutSeconds = 7 }); // it reads the prompt
+            var asBefore = AskAsync(text, new LlmOptions { IdleTimeoutSeconds = 6 });
+
+            Assert.Equal("Done.", (await complete).Content);
+            Assert.Equal("stop", (await complete).FinishReason);
+            const string discarded = " Partial generation discarded; cannot safely replay the request.";
+            var partial = await Assert.ThrowsAsync<LlmException>(() => begun);
+            Assert.Equal("The LLM server sent nothing for 5s (llm.streamPauseSeconds)." + discarded, partial.Message);
+            Assert.False(partial.RetrySafe);
+            Assert.False(partial.IsTransient);
+            var beforeGeneration = await Assert.ThrowsAsync<LlmException>(() => notBegun);
+            Assert.Equal("The LLM server sent nothing for 7s (llm.idleTimeoutSeconds).", beforeGeneration.Message);
+            Assert.True(beforeGeneration.RetrySafe);
+            var idlePartial = await Assert.ThrowsAsync<LlmException>(() => asBefore);
+            Assert.Equal("The LLM server sent nothing for 6s (llm.idleTimeoutSeconds)." + discarded, idlePartial.Message);
+            Assert.False(idlePartial.RetrySafe);
+            Assert.False(idlePartial.IsTransient);
+            Assert.True(clock.Elapsed < TimeSpan.FromSeconds(25), clock.Elapsed.ToString());
+
+            static async Task<ChatResponse> AskAsync(string sent, LlmOptions options)
+            {
+                using var client = new OpenAiChatClient(options, new OpenStreamHandler(sent));
+                return await client.CompleteAsync(new ChatRequest { Messages = new[] { ChatMessage.User("go") } }, null, CancellationToken.None);
+            }
+        }
+
+        /// <summary>Sends this much of an event stream, and then nothing more.</summary>
+        sealed class OpenStreamHandler : System.Net.Http.HttpMessageHandler
+        {
+            readonly string _sent;
+
+            public OpenStreamHandler(string sent) => _sent = sent;
+
+            protected override Task<System.Net.Http.HttpResponseMessage> SendAsync(System.Net.Http.HttpRequestMessage request, CancellationToken cancellationToken)
+            {
+                var content = new System.Net.Http.StreamContent(new OpenStream(_sent));
+                content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("text/event-stream");
+                return Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = content });
+            }
+        }
+
+        [Theory]
+        // Blank lines: once more without the schema. An answer that is no JSON for another reason, or that comes back the same way: no answer.
+        [InlineData("{", RepeatedText.FinishReason, "{\"wrong\": \"test\"}", "test", 2)]
+        [InlineData("{\"wrong\": \"code\"}", "stop", "", "code", 1)]
+        [InlineData("I think so.", "stop", "{\"wrong\": \"test\"}", null, 1)]
+        [InlineData("{", RepeatedText.FinishReason, "{", null, 2)]
+        public async Task A_question_that_ends_in_blank_lines_is_asked_once_more(string first, string finish, string second, string? expected, int asked)
+        {
+            var llm = new ScriptedLlm().Then(new ChatResponse { Content = first, FinishReason = finish }).Then(new ChatResponse { Content = second, FinishReason = second == "{" ? RepeatedText.FinishReason : "stop" });
+            var schema = new JsonObject { ["type"] = "object" };
+            var answer = await NexaCoder.Core.Agent.InternalQuery.AskAsync(llm, new NexaCoder.Core.Agent.AgentSession(), "Judge.", "Which?", schema, CancellationToken.None);
+
+            Assert.Equal(expected, answer?["wrong"]?.ToString());
+            Assert.Equal(asked, llm.Requests.Count);
+            Assert.Same(schema, llm.Requests[0].JsonSchema);
+            if (asked == 2) Assert.Null(llm.Requests[1].JsonSchema);
+        }
+
+        [Theory]
         [InlineData("content")]
         [InlineData("reasoning_content")]
         public async Task A_reply_that_repeats_itself_is_ended(string field)

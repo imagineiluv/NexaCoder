@@ -39,6 +39,20 @@ namespace NexaCoder.Core.Llm
             return null;
         }
 
+        const int MinBlank = 60;
+        const int MinBlankLines = 5;
+
+        /// <summary>
+        /// The length of the text without the white space at its end when that is nothing but line after line without a letter; else null. Held to JSON by the
+        /// server, an 8B model that began with "{" and a line break wrote blank lines from there on: they are always allowed, and are what came before.
+        /// </summary>
+        public static int? BlankEnd(StringBuilder text)
+        {
+            int end = text.Length, lines = 0;
+            while (end > 0 && char.IsWhiteSpace(text[end - 1])) if (text[--end] == '\n') lines++;
+            return text.Length - end >= MinBlank && lines >= MinBlankLines ? end : null;
+        }
+
         /// <summary>The text before the first copy can end like the copies do, and the place is some letters early then: on to the end of the sentence.</summary>
         static int SentenceEnd(StringBuilder text, int at)
         {

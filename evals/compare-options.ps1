@@ -11,7 +11,7 @@ with a few: -Options router,pipeline. -List shows what would run.
 powershell -ExecutionPolicy Bypass -File evals\compare-options.ps1 -Options router,pipeline -Repeat 3 -Jobs 4
 #>
 param(
-    # router, subagents, architect, similarExample, pipeline, attempts; separated by commas
+    # router, subagents, architect, similarExample, pipeline, attempts, withoutSkills; separated by commas
     [string[]]$Options = @('router', 'subagents', 'architect', 'similarExample', 'pipeline', 'attempts'),
     [string]$Filter,
     [int]$Repeat = 3,
@@ -39,6 +39,7 @@ $all = [ordered]@{
     similarExample = @{ Examples = $true }
     pipeline       = @{ Set = @{ pipeline = 'bugfix' } }
     attempts       = @{ Goal = $true; Args = @('--attempts', "$Attempts") }
+    withoutSkills  = @{ Set = @{ skills = 'off' } }
 }
 
 # With -File, "a,b" arrives as one string.

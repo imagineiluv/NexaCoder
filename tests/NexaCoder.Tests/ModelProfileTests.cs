@@ -207,6 +207,39 @@ namespace NexaCoder.Tests
             Assert.Null(next.After("build", null, ToolResult.Ok("Build succeeded")));
         }
 
+        /// <summary>A build passes with a test that fails: after a change of a test file, test is what comes next, each time.</summary>
+        [Fact]
+        public void Tests_that_did_not_run_come_next_after_a_build()
+        {
+            using var repo = new TempRepo();
+            repo.Write("src/A.cs", "class A { }\n");
+            repo.Write("tests/ATests.cs", "class ATests { }\n");
+            var context = repo.Context();
+            context.Backups.CurrentTurn = 1;
+            var next = new NextStep(context);
+            void Change(string file)
+            {
+                context.Backups.Save(repo.Path_(file));
+                repo.Write(file, "class Changed { }\n");
+            }
+
+            void Checked(bool test) => context.Verification.Record(new CheckJob { IsDefaultTarget = true, IsTest = test }, new CheckReport(CheckOutcome.Passed, ""), context.Backups.Version);
+
+            Change("src/A.cs");
+            Checked(test: false);
+            Assert.StartsWith("[next] If the change can break something, call test", next.After("build", null, ToolResult.Ok("Build succeeded")));
+
+            Change("tests/ATests.cs");
+            Assert.EndsWith("call test with filter \"related\" (it builds first).", next.After("write", repo.Path_("tests/ATests.cs"), ToolResult.Ok("Edited.")));
+            Checked(test: false);
+            Assert.StartsWith("[next] The tests in tests/ATests.cs did not run yet", next.After("build", null, ToolResult.Ok("Build succeeded")));
+
+            Checked(test: true);
+            Assert.Null(next.After("test", null, ToolResult.Ok("Tests passed")));
+            Checked(test: false);
+            Assert.Null(next.After("build", null, ToolResult.Ok("Build succeeded")));
+        }
+
         [Theory]
         [InlineData("New_test", "System.ArgumentOutOfRangeException : Out of range.", 5, true)]
         [InlineData("New_test(size: 1)", "Test method threw exception:\nSystem.ArgumentOutOfRangeException: Out of range.", 6, true)] // the statement after the throw
@@ -269,6 +302,99 @@ namespace NexaCoder.Tests
             Assert.Null(next.AfterCheck()); // said once
             Assert.Equal(hint, next.Failure());
             Assert.Equal(!isNew, hint.Contains("Change the test only if the request changes what it expects."));
+        }
+
+        [Theory]
+        [InlineData("New_test", null, "src/Shelf.cs", true)]
+        [InlineData("New_test", "Old_test", "src/Shelf.cs", false)] // an older test fails too: the code can be wrong
+        [InlineData("New_test", null, "tests/ShelfTests.cs", false)]
+        public void Code_that_the_model_keeps_as_it_is_leaves_its_new_test_to_change(string failing, string? alsoFailing, string edited, bool said)
+        {
+            using var repo = new TempRepo();
+            repo.Write("src/Shelf.cs", "class Shelf { }\n");
+            repo.Write("tests/ShelfTests.cs", "class ShelfTests\n{\n    void Old_test() { }\n}\n");
+            var context = repo.Context();
+            context.Backups.CurrentTurn = 1;
+            context.Backups.Save(repo.Path_("src/Shelf.cs"));
+            context.Backups.Save(repo.Path_("tests/ShelfTests.cs"));
+            repo.Write("tests/ShelfTests.cs", "class ShelfTests\n{\n    void Old_test() { }\n    void New_test() => Assert.Equal(108000, 120000);\n}\n");
+            Assert.Null(NextStep.NewTestInstead(context, repo.Path_(edited))); // no run yet
+
+            var run = new TestRunSummary { Failed = 1 };
+            foreach (var name in new[] { failing, alsoFailing }.Where(n => n is not null))
+            {
+                run.Failures.Add(new TestCaseResult("Shop.ShelfTests." + name, "Failed", "Assert.Equal() Failure\r\nExpected: 108000\r\nActual:   120000",
+                    $"   at ShelfTests.{name}() in {repo.Path_("tests/ShelfTests.cs")}:line {(name == "New_test" ? 4 : 3)}\r\n", null));
+            }
+
+            context.Verification.Record(new CheckJob { IsDefaultTarget = true, IsTest = true }, new CheckReport(CheckOutcome.Failed, "Tests FAILED") { Tests = run }, context.Backups.Version);
+
+            var hint = NextStep.NewTestInstead(context, repo.Path_(edited));
+            Assert.Equal(said, hint is not null);
+            if (!said) return;
+            Assert.StartsWith("You want this code to stay as it is. What fails is New_test, a test you wrote for this request, at line 4 of tests/ShelfTests.cs", hint);
+            Assert.Contains("Assert.Equal() Failure Expected: 108000 Actual: 120000\nSo correct that test now", hint);
+        }
+
+        [Theory]
+        [InlineData(true, "tests/ShelfTests.cs", true)]
+        [InlineData(true, "src/Shelf.cs", false)] // the code was changed all the same: it can be wrong
+        [InlineData(false, "tests/ShelfTests.cs", false)]
+        public void A_new_test_is_corrected_when_the_code_stays_as_it_is(bool codeStays, string changed, bool testOnly)
+        {
+            using var repo = new TempRepo();
+            repo.Write("src/Shelf.cs", "class Shelf { }\n");
+            repo.Write("tests/ShelfTests.cs", "class ShelfTests\n{\n}\n");
+            var context = repo.Context();
+            context.CodeStays = codeStays;
+            context.Backups.CurrentTurn = 1;
+            context.Backups.Save(repo.Path_("tests/ShelfTests.cs"));
+            if (changed == "src/Shelf.cs") context.Backups.Save(repo.Path_(changed));
+            repo.Write("tests/ShelfTests.cs", "class ShelfTests\n{\n    void New_test() => Assert.Equal(3, new Shelf().Count);\n}\n");
+            var run = new TestRunSummary { Failed = 1 };
+            run.Failures.Add(new TestCaseResult("Shop.ShelfTests.New_test", "Failed", "Assert.Equal() Failure", $"   at ShelfTests.New_test() in {repo.Path_("tests/ShelfTests.cs")}:line 3\r\n", null));
+            context.Verification.Record(new CheckJob { IsDefaultTarget = true, IsTest = true }, new CheckReport(CheckOutcome.Failed, "Tests FAILED") { Tests = run }, context.Backups.Version);
+
+            const string Line = "line 3 of tests/ShelfTests.cs, `void New_test() => Assert.Equal(3, new Shelf().Count);`";
+            var next = new NextStep(context);
+            Assert.Equal(testOnly ? Line : null, next.LineToCorrect());
+            Assert.Equal(testOnly, next.Failure()!.Contains("stays as it is: correct the test. Read tests/ShelfTests.cs with offset 1 and limit 30, and work out"));
+            Assert.Equal(testOnly, next.Failure()!.Contains("what that code gives at " + Line));
+            Assert.Equal(!testOnly, next.Failure()!.Contains("Otherwise fix the code it calls."));
+
+            // The model reads the same lines again and again: it is told which line to change, then it can only change.
+            var again = new ReadAgain(new System.Collections.Generic.List<ChatMessage>(), context, change: true);
+            again.Ran(check: true);
+            var notes = Enumerable.Range(0, 6).Select(_ => again.Refusal("grep", "x")).ToList();
+            Assert.EndsWith("make the change at " + (testOnly ? Line : "the most likely place") + " now.", notes[2]);
+            Assert.True(again.ChangeNow);
+        }
+
+        [Fact]
+        public void A_filter_that_matches_no_test_says_nothing_about_the_code()
+        {
+            using var repo = new TempRepo();
+            repo.Write("src/Shelf.cs", "class Shelf { }\n");
+            var context = repo.Context();
+            context.Backups.CurrentTurn = 1;
+            context.Backups.Save(repo.Path_("src/Shelf.cs"));
+            var tests = new CheckJob { IsDefaultTarget = true, IsTest = true };
+            var none = new CheckReport(CheckOutcome.Failed, "No tests ran") { Tests = new TestRunSummary(), NoTestMatched = true };
+            var state = context.Verification;
+
+            state.Record(tests, none, context.Backups.Version);
+            Assert.Null(state.Verified(context.Backups));
+            Assert.Null(state.TestsFail(context.Backups));
+            Assert.Equal(0, state.TestRunVersion);
+
+            state.Record(tests, new CheckReport(CheckOutcome.Passed, "Tests passed") { Tests = new TestRunSummary { Passed = 2 } }, context.Backups.Version);
+            state.Record(tests, none, context.Backups.Version);
+            Assert.Equal("test", state.Verified(context.Backups));
+            Assert.Equal("Tests passed", state.LastReport!.Text); // what a summary of the conversation says
+
+            state.Record(tests, new CheckReport(CheckOutcome.Failed, "Tests FAILED") { Tests = new TestRunSummary { Failed = 1 } }, context.Backups.Version);
+            state.Record(tests, none, context.Backups.Version);
+            Assert.Equal("Tests FAILED", state.TestsFail(context.Backups)!.Text);
         }
 
         [Fact]

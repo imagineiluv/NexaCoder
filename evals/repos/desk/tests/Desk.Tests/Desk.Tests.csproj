@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="15.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <Import Project="$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props" Condition="Exists('$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props')" />
+  <PropertyGroup>
+    <Configuration Condition=" '$(Configuration)' == '' ">Debug</Configuration>
+    <Platform Condition=" '$(Platform)' == '' ">AnyCPU</Platform>
+    <ProjectGuid>{5B1E7C20-3A52-4F0D-8E61-2C9D4A7F1004}</ProjectGuid>
+    <OutputType>Library</OutputType>
+    <RootNamespace>Desk.Tests</RootNamespace>
+    <AssemblyName>Desk.Tests</AssemblyName>
+    <TargetFrameworkVersion>v4.8</TargetFrameworkVersion>
+    <LangVersion>9.0</LangVersion>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Debug|AnyCPU' ">
+    <DebugSymbols>true</DebugSymbols>
+    <DebugType>portable</DebugType>
+    <Optimize>false</Optimize>
+    <OutputPath>bin\Debug\</OutputPath>
+    <DefineConstants>DEBUG;TRACE</DefineConstants>
+  </PropertyGroup>
+  <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Release|AnyCPU' ">
+    <DebugType>portable</DebugType>
+    <Optimize>true</Optimize>
+    <OutputPath>bin\Release\</OutputPath>
+    <DefineConstants>TRACE</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="PresentationCore" />
+    <Reference Include="PresentationFramework" />
+    <Reference Include="System" />
+    <Reference Include="System.Core" />
+    <Reference Include="System.Drawing" />
+    <Reference Include="System.Windows.Forms" />
+    <Reference Include="System.Xaml" />
+    <Reference Include="WindowsBase" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="MainFormTests.cs" />
+    <Compile Include="MainWindowTests.cs" />
+    <Compile Include="OrderBookTests.cs" />
+    <Compile Include="Ui.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- In its own app domain a test run with WPF windows does not end for minutes. -->
+    <Content Include="xunit.runner.json">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Desk.Core\Desk.Core.csproj">
+      <Project>{5B1E7C20-3A52-4F0D-8E61-2C9D4A7F1001}</Project>
+      <Name>Desk.Core</Name>
+    </ProjectReference>
+    <ProjectReference Include="..\..\src\Desk.WinForms\Desk.WinForms.csproj">
+      <Project>{5B1E7C20-3A52-4F0D-8E61-2C9D4A7F1003}</Project>
+      <Name>Desk.WinForms</Name>
+    </ProjectReference>
+    <ProjectReference Include="..\..\src\Desk.Wpf\Desk.Wpf.csproj">
+      <Project>{5B1E7C20-3A52-4F0D-8E61-2C9D4A7F1002}</Project>
+      <Name>Desk.Wpf</Name>
+    </ProjectReference>
+  </ItemGroup>
+  <ItemGroup>
+    <!-- The same versions as NexaCoder's own tests, so a NuGet mirror that builds NexaCoder has them. -->
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="16.11.0" />
+    <PackageReference Include="xunit" Version="2.4.2" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="2.4.5" PrivateAssets="all" IncludeAssets="runtime; build; native; contentfiles; analyzers; buildtransitive" />
+  </ItemGroup>
+  <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
+</Project>

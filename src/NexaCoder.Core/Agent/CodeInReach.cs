@@ -78,5 +78,8 @@ namespace NexaCoder.Core.Agent
         }
 
         static bool IsCode(string path) => CodeFiles.Contains(Path.GetExtension(path));
+
+        /// <summary>A file that a build of the projects looks at: code, XAML, resources.</summary>
+        internal static bool IsBuilt(string path) => IsCode(path) || Path.GetExtension(path).ToLowerInvariant() is ".xaml" or ".resx" or ".props" or ".targets";
     }
 }

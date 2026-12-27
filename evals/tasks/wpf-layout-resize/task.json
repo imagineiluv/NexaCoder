@@ -1,0 +1,11 @@
+{
+  // A StackPanel gives the list all the height that it asks for; the list has to be in a Grid row or a DockPanel.
+  "category": "wpf",
+  "base": "desk",
+  "prompt": "WPF 창(MainWindow)에서 주문이 많거나 창을 줄이면 아래쪽의 수량 칸과 버튼이 창 밖으로 밀려나 보이지 않습니다. 주문 목록이 남는 높이를 모두 쓰고(넘치면 목록 안에서 스크롤), 아래쪽의 수량 칸과 버튼은 늘 보이게 고쳐 주세요.",
+  "checks": [
+    { "type": "changedFiles", "allow": ["src/Desk.Wpf/**", "tests/**"] },
+    { "type": "build" },
+    { "type": "test", "minPassed": 10 }
+  ]
+}

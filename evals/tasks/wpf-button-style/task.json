@@ -1,0 +1,10 @@
+{
+  "category": "wpf",
+  "base": "desk",
+  "prompt": "WPF 창(MainWindow)의 버튼 세 개(저장, 되돌리기, 닫기)가 크기, 색, 간격이 제각각입니다. Theme.xaml에 버튼 스타일을 하나 만들어 세 버튼에 똑같이 쓰고, 버튼마다 따로 적은 너비·높이·여백·색은 지워 주세요. 세 버튼은 너비와 높이가 같고, 버튼 사이 간격은 8로 같아야 합니다. 글자와 동작은 그대로 두세요.",
+  "checks": [
+    { "type": "changedFiles", "allow": ["src/Desk.Wpf/**", "tests/**"] },
+    { "type": "build" },
+    { "type": "test", "minPassed": 9 }
+  ]
+}

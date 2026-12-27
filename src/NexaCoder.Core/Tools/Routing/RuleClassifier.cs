@@ -41,6 +41,18 @@ namespace NexaCoder.Core.Tools.Routing
         // Narrow imperative design requests; do not turn explanations about design into edit requests.
         static readonly Regex DesignInstruction = new(@"^\s*(?:please\s+|(?:can|could|would|will)\s+you\s+)?(?:improve|redesign|restructure|revamp)\b.{0,60}\b(?:ui|ux|dashboard|screen|user interface|architecture|module boundaries)\b", Options);
 
+        // "안내를 창에 보여 주세요", "굵은 글씨로 보여 주세요": what the window shall show, not something to show in the answer ("표로 보여 주세요",
+        // "화면에 있는 버튼을 보여 주세요").
+        static readonly Regex Shows = new(
+            @"(?:(?:창|화면|폼|칸|목록|줄|위|아래|옆|가운데|제목|메뉴|표시줄|툴팁)에(?:도|만)?|(?:글씨|글자|글꼴|색|배경|아이콘)(?:\s*\([^)]*\))?으?로|굵게|흐리게|크게|작게)\s*(?:보여|표시해|띄워|나타내)\s*(?:줘(?!서|야)|주(?:세|십|시)|라(?![가-힣]))" +
+            @"|(?:보이|나오|뜨|사라지|커지|움직이|눌리)게\s*(?:해|만들어)\s*(?:줘(?!서|야)|주(?:세|십|시))" +
+            @"|\b(?:show|display)\b.{1,60}\b(?:in|on|under|above|below|next to)\s+(?:the|a)\s+(?:\w+\s+)?(?:window|screen|form|title bar|status bar|dialog|button|grid)\b|\b(?:show|display)\b.{1,60}\bin\s+(?:bold|red|grey|gray|green|yellow|italics)\b", Options);
+
+        static readonly Regex Asks = new(@"[?？]|어디|왜|무엇|어떻게|설명|알려|\b(?:where|why|what|which|who|how|explain|describe|me)\b", Options);
+
+        /// <summary>Whether a request says what a window has to show, and asks nothing.</summary>
+        static bool ChangesTheScreen(string text) => Shows.IsMatch(text) && !Asks.IsMatch(text) && !Runs.IsMatch(text);
+
         // "돌려" alone is mostly "돌려줍니다" (returns).
         static readonly Regex Runs = new(
             @"실행|커밋|명령|돌려\s*(?:봐|보)|(?:테스트|프로그램|스크립트|앱|빌드)[을를]?\s*돌려|\bgit\b|\b(?:run|execute|commit|launch)\b", Options);
@@ -78,7 +90,24 @@ namespace NexaCoder.Core.Tools.Routing
         public static bool TellsToChange(string request)
         {
             var text = WithoutNegated(request);
-            return Instruction.IsMatch(text) || (text.Length == request.Length && DesignInstruction.IsMatch(text));
+            return Instruction.IsMatch(text) || (text.Length == request.Length && (DesignInstruction.IsMatch(text) || ChangesTheScreen(text)));
+        }
+
+        // "제품 코드는 고치지 마세요", "without changing the code". Not "테스트 코드는 고치지 말고".
+        static readonly Regex CodeKept = new(
+            @"(?<!테스트\s*)코드\s*(?:는|은|를|을|도)?\s*(?:절대로?\s*|전혀\s*)?(?:고치|수정하|바꾸|변경하|건드리|손대)지\s*(?:는\s*)?(?:말|마|않)|(?<!테스트\s*)코드(?:는|를)?\s*(?:수정|변경)\s*없이" +
+            @"|\b(?:do not|don'?t|without|never)\s+(?:chang|edit|modif|fix|touch)\w*\s+(?:the\s+|any\s+|our\s+)?(?:(?!tests?\b)\w+\s+)?code\b", Options);
+
+        // What else a request for tests can ask for: "기능을 만들고 테스트도", "a method with tests".
+        static readonly Regex MoreThanTests = new(
+            @"기능|버그|오류|메서드|함수|(?:와|과|및|하고|그리고|,)\s*(?:단위\s*)?테스트|테스트(?:\s*코드)?도|\b(?:feature|bug|method|function|class)\b|\b(?:and|with|plus)\s+(?:\w+\s+){0,3}tests?\b", Options);
+
+        /// <summary>The request, one for tests, leaves the code as it is: it says so, or it asks for the tests alone.</summary>
+        public static bool KeepsCode(string request)
+        {
+            if (CodeKept.IsMatch(request)) return true;
+            var text = WithoutNegated(request);
+            return Edits.Matches(text).Count == 1 && !MoreThanTests.IsMatch(text);
         }
 
         /// <summary>The request without what it says not to do.</summary>
@@ -96,9 +125,8 @@ namespace NexaCoder.Core.Tools.Routing
             var text = WithoutNegated(request);
             bool negated = text.Length != request.Length;
 
-
             // "버그 원인만 찾아 줘. 고치지는 마": the bug is the topic, and what to do with it is said.
-            bool edit = Edits.IsMatch(negated ? Bugs.Replace(text, " ") : text) || Instruction.IsMatch(text) || (!negated && DesignInstruction.IsMatch(text)), run = Runs.IsMatch(text), build = Builds.IsMatch(text);
+            bool edit = Edits.IsMatch(negated ? Bugs.Replace(text, " ") : text) || Instruction.IsMatch(text) || (!negated && (DesignInstruction.IsMatch(text) || ChangesTheScreen(text))), run = Runs.IsMatch(text), build = Builds.IsMatch(text);
             bool web = Webs.IsMatch(text), notes = Notes.IsMatch(text), question = Questions.IsMatch(text);
             // "change in stock" and "how to change a setting" are subjects of explicit no-edit questions, not write requests.
             if (negated && question && !TellsToChange(request)) edit = false;

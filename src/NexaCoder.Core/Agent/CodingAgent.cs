@@ -39,6 +39,9 @@ namespace NexaCoder.Core.Agent
         readonly List<string> _pendingNotes = new();
         bool _autoCheckOff;
 
+        /// <summary>The caller runs the tests itself after each request, as a goal does with its checks.</summary>
+        internal bool TestsFollow { get; set; }
+
         // The build check could not run (refused, or nothing to build): it stays off; build.checks go on.
         bool _buildCheckOff;
 
@@ -182,6 +185,15 @@ namespace NexaCoder.Core.Agent
             }
         }
 
+        /// <summary>In the answer to an edit that an earlier one of the request made already.</summary>
+        public const string EditIsIn = "Nothing is left to do here, for your earlier edit put this code into the file";
+
+        /// <summary>In the answer to an edit that changes nothing, when what is left to do is not known.</summary>
+        public const string NotBuilt = "Nothing was built since you changed";
+
+        /// <summary>In the answer to an edit that has the old code as the new one, while the text with it names other code.</summary>
+        public const string WriteItWhole = "Now write the whole member, with nothing to copy";
+
         /// <summary>How the part of <see cref="Locate"/>'s note begins that lists the code a request names.</summary>
         public const string NamesFound = "Names in the request that follows, found in this repository";
 
@@ -201,6 +213,41 @@ namespace NexaCoder.Core.Agent
 
         /// <summary>The steps for common kinds of requests (agent.recipes). Null: none.</summary>
         public Recipes? Recipes { get; set; }
+
+        /// <summary>What the changes of a request leave wrong in XAML, which no build says. Null: not looked for.</summary>
+        public Func<IReadOnlyList<ChangedFile>, CancellationToken, Task<string?>>? CheckXaml { get; set; }
+
+        /// <summary>For a summary in the middle of a request: what the compiler says about the changed C# files (see CompileState). Null: not looked for.</summary>
+        public Func<IReadOnlyList<ChangedFile>, CancellationToken, Task<List<CompiledFile>>>? CheckCompiles { get; set; }
+
+        /// <summary>What the changes of a request leave half done in a Windows Forms window, which no build says. Null: not looked for.</summary>
+        public Func<IReadOnlyList<ChangedFile>, CancellationToken, Task<string?>>? CheckDesigner { get; set; }
+
+        /// <summary>For the review: what the request tells to remove or to move and is still where it was, null when nothing is.</summary>
+        public Func<string, IReadOnlyList<ChangedFile>, CancellationToken, Task<string?>>? CheckRemoved { get; set; }
+
+        /// <summary>For a request for tests at the limits: the values the code compares with that no changed test uses (see CodeLimits). Null: not looked for.</summary>
+        public Func<string, IReadOnlyList<ChangedFile>, CancellationToken, Task<string?>>? CheckLimits { get; set; }
+
+        /// <summary>For the final review: mistakes that can be seen in the changed C# code itself, given the request, with the name each is counted by.</summary>
+        public Func<string, IReadOnlyList<ChangedFile>, CancellationToken, Task<List<(string Stat, string Text)>>>? CheckCode { get; set; }
+
+        /// <summary>
+        /// For agent.testVotes: the test around a line of a file with the value it expects taken out, given the texts of the code from
+        /// before the request. Null: not asked.
+        /// </summary>
+        public Func<string, int, IReadOnlyList<string>, HiddenValue?>? HideValue { get; set; }
+
+        /// <summary>The guides for kinds of code (agent.skills). Null: none.</summary>
+        public Skills? Skills { get; set; }
+
+        /// <summary>The rules of the project's own skills that this session has seen, for the review.</summary>
+        readonly SkillRules _rules = new();
+
+        void Remember(string skillText)
+        {
+            if (Skills is { } skills) _rules.Add(skillText, name => skills.Usable(Config).Any(s => s.Path is not null && s.Name.Equals(name, StringComparison.OrdinalIgnoreCase)));
+        }
 
         /// <summary>Finds an earlier request like the new one (agent.similarExample). Null: no example.</summary>
         public SimilarExample? Example { get; set; }
@@ -272,11 +319,24 @@ namespace NexaCoder.Core.Agent
 
         public async Task<AgentRunResult> RunAsync(string input, IAgentObserver observer, CancellationToken cancellationToken)
         {
+            var beginning = FreshStart.Allowed(Config) > 0 && Session.Goal is not { Status: Goals.GoalStatus.Running } && _chosenTools is null ? new Beginning(Session, _pendingNotes) : null;
+            _freshStarts = beginning is null ? 0 : FreshStart.Allowed(Config);
+            _spentSteps = 0;
             BeginTurn(input);
             _prompt.Code?.Request(input);
             try
             {
                 var result = await RunTurnAsync(input, observer, cancellationToken);
+                while (result.StartAgain)
+                {
+                    if (TakeBack(beginning!, observer) is { } failed) return result with { FinalText = failed, StartAgain = false };
+                    _freshStarts--;
+                    _spentSteps += result.Steps;
+                    BeginTurn(input);
+                    result = await RunTurnAsync(input, observer, cancellationToken);
+                }
+
+                if (_spentSteps > 0) result = result with { Steps = result.Steps + _spentSteps };
                 bool changedCode = _context.Backups.Changes.Any(c => c.Turn == Session.Turns && VerificationState.IsBuildInput(c.Target));
                 _log?.WriteOutcome(Session.Turns, result.Reason, changedCode ? _context.Verification.Verified(_context.Backups) : null);
                 return result;
@@ -285,6 +345,29 @@ namespace NexaCoder.Core.Agent
             {
                 Checkpoint(observer);
             }
+        }
+
+        /// <summary>New attempts that this request still gets, and the steps that the earlier ones used.</summary>
+        int _freshStarts, _spentSteps;
+
+        /// <summary>Puts the files and the conversation back to what they were before the request. Null when that is done, else what to tell the user.</summary>
+        string? TakeBack(Beginning beginning, IAgentObserver observer)
+        {
+            Stats.Count(AgentStats.RequestStartedAgain);
+            int turn = Session.Turns;
+            var files = new UndoOutcome(Array.Empty<string>(), Array.Empty<string>());
+            if (Undo.PlanUndo() is { } plan && plan.Turn == turn) files = Undo.Undo(plan);
+            if (files.Failed.Count > 0)
+            {
+                return "The model was stuck, and its changes could not all be taken back to begin again: " + string.Join("; ", files.Failed) + ". /undo tries it once more.";
+            }
+
+            observer.OnNotice($"The model goes round in circles. {(files.Changed.Count == 0 ? "" : $"Its changes are taken back ({string.Join(", ", files.Changed.Select(_context.Display))}). ")}The request begins again (agent.freshStarts).");
+            foreach (var file in files.Changed) _context.DoNotCompile.Remove(file);
+            beginning.Restore(Session);
+            foreach (var note in beginning.Notes) _pendingNotes.Add(note);
+            KeepShown();
+            return null;
         }
 
         /// <summary>The checks of a goal passed after the last request.</summary>
@@ -328,7 +411,7 @@ namespace NexaCoder.Core.Agent
             bool mustLook = false;
             string? plan;
             FixPipeline.Run? pipeline = null;
-            int maxSteps = Math.Max(1, _childSteps ?? Math.Min(StepLimit ?? int.MaxValue, Config.Agent.MaxSteps));
+            int maxSteps = Math.Max(1, (_childSteps ?? Math.Min(StepLimit ?? int.MaxValue, Config.Agent.MaxSteps)) - _spentSteps);
             try
             {
                 attachments = await ReadMentionsAsync(input, images, observer, cancellationToken);
@@ -380,6 +463,25 @@ namespace NexaCoder.Core.Agent
                 Append(ChatMessage.User("[note] " + example, MessageKind.Note));
             }
 
+            bool Given(string text) => Session.History.Any(m => m.Content?.Contains(text) == true);
+            if (!made && Skills is { } skills && ChangeRequest(input) is { } about)
+            {
+                IReadOnlyList<string>? fitting = null;
+                if (await Task.Run(() => skills.Undecided(about, Config)) is { Count: > 0 } undecided)
+                {
+                    Stats.Count(AgentStats.RequestSkillAsked);
+                    fitting = await SkillChoice.AskAsync(_llm, Session, about, undecided, cancellationToken);
+                }
+
+                if (await Task.Run(() => skills.For(about, Config, Given, fitting)) is { } skill)
+                {
+                    Stats.Count(AgentStats.RequestSkill);
+                    observer.OnNotice("Skills: " + string.Join(", ", skill.From));
+                    Append(ChatMessage.User("[note] " + skill.Text, MessageKind.Note));
+                    Remember(skill.Text);
+                }
+            }
+
             // Instructions for this very request say more than the steps for its kind.
             if (plan is not null) Append(ChatMessage.User("[note] " + plan, MessageKind.Note));
             else if (!made && ChangeRequest(input) is { } wanted && Recipes?.For(wanted, Config) is { } recipe)
@@ -397,10 +499,16 @@ namespace NexaCoder.Core.Agent
 
             var stuck = new StuckDetector();
             // Only then may anything push the model to a change: a question that is about a bug must not end with changed code.
+            _context.CodeStays = AsksForTests(input) && RuleClassifier.KeepsCode(input);
+            _context.Request = input;
             bool toldToChange = ChangeRequest(input) is { } told && Subagents.Architect.Fits(told) && RuleClassifier.TellsToChange(told);
             var budget = new StepBudget(maxSteps, ChangeRequest(input) is { } asked && Subagents.Architect.Fits(asked),
                 stopsSearch: toldToChange && ModelProfile.For(Config) == ModelProfile.Small && OfferedTools().Any(t => t.Name is "edit" or "write" or "replace_symbol"));
             var requoted = new HashSet<string>(StringComparer.Ordinal);
+            int sameAgain = 0;
+            CodeAsText? asText = null; // the code for a call that could not be read is asked for as text
+            bool noBlockSaid = false;
+            var unreadable = new HashSet<string>(StringComparer.Ordinal);
 
             // The conversation keeps these calls as they were meant, so the model sees how the quotes have to be written.
             void Requote(ChatResponse from)
@@ -429,20 +537,29 @@ namespace NexaCoder.Core.Agent
                 var last = calls[calls.Count - 1];
                 if (!LenientJson.IsUnfinished(last.Arguments)) return;
                 _cutOffCalls.Add(last.Id);
+                if (last.Arguments.Length > Kept) _log?.WriteCutOff(last);
                 if (last.Arguments.Length > Kept) calls[calls.Count - 1] = last with { Arguments = last.Arguments.Substring(0, Kept) };
                 from.ToolCalls = calls;
             }
 
             bool Changed() => _context.Backups.Changes.Any(c => c.Turn == _context.Backups.CurrentTurn);
             var next = NextStep.IsOn(Config) ? new NextStep(_context) : null;
+            var values = next is not null && _childSteps is null && HideValue is { } hide && ExpectedValue.Fits(ChangeRequest(input) ?? input, Config) ? new ExpectedValue(_llm, Session, _context, hide) : null;
+            int askedAgain = 0;
+            var fresh = _freshStarts > 0 && _childSteps is null && pipeline is null && toldToChange && Session.Mode == AgentMode.Build ? new FreshStart(Stats, maxSteps) : null;
+            bool byItself = false; // a command or another tool ran whose changes cannot be taken back
             var vote = _childSteps is null ? EditVote.For(ChangeRequest(input), Config, _tools, _context) : null;
+            async Task<bool> JudgedAsync() => values is not null && next!.NewFailure() is { } own && await values.JudgeAsync(ChangeRequest(input) ?? input, own, cancellationToken);
+            string? failedLook = null; // the read-only tool whose call was the last one and failed
+            bool failedLookSaid = false;
+            var worked = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             bool hasLooked = false; // a tool showed something; a summary may have taken its result out of the conversation since
             bool ranTests = false; // in this loop: agent.pipeline says itself what still fails
-            bool notRunSaid = false, failSaid = false, notMadeSaid = false, acted = false; // acted: a command or another tool ran that may have changed files itself
+            bool fewTestsSaid = false, notRunSaid = false, failSaid = false, notMadeSaid = false, nothingWrongSaid = false, acted = false; // acted: a command or another tool ran that may have changed files itself
             var again = new ReadAgain(Session.History, _context, toldToChange);
             var worse = Config.Agent.RevertWorseEdits && Session.Mode == AgentMode.Build ? new WorseEdits(_context) : null;
             int blockedRepeats = 0;
-            int nudges = 0;
+            int nudges = 0, retests = 0;
             int fixRounds = 0;
             bool overflowRetried = false;
             int answerRetries = 0;
@@ -456,7 +573,9 @@ namespace NexaCoder.Core.Agent
             bool wentWrong = false;
             int brokenWrites = 0;
             var unknownNames = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            string? limitSaid = null;
             bool reviewed = false;
+            _context.StillFound = null;
             bool answerChecked = false;
             bool evidenceChecked = false;
             ChatMessage? review = null;
@@ -473,6 +592,13 @@ namespace NexaCoder.Core.Agent
                 if (changeNow) tools = tools.Where(t => !StepBudget.Searches(t.Name)).ToList();
                 bool onlyChange = again.ChangeNow && tools.Any(t => EditVote.EditTools.Contains(t.Name));
                 if (onlyChange) tools = tools.Where(t => EditVote.EditTools.Contains(t.Name)).ToList();
+                if (asText is not null)
+                {
+                    tools = new List<ToolDefinition>();
+                    forceTool = null;
+                    requireTool = false;
+                }
+
                 var system = _prompt.Build(Session.Mode, tools);
                 if (_childSteps is null) _log?.WritePrompt(system, tools, Config.Llm);
                 int fixedTokens = TokenEstimator.Estimate(system) + (Config.Llm.IsTextToolMode ? 0 : TokenEstimator.Estimate(tools));
@@ -491,18 +617,53 @@ namespace NexaCoder.Core.Agent
                     bool less = thinkLess || (adaptive && step > 1 && !wentWrong && Session.History[Session.History.Count - 1].Role == Roles.Tool);
                     thinkLess = false;
                     response = await CompleteWithRetryAsync(system, tools, fixedTokens, maxTokens, observer, cancellationToken, required, less, onlyTool);
+                    bool fromText = false;
+                    if (asText is { } wanted)
+                    {
+                        asText = null;
+                        bool isCutOff = response.FinishReason is "length" or RepeatedText.FinishReason;
+                        if (response.ToolCalls.Count == 0 && wanted.Read(response.Content, isCutOff) is { } written)
+                        {
+                            fromText = true;
+                            Stats.Count(AgentStats.CallsCodeAsText);
+                            response = new ChatResponse
+                            {
+                                Content = CodeAsText.Before(response.Content),
+                                RawContent = Config.Llm.IsTextToolMode ? response.Content : null,
+                                Reasoning = response.Reasoning,
+                                ToolCalls = new[] { written },
+                                FinishReason = response.FinishReason,
+                                Usage = response.Usage,
+                            };
+                        }
+                        else if (response.ToolCalls.Count == 0 && !noBlockSaid && response.Content.Trim().Length > 0)
+                        {
+                            noBlockSaid = true;
+                            if (!isCutOff) asText = wanted;
+                            Append(ChatMessage.Assistant(response.Content, null, response.Reasoning));
+                            Append(ChatMessage.User("[note] Nothing was changed: " + (isCutOff
+                                ? "the code was longer than a reply may be. Make the file with its first part, and add the rest with further calls."
+                                : "the answer does not have the code as asked for. " + wanted.Ask), MessageKind.Note));
+                            continue;
+                        }
+                    }
+
+                    async Task<ChatResponse> AskAgain(IAgentObserver silent)
+                    {
+                        var other = await CompleteWithRetryAsync(system, tools, fixedTokens, maxTokens, silent, cancellationToken, required, less, onlyTool, varied: true);
+                        Requote(other);
+                        MarkCutOff(other, maxTokens);
+                        return other;
+                    }
+
+                    bool voted = false;
                     Requote(response);
                     MarkCutOff(response, maxTokens);
-                    if (vote is { Open: true } && response.ToolCalls.Count > 0 && !_context.Backups.Changes.Any(c => c.Turn == _context.Backups.CurrentTurn && !Goals.BugReproduction.IsTestFile(_context.Display(c.Target))))
+                    if (vote is { Open: true } && !fromText && response.ToolCalls.Count > 0 && !_context.Backups.Changes.Any(c => c.Turn == _context.Backups.CurrentTurn && !Goals.BugReproduction.IsTestFile(_context.Display(c.Target))))
                     {
+                        voted = true;
                         var quiet = new UsageObserver(observer);
-                        var voted = await vote.ChooseAsync(response, async () =>
-                        {
-                            var other = await CompleteWithRetryAsync(system, tools, fixedTokens, maxTokens, quiet, cancellationToken, required, less, onlyTool, varied: true);
-                            Requote(other);
-                            MarkCutOff(other, maxTokens);
-                            return other;
-                        }, time: step * 2 <= maxSteps && !onlyChange, observer, cancellationToken);
+                        var picked = await vote.ChooseAsync(response, () => AskAgain(quiet), time: step * 2 <= maxSteps && !onlyChange, observer, cancellationToken);
                         if (vote.Undecided is { } undecided)
                         {
                             // Without the reply: it says where the cause is, and the model would keep to that.
@@ -517,8 +678,25 @@ namespace NexaCoder.Core.Agent
                             continue;
                         }
 
-                        if (!ReferenceEquals(voted, response) && voted.Content.Length > 0) observer.OnTextDelta(voted.Content);
-                        response = voted;
+                        if (!ReferenceEquals(picked, response) && picked.Content.Length > 0) observer.OnTextDelta(picked.Content);
+                        response = picked;
+                    }
+
+                    if (!voted && !fromText && askedAgain < EmptyEdit.PerRequest && ModelProfile.For(Config) == ModelProfile.Small && await EmptyEdit.IsFirstAsync(response, _tools, _context, cancellationToken))
+                    {
+                        observer.OnNotice("This change would leave the file as it is. Asking for another answer.");
+                        var quiet = new UsageObserver(observer);
+                        for (int n = 0; n < EmptyEdit.PerStep; n++)
+                        {
+                            askedAgain++;
+                            Stats.Count(AgentStats.EditAskedAgain);
+                            var other = await AskAgain(quiet);
+                            if (other.ToolCalls.Count == 0 || await EmptyEdit.IsFirstAsync(other, _tools, _context, cancellationToken)) continue;
+                            Stats.Count(AgentStats.EditAskedAgainOther);
+                            if (other.Content.Length > 0) observer.OnTextDelta(other.Content);
+                            response = other;
+                            break;
+                        }
                     }
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -551,7 +729,7 @@ namespace NexaCoder.Core.Agent
                 catch (LlmException ex)
                 {
                     observer.OnNotice("LLM error: " + ex.Message);
-                    return new AgentRunResult(ex.Message, step, AgentStopReason.Error) { Refused = ex.IsRefusal };
+                    return new AgentRunResult(ex.Message, step, AgentStopReason.Error) { Refused = ex.IsRefusal, ServerFailed = ex.IsTransient };
                 }
 
                 var reply = ChatMessage.Assistant(response.Content, response.ToolCalls, response.Reasoning, response.ToolCallsFromText, response.RawContent);
@@ -561,6 +739,15 @@ namespace NexaCoder.Core.Agent
                     bool empty = string.IsNullOrWhiteSpace(response.Content);
                     if (review is not null && (empty || ReviewPassed.IsMatch(response.Content)))
                     {
+                        if (step < maxSteps && await StillFoundAsync(input, cancellationToken) is { } left)
+                        {
+                            requireTool = true;
+                            if (!empty) Append(reply);
+                            observer.OnNotice("What the check of the changes found is still there; saying it once more.");
+                            Append(review = ChatMessage.User(left, MessageKind.Note));
+                            continue;
+                        }
+
                         // Nothing to fix: the answer from before the review stands, and the review leaves the conversation.
                         Session.History.Remove(review);
                         return new AgentRunResult(reviewedAnswer, step, AgentStopReason.Completed);
@@ -596,11 +783,38 @@ namespace NexaCoder.Core.Agent
                             observer.OnNotice("The model wrote the same sentences again and again; stopped it and asked it to decide.");
                             Append(ChatMessage.User("[note] You wrote the same sentences again and again, so your reply was stopped. Do not go through it once more: act on the conclusion you came to. " +
                                 "If something has to be changed, change it with the next tool call. If not, give your answer in a few sentences." +
-                                (testFails && next?.Failure() is { } hint ? "\n" + hint : ""), MessageKind.Note));
+                                (testFails && next?.Failure() is { } hint ? "\n" + hint : Session.Mode == AgentMode.Build && again.Done is { } done ? "\n" + done : ""), MessageKind.Note));
                             continue;
                         }
 
                         Append(ChatMessage.User("[note] " + AskForAnswer(empty, cutOff, observer, ref roomForAnswer), MessageKind.Note));
+                        continue;
+                    }
+
+                    if (!empty && !cutOff && !notRunSaid && Session.Mode == AgentMode.Build && _childSteps is null && _tools.Find("test") is not null &&
+                        !response.Content.TrimEnd().EndsWith("?", StringComparison.Ordinal) && NewTests() is { Count: > 0 } notRun)
+                    {
+                        // A build says nothing about what a test expects. Before the todo list: told about its open items, a small model ticks off "add a test" and is done.
+                        notRunSaid = true;
+                        Stats.Count(AgentStats.NudgeTestsNotRun);
+                        if (ModelProfile.For(Config) == ModelProfile.Small) forceTool = "test";
+                        Append(reply);
+                        observer.OnNotice("The model finished without running the tests it wrote; asking it to run them.");
+                        Append(ChatMessage.User($"[note] {string.Join(", ", notRun.Take(3))}: tests were written or changed there, and they did not run since. " +
+                            "Call test with filter \"related\" now. If one fails, find out whether the test or the code is wrong, and correct that.", MessageKind.Note));
+                        continue;
+                    }
+
+                    if (!empty && !cutOff && !fewTestsSaid && Session.Mode == AgentMode.Build && _childSteps is null && !response.Content.TrimEnd().EndsWith("?", StringComparison.Ordinal) &&
+                        AskedTests.Asked(input) is { } wantedTests && AskedTests.Added(ChangedFile.In(_context.Backups, _context.Backups.CurrentTurn)) is { Cases: > 0 } newTests && newTests.Cases < wantedTests)
+                    {
+                        fewTestsSaid = true;
+                        Stats.Count(AgentStats.NudgeFewTests);
+                        if (ModelProfile.For(Config) == ModelProfile.Small) requireTool = true;
+                        Append(reply);
+                        observer.OnNotice($"The request names {wantedTests} things to test, and {newTests.Cases} {(newTests.Cases == 1 ? "was" : "were")} added; asking for the rest.");
+                        Append(ChatMessage.User($"[note] The request names {wantedTests} things that the tests are to check. You added {(newTests.Cases == 1 ? "1 test" : $"{newTests.Cases} tests")}: {string.Join(", ", newTests.Names.DefaultIfEmpty("more cases of a test that was there").Take(6))}. " +
+                            "Read the request again, find what no test checks yet, and add a test for each of it now. Then call test with filter \"related\".", MessageKind.Note));
                         continue;
                     }
 
@@ -631,10 +845,23 @@ namespace NexaCoder.Core.Agent
                         continue;
                     }
 
-                    if (!empty && !cutOff && mustLook && !hasLooked && nudges < MaxNudges && !Session.History.Any(m => m.Role == Roles.Tool || m.Kind == MessageKind.Summary) && !response.Content.TrimEnd().EndsWith("?", StringComparison.Ordinal))
+                    if (!empty && !cutOff && failedLook is { } failedTool && !failedLookSaid && AsksBack(response.Content))
+                    {
+                        // Told "there are several devices, name one", a small model asks the user which one, though the tools can find it out.
+                        failedLookSaid = true;
+                        Stats.Count(AgentStats.NudgeCallFailed);
+                        requireTool = true;
+                        Append(reply);
+                        observer.OnNotice($"The model asked back after a failed {failedTool} call; asking it to correct the call.");
+                        Append(ChatMessage.User($"[note] Your last call of {failedTool} failed, and you asked the user instead of calling it again. Its error says what is wrong: correct the arguments and call it again. " +
+                            "If it lists several values and the request does not say which one, call it once for each of them and answer for all. " +
+                            "Ask the user only for what no tool can find out.", MessageKind.Note));
+                        continue;
+                    }
+
+                    if (!empty && !cutOff && mustLook && !hasLooked && !Session.History.Any(m => m.Role == Roles.Tool || m.Kind == MessageKind.Summary) && !response.Content.TrimEnd().EndsWith("?", StringComparison.Ordinal))
                     {
                         // The request is about code that is there, and nothing was read: the answer is a guess.
-                        nudges++;
                         mustLook = false;
                         Stats.Count(AgentStats.NudgeUnseen);
                         requireTool = true;
@@ -645,41 +872,55 @@ namespace NexaCoder.Core.Agent
                         continue;
                     }
 
-                    if (!empty && !cutOff && toldToChange && !notMadeSaid && nudges < MaxNudges && !Changed() && !acted && tools.Any(t => EditVote.EditTools.Contains(t.Name)) &&
-                        (response.Content.Contains("```") || vote is { Held: true }) && !response.Content.TrimEnd().EndsWith("?", StringComparison.Ordinal))
+                    if (!empty && !cutOff && toldToChange && !notMadeSaid && !Changed() && !acted && tools.Any(t => EditVote.EditTools.Contains(t.Name)) &&
+                        (response.Content.Contains("```") || vote is { Held: true } || ClaimsChange.IsMatch(response.Content)) && !response.Content.TrimEnd().EndsWith("?", StringComparison.Ordinal))
                     {
-                        // The code of the fix is in the answer, or the model wanted to make a change before and was told to read on first.
-                        nudges++;
+                        // The code of the fix is in the answer, or the model wanted to make a change before and was told to read on first. Or it says that all is done: an 8B model
+                        // read the method, built, ran the tests, and reported the exception it had not written.
                         notMadeSaid = true;
                         Stats.Count(AgentStats.NudgeNotMade);
                         requireTool = true;
                         Append(reply);
-                        observer.OnNotice("The model described the change without making it; asking it to make it.");
+                        observer.OnNotice(ClaimsChange.IsMatch(response.Content) ? "The model says that it made the change, and no file is changed; asking it to make it."
+                            : "The model described the change without making it; asking it to make it.");
                         Append(ChatMessage.User("[note] No file is changed: what you wrote is only text. The request says to change the code. Check that your change is at the cause of " +
                             "the problem, then make it with edit or replace_symbol, and call test.", MessageKind.Note));
                         continue;
                     }
 
-                    if (!empty && !cutOff && !notRunSaid && nudges < MaxNudges && Session.Mode == AgentMode.Build && _childSteps is null && _tools.Find("test") is not null &&
-                        !response.Content.TrimEnd().EndsWith("?", StringComparison.Ordinal) && NewTests() is { Count: > 0 } notRun)
+                    if (!empty && !cutOff && toldToChange && !nothingWrongSaid && !notMadeSaid && ModelProfile.For(Config) == ModelProfile.Small && !Changed() && !acted && tools.Any(t => EditVote.EditTools.Contains(t.Name)) &&
+                        NothingWrong.IsMatch(response.Content) && !response.Content.TrimEnd().EndsWith("?", StringComparison.Ordinal))
                     {
-                        // A build says nothing about what a test expects.
-                        nudges++;
-                        notRunSaid = true;
-                        Stats.Count(AgentStats.NudgeTestsNotRun);
-                        if (ModelProfile.For(Config) == ModelProfile.Small) forceTool = "test";
+                        // Told that the stock is reduced after a payment that failed, an 8B model read the code, and answered that it ensures the opposite.
+                        nothingWrongSaid = true;
+                        Stats.Count(AgentStats.NudgeNothingWrong);
+                        requireTool = true;
                         Append(reply);
-                        observer.OnNotice("The model finished without running the tests it wrote; asking it to run them.");
-                        Append(ChatMessage.User($"[note] {string.Join(", ", notRun.Take(3))}: tests were written or changed there, and they did not run since. " +
-                            "Call test with filter \"related\" now. If one fails, find out whether the test or the code is wrong, and correct that.", MessageKind.Note));
+                        observer.OnNotice("The model answered that nothing has to be changed; asking it to look at the case of the request again.");
+                        Append(ChatMessage.User("[note] No file is changed, so nothing is different for the user. The request says that something is wrong or missing: take that as a fact, the user has seen it. " +
+                            "Go through the code step by step with the case the request describes, and find the step that leads to it. Then change the code with edit or replace_symbol, and call test. " +
+                            "If you still find nothing, write a test that does exactly what the request describes, and run it.", MessageKind.Note));
                         continue;
                     }
 
-                    if (!empty && !cutOff && ranTests && !failSaid && nudges < MaxNudges && Session.Mode == AgentMode.Build && Changed() && _context.Verification.TestsFail(_context.Backups) is { } failing &&
+                    if (!empty && !cutOff && ranTests && retests < MaxRetests && Session.Mode == AgentMode.Build && _childSteps is null && !TestsFollow && !"test".Equals(Config.Build.Verify?.Trim(), StringComparison.OrdinalIgnoreCase) && _context.Verification.TestsOpen(_context.Backups) &&
+                        !response.Content.TrimEnd().EndsWith("?", StringComparison.Ordinal))
+                    {
+                        // Not one of the nudges: each needs a change after another failed run, and without it nobody knows whether the change helped.
+                        retests++;
+                        Stats.Count(AgentStats.NudgeTestsAgain);
+                        if (ModelProfile.For(Config) == ModelProfile.Small) forceTool = "test";
+                        Append(reply);
+                        observer.OnNotice("The model finished without running the failed tests again; asking it to run them.");
+                        Append(ChatMessage.User("[note] The last test run failed, and the code was changed after it. Whether the tests pass now is not known: a build does not tell. " +
+                            "Call test with filter \"related\" now.", MessageKind.Note));
+                        continue;
+                    }
+
+                    if (!empty && !cutOff && ranTests && !failSaid && Session.Mode == AgentMode.Build && Changed() && _context.Verification.TestsFail(_context.Backups) is { } failing &&
                         !response.Content.TrimEnd().EndsWith("?", StringComparison.Ordinal))
                     {
                         // "The test fails as expected. Done." Often it is a test the model wrote itself, which asks for the wrong thing.
-                        nudges++;
                         failSaid = true;
                         Stats.Count(AgentStats.NudgeTestsFail);
                         requireTool = ModelProfile.For(Config) == ModelProfile.Small;
@@ -711,6 +952,8 @@ namespace NexaCoder.Core.Agent
 
                     Append(reply);
                     var text = answer.Append(final).ToString();
+                    // The OK the review asked for, given after more changes: no answer for the user. What was said before the review is one.
+                    if (reviewed && ReviewPassed.IsMatch(text) && reviewedAnswer.Length > 0) text = reviewedAnswer;
 
                     string? failure;
                     AnswerProblem? problem = null;
@@ -756,7 +999,7 @@ namespace NexaCoder.Core.Agent
                         continue;
                     }
 
-                    if (failure is null && !reviewed && !empty && !cutOff && step < maxSteps && ReviewRequest(input) is { } request)
+                    if (failure is null && !reviewed && !empty && !cutOff && step < maxSteps && await ReviewRequestAsync(input, cancellationToken) is { } request)
                     {
                         reviewed = true;
                         reviewedAnswer = text;
@@ -765,6 +1008,16 @@ namespace NexaCoder.Core.Agent
                         Stats.Count(AgentStats.ReviewAsked);
                         observer.OnNotice("Checking the changes against the request once before finishing (agent.selfReview).");
                         Append(review);
+                        continue;
+                    }
+
+                    if (failure is null && reviewed && !empty && !cutOff && step < maxSteps && await StillFoundAsync(input, cancellationToken) is { } still)
+                    {
+                        requireTool = true;
+                        reviewedAnswer = text;
+                        answer.Clear();
+                        observer.OnNotice("What the check of the changes found is still there; saying it once more.");
+                        Append(review = ChatMessage.User(still, MessageKind.Note));
                         continue;
                     }
 
@@ -787,6 +1040,7 @@ namespace NexaCoder.Core.Agent
                     // Send the failure back as the next user message; the model fixes it in the same turn.
                     fixRounds++;
                     var where = next?.AfterCheck();
+                    if (await JudgedAsync()) where = next!.Failure();
                     if (worse?.AfterCheck() is { } takenBack)
                     {
                         observer.OnNotice("Took back the edits since the last build: they only added errors (agent.revertWorseEdits).");
@@ -812,6 +1066,8 @@ namespace NexaCoder.Core.Agent
                 answer.Clear();
                 answerRetries = 0; // the model works again
                 wentWrong = false;
+                int refusals = _context.Permissions.Refusals;
+                _context.Said = response.Content;
                 var alongside = new Dictionary<int, Task<ToolResult>>();
                 for (int i = 0; i < response.ToolCalls.Count; i++)
                 {
@@ -840,6 +1096,7 @@ namespace NexaCoder.Core.Agent
                     bool alternates = stuck.Alternates(signature);
                     stuck.Add(signature);
 
+                    int unchanged = Stats[AgentStats.EditUnchanged], badJson = Stats[AgentStats.CallsBadJson];
                     ToolResult result;
                     if (!alongside.ContainsKey(i)) StartAlongside(response.ToolCalls, i, stuck, alongside, observer, cancellationToken);
                     if (alongside.TryGetValue(i, out var running))
@@ -869,7 +1126,7 @@ namespace NexaCoder.Core.Agent
                     else if (onlyChange && again.ChangeNow && _tools.Find(call.Name) is { } other && !EditVote.EditTools.Contains(other.Name))
                     {
                         Stats.Count(AgentStats.ChangeForced);
-                        result = Refuse(call, other.Name, ToolResult.Error("You have seen this code several times. Now you can only change it: send the change at the most likely place with edit or replace_symbol."), observer);
+                        result = Refuse(call, other.Name, ToolResult.Error($"You have seen this code several times. Now you can only change it: send the change {again.Place} with edit or replace_symbol."), observer);
                         forceTool = "edit";
                     }
                     else if (_tools.Find(call.Name) is { } search && StepBudget.Searches(search.Name) && again.Refusal(search.Name, signature) is { } same)
@@ -897,7 +1154,28 @@ namespace NexaCoder.Core.Agent
 
                     wentWrong |= result.IsError;
                     var toolName = _tools.Find(call.Name)?.Name ?? call.Name;
-                    if (stuck.AfterResult(toolName, PathArgument(call), result.IsError && !OutcomeTools.Contains(toolName)) is { } advice)
+                    if (Config.Agent.FixToolCalls && Stats[AgentStats.CallsBadJson] > badJson && (!unreadable.Add(toolName) || ModelProfile.For(Config) == ModelProfile.Small) &&
+                        CodeAsText.For(toolName, call.Arguments) is { } text)
+                    {
+                        // Told what is wrong with the JSON, a small model sent it broken again in 8 of 10 runs.
+                        asText = text;
+                        result = result with { Output = "ERROR: Nothing was done, for the arguments are not valid JSON. " + text.Ask };
+                        observer.OnNotice($"The call of {toolName} could not be read; asking for the code as text.");
+                    }
+
+                    unchanged = Stats[AgentStats.EditUnchanged] - unchanged;
+                    if (unchanged > 0)
+                    {
+                        // Nothing failed: the code is there. "Copy old_string exactly" or "use replace_symbol" would have it sent once more.
+                        sameAgain++;
+                        if (result.Output.Contains(WriteItWhole) && ModelProfile.For(Config) == ModelProfile.Small && tools.Any(t => t.Name == "replace_symbol")) forceTool = "replace_symbol";
+                        if (sameAgain >= 2 && (result.Output.Contains(EditIsIn) || result.Output.Contains(NotBuilt)) && ModelProfile.For(Config) == ModelProfile.Small && _context.Verification.Verified(_context.Backups) is null)
+                        {
+                            var check = _context.Verification.TestsOpen(_context.Backups) ? "test" : "build";
+                            if (_tools.Find(check) is not null) forceTool = check;
+                        }
+                    }
+                    else if (stuck.AfterResult(toolName, PathArgument(call), result.IsError && !OutcomeTools.Contains(toolName)) is { } advice)
                     {
                         result = result with { Output = result.Output + "\n\n" + advice };
                         if (stuck.EditKeepsFailing && toolName == "edit" && ModelProfile.For(Config) == ModelProfile.Small && tools.Any(t => t.Name == "replace_symbol") &&
@@ -929,24 +1207,56 @@ namespace NexaCoder.Core.Agent
                         : called is not null ? Widen(called, "called " + called.Name, observer) : "";
                     if (widened.Length > 0) result = result with { Output = result.Output + widened };
                     if (fix is { Notes: { Count: > 0 } }) result = result with { Output = result.Output + "\n\n[note] " + string.Join(" ", fix.Notes) };
-                    if (requoted.Contains(asSent.Id)) result = result with { Output = result.Output + "\n\n[note] Some quotes in the arguments were not escaped; they were read as part of the text. Write a quote inside a JSON string as \\\"." };
+                    // Not under a call that worked: the model takes it for a fault of its edit, and makes that edit again until it is stopped.
+                    if (requoted.Contains(asSent.Id) && result.IsError && unchanged == 0) result = result with { Output = result.Output + "\n\n[note] Some quotes in the arguments were not escaped; they were read as part of the text. Write a quote inside a JSON string as \\\"." };
                     var hint = next?.After(toolName, PathArgument(call), result);
+                    if (toolName == "test" && await JudgedAsync()) hint = next!.Failure();
                     if (OutcomeTools.Contains(toolName) && worse?.AfterCheck() is { } reverted)
                     {
                         observer.OnNotice("Took back the edits since the last build: they only added errors (agent.revertWorseEdits).");
                         hint = "[note] " + reverted;
                     }
 
+                    stuck.AfterCheck(toolName, result.Output);
                     if (hint is not null) result = result with { Output = result.Output + "\n\n" + hint };
+                    if (!result.IsError && EditVote.EditTools.Contains(toolName) && PathArgument(call) is { } edited && TextOf(edited) is { } now && stuck.AfterEdit(edited, now) is { } circle)
+                    {
+                        Stats.Count(AgentStats.EditsBackAndForth);
+                        result = result with { Output = result.Output + "\n\n[note] " + circle };
+                    }
+                    if (EditVote.EditTools.Contains(toolName) && (!result.IsError || unchanged > 0) && PathArgument(call) is { } limited && WrongLimit(input, limited) is { } limit &&
+                        (limit != limitSaid || unchanged > 0))
+                    {
+                        limitSaid = limit;
+                        Stats.Count(AgentStats.EditWrongLimit);
+                        result = result with { Output = result.Output + "\n\n[note] " + limit };
+                    }
                     hasLooked |= !result.IsError;
+                    if (!result.IsError) worked.Add(toolName);
+                    failedLook = result.IsError && _tools.Find(call.Name) is { IsReadOnly: true } && !OutcomeTools.Contains(toolName) && !worked.Contains(toolName) &&
+                        _context.Permissions.Refusals == refusals ? toolName : null;
                     ranTests |= toolName == "test";
                     acted |= called is { IsReadOnly: false } && !result.IsError;
+                    byItself |= called is { IsReadOnly: false } && !EditVote.EditTools.Contains(called.Name) && called.Name != "rename_symbol";
                     if (OutcomeTools.Contains(toolName) || called is { IsReadOnly: false }) again.Ran(check: OutcomeTools.Contains(toolName));
                     if (toolName == "read" && !result.IsError && again.After(result.Output) is { } circles)
                     {
                         result = result with { Output = result.Output + "\n\n[note] " + circles };
                         if (again.Unchecked && _tools.Find("test") is not null) forceTool = "test";
                     }
+                    else if (called is { IsReadOnly: true } && !OutcomeTools.Contains(toolName) && toolName != "todo_write" && again.Looked() is { } enough)
+                    {
+                        result = result with { Output = result.Output + "\n\n[note] " + enough };
+                        if (again.Unchecked && _tools.Find("test") is not null) forceTool = "test";
+                    }
+                    if (!result.IsError && toolName is "read" or "edit" or "write" && PathArgument(call) is { } opened && ChangeRequest(input) is { } forFile && Skills?.ForFile(opened, forFile, Config, Given) is { } guide)
+                    {
+                        Stats.Count(AgentStats.FileSkill);
+                        observer.OnNotice("Skills: " + string.Join(", ", guide.From));
+                        result = result with { Output = result.Output + "\n\n[note] " + guide.Text };
+                        Remember(guide.Text);
+                    }
+                    if (toolName == "skill" && !result.IsError) Remember(result.Output);
                     if (i == response.ToolCalls.Count - 1 && budget.After(step, Changed()) is { } steps)
                     {
                         Stats.Count(AgentStats.NudgeSteps);
@@ -962,6 +1272,11 @@ namespace NexaCoder.Core.Agent
                     blockedRepeats = 0;
                     stuck = new StuckDetector();
                     Append(ChatMessage.User("[note] " + TakeOverNote, MessageKind.Note));
+                }
+                else if (fresh?.IsDue(step, blockedRepeats >= 3) == true && !byItself && _escalated is null &&
+                         (!Changed() || _context.Verification.Verified(_context.Backups) is null || _context.Verification.TestsOpen(_context.Backups)) && Undo.ConflictsSince(Session.Turns).Count == 0)
+                {
+                    return new AgentRunResult("", step, AgentStopReason.DoomLoop) { StartAgain = true };
                 }
                 else if (blockedRepeats >= 3)
                 {
@@ -1039,9 +1354,11 @@ namespace NexaCoder.Core.Agent
         }
 
         /// <summary>For an answer that may not be used: the user sees what it cost and what went wrong, not its text.</summary>
-        sealed class UsageObserver : NullAgentObserver
+        sealed class UsageObserver : NullAgentObserver, IServerSilenceObserver
         {
             readonly IAgentObserver _inner;
+
+            public void OnServerSilent(TimeSpan lost) => (_inner as IServerSilenceObserver)?.OnServerSilent(lost);
 
             public UsageObserver(IAgentObserver inner) => _inner = inner;
 
@@ -1081,8 +1398,25 @@ namespace NexaCoder.Core.Agent
         /// <summary>How many times one request asks again for an answer that came back empty or cut off.</summary>
         const int MaxAnswerRetries = 2;
 
-        /// <summary>How many times one request asks the model to take the step it announced.</summary>
+        /// <summary>
+        /// How many times one request asks the model to go on with its todo list, or to take the step it announced. What is said once at most
+        /// (tests that did not run, a failed test run) does not count: the list must not use up the word about the tests.
+        /// </summary>
         const int MaxNudges = 2;
+
+        static readonly Regex AskingBack = new(
+            @"(?:선택|입력|지정|명시|확인|결정|제공)(?:해|하여)\s*주(?:세요|십시오|시)|(?:알려|말씀해|골라|적어)\s*주(?:세요|십시오|시)|\b(?:please\s+(?:specify|provide|select|choose|tell|enter|pick|confirm)|let me know(?!\s+if)|which\s+(?:one|of))\b",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+        /// <summary>The end of the answer asks the user for something: a question, or "장치를 선택해 주세요".</summary>
+        internal static bool AsksBack(string answer)
+        {
+            var text = answer.TrimEnd();
+            return text.EndsWith("?", StringComparison.Ordinal) || AskingBack.IsMatch(text.Substring(Math.Max(0, text.Length - 200)));
+        }
+
+        /// <summary>How often a model that ends after a change is sent back to the tests that failed before it.</summary>
+        const int MaxRetests = 3;
 
         // A smaller change is not worth another model call.
         const int MinReviewedLines = 10;
@@ -1090,28 +1424,36 @@ namespace NexaCoder.Core.Agent
         const int MaxReviewDiffChars = 8000;
 
         /// <summary>The C# test files that this request changed after the last test run.</summary>
-        List<string> NewTests()
-        {
-            var since = new HashSet<string>(_context.Backups.ChangedSince(_context.Verification.TestRunVersion), PathUtil.Comparer);
-            return _context.Backups.Changes.Where(c => c.Turn == _context.Backups.CurrentTurn && since.Contains(c.Target) && File.Exists(c.Target))
-                .Select(c => _context.Display(c.Target)).Where(p => p.EndsWith(".cs", StringComparison.OrdinalIgnoreCase) && Goals.BugReproduction.IsTestFile(p)).Distinct().ToList();
-        }
+        List<string> NewTests() => NextStep.TestsNotRun(_context);
 
         static readonly Regex TestsAsked = new(
-            @"테스트\s*(?:코드|케이스)?(?:도|를|을)?\s*(?:함께|같이|꼭|새로|하나|몇\s*개)?\s*(?:추가|작성|만들|만드|써|짜|넣)(?!\S{0,3}지\s*(?:마|말|않))" +
+            @"테스트\s*(?:코드|케이스)?(?:도|를|을)?\s*(?:\S+에(?:다가?)?\s+)?(?:함께|같이|꼭|새로|하나|몇\s*개)?\s*(?:추가|작성|만들|만드|써|짜|넣)(?!\S{0,3}지\s*(?:마|말|않))" +
             @"|(?<!\b(?:don't|do not|not|never|without)\s)\b(?:add|write|create|include)\s(?:[\w-]+\s){0,4}tests?\b(?![-\w])|\bwith (?:unit )?tests\b",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
         /// <summary>"테스트도 추가해 주세요", "add a unit test for it"; not "테스트는 추가하지 마세요" or "the tests fail".</summary>
-        internal static bool AsksForTests(string request) => TestsAsked.IsMatch(request);
+        public static bool AsksForTests(string request) => TestsAsked.IsMatch(request);
+
+        /// <summary>Whether a file, by its path, holds tests or belongs to a test project.</summary>
+        public static bool IsTestFile(string path) => Goals.BugReproduction.IsTestFile(path);
 
         static readonly Regex ReviewPassed = new(@"^\W*(?:ok|okay|all good|no problems?|이상 없음|문제 없음)\W*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+        /// <summary>
+        /// Right after an edit, what the review would say about a limit of the request ("5 or more" and "> 5"). Later is too late for a
+        /// small model: the test it wrote for the limit fails, and it looks for the reason everywhere but at the sign.
+        /// </summary>
+        string? WrongLimit(string input, string path)
+        {
+            if (!Config.Agent.SelfReview || Session.Mode != AgentMode.Build || _childSteps is not null || Goals.BugReproduction.IsTestFile(path)) return null;
+            return Boundaries.Wrong(input, () => DiffText(Undo.ChangedFiles(Session.Turns)));
+        }
 
         /// <summary>
         /// Shows the model its own changes of this request next to the request, to catch what a build cannot: a part of the
         /// request that was forgotten, a condition the wrong way round, leftovers. Null when there is little or nothing to review.
         /// </summary>
-        string? ReviewRequest(string input)
+        async Task<string?> ReviewRequestAsync(string input, CancellationToken cancellationToken)
         {
             if (!Config.Agent.SelfReview || Session.Mode != AgentMode.Build || _childSteps is not null) return null;
             var files = Undo.ChangedFiles(Session.Turns);
@@ -1133,37 +1475,168 @@ namespace NexaCoder.Core.Agent
                 }
             }
 
-            var found = new List<string>();
-            if (Boundaries.Wrong(input, diffs.ToString()) is { } boundary)
+            var found = await FindAsync(input, files, diffs.ToString(), cancellationToken);
+            _reviewNamed = found.Count > 0;
+            _saidAgain = 0;
+            _context.StillFound = found.Count == 0 ? null : token => FoundNowAsync(input, token);
+            foreach (var (stat, _) in found) Stats.Count(stat);
+            var rules = _rules.For(string.Join("\n", diffs.ToString().Split('\n').Where(l => l.StartsWith("+", StringComparison.Ordinal))));
+            if (rules is not null) Stats.Count(AgentStats.ReviewRules);
+            if (found.Count == 0 && rules is null && (diffs.Length == 0 || (files.Count < MinReviewedFiles && lines < MinReviewedLines))) return null;
+            if (omitted > 0) diffs.Append($"... and {omitted} more changed file{(omitted == 1 ? "" : "s")}, too long to show\n");
+            return "[review] Before you finish, check your changes against the request.\nThe request:\n" + input.Trim() +
+                   "\n\nYour changes:\n" + diffs +
+                   (found.Count == 0 ? "" : "\nThis was found in them and has to be put right:\n" + string.Join("\n", found.Select(f => f.Text)) + "\n") +
+                   (rules is null ? "" : "\n" + rules + "\n") +
+                   (found.Count == 0
+                       ? "\nLook for: a part of the request that is not done, a wrong condition or value, callers or tests that were not updated, leftover code. " +
+                         "If something is wrong, fix it now with the tools. If everything is right, reply with only: OK"
+                       // Offered an OK here, an 8B model took it, with the wrong lines named right above.
+                       : "\nMake the changes for it now with edit or replace_symbol, then build and test. Leave a point as it is only when the request itself wants it so, and say why.");
+        }
+
+        /// <summary>
+        /// After the review named something: what the same checks still find, for a small model. An 8B model corrected one of two points, and wrote that it had
+        /// corrected both. So what is left is said again as long as something changes about it, and not when it stays the same. A large one that leaves a
+        /// point has its reason, and gave it.
+        /// </summary>
+        async Task<string?> StillFoundAsync(string input, CancellationToken cancellationToken)
+        {
+            const int MaxTimes = 3;
+            if (!_reviewNamed || _saidAgain >= MaxTimes || ModelProfile.For(Config) != ModelProfile.Small) return null;
+            if (await FoundNowAsync(input, cancellationToken) is not { } left) return null;
+            var same = Regex.Replace(left, @"\d+", "#"); // the lines move with every edit
+            if (_saidAgain > 0 && same == _saidLast) return null;
+            _saidLast = same;
+            Stats.Count(AgentStats.ReviewSaidAgain);
+            return (_saidAgain++ == 0 ? "[note] This is not put right yet, the code still has it:\n" : "[note] This still has to be put right:\n") + left +
+                   "\nChange that code now with edit or replace_symbol, then build and test.";
+        }
+
+        async Task<string?> FoundNowAsync(string input, CancellationToken cancellationToken)
+        {
+            var files = Undo.ChangedFiles(Session.Turns);
+            var found = await FindAsync(input, files, DiffText(files), cancellationToken);
+            return found.Count == 0 ? null : string.Join("\n", found.Select(f => f.Text));
+        }
+
+        /// <summary>The review of this request named something that has to be put right.</summary>
+        bool _reviewNamed;
+
+        /// <summary>How many times what was left of it was said again, and what it was the last time.</summary>
+        int _saidAgain;
+
+        string? _saidLast;
+
+        /// <summary>What can be seen in the changes of a request without a model: something it asks for that is not there, or something left half done. With the name each is counted by.</summary>
+        async Task<List<(string Stat, string Text)>> FindAsync(string input, IReadOnlyList<ChangedFile> files, string changes, CancellationToken cancellationToken)
+        {
+            var found = new List<(string Stat, string Text)>();
+            if (Boundaries.Wrong(input, changes) is { } boundary)
             {
-                Stats.Count(AgentStats.ReviewBoundary);
-                found.Add(boundary);
+                found.Add((AgentStats.ReviewBoundary, boundary));
             }
 
             if (AsksForTests(input) && !files.Any(f => Goals.BugReproduction.IsTestFile(_context.Display(f.Target))))
             {
-                Stats.Count(AgentStats.ReviewNoTests);
-                found.Add("The request asks for tests, and no test file was changed. Add the tests to the file that tests this code already, or next to it, and run them.");
+                found.Add((AgentStats.ReviewNoTests, "The request asks for tests, and no test file was changed. Add the tests to the file that tests this code already, or next to it, and run them."));
             }
+
+            else if (CheckLimits is not null && await CheckLimits(input, files, cancellationToken) is { } limits)
+            {
+                found.Add((AgentStats.ReviewLimits, limits));
+            }
+
+            if (AskedOrder.Missing(input, files, _context.Display) is { } order)
+            {
+                found.Add((AgentStats.ReviewNoOrder, order));
+            }
+
+            if (AskedCase.Missing(input, files, _context.Display) is { } ignored)
+            {
+                found.Add((AgentStats.ReviewNoIgnoreCase, ignored));
+            }
+
+            if (AskedNames.Missing(input, files, _context) is { } name)
+            {
+                found.Add((AgentStats.ReviewNoName, name));
+            }
+
+            if (AskedLook.Missing(input, files, _context) is { } look)
+            {
+                found.Add((AgentStats.ReviewNoLook, look));
+            }
+
+            if (AskedCharacters.Missing(input, files, _context.Display) is { } character)
+            {
+                found.Add((AgentStats.ReviewNoCharacter, character));
+            }
+
+            if (AskedCharacters.Rounding(input, files, _context.Display) is { } rounding)
+            {
+                found.Add((AgentStats.ReviewRounding, rounding));
+            }
+
+            foreach (var part in TextParts.Wrong(input, files, _context.Display))
+            {
+                found.Add((AgentStats.ReviewTextParts, part));
+            }
+
+            if (CheckCode is not null) found.AddRange(await CheckCode(input, files, cancellationToken));
 
             if (MovedTypes.StillThere(input, files, _context) is { } left)
             {
-                Stats.Count(AgentStats.ReviewNotMoved);
-                found.Add(left);
+                found.Add((AgentStats.ReviewNotMoved, left));
             }
 
-            if (found.Count == 0 && (diffs.Length == 0 || (files.Count < MinReviewedFiles && lines < MinReviewedLines))) return null;
-            if (omitted > 0) diffs.Append($"... and {omitted} more changed file{(omitted == 1 ? "" : "s")}, too long to show\n");
-            return "[review] Before you finish, check your changes against the request.\nThe request:\n" + input.Trim() +
-                   "\n\nYour changes:\n" + diffs +
-                   (found.Count == 0 ? "" : "\nThis was found in them and has to be put right:\n" + string.Join("\n", found) + "\n") +
-                   "\nLook for: a part of the request that is not done, a wrong condition or value, callers or tests that were not updated, leftover code. " +
-                   "If something is wrong, fix it now with the tools. If everything is right, reply with only: OK";
+            else if (CheckRemoved is not null && await CheckRemoved(input, files, cancellationToken) is { } there)
+            {
+                found.Add((AgentStats.ReviewNotRemoved, there));
+            }
+
+            if (LeftInComments.Found(input, files, _context.Display) is { } comments)
+            {
+                found.Add((AgentStats.ReviewCommentedOut, comments));
+            }
+
+            if (WeakenedChecks.Found(input, files, _context.Display) is { } weakened)
+            {
+                found.Add((AgentStats.ReviewWeakened, weakened));
+            }
+
+            if (CheckDesigner is not null && await CheckDesigner(files, cancellationToken) is { } gaps)
+            {
+                found.Add((AgentStats.ReviewDesigner, char.ToUpperInvariant(gaps[0]) + gaps.Substring(1)));
+            }
+
+            if (CheckXaml is not null && await CheckXaml(files, cancellationToken) is { } xaml)
+            {
+                found.Add((AgentStats.ReviewXamlNames, xaml));
+            }
+
+            return found;
         }
 
         const string ContinueNote =
             "You said what you would do next but made no tool call, so nothing ran. If there is more to do, make that tool call now. " +
             "If the request is done, give your final answer without a tool call.";
+
+        /// <summary>"No changes are needed", "이미 처리되어 있습니다": the answer to a request for a change that says there is nothing to do.</summary>
+        internal static readonly Regex NothingWrong = new(
+            @"\bno\s+(?:\w+\s+){0,2}(?:change|fix|modification|correction|action)(?:s|es)?\s+(?:\w+\s+){0,4}(?:needed|required|necessary)\b" +
+            @"|\b(?:(?:do|does|is|are|did)(?:n't| not)|no)\s+(?:need|require)\w*\s+(?:\w+\s+){0,3}(?:chang|fix|modif)\w*" +
+            @"|\balready\s+(?:correct|ensure|handle|work|implement|behave|guarantee|prevent|do(?:es)?\b)\w*|\bnot\s+a\s+bug\b" +
+            @"|(?:변경|수정|고칠|바꿀)[^.\n]{0,14}(?:필요[가는]?\s*없|것[은이도]?\s*없|않아도\s*(?:됩|돼|되))|이미[^.\n]{0,40}(?:되어\s*있|돼\s*있|하고\s*있|구현|처리됩|보장)",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+        /// <summary>"I have fixed ...", "수정했습니다": the answer says that a change was made.</summary>
+        internal static readonly Regex ClaimsChange = new(
+            @"\bI(?:'ve|\s+have)?\s+(?:(?:now|also|just|successfully)\s+)?" + Made + @"|\b(?:has|have)\s+(?:now\s+)?been\s+(?:successfully\s+)?" + Made + @"|^\W*" + Made +
+            @"|(?:수정|해결|변경|추가|구현|반영|적용|개선|교체|삭제|제거|작성)(?:을|를|이|가)?\s*(?:완료\s*)?(?:했|하였|되었|됐|해\s*(?:두었|뒀|놓았))(?:습니다|어요|음|다(?![가-힣]))" +
+            @"|(?:고쳤|바꿨|바꾸었|넣었)(?:습니다|어요|음|다(?![가-힣]))",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Multiline);
+
+        const string Made = @"(?:fixed|changed|updated|added|implemented|corrected|modified|resolved|replaced|removed|rewritten|rewrote|renamed)\b";
 
         static readonly Regex SentenceEnd = new(@"(?<=[.!。])\s+", RegexOptions.CultureInvariant);
 
@@ -1348,7 +1821,7 @@ namespace NexaCoder.Core.Agent
         {
             int summaries = Session.Summaries;
             int freed = await Compactor.CompactAsync(Session, _llm, Config, fixedTokens, observer, mode, cancellationToken,
-                _childSteps is null ? () => SessionFacts.Build(Session, _context, Undo) : null);
+                _childSteps is null ? async summary => mode == CompactMode.Manual ? SessionFacts.Build(Session, _context, Undo) : SessionFacts.Build(Session, _context, Undo, await OpenAsync(cancellationToken), await CompilesAsync(summary, cancellationToken)) : null);
 
             // Saved whenever the history was replaced, also when the summary came out no smaller (freed is then 0).
             if (Session.Summaries != summaries)
@@ -1360,6 +1833,48 @@ namespace NexaCoder.Core.Agent
             }
 
             return freed;
+        }
+
+        /// <summary>
+        /// For a summary in the middle of a request: what its changes leave open, as the review before the end would say it. The results of the edits and builds that said so
+        /// go away with the messages. Null when nothing is found.
+        /// </summary>
+        async Task<string?> OpenAsync(CancellationToken cancellationToken)
+        {
+            if (!Config.Agent.SelfReview || ChangeRequest(Session.CurrentRequest ?? "") is not { Length: > 0 } request) return null;
+            var files = Undo.ChangedFiles(Session.Turns);
+            if (files.Count == 0) return null;
+            var found = await FindAsync(request, files, DiffText(files), cancellationToken);
+            if (found.Count == 0) return null;
+            Stats.Count(AgentStats.SummaryOpen);
+            return string.Join("\n", found.Select(f => f.Text));
+        }
+
+        /// <summary>For a summary in the middle of a request: whether the files it changed compile now (see CompileState). Null when it cannot be told.</summary>
+        async Task<string?> CompilesAsync(string summary, CancellationToken cancellationToken)
+        {
+            if (CheckCompiles is null || Undo.ChangedFiles(Session.Turns) is not { Count: > 0 } files) return null;
+            var text = CompileState.Describe(summary, await CheckCompiles(files, cancellationToken), out var solved);
+            if (solved) Stats.Count(AgentStats.SummarySolved);
+            return text;
+        }
+
+        string DiffText(IEnumerable<ChangedFile> files)
+        {
+            var changes = new StringBuilder();
+            foreach (var file in files)
+            {
+                try
+                {
+                    changes.Append(file.Diff(_context.Display(file.Target)).Text.TrimEnd()).Append('\n');
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    // Only a hint.
+                }
+            }
+
+            return changes.ToString();
         }
 
         /// <summary>Saves the session so it can be continued later. A failure is reported once and never stops the agent.</summary>
@@ -1418,9 +1933,10 @@ namespace NexaCoder.Core.Agent
                     int requested = maxTokens ?? Config.Llm.MaxOutputTokens;
                     allowedOutput = (int)Math.Min(room, requested > 0 ? requested : room);
                 }
+                var watch = System.Diagnostics.Stopwatch.StartNew();
                 try
                 {
-                    var response = await _llm.CompleteAsync(new ChatRequest { Messages = messages, Tools = tools, KnownToolNames = _tools.KnownNames, MaxTokens = allowedOutput, RequireTool = requireTool, RequiredToolName = requiredToolName, ThinkLess = thinkLess, Varied = varied }, observer, cancellationToken);
+                    var response = await _llm.CompleteAsync(new ChatRequest { Messages = messages, Tools = tools, KnownToolNames = _tools.KnownNames, MaxTokens = allowedOutput, RequireTool = requireTool, RequiredToolName = requiredToolName, ThinkLess = thinkLess, Varied = varied || _spentSteps > 0 }, observer, cancellationToken);
                     if (response.Usage is { PromptTokens: > 0 } usage)
                     {
                         Session.AddUsage(usage);
@@ -1430,10 +1946,15 @@ namespace NexaCoder.Core.Agent
 
                     return response;
                 }
-                catch (LlmException ex) when (ex.IsTransient && attempt < delays.Length && !cancellationToken.IsCancellationRequested)
+                catch (LlmException ex) when (ex.IsTransient && !cancellationToken.IsCancellationRequested)
                 {
+                    Stats.Count(AgentStats.ServerSilent);
+                    bool again = attempt < delays.Length;
+                    var pause = TimeSpan.FromSeconds(again ? delays[attempt] : 0);
+                    (observer as IServerSilenceObserver)?.OnServerSilent(watch.Elapsed + pause);
+                    if (!again) throw;
                     observer.OnNotice($"{ex.Message} Retrying in {delays[attempt]}s...");
-                    await Task.Delay(TimeSpan.FromSeconds(delays[attempt]), cancellationToken);
+                    await Task.Delay(pause, cancellationToken);
                 }
             }
         }
@@ -1735,6 +2256,18 @@ namespace NexaCoder.Core.Agent
         /// <summary>Tools whose failure is about the code, not the call: a build that fails while errors are fixed is expected.</summary>
         static readonly HashSet<string> OutcomeTools = new(StringComparer.OrdinalIgnoreCase) { "build", "test" };
 
+        string? TextOf(string path)
+        {
+            try
+            {
+                return File.ReadAllText(_context.ResolvePath(path));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or ToolArgException)
+            {
+                return null;
+            }
+        }
+
         /// <summary>The path a tool call names, or null.</summary>
         static string? PathArgument(ToolCall call)
         {
@@ -1784,13 +2317,6 @@ namespace NexaCoder.Core.Agent
 
         static bool QuestionTool(ITool tool) => tool.IsReadOnly && tool.Name is not ("build" or "test" or "run_command");
 
-        /// <summary>
-        /// Reads the files and folders the request names with @ ("@src/OrderService.cs", "@OrderService.cs",
-        /// "@src/A.cs:10-40") with the read tool: the same permissions, limits and format as when the model reads them,
-        /// and the model may then edit them without reading them first. Together they take at most half of the room
-        /// left for the conversation. Returns the message that carries them, or null when nothing was attached. Pictures are added
-        /// to <paramref name="images"/>, for a model that sees them.
-        /// </summary>
         IReadOnlyList<ToolDefinition> OfferedTools()
         {
             var tools = _router.Definitions(_route, Session.Mode);
@@ -1799,6 +2325,21 @@ namespace NexaCoder.Core.Agent
             return ShortTools.Fit(tools, Config);
         }
 
+        /// <summary>What the next prompt starts with, before the conversation, for /status. Not while a request runs.</summary>
+        public string DescribePromptCost()
+        {
+            if (!_prompt.IsReady) return "What every prompt starts with is not known yet: the project is still being read.";
+            var tools = OfferedTools();
+            return PromptCost.Describe(_prompt.Build(Session.Mode, tools), _prompt.Instructions?.Text ?? "", tools, name => (_tools.Find(name) as Mcp.McpTool)?.ServerName, Config.Llm);
+        }
+
+        /// <summary>
+        /// Reads the files and folders the request names with @ ("@src/OrderService.cs", "@OrderService.cs",
+        /// "@src/A.cs:10-40") with the read tool: the same permissions, limits and format as when the model reads them,
+        /// and the model may then edit them without reading them first. Together they take at most half of the room
+        /// left for the conversation. Returns the message that carries them, or null when nothing was attached. Pictures are added
+        /// to <paramref name="images"/>, for a model that sees them.
+        /// </summary>
         async Task<string?> ReadMentionsAsync(string input, List<ChatImage> images, IAgentObserver observer, CancellationToken cancellationToken)
         {
             var mentions = Mentions.Find(input);

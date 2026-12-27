@@ -9,6 +9,9 @@ using NexaCoder.Core.Files;
 
 namespace NexaCoder.Core.Build
 {
+    /// <summary>What was found out about a new test that fails: it is wrong, in this line, and not the code it calls.</summary>
+    public sealed record TestVerdict(string Path, int Line, string Text);
+
     /// <summary>
     /// Remembers when the repository was last built or tested (as a BackupStore version), so the agent can tell
     /// whether code changed since, and keeps the last report for the automatic check after a turn.
@@ -38,20 +41,27 @@ namespace NexaCoder.Core.Build
         /// <summary>Change version when tests last ran, all of them or some.</summary>
         public int TestRunVersion { get; private set; }
 
+        /// <summary>Change version when the last build or test ran, whatever its target was.</summary>
+        public int LastVersion { get; private set; } = -1;
+
         public CheckReport? LastReport { get; private set; }
         public CheckJob? LastJob { get; private set; }
+
+        /// <summary>About the failure in the last report (agent.testVotes); null when nothing was found out.</summary>
+        public TestVerdict? Verdict { get; set; }
 
         int _buildPassed = -1;
         int _testsPassed = -1;
         int _failed = -1;
-        int _lastVersion = -1;
         string? _buildFingerprint, _testFingerprint, _failedFingerprint, _buildAttemptFingerprint, _testAttemptFingerprint;
         string? _root;
+        int _testFailureVersion = -1;
+        string? _testFailureFingerprint;
 
         bool Matches(string? fingerprint) => _root is null ? fingerprint is null : fingerprint is not null && fingerprint == VerificationInputs.Capture(_root);
 
-        public bool LastReportIsCurrent(BackupStore backups) => _lastVersion >= 0 &&
-            !backups.ChangedSince(_lastVersion).Any(IsBuildInput) && Matches(LastReport?.InputFingerprint);
+        public bool LastReportIsCurrent(BackupStore backups) => LastVersion >= 0 &&
+            !backups.ChangedSince(LastVersion).Any(IsBuildInput) && Matches(LastReport?.InputFingerprint);
 
         public bool NeedsCheck(bool test, BackupStore backups)
         {
@@ -72,11 +82,17 @@ namespace NexaCoder.Core.Build
             return Current(_failed, _failedFingerprint) ? null : Current(_testsPassed, _testFingerprint) ? "test" : Current(_buildPassed, _buildFingerprint) ? "build" : null;
         }
 
+        /// <summary>The last test run failed, and the code was changed after it: whether they pass now is not known.</summary>
+        public bool TestsOpen(Files.BackupStore backups) => _testFailureVersion >= 0 &&
+            (backups.ChangedSince(_testFailureVersion).Any(IsBuildInput) ||
+             _testFailureFingerprint is not null && !Matches(_testFailureFingerprint));
+
         /// <summary>The report of the last test run when it failed on the code as it is now; else null.</summary>
         public CheckReport? TestsFail(Files.BackupStore backups) => LastJob is { IsTest: true } ? Fails(backups) : null;
 
-        CheckReport? Fails(Files.BackupStore backups) =>
-            LastReport is { Outcome: CheckOutcome.Failed, OnlySetupErrors: false } report && LastReportIsCurrent(backups) ? report : null;
+        /// <summary>The report of the last build or test run when it failed on the code as it is now; else null.</summary>
+        public CheckReport? Fails(Files.BackupStore backups) =>
+            LastReport is { Outcome: CheckOutcome.Failed, OnlySetupErrors: false, NoTestMatched: false } report && LastReportIsCurrent(backups) ? report : null;
 
         /// <summary>Where the last build or test run failed in this file, on the code as it is now, and with what; null when it did not.</summary>
         public (int Line, string What)? FailsIn(string fullPath, string root, Files.BackupStore backups)
@@ -108,22 +124,53 @@ namespace NexaCoder.Core.Build
         {
             if (job.WorkingDirectory is { Length: > 0 }) _root = job.WorkingDirectory;
             bool usable = _root is null || Matches(report.InputFingerprint);
+
+            // A filter that matches nothing is not a source failure or a verification attempt. Keep
+            // any previous useful check and its scope/fingerprint, but return an unavailable receipt.
+            if (report.NoTestMatched)
+            {
+                if (report.Outcome != CheckOutcome.Unavailable)
+                    report = new CheckReport(CheckOutcome.Unavailable, report.Text)
+                    {
+                        Tests = report.Tests,
+                        Diagnostics = report.Diagnostics,
+                        InputFingerprint = report.InputFingerprint,
+                        NoTestMatched = true,
+                        OnlySetupErrors = report.OnlySetupErrors,
+                        ProblemIsPermanent = report.ProblemIsPermanent,
+                    };
+                if (LastReport is null) (LastJob, LastReport, LastVersion) = (job, report, version);
+                Recorded?.Invoke(job, report);
+                return report;
+            }
+
             if (!usable && report.Outcome != CheckOutcome.Unavailable)
                 report = new CheckReport(CheckOutcome.Unavailable, "Verification evidence no longer matches the current inputs. Rerun the check.\n" + report.Text)
                 {
                     Tests = report.Tests,
                     Diagnostics = report.Diagnostics,
                     OnlySetupErrors = report.OnlySetupErrors,
+                    ProblemIsPermanent = report.ProblemIsPermanent,
                 };
             LastJob = job;
             LastReport = report;
-            _lastVersion = version;
+            LastVersion = version;
+            Verdict = null;
             if (report.Outcome == CheckOutcome.Failed && usable)
             {
                 _failed = version;
                 _failedFingerprint = report.InputFingerprint;
             }
-            if (job.IsTest) TestRunVersion = version;
+            if (job.IsTest)
+            {
+                TestRunVersion = version;
+                // A scoped green or unavailable run cannot dismiss a previously observed failure.
+                if (report.Outcome == CheckOutcome.Failed && !report.OnlySetupErrors && usable)
+                {
+                    _testFailureVersion = version;
+                    _testFailureFingerprint = report.InputFingerprint;
+                }
+            }
             // An attempt and a successful check are different facts. A scoped test never replaces a full test attempt.
             if (job.IsDefaultTarget && (!job.IsTest || job.Filter is null))
             {
@@ -137,6 +184,8 @@ namespace NexaCoder.Core.Build
                         _testsPassed = version;
                         _testFingerprint = report.InputFingerprint;
                         _failed = -1;
+                        _testFailureVersion = -1;
+                        _testFailureFingerprint = null;
                     }
                 }
                 else

@@ -1,0 +1,10 @@
+{
+  "category": "feature",
+  "base": "shop",
+  "prompt": "배송 예정일을 계산할 클래스를 새 파일로 추가해 주세요: Shop 네임스페이스의 `BusinessDays` 클래스에 `static DateTime Add(DateTime start, int days, IEnumerable<DateTime> holidays)`.\n- start에서 영업일로 days일 뒤의 날짜를 돌려줍니다. 토요일, 일요일, holidays에 있는 날은 세지 않습니다.\n- days가 0이면 start가 영업일일 때 그날, 아니면 바로 다음 영업일입니다.\n- days가 음수면 거꾸로 셉니다.\n- start와 holidays의 시각은 무시하고, 결과의 시각은 0시입니다.",
+  "checks": [
+    { "type": "changedFiles", "allow": ["src/**", "tests/**"] },
+    { "type": "build" },
+    { "type": "test", "minPassed": 18 }
+  ]
+}

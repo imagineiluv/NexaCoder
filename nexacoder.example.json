@@ -38,6 +38,7 @@
                                     // differs from this section, e.g. { "model": "qwen3-vl-8b" }. Ignored in a repository's file
     "proxy": "none",                // "none", "system" or a proxy URL such as "http://proxy.local:3128"
     "idleTimeoutSeconds": 300,      // give up when the server sends nothing for this long
+    "streamPauseSeconds": 0,        // the same once a reply has begun, for connections that often break off (20); 0: as above
     "sendReasoning": null,          // send the model's reasoning back with its tool calls, within one request. null = for
                                     // gpt-oss, which needs it between tool calls; false = never
     "reasoningEffort": null,        // "low", "medium" or "high", sent as reasoning_effort (gpt-oss on vLLM or SGLang). Lower thinks
@@ -71,11 +72,14 @@
                                     // sends: "auto" = with the small profile, "on" or "off"
     "recipes": "auto",              // a few steps for common kinds of changes (bug, feature, rename, refactor, tests, build) before the request:
                                     // "auto" = with the small profile, "on" or "off". AGENTS.md can add its own ("## Recipe: name (words)")
+    "skills": "on",                 // short guides for C#, WPF and Windows Forms, given when a request or an opened file is about them: "on", "off",
+                                    // or the names to use ("wpf, csharp"). Own ones: .agents/skills/<name>/SKILL.md
     "similarExample": false,        // before a change, show the steps of a similar earlier request whose result passed a check (from the saved sessions)
     "revertWorseEdits": false,      // take back the edits since the last failed build when they fixed none of its errors and added new ones
     "autoUsing": true,              // add the using directive to an edit that uses a type without it, when only one namespace has that type
     "autoAddToProject": true,       // list a new .cs file in the classic project file (.csproj) next to it or above it, as Visual Studio does
     "semanticCheck": "warn",        // after C# edits: compile the project in memory and report the errors the edit added, or "off"
+                                    // after XAML edits (WPF): report bindings and resources that lead nowhere, which no build says
     "selfReview": true,             // before finishing a request that changed 10+ lines or 3+ files, have the model check its
                                     // changes against the request once
     // Send each request with only the tools it seems to need, more when the model calls another one or gets stuck.
@@ -117,6 +121,7 @@
     // "requestMapChars": 1500,     // and list the files closest to them, by what uses what (0: off; default: 1500 with the small profile, else off)
     "showReasoning": false,         // print the model's thinking (otherwise only "(thinking...)")
     "doomLoopThreshold": 3,         // block a tool call repeated this many times in a row
+    "freshStarts": 1,               // when the model goes round in circles: how often its changes are taken back and the request begins again; not set: 1 with the small profile, else 0
     // "pruneThreshold": 0.8,       // shrink old tool output when the prompt passes this share of the context (not set: 0.8, or 0.5 with the small profile,
                                     // but 0.85 when less than 8,000 tokens are left for the conversation)
     "compaction": "summary",        // when that is not enough: "summary" (the model summarizes older turns) or "drop" (delete them)

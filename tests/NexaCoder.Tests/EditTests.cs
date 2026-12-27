@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using NexaCoder.Core.Agent;
 using NexaCoder.Core.Config;
 using NexaCoder.Core.Permissions;
+using NexaCoder.Core.Tools;
 using NexaCoder.Tools;
 using NexaCoder.Tools.CSharp;
 using NexaCoder.Tools.Editing;
@@ -102,6 +103,36 @@ namespace NexaCoder.Tests
             var result = EditMatcher.Apply(Code, m);
             Assert.Contains("    void N()\n    {\n        Log(3);\n    }", result);
         }
+
+        const string Columns = "        void Init()\n        {\n            this.grid.Columns.AddRange(new Column[] {\n            this.idColumn,\n            this.amountColumn});\n            this.grid.Name = \"grid\";\n        }\n";
+
+        /// <summary>A model writes the end of the list on a line of its own; the designer does not.</summary>
+        [Theory]
+        [InlineData("this.grid.Columns.AddRange(new Column[] {\n    this.idColumn,\n    this.amountColumn\n});\nthis.grid.Name = \"grid\";", "this.grid.Columns.AddRange(new Column[] {\n    this.idColumn,\n    this.amountColumn\n});\nthis.grid.Fill = true;\nthis.grid.Name = \"grid\";",
+            "            this.amountColumn});\n            this.grid.Fill = true;\n            this.grid.Name = \"grid\";\n        }\n")] // what it only copied stays as it was
+        [InlineData("this.grid.Columns.AddRange(new Column[] { this.idColumn, this.amountColumn });\nthis.grid.Name = \"grid\";", "this.grid.Columns.AddRange(new Column[] { this.idColumn, this.amountColumn });\nthis.grid.Name = \"orders\";",
+            "            this.amountColumn});\n            this.grid.Name = \"orders\";\n        }\n")]
+        [InlineData("this.idColumn,\nthis.amountColumn\n});", "this.idColumn,\nthis.dateColumn,\nthis.amountColumn\n});",
+            "            this.idColumn,\n            this.dateColumn,\n            this.amountColumn});\n            this.grid.Name = \"grid\";\n        }\n")]
+        public void Finds_the_text_with_other_line_breaks(string oldText, string newText, string end)
+        {
+            var m = EditMatcher.Find(Columns, oldText, newText, false);
+            Assert.Null(m.Error);
+            Assert.Equal("other line breaks", m.Strategy);
+            var result = EditMatcher.Apply(Columns, m);
+            Assert.EndsWith(end, result);
+            Assert.StartsWith("        void Init()\n        {\n            this.grid.Columns.AddRange(new Column[] {\n            this.idColumn,\n", result);
+        }
+
+        [Theory]
+        [InlineData("this.amountColumn\n});\nthis.grid", "this.amountColumn\n});\nthis.list")] // ends in the middle of a line
+        [InlineData("this.idColumn,\nthis.amountColumn,\n});", "this.idColumn\n});")] // a comma more is another text
+        [InlineData("this.grid.Columns.AddRange(new Column[] {\nthis.idColumn, this.amountColumn\n});", "this.grid.Columns.AddRange(new Column[] {\nthis.idColumn\n});")] // the change is within a line of the file: which part of it stays cannot be told
+        public void Otherwise_it_is_not_found(string oldText, string newText) => Assert.NotNull(EditMatcher.Find(Columns, oldText, newText, false).Error);
+
+        [Fact]
+        public void Nor_when_there_are_two_places() =>
+            Assert.NotNull(EditMatcher.Find(Columns + Columns, "this.idColumn,\nthis.amountColumn\n});", "this.amountColumn\n});", false).Error);
 
         [Fact]
         public void Collapses_inner_whitespace_differences()
@@ -273,6 +304,34 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public async Task An_edit_that_is_made_already_is_said_to_be_done()
+        {
+            using var repo = new TempRepo();
+            repo.Write("Price.cs", "class Price\n{\n    string Text(decimal d) => d.ToString();\n    string Other() => null;\n}\n");
+            var ctx = repo.Context();
+            ctx.Backups.CurrentTurn = 1;
+            await new ReadTool().Run(ctx, new { path = "Price.cs" });
+            const string old = "    string Text(decimal d) => d.ToString();", now = "    string Text(decimal d) => d.ToString(\"N0\");";
+            Assert.False((await new EditTool().Run(ctx, new { path = "Price.cs", old_string = old, new_string = now })).IsError);
+
+            foreach (var again in new[]
+                     {
+                         await new EditTool().Run(ctx, new { path = "Price.cs", old_string = now, new_string = now }),
+                         await new ReplaceSymbolTool().Run(ctx, new { path = "Price.cs", symbol = "Text", new_code = now }),
+                     })
+            {
+                Assert.True(again.IsError);
+                Assert.Contains(CodingAgent.EditIsIn + ": do not send it again. Make the edits that are still missing in other places; when there are none, call build.", again.Output);
+            }
+
+            // What was there before is not the model's edit, and in the next request neither is.
+            const string other = "    string Other() => null;";
+            Assert.Contains("Nothing was built since you changed Price.cs", (await new EditTool().Run(ctx, new { path = "Price.cs", old_string = other, new_string = other })).Output);
+            ctx.Backups.CurrentTurn = 2;
+            Assert.Contains("Nothing was built since you changed Price.cs", (await new EditTool().Run(ctx, new { path = "Price.cs", old_string = now, new_string = now })).Output);
+        }
+
+        [Fact]
         public async Task A_change_that_changes_nothing_says_that_the_cause_is_elsewhere()
         {
             using var repo = new TempRepo();
@@ -355,13 +414,28 @@ namespace NexaCoder.Tests
 
             var blocked = await edit.Run(ctx, new { path = "a.txt", old_string = "hello", new_string = "bye" });
             Assert.True(blocked.IsError);
-            Assert.Contains("Read a.txt before modifying it", blocked.Output);
+            Assert.StartsWith("ERROR: Nothing was changed: you did not read a.txt. This is what it has now, you need not read it:\na.txt (lines 1-1 of 1)\n    1| hello\n", blocked.Output);
+            Assert.Equal("hello\n", repo.Read("a.txt"));
+            Assert.Equal(1, ctx.Stats[AgentStats.EditShownFirst]);
 
-            await new ReadTool().Run(ctx, new { path = "a.txt" });
+            // The file was shown, so the same call goes through now; and a change from outside is shown too.
+            Assert.False((await edit.Run(ctx, new { path = "a.txt", old_string = "hello", new_string = "hello" + "!" })).IsError);
             File.WriteAllText(repo.Path_("a.txt"), "hello world\n");
             File.SetLastWriteTimeUtc(repo.Path_("a.txt"), DateTime.UtcNow.AddMinutes(1));
             var stale = await edit.Run(ctx, new { path = "a.txt", old_string = "hello", new_string = "bye" });
-            Assert.Contains("changed on disk", stale.Output);
+            Assert.Contains("a.txt is not as you read it, it changed on disk since then. This is what it has now, you need not read it:\na.txt (lines 1-1 of 1)\n    1| hello world\n", stale.Output);
+        }
+
+        [Fact]
+        public async Task Of_a_long_file_only_the_declaration_to_replace_is_shown()
+        {
+            using var repo = new TempRepo();
+            repo.Write("Long.cs", "class Long\n{\n    int A() => 1;\n" + string.Concat(Enumerable.Range(0, 300).Select(i => $"    int M{i}() => {i};\n")) + "}\n");
+            var replaced = await new ReplaceSymbolTool().Run(repo.Context(), new { path = "Long.cs", symbol = "A", new_code = "int A() => 2;" });
+            Assert.True(replaced.IsError);
+            Assert.Contains("Long.cs (lines 3-3 of 304)\n    3|     int A() => 1;\nCompare your code with it.", replaced.Output);
+            Assert.DoesNotContain("M0", replaced.Output);
+            Assert.EndsWith("Read Long.cs before modifying it.", (await new EditTool().Run(repo.Context(), new { path = "Long.cs", old_string = "int A() => 1;", new_string = "int A() => 2;" })).Output);
         }
 
         [Fact]
@@ -507,6 +581,41 @@ namespace NexaCoder.Tests
             Assert.False(result.IsError, result.Output);
             Assert.Contains("were not repeated", result.Output);
             Assert.Equal("class A\n{\n    int M()\n    {\n        return 2;\n    }\n\n    int N()\n    {\n        return 3;\n    }\n}\n", repo.Read("a.cs"));
+        }
+
+        [Theory]
+        // old_string ends with the brace of the class, new_string with that of its new method.
+        [InlineData("            return 1;\n        }\n    }", "            return 1;\n        }\n\n        int N()\n        {\n            return 3;\n        }")]
+        [InlineData("            return 1;\n        }\n    }\n", "            return 1;\n        }\n\n        int N()\n        {\n            return 3;\n        }\n")]
+        // Two of them.
+        [InlineData("            return 1;\n        }\n    }", "            return 1;\n        }\n\n        int N()\n        {\n            return 3;")]
+        public async Task Closing_lines_that_new_string_left_out_are_kept(string old, string now)
+        {
+            using var repo = new TempRepo();
+            repo.Write("a.cs", "namespace S\n{\n    class A\n    {\n        int M()\n        {\n            return 1;\n        }\n    }\n}\n");
+            var ctx = repo.Context();
+            await new ReadTool().Run(ctx, new { path = "a.cs" });
+            var result = await new EditTool().Run(ctx, new { path = "a.cs", old_string = old, new_string = now });
+            Assert.False(result.IsError, result.Output);
+            Assert.Contains("which new_string left out, were kept", result.Output);
+            Assert.Equal(1, ctx.Stats["edit.closingKept"]);
+            Assert.Equal("namespace S\n{\n    class A\n    {\n        int M()\n        {\n            return 1;\n        }\n\n        int N()\n        {\n            return 3;\n        }\n    }\n}\n", repo.Read("a.cs"));
+        }
+
+        [Theory]
+        // The new method is not closed: with the brace of the class it would be, and N would stand where it does not belong.
+        [InlineData("        return 1;\n    }\n}", "        return 1;\n    }\n\n    int N()\n    {\n        if (true)\n        {\n            return 3;\n    }")]
+        // A brace is missing that old_string does not have either.
+        [InlineData("        return 1;", "        if (true)\n        {\n            return 1;")]
+        public async Task A_brace_that_is_missing_elsewhere_is_not_made_up(string old, string now)
+        {
+            using var repo = new TempRepo();
+            repo.Write("a.cs", "class A\n{\n    int M()\n    {\n        return 1;\n    }\n}\n");
+            var ctx = repo.Context();
+            await new ReadTool().Run(ctx, new { path = "a.cs" });
+            var result = await new EditTool().Run(ctx, new { path = "a.cs", old_string = old, new_string = now });
+            Assert.StartsWith("ERROR: a.cs was not changed: the change would add C# syntax errors.", result.Output);
+            Assert.Equal(0, ctx.Stats["edit.closingKept"]);
         }
 
         [Fact]

@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Text.RegularExpressions;
 using NexaCoder.Core.Config;
@@ -22,6 +23,9 @@ namespace NexaCoder.Core.Agent
     public static class ContextPruner
     {
         public const string PrunedMarker = "[old tool output removed to save context; run the tool again if you need it]";
+
+        /// <summary>Between the marker and the line that said what was wrong.</summary>
+        public const string GistLabel = "\nIt said: ";
 
         /// <summary>Outdated reads go once the history passes this share of the budget (or agent.pruneThreshold, if lower).</summary>
         const double OutdatedThreshold = 0.5;
@@ -98,7 +102,7 @@ namespace NexaCoder.Core.Agent
                 var m = history[i];
                 bool attached = m.Role == Roles.User && m.Kind == MessageKind.Attachment;
                 if ((m.Role != Roles.Tool && !attached) || m.Pruned) continue;
-                var marker = attached ? Mentions.PrunedMarker(m.Content) : PrunedMarker;
+                var marker = attached ? Mentions.PrunedMarker(m.Content) : PrunedMarker + (ToolGist.Of(history, i) is { } gist ? GistLabel + gist : "");
                 if ((m.Content?.Length ?? 0) <= marker.Length && m.Images is null) continue;
                 m.Content = marker;
                 m.Images = null;
@@ -132,7 +136,7 @@ namespace NexaCoder.Core.Agent
         public static string OutdatedMarker(string path) => $"[outdated: {path} was edited after this read; read it again if you need it]";
 
         // The first line of a read result, and of the result of a tool that changed a file.
-        static readonly Regex ReadHeader = new(@"^(?<path>.+?) \(lines \d+-\d+ of \d+\)", RegexOptions.CultureInvariant);
+        static readonly Regex ReadHeader = new(@"^(?<path>.+?) \(lines (?<from>\d{1,9})-(?<to>\d{1,9}) of \d+\)", RegexOptions.CultureInvariant);
         static readonly Regex ChangeHeader = new(@"^(?:Edited|Created) (?<path>.+?) \([+\d]", RegexOptions.CultureInvariant);
         static readonly HashSet<string> ChangeTools = new(StringComparer.Ordinal) { "edit", "write", "replace_symbol" };
 
@@ -162,8 +166,8 @@ namespace NexaCoder.Core.Agent
         }
 
         /// <summary>The file and the lines ("src/A.cs (lines 1-20 of 80)") that the result of a read shows; null when it shows none.</summary>
-        internal static (string Path, string Lines)? ReadLines(string result) =>
-            ReadHeader.Match(result) is { Success: true } read ? (read.Groups["path"].Value, read.Value) : null;
+        internal static (string Path, int From, int To)? ReadLines(string result) =>
+            ReadHeader.Match(result) is { Success: true } read ? (read.Groups["path"].Value, int.Parse(read.Groups["from"].Value, CultureInfo.InvariantCulture), int.Parse(read.Groups["to"].Value, CultureInfo.InvariantCulture)) : null;
 
         /// <summary>The files, as shown to the model, that a read in the history still has the text of.</summary>
         internal static HashSet<string> FilesShown(IReadOnlyList<ChatMessage> history) =>

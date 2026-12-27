@@ -12,12 +12,14 @@ using Microsoft.CodeAnalysis.Text;
 using NexaCoder.Core.Agent;
 using NexaCoder.Core.Files;
 using NexaCoder.Core.Text;
+using NexaCoder.Core.Tools;
 
 namespace NexaCoder.Tools.CSharp
 {
     /// <summary>
     /// Compiles the project in memory after an edit and reports the errors the edit added to that file, so a call to a
-    /// member that does not exist comes back at once instead of with the build at the end of the turn. Incomplete project context is reported separately from confirmed edit errors.
+    /// member that does not exist comes back at once instead of with the build at the end of the turn.
+    /// Reports confirmed errors separately from incomplete project context and reliable partial diagnostics.
     /// </summary>
     public sealed class SemanticEditCheck
     {
@@ -27,6 +29,7 @@ namespace NexaCoder.Tools.CSharp
 
         readonly SemanticWorkspace _workspace;
         int _slowRuns;
+        int _slowXamlRuns;
 
         public SemanticEditCheck(SemanticWorkspace workspace) => _workspace = workspace;
 
@@ -38,20 +41,21 @@ namespace NexaCoder.Tools.CSharp
         /// not tell. <paramref name="before"/> is the old text, null for a new file. Use AnalyzeAsync to distinguish incomplete evidence.
         /// </summary>
         /// <param name="updated">The new text when it is not written yet; null: the file has it.</param>
-        public async Task<string?> RunAsync(string root, FileWalker walker, string file, string? before, CancellationToken cancellationToken, string? updated = null)
-            => (await AnalyzeAsync(root, walker, file, before, cancellationToken, updated).ConfigureAwait(false)).Errors;
+        /// <param name="isNew">Whether a file was created by this request; null: not known.</param>
+        public async Task<string?> RunAsync(string root, FileWalker walker, string file, string? before, CancellationToken cancellationToken, string? updated = null, Func<string, bool>? isNew = null)
+            => (await AnalyzeAsync(root, walker, file, before, cancellationToken, updated, isNew).ConfigureAwait(false)).Errors;
 
-        public sealed record Result(string? Errors, string? Incomplete);
+        public sealed record Result(string? Errors, string? Incomplete, string? Advisory = null);
 
-        /// <summary>Preserves the distinction between no new errors found and a check that could not be completed.</summary>
-        public async Task<Result> AnalyzeAsync(string root, FileWalker walker, string file, string? before, CancellationToken cancellationToken, string? updated = null)
+        /// <summary>Preserves the distinction between confirmed errors, partial diagnostics and incomplete evidence.</summary>
+        public async Task<Result> AnalyzeAsync(string root, FileWalker walker, string file, string? before, CancellationToken cancellationToken, string? updated = null, Func<string, bool>? isNew = null)
         {
             if (_slowRuns >= MaxSlowRuns) return new Result(null, "the semantic check is suspended after repeated timeouts");
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             limit.CancelAfter(TimeLimit);
             try
             {
-                var result = await _workspace.UseAsync(root, walker, snapshot => Check(snapshot, root, file, before, updated), limit.Token).ConfigureAwait(false);
+                var result = await _workspace.UseAsync(root, walker, snapshot => Check(snapshot, root, file, before, updated, isNew), limit.Token).ConfigureAwait(false);
                 _slowRuns = 0;
                 return result;
             }
@@ -71,15 +75,41 @@ namespace NexaCoder.Tools.CSharp
         /// The new text of a file that is about to be written, with the using directives it lacks: those of types that only one
         /// namespace has, and that make no new error. Never throws; when it cannot tell, the text stays as it is.
         /// </summary>
-        public async Task<(string Text, IReadOnlyList<string> Added)> AddUsingsAsync(string root, FileWalker walker, string file, string? before, string updated, CancellationToken cancellationToken)
+        public Task<(string Text, IReadOnlyList<string> Added)> AddUsingsAsync(string root, FileWalker walker, string file, string? before, string updated, CancellationToken cancellationToken) =>
+            CompletedAsync(root, walker, snapshot => AddUsings(snapshot, file, before, updated), updated, cancellationToken);
+
+        /// <summary>The text of a window that is about to be written as a whole, with the fields of the controls that it makes and does not declare (see ControlFields). Never throws.</summary>
+        public Task<(string Text, IReadOnlyList<string> Added)> DeclareControlsAsync(string root, FileWalker walker, string file, string updated, CancellationToken cancellationToken) =>
+            CompletedAsync(root, walker, snapshot => DeclareControls(snapshot, file, updated), updated, cancellationToken);
+
+        /// <summary>The new text of a designer file, with the lines that make a new control and put it on the window (see DesignerGaps.Complete). Never throws.</summary>
+        /// <param name="original">The file before the request.</param>
+        public Task<(string Text, IReadOnlyList<(int Line, string Name, string Code)> Added)> MakeControlsAsync(string root, FileWalker walker, string file, string original, string updated, CancellationToken cancellationToken) =>
+            CompletedAsync(root, walker, snapshot =>
+            {
+                if (Without(snapshot, file) is not { } rest) return (updated, Array.Empty<(int, string, string)>());
+                var tree = CSharpSyntaxTree.ParseText(SourceText.From(updated), rest.Options, file, snapshot.CancellationToken);
+                return DesignerGaps.Complete(rest.Compilation.AddSyntaxTrees(tree).GetSemanticModel(tree), updated, original, snapshot.CancellationToken);
+            }, updated, cancellationToken);
+
+        /// <summary>The new text of a file, with fields for the parameters of a constructor that other methods use (see KeptParameters). Never throws.</summary>
+        public Task<(string Text, IReadOnlyList<(int Line, string Name, string Code)> Added)> KeepParametersAsync(string root, FileWalker walker, string file, string updated, CancellationToken cancellationToken) =>
+            CompletedAsync(root, walker, snapshot =>
+            {
+                if (Without(snapshot, file) is not { } rest) return (updated, Array.Empty<(int, string, string)>());
+                var tree = CSharpSyntaxTree.ParseText(SourceText.From(updated), rest.Options, file, snapshot.CancellationToken);
+                return KeptParameters.Keep(rest.Compilation.AddSyntaxTrees(tree).GetSemanticModel(tree), updated, snapshot.CancellationToken);
+            }, updated, cancellationToken);
+
+        async Task<(string Text, IReadOnlyList<T> Added)> CompletedAsync<T>(string root, FileWalker walker, Func<SemanticWorkspace.Snapshot, (string, IReadOnlyList<T>)> complete, string updated, CancellationToken cancellationToken)
         {
-            var none = (updated, (IReadOnlyList<string>)Array.Empty<string>());
+            var none = (updated, (IReadOnlyList<T>)Array.Empty<T>());
             if (_slowRuns >= MaxSlowRuns) return none;
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             limit.CancelAfter(TimeLimit);
             try
             {
-                return await _workspace.UseAsync(root, walker, snapshot => AddUsings(snapshot, file, before, updated), limit.Token).ConfigureAwait(false);
+                return await _workspace.UseAsync(root, walker, complete, limit.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
@@ -93,23 +123,414 @@ namespace NexaCoder.Tools.CSharp
             }
         }
 
+        /// <summary>
+        /// The names of a WPF file just written that lead nowhere when the program runs, as lines for the model; null when there are none, or it cannot tell.
+        /// Never throws.
+        /// </summary>
+        /// <param name="only">Not null: only bindings to these names, whatever the file had before.</param>
+        public async Task<string?> XamlNamesAsync(string root, FileWalker walker, string file, string? before, CancellationToken cancellationToken, IReadOnlyCollection<string>? only = null)
+        {
+            if (_slowXamlRuns >= MaxSlowRuns) return null;
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            limit.CancelAfter(TimeLimit);
+            try
+            {
+                return await _workspace.UseAsync(root, walker, snapshot => XamlNames.Check(snapshot, root, file, before, TextFile.Read(file).Text, only), limit.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                _slowXamlRuns++; // the check of C# goes on
+                return null;
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
+        /// <summary>The lines of a file just written that still depend on the language of the PC, where the request made the rest independent of it (see CultureLeft). Never throws.</summary>
+        /// <param name="original">The file before the request, empty for a new one.</param>
+        public Task<string?> CultureLeftAsync(string root, FileWalker walker, string file, string original, CancellationToken cancellationToken) =>
+            AskAsync(root, walker, file, (model, token) => CultureLeft.Find(model, original, token), cancellationToken);
+
+        /// <summary>Objects that a file just written makes a text of, and that have none (see ObjectAsText). Never throws.</summary>
+        /// <param name="before">The file before the change, empty for a new one.</param>
+        public Task<string?> ObjectAsTextAsync(string root, FileWalker walker, string file, string before, CancellationToken cancellationToken) =>
+            AskAsync(root, walker, file, (model, token) => ObjectAsText.Find(model, before, token), cancellationToken);
+
+        /// <summary>The same for all files a request changed, for the review before the end.</summary>
+        public Task<string?> ObjectsAsTextAsync(ToolContext context, IReadOnlyList<ChangedFile> files, CancellationToken cancellationToken) =>
+            InAsync(context, files, (file, before) => ObjectAsTextAsync(context.Root, context.Walker, file, before, cancellationToken));
+
+        /// <summary>For the review of a request that says that nothing may change when it fails: code that changes something and can throw after it (see HalfWay). Never throws.</summary>
+        public Task<string?> HalfWayAsync(ToolContext context, string request, IReadOnlyList<ChangedFile> files, CancellationToken cancellationToken) =>
+            !HalfWay.IsAsked(request) ? Task.FromResult<string?>(null)
+                : InAsync(context, files, (file, before) => AskAsync(context.Root, context.Walker, file, (model, token) => HalfWay.Find(model, before, token), cancellationToken));
+
+        /// <summary>A cast in a file just written from an interface back to its class (see CastBack). Never throws.</summary>
+        /// <param name="before">The file before the change, empty for a new one.</param>
+        public Task<string?> CastBackAsync(string root, FileWalker walker, string file, string before, CancellationToken cancellationToken) =>
+            AskAsync(root, walker, file, (model, token) => CastBack.Find(model, before, token), cancellationToken);
+
+        /// <summary>The same for all files a request changed, for the review before the end.</summary>
+        public Task<string?> CastsBackAsync(ToolContext context, IReadOnlyList<ChangedFile> files, CancellationToken cancellationToken) =>
+            InAsync(context, files, (file, before) => CastBackAsync(context.Root, context.Walker, file, before, cancellationToken));
+
+        /// <summary>A property change in a file just written that is told with the wrong name (see RaisedName). Never throws.</summary>
+        /// <param name="before">The file before the change, empty for a new one.</param>
+        public Task<string?> RaisedNameAsync(string root, FileWalker walker, string file, string before, CancellationToken cancellationToken) =>
+            AskAsync(root, walker, file, (model, token) => RaisedName.Find(model, before, token), cancellationToken);
+
+        /// <summary>The same for all files a request changed, for the review before the end.</summary>
+        public Task<string?> RaisedNamesAsync(ToolContext context, IReadOnlyList<ChangedFile> files, CancellationToken cancellationToken) =>
+            InAsync(context, files, (file, before) => RaisedNameAsync(context.Root, context.Walker, file, before, cancellationToken));
+
+        /// <summary>For the review: a class that the request tells to take something out of, and that the changed code never does it for (see TakenOut). Never throws.</summary>
+        public async Task<string?> NotTakenOutAsync(ToolContext context, string request, IReadOnlyList<ChangedFile> files, CancellationToken cancellationToken)
+        {
+            var found = new List<string>();
+            foreach (var (type, words) in TakenOut.Names(request))
+            {
+                string? missing = null;
+                foreach (var file in files.Where(f => f.Exists && SyntaxChecker.IsCSharp(f.Target) && context.IsInsideRoot(f.Target) && !CodingAgent.IsTestFile(context.Display(f.Target))))
+                {
+                    var said = await AskAsync(context.Root, context.Walker, file.Target, (model, token) => TakenOut.Look(model, type, context.Display, token), cancellationToken).ConfigureAwait(false);
+                    if (said is null || missing is { Length: 0 }) continue;
+                    if (said.Length == 0 || missing is null || said.Length > missing.Length) missing = said;
+                }
+
+                if (missing is { Length: > 0 }) found.Add($"The request says \"{words}\", and the changed code takes nothing out of {type}. {missing}");
+            }
+
+            return found.Count == 0 ? null : string.Join("\n", found);
+        }
+
+        /// <summary>For the review: methods that the request added and that nothing calls (see NeverCalled). Never throws.</summary>
+        public Task<string?> NeverCalledAsync(ToolContext context, string request, IReadOnlyList<ChangedFile> files, CancellationToken cancellationToken) =>
+            InAsync(context, files, (file, before) => before.Length == 0 ? Task.FromResult<string?>(null)
+                : AskAsync(context.Root, context.Walker, file, (model, token) => NeverCalled.Find(model, request, before, context.Walker.EnumerateFiles(context.Root), token), cancellationToken));
+
+        /// <summary>The C# version of the project that a file belongs to; null when there is none or it cannot be told. Never throws.</summary>
+        public async Task<LanguageVersion?> LanguageVersionAsync(string root, FileWalker walker, string file, CancellationToken cancellationToken)
+        {
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            limit.CancelAfter(TimeLimit);
+            try
+            {
+                return await _workspace.UseAsync(root, walker, snapshot => snapshot.Projects.Where(p => PathUtil.IsUnder(p.Directory, file)).OrderByDescending(p => p.Directory.Length).FirstOrDefault() is { } project
+                    ? SemanticWorkspace.LanguageVersionOf(project) : (LanguageVersion?)null, limit.Token).ConfigureAwait(false);
+            }
+            catch (Exception) when (!cancellationToken.IsCancellationRequested)
+            {
+                return null;
+            }
+        }
+
+        /// <summary>DataBoundItem in a file just written, of a grid that has no DataSource (see UnboundRow). Never throws.</summary>
+        /// <param name="before">The file before the change, empty for a new one.</param>
+        public Task<string?> UnboundRowAsync(string root, FileWalker walker, string file, string before, CancellationToken cancellationToken) =>
+            !UnboundRow.MayHave(TextFile.Read(file).Text) ? Task.FromResult<string?>(null)
+                : AskAsync(root, walker, file, (model, token) => UnboundRow.Find(model, before, token), cancellationToken);
+
+        /// <summary>The same for all files a request changed, for the review before the end.</summary>
+        public Task<string?> UnboundRowsAsync(ToolContext context, IReadOnlyList<ChangedFile> files, CancellationToken cancellationToken) =>
+            InAsync(context, files, (file, before) => UnboundRowAsync(context.Root, context.Walker, file, before, cancellationToken));
+
+        /// <summary>A decimal in a file just written that loses digits the request says nothing about (see UnaskedDigits). Never throws.</summary>
+        /// <param name="before">The file before the change, empty for a new one.</param>
+        public Task<string?> UnaskedDigitsAsync(string root, FileWalker walker, string request, string file, string before, CancellationToken cancellationToken) =>
+            UnaskedDigits.IsAsked(request) || CodingAgent.IsTestFile(PathUtil.Relative(root, file)) ? Task.FromResult<string?>(null)
+                : AskAsync(root, walker, file, (model, token) => UnaskedDigits.Find(model, request, before, token), cancellationToken);
+
+        /// <summary>The same for all files a request changed, for the review before the end.</summary>
+        public Task<string?> UnaskedDigitsAsync(ToolContext context, string request, IReadOnlyList<ChangedFile> files, CancellationToken cancellationToken) =>
+            InAsync(context, files, (file, before) => UnaskedDigitsAsync(context.Root, context.Walker, request, file, before, cancellationToken));
+
+        /// <summary>Code in a file just written that has only a comment in it (see EmptyBody). Never throws.</summary>
+        /// <param name="before">The file before the change, empty for a new one.</param>
+        public Task<string?> EmptyBodyAsync(string root, FileWalker walker, string file, string before, CancellationToken cancellationToken) =>
+            AskAsync(root, walker, file, (model, token) => EmptyBody.Find(model, before, token), cancellationToken);
+
+        /// <summary>The same for all files a request changed, for the review before the end.</summary>
+        public Task<string?> EmptyBodiesAsync(ToolContext context, IReadOnlyList<ChangedFile> files, CancellationToken cancellationToken) =>
+            InAsync(context, files, (file, before) => EmptyBodyAsync(context.Root, context.Walker, file, before, cancellationToken));
+
+        /// <summary>For the review: a filter of a list that is not asked again when what it looks for changes (see FilterRefresh). Never throws.</summary>
+        public Task<string?> FilterRefreshAsync(ToolContext context, IReadOnlyList<ChangedFile> files, CancellationToken cancellationToken) =>
+            InAsync(context, files, (file, before) => AskAsync(context.Root, context.Walker, file, (model, token) => FilterRefresh.Find(model, before, token), cancellationToken));
+
+        /// <summary>For the review: keys that changed code tells apart, and that are one where they are looked up (see KeyComparer). Never throws.</summary>
+        public Task<string?> OtherComparerAsync(ToolContext context, IReadOnlyList<ChangedFile> files, CancellationToken cancellationToken) =>
+            InAsync(context, files, (file, before) => AskAsync(context.Root, context.Walker, file, (model, token) => KeyComparer.Find(model, before, token), cancellationToken));
+
+        /// <summary>What a check finds in the changed C# files that are no tests, given the path of one and what it was before.</summary>
+        static async Task<string?> InAsync(ToolContext context, IReadOnlyList<ChangedFile> files, Func<string, string, Task<string?>> check)
+        {
+            var found = new List<string>();
+            try
+            {
+                foreach (var file in files.Where(f => f.Exists && SyntaxChecker.IsCSharp(f.Target) && context.IsInsideRoot(f.Target) && !CodingAgent.IsTestFile(context.Display(f.Target))))
+                {
+                    var before = file.Original is null || !File.Exists(file.Original) ? "" : TextFile.Read(file.Original).Text;
+                    if (await check(file.Target, before).ConfigureAwait(false) is { } text) found.Add($"{context.Display(file.Target)}, {text}");
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Only a hint.
+            }
+
+            return found.Count == 0 ? null : string.Join("\n", found);
+        }
+
+        /// <summary>The members of a new interface in a file just written that the class it is named after has in another form (see InterfaceGaps). Never throws.</summary>
+        public Task<string?> NewInterfaceAsync(string root, FileWalker walker, string file, CancellationToken cancellationToken) =>
+            AskAsync(root, walker, file, InterfaceGaps.OfNew, cancellationToken);
+
+        /// <summary>What is left half done in the window of a file just written (see DesignerGaps). Never throws.</summary>
+        /// <param name="original">A file before the request: null when the request did not change it, empty for a new one.</param>
+        public Task<string?> DesignerGapsAsync(string root, FileWalker walker, string file, Func<string, string?> original, CancellationToken cancellationToken) =>
+            AskAsync(root, walker, file, (model, token) => DesignerGaps.Find(model, original, token), cancellationToken);
+
+        /// <summary>The same for all files a request changed, for the review before the end and for the result of a build.</summary>
+        public async Task<string?> DesignerGapsAsync(ToolContext context, IReadOnlyList<ChangedFile> files, CancellationToken cancellationToken)
+        {
+            string? Original(string path) => files.FirstOrDefault(f => PathUtil.Comparer.Equals(f.Target, path)) is not { } file ? null
+                : file.Original is null || !File.Exists(file.Original) ? "" : TextFile.Read(file.Original).Text;
+            var found = new List<string>();
+            try
+            {
+                foreach (var file in files.Where(f => SyntaxChecker.IsCSharp(f.Target) && f.Exists && context.IsInsideRoot(f.Target) && DesignerGaps.MayHave(TextFile.Read(f.Target).Text)))
+                {
+                    if (await DesignerGapsAsync(context.Root, context.Walker, file.Target, Original, cancellationToken).ConfigureAwait(false) is { } gaps && !found.Contains(gaps)) found.Add(gaps);
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Only a hint.
+            }
+
+            return found.Count == 0 ? null : string.Join("\n", found);
+        }
+
+        /// <summary>Whether a file has no compile error at all; false also when it cannot tell. Never throws.</summary>
+        public async Task<bool> CompilesAsync(string root, FileWalker walker, string file, CancellationToken cancellationToken)
+        {
+            var evidence = await AnalyzeAsync(root, walker, file, null, cancellationToken).ConfigureAwait(false);
+            return evidence.Errors is null && evidence.Advisory is null && evidence.Incomplete is null;
+        }
+
+        /// <summary>What the compiler says about each changed C# file (see CompileState). Never throws.</summary>
+        public async Task<List<CompiledFile>> CompileStatesAsync(ToolContext context, IReadOnlyList<ChangedFile> files, CancellationToken cancellationToken)
+        {
+            const int MaxFiles = 6;
+            var states = new List<CompiledFile>();
+            foreach (var file in files.Where(f => f.Exists && SyntaxChecker.IsCSharp(f.Target) && context.IsInsideRoot(f.Target)))
+            {
+                var name = context.Display(file.Target);
+                var codes = states.Count >= MaxFiles || !await CompilesAsync(context.Root, context.Walker, file.Target, cancellationToken).ConfigureAwait(false) ? null : await AskAsync(context.Root, context.Walker, file.Target, (model, token) =>
+                    Errors(model, token).Count > 0 ? null : string.Join(" ", model.GetDiagnostics(null, token).Select(d => d.Id).Distinct()), cancellationToken).ConfigureAwait(false);
+                var errors = codes is not null || states.Count >= MaxFiles ? null : await RunAsync(context.Root, context.Walker, file.Target, null, cancellationToken).ConfigureAwait(false);
+                states.Add(new CompiledFile(name, codes is not null, errors, codes is null ? Array.Empty<string>() : codes.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries)));
+            }
+
+            return states;
+        }
+
+        Task<string?> AskAsync(string root, FileWalker walker, string file, Func<SemanticModel, CancellationToken, string?> ask, CancellationToken cancellationToken) =>
+            AskAsync(root, walker, file, (_, model, token) => ask(model, token), cancellationToken);
+
+        async Task<string?> AskAsync(string root, FileWalker walker, string file, Func<SemanticWorkspace.Snapshot, SemanticModel, CancellationToken, string?> ask, CancellationToken cancellationToken)
+        {
+            if (_slowRuns >= MaxSlowRuns) return null;
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            limit.CancelAfter(TimeLimit);
+            try
+            {
+                return await _workspace.UseAsync(root, walker, snapshot =>
+                {
+                    if (snapshot.ProjectsContaining(file).FirstOrDefault() is not { } project) return null;
+                    var compilation = snapshot.Compile(project);
+                    return compilation.SyntaxTrees.FirstOrDefault(t => PathUtil.Comparer.Equals(t.FilePath, file)) is { } tree
+                        ? ask(snapshot, compilation.GetSemanticModel(tree), snapshot.CancellationToken) : null;
+                }, limit.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                _slowRuns++;
+                return null;
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// What the changes of a request leave wrong in XAML: names in the files that changed, and bindings elsewhere to a property that the code
+        /// had before and has no more. Null when there is nothing.
+        /// </summary>
+        public async Task<string?> XamlAfterAsync(ToolContext context, IReadOnlyList<ChangedFile> files, CancellationToken cancellationToken)
+        {
+            const int MaxOthers = 200;
+            string? Old(ChangedFile f) => f.Original is null || !File.Exists(f.Original) ? null : TextFile.Read(f.Original).Text;
+            var found = new List<string>();
+            try
+            {
+                var changed = files.Where(f => XamlNames.IsXaml(f.Target) && f.Exists).ToList();
+                foreach (var file in changed)
+                {
+                    if (await XamlNamesAsync(context.Root, context.Walker, file.Target, Old(file), cancellationToken).ConfigureAwait(false) is { } names) found.Add(context.Display(file.Target) + "\n" + names);
+                }
+
+                var gone = new HashSet<string>(files.Where(f => SyntaxChecker.IsCSharp(f.Target)).SelectMany(f => Properties(Old(f)).Except(Properties(f.Exists ? TextFile.Read(f.Target).Text : null))), StringComparer.Ordinal);
+                if (gone.Count > 0)
+                {
+                    foreach (var path in context.Walker.EnumerateFiles(context.Root).Where(XamlNames.IsXaml).Where(p => !changed.Any(c => PathUtil.Comparer.Equals(c.Target, p))).Take(MaxOthers))
+                    {
+                        var text = TextFile.Read(path).Text;
+                        if (!gone.Any(n => text.IndexOf(n, StringComparison.Ordinal) >= 0)) continue;
+                        if (await XamlNamesAsync(context.Root, context.Walker, path, null, cancellationToken, gone).ConfigureAwait(false) is { } names) found.Add(context.Display(path) + "\n" + names);
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Only a hint.
+            }
+
+            return found.Count == 0 ? null : "The build does not check this in XAML, but it does not work when the program runs:\n" + string.Join("\n", found);
+        }
+
+        static IEnumerable<string> Properties(string? code) =>
+            code is null ? Enumerable.Empty<string>() : CSharpSyntaxTree.ParseText(code).GetRoot().DescendantNodes().OfType<PropertyDeclarationSyntax>().Select(p => p.Identifier.ValueText);
+
+        /// <summary>The calls that were refused because another file uses what they remove: sent again, they are meant.</summary>
+        internal HashSet<string> Refused { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>
+        /// Which of these declarations of a file other files use, and where. A declaration that another file has too is left out: it was moved
+        /// there. Empty when it cannot tell. Never throws.
+        /// </summary>
+        internal async Task<IReadOnlyList<(CodeSymbol Symbol, IReadOnlyList<ReferenceHit> Hits)>> UsesElsewhereAsync(string root, FileWalker walker, string file, IReadOnlyList<CodeSymbol> declarations, CancellationToken cancellationToken)
+        {
+            var none = Array.Empty<(CodeSymbol, IReadOnlyList<ReferenceHit>)>();
+            if (_slowRuns >= MaxSlowRuns) return none;
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            limit.CancelAfter(TimeLimit);
+            try
+            {
+                return await _workspace.UseAsync(root, walker, snapshot => UsesElsewhere(snapshot, file, declarations), limit.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                _slowRuns++;
+                return none;
+            }
+            catch (Exception)
+            {
+                return none;
+            }
+        }
+
+        /// <summary>The calls in other files that give one of these methods a number of arguments which it would not take any more. Empty when it cannot tell. Never throws.</summary>
+        /// <param name="takes">Whether the new form of a method, or an overload, takes this many arguments.</param>
+        internal async Task<IReadOnlyList<(CodeSymbol Symbol, IReadOnlyList<ReferenceHit> Hits)>> CallsElsewhereAsync(string root, FileWalker walker, string file, IReadOnlyList<CodeSymbol> methods, Func<CodeSymbol, int, bool> takes, CancellationToken cancellationToken)
+        {
+            var none = Array.Empty<(CodeSymbol, IReadOnlyList<ReferenceHit>)>();
+            if (_slowRuns >= MaxSlowRuns) return none;
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            limit.CancelAfter(TimeLimit);
+            try
+            {
+                return await _workspace.UseAsync(root, walker, snapshot => UsesElsewhere(snapshot, file, methods)
+                    .Select(u => (u.Item1, (IReadOnlyList<ReferenceHit>)u.Item2.Where(h => Given(snapshot, h) is { } given && !takes(u.Item1, given)).ToList()))
+                    .Where(u => u.Item2.Count > 0).ToList(), limit.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                _slowRuns++;
+                return none;
+            }
+            catch (Exception)
+            {
+                return none;
+            }
+        }
+
+        /// <summary>How many arguments the call at this place gives; null when the name is not called there.</summary>
+        static int? Given(SemanticWorkspace.Snapshot snapshot, ReferenceHit hit)
+        {
+            var tree = snapshot.ProjectsContaining(hit.File).Select(snapshot.Compile).SelectMany(c => c.SyntaxTrees).FirstOrDefault(t => PathUtil.Comparer.Equals(t.FilePath, hit.File));
+            if (tree is null || hit.Line > tree.GetText(snapshot.CancellationToken).Lines.Count) return null;
+            var at = tree.GetRoot(snapshot.CancellationToken).FindToken(tree.GetText(snapshot.CancellationToken).Lines[hit.Line - 1].Start + Math.Max(0, hit.Column - 1));
+            foreach (var node in at.Parent?.AncestorsAndSelf() ?? Enumerable.Empty<SyntaxNode>())
+            {
+                if (node is InvocationExpressionSyntax call) return call.Expression.Span.Contains(at.Span) ? call.ArgumentList.Arguments.Count : null;
+                if (node is BaseObjectCreationExpressionSyntax made) return made.ArgumentList is null || !made.ArgumentList.Span.Contains(at.Span) ? made.ArgumentList?.Arguments.Count ?? 0 : null;
+                if (node is ArgumentSyntax or StatementSyntax or MemberDeclarationSyntax) return null;
+            }
+
+            return null;
+        }
+
+        static IReadOnlyList<(CodeSymbol, IReadOnlyList<ReferenceHit>)> UsesElsewhere(SemanticWorkspace.Snapshot snapshot, string file, IReadOnlyList<CodeSymbol> declarations)
+        {
+            const int MaxDeclarations = 10, MaxHits = 20;
+            var found = new List<(CodeSymbol, IReadOnlyList<ReferenceHit>)>();
+            if (snapshot.ProjectsContaining(file).FirstOrDefault() is not { } project) return found;
+            var compilation = snapshot.Compile(project);
+            if (compilation.SyntaxTrees.FirstOrDefault(t => PathUtil.Comparer.Equals(t.FilePath, file)) is not { } tree) return found;
+            var model = compilation.GetSemanticModel(tree);
+            foreach (var declaration in declarations.Take(MaxDeclarations))
+            {
+                var target = Enumerable.Range(declaration.StartLine, declaration.EndLine - declaration.StartLine + 1)
+                    .SelectMany(line => ReferenceFinder.SymbolsAt(model, line, null, declaration.Name, out _, snapshot.CancellationToken))
+                    .FirstOrDefault(s => s.Name == declaration.Name && s.Locations.Any(l => l.SourceTree == tree) || declaration.Kind == "ctor" && s is IMethodSymbol { MethodKind: MethodKind.Constructor });
+                if (target is null) continue;
+                bool moved = declaration.Kind != "ctor" && compilation.GetSymbolsWithName(target.Name, SymbolFilter.TypeAndMember, snapshot.CancellationToken)
+                    .Any(s => s.Kind == target.Kind && s.ContainingType?.TypeKind != TypeKind.Interface && !SymbolEqualityComparer.Default.Equals(s, target) && s.Locations.Any(l => l.SourceTree is not null && l.SourceTree != tree));
+                if (moved) continue;
+                var hits = ReferenceFinder.Find(snapshot, new[] { target }, MaxHits).References.Where(h => !h.Candidate && !PathUtil.Comparer.Equals(h.File, file)).ToList();
+                if (hits.Count > 0) found.Add((declaration, hits));
+            }
+
+            return found;
+        }
+
+        /// <summary>The project of a file without that file, for a new text of it.</summary>
+        static (CSharpCompilation Compilation, CSharpParseOptions Options)? Without(SemanticWorkspace.Snapshot snapshot, string file)
+        {
+            // A new file is in no project yet: the nearest one above it.
+            var projects = snapshot.ProjectsContaining(file);
+            if (projects.Count > 1) return null; // do not auto-edit a linked source based on only one context
+            var project = projects.FirstOrDefault()
+                ?? snapshot.Projects.Where(p => PathUtil.IsUnder(p.Directory, file)).OrderByDescending(p => p.Directory.Length).FirstOrDefault();
+            if (project is null || !IsComplete(snapshot, project)) return null;
+            var compilation = snapshot.Compile(project);
+            if (compilation.SyntaxTrees.FirstOrDefault() is not { } sample) return null;
+            var options = (CSharpParseOptions)sample.Options;
+            return (compilation.SyntaxTrees.FirstOrDefault(t => PathUtil.Comparer.Equals(t.FilePath, file)) is { } old ? compilation.RemoveSyntaxTrees(old) : compilation, options);
+        }
+
+        static (string, IReadOnlyList<string>) DeclareControls(SemanticWorkspace.Snapshot snapshot, string file, string updated)
+        {
+            if (Without(snapshot, file) is not { } rest) return (updated, Array.Empty<string>());
+            var tree = CSharpSyntaxTree.ParseText(SourceText.From(updated), rest.Options, file, snapshot.CancellationToken);
+            return ControlFields.Declare(rest.Compilation.AddSyntaxTrees(tree).GetSemanticModel(tree), updated, snapshot.CancellationToken);
+        }
+
         static (string, IReadOnlyList<string>) AddUsings(SemanticWorkspace.Snapshot snapshot, string file, string? before, string updated)
         {
             const int MaxAdded = 5;
             var added = new List<string>();
             var token = snapshot.CancellationToken;
-
-            // A new file is in no project yet: the nearest one above it.
-            var projects = snapshot.ProjectsContaining(file);
-            // A namespace that works in one project may be unavailable or ambiguous in another linked-file context.
-            if (projects.Count > 1) return (updated, added);
-            var project = projects.FirstOrDefault()
-                ?? snapshot.Projects.Where(p => PathUtil.IsUnder(p.Directory, file)).OrderByDescending(p => p.Directory.Length).FirstOrDefault();
-            if (project is null || !IsComplete(snapshot, project)) return (updated, added);
-            var compilation = snapshot.Compile(project);
-            if (compilation.SyntaxTrees.FirstOrDefault() is not { } sample) return (updated, added);
-            var options = (CSharpParseOptions)sample.Options;
-            if (compilation.SyntaxTrees.FirstOrDefault(t => PathUtil.Comparer.Equals(t.FilePath, file)) is { } old) compilation = compilation.RemoveSyntaxTrees(old);
+            if (Without(snapshot, file) is not { } rest) return (updated, added);
+            var (compilation, options) = rest;
 
             List<Diagnostic> ErrorsOf(string text, out SyntaxTree tree, out CSharpCompilation with)
             {
@@ -149,34 +570,36 @@ namespace NexaCoder.Tools.CSharp
             return (updated, added);
         }
 
-        static Result Check(SemanticWorkspace.Snapshot snapshot, string root, string file, string? before, string? updated)
+        static Result Check(SemanticWorkspace.Snapshot snapshot, string root, string file, string? before, string? updated, Func<string, bool>? isNew)
         {
             var projects = snapshot.ProjectsContaining(file);
             if (projects.Count == 0) return new Result(null, "no project compiling this file was found");
 
             var errors = new List<string>();
             var incomplete = new List<string>();
+            var advisory = new List<string>();
             foreach (var project in projects)
             {
                 snapshot.CancellationToken.ThrowIfCancellationRequested();
                 var name = PathUtil.Relative(root, project.Path);
-                if (IncompleteReason(snapshot, project) is { } why)
-                {
-                    incomplete.Add(name + ": " + why);
-                    continue;
-                }
+                var why = IncompleteReason(snapshot, project);
+                if (why is not null) incomplete.Add(name + ": " + why);
 
-                var result = CheckProject(snapshot, project, root, file, before, updated);
-                if (result.Errors is not null) errors.Add((projects.Count > 1 ? "Project " + name + ":\n" : "") + result.Errors);
+                var result = CheckProject(snapshot, project, root, file, before, updated, isNew, why is null);
+                var heading = projects.Count > 1 ? "Project " + name + ":\n" : "";
+                if (result.Errors is not null) (why is null ? errors : advisory).Add(heading + result.Errors);
                 if (result.Incomplete is not null) incomplete.Add(name + ": " + result.Incomplete);
             }
 
-            return new Result(errors.Count == 0 ? null : string.Join("\n", errors), incomplete.Count == 0 ? null : string.Join("; ", incomplete));
+            return new Result(errors.Count == 0 ? null : string.Join("\n", errors),
+                incomplete.Count == 0 ? null : string.Join("; ", incomplete),
+                advisory.Count == 0 ? null : string.Join("\n", advisory));
         }
 
-        static Result CheckProject(SemanticWorkspace.Snapshot snapshot, ProjectInfo project, string root, string file, string? before, string? updated)
+        static Result CheckProject(SemanticWorkspace.Snapshot snapshot, ProjectInfo project, string root, string file, string? before, string? updated, Func<string, bool>? isNew, bool complete)
         {
             var token = snapshot.CancellationToken;
+            List<Diagnostic> ErrorsOf(SemanticModel m) => complete ? Errors(m, token) : Errors(m, token).Where(d => IsSure(m, d, token)).ToList();
             var compilation = snapshot.Compile(project);
             var tree = compilation.SyntaxTrees.FirstOrDefault(t => PathUtil.Comparer.Equals(t.FilePath, file));
             if (tree is null) return new Result(null, "the source file was missing from the in-memory compilation");
@@ -191,7 +614,7 @@ namespace NexaCoder.Tools.CSharp
             if (before is not null)
             {
                 var oldTree = CSharpSyntaxTree.ParseText(SourceText.From(before), (CSharpParseOptions)tree.Options, file, token);
-                var old = Errors(compilation.ReplaceSyntaxTree(tree, oldTree).GetSemanticModel(oldTree), token);
+                var old = ErrorsOf(compilation.ReplaceSyntaxTree(tree, oldTree).GetSemanticModel(oldTree));
                 if (old.Count > MaxErrorsBefore) return new Result(null, "the previous source has too many compilation errors for a reliable comparison");
                 foreach (var d in old)
                 {
@@ -203,7 +626,7 @@ namespace NexaCoder.Tools.CSharp
             var model = compilation.GetSemanticModel(tree);
             var added = new List<Diagnostic>();
             bool generated = false;
-            foreach (var d in Errors(model, token))
+            foreach (var d in ErrorsOf(model))
             {
                 if (known.TryGetValue(Key(d), out var n) && n > 0) known[Key(d)] = n - 1;
                 else if (!MayBeGenerated(model, d, token)) added.Add(d);
@@ -223,12 +646,36 @@ namespace NexaCoder.Tools.CSharp
                 sb.Append($"  line {line + 1}: {d.Id} {d.GetMessage()}\n");
                 var code = lines[line].ToString().Trim();
                 sb.Append("    > ").Append(code.Length > 160 ? code.Substring(0, 160) + "..." : code).Append('\n');
-                if ((d.Id == "CS0101" ? DeclaredTwice(model, d, root, token) : Suggestion(model, d, listed, token)) is { } hint) sb.Append("    ").Append(hint).Append('\n');
+                if (HintFor(snapshot, model, d, root, listed, isNew, token) is { } hint && listed.Add(hint)) sb.Append("    ").Append(hint).Append('\n');
             }
 
             if (added.Count > MaxShown) sb.Append($"  ... and {added.Count - MaxShown} more\n");
             return new Result(sb.ToString().TrimEnd(), unknown);
         }
+
+        static string? HintFor(SemanticWorkspace.Snapshot snapshot, SemanticModel model, Diagnostic d, string root, ISet<string> listed, Func<string, bool>? isNew, CancellationToken token) =>
+            d.Id == "CS0101" ? DeclaredTwice(model, d, root, token)
+            : InterfaceGaps.Explains(d) ? InterfaceGaps.Hint(model, d, NodeAt(model, d, token), isNew, token)
+            : WhoSets.Explains(d) ? string.Join(" ", new[] { WhoSets.Hint(snapshot, model, NodeAt(model, d, token), token), Suggestion(model, d, root, listed, token) }.Where(h => !string.IsNullOrEmpty(h)))
+            : Suggestion(model, d, root, listed, token);
+
+        /// <summary>What to do about errors that a build found, as "line 9: ...", or null when nothing is known about them. Never throws.</summary>
+        /// <param name="errors">The line (from 1) and the code of each error in the file.</param>
+        public Task<string?> HintsAsync(string root, FileWalker walker, string file, IReadOnlyCollection<(int Line, string Code)> errors, CancellationToken cancellationToken, Func<string, bool>? isNew = null) =>
+            AskAsync(root, walker, file, (snapshot, model, token) =>
+            {
+                const int MaxHints = 3;
+                var listed = new HashSet<string>(StringComparer.Ordinal);
+                var hints = new List<string>();
+                foreach (var d in Errors(model, token))
+                {
+                    int line = d.Location.GetLineSpan().StartLinePosition.Line + 1;
+                    if (hints.Count == MaxHints || !errors.Contains((line, d.Id)) || HintFor(snapshot, model, d, root, listed, isNew, token) is not { } hint || !listed.Add(hint)) continue;
+                    hints.Add($"line {line}: {hint}");
+                }
+
+                return hints.Count == 0 ? null : string.Join("\n", hints);
+            }, cancellationToken);
 
         /// <summary>Whether everything the project needs was found; otherwise every use of a missing package looks like an error.</summary>
         static bool IsComplete(SemanticWorkspace.Snapshot snapshot, ProjectInfo project) => IncompleteReason(snapshot, project) is null;
@@ -254,6 +701,42 @@ namespace NexaCoder.Tools.CSharp
 
         static List<Diagnostic> Errors(SemanticModel model, CancellationToken token) =>
             model.GetDiagnostics(null, token).Where(d => d.Severity == DiagnosticSeverity.Error && d.Location.IsInSource).OrderBy(d => d.Location.SourceSpan.Start).ToList();
+
+        /// <summary>
+        /// An error that is one whatever the missing references have: it is about a member of a type whose source is here, down to its last base type.
+        /// A method that is not found may be an extension method of a missing library (order.Should()), so that is not one.
+        /// </summary>
+        static bool IsSure(SemanticModel model, Diagnostic d, CancellationToken token)
+        {
+            var node = NodeAt(model, d, token);
+            switch (d.Id)
+            {
+                case "CS1061" when node.AncestorsAndSelf().OfType<InvocationExpressionSyntax>().Any(i => i.Expression.Span.End == node.Span.End):
+                    return false;
+                case "CS1061" or "CS0117":
+                    return Receiver(node, model, token) is INamedTypeSymbol type && IsKnown(type);
+                case "CS0200" or "CS0272":
+                    return Symbols(node).FirstOrDefault() is IPropertySymbol property && IsKnown(property.ContainingType);
+                case "CS7036" or "CS1501" or "CS1729": // the number of arguments
+                    var call = node.AncestorsAndSelf().FirstOrDefault(n => n is InvocationExpressionSyntax or BaseObjectCreationExpressionSyntax);
+                    return call is not null && Symbols(call) is { Count: > 0 } methods && methods.All(m => IsKnown(m.ContainingType));
+                default:
+                    return EveryPath.Explains(d.Id);
+            }
+
+            IReadOnlyList<ISymbol> Symbols(SyntaxNode n)
+            {
+                var info = model.GetSymbolInfo(n, token);
+                return info.Symbol is { } symbol ? new[] { symbol } : info.CandidateSymbols;
+            }
+
+            static bool IsKnown(INamedTypeSymbol? type)
+            {
+                if (type is null || type.DeclaringSyntaxReferences.Length == 0) return false;
+                for (; type is not null; type = type.BaseType) if (type.TypeKind == TypeKind.Error) return false;
+                return true;
+            }
+        }
 
         static string Key(Diagnostic d) => d.Id + "|" + d.GetMessage();
 
@@ -306,7 +789,7 @@ namespace NexaCoder.Tools.CSharp
             return $"{symbol.Name} is also declared in {display}, lines {span.StartLinePosition.Line + 1}-{span.EndLinePosition.Line + 1}. If it was moved here, {MovedTypes.HowToDelete(symbol.Name, display)}. If they are two different types, rename the new one.";
         }
 
-        static string? Suggestion(SemanticModel model, Diagnostic d, ISet<string> listed, CancellationToken token)
+        static string? Suggestion(SemanticModel model, Diagnostic d, string root, ISet<string> listed, CancellationToken token)
         {
             var node = NodeAt(model, d, token);
             if (d.Id is "CS0200" or "CS0272")
@@ -320,17 +803,18 @@ namespace NexaCoder.Tools.CSharp
                     var location = declaration is null ? property.ContainingType.Name : Path.GetFileName(declaration.SyntaxTree.FilePath) + ", line " +
                         (declaration.SyntaxTree.GetLineSpan(declaration.Span, token).StartLinePosition.Line + 1);
                     return property.ToDisplayString() + " is declared at " + location +
-                        ". Use an existing constructor or domain method to establish the value. Inspect the declaration and its existing callers. Do not make the setter public merely to satisfy this edit.";
+                        ". Prefer an existing constructor or domain method to establish the value if one is available. Inspect the declaration and its existing callers. Do not make the setter public merely to satisfy this edit.";
                 }
 
-                return "Use an existing constructor or domain method to establish the value. Do not make the setter public merely to satisfy this edit.";
+                return "Prefer an existing constructor or domain method to establish the value if one is available. Do not make the setter public merely to satisfy this edit.";
             }
             if (MissingUsings.CanCause(d) && MissingUsings.Candidates((CSharpCompilation)model.Compilation, node, d, token) is { Count: > 0 } spaces)
             {
                 return $"{(d.Id is "CS1061" or "CS1935" ? "An extension method" : "A type")} of that name is in {string.Join(", ", spaces.Take(5))}: add the using directive you mean.";
             }
 
-            if (!IsMissingMember(d)) return null;
+            if (FrameworkGaps.Hint(model, d, node, token) is { } gap) return gap;
+            if (!IsMissingMember(d)) return ScopeHints.Hint(model, d, node, root, token);
             var name = node switch
             {
                 MemberAccessExpressionSyntax m => m.Name.Identifier.ValueText,
@@ -343,12 +827,16 @@ namespace NexaCoder.Tools.CSharp
             var members = model.LookupSymbols(d.Location.SourceSpan.Start, receiver, includeReducedExtensionMethods: true)
                 .Where(m => m.CanBeReferencedByName).Select(m => m.Name).Distinct(StringComparer.Ordinal).ToList();
             var close = NameSimilarity.Closest(name!, members);
-            var hint = close.Count > 0 ? "Did you mean " + string.Join(", ", close) + "?" : null;
+            var on = node.AncestorsAndSelf().OfType<MemberAccessExpressionSyntax>().FirstOrDefault(m => m.Name.Span.Contains(node.Span))?.Expression;
+            if (on is null && node.AncestorsAndSelf().OfType<MemberBindingExpressionSyntax>().FirstOrDefault() is { } binding) on = binding.Ancestors().OfType<ConditionalAccessExpressionSyntax>().FirstOrDefault()?.Expression;
+            var hint = on is IdentifierNameSyntax && FoundFromHere.InReach(model, d.Location.SourceSpan.Start, receiver, on, name!, token) is { } there ? there
+                : close.Count > 0 ? "Did you mean " + string.Join(", ", close) + "?" : null;
+            var found = hint is null && receiver is INamedTypeSymbol owner ? FoundFromHere.Hint(model, d.Location.SourceSpan.Start, owner, name!, token) : null;
 
             // A similar name is often not the member that does what was meant: GetByCustomerId is like Get, but Unpaid(customerId) was
             // there. So for a type of this repository what it has is always said, once.
             var own = listed.Add(receiver.ToDisplayString()) ? OwnMembers(receiver, members) : new List<string>();
-            if (own.Count == 0) return hint;
+            if (own.Count == 0) return hint ?? found;
             var file = receiver.DeclaringSyntaxReferences[0].SyntaxTree.FilePath;
             var list = new StringBuilder($"{receiver.Name} ({Path.GetFileName(file)}) has: ");
             int shown = 0;
@@ -359,6 +847,7 @@ namespace NexaCoder.Tools.CSharp
             }
 
             list.Append(shown < own.Count ? "; ..." : ".");
+            if (found is not null) list.Append(' ').Append(found);
             return hint is null ? list.ToString() : hint + " " + list;
         }
 

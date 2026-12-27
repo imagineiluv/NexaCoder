@@ -73,8 +73,32 @@ namespace NexaCoder.Tests
             {
                 bool passed = _failures-- <= 0;
                 var text = passed ? "Tests passed: fake." : "Tests FAILED: fake. 1 failed, 7 passed.\nFAILED CalcTests.Adds\n  Expected: 3";
-                context.Verification.Record(new CheckJob { IsTest = true, Display = "fake" }, new CheckReport(passed ? CheckOutcome.Passed : CheckOutcome.Failed, text), context.Backups.Version);
-                return Task.FromResult(new ToolResult(text, !passed));
+                // These scripts use an unfiltered default-target test call. Model the evidence the
+                // real tool provides rather than treating a scope-less "passed" string as a suite receipt.
+                var filter = args.GetString("filter");
+                var job = new CheckJob
+                {
+                    IsTest = true, IsDefaultTarget = args.GetString("project") is null,
+                    Filter = filter, Tool = "dotnet", WorkingDirectory = context.Root, Display = "fake",
+                };
+                var cases = new TestRunSummary();
+                var source = context.ResolvePath("tests/bin/Debug/Calc.Tests.dll");
+                var first = new TestCaseResult("CalcTests.Adds", passed ? "Passed" : "Failed", passed ? null : "Expected: 3", null, null)
+                    { FullName = "CalcTests.Adds", Source = source };
+                cases.Cases.Add(first);
+                if (!passed) cases.Failures.Add(first);
+                for (int i = 1; i <= 7; i++)
+                    cases.Cases.Add(new TestCaseResult("CalcTests.Regression" + i, "Passed", null, null, null)
+                        { FullName = "CalcTests.Regression" + i, Source = source });
+                cases.Total = cases.Cases.Count;
+                cases.Failed = cases.Failures.Count;
+                cases.Passed = cases.Total - cases.Failed;
+                var report = new CheckReport(passed ? CheckOutcome.Passed : CheckOutcome.Failed, text)
+                {
+                    Tests = cases, InputFingerprint = VerificationInputs.Capture(context.Root),
+                };
+                report = context.Verification.Record(job, report, context.Backups.Version);
+                return Task.FromResult(new ToolResult(report.Text, report.Outcome != CheckOutcome.Passed));
             }
         }
 
@@ -109,6 +133,76 @@ namespace NexaCoder.Tests
         }
 
         [Theory]
+        [InlineData(1, "Corrected.", 1)]
+        [InlineData(2, "Corrected.", 2)] // fails again, changed again
+        [InlineData(1, "Corrected. Shall I run the tests?", 0)]
+        public async Task Tests_that_failed_are_run_again_after_the_correction(int failures, string answer, int asked)
+        {
+            using var repo = RepoWithCalc();
+            var config = new NexaConfig();
+            config.Agent.SelfReview = false;
+            config.Build.Verify = "off";
+            var llm = new ScriptedLlm()
+                .ThenCall("read", new { path = "src/Calc.cs" })
+                .ThenCall("edit", new { path = "src/Calc.cs", old_string = "a + b", new_string = "a - b" })
+                .ThenCall("test", new { })
+                .ThenCall("edit", new { path = "src/Calc.cs", old_string = "a - b", new_string = "b + a" })
+                .ThenAnswer(answer);
+            for (int i = 1; i <= asked; i++)
+            {
+                llm.ThenCall("test", new { });
+                if (i < asked) llm.ThenCall("edit", new { path = "src/Calc.cs", old_string = "b + a", new_string = "a + b" });
+                llm.ThenAnswer(i < asked ? answer : "They pass.");
+            }
+
+            var context = repo.Context(config: config);
+            var tools = new ToolRegistry().Add(new ReadTool()).Add(new EditTool()).Add(new FakeTestTool(failures));
+            var agent = new CodingAgent(llm, tools, context, new SystemPromptBuilder(repo.Root, config, ""));
+
+            var result = await agent.RunAsync("change Add", new Recorder(), CancellationToken.None);
+
+            Assert.Equal(asked > 0 ? "They pass." : answer, result.FinalText);
+            Assert.Equal(asked, context.Stats[AgentStats.NudgeTestsAgain]);
+            if (asked > 0) Assert.StartsWith("[note] The last test run failed, and the code was changed after it.", llm.Requests[5].Messages.Last().Content);
+        }
+
+        [Fact]
+        public void An_unrelated_scoped_green_does_not_close_the_failed_test_obligation()
+        {
+            using var repo = RepoWithCalc();
+            var context = repo.Context();
+            var state = context.Verification;
+            var path = repo.Path_("src/Calc.cs");
+            var source = repo.Path_("tests/bin/Debug/Calc.Tests.dll");
+            void Report(string method, bool passed, string? filter)
+            {
+                var test = new TestCaseResult(method, passed ? "Passed" : "Failed", null, null, null)
+                    { FullName = method, Source = source };
+                var summary = new TestRunSummary { Total = 1, Passed = passed ? 1 : 0, Failed = passed ? 0 : 1 };
+                summary.Cases.Add(test);
+                if (!passed) summary.Failures.Add(test);
+                var report = new CheckReport(passed ? CheckOutcome.Passed : CheckOutcome.Failed, "")
+                    { Tests = summary, InputFingerprint = VerificationInputs.Capture(context.Root) };
+                state.Record(new CheckJob { IsTest = true, IsDefaultTarget = true, Filter = filter, Tool = "dotnet",
+                    WorkingDirectory = context.Root }, report, context.Backups.Version);
+            }
+
+            Report("CalcTests.Adds", false, null);
+            Assert.False(state.TestsOpen(context.Backups));
+            context.Backups.Save(path);
+            repo.Write("src/Calc.cs", "class Calc { int Add(int a, int b) => a + b; }");
+            context.Backups.Written(path);
+            Assert.True(state.TestsOpen(context.Backups));
+            Report("OtherTests.Passes", true, "FullyQualifiedName=OtherTests.Passes");
+            Assert.True(state.TestsOpen(context.Backups));
+            Assert.Null(state.Verified(context.Backups));
+
+            Report("CalcTests.Adds", true, null);
+            Assert.False(state.TestsOpen(context.Backups));
+            Assert.Equal("test", state.Verified(context.Backups));
+        }
+
+        [Theory]
         [InlineData(false, "tests/CalcTests.cs", true)]
         [InlineData(true, "tests/CalcTests.cs", false)]
         [InlineData(false, "src/More.cs", false)]
@@ -131,6 +225,41 @@ namespace NexaCoder.Tests
             Assert.Equal(asked ? "They pass." : "Done.", result.FinalText);
             Assert.Equal(asked ? 1 : 0, context.Stats[AgentStats.NudgeTestsNotRun]);
             if (asked) Assert.StartsWith("[note] tests/CalcTests.cs: tests were written or changed there", llm.Requests[2].Messages.Last().Content);
+        }
+
+        /// <summary>
+        /// An 8B model wrote a test, only built, and said "all tests pass". The two reminders of its todo list had used up what one request may say, so
+        /// nobody told it to run the test, which failed.
+        /// </summary>
+        [Fact]
+        public async Task Open_todos_do_not_hide_tests_that_did_not_run()
+        {
+            using var repo = RepoWithCalc();
+            var config = new NexaConfig();
+            config.Agent.SelfReview = false;
+            config.Build.Verify = "off";
+            var session = new AgentSession();
+            object Todos(string status) => new { todos = new[] { new { content = "Add a test", status } } };
+            var llm = new ScriptedLlm()
+                .ThenCall("todo_write", Todos("pending"))
+                .ThenAnswer("Done.")                         // 1st reminder of the list
+                .ThenCall("todo_write", Todos("in_progress"))
+                .ThenAnswer("Done.")                         // 2nd reminder of the list
+                .ThenCall("write", new { path = "tests/CalcTests.cs", content = "class CalcTests { }\n" })
+                .ThenAnswer("All tests pass.")
+                .ThenCall("test", new { })
+                .ThenCall("todo_write", Todos("completed"))
+                .ThenAnswer("Now they do.");
+            var context = repo.Context(config: config);
+            var tools = new ToolRegistry().Add(new WriteTool()).Add(new FakeTestTool(0)).Add(new TodoWriteTool(session));
+            var agent = new CodingAgent(llm, tools, context, new SystemPromptBuilder(repo.Root, config, ""), session);
+
+            var result = await agent.RunAsync("write tests for Calc", new Recorder(), CancellationToken.None);
+
+            Assert.Equal("Now they do.", result.FinalText);
+            Assert.Equal(2, context.Stats[AgentStats.NudgeTodos]);
+            Assert.Equal(1, context.Stats[AgentStats.NudgeTestsNotRun]);
+            Assert.StartsWith("[note] tests/CalcTests.cs: tests were written or changed there", llm.Requests[6].Messages.Last().Content);
         }
 
         sealed class Recorder : NullAgentObserver
@@ -226,9 +355,34 @@ namespace NexaCoder.Tests
             await agent.RunAsync("Add only when b is 5 or more", new Recorder(), CancellationToken.None);
 
             Assert.Equal(right ? 0 : 1, agent.Context.Stats[AgentStats.ReviewBoundary]);
+            Assert.Equal(right ? 0 : 1, agent.Context.Stats[AgentStats.EditWrongLimit]);
+            Assert.Equal(!right, llm.Requests[2].Messages.Last().Content!.Contains("\n\n[note] The request says \"5 or more\"")); // right under the edit
             Assert.Contains("b >= 5", repo.Read("src/Calc.cs"));
             if (right) return;
             Assert.Contains("has to be put right:\nThe request says \"5 or more\", so exactly 5 goes with the higher values, but your change has `b > 5`", llm.Requests[3].Messages.Last().Content);
+        }
+
+        [Fact]
+        public async Task A_wrong_limit_is_said_once_and_again_when_the_model_keeps_it()
+        {
+            using var repo = RepoWithCalc();
+            const string Wrong = "b > 5 ? a + b : a";
+            var llm = new ScriptedLlm()
+                .ThenCall("read", new { path = "src/Calc.cs" })
+                .ThenCall("write", new { path = "tests/CalcTests.cs", content = "class CalcTests { bool Big(int b) => b > 5; }\n" }) // what a test compares is its own matter
+                .ThenCall("edit", new { path = "src/Calc.cs", old_string = "a + b", new_string = Wrong })
+                .ThenCall("write", new { path = "src/Other.cs", content = "class Other { }\n" })
+                .ThenCall("edit", new { path = "src/Calc.cs", old_string = Wrong, new_string = Wrong })
+                .ThenCall("edit", new { path = "src/Calc.cs", old_string = "b > 5", new_string = "b >= 5" })
+                .ThenAnswer("Done.").ThenAnswer("Done.").ThenAnswer("Done.");
+            var agent = CreateAgent(repo, llm, new FakeBuildTool());
+
+            await agent.RunAsync("Add only when b is 5 or more", new Recorder(), CancellationToken.None);
+
+            var said = Enumerable.Range(2, 5).Select(i => llm.Requests[i].Messages.Last().Content!.Contains("[note] The request says \"5 or more\"")).ToList();
+            Assert.Equal(new[] { false, true, false, true, false }, said);
+            Assert.Equal(2, agent.Context.Stats[AgentStats.EditWrongLimit]);
+            Assert.Equal(0, agent.Context.Stats[AgentStats.ReviewBoundary]);
         }
 
         [Theory]

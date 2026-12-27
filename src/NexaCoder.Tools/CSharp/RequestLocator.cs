@@ -23,6 +23,7 @@ namespace NexaCoder.Tools.CSharp
         const int MaxTokens = 800;
         const int MaxNames = 12;
         const int MaxPerName = 3;
+        const int MaxWithLimits = 2;
 
         const string Header = CodingAgent.NamesFound + " (places only; read the code before you change it):";
 
@@ -213,6 +214,7 @@ namespace NexaCoder.Tools.CSharp
             var sources = all.Where(SyntaxChecker.IsCSharp).ToList();
             if (names.Count > 0 || mapChars > 0) _index.Refresh(sources, _context.Limits.MaxFileBytes, cancellationToken);
             if (names.Count > 0) AddNames(lines, "- ", sources, names, named, cancellationToken);
+            lines.AddRange(TestPlaces.Lines(_index, sources, request, names, _context.Display));
 
             var map = RequestMap.Build(_index, sources.Where(f => !ProjectScanner.IsGenerated(f)).ToList(), request, named, _context.Tracker.HasRead, _context.Display, mapChars, cancellationToken);
             if (map == _lastMap) map = null; // it is in the conversation already
@@ -222,6 +224,7 @@ namespace NexaCoder.Tools.CSharp
                 ? RequestEvidence.Build(_context, _index, sources, request, cancellationToken) : null;
             if (evidence is not null) return evidence; // actual excerpts are more helpful than a second names-only list
             if (lines.Count == 0) return map;
+            var limits = CodeLimits.AreAsked(request) ? CodeLimits.Named(_index, sources, request, _context).Take(MaxWithLimits).Select(n => CodeLimits.Describe(n.Type, _context.Display(n.File), n.Limits)).ToList() : new List<string>();
             var sb = new StringBuilder(Header);
             int used = TokenEstimator.Estimate(Header);
             foreach (var line in lines.Distinct(StringComparer.Ordinal))
@@ -236,7 +239,9 @@ namespace NexaCoder.Tools.CSharp
                 sb.Append('\n').Append(line);
             }
 
-            return map is null ? sb.ToString() : sb.Append("\n\n").Append(map).ToString();
+            if (map is not null) sb.Append("\n\n").Append(map);
+            foreach (var text in limits) sb.Append("\n\n").Append(text);
+            return sb.ToString();
         }
 
         /// <summary>File names, and names that look like C#; "sure" for those that are not just a capitalized word.</summary>

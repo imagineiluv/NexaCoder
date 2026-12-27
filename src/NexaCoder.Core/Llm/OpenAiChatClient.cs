@@ -230,6 +230,7 @@ namespace NexaCoder.Core.Llm
                     ? new LlmException(message + " Partial generation discarded; cannot safely replay the request.", status, inner, retrySafe: false)
                     : new LlmException(message, status, inner);
 
+            var limit = (Span: idleSpan, Setting: "llm.idleTimeoutSeconds");
             try
             {
                 using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, idle.Token);
@@ -256,7 +257,7 @@ namespace NexaCoder.Core.Llm
                     }
                     else
                     {
-                        await ReadEventStreamAsync(stream, acc, idle, idleSpan);
+                        await ReadEventStreamAsync(stream, acc, Renew, idle.Token, cancellationToken);
 
                         // Closing a response that is not read to its end can wait for the rest of it on .NET Framework.
                         if (acc.Stopped) idle.Cancel();
@@ -274,7 +275,7 @@ namespace NexaCoder.Core.Llm
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
-                throw StreamFailure($"The LLM server sent nothing for {idleSpan.TotalSeconds:0}s (llm.idleTimeoutSeconds).");
+                throw StreamFailure($"The LLM server sent nothing for {limit.Span.TotalSeconds:0}s ({limit.Setting}).");
             }
             catch (HttpRequestException ex)
             {
@@ -290,22 +291,49 @@ namespace NexaCoder.Core.Llm
                 // Never replay a generation after the observer may have received deltas or a partial tool call exists.
                 throw StreamFailure(ex.Message, ex.StatusCode, ex);
             }
+
+            void Renew(ResponseAccumulator reply)
+            {
+                var pause = TimeSpan.FromSeconds(Math.Max(5, _options.StreamPauseSeconds));
+                if (reply.HasEnded && AfterEnd < idleSpan) limit.Span = AfterEnd;
+                else if (reply.HasBegun && _options.StreamPauseSeconds > 0 && pause < idleSpan) limit = (pause, "llm.streamPauseSeconds");
+                else limit = (idleSpan, "llm.idleTimeoutSeconds");
+                idle.CancelAfter(limit.Span);
+            }
         }
 
-        static async Task ReadEventStreamAsync(Stream stream, ResponseAccumulator acc, CancellationTokenSource idle, TimeSpan idleSpan)
+        /// <summary>How long to wait for what follows the end of a reply: the number of tokens, and the line that closes the stream.</summary>
+        static readonly TimeSpan AfterEnd = TimeSpan.FromSeconds(5);
+
+        /// <param name="renew">Starts the time for the next line.</param>
+        /// <param name="idle">Cancelled when that time is over, and by <paramref name="cancelled"/>.</param>
+        static async Task ReadEventStreamAsync(Stream stream, ResponseAccumulator acc, Action<ResponseAccumulator> renew, CancellationToken idle, CancellationToken cancelled)
         {
             using var reader = new StreamReader(stream, Encoding.UTF8);
             while (true)
             {
-                var line = await reader.ReadLineAsync();
+                renew(acc);
+                string? line;
+                try
+                {
+                    line = await reader.ReadLineAsync();
+                }
+                catch (Exception) when (acc.HasEnded && !cancelled.IsCancellationRequested)
+                {
+                    return; // the reply is complete; a connection that lost its last lines does not take it away again
+                }
+
                 if (line is null)
                 {
-                    // Some compatible servers omit [DONE] but send a final finish_reason. An unmarked EOF is not a completion.
-                    if (!acc.HasFinishReason) throw new LlmException("The LLM event stream ended with an incomplete response (no [DONE] or finish_reason).");
+                    if (!acc.HasEnded)
+                    {
+                        idle.ThrowIfCancellationRequested();
+                        // An unmarked EOF cannot be a completed answer or tool call.
+                        throw new LlmException("The LLM event stream ended with an incomplete response (no [DONE] or finish_reason).");
+                    }
                     return;
                 }
 
-                idle.CancelAfter(idleSpan);
                 if (line.Length == 0 || line[0] == ':') continue;
                 acc.AddRaw(line);
 
@@ -726,7 +754,11 @@ namespace NexaCoder.Core.Llm
             /// <summary>Any generated content, reasoning, or tool fragment may have been observed; do not automatically replay.</summary>
             public bool HasGeneration { get; private set; }
 
-            public bool HasFinishReason => !string.IsNullOrEmpty(_finishReason);
+            /// <summary>A generation has begun, including buffered fragments; use the shorter stream pause limit.</summary>
+            public bool HasBegun => HasGeneration;
+
+            /// <summary>The server said that the reply is complete.</summary>
+            public bool HasEnded => !string.IsNullOrEmpty(_finishReason);
 
             /// <summary>Whether the reply only repeats itself by now; then it is cut after the first copy and ends here.</summary>
             public bool StopRepetition()
@@ -736,7 +768,7 @@ namespace NexaCoder.Core.Llm
                 if (text.Length < _checked) _checked = 0; // the reasoning is over, the answer begins
                 if (text.Length - _checked < CheckEvery) return false;
                 _checked = text.Length;
-                if (RepeatedText.FirstCopyEnd(text) is not { } end) return false;
+                if ((RepeatedText.BlankEnd(text) ?? RepeatedText.FirstCopyEnd(text)) is not { } end) return false;
                 text.Length = end;
                 _finishReason = RepeatedText.FinishReason;
                 return Stopped = true;

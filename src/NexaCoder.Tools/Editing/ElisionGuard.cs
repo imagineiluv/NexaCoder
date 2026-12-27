@@ -3,6 +3,12 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+using NexaCoder.Core.Agent;
+using NexaCoder.Core.Files;
 using NexaCoder.Core.Tools;
 using NexaCoder.Tools.CSharp;
 
@@ -102,8 +108,122 @@ namespace NexaCoder.Tools.Editing
 
         static int CodeLines(string text) => text.Split('\n').Count(l => l.Trim().Length > 0);
 
-        /// <summary>Declarations of the old text without a counterpart in the new one: same name, moved to another type, or renamed.</summary>
-        internal static List<string> RemovedMembers(string original, string updated, CodeSymbol? replaced = null)
+        /// <summary>
+        /// An error when an edit takes a member out of a file that another file uses, unless the model sends the same call again. Asked to add a
+        /// method, a model gives an existing one as old_string and the new one as new_string; the file still compiles, and the error shows up
+        /// later in a file it did not touch.
+        /// </summary>
+        public static async Task<string?> CheckUsesAsync(ToolContext context, ToolArgs args, SemanticEditCheck? semantic, string path, string original, string updated, string call, CancellationToken cancellationToken)
+        {
+            if (semantic is null || !SyntaxChecker.IsCSharp(path) || !context.IsInsideRoot(path) || args.GetBool(ConfirmArgument)) return null;
+            if (SyntaxChecker.NewErrors(original, updated).Count > 0) return null; // what is still there is not known
+            var (gone, added) = Unmatched(original, updated);
+            if (gone.Count == 0) return await OtherParametersAsync(context, semantic, path, original, updated, path + "\n" + call, cancellationToken);
+            var uses = await semantic.UsesElsewhereAsync(context.Root, context.Walker, path, gone, cancellationToken);
+            var key = path + "\n" + call;
+            if (uses.Count == 0) return Overwritten(context, semantic, path, gone, added, key);
+            if (context.Previews is null)
+            {
+                if (!semantic.Refused.Add(key)) return null;
+                context.Stats.Count(AgentStats.EditStillUsed);
+            }
+
+            var (symbol, hits) = uses[0];
+            var places = string.Join(" and ", hits.GroupBy(h => h.File, PathUtil.Comparer).Take(3).Select(f => $"{context.Display(f.Key)} (line {string.Join(", ", f.Select(h => h.Line).Distinct().OrderBy(l => l).Take(3))})"));
+            var others = uses.Count == 1 ? "" : $" The same goes for {string.Join(", ", uses.Skip(1).Take(5).Select(u => u.Symbol.Name))}.";
+            var instead = added.FirstOrDefault(b => b.Kind == symbol.Kind);
+            var keep = instead is null
+                ? $"If {symbol.Name} must stay, leave it in the new code."
+                : $"To add {instead.Name}, keep {symbol.Name}: the new code has to have both, {symbol.Name} as it is now and {instead.Name} after it." +
+                  (IsRename(symbol, instead) ? $" To give {symbol.Name} another name, call rename_symbol: it changes every use." : "");
+            return $"This would take {symbol.Kind} {symbol.Name} out of {context.Display(path)}, but {places} still uses it.{others} Nothing was written. {keep} " +
+                   $"If {symbol.Name} has to go, send the same call again and then change those places.";
+        }
+
+        static readonly Regex SpeaksOfParameters = new(@"매개\s?변수|파라미터|인자|인수|시그니처|오버로드|\b(?:parameters?|params?|arguments?|signatures?|overloads?)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+        /// <summary>
+        /// A method that stays, but no longer takes what other files give it. Asked for an interface of Inventory, an 8B model wrote the class again from its own interface:
+        /// Add(string product, int quantity) became Add(string product), with a body to match, and the calls failed in files it had not touched. Not when the request speaks of parameters.
+        /// </summary>
+        static async Task<string?> OtherParametersAsync(ToolContext context, SemanticEditCheck semantic, string path, string original, string updated, string key, CancellationToken cancellationToken)
+        {
+            if (SpeaksOfParameters.IsMatch(context.Request)) return null;
+            var after = CSharpStructure.Collect(CSharpStructure.Parse(updated)).Where(s => s.Node is BaseMethodDeclarationSyntax).ToLookup(s => s.QualifiedName);
+            var changed = CSharpStructure.Collect(CSharpStructure.Parse(original))
+                .Where(s => s.Node is BaseMethodDeclarationSyntax && !IsPrivate(s) && after[s.QualifiedName].Any() && !after[s.QualifiedName].Any(b => Types(b) == Types(s)) && WasThere(context, path, s)).ToList();
+            if (changed.Count == 0) return null;
+            var failing = await semantic.CallsElsewhereAsync(context.Root, context.Walker, path, changed, (symbol, given) => after[symbol.QualifiedName].Any(b => Takes(b, given)), cancellationToken);
+            if (failing.Count == 0) return null;
+            if (context.Previews is null)
+            {
+                if (!semantic.Refused.Add(key)) return null;
+                context.Stats.Count(AgentStats.EditOtherParameters);
+            }
+
+            var lines = failing.Take(4).Select(f => $"  {Head(f.Symbol)} would become {Head(after[f.Symbol.QualifiedName].First())}, but {string.Join(" and ", f.Hits.GroupBy(h => h.File, PathUtil.Comparer).Take(3).Select(g => $"{context.Display(g.Key)} (line {string.Join(", ", g.Select(h => h.Line).Distinct().OrderBy(l => l).Take(3))})"))} calls it as it is now.");
+            var names = string.Join(" and ", failing.Take(4).Select(f => f.Symbol.Name).Distinct());
+            return $"This would change what {names} in {context.Display(path)} takes, and the request does not ask for that:\n{string.Join("\n", lines)}\nNothing was written. Send the code again with {names} exactly as in the file now, parameters and body. " +
+                   "If the change is needed, send the same call again and then change those places.";
+
+            static string Types(CodeSymbol s) => string.Join(",", ((BaseMethodDeclarationSyntax)s.Node).ParameterList.Parameters.Select(p => p.Type?.ToString().Replace(" ", "")));
+
+            static string Head(CodeSymbol s) => s.Name + Regex.Replace(((BaseMethodDeclarationSyntax)s.Node).ParameterList.ToString(), @"\s+", " ");
+
+            static bool Takes(CodeSymbol s, int given)
+            {
+                var parameters = ((BaseMethodDeclarationSyntax)s.Node).ParameterList.Parameters;
+                bool open = parameters.Any(p => p.Modifiers.Any(m => m.Kind() == SyntaxKind.ParamsKeyword));
+                int least = parameters.Count(p => p.Default is null && !p.Modifiers.Any(m => m.Kind() is SyntaxKind.ParamsKeyword or SyntaxKind.ThisKeyword));
+                return given >= least && (open || given <= parameters.Count);
+            }
+        }
+
+        /// <summary>
+        /// The same with a member that nothing uses yet, such as one of a library: asked to add Temperature, an 8B model wrote it over Pressure. Nothing
+        /// fails then, now or later. Not when the request names the member or speaks of removing, or when this request has added it.
+        /// </summary>
+        static string? Overwritten(ToolContext context, SemanticEditCheck semantic, string path, List<CodeSymbol> gone, List<CodeSymbol> added, string key)
+        {
+            if (context.Request.Length == 0 || WeakenedChecks.MayRemove(context.Request)) return null;
+            var symbol = gone.FirstOrDefault(s => !IsPrivate(s) && context.Request.IndexOf(s.Name, StringComparison.Ordinal) < 0 && added.Any(b => Instead(s, b)));
+            if (symbol is null || !WasThere(context, path, symbol)) return null;
+            if (context.Previews is null)
+            {
+                if (!semantic.Refused.Add(key)) return null;
+                context.Stats.Count(AgentStats.EditOverwritten);
+            }
+
+            var instead = added.First(b => Instead(symbol, b));
+            return $"This would write {instead.Name} over {symbol.Kind} {symbol.Name} in {context.Display(path)}, and the request does not say that {symbol.Name} goes. Nothing was written. " +
+                   $"To add {instead.Name}, keep {symbol.Name}: the new code has to have both, {symbol.Name} as it is now and {instead.Name} after it. If {symbol.Name} has to go, send the same call again.";
+
+            // Half of the lines of two tests are often the same.
+            bool Instead(CodeSymbol a, CodeSymbol b) => a.Kind == b.Kind && (!IsRename(a, b) || KeptTests.IsOther(context, a, b));
+        }
+
+        static bool IsPrivate(CodeSymbol symbol) =>
+            symbol.Node is MemberDeclarationSyntax member && member.Parent is not InterfaceDeclarationSyntax &&
+            !member.Modifiers.Any(m => m.Kind() is SyntaxKind.PublicKeyword or SyntaxKind.InternalKeyword or SyntaxKind.ProtectedKeyword);
+
+        /// <summary>Whether a declaration is older than the request.</summary>
+        static bool WasThere(ToolContext context, string path, CodeSymbol symbol)
+        {
+            var first = context.Backups.Changes.FirstOrDefault(c => c.Turn == context.Backups.CurrentTurn && PathUtil.Comparer.Equals(c.Target, path));
+            if (first is null) return true;
+            if (first.Backup is null || !File.Exists(first.Backup)) return false;
+            try
+            {
+                return CSharpStructure.Collect(CSharpStructure.Parse(TextFile.Read(first.Backup).Text)).Any(s => s.Kind == symbol.Kind && s.Name == symbol.Name);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return false;
+            }
+        }
+
+        /// <summary>Declarations of the old text that the new one does not have, there or in another type of the file, and the new ones.</summary>
+        static (List<CodeSymbol> Gone, List<CodeSymbol> Added) Unmatched(string original, string updated)
         {
             var before = CSharpStructure.Collect(CSharpStructure.Parse(original)).Where(s => s.Kind != "namespace").ToList();
             var after = CSharpStructure.Collect(CSharpStructure.Parse(updated)).Where(s => s.Kind != "namespace").ToList();
@@ -114,7 +234,6 @@ namespace NexaCoder.Tools.Editing
                 (a, b) => a.QualifiedName == b.QualifiedName && a.Signature == b.Signature,
                 (a, b) => a.QualifiedName == b.QualifiedName,
                 (a, b) => a.Name == b.Name || (a.Kind == "ctor" && b.Kind == "ctor"),
-                (a, b) => a.Kind == b.Kind && IsRename(a, b),
             };
             foreach (var same in rules)
             {
@@ -125,6 +244,21 @@ namespace NexaCoder.Tools.Editing
                     after.RemoveAt(i);
                     before.Remove(symbol);
                 }
+            }
+
+            return (before, after);
+        }
+
+        /// <summary>Declarations of the old text without a counterpart in the new one: same name, moved to another type, or renamed.</summary>
+        internal static List<string> RemovedMembers(string original, string updated, CodeSymbol? replaced = null)
+        {
+            var (before, after) = Unmatched(original, updated);
+            foreach (var symbol in before.ToList())
+            {
+                int i = after.FindIndex(b => symbol.Kind == b.Kind && IsRename(symbol, b));
+                if (i < 0) continue;
+                after.RemoveAt(i);
+                before.Remove(symbol);
             }
 
             if (replaced is not null && after.Count > 0)

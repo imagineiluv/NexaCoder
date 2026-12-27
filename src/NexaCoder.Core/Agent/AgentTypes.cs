@@ -26,6 +26,12 @@ namespace NexaCoder.Core.Agent
         void OnToolProgress(ToolCall call, string message);
     }
 
+    /// <summary>An observer that wants to know how long the server did not answer (no answer at all, an interrupted one, HTTP 5xx or 429).</summary>
+    public interface IServerSilenceObserver
+    {
+        void OnServerSilent(TimeSpan lost);
+    }
+
     public class NullAgentObserver : IAgentObserver
     {
         public static readonly NullAgentObserver Instance = new();
@@ -55,6 +61,12 @@ namespace NexaCoder.Core.Agent
     {
         /// <summary>It ended because the server takes no more requests (see <see cref="Llm.LlmException.IsRefusal"/>).</summary>
         public bool Refused { get; init; }
+
+        /// <summary>It ended because the server did not answer, also not when asked again: this says nothing about the model.</summary>
+        public bool ServerFailed { get; init; }
+
+        /// <summary>The attempt is stuck, and the request is to begin again (see <see cref="FreshStart"/>).</summary>
+        internal bool StartAgain { get; init; }
     }
 
     public sealed class AgentSession
@@ -200,6 +212,9 @@ namespace NexaCoder.Core.Agent
             if (check is not null) o["check"] = check;
             Append(o);
         }
+
+        /// <summary>All that came of a call that was longer than a reply may be. The conversation keeps only its beginning, and that does not say what the model wanted.</summary>
+        public void WriteCutOff(ToolCall call) => Append(new JsonObject { ["time"] = DateTimeOffset.Now.ToString("O"), ["cutOff"] = call.Name, ["tool_call_id"] = call.Id, ["arguments"] = call.Arguments });
 
         /// <summary>A goal or an evaluation found the result of the last request right.</summary>
         public void WriteVerified(string by, string? task = null)
