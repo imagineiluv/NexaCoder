@@ -34,9 +34,9 @@ namespace NexaCoder.Core.Agent
                 "4. Build again and go on until there are no errors."),
             (Bug, new Regex(@"버그|고쳐|고치|안\s*(?:돼|되|됨|나와)|잘못|틀리|틀려|깨져|깨지|죽어|죽는|크래시|실패하|\b(?:bugs?|fix(?:es|ed)?|broken|crash\w*|wrong(?:ly)?|fails?|failing)\b", Options),
                 "1. Find the code that does it, and read it with what calls it.\n" +
-                "2. If there is a test project, write a test that fails because of the bug, and run it with test and its name as filter.\n" +
-                "3. Fix the cause, not only the case in the request; look for the same mistake nearby.\n" +
-                "4. Run that test again, then test with filter \"related\"."),
+                "2. Reproduce the bug before fixing it. If a test project exists, create and run the exact failing test; record its full identity and why it failed.\n" +
+                "3. Fix the cause with the smallest safe change; check nearby paths for the same mistake.\n" +
+                "4. Run the same case again, then related tests. Missing, skipped or ambiguous results mean not verified; report only the scope actually run."),
             ("tests", new Regex(@"테스트.{0,10}(?:추가|작성|만들|써\s*줘|짜)|\b(?:add|write|create)\b.{0,30}\btests?\b", Options),
                 "1. Read the code under test, and one existing test class to copy its style, framework and names.\n" +
                 "2. Cover the normal case, the limits (empty, zero, null) and each error the code reports.\n" +
@@ -44,14 +44,14 @@ namespace NexaCoder.Core.Agent
                 "4. When a test fails, find out whether the test or the code is wrong before changing either. Do not change the code to fit a test without saying so."),
             ("refactor", new Regex(@"리팩|정리해|분리|추출|나눠|옮겨|옮기|\b(?:refactor\w*|extract|split|clean\s?up|simplify|move)\b", Options),
                 "1. Call find_references for what you will move or change, and read those places.\n" +
-                "2. Run test with filter \"related\" first, so you know what passed before.\n" +
-                "3. Change one thing at a time and build after each. What the code does stays the same.\n" +
-                "4. Run the same tests again."),
+                "2. Record a baseline with relevant existing tests before the refactor; identify the behavior to preserve.\n" +
+                "3. Change one thing at a time and build after each. Preserve behavior and public contracts.\n" +
+                "4. Run the same tests again. Related tests are not the full suite; report the tested scope and any unverified behavior."),
             ("feature", new Regex(@"추가|구현|만들|넣어|\b(?:add|implement|create|support|introduce)\b", Options),
                 "1. Find the most similar thing that exists, and read it: the new code follows its structure, names and place.\n" +
-                "2. Write the steps with todo_write: the types, where they are used or registered, the tests.\n" +
-                "3. Make the change in that order and call build.\n" +
-                "4. Add a test like the existing ones and run it."),
+                "2. Use todo_write for types, registration and tests. If a test project exists, add a test before changing production code and verify it fails for the intended reason.\n" +
+                "3. Implement the smallest change that makes it pass; preserve existing behavior and call build.\n" +
+                "4. Rerun the new test and related tests. Report exactly what ran and any verification that was unavailable."),
         };
 
         static readonly Regex Section = new(@"^#{2,6}[ \t]*(?:recipe|레시피)[ \t]*:[ \t]*(?<name>[^(\r\n]+?)[ \t]*(?:\((?<words>[^)\r\n]*)\))?[ \t]*\r?\n(?<text>.*?)(?=^#|\z)",

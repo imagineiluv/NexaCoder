@@ -51,6 +51,39 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public void Bug_recipe_requires_the_same_regression_and_does_not_claim_unrun_tests_passed()
+        {
+            var config = new NexaConfig();
+            config.Agent.Recipes = "on";
+            var note = new Recipes().For("Fix the wrong total", config)!;
+            Assert.Contains("exact failing test", note);
+            Assert.Contains("same case", note);
+            Assert.Contains("not verified", note);
+        }
+
+        [Fact]
+        public void Feature_recipe_starts_with_a_failing_test_and_preserves_existing_behavior()
+        {
+            var config = new NexaConfig();
+            config.Agent.Recipes = "on";
+            var note = new Recipes().For("Add cancel to orders", config)!;
+            Assert.Contains("before changing production code", note);
+            Assert.Contains("fails for the intended reason", note);
+            Assert.Contains("existing behavior", note);
+        }
+
+        [Fact]
+        public void Refactor_recipe_requires_a_baseline_and_reports_scope_honestly()
+        {
+            var config = new NexaConfig();
+            config.Agent.Recipes = "on";
+            var note = new Recipes().For("refactor OrderService", config)!;
+            Assert.Contains("baseline", note);
+            Assert.Contains("same tests", note);
+            Assert.Contains("not the full suite", note);
+        }
+
+        [Fact]
         public async Task The_recipe_goes_just_before_the_request()
         {
             using var repo = new TempRepo();
