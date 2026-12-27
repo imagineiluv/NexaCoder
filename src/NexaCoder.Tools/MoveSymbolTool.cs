@@ -22,7 +22,7 @@ namespace NexaCoder.Tools
     public sealed class MoveSymbolTool : ITool
     {
         public string Name => "move_symbol";
-        public string Description => "Extract an existing top-level, non-partial C# class into a NEW .cs file in the same directory. Preserves namespace and using directives; updates a simple classic project's Compile list. Rejects unsupported layouts; never overwrite. Build/test afterward.";
+        public string Description => "Extract an existing top-level, non-partial C# class into a NEW .cs file in the same directory. Preserves namespace and using directives; updates a simple classic project's Compile list. Rejects unsupported layouts; never overwrite. Checks visible safe in-tree project metadata only; external, ignored/unreadable or reparse scopes are not proof of ownership. Build/test afterward.";
         public bool IsReadOnly => false;
         public JsonObject Parameters { get; } = Schema.Object(
             ("path", Schema.String("Existing source .cs file containing the class."), true),
@@ -97,6 +97,11 @@ namespace NexaCoder.Tools
                 // Keep the two files in the identical directory and project; reject custom compile item evaluation.
                 var xml = XDocument.Parse(projectFile.Text).Root!;
                 var compile = xml.Descendants().Where(e => e.Name.LocalName == "Compile").ToList();
+                // ProjectItems.WithCompile can safely choose a static item group only. A Target (or any
+                // other nested evaluation container) can add/remove compile items at build execution time.
+                if (xml.Name.LocalName != "Project" ||
+                    compile.Any(e => e.Parent?.Name.LocalName != "ItemGroup" || e.Parent.Parent != xml))
+                    return Refuse("Dynamic, conditional or nested Compile items are unsupported; require direct Project/ItemGroup/Compile.");
                 if (xml.Descendants().Any(e => e.Name.LocalName is "Choose" or "When" or "Otherwise") ||
                     compile.Any(e => e.Attributes().Any(a => a.Name.LocalName != "Include")
                     || e.Ancestors().Any(a => a.Attribute("Condition") is not null) || e.HasElements || e.Attribute("Include") is null
@@ -157,7 +162,9 @@ namespace NexaCoder.Tools
         const int MaxProjectFiles = 256;
 
         // A linked source may be compiled by a different project, even under another directory.
-        // Inspect only visible project metadata; do not read all C# files or compile every project.
+        // Inspect only visible safe in-tree project metadata; do not read all C# files or compile every project.
+        // The FileWalker excludes external/reparse/tool directories; ignored names can cause refusal, but
+        // these checks do not certify ownership in unenumerable ignored/unreadable or external build scopes.
         static List<string> ProjectPaths(ToolContext context)
         {
             var files = context.Walker.EnumerateFiles(context.Root).Take(MaxScannedFiles + 1).ToList();

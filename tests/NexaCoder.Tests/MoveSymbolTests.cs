@@ -135,6 +135,25 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public async Task Dynamic_target_compile_item_cannot_be_moved_into_a_static_group()
+        {
+            using var repo = new TempRepo();
+            const string project = "<Project><ItemGroup><Compile Include=\"Other.cs\" /><Compile Include=\"Third.cs\" /></ItemGroup>" +
+                "<Target Name=\"AddSource\" BeforeTargets=\"CoreCompile\"><ItemGroup><Compile Include=\"Order.cs\" /></ItemGroup></Target></Project>";
+            Setup(repo, Source, project);
+            repo.Write("Other.cs", "class Other {}");
+            repo.Write("Third.cs", "class Third {}");
+            var context = repo.Context();
+            var result = await new MoveSymbolTool().Run(context, new { path = "Order.cs", symbol = "OrderLine", target_path = "OrderLine.cs" });
+            Assert.True(result.IsError);
+            Assert.Contains("dynamic", result.Output, System.StringComparison.OrdinalIgnoreCase);
+            Assert.Equal(Source, repo.Read("Order.cs"));
+            Assert.Equal(project, repo.Read("Shop.csproj"));
+            Assert.False(File.Exists(repo.Path_("OrderLine.cs")));
+            Assert.Equal(0, context.Backups.Count);
+        }
+
+        [Fact]
         public async Task Conditional_ancestor_cannot_move_a_class_into_an_unconditional_compile_group()
         {
             using var repo = new TempRepo();
