@@ -31,6 +31,7 @@ namespace NexaCoder.Core.Tools
         /// <summary>The place of the first change for a bug was put to the vote; and another answer than the first was taken.</summary>
         public const string EditVoted = "edit.voted";
         public const string EditVotedOther = "edit.votedOther";
+        public const string EditConsensusEarly = "edit.consensusEarly";
 
         /// <summary>That vote had no majority: nothing was changed, and the model was told to read more code first.</summary>
         public const string EditUndecided = "edit.undecided";

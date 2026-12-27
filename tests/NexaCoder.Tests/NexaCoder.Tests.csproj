@@ -70,6 +70,7 @@
     </Compile>
     <Compile Include="AddDirTests.cs" />
     <Compile Include="AgentTests.cs" />
+    <Compile Include="EditVoteTests.cs" />
     <Compile Include="AutoCheckTests.cs" />
     <Compile Include="ProjectItemsTests.cs" />
     <Compile Include="BoundariesTests.cs" />

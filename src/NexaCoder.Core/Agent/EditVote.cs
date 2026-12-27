@@ -40,14 +40,16 @@ namespace NexaCoder.Core.Agent
         readonly ToolRegistry _tools;
         readonly ToolContext _context;
         readonly int _answers;
+        readonly bool _earlyConsensus;
         readonly List<Answer> _earlier = new();
         int _rounds;
 
-        EditVote(ToolRegistry tools, ToolContext context, int answers)
+        EditVote(ToolRegistry tools, ToolContext context, int answers, bool earlyConsensus)
         {
             _tools = tools;
             _context = context;
             _answers = answers;
+            _earlyConsensus = earlyConsensus;
         }
 
         /// <summary>The vote on the first change of code is still to come.</summary>
@@ -64,7 +66,7 @@ namespace NexaCoder.Core.Agent
         internal static EditVote? For(string? request, NexaConfig config, ToolRegistry tools, ToolContext context)
         {
             int answers = Answers(config);
-            return answers > 1 && request is not null && Recipes.KindOf(request) == Recipes.Bug ? new EditVote(tools, context, answers) : null;
+            return answers > 1 && request is not null && Recipes.KindOf(request) == Recipes.Bug ? new EditVote(tools, context, answers, config.Agent.EditVotes is null) : null;
         }
 
         /// <summary>How many answers the configuration asks for; 1: no vote.</summary>
@@ -73,10 +75,11 @@ namespace NexaCoder.Core.Agent
 
         sealed class Answer
         {
-            public Answer(ChatResponse response, Place? place)
+            public Answer(ChatResponse response, Place? place, ChangePreview? exact = null)
             {
                 Response = response;
                 Where = place;
+                Exact = exact;
             }
 
             public ChatResponse Response { get; }
@@ -86,6 +89,8 @@ namespace NexaCoder.Core.Agent
             /// vote either: a small model that has come to a change at last would go on reading until the steps are used up.
             /// </summary>
             public Place? Where { get; }
+
+            public ChangePreview? Exact { get; }
         }
 
         internal sealed class Place
@@ -130,6 +135,11 @@ namespace NexaCoder.Core.Agent
             }
 
             _context.Stats.Count(AgentStats.EditVoted);
+            if (ExactConsensus(answers))
+            {
+                _context.Stats.Count(AgentStats.EditConsensusEarly);
+                observer.OnNotice("Two identical, syntax-checked single-file edit previews agree; the remaining location votes are skipped. Verification is still required.");
+            }
             var chosen = Best(answers, out int agree);
             if (_earlier.Count > 0 && agree * 2 <= answers.Count)
             {
@@ -165,7 +175,18 @@ namespace NexaCoder.Core.Agent
         string Name(Place place) => $"{_context.Display(place.Path)}:{place.Lines.Min()}";
 
         /// <summary>More than half of all the answers there can be agree already.</summary>
-        bool Settled(List<Answer> answers) => answers.Any(a => a.Where is not null && Agreeing(a, answers) * 2 > _answers);
+        bool Settled(List<Answer> answers) => ExactConsensus(answers) || answers.Any(a => a.Where is not null && Agreeing(a, answers) * 2 > _answers);
+
+        // The default five-vote policy may stop one model call earlier only if the first two independently
+        // requested responses propose exactly the same preview of one edit. Matching line ranges alone is
+        // not enough. Keep the full policy for dissent, invalid previews, later rounds, and explicit counts.
+        // This is a location-vote optimization, not semantic correctness or test evidence.
+        bool ExactConsensus(List<Answer> answers) =>
+            _earlyConsensus && _rounds == 1 && answers.Count == 2 &&
+            answers[0].Exact is { } a && answers[1].Exact is { } b &&
+            PathUtil.Comparer.Equals(a.Path, b.Path) &&
+            string.Equals(a.Before, b.Before, StringComparison.Ordinal) &&
+            string.Equals(a.After, b.After, StringComparison.Ordinal);
 
         static int Agreeing(Answer answer, List<Answer> answers) => answers.Count(o => o.Where is not null && answer.Where!.Like(o.Where) >= SamePlace);
 
@@ -214,7 +235,11 @@ namespace NexaCoder.Core.Agent
             var change = previews.FirstOrDefault();
             if (change is null || change.Breaks || change.Before.Length == 0 || BugReproduction.IsTestFile(_context.Display(change.Path))) return new Answer(response, null);
             var lines = ChangedLines(change.Before, change.After);
-            return new Answer(response, lines.Count == 0 ? null : new Place(change.Path, lines));
+            var exact = lines.Count > 0 && response.ToolCalls.Count == 1 && previews.Count == 1 &&
+                change.Path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(_context.Config.Agent.SyntaxCheck, "off", StringComparison.OrdinalIgnoreCase) &&
+                change.Before.Length <= 65536 && change.After.Length <= 65536 ? change : null;
+            return new Answer(response, lines.Count == 0 ? null : new Place(change.Path, lines), exact);
         }
 
         static readonly Regex Hunk = new(@"^@@ -(\d+),(\d+) ", RegexOptions.CultureInvariant | RegexOptions.Multiline);
