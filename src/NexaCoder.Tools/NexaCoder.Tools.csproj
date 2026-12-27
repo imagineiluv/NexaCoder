@@ -66,6 +66,7 @@
     <Compile Include="CSharp\Renamer.cs" />
     <Compile Include="CSharp\RequestFolders.cs" />
     <Compile Include="CSharp\RequestLocator.cs" />
+    <Compile Include="CSharp\RequestEvidence.cs" />
     <Compile Include="CSharp\RequestMap.cs" />
     <Compile Include="CSharp\SemanticEditCheck.cs" />
     <Compile Include="CSharp\SemanticWorkspace.cs" />

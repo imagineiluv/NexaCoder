@@ -123,6 +123,91 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public async Task Small_read_only_questions_receive_permission_checked_source_evidence()
+        {
+            using var repo = new TempRepo();
+            repo.Write("src/FeePolicy.cs", "public class FeePolicy { public decimal Discount(string grade) { return Settings.Number(\"fee.discount.\" + grade); } }");
+            repo.Write("src/Defaults.cs", "public class Defaults { public const string Gold = \"fee.discount.gold=4\"; }");
+            repo.Write("src/Settings.cs", "public class Settings { public static string Key(string key) => \"APP_\" + key.Replace('.', '_').ToUpperInvariant(); }");
+            repo.Write("src/PrivateFee.cs", "public class PrivateFee { public string Discount = \"DO_NOT_EXPOSE_FIXTURE_SECRET\"; }");
+            var config = new NexaConfig();
+            config.Agent.Profile = "small";
+            var rules = new[] { new PermissionRule("read", "src/PrivateFee.cs", PermissionEffect.Deny) };
+            var context = repo.Context(config: config, rules: rules);
+            var note = await LocateAsync(context, "Gold 등급 할인율 기본값이 얼마이고 환경 변수를 어떻게 설정하나요? 코드를 고치지 마세요.");
+            Assert.Contains("Source evidence from this repository", note);
+            Assert.Contains("return Settings.Number", note);
+            Assert.Contains("fee.discount.gold=4", note);
+            Assert.Contains("APP_", note);
+            Assert.DoesNotContain("DO_NOT_EXPOSE_FIXTURE_SECRET", note);
+            Assert.True(TokenEstimator.Estimate(note!) < 1800);
+            Assert.DoesNotContain("Source evidence from this repository", await LocateAsync(context, "FeePolicy 코드를 고쳐 주세요") ?? "");
+        }
+
+        [Fact]
+        public async Task Source_evidence_follows_connected_event_handlers_not_only_keyword_matches()
+        {
+            using var repo = new TempRepo();
+            repo.Write("src/Input.cs", "public class Input { public void Poll() { Bus.Publish(new SampleArrived(9)); } }");
+            repo.Write("src/Monitor.cs", "public class Monitor { public void OnSampleArrived(SampleArrived sample) { if (sample.Value > 8) Bus.Publish(new ThresholdExceeded()); } }");
+            repo.Write("src/VibrationAlert.cs", "public class VibrationAlert { public void OnThresholdExceeded(ThresholdExceeded issue) { Mail.Send(\"shutdown\"); } }");
+            repo.Write("src/Events.cs", "public record SampleArrived(int Value); public record ThresholdExceeded;");
+            for (int i = 0; i < 8; i++) repo.Write($"src/VibrationAlertSetting{i}.cs", $"public class VibrationAlertSetting{i} {{ public string Email = \"vibration sensor shutdown notification threshold configuration\"; }}");
+            var config = new NexaConfig(); config.Agent.Profile = "small";
+            var note = await LocateAsync(repo.Context(config: config), "When a vibration sensor triggers a shutdown alert, how does the event get to the email? Which threshold configuration controls it? Do not edit any code.");
+            Assert.Contains("Bus.Publish(new SampleArrived(9))", note);
+            Assert.Contains("Bus.Publish(new ThresholdExceeded())", note);
+            Assert.Contains("Mail.Send(\"shutdown\")", note);
+        }
+
+        [Fact]
+        public async Task Source_evidence_keeps_upstream_publishers_with_many_sibling_subscribers()
+        {
+            using var repo = new TempRepo();
+            repo.Write("src/DeviceInput.cs", "public class DeviceInput { public void Poll() { Bus.Publish(new SignalChanged(9)); } }");
+            repo.Write("src/SignalAlert.cs", "public class SignalAlert { public void OnSignalChanged(SignalChanged signal) { Mail.Send(\"device alert\"); } }");
+            repo.Write("src/Events.cs", "public record SignalChanged(int Value);");
+            for (int i = 0; i < 8; i++) repo.Write($"src/SignalAlertObserver{i}.cs", $"public class SignalAlertObserver{i} {{ public void OnSignalChanged(SignalChanged eventData) {{ Log(\"device signal event alert email\"); }} }}");
+            var config = new NexaConfig(); config.Agent.Profile = "small";
+            var note = await LocateAsync(repo.Context(config: config), "How does the device signal event reach the alert email? Do not edit any code.");
+            Assert.Contains("Bus.Publish(new SignalChanged(9))", note);
+        }
+
+        [Fact]
+        public async Task Source_evidence_derives_exact_literal_environment_key_and_preserves_independent_guards()
+        {
+            using var repo = new TempRepo();
+            repo.Write("src/Infrastructure/Configuration/Defaults/ApprovedProductConfiguration/Defaults.cs", "public class Defaults { public static Dictionary<string,string> Values = new() { [\"quota.limit.gold\"] = \"500\", [\"quota.limit.basic\"] = \"50\", [\"quota.limit.default\"] = \"20\", [\"quota.limit.silver\"] = \"100\" }; }");
+            repo.Write("src/Infrastructure/Configuration/Environment/ApprovedRuntimeSettings/Settings.cs", "public class Settings { public string Find(string key) { var env = \"APP_\" + key.Replace('.', '_').ToUpperInvariant(); return Environment.GetEnvironmentVariable(env); } }");
+            repo.Write("src/Domain/Customer/Policy/QuotaPolicy.cs", "public class QuotaPolicy { public int Limit(Customer c) { if (c.DueDays > 21) return 0; if (c.HasAgreement) return 5; return 500; } }");
+            var config = new NexaConfig(); config.Agent.Profile = "small";
+            var note = await LocateAsync(repo.Context(config: config), "Gold quota limit이 언제 0이 되나요? 어떤 환경 변수로 변경할 수 있나요? 코드는 고치지 마세요.");
+            Assert.Contains("APP_QUOTA_LIMIT_GOLD", note);
+            Assert.Contains("QuotaPolicy.Limit", note);
+            Assert.Contains("c.DueDays > 21", note);
+            Assert.True(note!.IndexOf("QuotaPolicy.Limit", StringComparison.Ordinal) < note.IndexOf("Literal transform", StringComparison.Ordinal));
+        }
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task A_missing_required_source_fact_gets_one_correction_not_an_unearned_success(bool correct)
+        {
+            using var repo = new TempRepo();
+            var config = new NexaConfig(); config.Agent.Profile = "small"; config.Build.Verify = "off";
+            var context = repo.Context(config: config);
+            var llm = new ScriptedLlm().ThenAnswer("It becomes zero when overdue.")
+                .ThenAnswer(correct ? "QuotaPolicy.Limit: if (c.DueDays > 21) returns 0. APP_QUOTA_LIMIT_GOLD is the environment key." : "It becomes zero when overdue.");
+            var agent = new CodingAgent(llm, StandardTools.Create(), context, new SystemPromptBuilder(repo.Root, config, ""))
+            {
+                Locate = (_, _) => Task.FromResult<string?>("Source evidence from this repository:\nLiteral source facts (not runtime values; preserve exact operators and names):\n- QuotaPolicy.Limit (src/QuotaPolicy.cs:5): if (c.DueDays > 21) returns 0; this is a separate early-return guard, in source order.\n- Literal transform at src/Settings.cs:7, applied to quota.limit.gold (src/Defaults.cs:5): APP_QUOTA_LIMIT_GOLD (key name only)."),
+            };
+            var result = await agent.RunAsync("Where is the limit set, when does it return zero and which environment variable controls it? Do not edit any code.", NullAgentObserver.Instance, CancellationToken.None);
+            Assert.Equal(2, llm.Requests.Count);
+            Assert.Equal(correct ? AgentStopReason.Completed : AgentStopReason.Error, result.Reason);
+        }
+
+        [Fact]
         public async Task The_note_goes_just_before_the_request()
         {
             using var repo = Repo();

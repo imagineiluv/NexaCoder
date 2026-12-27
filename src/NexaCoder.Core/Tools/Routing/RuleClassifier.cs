@@ -84,6 +84,13 @@ namespace NexaCoder.Core.Tools.Routing
         /// <summary>The request without what it says not to do.</summary>
         public static string WithoutNegated(string request) => Negated.Replace(request, " ");
 
+        /// <summary>An explicit no-edit exploration, not a request to run a build or modify only a subset of files.</summary>
+        public static bool IsReadOnlyQuestion(string request)
+        {
+            var text = WithoutNegated(request);
+            return text.Length != request.Length && Questions.IsMatch(text) && !TellsToChange(request) && !Runs.IsMatch(text) && !Builds.IsMatch(text);
+        }
+
         public static Route Classify(string request)
         {
             var text = WithoutNegated(request);
@@ -93,6 +100,8 @@ namespace NexaCoder.Core.Tools.Routing
             // "버그 원인만 찾아 줘. 고치지는 마": the bug is the topic, and what to do with it is said.
             bool edit = Edits.IsMatch(negated ? Bugs.Replace(text, " ") : text) || Instruction.IsMatch(text) || (!negated && DesignInstruction.IsMatch(text)), run = Runs.IsMatch(text), build = Builds.IsMatch(text);
             bool web = Webs.IsMatch(text), notes = Notes.IsMatch(text), question = Questions.IsMatch(text);
+            // "change in stock" and "how to change a setting" are subjects of explicit no-edit questions, not write requests.
+            if (negated && question && !TellsToChange(request)) edit = false;
             bool found = edit || run || build || web || notes || question || negated;
 
             var groups = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ToolGroups.Core };

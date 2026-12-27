@@ -196,6 +196,8 @@ namespace NexaCoder.Tools.CSharp
 
         string? Locate(string request, List<string> all, List<string> files, List<(string Name, bool Sure)> names, int mapChars, CancellationToken cancellationToken)
         {
+            // Automatic lookup must not read or reveal files requiring approval.
+            all = all.Where(f => _context.IsInsideRoot(f) && PathUtil.IsSafePath(f) && _context.Permissions.Evaluate("read", _context.Display(f)) == PermissionEffect.Allow).ToList();
             var named = new HashSet<string>(PathUtil.Comparer);
             var lines = new List<string>();
             foreach (var name in files)
@@ -216,6 +218,9 @@ namespace NexaCoder.Tools.CSharp
             if (map == _lastMap) map = null; // it is in the conversation already
             else _lastMap = map ?? _lastMap;
             if (map is not null) _context.Stats.Count(AgentStats.RequestMap);
+            var evidence = mapChars > 0 && ModelProfile.For(_context.Config) == ModelProfile.Small && RuleClassifier.IsReadOnlyQuestion(request)
+                ? RequestEvidence.Build(_context, _index, sources, request, cancellationToken) : null;
+            if (evidence is not null) return evidence; // actual excerpts are more helpful than a second names-only list
             if (lines.Count == 0) return map;
             var sb = new StringBuilder(Header);
             int used = TokenEstimator.Estimate(Header);

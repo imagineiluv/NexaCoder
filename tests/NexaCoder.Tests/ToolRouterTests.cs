@@ -71,6 +71,9 @@ namespace NexaCoder.Tests
         [InlineData("고객 등급(Grade)은 언제, 어디서 바뀌나요? 그 메서드가 어디서 호출되는지 알려 주세요. 코드는 고치지 마세요.", "ask", AskGroups)]
         // Others.
         [InlineData("Where is Grade set, and who calls it? Do not change any code.", "ask", AskGroups)]
+        [InlineData("When the stock changes, who receives an email? Which setting turns it off? Do not change any code.", "ask", AskGroups)]
+        [InlineData("Gold 고객의 외상 한도를 바꾸려면 어떤 환경 변수를 쓰나요? 코드는 고치지 마세요.", "ask", AskGroups)]
+        [InlineData("Where is the change in stock observed and what does it do? Do not change any code.", "ask", AskGroups)]
         [InlineData("Which method of OrderService takes products out of stock, and in which file is it? What does it check first, and which method does it call once the stock is reduced? Do not change any code.", "ask", AskGroups)]
         [InlineData("src/Checksum의 콘솔 프로그램을 빌드하고 실행해서, 출력되는 체크섬 값을 알려 주세요. 코드는 고치지 마세요.", "run", "core refs shell verify")]
         [InlineData("explain OrderService without changing it", "ask", AskGroups)]
@@ -112,6 +115,16 @@ namespace NexaCoder.Tests
 
         const string AskTools = "read glob grep outline find_symbol find_references compare_projects";
         const string AllTools = AskTools + " edit replace_symbol write rename_symbol build test changes run_command";
+
+        [Fact]
+        public async Task Explicit_read_only_question_cannot_write_even_if_the_router_is_off()
+        {
+            using var repo = new TempRepo();
+            var llm = new ScriptedLlm().ThenCall("write", new { path = "a.txt", content = "changed" }).ThenAnswer("No change made.");
+            var (agent, _) = Create(repo, llm, router => router.Enabled = false);
+            await agent.RunAsync("What does this file do? Do not change any code.", NullAgentObserver.Instance, CancellationToken.None);
+            Assert.False(System.IO.File.Exists(repo.Path_("a.txt")));
+        }
 
         [Fact]
         public async Task A_hidden_tool_runs_when_called_and_brings_its_group_then_everything()

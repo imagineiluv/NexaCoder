@@ -149,6 +149,7 @@ namespace NexaCoder.Core.Agent
 
         readonly ToolRouter _router;
         RouteState _route;
+        bool _readOnlyQuestion;
         RouteState? _chosenTools;
 
         /// <summary>
@@ -187,6 +188,8 @@ namespace NexaCoder.Core.Agent
         /// <summary>The start of the list of files close to a request, which may name no code itself.</summary>
         public const string FilesFound = "Files closest to this request";
 
+        public const string SourceEvidenceFound = "Source evidence from this repository";
+
         /// <summary>Finds the code a request names; what it returns goes just before the request (see RequestLocator). Null: nothing.</summary>
         public Func<string, CancellationToken, Task<string?>>? Locate { get; set; }
 
@@ -211,7 +214,7 @@ namespace NexaCoder.Core.Agent
         /// <summary>What the user wrote, when it is a request that may change something; null for the later rounds of a goal and /init.</summary>
         string? ChangeRequest(string input)
         {
-            if (Session.Mode != AgentMode.Build || input == ProjectInstructions.InitRequest) return null;
+            if (_readOnlyQuestion || Session.Mode != AgentMode.Build || input == ProjectInstructions.InitRequest) return null;
             int goal = input.IndexOf("[goal]", StringComparison.Ordinal);
             return goal == 0 ? null : goal < 0 ? input : input.Substring(0, goal);
         }
@@ -304,6 +307,7 @@ namespace NexaCoder.Core.Agent
             if (!_sameWork) BackToMainModel();
             _sameWork = false;
             AppendPendingNotes();
+            _readOnlyQuestion = RuleClassifier.IsReadOnlyQuestion(input);
 
             if (_chosenTools is { } chosen)
             {
@@ -332,7 +336,8 @@ namespace NexaCoder.Core.Agent
                 located = Locate is null ? null : await Locate(input, cancellationToken);
 
                 // A comparison can be answered from itself, and an attached file has been seen.
-                mustLook = located is not null && (located.Contains(NamesFound) || located.Contains(FilesFound)) && compared == Stats[AgentStats.RequestCompared] && attachments is null;
+                mustLook = located is not null && (located.Contains(NamesFound) || located.Contains(FilesFound)) && compared == Stats[AgentStats.RequestCompared] && attachments is null
+                    && !(_readOnlyQuestion && located.Contains(SourceEvidenceFound));
                 if (Pipeline is not null && images.Count == 0 && maxSteps > FixPipeline.MaxSteps && ChangeRequest(input) is { } bug && FixPipeline.Fits(bug))
                 {
                     pipeline = Pipeline.Start(bug, attachments, _llm, Config.Llm, Session, call => ExecuteToolAsync(call, observer, cancellationToken), observer);
@@ -353,7 +358,8 @@ namespace NexaCoder.Core.Agent
 
             bool made = pipeline is { Finished: true };
 
-            if (_router.HiddenNote(_route, Session.Mode) is { } hidden) Append(ChatMessage.User("[note] " + hidden, MessageKind.Note));
+            if (_readOnlyQuestion) Append(ChatMessage.User("[note] This is explicitly read-only. Answer each requested part with its source class/method and exact condition or configuration key. Preserve comparisons, independent early returns and string case/separators. Use read/search if a requested fact is missing; never edit or run code.", MessageKind.Note));
+            else if (_router.HiddenNote(_route, Session.Mode) is { } hidden) Append(ChatMessage.User("[note] " + hidden, MessageKind.Note));
             if (attachments is not null)
             {
                 var message = ChatMessage.User(attachments, MessageKind.Attachment);
@@ -452,6 +458,7 @@ namespace NexaCoder.Core.Agent
             var unknownNames = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
             bool reviewed = false;
             bool answerChecked = false;
+            bool evidenceChecked = false;
             ChatMessage? review = null;
             string reviewedAnswer = "";
             var answer = new StringBuilder();
@@ -718,6 +725,24 @@ namespace NexaCoder.Core.Agent
                     catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                     {
                         return new AgentRunResult(text, step, AgentStopReason.Cancelled);
+                    }
+
+                    if (failure is null && _readOnlyQuestion && !empty && !cutOff && MissingSourceFacts(input, located, text) is { } missingFacts)
+                    {
+                        if (!evidenceChecked && step < maxSteps)
+                        {
+                            evidenceChecked = true;
+                            Stats.Count(AgentStats.AnswerMissingClaim);
+                            answer.Clear();
+                            observer.OnNotice("The answer omitted a requested literal source fact; asking for a source-grounded correction once.");
+                            Append(ChatMessage.User("[note] Your previous answer omitted these required source facts. Rewrite the complete answer and quote the exact guard expression, source method, return value and/or exact key as applicable. Do not combine independent guards:\n" + missingFacts, MessageKind.Note));
+                            continue;
+                        }
+                        // Do not describe the task as verified when the required source facts were still omitted.
+                        var unverified = "The answer could not be verified against the requested source facts. The following source facts were not reflected accurately:\n" + missingFacts;
+                        observer.OnNotice(unverified);
+                        Append(ChatMessage.Assistant(unverified));
+                        return new AgentRunResult(unverified, step, AgentStopReason.Error);
                     }
 
                     if (problem is not null)
@@ -1381,10 +1406,21 @@ namespace NexaCoder.Core.Agent
                 var messages = new List<ChatMessage>(Session.History.Count + 1) { ChatMessage.System(system) };
                 messages.AddRange(Session.History);
                 RepeatTodos(messages);
-                int estimated = fixedTokens + TokenEstimator.Estimate(Session.History);
+                int estimated = fixedTokens + TokenEstimator.Estimate(messages.Skip(1));
+                // Use the actual outgoing messages (including repeated todos) and the learned conservative estimate.
+                // Never send a configured output allowance that exceeds the remaining declared context.
+                int? allowedOutput = maxTokens;
+                if (ModelProfile.For(Config) == ModelProfile.Small && Config.Llm.ContextWindow > 0)
+                {
+                    long used = (long)Math.Ceiling(estimated * Math.Max(1.0, ContextPruner.Scale(Session))) + 64;
+                    long room = (long)Config.Llm.ContextWindow - used;
+                    if (room < 1) throw new LlmException("The estimated prompt exceeds the configured context window; shorten the request or context.", 400);
+                    int requested = maxTokens ?? Config.Llm.MaxOutputTokens;
+                    allowedOutput = (int)Math.Min(room, requested > 0 ? requested : room);
+                }
                 try
                 {
-                    var response = await _llm.CompleteAsync(new ChatRequest { Messages = messages, Tools = tools, KnownToolNames = _tools.KnownNames, MaxTokens = maxTokens, RequireTool = requireTool, RequiredToolName = requiredToolName, ThinkLess = thinkLess, Varied = varied }, observer, cancellationToken);
+                    var response = await _llm.CompleteAsync(new ChatRequest { Messages = messages, Tools = tools, KnownToolNames = _tools.KnownNames, MaxTokens = allowedOutput, RequireTool = requireTool, RequiredToolName = requiredToolName, ThinkLess = thinkLess, Varied = varied }, observer, cancellationToken);
                     if (response.Usage is { PromptTokens: > 0 } usage)
                     {
                         Session.AddUsage(usage);
@@ -1428,6 +1464,9 @@ namespace NexaCoder.Core.Agent
                     (meant is null ? "" : $"Did you mean {meant.Name}? Its parameters: {meant.Parameters.ToJsonString()} ") + $"Available tools: {names}.");
                 return Refuse(call, call.Name, unknown, observer);
             }
+
+            if (_readOnlyQuestion && !QuestionTool(tool))
+                return Refuse(call, tool.Name, ToolResult.Error("The user explicitly requested read-only exploration. This tool is not allowed in this turn."), observer);
 
             if (Session.Mode == AgentMode.Plan && !tool.IsReadOnly)
             {
@@ -1512,7 +1551,7 @@ namespace NexaCoder.Core.Agent
         /// </summary>
         async Task<string?> AutoCheckAsync(IAgentObserver observer, CancellationToken cancellationToken)
         {
-            if (Session.Mode != AgentMode.Build || _autoCheckOff) return null;
+            if (_readOnlyQuestion || Session.Mode != AgentMode.Build || _autoCheckOff) return null;
             var mode = (Config.Build.Verify ?? "").Trim().ToLowerInvariant();
             if (mode == "off") return null;
 
@@ -1715,6 +1754,36 @@ namespace NexaCoder.Core.Agent
             for (int j = from; j < calls.Count; j++) Append(ChatMessage.Tool(calls[j].Id, calls[j].Name, "ERROR: " + message));
         }
 
+        // Only validate facts generated in our bounded source-fact section, never arbitrary comments or tool text.
+        static string? MissingSourceFacts(string request, string? evidence, string answer)
+        {
+            const string header = "\nLiteral source facts (not runtime values; preserve exact operators and names):";
+            if (evidence is null || !evidence.StartsWith(SourceEvidenceFound, StringComparison.Ordinal) || evidence.IndexOf(header, StringComparison.Ordinal) is var at && at < 0) return null;
+            var facts = evidence.Substring(at + header.Length).Split('\n');
+            var missing = new List<string>();
+            bool asksGuard = Regex.IsMatch(request, @"\b(?:when|condition|zero|limit|threshold)\b|언제|조건|경우|한도|임계", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            bool asksKey = Regex.IsMatch(request, @"\b(?:environment|env)\b|환경\s*변수", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            if (asksGuard)
+            {
+                var guard = facts.Select(line => (Line: line, Match: Regex.Match(line, @"^- (?<symbol>[\w.]+) \([^\r\n]*?\): if \((?<condition>.*)\) returns (?<value>[^;]+);", RegexOptions.CultureInvariant))).FirstOrDefault(x => x.Match.Success);
+                if (guard.Match is { Success: true } m)
+                {
+                    var symbol = m.Groups["symbol"].Value.Split('.');
+                    string Compact(string value) => Regex.Replace(value, @"\s+", "");
+                    if (symbol.Any(part => answer.IndexOf(part, StringComparison.Ordinal) < 0) || !Compact(answer).Contains(Compact(m.Groups["condition"].Value)) ||
+                        !Regex.IsMatch(answer, @"(?<![A-Za-z0-9_])" + Regex.Escape(m.Groups["value"].Value.Trim()) + @"(?![A-Za-z0-9_])")) missing.Add(guard.Line);
+                }
+            }
+            if (asksKey)
+            {
+                var key = facts.Select(line => (Line: line, Match: Regex.Match(line, @"^- Literal transform at .*: (?<key>[A-Za-z_][A-Za-z0-9_.-]*) \(key name only\)\.$", RegexOptions.CultureInvariant))).FirstOrDefault(x => x.Match.Success);
+                if (key.Match is { Success: true } m && !Regex.IsMatch(answer, @"(?<![A-Za-z0-9_])" + Regex.Escape(m.Groups["key"].Value) + @"(?![A-Za-z0-9_])", RegexOptions.CultureInvariant)) missing.Add(key.Line);
+            }
+            return missing.Count == 0 ? null : string.Join("\n", missing);
+        }
+
+        static bool QuestionTool(ITool tool) => tool.IsReadOnly && tool.Name is not ("build" or "test" or "run_command");
+
         /// <summary>
         /// Reads the files and folders the request names with @ ("@src/OrderService.cs", "@OrderService.cs",
         /// "@src/A.cs:10-40") with the read tool: the same permissions, limits and format as when the model reads them,
@@ -1725,6 +1794,7 @@ namespace NexaCoder.Core.Agent
         IReadOnlyList<ToolDefinition> OfferedTools()
         {
             var tools = _router.Definitions(_route, Session.Mode);
+            if (_readOnlyQuestion) tools = tools.Where(t => _tools.Find(t.Name) is { } tool && QuestionTool(tool)).ToList();
             if (_prompt.Code?.IsMissing(Config) == true) tools = tools.Where(t => !CodeInReach.IsForCode(t.Name, Config)).ToList();
             return ShortTools.Fit(tools, Config);
         }

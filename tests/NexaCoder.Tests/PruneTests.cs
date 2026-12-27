@@ -36,6 +36,44 @@ namespace NexaCoder.Tests
         static int Tokens(AgentSession session) => TokenEstimator.Estimate(session.History);
 
         [Fact]
+        public void History_budget_never_invents_room_outside_the_context_window()
+        {
+            var config = new NexaConfig();
+            config.Llm.ContextWindow = 4096;
+            config.Llm.MaxOutputTokens = 2048;
+            Assert.Equal(548, ContextPruner.Budget(config, 1500));
+            Assert.Equal(0, ContextPruner.Budget(config, 3000));
+        }
+
+        [Fact]
+        public void Reasoning_tokens_are_counted_conservatively()
+        {
+            var message = ChatMessage.Assistant("OK");
+            var before = TokenEstimator.Estimate(message);
+            message.Reasoning = new string('a', 4000);
+            Assert.True(TokenEstimator.Estimate(message) >= before + 1000);
+        }
+
+        [Fact]
+        public async Task Small_model_caps_the_actual_output_request_to_remaining_context()
+        {
+            using var repo = new TempRepo();
+            var config = new NexaConfig();
+            config.Agent.Profile = "small";
+            config.Llm.ContextWindow = 4096;
+            config.Llm.MaxOutputTokens = 4096;
+            config.Build.Verify = "off";
+            var context = repo.Context(config: config);
+            var llm = new ScriptedLlm().ThenAnswer("OK");
+            var agent = new CodingAgent(llm, new NexaCoder.Core.Tools.ToolRegistry(), context, new SystemPromptBuilder(repo.Root, config, ""));
+            await agent.RunAsync("Explain the repository briefly.", NullAgentObserver.Instance, System.Threading.CancellationToken.None);
+            var sent = Assert.Single(llm.Requests);
+            Assert.NotNull(sent.MaxTokens);
+            Assert.InRange(sent.MaxTokens!.Value, 1, 4095);
+            Assert.True(TokenEstimator.Estimate(sent.Messages) + TokenEstimator.Estimate(sent.Tools) + sent.MaxTokens.Value <= 4096);
+        }
+
+        [Fact]
         public void In_a_small_window_two_files_stay_together()
         {
             var config = new NexaConfig();

@@ -280,7 +280,7 @@ namespace NexaCoder.Core.Agent
 
         public static int Estimate(ChatMessage m)
         {
-            int n = 4 + Estimate(m.RawContent ?? m.Content);
+            int n = 4 + Estimate(m.RawContent ?? m.Content) + Estimate(m.Reasoning);
             if (m.ToolCalls is not null)
             {
                 foreach (var c in m.ToolCalls) n += 8 + Estimate(c.Name) + Estimate(c.Arguments);
