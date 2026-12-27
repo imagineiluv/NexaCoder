@@ -34,6 +34,10 @@ namespace NexaCoder.Tests
         [InlineData("재고 검사를 추가하세요", true)]
         [InlineData("null 검사 추가 부탁드려요", true)]
         [InlineData("Fix the bug in Shelf.", true)]
+        [InlineData("Improve the UI", true)]
+        [InlineData("Redesign the dashboard", true)]
+        [InlineData("Improve the architecture", true)]
+        [InlineData("Explain how to redesign the dashboard", false)]
         [InlineData("Find the cause and fix it", true)]
         [InlineData("The total is wrong. Can you fix that?", true)]
         [InlineData("Shelf의 버그 원인만 찾아줘. 고치지는 마.", false)]
@@ -80,6 +84,10 @@ namespace NexaCoder.Tests
         [InlineData("CS0246 오류가 나요", "change", ChangeGroups)]
         [InlineData("https://example.com/a 읽고 요약해 줘", "research", "core knowledge web")]
         [InlineData("주문 화면이 느려요", "change", ChangeGroups)]
+        [InlineData("Improve the UI", "change", ChangeGroups)]
+        [InlineData("Redesign the dashboard", "change", ChangeGroups)]
+        [InlineData("Improve the architecture", "change", ChangeGroups)]
+        [InlineData("Explain how to redesign the dashboard", "ask", AskGroups)]
         public void A_request_gets_the_groups_its_words_ask_for(string request, string kind, string groups)
         {
             var route = RuleClassifier.Classify(request);

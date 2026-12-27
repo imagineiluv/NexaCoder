@@ -10,7 +10,7 @@
 콘솔(`nexacoder`)과 창(`nexacoder-desktop`)으로 쓸 수 있고, 둘은 설정과 세션을 함께 씁니다. 인터넷이 없는 PC에서도 빌드하고 실행할 수 있게 만들었습니다. [OpenCode](https://github.com/sst/opencode)의 구조를 참고했습니다.
 
 > [!IMPORTANT]
-> LLM 모델과 서버는 들어 있지 않으므로 따로 준비해야 합니다. 처음 실행할 때 만들어지는 `nexacoder.json`은 수정과 명령을 묻지 않고 실행합니다. 하나씩 확인하려면 `"autoApprove": false`로 바꾸세요.
+> LLM 모델과 서버는 들어 있지 않으므로 따로 준비해야 합니다. 처음 실행할 때 만들어지는 `nexacoder.json`은 `"autoApprove": false`로 시작합니다. 수정·빌드·테스트와 명령은 승인 정책에 따르며, 신뢰하는 저장소에서만 자동 승인을 선택하세요.
 
 [사용 예](#사용-예) · [시작하기](#시작하기) · [구조](#구조) · [지금 되는 것](#지금-되는-것) · [사용 설명서](#사용-설명서)
 
@@ -186,7 +186,7 @@ PATH는 새로 연 PowerShell 창부터 적용됩니다.
     "model": "qwen3-coder",              // 서버의 모델 이름. nexacoder ping이 목록을 보여줍니다
     "contextWindow": 32768               // 서버에 설정한 컨텍스트 크기와 같게
   },
-  "autoApprove": true                    // 수정과 명령을 묻지 않고 실행. 하나씩 확인받으려면 false
+  "autoApprove": false                   // 승인 정책에 따라 확인. -y도 일반 읽기/수정/빌드/테스트에만 적용
 }
 ```
 서버를 띄우는 방법은 [LLM 서버](#llm-서버)를 보세요.
@@ -235,7 +235,7 @@ nexacoder help            # 전체 도움말
 | `--config <파일>` | 설정 파일을 하나 더 읽음 |
 | `-c`, `--continue` / `-s`, `--session <id>` | 최근 세션 / 지정한 세션 이어하기 |
 | `--plan` | 계획 모드(읽기 전용)로 시작 |
-| `-y`, `--yes` | 수정과 명령을 묻지 않고 실행 (거부 규칙은 그대로) |
+| `-y`, `--yes` | 일반 읽기·수정·빌드·테스트 자동 승인 (거부·민감 작업·저장소 제한은 그대로) |
 | `--goal`, `--check <조건>` | `run`에서 조건이 모두 맞을 때까지 이어 감. 맞으면 종료 코드 0 ([목표 모드](#목표-모드-goal)) |
 | `--max-steps <n>` | 한 요청에서 모델을 부르는 최대 횟수 |
 
@@ -461,7 +461,7 @@ Visual Studio는 vswhere와 기본 설치 폴더(2017~2026)에서 찾고, 떠 �
 3. 저장소의 `nexacoder.json`(`nexacoder init`으로 생성): 저장소별 설정.
 4. `--config <파일>`, 그다음 환경 변수 `NEXACODER_BASE_URL`, `NEXACODER_MODEL`, `NEXACODER_API_KEY`, `NEXACODER_CONTEXT_WINDOW`.
 
-설정이 어디에도 없으면 처음 실행할 때 `nexacoder.exe` 옆에 `nexacoder.json`을 만들어 줍니다. `baseUrl`과 `model`만 고치면 됩니다(서버가 키를 요구하면 `apiKey`도). 이 파일은 모두 허용(`"autoApprove": true`)으로 만들어지므로 수정과 명령을 묻지 않고 실행합니다. 하나씩 확인받으려면 `false`로 바꾸세요. 폴더에 쓸 권한이 없으면 만들지 않고 위치만 알려줍니다. 실제로 읽은 파일은 `nexacoder ping`과 대화 모드 시작 화면의 `Config:` 줄에 나옵니다. 전체 옵션과 기본값은 `nexacoder.example.json`에 있습니다.
+설정이 어디에도 없으면 처음 실행할 때 `nexacoder.exe` 옆에 `nexacoder.json`을 만들어 줍니다. `baseUrl`과 `model`만 고치면 됩니다(서버가 키를 요구하면 `apiKey`도). 이 파일은 `"autoApprove": false`로 만들어집니다. 신뢰하는 저장소에서 일반 읽기·수정·빌드·테스트를 자동 승인하려면 직접 `true`를 선택할 수 있습니다. 명령·MCP·웹·외부 폴더와 민감 파일은 별도 권한이 필요합니다. 폴더에 쓸 권한이 없으면 만들지 않고 위치만 알려줍니다. 실제로 읽은 파일은 `nexacoder ping`과 대화 모드 시작 화면의 `Config:` 줄에 나옵니다. 전체 옵션과 기본값은 `nexacoder.example.json`에 있습니다.
 
 **API 키**: 서버를 `--api-key`로 띄웠거나(vLLM, SGLang, llama-server) 게이트웨이를 거친다면 키가 필요합니다. `nexacoder.exe` 옆의 `nexacoder.json`(데스크톱 앱의 `/settings`가 여는 파일)이나 `~/.nexacoder/config.json`의 `llm`에 넣습니다.
 ```json
@@ -593,7 +593,7 @@ vLLM에서 gpt-oss를 쓸 때 나는 오류는 [문제 해결](#문제-해결)�
 - 끄려면 설정에 `"agent": { "memory": false }`를 넣습니다. 도구가 없어지고 파일도 읽지 않습니다. `nexacoder eval`은 과제마다 같은 조건에서 시작하도록 늘 끕니다.
 
 ### 작업 레시피
-흔한 작업의 절차를 4줄 안팎으로 요청 바로 앞에 붙입니다. 내장 레시피(`bug`, `feature`, `rename`, `refactor`, `tests`, `build`)는 작은 모델 프로필에서 켜지고, `agent.recipes`를 `"on"`이나 `"off"`로 바꿀 수 있습니다. 저장소의 레시피는 `"off"`가 아니면 모델과 상관없이 쓰입니다.
+흔한 작업의 절차를 4줄 안팎으로 요청 바로 앞에 붙입니다. 내장 레시피(`bug`, `feature`, `rename`, `refactor`, `tests`, `build`, `architecture`, `ui`)는 작은 모델 프로필에서 켜지고, `agent.recipes`를 `"on"`이나 `"off"`로 바꿀 수 있습니다. 저장소의 레시피는 `"off"`가 아니면 모델과 상관없이 쓰입니다. UI 디자인과 아키텍처 개선처럼 작업이 명확할 때만 해당 레시피를 고릅니다. 버그 수정은 넓은 디자인 변경보다 우선하며, 설명만 요청한 경우에는 수정 레시피를 적용하지 않습니다.
 
 `AGENTS.md`에 적기: 괄호 안의 낱말이 요청에 있으면 그 레시피가 붙습니다. 이름이 내장 레시피와 같으면 내장 것을 대신합니다.
 ```markdown
@@ -640,7 +640,7 @@ vLLM에서 gpt-oss를 쓸 때 나는 오류는 [문제 해결](#문제-해결)�
   }
   ```
 - `files`는 저장소 루트 기준 glob입니다. `/`가 없으면 어느 폴더에서든 파일 이름과 맞춥니다(`*.workflow`). 맞는 파일이 그 검사가 마지막으로 돈 뒤에 바뀌었을 때만 실행합니다. 빌드와 같이 실패하면 한 번에 돌려줍니다.
-- 명령은 cmd.exe로 저장소 루트에서 실행합니다. 제한 시간은 `timeoutSeconds`(기본 `build.commandTimeoutSeconds`)입니다. `build.buildCommand`처럼 `build` 권한으로 실행합니다(기본 허용).
+- 명령은 cmd.exe로 저장소 루트에서 실행합니다. 제한 시간은 `timeoutSeconds`(기본 `build.commandTimeoutSeconds`)입니다. `build.buildCommand`처럼 `build` 권한으로 실행합니다(기본 확인).
 - 프로그램을 찾지 못하거나 권한 규칙이 막으면 한 번 알리고 그 세션에서는 그 검사를 끕니다. 프로그램은 전체 경로나 `.\tools\...`처럼 루트 기준 경로로 적는 것이 확실합니다.
 - 에이전트에게도 어떤 파일을 고치면 어떤 명령이 도는지 알려 줍니다. `build.verify`가 `"off"`면 이 검사도 꺼집니다.
 - NexaEmulator 워크플로우라면 `--check --strict`(형식·포트·연결 오류, MAP에 없는 태그)를 두고, 기대 시험까지 보려면 `NexaEmulator.Console.exe emulator.yaml --expect emulator.expect.yaml --free-ports`를 두 번째 검사로 둡니다(`timeoutSeconds`는 기대 파일의 timeout보다 길게). `--free-ports`(NexaEmulator 0.3.2부터)는 빈 포트에 따로 띄우므로, 같은 설정을 화면이나 서비스로 띄워 둔 채로도 돕니다. 없으면 그때 종료 코드 6으로 실패합니다. 설비 폴더에서 `NexaEmulator.Console.exe emulator.yaml --init-agent`를 부르면 이 검사들(기대 시험 검사는 0.3.3부터)과 MCP 서버를 적은 `nexacoder.json`, 그리고 `AGENTS.md`를 만들어 줍니다.
@@ -648,18 +648,18 @@ vLLM에서 gpt-oss를 쓸 때 나는 오류는 [문제 해결](#문제-해결)�
 **프로그램 실행**: "만들고 실행해줘"라고 하면 에이전트가 빌드한 뒤 `run_command`로 실행하고 출력을 보여줍니다. NexaCoder는 이 PC에 무엇으로 빌드할 수 있는지(.NET SDK, Visual Studio의 MSBuild)를 모델에게 알려줍니다. .NET SDK 없이 Visual Studio만 있으면 `dotnet new`/`dotnet run` 대신 옛 형식 csproj(.NET Framework)를 만들어 MSBuild로 빌드하고 `bin\*.exe`를 실행하게 합니다. 입력을 받는 프로그램은 입력 파일로 실행하고(`app.exe < input.txt`), 창을 띄우는 프로그램은 실행하지 않고 이유를 알려줍니다.
 
 ## 권한
-- 기본값: 읽기, `build`, `test`는 허용하고, 수정(`edit`), 명령(`command`), MCP 도구(`mcp`), 웹 조회(`web`, [웹 조회](#웹-조회-선택)), 저장소 밖 폴더(`external_directory`)는 매번 묻습니다. 처음 실행할 때 만들어지는 `nexacoder.json`은 이것을 모두 허용(`"autoApprove": true`)으로 바꿔 둡니다.
+- 기본값: 일반 읽기는 허용하고, 수정(`edit`), 빌드(`build`), 테스트(`test`), 명령(`command`), MCP 도구(`mcp`), 웹 조회(`web`, [웹 조회](#웹-조회-선택)), 저장소 밖 폴더(`external_directory`)는 확인합니다. 처음 실행할 때 `autoApprove`는 `false`입니다.
 - 기본값은 `defaultPermissions`로 바꿉니다. 값은 `allow`(묻지 않음), `ask`(매번 확인), `deny`(차단)입니다. 예를 들어 수정은 묻지 않고 명령만 확인받으려면:
   ```json
   "defaultPermissions": { "edit": "allow", "command": "ask" }
   ```
 - 대화 중에는 `/permissions`가 현재 기본값과 규칙을 보여줍니다. `/permissions edit allow`처럼 바꿀 수 있고, `/permissions auto on`은 `-y`와 같습니다. 이렇게 바꾼 값은 종료하면 사라지니, 계속 쓰려면 설정 파일에 넣으세요.
-- 기본값을 바꿔도 `.env`와 키 파일 읽기는 묻고, `.git` 수정은 차단합니다.
-- 저장소의 `nexacoder.json`은 함께 받은 파일이라 권한을 좁힐 수만 있습니다. `autoApprove`, `defaultPermissions`의 `allow`, MCP 서버 시작을 허용하는 규칙은 무시하고 경고를 보여줍니다. 권한을 넓히는 설정은 `nexacoder.exe` 옆의 `nexacoder.json`이나 `~/.nexacoder/config.json`에 두세요. API 키(`llm.apiKey`)도 저장소 파일에서는 무시합니다([API 키](#설정-파일)).
+- 사용자 기본값 또는 일치하는 규칙에 `deny`가 있으면 이후 `allow`보다 우선합니다. `.env`와 키 파일 읽기·수정은 매번 별도 확인하며 `.git` 수정은 차단합니다.
+- 저장소의 `nexacoder.json`은 함께 받은 파일이라 권한을 좁힐 수만 있습니다. `autoApprove`, `defaultPermissions`의 `allow`와 저장소의 모든 허용 규칙은 무시하고 경고를 보여줍니다. 저장소의 `ask`는 사용자 자동 승인·기존 허용보다 우선해 매번 확인하며 `deny`는 차단합니다. 권한을 넓히는 설정은 `nexacoder.exe` 옆의 `nexacoder.json`이나 `~/.nexacoder/config.json`에 두세요. API 키(`llm.apiKey`)도 저장소 파일에서는 무시합니다([API 키](#설정-파일)).
 - `run_command`는 기본으로 매번 승인을 받습니다. "always"는 그 명령줄에만 적용됩니다.
 - 규칙으로 허용할 수 있습니다: `{ "action": "command", "path": "git status*", "effect": "allow" }`. `*`는 아무 글자와 맞습니다.
 - `&`, `|`, `>`, `<`, `^`, `%` 등이 들어간 명령(연결, 파이프, 리디렉션, 변수)은 허용 규칙이 있어도 승인을 받습니다.
-- `-y`(`autoApprove`)는 명령도 승인 없이 실행합니다.
+- `-y`(`autoApprove`)는 일반 읽기·수정·빌드·테스트만 자동 승인합니다. 명령·MCP·웹·외부 폴더·민감 파일은 별도 승인 정책을 적용합니다. 승인된 프로세스 자체는 현재 OS 사용자 권한으로 실행됩니다. 이 정책은 OS 샌드박스가 아니며 빌드·테스트도 저장소 코드를 실행할 수 있으므로 신뢰한 저장소에서만 자동 승인하세요. 감사 기록은 메모리 내 제한된 기록이며 영구 보안 로그나 모든 세션 출력의 비밀정보 삭제를 보장하지 않습니다.
 
 ## 웹 조회 (선택)
 인터넷이 되는 PC에서 에이전트가 문서, API 레퍼런스, 오류 메시지를 찾아보게 할 수 있습니다. 기본은 꺼져 있고, 폐쇄망에서는 그대로 두면 됩니다.
@@ -764,7 +764,7 @@ MSBuildWorkspace(Roslyn의 MSBuild 연동)는 쓰지 않았습니다. 별도 빌
 - MCP 도구 호출은 인자를 보여주고 승인을 받습니다. `[a]lways`는 그 도구 하나에만 적용됩니다. 규칙으로 허용할 수도 있습니다: `{ "action": "mcp", "path": "docs/*", "effect": "allow" }`. 경로는 `서버/도구`이고, 모든 서버는 `**`입니다.
 - 저장소의 `nexacoder.json`에 정의된 서버는 시작하기 전에 확인을 받습니다. 저장소를 받아서 열기만 해도 그 안에 적힌 프로그램이 실행되는 것을 막기 위해서입니다. `[a]lways`로 답하면 `~/.nexacoder/trusted-mcp.json`에 기억하고, 정의(명령, 인자, 환경 변수, URL)가 바뀌면 다시 묻습니다. `nexacoder.exe` 폴더의 `nexacoder.json`, `~/.nexacoder/config.json`, `--config`로 정의한 서버는 묻지 않습니다.
 - 계획 모드(`/plan`, `--plan`)에서는 서버가 읽기 전용(`readOnlyHint`)으로 표시한 도구만 씁니다.
-- `-y`(`autoApprove`)는 MCP 호출과 저장소 서버 시작도 묻지 않습니다. 거부(deny) 규칙은 그대로 적용됩니다.
+- `-y`(`autoApprove`)는 MCP 호출이나 저장소 서버 시작을 자동 승인하지 않습니다. 사용자의 명시적 허용 또는 서버 정의 확인이 필요하며 저장소의 제한과 거부 규칙은 그대로 적용됩니다.
 
 **제한**:
 - 도구만 지원합니다. 리소스, 프롬프트, 샘플링, elicitation은 지원하지 않습니다.
@@ -879,7 +879,7 @@ nexacoder eval --compare a.json b.json   # 보고서 두 개 비교 (작업별 �
 1. 사전 점검: 서버에 짧은 요청을 보내고, 예제 솔루션(`evals/repos/shop`)을 한 번 빌드하고 테스트합니다. 다음이 준비되지 않았으면 이유를 보여주고 멈춥니다.
    - MSBuild와 vstest.console.exe (Visual Studio 2019 이상, 또는 테스트 도구를 포함한 Build Tools)
    - NuGet 패키지 xunit 2.4.2, xunit.runner.visualstudio 2.4.5, Microsoft.NET.Test.Sdk 16.11.0. NexaCoder 자체 테스트와 같은 패키지라서, NexaCoder를 빌드한 미러면 됩니다.
-2. 작업마다 예제 솔루션을 `%TEMP%\nexacoder-eval`에 복사하고, 편집과 명령을 자동 승인한 채 에이전트를 실행합니다. 제한 시간은 기본 15분입니다.
+2. 작업마다 예제 솔루션을 `%TEMP%\nexacoder-eval`에 복사합니다. 일반 편집·빌드·테스트를 자동 승인하는 합성 과제용 실행이며, 별도 명령이 필요한 경우에는 사용자 명령 승인 정책에 따릅니다. 제한 시간은 기본 15분입니다.
 3. 채점은 이 순서로 합니다. 바꾼 파일, 텍스트 검사, 빌드, 테스트(모델이 보지 못한 숨은 테스트를 넣고 실행), 뮤턴트.
 4. 작업별 결과표, 점수(작업별 통과율의 평균), 분야별 점수를 보여주고 `evals/results/<날짜>.json`에 보고서를 저장합니다. 보고서에는 단계 수, 시간, 토큰, 도구 호출과 오류 수, 자동 빌드 실패 수, 실패 유형별 횟수(`counters`), 바꾼 파일이 들어갑니다. 실패한 작업은 작업 폴더를 남깁니다.
 5. 도중에 서버가 요청을 더 받지 않으면(HTTP 401, 402, 403: 크레딧이 떨어졌거나 권한이 없음) 거기서 멈춥니다. 끊긴 실행은 실패로 세지 않고 빼며, 그 전에 끝난 실행만으로 보고서를 만듭니다. 보고서의 `stopped`에 이유가, `missingRuns`에 빠진 실행 수가 남습니다. 종료 코드는 3입니다(모두 통과하면 0, 실패가 있으면 1, 시작하지 못하면 2).
@@ -1036,7 +1036,7 @@ powershell -ExecutionPolicy Bypass -File evals\compare-options.ps1 -Options rout
 
 **있는 클래스를 못 찾습니다(프로젝트 두 개를 비교할 때 등)**
 - 검색은 연 폴더 안에서만 합니다. 두 프로젝트를 비교하려면 둘을 모두 품은 상위 폴더를 여는 것이 가장 좋습니다.
-- 한 프로젝트만 열었다면 요청에 다른 프로젝트의 경로나 이름을 적으세요(예: `C:\work\ShopB의 OrderValidator와 비교해줘`, `ShopB와 비교해줘`). NexaCoder가 그 폴더를 찾아 모델에게 알려 주고, 연 폴더에서 못 찾은 이름은 검색 도구가 그 폴더에서도 찾습니다. 이름만으로 찾는 것은 연 폴더의 옆이나 한 단계 위에 있는, 솔루션이나 프로젝트가 든 폴더입니다. 자동 승인을 껐다면 연 폴더 밖을 읽을 때 권한을 묻습니다(`external_directory`).
+- 한 프로젝트만 열었다면 요청에 다른 프로젝트의 경로나 이름을 적으세요(예: `C:\work\ShopB의 OrderValidator와 비교해줘`, `ShopB와 비교해줘`). NexaCoder가 그 폴더를 찾아 모델에게 알려 주고, 연 폴더에서 못 찾은 이름은 검색 도구가 그 폴더에서도 찾습니다. 이름만으로 찾는 것은 연 폴더의 옆이나 한 단계 위에 있는, 솔루션이나 프로젝트가 든 폴더입니다. 자동 승인 상태와 무관하게 외부 폴더 접근은 별도 권한 정책에 따릅니다(`external_directory`).
 - 다른 프로젝트를 계속 함께 볼 것이면 `/add-dir D:\old\ShopB`로 여세요(시작할 때는 `--add-dir`). 멀리 떨어진 폴더도 되고, 요청마다 경로를 적지 않아도 됩니다.
 - 두 프로젝트를 비교하는 요청이면 NexaCoder가 먼저 코드를 대조합니다. 한쪽에만 있는 클래스, 양쪽에 있지만 다른 멤버, 다른 설정 파일의 목록을 모델에게 주므로, 모델이 검색으로 짐작하지 않습니다(네임스페이스, 주석, 줄바꿈의 차이는 세지 않음). 모델은 `compare_projects` 도구로 한 클래스나 하위 폴더만 다시 비교할 수도 있습니다. 상위 폴더를 열고 "두 프로젝트를 비교해줘"라고만 해도 프로젝트 폴더가 둘이면 됩니다.
 - 답변이 "ShopB에는 OrderValidator가 없습니다"처럼 어떤 클래스나 파일이 없다고 하면, 끝내기 전에 NexaCoder가 직접 찾아봅니다(`agent.checkMissing`). 문장, 비교표의 "없음" 칸, "ShopA에만 있는 클래스" 목록을 봅니다. 실제로 있으면 위치를 화면에 알리고 모델에게 한 번 다시 답하게 합니다.

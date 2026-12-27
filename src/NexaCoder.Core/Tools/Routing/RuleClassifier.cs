@@ -38,6 +38,9 @@ namespace NexaCoder.Core.Tools.Routing
             @"|(?:고치|바꾸|지우|옮기|(?:수정|추가|구현|변경|삭제|제거|적용|개선|해결|교체|반영)하)(?:세요|십시오|시오|도록)|(?:수정|추가|구현|변경|삭제|제거|적용|개선|해결|교체|반영)\s*(?:부탁|바랍|바람|요청)" +
             @"|(?:^|[.!?:\n]\s*|\bplease\s+|\b(?:can|could|would|will)\s+you\s+|\b(?:and|then)\s+(?=fix))(?:fix|add|implement|change|update|remove|delete|refactor|rename|move|replace)\b", Options);
 
+        // Narrow imperative design requests; do not turn explanations about design into edit requests.
+        static readonly Regex DesignInstruction = new(@"^\s*(?:please\s+|(?:can|could|would|will)\s+you\s+)?(?:improve|redesign|restructure|revamp)\b.{0,60}\b(?:ui|ux|dashboard|screen|user interface|architecture|module boundaries)\b", Options);
+
         // "돌려" alone is mostly "돌려줍니다" (returns).
         static readonly Regex Runs = new(
             @"실행|커밋|명령|돌려\s*(?:봐|보)|(?:테스트|프로그램|스크립트|앱|빌드)[을를]?\s*돌려|\bgit\b|\b(?:run|execute|commit|launch)\b", Options);
@@ -72,7 +75,11 @@ namespace NexaCoder.Core.Tools.Routing
         /// Whether a request says in so many words to change code. <see cref="Classify"/> takes a request for a change when in
         /// doubt, which is right for offering tools; this is for what may push the model to change something.
         /// </summary>
-        public static bool TellsToChange(string request) => Instruction.IsMatch(WithoutNegated(request));
+        public static bool TellsToChange(string request)
+        {
+            var text = WithoutNegated(request);
+            return Instruction.IsMatch(text) || (text.Length == request.Length && DesignInstruction.IsMatch(text));
+        }
 
         /// <summary>The request without what it says not to do.</summary>
         public static string WithoutNegated(string request) => Negated.Replace(request, " ");
@@ -84,7 +91,7 @@ namespace NexaCoder.Core.Tools.Routing
 
 
             // "버그 원인만 찾아 줘. 고치지는 마": the bug is the topic, and what to do with it is said.
-            bool edit = Edits.IsMatch(negated ? Bugs.Replace(text, " ") : text) || Instruction.IsMatch(text), run = Runs.IsMatch(text), build = Builds.IsMatch(text);
+            bool edit = Edits.IsMatch(negated ? Bugs.Replace(text, " ") : text) || Instruction.IsMatch(text) || (!negated && DesignInstruction.IsMatch(text)), run = Runs.IsMatch(text), build = Builds.IsMatch(text);
             bool web = Webs.IsMatch(text), notes = Notes.IsMatch(text), question = Questions.IsMatch(text);
             bool found = edit || run || build || web || notes || question || negated;
 
