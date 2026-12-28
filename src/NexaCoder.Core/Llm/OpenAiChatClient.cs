@@ -23,10 +23,10 @@ namespace NexaCoder.Core.Llm
         readonly HttpClient _http;
         readonly LlmOptions _options;
 
-        public OpenAiChatClient(LlmOptions options, HttpMessageHandler? handler = null)
+        public OpenAiChatClient(LlmOptions options, HttpMessageHandler? handler = null, bool forbidRedirects = false)
         {
             _options = options;
-            _http = new HttpClient(handler ?? CreateHandler(options), disposeHandler: true)
+            _http = new HttpClient(handler ?? CreateHandler(options, forbidRedirects), disposeHandler: true)
             {
                 // Generation can take minutes; idle time is limited per read instead (IdleTimeoutSeconds).
                 Timeout = Timeout.InfiniteTimeSpan,
@@ -616,9 +616,9 @@ namespace NexaCoder.Core.Llm
             if (!string.IsNullOrEmpty(_options.ApiKey)) req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _options.ApiKey);
         }
 
-        static HttpMessageHandler CreateHandler(LlmOptions options)
+        static HttpMessageHandler CreateHandler(LlmOptions options, bool forbidRedirects)
         {
-            var handler = new HttpClientHandler();
+            var handler = new HttpClientHandler { AllowAutoRedirect = !forbidRedirects };
             var proxy = options.Proxy?.Trim();
             if (proxy is null || proxy.Length == 0 || proxy.Equals("none", StringComparison.OrdinalIgnoreCase))
             {

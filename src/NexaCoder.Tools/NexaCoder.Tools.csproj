@@ -80,6 +80,7 @@
     <Compile Include="Editing\SymbolCode.cs" />
     <Compile Include="Editing\FileWriter.cs" />
     <Compile Include="Excel\Workbook.cs" />
+    <Compile Include="Excel\WorkbookDrawing.cs" />
     <Compile Include="Excel\WorkbookText.cs" />
     <Compile Include="Hosting\AppHost.cs" />
     <Compile Include="MemoryTool.cs" />

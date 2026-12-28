@@ -44,7 +44,7 @@ namespace NexaCoder.Tools
 
         public string Description =>
             "Read a text file with line numbers, or list a directory. For large files use offset/limit, " +
-            "or symbol to read one C# type or member (\"Type.Member\"). An Excel workbook (.xlsx) is shown as a table.";
+            "or symbol to read one C# type or member (\"Type.Member\"). An Excel workbook (.xlsx) is shown as a table and drawing evidence; use view=diagram for drawings only.";
 
         public bool IsReadOnly => true;
 
@@ -53,7 +53,9 @@ namespace NexaCoder.Tools
             ("offset", Schema.Integer("First line to read (1-based)."), false),
             ("limit", Schema.Integer("Maximum number of lines to read."), false),
             ("symbol", Schema.String("C# type or member to read instead of a line range."), false),
-            ("sheet", Schema.String("Excel only: sheet or range, e.g. \"Sheet1\" or \"Sheet1!C5:H40\". Default: the first sheet."), false));
+            ("sheet", Schema.String("Excel only: sheet or range, e.g. \"Sheet1\" or \"Sheet1!C5:H40\". Default: the first sheet."), false),
+            ("view", Schema.String("Excel only: diagram for drawing relationships without the table."), false),
+            ("include_images", Schema.Boolean("Excel only: request vision analysis of selected sheet embedded images, subject to approval."), false));
 
         public string Summarize(ToolArgs args)
         {
@@ -82,7 +84,7 @@ namespace NexaCoder.Tools
             if (Workbook.IsWorkbook(full))
             {
                 var where = args.GetString("sheet") is { Length: > 0 } sheet ? sheet : args.GetString("symbol");
-                return WorkbookText.Read(full, display, where, args.GetInt("offset"), args.GetInt("limit"), context.Limits, cancellationToken);
+                return WorkbookText.Read(full, display, where, args.GetInt("offset"), args.GetInt("limit"), context.Limits, cancellationToken, args.GetString("view"), args.GetBool("include_images"));
             }
 
             if (ImageFile.IsImage(full)) return ToolResult.Error($"{display} is a picture, and this tool reads text. The user can attach it to a request with @{display}.");

@@ -46,6 +46,12 @@ namespace NexaCoder.Core.Files
                 bytes = memory.ToArray();
             }
 
+            return Read(bytes, display, maxSide, out size);
+        }
+
+        public static ChatImage Read(byte[] bytes, string display, int maxSide, out string size)
+        {
+            if (bytes.LongLength > MaxBytes) throw new InvalidDataException("The picture is too large.");
             try
             {
                 // The stream has to stay open as long as the picture is used.

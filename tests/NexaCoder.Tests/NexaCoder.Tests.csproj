@@ -94,6 +94,7 @@
     <Compile Include="LlmClientTests.cs" />
     <Compile Include="McpTests.cs" />
     <Compile Include="ExcelTests.cs" />
+    <Compile Include="WorkbookDrawingTests.cs" />
     <Compile Include="MentionTests.cs" />
     <Compile Include="ProjectFileTests.cs" />
     <Compile Include="PruneTests.cs" />

@@ -1133,3 +1133,9 @@ NexaCoder 자체를 고칠 때 보는 내용입니다. **.NET Framework 4.8 + C#
 
 ## 라이선스
 MIT. [LICENSE](LICENSE)를 보세요.
+
+### Excel drawing evidence and image understanding
+
+Attach an OOXML workbook using `@docs/flow.xlsx`; table data and the first visible sheet's drawing objects are shown. With the read tool, choose `sheet` and `view: "diagram"` to focus on a whole worksheet's drawing graph without the table. Explicit connector IDs and arrow decorations are reported separately; detached simple lines can be positional candidates, not verified links. Unsupported, ambiguous or truncated drawing data is noted. Group members retain their IDs but transformed group geometry is not inferred.
+
+The `include_images: true` option (also used for whole-workbook mentions) requests vision analysis of up to four bounded, internal PNG/JPEG pictures on the selected sheet. It asks for fresh consent naming the configured model endpoint before sending bytes and the current request; never follows workbook external links or HTTP redirects. The result is a schema-checked, explicitly unverified visual graph, not authoritative Excel connection metadata. If permission, vision, image decoding or model response fails, the native drawing evidence remains and the image is marked not analyzed. Picture bytes are not stored in the session history by this workbook path; visual observations, like other read output, may be stored. Workbook data should be sent only to a trusted company/local model endpoint. The workbook itself is never modified.

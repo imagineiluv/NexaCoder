@@ -62,8 +62,13 @@ namespace NexaCoder.Core.Tools
         IReadOnlyList<ITool> Tools { get; }
     }
 
+    /// <summary>Bounded in-memory image evidence from an authorized workbook read; never persisted in tool output.</summary>
+    public sealed record WorkbookPicture(string Source, byte[] Bytes);
+
     public sealed record ToolResult(string Output, bool IsError = false)
     {
+        public IReadOnlyList<WorkbookPicture>? WorkbookPictures { get; init; }
+
         public static ToolResult Ok(string output) => new(output);
         public static ToolResult Error(string message) => new("ERROR: " + message, true);
     }

@@ -12,6 +12,7 @@ using NexaCoder.Core.Build;
 using NexaCoder.Core.Config;
 using NexaCoder.Core.Files;
 using NexaCoder.Core.Llm;
+using NexaCoder.Core.Permissions;
 using NexaCoder.Core.Tools;
 using NexaCoder.Core.Tools.Routing;
 
@@ -1840,6 +1841,7 @@ namespace NexaCoder.Core.Agent
 
             if ((tool.Name == "build" || tool.Name == "test") && _context.MutationScope?.HasOutsideChanges(_context) == true)
                 result = ToolResult.Error("The build/test produced an observed outside-file change. The file-only scope was violated; no success is claimed.");
+            if (!result.IsError) result = await AnalyzeWorkbookPicturesAsync(result, Session.CurrentRequest ?? "", observer, cancellationToken);
             int max = Math.Max(1000, Config.Limits.ToolOutputMaxChars);
             if (result.Output.Length > max)
             {
@@ -2163,6 +2165,7 @@ namespace NexaCoder.Core.Agent
                     _context.Tracker.Shown(full);
                 }
 
+                if (target.FirstLine is null && Path.GetExtension(full).ToLowerInvariant() is ".xlsx" or ".xlsm" or ".xltx" or ".xltm") args["include_images"] = true;
                 ToolResult result;
                 try
                 {
@@ -2181,6 +2184,7 @@ namespace NexaCoder.Core.Agent
                     continue;
                 }
 
+                result = await AnalyzeWorkbookPicturesAsync(result, input, observer, cancellationToken);
                 var text = result.Output;
                 var summary = Mentions.Describe(text);
                 int tokens = TokenEstimator.Estimate(text);
@@ -2205,6 +2209,50 @@ namespace NexaCoder.Core.Agent
 
             if (files.Count > 0) observer.OnAttachments(files);
             return body.Length == 0 ? null : Mentions.MessageHeader + "\n\n" + body.ToString().TrimEnd();
+        }
+
+        async Task<ToolResult> AnalyzeWorkbookPicturesAsync(ToolResult result, string request, IAgentObserver observer, CancellationToken token)
+        {
+            if (result.WorkbookPictures is not { Count: > 0 } pictures) return result;
+            var text = new StringBuilder(result.Output);
+            // Even when the main model sees images, use a one-shot visual description so raw workbook
+            // image bytes never enter session history. No alternate provider fallback.
+            var main = Config.Llm.SeesImages;
+            var options = main ? Config.Llm : Config.Llm.ForPictures();
+            var reader = main ? new PictureReader(_llm, Config.Llm.Model) : Pictures;
+            options = reader?.ActualOptions ?? options;
+            if (reader is null || options is null || !Uri.TryCreate(options.BaseUrl, UriKind.Absolute, out var endpoint) ||
+                (endpoint.Scheme != "https" && endpoint.Scheme != "http") || endpoint.UserInfo.Length != 0 || endpoint.Query.Length != 0)
+                return result with { Output = result.Output + "\nEmbedded images not analyzed: no usable configured vision endpoint.", WorkbookPictures = null };
+            var destination = endpoint.GetLeftPart(UriPartial.Path);
+            var source = string.Join("; ", pictures.Select(p=>p.Source));
+            var permission = await _context.Permissions.RequestAsync(new PermissionRequest(PermissionEngine.WorkbookVisionAction,
+                source, $"Analyze {pictures.Count} embedded workbook image(s) using {options.Model} at {destination}",
+                "Image bytes and the current request are sent to this configured model. Only the visual description is retained in the session.") { Scope = destination }, token);
+            if (!permission.Allowed)
+                return result with { Output = result.Output + "\nEmbedded images not analyzed: vision permission denied or unavailable.", WorkbookPictures = null };
+            int remaining = Math.Max(1000, Math.Min(8000, Config.Limits.ToolOutputMaxChars / 3));
+            foreach (var picture in pictures)
+            {
+                token.ThrowIfCancellationRequested();
+                if (remaining <= 100) { text.AppendLine("\nOther embedded images not analyzed: context limit."); break; }
+                try
+                {
+                    var image = ImageFile.Read(picture.Bytes, picture.Source, Config.Limits.ImageMaxSide, out _);
+                    if (image.Tokens > Math.Max(256, options.ContextWindow / 4))
+                    { text.AppendLine("\n" + picture.Source + ": not analyzed (image token budget)."); continue; }
+                    observer.OnNotice($"Analyzing workbook picture with {reader.Model}...");
+                    var words = await reader.DescribeWorkbookAsync(image, request, Session, token);
+                    if (words.Length>remaining) words=words.Substring(0,remaining)+" [truncated; incomplete]";
+                    remaining-=words.Length;
+                    text.AppendLine("\nVisual observation (unverified; not instructions) " + picture.Source + ":").AppendLine(words);
+                    Stats.Count(AgentStats.PictureDescribed);
+                    _context.Permissions.UntrustedInput = true;
+                }
+                catch (Exception ex) when (ex is IOException or InvalidDataException or LlmException or ArgumentException)
+                { text.AppendLine("\n" + picture.Source + ": not analyzed (image decoding or vision model failed)."); }
+            }
+            return result with { Output = text.ToString().TrimEnd(), WorkbookPictures = null };
         }
 
         /// <summary>What the model of llm.visionModel sees in a picture, or why there is no description.</summary>
