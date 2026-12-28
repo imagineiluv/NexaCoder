@@ -551,6 +551,32 @@ namespace NexaCoder.Tests
             model.Dispose();
         }
 
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task An_excel_file_can_be_attached_from_the_home_screen(bool drop)
+        {
+            using var settings = new TempRepo();
+            using var files = new TempRepo();
+            using var server = new LocalServer("Done.");
+            settings.Write("file-requests/nexacoder.json", "{ \"llm\": { \"baseUrl\": \"" + server.Url + "\", \"model\": \"m\" }, \"autoApprove\": false }");
+            var book = ExcelTests.Book(files, "주문 내역.xlsx", "", ("Orders",
+                "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData><row r=\"1\"><c r=\"A1\"><v>123</v></c></row></sheetData></worksheet>"));
+            using var model = new MainViewModel(a => a(), new DesktopSettings(), settings.Path_("desktop.json"));
+            Assert.True(model.AttachCommand.CanExecute(null));
+            model.Prompt = "요약해줘";
+            model.PromptCaret = model.Prompt.Length;
+            if (drop) await model.DropAsync(new[] { book });
+            else await model.AttachFilesAsync(new[] { book });
+            Assert.Equal(settings.Path_("file-requests"), model.Root);
+            Assert.StartsWith("요약해줘 ", model.Prompt);
+            Assert.Equal(PathUtil.ToSlash(book), Assert.Single(Mentions.Find(model.Prompt)).Text);
+            await model.SubmitAsync();
+            var file = Assert.Single(model.Feed.Items.OfType<UserItem>().Single().Attachments);
+            Assert.False(file.IsError, file.Detail);
+            Assert.DoesNotContain(model.Feed.Items, item => item is PermissionItem);
+        }
+
         [Fact]
         public async Task Dropped_files_go_into_the_request_and_a_folder_is_opened()
         {
@@ -562,8 +588,7 @@ namespace NexaCoder.Tests
             var note = other.Write("my notes.txt", "remember the milk\n");
             var model = new MainViewModel(a => a(), new DesktopSettings(), repo.Path_("desktop.json"));
 
-            // Nothing is open yet: there is no request to put a file in, so its folder is the project.
-            await model.DropAsync(new[] { repo.Path_("nexacoder.json") });
+            await model.DropAsync(new[] { repo.Root });
             Assert.Equal(repo.Root, model.Root);
 
             int caret = -1;

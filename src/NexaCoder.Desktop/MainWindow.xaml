@@ -476,8 +476,8 @@
                                 <Run Text="@ " /><Run Text="files" Foreground="{StaticResource TextBrush}" /><Run Text="   tab " /><Run Text="agents" Foreground="{StaticResource TextBrush}" /><Run Text="   ctrl+p " /><Run Text="commands" Foreground="{StaticResource TextBrush}" />
                             </TextBlock>
                             <Button DockPanel.Dock="Right" Style="{StaticResource Link}" Command="{Binding AttachCommand}" Focusable="False" Padding="0" Margin="16,0,0,0"
-                                    ToolTip="Attach files to the request (or drop them on the window)">
-                                <TextBlock Foreground="{StaticResource MutedBrush}"><Run Text="ctrl+u " /><Run Text="attach" Foreground="{StaticResource TextBrush}" /></TextBlock>
+                                    ToolTip="파일 첨부 (Ctrl+U) · 탐색기에서 파일을 끌어 놓거나 복사 후 붙여넣으세요.">
+                                <TextBlock Foreground="{StaticResource MutedBrush}"><Run Text="ctrl+u " /><Run Text="파일 첨부" Foreground="{StaticResource TextBrush}" /></TextBlock>
                             </Button>
                             <TextBlock DockPanel.Dock="Left" Text="{Binding AgentName}" Style="{StaticResource AgentText}" FontWeight="Bold" />
                             <!-- Fills what is left; trimmed rather than running under the keys on the right. -->

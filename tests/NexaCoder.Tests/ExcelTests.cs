@@ -30,7 +30,7 @@ namespace NexaCoder.Tests
         static string Text(string at, string text) => $"<c r=\"{at}\" t=\"inlineStr\"><is><t>{text}</t></is></c>";
 
         /// <param name="sheets">Name (with "*" when hidden) and XML of each.</param>
-        static string Book(TempRepo repo, string name, string strings, params (string Name, string Xml)[] sheets)
+        internal static string Book(TempRepo repo, string name, string strings, params (string Name, string Xml)[] sheets)
         {
             var path = repo.Path_(name);
             using var zip = ZipFile.Open(path, ZipArchiveMode.Create);

@@ -113,7 +113,7 @@ namespace NexaCoder.Desktop.ViewModels
             ToggleModeCommand = new RelayCommand(ToggleMode, () => HasFolder && !IsBusy);
             SettingsCommand = new RelayCommand(OpenSettingsFile);
             ModelCommand = new RelayCommand(() => RunSafely(ShowModelsAsync), () => HasFolder);
-            AttachCommand = new RelayCommand(PickAndAttach, () => HasFolder);
+            AttachCommand = new RelayCommand(PickAndAttach);
             EditQueueCommand = new RelayCommand(RestoreQueue, () => _queued.Count > 0);
             RefreshRecentFolders();
         }
@@ -500,24 +500,37 @@ namespace NexaCoder.Desktop.ViewModels
         }
 
         /// <summary>
-        /// What was dropped on the window: a folder is opened as the project, files go into the request with @. With no project
-        /// open yet there is no request to put a file in: then its folder is opened.
+        /// Dropping a folder opens it. Files are attached to the current draft.
         /// </summary>
         public async Task DropAsync(IReadOnlyList<string> paths)
         {
-            if (paths.Count == 1 && (Directory.Exists(paths[0]) || (!HasFolder && File.Exists(paths[0]))))
-            {
-                await OpenFolderAsync(Directory.Exists(paths[0]) ? paths[0] : Path.GetDirectoryName(paths[0])!);
-                return;
-            }
-
-            Attach(paths);
+            if (paths.Count == 1 && Directory.Exists(paths[0]))
+                await OpenFolderAsync(paths[0]);
+            else
+                await AttachFilesAsync(paths);
         }
 
         public void PickAndAttach()
         {
-            if (_app is null) Attach(Array.Empty<string>());
-            else if (PickFiles?.Invoke() is { Count: > 0 } paths) Attach(paths);
+            if (PickFiles?.Invoke() is { Count: > 0 } paths) RunSafely(() => AttachFilesAsync(paths));
+        }
+
+        async Task OpenFileWorkspaceAsync()
+        {
+            // Keep project settings and session files out of the folder named for reading.
+            var workspace = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(_settingsPath))!, "file-requests");
+            Directory.CreateDirectory(workspace);
+            var draft = Prompt;
+            int caret = PromptCaret;
+            await OpenFolderAsync(workspace);
+            SetPrompt(draft);
+            PromptCaret = caret;
+        }
+
+        public async Task AttachFilesAsync(IReadOnlyList<string> paths)
+        {
+            if (!HasFolder && !IsBusy && paths.Count > 0) await OpenFileWorkspaceAsync();
+            Attach(paths);
         }
 
         /// <summary>A picture pasted from the clipboard: saved in .nexacoder/pasted, then attached like any other file.</summary>
@@ -567,7 +580,11 @@ namespace NexaCoder.Desktop.ViewModels
             int left = 0;
             foreach (var path in paths)
             {
-                if (!File.Exists(path) && !Directory.Exists(path)) continue;
+                if (!File.Exists(path) && !Directory.Exists(path))
+                {
+                    Feed.AddNotice($"파일 위치와 읽기 권한을 확인해 주세요. {path}", NoticeLevel.Warning);
+                    continue;
+                }
                 var full = PathUtil.Normalize(path);
                 var display = context.Display(full);
                 var mention = FileMentions.For(display);
@@ -1030,11 +1047,7 @@ namespace NexaCoder.Desktop.ViewModels
 
             if (!HasFolder && !IsBusy && Mentions.ForRequest(input).Any(m => Path.IsPathRooted(m.Text)))
             {
-                // Keep project settings and session files out of the folder named for reading.
-                var workspace = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(_settingsPath))!, "file-requests");
-                Directory.CreateDirectory(workspace);
-                await OpenFolderAsync(workspace);
-                SetPrompt(input);
+                await OpenFileWorkspaceAsync();
             }
             if (!Ready()) return;
             if (IsBusy && !_requestRunning)
@@ -1406,8 +1419,8 @@ namespace NexaCoder.Desktop.ViewModels
                     AddDir(argument);
                     break;
                 case "/attach":
-                    if (argument.Length > 0 && _app is not null) Attach(new[] { _app.Context.ResolvePath(argument) });
-                    else PickAndAttach();
+                    if (argument.Length == 0) PickAndAttach();
+                    else await AttachFilesAsync(new[] { _app?.Context.ResolvePath(argument) ?? argument.Trim('"') });
                     break;
                 case "/settings":
                     OpenSettingsFile();

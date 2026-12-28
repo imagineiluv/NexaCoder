@@ -319,7 +319,7 @@ namespace NexaCoder.Desktop
                 if (CopiedFiles() is { } copied)
                 {
                     e.Handled = true;
-                    _vm.Attach(copied);
+                    _vm.RunSafely(() => _vm.AttachFilesAsync(copied));
                     return;
                 }
 
@@ -546,7 +546,7 @@ namespace NexaCoder.Desktop
         void ShowDropEffect(DragEventArgs e)
         {
             if (DroppedPaths(e) is not { } paths) return;
-            bool open = paths.Length == 1 && (Directory.Exists(paths[0]) || !_vm.HasFolder);
+            bool open = paths.Length == 1 && Directory.Exists(paths[0]);
             e.Effects = (open ? DragDropEffects.Link : DragDropEffects.Copy) & e.AllowedEffects;
             if (e.Effects == DragDropEffects.None) e.Effects = e.AllowedEffects & (DragDropEffects.Copy | DragDropEffects.Link);
             e.Handled = true;
