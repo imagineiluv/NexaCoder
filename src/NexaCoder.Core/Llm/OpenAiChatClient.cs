@@ -74,17 +74,17 @@ namespace NexaCoder.Core.Llm
                     {
                         return await StreamCompletionAsync(request, observer, cancellationToken);
                     }
-                    catch (LlmException ex) when (!RefusesImages(request, ex) && LeaveOutRefusedField(request, ex))
+                    catch (LlmException ex) when (!ex.PartialResponse && !RefusesImages(request, ex) && LeaveOutRefusedField(request, ex))
                     {
                         // Once more without the field; each can be left out only once, so this ends.
                     }
                 }
             }
-            catch (LlmException ex) when (HarmonyErrorPattern.IsMatch(ex.Message))
+            catch (LlmException ex) when (!ex.PartialResponse && HarmonyErrorPattern.IsMatch(ex.Message))
             {
                 throw HarmonyFailure(ex);
             }
-            catch (LlmException ex) when (RefusesImages(request, ex))
+            catch (LlmException ex) when (!ex.PartialResponse && RefusesImages(request, ex))
             {
                 throw new LlmException(
                     ex.Message + $" (the conversation has a picture in it. If {_options.Model} cannot see pictures, set llm.vision to false: they are then left out. " +
@@ -223,6 +223,7 @@ namespace NexaCoder.Core.Llm
             var idleSpan = TimeSpan.FromSeconds(Math.Max(5, _options.IdleTimeoutSeconds));
             using var idle = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             idle.CancelAfter(idleSpan);
+            ResponseAccumulator? acc = null;
             try
             {
                 using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, idle.Token);
@@ -237,7 +238,7 @@ namespace NexaCoder.Core.Llm
                         throw new LlmException($"HTTP {(int)resp.StatusCode}: {ExtractError(error)}", (int)resp.StatusCode);
                     }
 
-                    var acc = new ResponseAccumulator(observer, body);
+                    acc = new ResponseAccumulator(observer, body);
                     using var stream = await resp.Content.ReadAsStreamAsync();
                     if (resp.Content.Headers.ContentType?.MediaType == "application/json")
                     {
@@ -249,12 +250,22 @@ namespace NexaCoder.Core.Llm
                     }
                     else
                     {
-                        await ReadEventStreamAsync(stream, acc, idle, idleSpan);
+                        try
+                        {
+                            await ReadEventStreamAsync(stream, acc, idle, idleSpan);
+                        }
+                        catch (Exception ex) when (acc.HasTerminal && idle.IsCancellationRequested &&
+                            !cancellationToken.IsCancellationRequested && ex is not LlmException)
+                        {
+                            // The explicit terminal was received. Usage/[DONE] is optional;
+                            // never keep waiting on a server that leaves its connection open.
+                        }
 
                         // Closing a response that is not read to its end can wait for the rest of it on .NET Framework.
                         if (acc.Stopped) idle.Cancel();
                     }
 
+                    cancellationToken.ThrowIfCancellationRequested();
                     bool thinkingOff = body["chat_template_kwargs"]?["enable_thinking"] is JsonValue on && on.TryGetValue<bool>(out var thinks) && !thinks;
                     return acc.Build(request.Tools.Count == 0 ? Array.Empty<string>() : request.KnownToolNames ?? request.Tools.Select(t => t.Name).ToList(), thinkingOff);
                 }
@@ -266,15 +277,19 @@ namespace NexaCoder.Core.Llm
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
-                throw new LlmException($"The LLM server sent nothing for {idleSpan.TotalSeconds:0}s (llm.idleTimeoutSeconds).");
+                throw new LlmException($"The LLM server made no substantive progress for {idleSpan.TotalSeconds:0}s (llm.idleTimeoutSeconds).", null, null, partialResponse: acc?.HasProgress == true);
             }
             catch (HttpRequestException ex)
             {
-                throw new LlmException($"Cannot reach the LLM server at {_options.BaseUrl}: {ex.Message}", null, ex);
+                throw new LlmException($"Cannot reach the LLM server at {_options.BaseUrl}: {ex.Message}", null, ex, partialResponse: acc?.HasProgress == true);
+            }
+            catch (LlmException ex) when (acc?.HasProgress == true && ex.IsTransient && !cancellationToken.IsCancellationRequested)
+            {
+                throw new LlmException(ex.Message, ex.StatusCode, ex, partialResponse: true);
             }
             catch (IOException ex) when (!cancellationToken.IsCancellationRequested)
             {
-                throw new LlmException($"Connection to the LLM server was interrupted: {ex.Message}", null, ex);
+                throw new LlmException($"Connection to the LLM server was interrupted: {ex.Message}", null, ex, partialResponse: acc?.HasProgress == true);
             }
         }
 
@@ -284,10 +299,16 @@ namespace NexaCoder.Core.Llm
             while (true)
             {
                 var line = await reader.ReadLineAsync();
-                if (line is null) return;
-                idle.CancelAfter(idleSpan);
+                if (line is null)
+                {
+                    if (acc.HasTerminal) return;
+                    throw new LlmException("The response stream ended without a terminal marker or finish reason.", null, null,
+                        partialResponse: acc.HasProgress);
+                }
                 if (line.Length == 0 || line[0] == ':') continue;
                 acc.AddRaw(line);
+                int progress = acc.ProgressVersion;
+                bool hadTerminal = acc.HasTerminal;
 
                 if (line.StartsWith("data:", StringComparison.Ordinal))
                 {
@@ -295,11 +316,14 @@ namespace NexaCoder.Core.Llm
                     if (payload == "[DONE]") return;
                     if (payload.Length > 0) Dispatch(payload, acc);
                     if (acc.StopRepetition()) return;
-                    continue;
                 }
-
                 // Some servers write a bare JSON error line instead of an SSE event.
-                if (line[0] == '{') Dispatch(line, acc);
+                else if (line[0] == '{') Dispatch(line, acc);
+
+                if (!hadTerminal && acc.HasTerminal)
+                    idle.CancelAfter(TimeSpan.FromSeconds(Math.Min(5, idleSpan.TotalSeconds)));
+                else if (!acc.HasTerminal && acc.ProgressVersion != progress)
+                    idle.CancelAfter(idleSpan);
             }
         }
 
@@ -696,6 +720,9 @@ namespace NexaCoder.Core.Llm
 
             /// <summary>The reply was ended here, not by the server.</summary>
             public bool Stopped { get; private set; }
+            public int ProgressVersion { get; private set; }
+            public bool HasProgress => ProgressVersion > 0;
+            public bool HasTerminal => !string.IsNullOrWhiteSpace(_finishReason);
 
             /// <summary>Whether the reply only repeats itself by now; then it is cut after the first copy and ends here.</summary>
             public bool StopRepetition()
@@ -727,12 +754,17 @@ namespace NexaCoder.Core.Llm
                 var reasoning = Str(delta["reasoning_content"]) ?? Str(delta["reasoning"]);
                 if (reasoning is { Length: > 0 })
                 {
+                    if (!string.IsNullOrWhiteSpace(reasoning)) ProgressVersion++;
                     _reasoning.Append(reasoning);
                     _observer.OnReasoningDelta(reasoning);
                 }
 
                 var content = Str(delta["content"]);
-                if (content is { Length: > 0 }) Emit(_think.Push(content));
+                if (content is { Length: > 0 })
+                {
+                    if (!string.IsNullOrWhiteSpace(content)) ProgressVersion++;
+                    Emit(_think.Push(content));
+                }
 
                 if (delta["tool_calls"] is JsonArray toolCalls)
                 {
@@ -773,6 +805,8 @@ namespace NexaCoder.Core.Llm
                     _calls[index] = builder;
                 }
 
+                int previousArgs = builder.Arguments.Length;
+                string? previousId = builder.Id, previousName = builder.Name;
                 if (!string.IsNullOrEmpty(id)) builder.Id = id;
                 if (!string.IsNullOrEmpty(name))
                 {
@@ -783,6 +817,8 @@ namespace NexaCoder.Core.Llm
                 var args = fn?["arguments"];
                 if (args is JsonValue av && av.TryGetValue<string>(out var text)) builder.Arguments.Append(text);
                 else if (args is JsonObject ao) builder.Arguments.Append(ao.ToJsonString());
+                if (builder.Id != previousId || builder.Name != previousName ||
+                    builder.Arguments.Length > previousArgs) ProgressVersion++;
 
                 foreach (var field in tc)
                 {

@@ -608,6 +608,10 @@ namespace NexaCoder.Core.Agent
             int fixRounds = 0;
             bool overflowRetried = false;
             int answerRetries = 0;
+            // A tool may have produced effects even when its result is an error. A blank
+            // answer after any tool must be recovered without replaying a tool.
+            bool toolAttempted = pipeline?.Messages.Any(m=>m.Role==Roles.Tool) == true;
+            bool answerOnlyRecovery = false;
             bool thinkLess = false;
             string? lastThoughts = null;
             bool rawLogged = false;
@@ -629,7 +633,7 @@ namespace NexaCoder.Core.Agent
                 if (cancellationToken.IsCancellationRequested) return new AgentRunResult("", step - 1, AgentStopReason.Cancelled);
                 observer.OnStepStart(step);
 
-                var tools = OfferedTools();
+                var tools = answerOnlyRecovery ? Array.Empty<ToolDefinition>() : OfferedTools();
                 bool changeNow = budget.ChangeNow(step, Changed());
                 if (changeNow) tools = tools.Where(t => !StepBudget.Searches(t.Name)).ToList();
                 bool onlyChange = again.ChangeNow && tools.Any(t => EditVote.EditTools.Contains(t.Name));
@@ -644,8 +648,8 @@ namespace NexaCoder.Core.Agent
                     await FitContextAsync(fixedTokens, observer, force: false, cancellationToken);
                     int? maxTokens = roomForAnswer ? LargerOutputLimit(fixedTokens, answerRetries) : null;
                     roomForAnswer = false;
-                    bool required = (requireTool || forceTool is not null) && Config.Llm.ForceToolOnNudge;
-                    var onlyTool = forceTool;
+                    bool required = !answerOnlyRecovery && (requireTool || forceTool is not null) && Config.Llm.ForceToolOnNudge;
+                    var onlyTool = answerOnlyRecovery ? null : forceTool;
                     requireTool = false;
                     forceTool = null;
                     // A note or a failed check is the newest message then: something to think about.
@@ -654,6 +658,24 @@ namespace NexaCoder.Core.Agent
                     response = await CompleteWithRetryAsync(system, tools, fixedTokens, maxTokens, observer, cancellationToken, required, less, onlyTool);
                     Requote(response);
                     MarkCutOff(response, maxTokens);
+                    if (answerOnlyRecovery && response.ToolCalls.Count > 0)
+                    {
+                        // Some models still emit a tool call despite an empty schema.
+                        // Never execute or replay it; the previous tool result is the evidence.
+                        observer.OnNotice("A tool call during answer-only recovery was blocked.");
+                        if (answerRetries < MaxAnswerRetries && step < maxSteps)
+                        {
+                            answerRetries++;
+                            thinkLess = true;
+                            Append(ChatMessage.User("[note] That tool call was not executed. Give the user a text answer using the earlier evidence. If the work is incomplete, say so.", MessageKind.Note));
+                            continue;
+                        }
+                        const string blocked = "No answer: the model repeatedly tried to call tools during recovery. Earlier tool results were retained; no tool was replayed.";
+                        observer.OnNotice(blocked);
+                        observer.OnTextDelta(blocked);
+                        Append(ChatMessage.Assistant(blocked));
+                        return new AgentRunResult(blocked, step, AgentStopReason.Error);
+                    }
                     if (vote is { Open: true } && response.ToolCalls.Count > 0 && !_context.Backups.Changes.Any(c => c.Turn == _context.Backups.CurrentTurn && !Goals.BugReproduction.IsTestFile(_context.Display(c.Target))))
                     {
                         var quiet = new UsageObserver(observer);
@@ -738,12 +760,13 @@ namespace NexaCoder.Core.Agent
                     }
 
                     if (cutOff) Stats.Count(repeats ? AgentStats.AnswerRepeated : AgentStats.AnswerCutOff);
-                    if ((empty || cutOff) && answerRetries < MaxAnswerRetries)
+                    if ((empty || cutOff) && answerRetries < MaxAnswerRetries && step < maxSteps)
                     {
                         // Ask again in the same turn. A blank reply is left out of the history: the model answers the request,
                         // not an empty turn of its own.
                         answerRetries++;
                         thinkLess = empty;
+                        if (empty && (toolAttempted || Changed())) answerOnlyRecovery = true;
                         if (!empty)
                         {
                             Append(reply);
@@ -761,11 +784,13 @@ namespace NexaCoder.Core.Agent
                             continue;
                         }
 
-                        Append(ChatMessage.User("[note] " + AskForAnswer(empty, cutOff, observer, ref roomForAnswer), MessageKind.Note));
+                        var recoveryNote = AskForAnswer(empty, cutOff, observer, ref roomForAnswer);
+                        if (answerOnlyRecovery) recoveryNote += " Do not call any tools or replay earlier actions. Answer in text using their results; state explicitly if work is incomplete.";
+                        Append(ChatMessage.User("[note] " + recoveryNote, MessageKind.Note));
                         continue;
                     }
 
-                    if (!empty && !cutOff && nudges < MaxNudges && Session.PlanInUse)
+                    if (!answerOnlyRecovery && !empty && !cutOff && nudges < MaxNudges && Session.PlanInUse)
                     {
                         // Small models often stop half-way through their own plan.
                         nudges++;
@@ -778,7 +803,27 @@ namespace NexaCoder.Core.Agent
                         continue;
                     }
 
-                    if (!empty && !cutOff && nudges < MaxNudges && AnnouncesWork(response.Content))
+                    if (answerOnlyRecovery && !empty && !cutOff && AnnouncesWork(response.Content))
+                    {
+                        // An announcement is still not an answer. Recovery may ask for text,
+                        // but it must not re-enable any tool or exceed the shared retry budget.
+                        Stats.Count(AgentStats.NudgeAnnounced);
+                        if (answerRetries < MaxAnswerRetries && step < maxSteps)
+                        {
+                            answerRetries++;
+                            thinkLess = true;
+                            observer.OnNotice("The model announced more work during answer-only recovery; asking for a text answer.");
+                            Append(ChatMessage.User("[note] Do not announce more actions or call tools. Give a text answer based on the earlier results; say what is incomplete.", MessageKind.Note));
+                            continue;
+                        }
+                        const string stalled = "No answer: the model repeatedly announced more work during recovery. Earlier tool results were retained; no tool was replayed. Work or verification may be incomplete.";
+                        observer.OnNotice(stalled);
+                        observer.OnTextDelta(stalled);
+                        Append(ChatMessage.Assistant(stalled));
+                        return new AgentRunResult(stalled, step, AgentStopReason.Error);
+                    }
+
+                    if (!answerOnlyRecovery && !empty && !cutOff && nudges < MaxNudges && AnnouncesWork(response.Content))
                     {
                         // Small models often say what they will do next and then stop without the tool call. Ask them to go on,
                         // as OpenHands does; a finished answer that only sounds like that costs one short reply.
@@ -856,7 +901,7 @@ namespace NexaCoder.Core.Agent
                     var final = response.Content;
                     if (empty)
                     {
-                        observer.OnNotice(NoAnswerNotice + (rawLogged ? $" What the server sent is in {_log!.EmptyRepliesPath}." : ""));
+                        observer.OnNotice((toolAttempted || Changed() ? "The model ended without an answer after tool work. Earlier results were retained; inspect them before continuing, rather than replaying actions." : NoAnswerNotice) + (rawLogged ? $" What the server sent is in {_log!.EmptyRepliesPath}." : ""));
                         if (lastThoughts is not null)
                         {
                             // Better than nothing: the user sees how far the model came, and so does the model when asked to go on.
@@ -864,6 +909,16 @@ namespace NexaCoder.Core.Agent
                             observer.OnTextDelta(final);
                             reply = ChatMessage.Assistant(final);
                         }
+                        else
+                        {
+                            final = toolAttempted || Changed()
+                                ? "No answer: the model returned no visible text after recovery attempts. The earlier tool results were retained and actions were not replayed. Work or verification may be incomplete; inspect the results before continuing."
+                                : "No answer: the model returned no visible text after recovery attempts. Check the model connection or reasoning/output settings, or retry the request.";
+                            observer.OnTextDelta(final);
+                            reply = ChatMessage.Assistant(final);
+                        }
+                        Append(reply);
+                        return new AgentRunResult(answer.Append(final).ToString(), step, AgentStopReason.Error);
                     }
                     else if (cutOff)
                     {
@@ -882,7 +937,7 @@ namespace NexaCoder.Core.Agent
                         var evidenceNote = evidence?.ObserveCheck(NewTestsEvidence);
                         if (evidenceNote is not null) Append(ChatMessage.User(evidenceNote, MessageKind.Check));
                         failure ??= evidence?.FinishProblem(NewTestsEvidence);
-                        if (failure is null && !answerChecked && !empty && !cutOff && step < maxSteps && CheckAnswer is not null)
+                        if (failure is null && !answerOnlyRecovery && !answerChecked && !empty && !cutOff && step < maxSteps && CheckAnswer is not null)
                         {
                             problem = await CheckAnswer(input, text, Undo.ChangedFiles(Session.Turns).Select(f => f.Target).ToList(), cancellationToken);
                         }
@@ -903,7 +958,7 @@ namespace NexaCoder.Core.Agent
                         continue;
                     }
 
-                    if (failure is null && !reviewed && !empty && !cutOff && step < maxSteps && ReviewRequest(input) is { } request)
+                    if (failure is null && !answerOnlyRecovery && !reviewed && !empty && !cutOff && step < maxSteps && ReviewRequest(input) is { } request)
                     {
                         reviewed = true;
                         reviewedAnswer = text;
@@ -916,6 +971,12 @@ namespace NexaCoder.Core.Agent
                     }
 
                     if (failure is null) return new AgentRunResult(text, step, AgentStopReason.Completed);
+                    if (answerOnlyRecovery)
+                    {
+                        observer.OnNotice("Verification failed after answer recovery. Stopped without replaying edits.");
+                        Append(ChatMessage.User(failure, MessageKind.Check));
+                        return new AgentRunResult(text, step, AgentStopReason.CheckFailed);
+                    }
                     if (fixRounds >= Math.Max(0, Config.Build.MaxFixAttempts) && step < maxSteps && Escalate($"the automatic check still fails after {fixRounds} fix attempt(s)", observer))
                     {
                         fixRounds = 0;
@@ -956,6 +1017,7 @@ namespace NexaCoder.Core.Agent
                 }
 
                 Append(reply);
+                toolAttempted = true;
                 answer.Clear();
                 answerRetries = 0; // the model works again
                 wentWrong = false;
