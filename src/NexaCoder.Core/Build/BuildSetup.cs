@@ -76,6 +76,31 @@ namespace NexaCoder.Core.Build
             return project;
         }
 
+        /// <summary>Conservative static inclusion proof for ordinary project layouts. Complex MSBuild
+        /// inclusion rules require a separate evaluated compile manifest, not a guessed receipt.</summary>
+        internal bool ProvesCompileInput(string source, string root)
+        {
+            if (!PathUtil.IsUnder(root, FullPath) || !PathUtil.IsUnder(root, source) || _document?.Root is not { } project) return false;
+            string dir = Path.GetDirectoryName(FullPath)!;
+            if (!PathUtil.IsUnder(dir, source)) return false;
+            // Imported repository-level build rules may override default inclusion.
+            for (var at = dir; PathUtil.IsUnder(root, at); at = Path.GetDirectoryName(at)!)
+            {
+                if (File.Exists(Path.Combine(at, "Directory.Build.props")) || File.Exists(Path.Combine(at, "Directory.Build.targets"))) return false;
+                if (PathUtil.Comparer.Equals(at, root)) break;
+            }
+            if (project.Descendants().Any(e => e.Name.LocalName is "Import" or "Target" or "DefaultItemExcludes" or "DefaultExcludesInProjectFolder" or "EnableDefaultItems" or "EnableDefaultCompileItems")) return false;
+            var compile = project.Descendants().Where(e => e.Name.LocalName == "Compile").ToList();
+            if (compile.Any(e => e.Attribute("Remove") is not null || e.Attribute("Update") is not null || e.Attribute("Exclude") is not null ||
+                e.Attribute("Condition") is not null || e.Ancestors().Any(a => a.Attribute("Condition") is not null))) return false;
+            if (IsSdkStyle)
+                return compile.Count == 0 && !PathUtil.Relative(dir, source).Split('/').Any(p => p is "bin" or "obj" || p.StartsWith(".", StringComparison.Ordinal));
+            // Classic projects: require one literal static Compile Include for this exact path.
+            return compile.Count(e => e.Attribute("Include") is { } include &&
+                !include.Value.Contains("*") && !include.Value.Contains("$") &&
+                PathUtil.Comparer.Equals(PathUtil.Normalize(Path.Combine(dir, include.Value.Replace('\\', Path.DirectorySeparatorChar))), source)) == 1;
+        }
+
         /// <summary>
         /// Best guess at the built assembly for vstest.console: OutputPath for the configuration (old-style projects),
         /// or bin\&lt;configuration&gt;\&lt;target framework&gt;\ (SDK-style projects).

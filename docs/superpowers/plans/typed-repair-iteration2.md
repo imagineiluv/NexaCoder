@@ -1,0 +1,11 @@
+# Typed repair iteration 2
+
+Observed weak-model cases: arithmetic was widened only after a built-in integral operation, and generated tests assigned state whose setter was inaccessible. Repeated identical or comment-only edits exhausted the turn without changing the executable behavior.
+
+The selected design is an advisory, not an automatic code fix. For a small-model request explicitly asking to fix overflow, a complete single-project semantic snapshot can identify one unambiguous built-in Int32/UInt32 addition/subtraction/multiplication converted to double/decimal. It supplies an exact operand-widening candidate and preserves the enclosing expression. It excludes checked/unchecked contexts, integral division, already widened operands, ambiguous candidates, wider inputs and direct call arguments. Existing tests and independent new boundary tests still determine correctness. It does not turn an overflow assertion or a model's verbal diagnosis into verification.
+
+For explicit tests-only requests, a complete semantic preflight denies new inaccessible/read-only/init-only property assignments in both existing and new C# test files before writing. A new file needs one unambiguous SDK project context. Unknown or incomplete compilation stays unknown. The diagnostic identifies actual repository public methods assigning that property using its symbol and assembly identity, with bounded source search and permission-filtered source hints. It does not invent setters, values, thresholds or expected outcomes. The existing full test case/source/PDB evidence gate remains unchanged.
+
+For gated small-model repair turns, distinct no-op/comment-only edits to the same source count as no progress. Two prompt a different tool/action; four stop with an explicit unverified result, not a success claim. Real source progress resets the count. Ordinary requests outside the gate retain existing routing.
+
+The offline synthetic test fixtures actually compile and execute both signed extreme and ordinary arithmetic, check intentional wraparound and overload-context negatives, and test legal vs inaccessible state edits without mutating production files. This is a targeted engineering improvement; matched 8B live evaluation is still required.

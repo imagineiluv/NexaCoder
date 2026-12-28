@@ -46,6 +46,26 @@ namespace NexaCoder.Tools.CSharp
             var root = CSharpStructure.Parse(text).GetRoot(cancellationToken);
             var lines = new List<string>();
 
+            foreach (var property in root.DescendantNodes().OfType<PropertyDeclarationSyntax>().Where(p => Shown(p) &&
+                p.Modifiers.Any(m => m.IsKind(SyntaxKind.PublicKeyword)) &&
+                (p.AccessorList is null || !p.AccessorList.Accessors.Any(a => a.IsKind(SyntaxKind.SetAccessorDeclaration) && a.Modifiers.Count == 0))))
+            {
+                var name = property.Identifier.ValueText;
+                if (Declarations(e => e.Name == name && e.Kind is "property" or "field") != 1) continue;
+                var owner = property.Ancestors().OfType<TypeDeclarationSyntax>().FirstOrDefault();
+                if (owner is null) continue;
+                var setters = property.AccessorList?.Accessors.Any(a => a.IsKind(SyntaxKind.InitAccessorDeclaration)) == true ? "init-only" : "no public setter";
+                var mutators = owner.Members.OfType<MethodDeclarationSyntax>().Where(m => m.Modifiers.Any(t => t.IsKind(SyntaxKind.PublicKeyword)) &&
+                    m.DescendantNodes().OfType<AssignmentExpressionSyntax>().Any(a => a.Left is IdentifierNameSyntax id && id.Identifier.ValueText == name ||
+                        a.Left is MemberAccessExpressionSyntax access && access.Expression is ThisExpressionSyntax && access.Name.Identifier.ValueText == name))
+                    .Take(2).Select(m => $"{owner.Identifier.ValueText}.{m.Identifier.ValueText}{m.ParameterList} ({context.Display(file)}:{m.GetLocation().GetLineSpan().StartLinePosition.Line+1})").ToList();
+                var sites = Places(f => index.Links(f).Sets, name);
+                if (mutators.Count == 0 && sites.Count == 0) continue;
+                lines.Add($"- {owner.Identifier.ValueText}.{name}: {setters}; do not invent a setter. " +
+                    (mutators.Count > 0 ? "Existing methods assigning this property: " + string.Join(", ", mutators) + ". " : "") +
+                    (sites.Count > 0 ? "Other same-name assignment sites (inspect, syntax-only): " + string.Join(", ", sites.Take(2)) + "." : ""));
+            }
+
             foreach (var name in Settable(root).Where(s => Shown(s.Node)).Select(s => s.Name).Distinct())
             {
                 // By name only: when two types have a member of this name, who sets which is not known.

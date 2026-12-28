@@ -226,6 +226,8 @@ namespace NexaCoder.Core.Agent
         {
             Session.Turns++;
             _context.Backups.CurrentTurn = Session.Turns;
+            _context.CurrentRequest = input;
+            _context.MutationScope = Session.Mode == AgentMode.Build ? FileMutationScope.From(input, _context) : null;
             Undo.ClearRedo();
             Session.CurrentRequest = input;
             if (string.IsNullOrWhiteSpace(Session.Title)) Session.Title = TitleFrom(input);
@@ -274,8 +276,14 @@ namespace NexaCoder.Core.Agent
             try
             {
                 var result = await RunTurnAsync(input, observer, cancellationToken);
+                if (_context.MutationScope?.HasOutsideChanges(_context) == true)
+                    result = new AgentRunResult("File-only scope was violated by an observed outside-file change. No success is claimed; review the changes. No automatic rollback was attempted.", result.Steps, AgentStopReason.CheckFailed);
+                if (_context.MutationScope is { RefusedMutation: true } refusedScope && !refusedScope.HasAllowedChanges(_context) && result.Reason == AgentStopReason.Completed)
+                    result = new AgentRunResult("The requested file-only edit was not made. Outside-file mutations were refused; no repair is claimed.", result.Steps, AgentStopReason.CheckFailed);
+                if (_context.MutationScope?.AuditIncomplete == true && result.Reason == AgentStopReason.Completed)
+                    result = result with { FinalText = result.FinalText + "\nFile-only tool enforcement remained active; the bounded visible-file audit was incomplete." };
                 bool changedCode = _context.Backups.Changes.Any(c => c.Turn == Session.Turns && VerificationState.IsBuildInput(c.Target));
-                _log?.WriteOutcome(Session.Turns, result.Reason, changedCode ? _context.Verification.Verified(_context.Backups) : null);
+                _log?.WriteOutcome(Session.Turns, result.Reason, changedCode && (_context.MutationScope is null || result.Reason == AgentStopReason.Completed) ? _context.Verification.Verified(_context.Backups) : null);
                 return result;
             }
             finally
@@ -299,8 +307,137 @@ namespace NexaCoder.Core.Agent
             return RunTurnAsync(task, observer, cancellationToken);
         }
 
+        internal static bool MatchesTypedRequest(string input, TypedOverflowCandidate proposal)
+        {
+            // Only explicitly qualified names are resolved. Do not infer unqualified method targets.
+            // Paths and C# filenames are not symbol references.
+            string withoutFiles = Regex.Replace(input, @"[\p{L}\p{N}_./\\-]+\.cs(?![A-Za-z0-9_])", " ", RegexOptions.IgnoreCase);
+            var symbols = Regex.Matches(withoutFiles, @"(?<![\p{L}\p{N}_])(?:[\p{L}_][\p{L}\p{N}_]*\.)+[\p{L}_][\p{L}\p{N}_]*")
+                .Cast<Match>().Select(m => m.Value).Distinct(StringComparer.Ordinal).ToList();
+            if (symbols.Count > 1 || symbols.Count == 1 &&
+                symbols[0] != proposal.QualifiedSymbol && symbols[0] != proposal.UniqueShortSymbol) return false;
+            // Explicit unqualified names, such as "Compute method", cannot be bound here.
+            if (Regex.IsMatch(withoutFiles, @"\b(?:method|function)\s+[A-Za-z_]\w*|\b[A-Za-z_]\w*\s+(?:method|function)\b|(?:메서드|함수)\s+[A-Za-z_]\w*|[A-Za-z_]\w*\s*(?:메서드|함수)", RegexOptions.IgnoreCase))
+            {
+                // A qualified name immediately before the method label does not make it ambiguous.
+                string stripped = symbols.Count == 1 ? withoutFiles.Replace(symbols[0], " ") : withoutFiles;
+                if (Regex.IsMatch(stripped, @"\b(?:method|function)\s+[A-Za-z_]\w*|\b[A-Za-z_]\w*\s+(?:method|function)\b|(?:메서드|함수)\s+[A-Za-z_]\w*|[A-Za-z_]\w*\s*(?:메서드|함수)", RegexOptions.IgnoreCase)) return false;
+            }
+            if (symbols.Count == 0 && Regex.IsMatch(withoutFiles, @"\boverflow(?:\s+bug)?\s+in\s+[A-Za-z_]\w*\b", RegexOptions.IgnoreCase)) return false;
+            return proposal.QualifiedSymbol is not null;
+        }
+
+        // A single narrow deterministic candidate. No model-generated mutation is used in this path.
+        async Task<AgentRunResult?> TryTypedOverflowAsync(string input, IAgentObserver observer, CancellationToken ct)
+        {
+            var scope = _context.MutationScope;
+            if (_childSteps is not null || scope?.Target is not { } path || scope.AuditIncomplete ||
+                !path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase) || Goals.BugReproduction.IsTestFile(_context.Display(path)) ||
+                ModelProfile.For(Config) != ModelProfile.Small || TestSourceProof is null || input.Contains("@") ||
+                Regex.IsMatch(input, @"\b(?:and|also|then)\s+(?:add|implement|remove|rename|refactor|create)\b|(?:추가|구현|삭제|리팩터링)해\s*주", RegexOptions.IgnoreCase) ||
+                _tools.Find("read") is not ITypedOverflowProvider provider || _tools.Find("test") is null || _tools.Find("edit") is null ||
+                !Regex.IsMatch(input, @"\boverflow\b|오버플로", RegexOptions.IgnoreCase) ||
+                !Regex.IsMatch(input, @"\b(?:fix|repair|correct)\b|고쳐|수정|해결", RegexOptions.IgnoreCase) ||
+                !string.Equals(Config.Build.Verify, "test", StringComparison.OrdinalIgnoreCase) &&
+                    !Regex.IsMatch(input, @"(?:run|execute)\s+(?:the\s+)?tests?|테스트.{0,20}(?:실행|검증|확인)", RegexOptions.IgnoreCase) ||
+                !string.IsNullOrWhiteSpace(Config.Build.BuildCommand) || !string.IsNullOrWhiteSpace(Config.Build.TestCommand) ||
+                !_context.Permissions.CanProceedWithoutPrompt("read", _context.Display(path)) ||
+                !_context.Permissions.CanProceedWithoutPrompt("edit", _context.Display(path)) ||
+                !_context.Permissions.CanProceedWithoutPrompt("build", _context.Root) ||
+                !_context.Permissions.CanProceedWithoutPrompt("test", _context.Root) ||
+                RepairEvidence.ForTypedOverflow(input, _context, Session.Mode == AgentMode.Build) is not { } evidence)
+                return null;
+
+            // No test or write unless the complete semantic snapshot actually yields one candidate.
+            var proposal = await provider.FindAsync(_context, path, ct);
+            if (proposal is null || !MatchesTypedRequest(input, proposal) || !PathUtil.Comparer.Equals(path, proposal.File) ||
+                BackupStore.Hash(path) != proposal.SourceHash || scope.HasOutsideChanges(_context)) return null;
+            var baseline = _context.Verification.LastReport;
+            async Task<ToolResult> Call(string tool, JsonObject args) =>
+                await ExecuteToolAsync(new ToolCall("typed-repair-" + ToolCallIds.New(), tool, args.ToJsonString()), observer, ct);
+            await Call("test", new JsonObject { ["automatic"] = true });
+            if (scope.HasOutsideChanges(_context)) return new AgentRunResult("The baseline test changed an outside file. No repair is claimed.", 0, AgentStopReason.CheckFailed);
+            string baselineReason = "no fresh report";
+            var failed = ReferenceEquals(baseline, _context.Verification.LastReport) ? null : evidence.CandidateBaseline(TestSourceProof, out baselineReason);
+            if (failed is not { Count: > 0 } || scope.AuditIncomplete || BackupStore.Hash(path) != proposal.SourceHash)
+            {
+                Append(ChatMessage.User("[typed repair] Automatic candidate abstained: no attributable current failed full-test receipt (" + baselineReason + "); do not assume the candidate is correct.", MessageKind.Check));
+                return null;
+            }
+            var filter = string.Join("|", failed.Select(f => "FullyQualifiedName=" + f.MethodName).Distinct());
+            var read = await Call("read", new JsonObject { ["path"] = _context.Display(path) });
+            if (read.IsError || BackupStore.Hash(path) != proposal.SourceHash || scope.HasOutsideChanges(_context) || scope.AuditIncomplete) return null;
+            var original = TextFile.Read(path);
+            int at = original.Text.IndexOf(proposal.Before, StringComparison.Ordinal);
+            if (original.SourceHash != proposal.SourceHash || at < 0 ||
+                original.Text.IndexOf(proposal.Before, at + proposal.Before.Length, StringComparison.Ordinal) >= 0) return null;
+            var expected = original.Text.Substring(0, at) + proposal.After + original.Text.Substring(at + proposal.Before.Length);
+            int from = _context.Backups.Count;
+            string? problem = null;
+            bool verified = false;
+            bool cancelled = false;
+            try
+            {
+                var edit = await Call("edit", new JsonObject { ["path"] = _context.Display(path), ["old_string"] = proposal.Before, ["new_string"] = proposal.After });
+                if (edit.IsError || _context.Backups.Count != from + 1 || TextFile.Read(path).Text != expected ||
+                    scope.HasOutsideChanges(_context) || scope.AuditIncomplete)
+                    problem = "The authorized exact candidate edit was not established.";
+                else
+                {
+                    evidence.AfterEdit(from, "typed-overflow");
+                    var editedHash = BackupStore.Hash(path);
+                    var beforeExact = _context.Verification.LastReport;
+                    var exact = await Call("test", new JsonObject { ["filter"] = filter, ["automatic"] = true });
+                    if (exact.IsError || ReferenceEquals(beforeExact, _context.Verification.LastReport) ||
+                        !evidence.ExactCandidateCasesPassed(failed, filter) || BackupStore.Hash(path) != editedHash || scope.HasOutsideChanges(_context) || scope.AuditIncomplete)
+                        problem = "The original exact failing cases were not verified.";
+                    else
+                    {
+                        var beforeFull = _context.Verification.LastReport;
+                        var full = await Call("test", new JsonObject { ["automatic"] = true });
+                        if (!full.IsError && !ReferenceEquals(beforeFull, _context.Verification.LastReport) &&
+                            BackupStore.Hash(path) == editedHash && !scope.HasOutsideChanges(_context) && !scope.AuditIncomplete &&
+                            _context.Verification.LastReport?.Tests is { ParsedIncompleteRun: false })
+                        {
+                            evidence.ObserveCheck();
+                            verified = evidence.VerifiedCurrent();
+                        }
+                        if (!verified) problem = "Fresh full regression evidence was not established.";
+                    }
+                }
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { cancelled = true; problem = "Candidate verification was cancelled."; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+            { problem = "Candidate evidence could not be read safely."; }
+            if (verified)
+            {
+                Stats.Count("repair.typedVerified");
+                string result = $"{_context.Display(path)}: widened the integral addition before conversion, preserving the surrounding expression. " +
+                    $"The same {failed.Count} original failing test case(s) passed, followed by the fresh full regression. No outside-file change was observed. " +
+                    "Other, untested requirements are not established.";
+                Append(ChatMessage.User(input)); Append(ChatMessage.Assistant(result));
+                observer.OnTextDelta(result);
+                return new AgentRunResult(result, 0, AgentStopReason.Completed);
+            }
+
+            if (_context.Backups.Count > from && !RepairEvidence.RestoreCandidate(_context, path, proposal.SourceHash, from) ||
+                _context.Backups.Count == from && BackupStore.Hash(path) != proposal.SourceHash)
+            {
+                string failure = "The single candidate was not verified and its exact owned bytes could not be safely restored. No further automatic edits were made.";
+                Append(ChatMessage.User(input)); Append(ChatMessage.Assistant(failure));
+                return new AgentRunResult(failure, 0, cancelled ? AgentStopReason.Cancelled : AgentStopReason.CheckFailed);
+            }
+            if (cancelled) return new AgentRunResult("Candidate verification cancelled; the original source was preserved or restored.", 0, AgentStopReason.Cancelled);
+            if (scope.HasOutsideChanges(_context)) return new AgentRunResult("Outside-file changes were observed. No repair is claimed.", 0, AgentStopReason.CheckFailed);
+            Stats.Count("repair.typedAbstained");
+            Append(ChatMessage.User("[typed repair] One candidate was rejected and original bytes preserved/restored. " + problem + " Continue without treating it as a verified fix.", MessageKind.Check));
+            return null;
+        }
+
         async Task<AgentRunResult> RunTurnAsync(string input, IAgentObserver observer, CancellationToken cancellationToken)
         {
+            if (_context.MutationScope?.Problem is { } unresolved)
+                return new AgentRunResult(unresolved, 0, AgentStopReason.CheckFailed);
             if (!_sameWork) BackToMainModel();
             _sameWork = false;
             AppendPendingNotes();
@@ -316,6 +453,12 @@ namespace NexaCoder.Core.Agent
             }
 
             if (ReferenceEquals(_route, Session.LastRoute)) _log?.WriteRoute(_route, null);
+            try
+            {
+                if (await TryTypedOverflowAsync(input, observer, cancellationToken) is { } typed) return typed;
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            { return new AgentRunResult("", 0, AgentStopReason.Cancelled); }
 
             // Files named with @ go just before the request, so the request is the last thing the model reads.
             string? attachments;
@@ -333,14 +476,14 @@ namespace NexaCoder.Core.Agent
 
                 // A comparison can be answered from itself, and an attached file has been seen.
                 mustLook = located is not null && (located.Contains(NamesFound) || located.Contains(FilesFound)) && compared == Stats[AgentStats.RequestCompared] && attachments is null;
-                if (Pipeline is not null && images.Count == 0 && maxSteps > FixPipeline.MaxSteps && ChangeRequest(input) is { } bug && FixPipeline.Fits(bug))
+                if (_context.MutationScope is null && !RepairEvidence.TestsOnly(input) && Pipeline is not null && images.Count == 0 && maxSteps > FixPipeline.MaxSteps && ChangeRequest(input) is { } bug && FixPipeline.Fits(bug))
                 {
                     pipeline = Pipeline.Start(bug, attachments, _llm, Config.Llm, Session, call => ExecuteToolAsync(call, observer, cancellationToken), observer);
                     await pipeline.ExecuteAsync(cancellationToken);
                 }
 
                 // The model that plans gets the request as text: not one that is about a picture.
-                plan = pipeline is not { Finished: true } && Architect is not null && images.Count == 0 && ChangeRequest(input) is { } change && Subagents.Architect.Fits(change)
+                plan = _context.MutationScope is null && pipeline is not { Finished: true } && Architect is not null && images.Count == 0 && ChangeRequest(input) is { } change && Subagents.Architect.Fits(change)
                     ? await Architect.PlanAsync(input, located, observer, cancellationToken)
                     : null;
             }
@@ -383,6 +526,8 @@ namespace NexaCoder.Core.Agent
             }
 
             Append(ChatMessage.User(input));
+            if (_context.MutationScope is { } fileScope)
+                Append(ChatMessage.User("[note] " + fileScope.Describe(_context), MessageKind.Note));
             if (pipeline is { Messages: { Count: > 0 } looked })
             {
                 foreach (var message in looked) Append(message);
@@ -390,6 +535,7 @@ namespace NexaCoder.Core.Agent
             }
 
             var stuck = new StuckDetector();
+            bool noProgressStop = false;
             // Only then may anything push the model to a change: a question that is about a bug must not end with changed code.
             bool toldToChange = ChangeRequest(input) is { } told && Subagents.Architect.Fits(told) && RuleClassifier.TellsToChange(told);
             var budget = new StepBudget(maxSteps, ChangeRequest(input) is { } asked && Subagents.Architect.Fits(asked),
@@ -429,6 +575,28 @@ namespace NexaCoder.Core.Agent
 
             bool Changed() => _context.Backups.Changes.Any(c => c.Turn == _context.Backups.CurrentTurn);
             var next = NextStep.IsOn(Config) ? new NextStep(_context) : null;
+            var evidence = _tools.Find("test") is not null || RepairEvidence.TestsOnly(input) ? RepairEvidence.For(ChangeRequest(input) ?? "", _context, Session.Mode == AgentMode.Build && _childSteps is null) : null;
+            if (pipeline is not null && evidence?.ObserveCheck(NewTestsEvidence) is { } pipelineEvidence)
+                Append(ChatMessage.User(pipelineEvidence, MessageKind.Check));
+            async Task CheckEvidenceAsync()
+            {
+                if (evidence is null) return;
+                if (_tools.Find("test") is null) { evidence.CheckUnavailable(); return; }
+                for (int attempt = 0; attempt < 2; attempt++)
+                {
+                    var prior = _context.Verification.LastReport;
+                    evidence.StartedCheck();
+                    await ExecuteToolAsync(new ToolCall("repair-check-" + ToolCallIds.New(), "test", "{\"automatic\":true}"), observer, cancellationToken);
+                    if (ReferenceEquals(prior, _context.Verification.LastReport))
+                    {
+                        evidence.CheckUnavailable();
+                        return;
+                    }
+                    var note = evidence.ObserveCheck(NewTestsEvidence);
+                    if (note is not null) Append(ChatMessage.User(note, MessageKind.Check));
+                    if (note is null || !note.Contains("Restored the previous verified candidate") || !evidence.ShouldFinishCheck) break;
+                }
+            }
             var vote = _childSteps is null ? EditVote.For(ChangeRequest(input), Config, _tools, _context) : null;
             bool hasLooked = false; // a tool showed something; a summary may have taken its result out of the conversation since
             bool ranTests = false; // in this loop: agent.pipeline says itself what still fails
@@ -709,7 +877,11 @@ namespace NexaCoder.Core.Agent
                     AnswerProblem? problem = null;
                     try
                     {
+                        if (evidence?.ShouldFinishCheck == true) await CheckEvidenceAsync();
                         failure = await AutoCheckAsync(observer, cancellationToken);
+                        var evidenceNote = evidence?.ObserveCheck(NewTestsEvidence);
+                        if (evidenceNote is not null) Append(ChatMessage.User(evidenceNote, MessageKind.Check));
+                        failure ??= evidence?.FinishProblem(NewTestsEvidence);
                         if (failure is null && !answerChecked && !empty && !cutOff && step < maxSteps && CheckAnswer is not null)
                         {
                             problem = await CheckAnswer(input, text, Undo.ChangedFiles(Session.Turns).Select(f => f.Target).ToList(), cancellationToken);
@@ -811,12 +983,13 @@ namespace NexaCoder.Core.Agent
                     }
 
                     var signature = Signature(call);
+                    int beforeCount = _context.Backups.Count;
                     int repeats = stuck.Repeats(signature);
                     bool alternates = stuck.Alternates(signature);
                     stuck.Add(signature);
 
                     ToolResult result;
-                    if (!alongside.ContainsKey(i)) StartAlongside(response.ToolCalls, i, stuck, alongside, observer, cancellationToken);
+                    if (_context.MutationScope is null && evidence?.HasScope != true && !alongside.ContainsKey(i)) StartAlongside(response.ToolCalls, i, stuck, alongside, observer, cancellationToken);
                     if (alongside.TryGetValue(i, out var running))
                     {
                         try
@@ -840,6 +1013,11 @@ namespace NexaCoder.Core.Agent
                                 : $"You already called {call.Name} with these exact arguments {repeats} times in a row; the result will not change. ") +
                             "Use the earlier result, try a different approach, or give your answer.");
                         observer.OnNotice($"Blocked a repeated {call.Name} call.");
+                    }
+                    else if (evidence?.Refusal(_tools.Find(call.Name)?.Name ?? call.Name, PathArgument(call), signature) is { } denied)
+                    {
+                        _context.MutationScope?.MarkRefused();
+                        result = Refuse(call, call.Name, ToolResult.Error(denied), observer);
                     }
                     else if (onlyChange && again.ChangeNow && _tools.Find(call.Name) is { } other && !EditVote.EditTools.Contains(other.Name))
                     {
@@ -872,15 +1050,41 @@ namespace NexaCoder.Core.Agent
 
                     wentWrong |= result.IsError;
                     var toolName = _tools.Find(call.Name)?.Name ?? call.Name;
-                    if (stuck.AfterResult(toolName, PathArgument(call), result.IsError && !OutcomeTools.Contains(toolName)) is { } advice)
+                    if (stuck.AfterResult(toolName, PathArgument(call), (result.IsError || evidence is not null && result.Output.Contains("Only comments or layout changed: the program does the same as before.")) && !OutcomeTools.Contains(toolName)) is { } advice)
                     {
                         result = result with { Output = result.Output + "\n\n" + advice };
                         if (stuck.EditKeepsFailing && toolName == "edit" && ModelProfile.For(Config) == ModelProfile.Small && tools.Any(t => t.Name == "replace_symbol") &&
-                            result.Output.Contains("old_string was not found") && PathArgument(call) is { } failing && failing.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
+                            (result.Output.Contains("old_string was not found") || evidence is not null && result.Output.Contains("old_string and new_string are identical")) && PathArgument(call) is { } failing && failing.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
                         {
                             result = result with { Output = result.Output + "\nDo that now: call replace_symbol with the name of the method and its complete new code." };
                             forceTool = "replace_symbol";
                         }
+                    }
+
+                    if (evidence is not null && ModelProfile.For(Config) == ModelProfile.Small && EditVote.EditTools.Contains(toolName) &&
+                        PathArgument(call) is { } noProgressPath)
+                    {
+                        try
+                        {
+                            var target = _context.ResolvePath(noProgressPath);
+                            bool unchanged = result.Output.Contains("old_string and new_string are identical") ||
+                                result.Output.Contains("The change would leave the file unchanged") ||
+                                result.Output.Contains("Only comments or layout changed: the program does the same as before.");
+                            if (target.EndsWith(".cs", StringComparison.OrdinalIgnoreCase) && PathUtil.IsUnder(_context.Root, target) &&
+                                (unchanged || !result.IsError && _context.Backups.Count > beforeCount))
+                            {
+                                int count = stuck.NoProgress(target, unchanged);
+                                if (count >= 4) noProgressStop = true;
+                                else if (count >= 2)
+                                {
+                                    if (toolName == "edit" && tools.Any(t => t.Name == "replace_symbol")) forceTool = "replace_symbol";
+                                    else if (tools.Any(t => t.Name == "test")) forceTool = "test";
+                                    result = result with { Output = result.Output + "\n[no progress] Same executable source again. Use a different operation: " +
+                                        (forceTool == "replace_symbol" ? "replace the entire method with different code." : "run the existing tests and inspect the actual failure.") };
+                                }
+                            }
+                        }
+                        catch (Exception ex) when (ex is ArgumentException or IOException or NotSupportedException) { }
                     }
 
                     // The second time in a row that a whole file was written with a mistake: the answer says how to add to it.
@@ -905,6 +1109,7 @@ namespace NexaCoder.Core.Agent
                     if (widened.Length > 0) result = result with { Output = result.Output + widened };
                     if (fix is { Notes: { Count: > 0 } }) result = result with { Output = result.Output + "\n\n[note] " + string.Join(" ", fix.Notes) };
                     if (requoted.Contains(asSent.Id)) result = result with { Output = result.Output + "\n\n[note] Some quotes in the arguments were not escaped; they were read as part of the text. Write a quote inside a JSON string as \\\"." };
+                    if (_context.Backups.Count > beforeCount) evidence?.AfterEdit(beforeCount, signature);
                     var hint = next?.After(toolName, PathArgument(call), result);
                     if (OutcomeTools.Contains(toolName) && worse?.AfterCheck() is { } reverted)
                     {
@@ -912,6 +1117,7 @@ namespace NexaCoder.Core.Agent
                         hint = "[note] " + reverted;
                     }
 
+                    if (OutcomeTools.Contains(toolName) && evidence?.ObserveCheck(NewTestsEvidence) is { } evidenceHint) hint = evidenceHint;
                     if (hint is not null) result = result with { Output = result.Output + "\n\n" + hint };
                     hasLooked |= !result.IsError;
                     ranTests |= toolName == "test";
@@ -931,7 +1137,20 @@ namespace NexaCoder.Core.Agent
                     Append(ChatMessage.Tool(call.Id, asSent.Name, result.Output));
                 }
 
+                if (evidence?.ShouldCheck == true)
+                {
+                    try { await CheckEvidenceAsync(); }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    { return new AgentRunResult("", step, AgentStopReason.Cancelled); }
+                    ranTests = true;
+                    again.Ran(check: true);
+                }
                 Checkpoint(observer);
+                if (noProgressStop)
+                {
+                    observer.OnNotice("Stopped: four edits left executable source unchanged. No new repair is verified.");
+                    return new AgentRunResult("Stopped after repeated edits that did not change executable code. No new repair is verified.", step, AgentStopReason.DoomLoop);
+                }
                 if (blockedRepeats >= 3 && step < maxSteps && Escalate("the model keeps repeating the same tool call", observer))
                 {
                     blockedRepeats = 0;
@@ -1063,6 +1282,67 @@ namespace NexaCoder.Core.Agent
         const int MinReviewedLines = 10;
         const int MinReviewedFiles = 3;
         const int MaxReviewDiffChars = 8000;
+
+        /// <summary>Optional language-specific inventory of exact declared test method names.</summary>
+        public Func<string, string, IReadOnlyList<string>>? TestNamesForFile { get; set; }
+        public Func<string, string, string, bool>? TestSourceProof { get; set; }
+
+        string? NewTestsEvidence()
+        {
+            if (TestNamesForFile is null || TestSourceProof is null) return "No compiled test-source inventory is available.";
+            var names = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var file in _context.Backups.Changes.Where(c => c.Turn == _context.Backups.CurrentTurn &&
+                c.Target.EndsWith(".cs", StringComparison.OrdinalIgnoreCase) && Goals.BugReproduction.IsTestFile(_context.Display(c.Target)))
+                .GroupBy(c => c.Target, PathUtil.Comparer))
+            {
+                if (!File.Exists(file.Key) || !PathUtil.IsUnder(_context.Root, file.Key)) continue;
+                try
+                {
+                    var before = file.First().Backup is { } copy ? File.ReadAllText(copy) : "";
+                    foreach (var name in TestNamesForFile(file.Key, File.ReadAllText(file.Key)).Except(TestNamesForFile(file.Key, before), StringComparer.Ordinal))
+                    {
+                        if (names.ContainsKey(name)) return $"Duplicate new test declaration: {name}.";
+                        names.Add(name, file.Key);
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                { return "Could not inspect the test declaration safely."; }
+            }
+            if (names.Count == 0) return "No newly declared test case was identified.";
+            var report = _context.Verification.LastReport?.Tests;
+            var job = _context.Verification.LastJob;
+            if (report is null || job?.Target is null) return "No executed test/project identities were returned.";
+            foreach (var pair in names)
+            {
+                var name = pair.Key;
+                var projects = job.Target.TestProjects.Where(p =>
+                {
+                    try { return p.ProvesCompileInput(pair.Value, _context.Root); }
+                    catch (Exception ex) when (ex is IOException or ArgumentException or UnauthorizedAccessException or NotSupportedException) { return false; }
+                }).ToList();
+                if (projects.Count != 1) return $"Cannot prove the compile owner of declared test {name}.";
+                var assemblies = new HashSet<string>(projects[0].OutputAssemblies(Config.Build.Configuration is { Length: > 0 } config ? config : "Debug"), PathUtil.Comparer);
+                var matches = report.Cases.Where(c => c.MethodName == name).ToList();
+                bool Owns(TestCaseResult c)
+                {
+                    try
+                    {
+                        string path = PathUtil.Normalize(Path.Combine(job.WorkingDirectory, c.Source ?? ""));
+                        var pdb = Path.ChangeExtension(path, ".pdb");
+                        return assemblies.Contains(path) && PathUtil.IsUnder(_context.Root, path) &&
+                            PathUtil.IsUnder(_context.Root, pdb) &&
+                            report.AssemblyHashes.TryGetValue(path, out var hash) && hash != BackupStore.Unreadable && BackupStore.Hash(path) == hash &&
+                            report.DebugSymbolHashes.TryGetValue(pdb, out var pdbHash) && pdbHash != BackupStore.Unreadable && BackupStore.Hash(pdb) == pdbHash &&
+                            TestSourceProof(path, pair.Value, name);
+                    }
+                    catch (Exception ex) when (ex is IOException or ArgumentException or NotSupportedException) { return false; }
+                }
+                if (matches.Count == 0 || matches.Any(c => !c.IsPassed || !Owns(c)) ||
+                    matches.Select(c => c.Source).Distinct().Count() != 1)
+                    return $"The test {name} did not have an unambiguous passing execution.";
+            }
+            return null;
+        }
 
         /// <summary>The C# test files that this request changed after the last test run.</summary>
         List<string> NewTests()
@@ -1463,6 +1743,12 @@ namespace NexaCoder.Core.Agent
             }
 
             var toolArgs = new ToolArgs(args);
+            if (_context.MutationScope?.Refusal(_context, tool.Name, toolArgs) is { } scopeDenied)
+            {
+                _context.MutationScope.MarkRefused();
+                Stats.Count("scope.mutationRefused");
+                return Refuse(call, tool.Name, ToolResult.Error(scopeDenied), observer);
+            }
             observer.OnToolCall(call, SafeSummary(tool, toolArgs));
 
             ToolResult result;
@@ -1490,6 +1776,8 @@ namespace NexaCoder.Core.Agent
                 result = ToolResult.Error($"{tool.Name} failed: {ex.GetType().Name}: {ex.Message}");
             }
 
+            if ((tool.Name == "build" || tool.Name == "test") && _context.MutationScope?.HasOutsideChanges(_context) == true)
+                result = ToolResult.Error("The build/test produced an observed outside-file change. The file-only scope was violated; no success is claimed.");
             int max = Math.Max(1000, Config.Limits.ToolOutputMaxChars);
             if (result.Output.Length > max)
             {
@@ -1518,7 +1806,7 @@ namespace NexaCoder.Core.Agent
 
             var failures = new List<string>();
             if ((mode == "build" || mode == "test") && !_buildCheckOff && await BuildCheckAsync(mode == "test", observer, cancellationToken) is { } build) failures.Add(build);
-            failures.AddRange(await FileChecksAsync(observer, cancellationToken));
+            if (_context.MutationScope is null) failures.AddRange(await FileChecksAsync(observer, cancellationToken));
             return failures.Count == 0 ? null : string.Join("\n\n", failures) + "\n\n" + FixRequest;
         }
 
@@ -1586,6 +1874,7 @@ namespace NexaCoder.Core.Agent
             if (tool is null) return null;
 
             var args = new ToolArgs(new JsonObject { ["automatic"] = true });
+            if (_context.MutationScope?.Refusal(_context, tool.Name, args) is { } scopeDenied) return scopeDenied;
             var call = new ToolCall("auto-check-" + ToolCallIds.New(), tool.Name, args.Raw.ToJsonString());
             var before = state.LastReport;
             observer.OnToolCall(call, SafeSummary(tool, args));
@@ -1606,6 +1895,12 @@ namespace NexaCoder.Core.Agent
             var report = state.LastReport;
             bool ran = report is not null && !ReferenceEquals(report, before);
 
+            if (_context.MutationScope?.HasOutsideChanges(_context) == true)
+            {
+                result = ToolResult.Error("The build/test produced an observed outside-file change. No success is claimed.");
+                observer.OnToolResult(call, result);
+                return result.Output;
+            }
             // When nothing could be checked, the notice below says so; do not also show the result as an error.
             if (!ran || report!.Outcome != CheckOutcome.Unavailable) observer.OnToolResult(call, result);
             if (!ran)

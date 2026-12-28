@@ -77,6 +77,8 @@
     <Compile Include="Agent\MovedTypes.cs" />
     <Compile Include="Agent\CodeInReach.cs" />
     <Compile Include="Agent\ReadAgain.cs" />
+    <Compile Include="Agent\RepairEvidence.cs" />
+    <Compile Include="Agent\FileMutationScope.cs" />
     <Compile Include="Agent\Recipes.cs" />
     <Compile Include="Agent\SimilarExample.cs" />
     <Compile Include="Agent\Trajectories.cs" />

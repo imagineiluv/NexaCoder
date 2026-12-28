@@ -100,6 +100,10 @@
     <Compile Include="MissingClaimsTests.cs" />
     <Compile Include="ModelProfileTests.cs" />
     <Compile Include="ReasoningRecoveryTests.cs" />
+    <Compile Include="RepairEvidenceTests.cs" />
+    <Compile Include="TypedRepairTests.cs" />
+    <Compile Include="FileMutationScopeTests.cs" />
+    <Compile Include="DeterministicOverflowTests.cs" />
     <Compile Include="ReferencedProjectsTests.cs" />
     <Compile Include="RequestFoldersTests.cs" />
     <Compile Include="RequestLocatorTests.cs" />

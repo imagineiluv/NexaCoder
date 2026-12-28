@@ -304,7 +304,7 @@ namespace NexaCoder.Tools
             var check = new SemanticEditCheck(workspace);
             index ??= new SymbolIndex();
             return new ToolRegistry()
-                .Add(new ReadTool(index))
+                .Add(new ReadTool(index, check))
                 .Add(new GlobTool())
                 .Add(new GrepTool())
                 .Add(new OutlineTool())

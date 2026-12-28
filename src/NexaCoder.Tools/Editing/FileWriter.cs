@@ -6,6 +6,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using NexaCoder.Core.Files;
+using NexaCoder.Core.Agent;
 using NexaCoder.Core.Text;
 using NexaCoder.Core.Tools;
 using NexaCoder.Tools.CSharp;
@@ -29,7 +30,7 @@ namespace NexaCoder.Tools.Editing
             string? incomplete = null;
             if (File.Exists(fullPath) && ChecksCompile(context, fullPath, semantic))
             {
-                var evidence = await semantic!.AnalyzeAsync(context.Root, context.Walker, fullPath, before: null, cancellationToken);
+                var evidence = await semantic!.AnalyzeAsync(context.Root, context.Walker, fullPath, before: null, cancellationToken, canReadSource: path => CanReadHint(context, path));
                 if (evidence.Errors is { } errors)
                 {
                     return ToolResult.Error($"{why}. Nothing was changed, and {context.Display(fullPath)} does not compile as it is:\n{errors}\nThe code has to be different at these lines." +
@@ -116,10 +117,11 @@ namespace NexaCoder.Tools.Editing
             if (newErrors.Count == 0 && AddsUsings(context, fullPath, semantic)) (updated, usings) = await semantic!.AddUsingsAsync(context.Root, context.Walker, fullPath, original.Text, updated, cancellationToken);
             if (given.Count > 0) usings = given.Concat(usings).ToList();
             if (newErrors.Count == 0 && ChecksCompile(context, fullPath, semantic) &&
-                string.Equals(context.Config.Agent.SemanticCheck?.Trim(), "reject", StringComparison.OrdinalIgnoreCase))
+                (string.Equals(context.Config.Agent.SemanticCheck?.Trim(), "reject", StringComparison.OrdinalIgnoreCase) || StatePreflight(context, fullPath)))
             {
-                var evidence = await semantic!.AnalyzeAsync(context.Root, context.Walker, fullPath, original.Text, cancellationToken, updated);
-                if (evidence.Errors is { } confirmed)
+                var evidence = await semantic!.AnalyzeAsync(context.Root, context.Walker, fullPath, original.Text, cancellationToken, updated, path => CanReadHint(context, path));
+                if (evidence.Errors is { } confirmed && (string.Equals(context.Config.Agent.SemanticCheck?.Trim(), "reject", StringComparison.OrdinalIgnoreCase) ||
+                    evidence.StateAssignmentError && evidence.Incomplete is null))
                 {
                     context.Stats.Count(AgentStats.EditCompileErrors);
                     return ToolResult.Error($"{display} was not changed: the edit adds confirmed compile errors:\n{confirmed}\nCorrect these exact lines using the actual declared members before retrying." +
@@ -175,6 +177,12 @@ namespace NexaCoder.Tools.Editing
 
             var usings = (IReadOnlyList<string>)Array.Empty<string>();
             if (errors.Count == 0 && AddsUsings(context, fullPath, semantic)) (content, usings) = await semantic!.AddUsingsAsync(context.Root, context.Walker, fullPath, null, content, cancellationToken);
+            if (errors.Count == 0 && StatePreflight(context, fullPath) && ChecksCompile(context, fullPath, semantic))
+            {
+                var evidence = await semantic!.AnalyzeAsync(context.Root, context.Walker, fullPath, before: null, cancellationToken, content, path => CanReadHint(context, path));
+                if (evidence.StateAssignmentError && evidence.Incomplete is null)
+                    return ToolResult.Error($"{display} was not created: confirmed inaccessible or read-only property assignment:\n{evidence.Errors}\nUse the actual existing public API. Do not change production setters.");
+            }
             var lines = TextFile.SplitLines(content);
             var preview = new StringBuilder($"new file {display} ({lines.Count} lines)\n");
             foreach (var line in lines.Take(60)) preview.Append('+').Append(line).Append('\n');
@@ -240,6 +248,13 @@ namespace NexaCoder.Tools.Editing
             sb.Append($"\n[note] No project file has it yet, so it is not compiled and tests in it do not run. Add {item} to {(projects.Count == 1 ? names : "the one it belongs to: " + names)}.");
         }
 
+        static bool CanReadHint(ToolContext context, string path) =>
+            PathUtil.IsUnder(context.Root, path) && context.Permissions.CanProceedWithoutPrompt("read", context.Display(path));
+
+        static bool StatePreflight(ToolContext context, string path) =>
+            ModelProfile.For(context.Config) == ModelProfile.Small &&
+            context.IsScopedTestSource(path);
+
         static bool AddsUsings(ToolContext context, string fullPath, SemanticEditCheck? semantic) => context.Config.Agent.AutoUsing && ChecksCompile(context, fullPath, semantic);
 
         static bool ChecksCompile(ToolContext context, string fullPath, SemanticEditCheck? semantic) =>
@@ -257,7 +272,7 @@ namespace NexaCoder.Tools.Editing
         static async Task AppendCompileErrorsAsync(StringBuilder sb, ToolContext context, string fullPath, string? before, SemanticEditCheck? semantic, CancellationToken cancellationToken)
         {
             if (!ChecksCompile(context, fullPath, semantic)) return;
-            var evidence = await semantic!.AnalyzeAsync(context.Root, context.Walker, fullPath, before, cancellationToken);
+            var evidence = await semantic!.AnalyzeAsync(context.Root, context.Walker, fullPath, before, cancellationToken, canReadSource: path => CanReadHint(context, path));
             if (evidence.Errors is { } errors)
             {
                 context.Stats.Count(AgentStats.EditCompileErrors);

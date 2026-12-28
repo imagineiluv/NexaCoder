@@ -25,6 +25,18 @@ namespace NexaCoder.Core.Tools
         Plan,
     }
 
+    public sealed record TypedOverflowCandidate(string File, string SourceHash, string Before, string After)
+    {
+        public string? QualifiedSymbol { get; init; }
+        public string? UniqueShortSymbol { get; init; }
+    }
+
+    /// <summary>Optional read-only compiler analysis; the caller owns authorization and actual verification.</summary>
+    public interface ITypedOverflowProvider
+    {
+        Task<TypedOverflowCandidate?> FindAsync(ToolContext context, string path, CancellationToken cancellationToken);
+    }
+
     public interface ITool
     {
         string Name { get; }
@@ -184,6 +196,9 @@ namespace NexaCoder.Core.Tools
         public OtherFolders Others { get; init; } = new();
 
         public ToolLimits Limits => Config.Limits;
+        public string CurrentRequest { get; set; } = "";
+        internal FileMutationScope? MutationScope { get; set; }
+        public bool IsScopedTestSource(string path) => RepairEvidence.TestsOnly(CurrentRequest) && Agent.Goals.BugReproduction.IsTestFile(Display(path));
 
         /// <summary>Set: the edit tools only add here what they would write. Nothing is written, asked about or counted.</summary>
         public List<ChangePreview>? Previews { get; init; }
@@ -191,7 +206,7 @@ namespace NexaCoder.Core.Tools
         public ToolContext ForPreview(List<ChangePreview> previews) => new()
         {
             Root = Root, Config = Config, Permissions = Permissions, Tracker = Tracker, Backups = Backups, Walker = Walker,
-            Verification = Verification, Others = Others, Previews = previews,
+            Verification = Verification, Others = Others, Previews = previews, CurrentRequest = CurrentRequest, MutationScope = MutationScope,
         };
 
         readonly HashSet<string> _handedOver = new(PathUtil.Comparer);
@@ -269,6 +284,11 @@ namespace NexaCoder.Core.Tools
         /// <summary>Checks external-directory and action permissions. Returns an error message, or null when allowed.</summary>
         public async Task<string?> AuthorizeAsync(string action, string fullPath, string title, string? preview, CancellationToken cancellationToken)
         {
+            if (action != "read" && MutationScope is { } scope && !scope.Allows(this, fullPath))
+            {
+                scope.MarkRefused();
+                return scope.Describe(this) + " This write is outside the file-only boundary.";
+            }
             if (!PathUtil.IsSafePath(fullPath)) return "Unsafe path: links/reparse points and unverifiable paths are blocked.";
             if (Permissions.Evaluate(action, Display(fullPath)) == PermissionEffect.Deny)
             {

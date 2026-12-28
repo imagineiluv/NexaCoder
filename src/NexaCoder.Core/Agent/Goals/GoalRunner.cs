@@ -53,6 +53,7 @@ namespace NexaCoder.Core.Agent.Goals
         public Task<GoalState> StartAsync(GoalSpec spec, IAgentObserver observer, CancellationToken cancellationToken)
         {
             CheckMode();
+            CheckFileOnly(spec);
             var state = new GoalState(spec, _agent.Session.Turns + 1);
             _agent.Session.Goal = state;
 
@@ -130,6 +131,7 @@ namespace NexaCoder.Core.Agent.Goals
         {
             CheckMode();
             var state = _agent.Session.Goal ?? throw new InvalidOperationException("This session has no goal. Start one with /goal <what> --check <check>.");
+            CheckFileOnly(state.Spec);
             state.Status = GoalStatus.Running;
             state.Detail = "";
             (bool Passed, bool CannotRun, string Summary, string Report) check;
@@ -150,6 +152,12 @@ namespace NexaCoder.Core.Agent.Goals
 
         /// <summary>Whether the bug is to be shown by a test first. The fixed steps of agent.pipeline change the code first.</summary>
         bool IsBug(GoalSpec spec) => _options.ReproduceFirst && _agent.Pipeline is null && Recipes.KindOf(spec.Goal) == Recipes.Bug;
+
+        void CheckFileOnly(GoalSpec spec)
+        {
+            if (FileMutationScope.From(spec.Goal, _agent.Context) is not null)
+                throw new InvalidOperationException("An explicit file-only request must use a normal build turn. Goal reproduction and copy/apply are not authorized to change other files.");
+        }
 
         void CheckMode()
         {
