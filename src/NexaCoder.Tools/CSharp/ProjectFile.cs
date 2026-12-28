@@ -50,6 +50,9 @@ namespace NexaCoder.Tools.CSharp
         /// <summary>What could not be resolved, for the user and the model ("packages not restored", ...).</summary>
         public IReadOnlyList<string> Problems { get; init; } = Array.Empty<string>();
 
+        // ProjectReader evaluates a single target/configuration; semantic verification must not claim all targets.
+        public bool MultipleTargets { get; init; }
+
         /// <summary>Files whose change means the project must be read again.</summary>
         public IReadOnlyList<string> InputFiles { get; init; } = Array.Empty<string>();
 
@@ -205,6 +208,8 @@ namespace NexaCoder.Tools.CSharp
                 AssemblyName = props.TryGetValue("AssemblyName", out var assemblyName) && assemblyName.Length > 0 ? assemblyName : name,
                 SdkStyle = sdkStyle,
                 TargetFramework = tf,
+                MultipleTargets = documents.Any(d => d.Root.Descendants().Any(e => e.Name.LocalName == "TargetFrameworks" &&
+                    (e.Value.IndexOf(';') >= 0 || e.Value.IndexOf('$') >= 0 || e.Value.IndexOf('@') >= 0))),
                 SourceFiles = sources,
                 References = references.Distinct(PathUtil.Comparer).ToList(),
                 ProjectReferences = projectReferences,

@@ -204,11 +204,11 @@ namespace NexaCoder.Core.Agent
                     Context.Stats.Count(AgentStats.PipelineFinished);
                     // A message of its own: Gemini refuses calls it did not make itself (they have no thought signature), but only
                     // looks at those after the last user message.
-                    bool proven = !_passed || _test is not null || _evidence.Length > 0;
+                    bool proven = _test is not null ? _reproducerPassed : !_passed || _evidence.Length > 0;
                     _messages.Add(ChatMessage.User("[note] The change is made. " + _checked + (proven
                         ? "If the request asks for nothing else, give your final answer now: the cause, what was changed, and how it was checked."
-                        : "But no test shows the bug, and they passed with it too: nothing proves yet that this was the cause. Before you answer, look at the code that sets what the request is about. " +
-                          "When the cause is there, correct the change. Then give your answer: the cause, what was changed, and that the bug was not reproduced with a test."), MessageKind.Note));
+                        : (_test is not null ? "The original reproducer has not been verified green on this change; do not claim the bug is fixed. " : "But no test shows the bug, and they passed with it too: nothing proves yet that this was the cause. ") + "Before you answer, look at the code that sets what the request is about. " +
+                          "When the cause is there, correct the change. Then give your answer: what was changed and what was not verified."), MessageKind.Note));
                     return;
                 }
 
@@ -616,7 +616,12 @@ namespace NexaCoder.Core.Agent
                     {
                         _checked = $"The build passed with it. {ShownBy}These tests fail with and without it: {string.Join(", ", failing.Take(5))}. Say so in your answer, or go on if the request is about them. ";
                         Shown();
-                        if ((await EditAsync(answer, cancellationToken)).Problem is null) return true;
+                        if ((await EditAsync(answer, cancellationToken)).Problem is null)
+                        {
+                            _reproducerPassed = false;
+                            _checked = $"The same edit was reapplied; these tests failed in the earlier runs with and without it: {string.Join(", ", failing.Take(5))}. Verify it again before claiming success. ";
+                            return true;
+                        }
                     }
                 }
 
@@ -660,6 +665,7 @@ namespace NexaCoder.Core.Agent
             /// <summary>Builds and runs the related tests. Returns what is wrong, and the failing tests.</summary>
             async Task<(string? Problem, List<string>? Failing)> ProblemAsync()
             {
+                _reproducerPassed = false;
                 var build = await CheckAsync("build", null);
                 if (build is { Outcome: CheckOutcome.Failed, OnlySetupErrors: false })
                 {
@@ -674,17 +680,35 @@ namespace NexaCoder.Core.Agent
                     return (null, null);
                 }
 
+                string? reproductionFingerprint = null;
+                if (_test is not null && _reproducerCase is not null && _reproducerFileHash is not null &&
+                    _reproducerFileHash == BackupStore.Hash(Context.ResolvePath(_testPath)))
+                {
+                    var reproduction = await CheckAsync("test", "FullyQualifiedName=" + _test.Name);
+                    reproductionFingerprint = reproduction?.InputFingerprint;
+                    if (reproduction is { Outcome: CheckOutcome.Failed } && reproduction.Tests is { } rows &&
+                        rows.Failures.Any(f => f.SameCase(_reproducerCase)))
+                        return ("The build passed, but the test that shows the bug still fails: this was not the cause, or not all of it.\n" + Clip(reproduction.Text, MaxEvidenceChars),
+                            rows.Failures.Select(f => f.Name).ToList());
+                    _reproducerPassed = reproduction is { Outcome: CheckOutcome.Passed } && reproduction.Tests?.ProvesPassed(_reproducerCase) == true &&
+                        _reproducerFileHash == BackupStore.Hash(Context.ResolvePath(_testPath));
+                }
+
                 var test = await CheckAsync("test", "related");
+                if (_reproducerPassed && reproductionFingerprint is not null &&
+                    (reproductionFingerprint != VerificationInputs.Capture(Context.Root) ||
+                    test is not null && reproductionFingerprint != test.InputFingerprint))
+                    _reproducerPassed = false;
                 if (test is null || test.Outcome == CheckOutcome.Unavailable)
                 {
                     DropLastCall();
-                    _checked = "The build passed; the tests did not run. ";
+                    _checked = "The build passed; related test verification did not complete. " + ShownBy;
                     return (null, null);
                 }
 
                 if (test.Outcome == CheckOutcome.Passed)
                 {
-                    _checked = "The build and the tests passed. " + ShownBy;
+                    _checked = "The build and the selected related tests passed. " + ShownBy;
                     _passed = true;
                     return (null, null);
                 }
@@ -700,7 +724,9 @@ namespace NexaCoder.Core.Agent
                 return ("The build passed, but tests fail:\n" + Clip(test.Text, MaxEvidenceChars), failing);
             }
 
-            string ShownBy => _test is null ? "" : $"The new test {_test.Name} failed before the change and passes now. ";
+            string ShownBy => _test is null ? "" : _reproducerPassed
+                ? $"The new test {_test.Name} failed before the change and passes now. "
+                : $"The original test {_test.Name} was not proven to pass after the change. ";
 
             /// <summary>The types in the errors of a build are those to show next.</summary>
             void NoteTypes(CheckReport build) =>

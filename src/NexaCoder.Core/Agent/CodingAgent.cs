@@ -1710,7 +1710,7 @@ namespace NexaCoder.Core.Agent
             const int most = 8;
             var state = _context.Verification;
             int seen = Math.Max(state.BuiltVersion, state.TestedVersion);
-            bool open = seen < 0 || _context.Backups.ChangedSince(seen).Any(VerificationState.IsBuildInput);
+            bool open = seen < 0 || _context.Backups.ChangedSince(seen).Any(VerificationState.IsBuildInput) || !state.LastReportIsCurrent(_context.Backups);
             return $"Edited for this request: {string.Join(", ", files.Take(most))}{(files.Count > most ? $" and {files.Count - most} more" : "")}; no other edit was made" +
                    (open ? ", and nothing was built or tested after the last one" : "") + ". Say only that. ";
         }
@@ -2102,7 +2102,7 @@ namespace NexaCoder.Core.Agent
         {
             var state = _context.Verification;
             var changed = _context.Backups.ChangedSince(test ? state.TestedVersion : state.BuiltVersion);
-            if (!changed.Any(VerificationState.IsBuildInput)) return null;
+            if (!state.NeedsCheck(test, _context.Backups)) return null;
             var tool = _tools.Find(test ? "test" : "build");
             if (tool is null) return null;
 

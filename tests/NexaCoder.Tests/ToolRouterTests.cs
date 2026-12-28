@@ -6,6 +6,7 @@ using NexaCoder.Core.Agent;
 using NexaCoder.Core.Config;
 using NexaCoder.Core.Llm;
 using NexaCoder.Core.Mcp;
+using NexaCoder.Core.Permissions;
 using NexaCoder.Core.Tools;
 using NexaCoder.Core.Tools.Routing;
 using NexaCoder.Tools;
@@ -21,7 +22,7 @@ namespace NexaCoder.Tests
         {
             var tools = StandardTools.Create().Add(new TodoWriteTool(new AgentSession()));
             Assert.Equal(
-                "read glob grep outline find_symbol todo_write find_references compare_projects edit replace_symbol write rename_symbol build test changes run_command",
+                "read glob grep outline find_symbol todo_write find_references compare_projects edit replace_symbol write rename_symbol move_symbol build test changes run_command",
                 string.Join(" ", tools.Definitions(AgentMode.Build).Select(t => t.Name)));
             Assert.All(tools.All, t => Assert.NotEqual(ToolGroups.Other, ToolGroups.Of(t)));
         }
@@ -34,6 +35,10 @@ namespace NexaCoder.Tests
         [InlineData("재고 검사를 추가하세요", true)]
         [InlineData("null 검사 추가 부탁드려요", true)]
         [InlineData("Fix the bug in Shelf.", true)]
+        [InlineData("Improve the UI", true)]
+        [InlineData("Redesign the dashboard", true)]
+        [InlineData("Improve the architecture", true)]
+        [InlineData("Explain how to redesign the dashboard", false)]
         [InlineData("Find the cause and fix it", true)]
         [InlineData("The total is wrong. Can you fix that?", true)]
         // What a window has to show; not what the answer has to show.
@@ -107,6 +112,10 @@ namespace NexaCoder.Tests
         [InlineData("CS0246 오류가 나요", "change", ChangeGroups)]
         [InlineData("https://example.com/a 읽고 요약해 줘", "research", "core knowledge web")]
         [InlineData("주문 화면이 느려요", "change", ChangeGroups)]
+        [InlineData("Improve the UI", "change", ChangeGroups)]
+        [InlineData("Redesign the dashboard", "change", ChangeGroups)]
+        [InlineData("Improve the architecture", "change", ChangeGroups)]
+        [InlineData("Explain how to redesign the dashboard", "ask", AskGroups)]
         public void A_request_gets_the_groups_its_words_ask_for(string request, string kind, string groups)
         {
             var route = RuleClassifier.Classify(request);
@@ -118,6 +127,7 @@ namespace NexaCoder.Tests
         {
             var config = new NexaConfig();
             config.Agent.Router.Enabled = true;
+            config.Permissions.Add(new PermissionRule("command", "echo hi", PermissionEffect.Allow));
             config.Agent.SelfReview = false;
             config.Build.Verify = "off";
             set?.Invoke(config.Agent.Router);
@@ -128,7 +138,7 @@ namespace NexaCoder.Tests
         static string Sent(ScriptedLlm llm, int request) => string.Join(" ", llm.Requests[request].Tools.Select(t => t.Name));
 
         const string AskTools = "read glob grep outline find_symbol find_references compare_projects";
-        const string AllTools = AskTools + " edit replace_symbol write rename_symbol build test changes run_command";
+        const string AllTools = AskTools + " edit replace_symbol write rename_symbol move_symbol build test changes run_command";
 
         [Fact]
         public async Task A_hidden_tool_runs_when_called_and_brings_its_group_then_everything()
@@ -146,11 +156,11 @@ namespace NexaCoder.Tests
 
             Assert.Equal(AskTools, Sent(llm, 0));
             var sent = llm.Requests[0].Messages;
-            Assert.Equal("[note] Other tools, if you need them (call them by name): edit, replace_symbol, write, rename_symbol, build, test, changes, run_command.", sent[1].Content);
+            Assert.Equal("[note] Other tools, if you need them (call them by name): edit, replace_symbol, write, rename_symbol, move_symbol, build, test, changes, run_command.", sent[1].Content);
             Assert.Equal("어디서 등급이 바뀌나요?", sent[2].Content);
             Assert.Equal("a\n", repo.Read("a.txt"));
-            Assert.Equal(AskTools + " edit replace_symbol write rename_symbol", Sent(llm, 1));
-            Assert.EndsWith("[note] You can now also use: edit, replace_symbol, write, rename_symbol.", llm.Requests[1].Messages.Last().Content);
+            Assert.Equal(AskTools + " edit replace_symbol write rename_symbol move_symbol", Sent(llm, 1));
+            Assert.EndsWith("[note] You can now also use: edit, replace_symbol, write, rename_symbol, move_symbol.", llm.Requests[1].Messages.Last().Content);
             Assert.Equal(AllTools, Sent(llm, 2));
             Assert.Equal(2, context.Stats[AgentStats.RouterWidened]);
 
@@ -215,6 +225,7 @@ namespace NexaCoder.Tests
             using var repo = new TempRepo();
             var config = new NexaConfig();
             config.Agent.Router.Enabled = router;
+            config.Permissions.Add(new PermissionRule("mcp", "srv/echo", PermissionEffect.Allow));
             config.McpServers["srv"] = new McpServerOptions { Command = "unused", Offer = offer };
             using var manager = new McpManager(config, repo.Root, c => new FakeMcpTransport(FakeMcpTransport.DefaultHandler));
             await manager.StartAsync(null, CancellationToken.None);
@@ -264,6 +275,7 @@ namespace NexaCoder.Tests
             using var repo = new TempRepo();
             var config = new NexaConfig();
             config.Agent.Router.Enabled = true;
+            config.Permissions.Add(new PermissionRule("command", "echo hi", PermissionEffect.Allow));
             var log = new TranscriptLog(repo.Path_("log/s.jsonl"));
             var llm = new ScriptedLlm().ThenCall("run_command", new { command = "echo hi" }).ThenAnswer("ok");
             await new CodingAgent(llm, StandardTools.Create(), repo.Context(config: config), new SystemPromptBuilder(repo.Root, config, ""), log: log)

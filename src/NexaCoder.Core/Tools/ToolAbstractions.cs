@@ -155,7 +155,13 @@ namespace NexaCoder.Core.Tools
 
     /// <param name="Before">Empty for a new file.</param>
     /// <param name="Breaks">The code would not compile any more.</param>
-    public sealed record ChangePreview(string Path, string Before, string After, bool Breaks = false);
+    public sealed record ChangePreview(string Path, string Before, string After, bool Breaks = false)
+    {
+        /// <summary>Project/semantic evidence is unavailable; this is not a verified nonbreaking preview.</summary>
+        public bool VerificationIncomplete { get; init; }
+        /// <summary>Loose-source previews may vote on changed text locations only, never on compilation success.</summary>
+        public bool LocationOnlyVote { get; init; }
+    }
 
     /// <summary>Everything a tool needs: repository root, limits, permissions and file state.</summary>
     public sealed class ToolContext
@@ -247,7 +253,8 @@ namespace NexaCoder.Core.Tools
         public bool IsHandedOver(string fullPath)
         {
             lock (_handedOver) if (!_handedOver.Contains(fullPath) && !Others.IsAdded(fullPath)) return false;
-            return Permissions.Evaluate("external_directory", PathUtil.ToSlash(fullPath)) != PermissionEffect.Deny;
+            return Permissions.Evaluate("external_directory", PathUtil.ToSlash(fullPath)) != PermissionEffect.Deny
+                && !Permissions.RequiresExplicitApproval("external_directory", PathUtil.ToSlash(fullPath));
         }
 
         /// <summary>
@@ -295,6 +302,12 @@ namespace NexaCoder.Core.Tools
         /// <summary>Checks external-directory and action permissions. Returns an error message, or null when allowed.</summary>
         public async Task<string?> AuthorizeAsync(string action, string fullPath, string title, string? preview, CancellationToken cancellationToken)
         {
+            if (!PathUtil.IsSafePath(fullPath)) return "Unsafe path: links/reparse points and unverifiable paths are blocked.";
+            if (Permissions.Evaluate(action, Display(fullPath)) == PermissionEffect.Deny)
+            {
+                var denied = await Permissions.RequestAsync(new PermissionRequest(action, Display(fullPath), title, preview), cancellationToken);
+                return denied.Reason ?? "Blocked by a permission rule.";
+            }
             if (!IsInsideRoot(fullPath) && !(action == "read" && IsHandedOver(fullPath)))
             {
                 var external = await Permissions.RequestAsync(
@@ -304,7 +317,7 @@ namespace NexaCoder.Core.Tools
             }
 
             var result = await Permissions.RequestAsync(new PermissionRequest(action, Display(fullPath), title, preview), cancellationToken);
-            return result.Allowed ? null : result.Reason;
+            return !result.Allowed ? result.Reason : !PathUtil.IsSafePath(fullPath) ? "Path changed or became unsafe while awaiting approval." : null;
         }
     }
 

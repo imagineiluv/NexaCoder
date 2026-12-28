@@ -621,7 +621,7 @@ namespace NexaCoder.Cli
             {
                 // The config is shared with sessions that /new and /resume start, so they keep the change.
                 engine.AutoApprove = app.Config.AutoApprove = words[1].Equals("on", StringComparison.OrdinalIgnoreCase);
-                ui.WriteLine(engine.AutoApprove ? "Auto-approve on: every \"ask\" is allowed (deny still blocks) until you turn it off or quit." : "Auto-approve off.", ConsoleColor.Yellow);
+                ui.WriteLine(engine.AutoApprove ? "Auto-approve on: ordinary edits/builds/tests can proceed; sensitive resources and commands still require approval or an explicit owner rule." : "Auto-approve off.", ConsoleColor.Yellow);
                 return;
             }
 
@@ -668,7 +668,7 @@ namespace NexaCoder.Cli
                 foreach (var rule in engine.CustomRules) sb.Append("  ").Append(rule.Action).Append(' ').Append(rule.Path).Append(' ').Append(Name(rule.Effect)).Append('\n');
             }
 
-            sb.Append("Auto-approve: ").Append(engine.AutoApprove ? "on: every \"ask\" is allowed" : "off").Append('\n');
+            sb.Append("Auto-approve: ").Append(engine.AutoApprove ? "on: ordinary edits/builds/tests" : "off").Append('\n');
             sb.Append("Change for this run: /permissions <action> <allow|ask|deny>, /permissions auto <on|off>.\n");
             sb.Append("Keep a change: \"defaultPermissions\" in nexacoder.json next to nexacoder.exe or in ~/.nexacoder/config.json.");
             ui.WriteLine(sb.ToString(), ConsoleColor.DarkGray);

@@ -1,6 +1,10 @@
 ﻿using System;
 using System.IO;
 using System.Linq;
+using System.Collections.Generic;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading;
 using NexaCoder.Core.Files;
 
 namespace NexaCoder.Core.Build
@@ -14,11 +18,16 @@ namespace NexaCoder.Core.Build
     /// </summary>
     public sealed class VerificationState
     {
-        static readonly string[] BuildInputExtensions =
+        static readonly string[] CopySourceExtensions =
         {
             ".cs", ".vb", ".fs", ".fsi", ".csx", ".xaml", ".resx", ".razor", ".cshtml", ".settings",
             ".csproj", ".vbproj", ".fsproj", ".vcxproj", ".props", ".targets", ".sln", ".slnx", ".config", ".json",
             ".c", ".cpp", ".h", ".hpp",
+        };
+
+        static readonly string[] AdditionalVerificationExtensions =
+        {
+            ".yaml", ".yml", ".xml", ".runsettings", ".editorconfig", ".sql", ".csv",
         };
 
         static readonly string[] ProjectExtensions = { ".csproj", ".vbproj", ".fsproj", ".vcxproj", ".props", ".targets", ".sln", ".slnx" };
@@ -33,7 +42,7 @@ namespace NexaCoder.Core.Build
         public int TestRunVersion { get; private set; }
 
         /// <summary>Change version when the last build or test ran, whatever its target was.</summary>
-        public int LastVersion { get; private set; }
+        public int LastVersion { get; private set; } = -1;
 
         public CheckReport? LastReport { get; private set; }
         public CheckJob? LastJob { get; private set; }
@@ -44,26 +53,46 @@ namespace NexaCoder.Core.Build
         int _buildPassed = -1;
         int _testsPassed = -1;
         int _failed = -1;
-        bool _testsFailed;
+        string? _buildFingerprint, _testFingerprint, _failedFingerprint, _buildAttemptFingerprint, _testAttemptFingerprint;
+        string? _root;
+        int _testFailureVersion = -1;
+        string? _testFailureFingerprint;
+
+        bool Matches(string? fingerprint) => _root is null ? fingerprint is null : fingerprint is not null && fingerprint == VerificationInputs.Capture(_root);
+
+        public bool LastReportIsCurrent(BackupStore backups) => LastVersion >= 0 &&
+            !backups.ChangedSince(LastVersion).Any(IsBuildInput) && Matches(LastReport?.InputFingerprint);
+
+        public bool NeedsCheck(bool test, BackupStore backups)
+        {
+            var version = test ? TestedVersion : BuiltVersion;
+            if (backups.ChangedSince(version).Any(IsBuildInput)) return true;
+            var fingerprint = test ? _testAttemptFingerprint : _buildAttemptFingerprint;
+            return fingerprint is not null && !Matches(fingerprint);
+        }
 
         /// <summary>
         /// "test" or "build": what passed on the code as it is now. Null when nothing did, or when a check failed on this code.
         /// </summary>
         public string? Verified(Files.BackupStore backups)
         {
-            bool Current(int version) => version >= 0 && !backups.ChangedSince(version).Any(IsBuildInput);
-            return Current(_failed) ? null : Current(_testsPassed) ? "test" : Current(_buildPassed) ? "build" : null;
+            string? current = _root is null ? null : VerificationInputs.Capture(_root);
+            bool Current(int version, string? fingerprint) => version >= 0 && !backups.ChangedSince(version).Any(IsBuildInput)
+                && (_root is null || current is not null && fingerprint == current);
+            return Current(_failed, _failedFingerprint) ? null : Current(_testsPassed, _testFingerprint) ? "test" : Current(_buildPassed, _buildFingerprint) ? "build" : null;
         }
 
         /// <summary>The last test run failed, and the code was changed after it: whether they pass now is not known.</summary>
-        public bool TestsOpen(Files.BackupStore backups) => _testsFailed && backups.ChangedSince(TestRunVersion).Any(IsBuildInput);
+        public bool TestsOpen(Files.BackupStore backups) => _testFailureVersion >= 0 &&
+            (backups.ChangedSince(_testFailureVersion).Any(IsBuildInput) ||
+             _testFailureFingerprint is not null && !Matches(_testFailureFingerprint));
 
         /// <summary>The report of the last test run when it failed on the code as it is now; else null.</summary>
         public CheckReport? TestsFail(Files.BackupStore backups) => LastJob is { IsTest: true } ? Fails(backups) : null;
 
         /// <summary>The report of the last build or test run when it failed on the code as it is now; else null.</summary>
         public CheckReport? Fails(Files.BackupStore backups) =>
-            LastReport is { Outcome: CheckOutcome.Failed, OnlySetupErrors: false, NoTestMatched: false } report && !backups.ChangedSince(_failed).Any(IsBuildInput) ? report : null;
+            LastReport is { Outcome: CheckOutcome.Failed, OnlySetupErrors: false, NoTestMatched: false } report && LastReportIsCurrent(backups) ? report : null;
 
         /// <summary>Where the last build or test run failed in this file, on the code as it is now, and with what; null when it did not.</summary>
         public (int Line, string What)? FailsIn(string fullPath, string root, Files.BackupStore backups)
@@ -91,47 +120,193 @@ namespace NexaCoder.Core.Build
 
         internal event Action<CheckJob, CheckReport>? Recorded;
 
-        public void Record(CheckJob job, CheckReport report, int version)
+        public CheckReport Record(CheckJob job, CheckReport report, int version)
         {
-            // It says nothing about the code. An 8B model had fixed a bug and seen the tests pass; then it asked for tests of a class that has none, that counted as tests
-            // that fail, and it looked for the mistake in its right change until the time was up.
+            if (job.WorkingDirectory is { Length: > 0 }) _root = job.WorkingDirectory;
+            bool usable = _root is null || Matches(report.InputFingerprint);
+
+            // A filter that matches nothing is not a source failure or a verification attempt. Keep
+            // any previous useful check and its scope/fingerprint, but return an unavailable receipt.
             if (report.NoTestMatched)
             {
+                if (report.Outcome != CheckOutcome.Unavailable)
+                    report = new CheckReport(CheckOutcome.Unavailable, report.Text)
+                    {
+                        Tests = report.Tests,
+                        Diagnostics = report.Diagnostics,
+                        InputFingerprint = report.InputFingerprint,
+                        NoTestMatched = true,
+                        OnlySetupErrors = report.OnlySetupErrors,
+                        ProblemIsPermanent = report.ProblemIsPermanent,
+                    };
                 if (LastReport is null) (LastJob, LastReport, LastVersion) = (job, report, version);
                 Recorded?.Invoke(job, report);
-                return;
+                return report;
             }
 
+            if (!usable && report.Outcome != CheckOutcome.Unavailable)
+                report = new CheckReport(CheckOutcome.Unavailable, "Verification evidence no longer matches the current inputs. Rerun the check.\n" + report.Text)
+                {
+                    Tests = report.Tests,
+                    Diagnostics = report.Diagnostics,
+                    OnlySetupErrors = report.OnlySetupErrors,
+                    ProblemIsPermanent = report.ProblemIsPermanent,
+                };
             LastJob = job;
             LastReport = report;
             LastVersion = version;
             Verdict = null;
-            Recorded?.Invoke(job, report);
-            if (report.Outcome == CheckOutcome.Failed) _failed = version;
+            if (report.Outcome == CheckOutcome.Failed && usable)
+            {
+                _failed = version;
+                _failedFingerprint = report.InputFingerprint;
+            }
             if (job.IsTest)
             {
                 TestRunVersion = version;
-                _testsFailed = report.Outcome == CheckOutcome.Failed && !report.OnlySetupErrors;
+                // A scoped green or unavailable run cannot dismiss a previously observed failure.
+                if (report.Outcome == CheckOutcome.Failed && !report.OnlySetupErrors && usable)
+                {
+                    _testFailureVersion = version;
+                    _testFailureFingerprint = report.InputFingerprint;
+                }
             }
-
-            if (!job.IsDefaultTarget) return;
-            if (report.Outcome == CheckOutcome.Passed && job.IsTest) _testsPassed = version;
-            else if (report.Outcome == CheckOutcome.Passed) _buildPassed = version;
-            BuiltVersion = version;
-            if (job.IsTest) TestedVersion = version;
+            // An attempt and a successful check are different facts. A scoped test never replaces a full test attempt.
+            if (job.IsDefaultTarget && (!job.IsTest || job.Filter is null))
+            {
+                if (job.IsTest)
+                {
+                    TestedVersion = version;
+                    _testAttemptFingerprint = report.InputFingerprint;
+                    _testsPassed = -1;
+                    if (job.IsFullTestScope && report.Outcome == CheckOutcome.Passed && report.Tests is { Passed: > 0, Failed: 0, Skipped: 0, RunFailed: false } && usable)
+                    {
+                        _testsPassed = version;
+                        _testFingerprint = report.InputFingerprint;
+                        _failed = -1;
+                        _testFailureVersion = -1;
+                        _testFailureFingerprint = null;
+                    }
+                }
+                else
+                {
+                    BuiltVersion = version;
+                    _buildAttemptFingerprint = report.InputFingerprint;
+                    _buildPassed = -1;
+                    if (report.Outcome == CheckOutcome.Passed && usable)
+                    {
+                        _buildPassed = version;
+                        _buildFingerprint = report.InputFingerprint;
+                    }
+                }
+            }
+            Recorded?.Invoke(job, report);
+            return report;
         }
 
         /// <summary>Files whose change can break the build (source, project and resource files; not docs).</summary>
         public static bool IsBuildInput(string path)
         {
             var ext = Path.GetExtension(path);
-            if (!BuildInputExtensions.Contains(ext, StringComparer.OrdinalIgnoreCase)) return false;
-            if (!ext.Equals(".json", StringComparison.OrdinalIgnoreCase)) return true;
-
-            // The only JSON file the build itself reads (it picks the .NET SDK).
-            return Path.GetFileName(path).Equals("global.json", StringComparison.OrdinalIgnoreCase);
+            return IsCopySource(path) || AdditionalVerificationExtensions.Contains(ext, StringComparer.OrdinalIgnoreCase);
         }
 
+        // Generated reports may affect verification without being source to copy back.
+        internal static bool IsCopySource(string path) => CopySourceExtensions.Contains(Path.GetExtension(path), StringComparer.OrdinalIgnoreCase);
+
         public static bool IsProjectFile(string path) => ProjectExtensions.Contains(Path.GetExtension(path), StringComparer.OrdinalIgnoreCase);
+    }
+    /// <summary>Observed working-tree evidence, not a release snapshot. Fails closed for unreadable or linked input paths.</summary>
+    internal sealed class VerificationInputs : IDisposable
+    {
+        readonly string _root;
+        readonly FileSystemWatcher? _watcher;
+        int _changed;
+        public string? Before { get; }
+
+        public VerificationInputs(string root)
+        {
+            _root = root;
+            try
+            {
+                _watcher = new FileSystemWatcher(root) { IncludeSubdirectories = true,
+                    NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName | NotifyFilters.LastWrite | NotifyFilters.Size };
+                // Windows can report a directory timestamp change for earlier writes to its children.
+                // Child file writes and directory create/delete/rename have their own notifications.
+                _watcher.Changed += (_, e) => { if (!Directory.Exists(e.FullPath)) Notice(e.FullPath); };
+                _watcher.Created += (_, e) => Notice(e.FullPath);
+                _watcher.Deleted += (_, e) => Notice(e.FullPath);
+                _watcher.Renamed += (_, e) => { Notice(e.OldFullPath); Notice(e.FullPath); };
+                _watcher.Error += (_, _) => Interlocked.Exchange(ref _changed, 1);
+                _watcher.EnableRaisingEvents = true;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or PlatformNotSupportedException)
+            {
+                Interlocked.Exchange(ref _changed, 1);
+            }
+            Before = Capture(root);
+        }
+
+        void Notice(string path)
+        {
+            if (!Excluded(_root, path) && (VerificationState.IsBuildInput(path) || !Path.HasExtension(path)))
+                Interlocked.Exchange(ref _changed, 1);
+        }
+
+        public string? StableFingerprint()
+        {
+            var after = Capture(_root);
+            return Before is not null && Before == after && Volatile.Read(ref _changed) == 0 ? after : null;
+        }
+
+        static bool Excluded(string root, string path) => PathUtil.Relative(root, path).Split('/')
+            .Any(part => FileWalker.AlwaysSkippedDirectories.Contains(part) || part.Equals("packages", StringComparison.OrdinalIgnoreCase));
+
+        public static string? Capture(string root)
+        {
+            try
+            {
+                var pending = new Stack<string>();
+                pending.Push(root);
+                var inputs = new List<string>();
+                while (pending.Count > 0)
+                {
+                    var dir = pending.Pop();
+                    if ((File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0) return null;
+                    foreach (var entry in Directory.EnumerateFileSystemEntries(dir))
+                    {
+                        if (Excluded(root, entry)) continue;
+                        var attributes = File.GetAttributes(entry);
+                        bool directory = (attributes & FileAttributes.Directory) != 0;
+                        if ((attributes & FileAttributes.ReparsePoint) != 0)
+                        {
+                            if (directory || VerificationState.IsBuildInput(entry)) return null;
+                            continue;
+                        }
+                        if (directory) pending.Push(entry);
+                        else if (VerificationState.IsBuildInput(entry)) inputs.Add(entry);
+                    }
+                }
+
+                using var manifest = new MemoryStream();
+                using var writer = new BinaryWriter(manifest, Encoding.UTF8, leaveOpen: true);
+                using var sha = SHA256.Create();
+                foreach (var file in inputs.OrderBy(f => PathUtil.Relative(root, f), StringComparer.Ordinal))
+                {
+                    writer.Write(PathUtil.Relative(root, file));
+                    using var stream = File.Open(file, FileMode.Open, FileAccess.Read, FileShare.Read);
+                    writer.Write(sha.ComputeHash(stream));
+                }
+                writer.Flush();
+                manifest.Position = 0;
+                return Convert.ToBase64String(sha.ComputeHash(manifest));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or System.Security.SecurityException)
+            {
+                return null;
+            }
+        }
+
+        public void Dispose() => _watcher?.Dispose();
     }
 }

@@ -168,6 +168,7 @@ namespace NexaCoder.Core.Agent
             while (pending.Count > 0)
             {
                 var dir = pending.Pop();
+                if (!PathUtil.IsSafePath(dir)) continue;
                 string[] files, dirs;
                 try
                 {
@@ -180,7 +181,7 @@ namespace NexaCoder.Core.Agent
                 }
 
                 Array.Sort(files, StringComparer.OrdinalIgnoreCase);
-                foreach (var file in files) yield return file;
+                foreach (var file in files) if (PathUtil.IsSafePath(file)) yield return file;
                 Array.Sort(dirs, StringComparer.OrdinalIgnoreCase);
                 for (int i = dirs.Length - 1; i >= 0; i--)
                 {

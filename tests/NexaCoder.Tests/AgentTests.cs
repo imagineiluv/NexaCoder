@@ -8,6 +8,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using NexaCoder.Cli;
 using NexaCoder.Core.Agent;
+using NexaCoder.Core.Build;
 using NexaCoder.Core.Config;
 using NexaCoder.Core.Llm;
 using NexaCoder.Core.Permissions;
@@ -602,7 +603,7 @@ namespace NexaCoder.Tests
 
             Assert.Contains("return need - have;", repo.Read("Shelf.cs"));
             Assert.Equal(asks ? 1 : 0, agent.Context.Stats[AgentStats.EditUndecided]);
-            Assert.Equal(asks, agent.Session.History.Any(m => m.Content?.Contains("you sent only one that compiles and changes what the code does: Shelf.cs:") == true));
+            Assert.Equal(asks, agent.Session.History.Any(m => m.Content?.Contains("you sent only one usable change to what the code does: Shelf.cs:") == true));
         }
 
         [Theory]
@@ -754,6 +755,30 @@ namespace NexaCoder.Tests
             if (told) Assert.EndsWith("\n\n[note] You changed Shelf.cs, and nothing was built or tested since. Looking at more files does not show whether it works. Call test now, it builds too, and correct what it finds.", reads[6]);
         }
 
+        // The look-on hint is tested independently from the process runner. A custom command
+        // exiting zero is not full-suite evidence, so model a default test tool with a real-shaped receipt.
+        sealed class FullSuiteReceiptTool : ITool
+        {
+            public string Name => "test";
+            public string Description => "fake test suite receipt";
+            public JsonObject Parameters { get; } = Schema.Object();
+            public bool IsReadOnly => true;
+            public string Summarize(ToolArgs args) => "test";
+
+            public Task<ToolResult> ExecuteAsync(ToolArgs args, ToolContext context, CancellationToken cancellationToken)
+            {
+                var job = new CheckJob { IsTest = true, IsDefaultTarget = args.GetString("project") is null,
+                    Filter = args.GetString("filter"), Tool = "dotnet", WorkingDirectory = context.Root, Display = "fake suite" };
+                var cases = new TestRunSummary { Total = 1, Passed = 1 };
+                cases.Cases.Add(new TestCaseResult("ShelfTests.Equal", "Passed", null, null, null)
+                    { FullName = "ShelfTests.Equal", Source = context.ResolvePath("tests/bin/Debug/Shelf.Tests.dll") });
+                var report = new CheckReport(CheckOutcome.Passed, "Tests passed: fake suite.")
+                    { Tests = cases, InputFingerprint = VerificationInputs.Capture(context.Root) };
+                report = context.Verification.Record(job, report, context.Backups.Version);
+                return Task.FromResult(new ToolResult(report.Text, report.Outcome != CheckOutcome.Passed));
+            }
+        }
+
         [Fact]
         public async Task A_change_that_passed_its_tests_is_named_when_the_model_looks_on()
         {
@@ -762,17 +787,18 @@ namespace NexaCoder.Tests
             using var repo = new TempRepo();
             repo.Write("Shelf.cs", Shelf);
             foreach (var name in new[] { "A", "B", "C", "D", "E", "F" }) repo.Write(name + ".cs", $"class {name} {{ }}\n");
-            repo.Write("test.cmd", "@exit /b 0\r\n");
             var config = new NexaConfig();
             config.Agent.SelfReview = false;
-            config.Build.TestCommand = ".\\test.cmd";
             var llm = new ScriptedLlm().ThenCall("read", new { path = "Shelf.cs" });
             ThenEdit(llm, "Shelf.cs", "return a == b;", "return b == a;");
             llm.ThenCall("test", new { });
             foreach (var name in new[] { "A", "B", "C", "D", "Missing", "F" }) llm.ThenCall("read", new { path = name + ".cs" });
             llm.Then(new ChatResponse { Content = "But the test expects 13. ", FinishReason = RepeatedText.FinishReason });
             llm.ThenAnswer("Fixed.");
-            var agent = CreateAgent(repo, llm, config);
+            var tools = new ToolRegistry();
+            foreach (var tool in StandardTools.Create().All.Where(t => t.Name != "test")) tools.Add(tool);
+            tools.Add(new FullSuiteReceiptTool());
+            var agent = CreateAgent(repo, llm, config, tools);
             var result = await agent.RunAsync("Fix the bug in Shelf.", NullAgentObserver.Instance, CancellationToken.None);
 
             var reads = agent.Session.History.Where(m => m.ToolName == "read").Select(m => m.Content!).ToList();
@@ -1113,7 +1139,8 @@ namespace NexaCoder.Tests
         {
             using var repo = new TempRepo();
             var config = new NexaConfig();
-            if (!allowed) config.Permissions.Add(new PermissionRule("parts", "**", PermissionEffect.Deny));
+            if (allowed) config.Permissions.Add(new PermissionRule("parts", "parts", PermissionEffect.Allow));
+            else config.Permissions.Add(new PermissionRule("parts", "**", PermissionEffect.Deny));
             var llm = new ScriptedLlm().ThenCall("find_part", new { }).ThenAnswer("Which line do you mean, A or B?");
             if (allowed) llm.ThenCall("find_part", new { line = "A" }).ThenCall("find_part", new { }).ThenAnswer("It is on line A.");
             var context = repo.Context(config: config);

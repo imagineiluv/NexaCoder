@@ -49,6 +49,8 @@ namespace NexaCoder.Core.Tools.Routing
 
         /// <summary>Whether a request says what a window has to show, and asks nothing.</summary>
         static bool ChangesTheScreen(string text) => Shows.IsMatch(text) && !Asks.IsMatch(text) && !Runs.IsMatch(text);
+        // Narrow imperative design requests; do not turn explanations about design into edit requests.
+        static readonly Regex DesignInstruction = new(@"^\s*(?:please\s+|(?:can|could|would|will)\s+you\s+)?(?:improve|redesign|restructure|revamp)\b.{0,60}\b(?:ui|ux|dashboard|screen|user interface|architecture|module boundaries)\b", Options);
 
         // "돌려" alone is mostly "돌려줍니다" (returns).
         static readonly Regex Runs = new(
@@ -87,7 +89,7 @@ namespace NexaCoder.Core.Tools.Routing
         public static bool TellsToChange(string request)
         {
             var text = WithoutNegated(request);
-            return Instruction.IsMatch(text) || ChangesTheScreen(text);
+            return Instruction.IsMatch(text) || (text.Length == request.Length && DesignInstruction.IsMatch(text)) || ChangesTheScreen(text);
         }
 
         // "제품 코드는 고치지 마세요", "without changing the code". Not "테스트 코드는 고치지 말고".
@@ -116,7 +118,7 @@ namespace NexaCoder.Core.Tools.Routing
             bool negated = text.Length != request.Length;
 
             // "버그 원인만 찾아 줘. 고치지는 마": the bug is the topic, and what to do with it is said.
-            bool edit = Edits.IsMatch(negated ? Bugs.Replace(text, " ") : text) || Instruction.IsMatch(text) || ChangesTheScreen(text), run = Runs.IsMatch(text), build = Builds.IsMatch(text);
+            bool edit = Edits.IsMatch(negated ? Bugs.Replace(text, " ") : text) || Instruction.IsMatch(text) || (!negated && DesignInstruction.IsMatch(text)) || ChangesTheScreen(text), run = Runs.IsMatch(text), build = Builds.IsMatch(text);
             bool web = Webs.IsMatch(text), notes = Notes.IsMatch(text), question = Questions.IsMatch(text);
             bool found = edit || run || build || web || notes || question || negated;
 

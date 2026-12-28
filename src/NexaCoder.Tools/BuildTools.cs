@@ -57,9 +57,9 @@ namespace NexaCoder.Tools
             }
 
             var report = await runner.RunAsync(job, changed, cancellationToken);
-            context.Verification.Record(job, report, version);
-            var hints = check is null || job.Problem is not null ? null : await HintsAsync(check, report, context, cancellationToken);
-            if (check is not null && job.Problem is null && hints is null && !string.Equals(context.Config.Agent.SemanticCheck?.Trim(), "off", StringComparison.OrdinalIgnoreCase) &&
+            report = context.Verification.Record(job, report, version);
+            var hints = check is null || job.Problem is not null || report.Outcome == CheckOutcome.Unavailable ? null : await HintsAsync(check, report, context, cancellationToken);
+            if (check is not null && job.Problem is null && report.Outcome != CheckOutcome.Unavailable && hints is null && !string.Equals(context.Config.Agent.SemanticCheck?.Trim(), "off", StringComparison.OrdinalIgnoreCase) &&
                 await check.DesignerGapsAsync(context, ChangedFile.In(context.Backups, context.Backups.CurrentTurn), cancellationToken) is { } gaps)
             {
                 context.Stats.Count(AgentStats.BuildDesigner);
@@ -196,6 +196,7 @@ namespace NexaCoder.Tools
             if (command.IndexOf('\n') >= 0) return ToolResult.Error("Give one command line. Chain commands with && if they depend on each other.");
 
             var workdir = context.ResolvePath(args.GetString("workdir"));
+            if (!PathUtil.IsSafePath(workdir)) return ToolResult.Error("Unsafe working directory: links/reparse points and unverifiable paths are blocked.");
             if (!Directory.Exists(workdir)) return ToolResult.Error($"workdir {context.Display(workdir)} is not an existing folder.");
             if (!context.IsInsideRoot(workdir))
             {
@@ -206,14 +207,21 @@ namespace NexaCoder.Tools
             }
 
             var where = PathUtil.Comparer.Equals(workdir, context.Root) ? "" : $" (in {context.Display(workdir)})";
-            var permission = await context.Permissions.RequestAsync(
-                new PermissionRequest(PermissionEngine.CommandAction, command, $"Run: {command}{where}", null), cancellationToken);
+            var request = new PermissionRequest(PermissionEngine.CommandAction, command, $"Run: {command}{where}",
+                "Runs with your OS account privileges; this is not a sandbox. Only approve commands you trust.") { Scope = workdir };
+            var permission = await context.Permissions.RequestAsync(request, cancellationToken);
             if (!permission.Allowed) return ToolResult.Error(permission.Reason ?? "Not allowed.");
 
             var build = context.Config.Build;
             int maxSeconds = Math.Max(10, build.TimeoutSeconds);
             int seconds = Math.Min(maxSeconds, Math.Max(1, args.GetInt("timeout_seconds") ?? build.CommandTimeoutSeconds));
+            if (!PathUtil.IsSafePath(workdir) || !Directory.Exists(workdir))
+            {
+                context.Permissions.RecordExecution(request);
+                return ToolResult.Error("Working directory changed after authorization.");
+            }
             var result = await ProcessRunner.RunShellAsync(command, workdir, TimeSpan.FromSeconds(seconds), cancellationToken);
+            context.Permissions.RecordExecution(request, result.ExitCode, result.TimedOut);
 
             var sb = new StringBuilder();
             sb.Append(result.TimedOut

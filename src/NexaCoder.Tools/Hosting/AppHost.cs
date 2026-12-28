@@ -118,16 +118,16 @@ namespace NexaCoder.Tools.Hosting
     // Must match the server's context size (llama-server -c, vLLM --max-model-len, SGLang --context-length).
     ""contextWindow"": 32768
   },
-  // Allow everything without asking: edits, commands, MCP tools (deny rules and the .git protection still apply).
-  // Set it to false to approve each edit and command; /permissions auto on|off switches it in chat.
-  ""autoApprove"": true,
-  // What each action does when autoApprove is false: allow, ask (approve each time) or deny, per action:
-  // read, edit, command, mcp, external_directory, build, test. In chat, /permissions shows and changes them.
+  // New installations ask before editing or running code. Auto-approve is an explicit opt-in for ordinary edits/builds/tests.
+  ""autoApprove"": false,
+  // Owner-controlled permissions. Raw commands, MCP and external folder access ask by default.
   ""defaultPermissions"": {
-    ""edit"": ""allow"",
-    ""command"": ""allow"",
-    ""mcp"": ""allow"",
-    ""external_directory"": ""allow""
+    ""edit"": ""ask"",
+    ""command"": ""ask"",
+    ""mcp"": ""ask"",
+    ""external_directory"": ""ask"",
+    ""build"": ""ask"",
+    ""test"": ""ask""
   }
 }
 ";

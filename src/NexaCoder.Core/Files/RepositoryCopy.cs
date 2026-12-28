@@ -161,7 +161,7 @@ namespace NexaCoder.Core.Files
                 if (known ? here.Exists && here.Length == before.Length && here.LastWriteTimeUtc == before.Time : !here.Exists) continue;
 
                 var display = PathUtil.ToSlash(path);
-                if (!own.Contains(path) && (!VerificationState.IsBuildInput(path) || (!known && InPackages(display))))
+                if (!own.Contains(path) && (!VerificationState.IsCopySource(path) || (!known && InPackages(display))))
                 {
                     leftOut.Add(display);
                     continue;

@@ -167,7 +167,7 @@ namespace NexaCoder.Tests
             }
 
             void Record(CheckOutcome outcome, bool test) =>
-                state.Record(new CheckJob { IsDefaultTarget = true, IsTest = test, Display = "x" }, new CheckReport(outcome, ""), context.Backups.Version);
+                state.Record(new CheckJob { IsDefaultTarget = true, IsTest = test, Display = "x" }, new CheckReport(outcome, "") { Tests = test && outcome == CheckOutcome.Passed ? new TestRunSummary { Total = 1, Passed = 1 } : null }, context.Backups.Version);
 
             Assert.Null(state.Verified(context.Backups));
             Change("A.cs");

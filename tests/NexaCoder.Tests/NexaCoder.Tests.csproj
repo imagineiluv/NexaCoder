@@ -77,6 +77,7 @@
     <Compile Include="AskedNamesTests.cs" />
     <Compile Include="CompileStateTests.cs" />
     <Compile Include="AskedOrderTests.cs" />
+    <Compile Include="MoveSymbolTests.cs" />
     <Compile Include="BoundariesTests.cs" />
     <Compile Include="CodeLimitsTests.cs" />
     <Compile Include="LeftInCommentsTests.cs" />

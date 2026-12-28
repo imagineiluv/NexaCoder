@@ -73,8 +73,32 @@ namespace NexaCoder.Tests
             {
                 bool passed = _failures-- <= 0;
                 var text = passed ? "Tests passed: fake." : "Tests FAILED: fake. 1 failed, 7 passed.\nFAILED CalcTests.Adds\n  Expected: 3";
-                context.Verification.Record(new CheckJob { IsTest = true, Display = "fake" }, new CheckReport(passed ? CheckOutcome.Passed : CheckOutcome.Failed, text), context.Backups.Version);
-                return Task.FromResult(new ToolResult(text, !passed));
+                // These scripts use an unfiltered default-target test call. Model the evidence the
+                // real tool provides rather than treating a scope-less "passed" string as a suite receipt.
+                var filter = args.GetString("filter");
+                var job = new CheckJob
+                {
+                    IsTest = true, IsDefaultTarget = args.GetString("project") is null,
+                    Filter = filter, Tool = "dotnet", WorkingDirectory = context.Root, Display = "fake",
+                };
+                var cases = new TestRunSummary();
+                var source = context.ResolvePath("tests/bin/Debug/Calc.Tests.dll");
+                var first = new TestCaseResult("CalcTests.Adds", passed ? "Passed" : "Failed", passed ? null : "Expected: 3", null, null)
+                    { FullName = "CalcTests.Adds", Source = source };
+                cases.Cases.Add(first);
+                if (!passed) cases.Failures.Add(first);
+                for (int i = 1; i <= 7; i++)
+                    cases.Cases.Add(new TestCaseResult("CalcTests.Regression" + i, "Passed", null, null, null)
+                        { FullName = "CalcTests.Regression" + i, Source = source });
+                cases.Total = cases.Cases.Count;
+                cases.Failed = cases.Failures.Count;
+                cases.Passed = cases.Total - cases.Failed;
+                var report = new CheckReport(passed ? CheckOutcome.Passed : CheckOutcome.Failed, text)
+                {
+                    Tests = cases, InputFingerprint = VerificationInputs.Capture(context.Root),
+                };
+                report = context.Verification.Record(job, report, context.Backups.Version);
+                return Task.FromResult(new ToolResult(report.Text, report.Outcome != CheckOutcome.Passed));
             }
         }
 
@@ -140,6 +164,42 @@ namespace NexaCoder.Tests
             Assert.Equal(asked > 0 ? "They pass." : answer, result.FinalText);
             Assert.Equal(asked, context.Stats[AgentStats.NudgeTestsAgain]);
             if (asked > 0) Assert.StartsWith("[note] The last test run failed, and the code was changed after it.", llm.Requests[5].Messages.Last().Content);
+        }
+
+        [Fact]
+        public void An_unrelated_scoped_green_does_not_close_the_failed_test_obligation()
+        {
+            using var repo = RepoWithCalc();
+            var context = repo.Context();
+            var state = context.Verification;
+            var path = repo.Path_("src/Calc.cs");
+            var source = repo.Path_("tests/bin/Debug/Calc.Tests.dll");
+            void Report(string method, bool passed, string? filter)
+            {
+                var test = new TestCaseResult(method, passed ? "Passed" : "Failed", null, null, null)
+                    { FullName = method, Source = source };
+                var summary = new TestRunSummary { Total = 1, Passed = passed ? 1 : 0, Failed = passed ? 0 : 1 };
+                summary.Cases.Add(test);
+                if (!passed) summary.Failures.Add(test);
+                var report = new CheckReport(passed ? CheckOutcome.Passed : CheckOutcome.Failed, "")
+                    { Tests = summary, InputFingerprint = VerificationInputs.Capture(context.Root) };
+                state.Record(new CheckJob { IsTest = true, IsDefaultTarget = true, Filter = filter, Tool = "dotnet",
+                    WorkingDirectory = context.Root }, report, context.Backups.Version);
+            }
+
+            Report("CalcTests.Adds", false, null);
+            Assert.False(state.TestsOpen(context.Backups));
+            context.Backups.Save(path);
+            repo.Write("src/Calc.cs", "class Calc { int Add(int a, int b) => a + b; }");
+            context.Backups.Written(path);
+            Assert.True(state.TestsOpen(context.Backups));
+            Report("OtherTests.Passes", true, "FullyQualifiedName=OtherTests.Passes");
+            Assert.True(state.TestsOpen(context.Backups));
+            Assert.Null(state.Verified(context.Backups));
+
+            Report("CalcTests.Adds", true, null);
+            Assert.False(state.TestsOpen(context.Backups));
+            Assert.Equal("test", state.Verified(context.Backups));
         }
 
         [Theory]
@@ -824,7 +884,8 @@ namespace NexaCoder.Tests
             Assert.True(VerificationState.IsBuildInput(@"C:\r\Directory.Build.props"));
             Assert.True(VerificationState.IsBuildInput(@"C:\r\global.json"));
             Assert.False(VerificationState.IsBuildInput(@"C:\r\README.md"));
-            Assert.False(VerificationState.IsBuildInput(@"C:\r\appsettings.json"));
+            Assert.True(VerificationState.IsBuildInput(@"C:\r\appsettings.json"));
+            Assert.True(VerificationState.IsBuildInput(@"C:\r\.github\workflows\ci.yml"));
         }
     }
 }

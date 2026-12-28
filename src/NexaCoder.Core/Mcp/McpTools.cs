@@ -310,10 +310,10 @@ namespace NexaCoder.Core.Mcp
                 return Refuse(server, "blocked by a permission rule (mcp_start)");
             }
 
-            if (effect == PermissionEffect.Allow || _config.AutoApprove) return true;
+            if (effect == PermissionEffect.Allow) return true;
             var fingerprint = Fingerprint(server);
             var trusted = ReadTrust();
-            if (trusted.Contains(fingerprint)) return true;
+            if (trusted.Contains(fingerprint) && !permissions.RequiresExplicitApproval(PermissionEngine.McpStartAction, server.Name)) return true;
             if (prompt is null) return Refuse(server, "defined by this repository's nexacoder.json and not approved");
 
             var decision = await prompt.AskAsync(

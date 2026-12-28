@@ -18,7 +18,10 @@ namespace NexaCoder.Core.Files
     }
 
     /// <summary>File text with line endings normalized to "\n", plus the original format.</summary>
-    public sealed record TextFileContent(string Text, TextFileFormat Format);
+    public sealed record TextFileContent(string Text, TextFileFormat Format)
+    {
+        public string? SourceHash { get; init; }
+    }
 
     public static class TextFile
     {
@@ -73,11 +76,20 @@ namespace NexaCoder.Core.Files
                 Encoding = encoding,
                 Bom = bom,
                 NewLine = DetectNewLine(text),
-            });
+            }) { SourceHash = BackupStore.HashBytes(bytes) };
         }
 
         /// <summary>Writes "\n"-normalized text using the file's original encoding, BOM and line endings.</summary>
         public static void Write(string path, string normalizedText, TextFileFormat format)
+        {
+            var bytes = Encoded(normalizedText, format);
+            var directory = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
+            using var stream = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.Read);
+            stream.Write(bytes, 0, bytes.Length);
+        }
+
+        static byte[] Encoded(string normalizedText, TextFileFormat format)
         {
             var text = format.NewLine == "\n" ? normalizedText : normalizedText.Replace("\n", format.NewLine);
             var encoding = format.Encoding;
@@ -99,11 +111,56 @@ namespace NexaCoder.Core.Files
             }
 
             var preamble = format.Bom ? format.Encoding.GetPreamble() : Array.Empty<byte>();
-            var directory = Path.GetDirectoryName(path);
-            if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
-            using var stream = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.Read);
-            stream.Write(preamble, 0, preamble.Length);
-            stream.Write(body, 0, body.Length);
+            return preamble.Concat(body).ToArray();
+        }
+
+        /// <summary>
+        /// Existing file: lock, verify the actual bytes, save those bytes, then write via the same handle.
+        /// New file: CreateNew instead of overwriting a name another editor has just created.
+        /// This is not a hostile-process filesystem sandbox; filesystem path checks remain best-effort.
+        /// </summary>
+        public static bool WriteIfUnchanged(string path, string normalizedText, TextFileFormat format, string? expectedHash,
+            BackupStore backups, FileTracker tracker)
+        {
+            if (!PathUtil.IsSafePath(path) || expectedHash == BackupStore.Unreadable) return false;
+            var bytes = Encoded(normalizedText, format);
+            if (expectedHash is null)
+            {
+                if (File.Exists(path) || Directory.Exists(path)) return false;
+                var directory = Path.GetDirectoryName(path);
+                if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
+                if (!PathUtil.IsSafePath(path)) return false;
+                FileStream created;
+                try { created = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None); }
+                catch (IOException) when (File.Exists(path) || Directory.Exists(path)) { return false; }
+                using (created)
+                {
+                    backups.SaveObserved(path, null);
+                    created.Write(bytes, 0, bytes.Length);
+                }
+            }
+            else
+            {
+                FileStream opened;
+                try { opened = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None); }
+                catch (FileNotFoundException) { return false; }
+                catch (DirectoryNotFoundException) { return false; }
+                using (opened)
+                {
+                    using var original = new MemoryStream();
+                    opened.CopyTo(original);
+                    var observed = original.ToArray();
+                    if (!PathUtil.IsSafePath(path) || !string.Equals(BackupStore.HashBytes(observed), expectedHash, StringComparison.Ordinal)) return false;
+                    backups.SaveObserved(path, observed);
+                    opened.Position = 0;
+                    opened.Write(bytes, 0, bytes.Length);
+                    opened.SetLength(bytes.Length);
+                }
+            }
+            var writtenHash = BackupStore.HashBytes(bytes);
+            backups.Written(path, writtenHash);
+            tracker.RecordHash(path, writtenHash);
+            return true;
         }
 
         public static string NormalizeNewLines(string text) => text.Replace("\r\n", "\n");

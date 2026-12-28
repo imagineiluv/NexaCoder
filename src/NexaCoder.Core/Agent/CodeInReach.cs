@@ -24,7 +24,7 @@ namespace NexaCoder.Core.Agent
             ".cs", ".csproj", ".vb", ".vbproj", ".fs", ".fsproj", ".vcxproj", ".sln", ".slnx",
         };
 
-        static readonly string[] ForCode = { "find_symbol", "find_references", "replace_symbol", "rename_symbol", "outline", "compare_projects" };
+        static readonly string[] ForCode = { "find_symbol", "find_references", "replace_symbol", "rename_symbol", "move_symbol", "outline", "compare_projects" };
 
         // "C#", "Program.cs", "a WPF window"; a particle may follow ("C#으로").
         static readonly Regex AsksForCode = new(@"C#|(?<![a-z])(?:csharp|csproj|wpf|winforms)(?![a-z])|\.(?:cs|sln|net)(?![a-z])|닷넷|씨샵",

@@ -36,26 +36,39 @@ namespace NexaCoder.Core.Agent
                 "4. Build again and go on until there are no errors."),
             (Bug, new Regex(@"버그|고쳐|고치|안\s*(?:돼|되|됨|됩|된|나와|나옵)|잘못|틀리|틀려|틀립|틀린|깨져|깨지|죽어|죽는|크래시|실패하|\b(?:bugs?|fix(?:es|ed)?|broken|crash\w*|wrong(?:ly)?|fails?|failing)\b", Options),
                 "1. Find the code that does it, and read it with what calls it.\n" +
-                "2. If there is a test project, write a test that fails because of the bug, and run it with test and its name as filter.\n" +
-                "3. Fix the cause, not only the case in the request; look for the same mistake nearby.\n" +
-                "4. Run that test again, then test with filter \"related\"."),
+                "2. Reproduce the bug before fixing it. If a test project exists, create and run the exact failing test; record its full identity and why it failed.\n" +
+                "3. Fix the cause with the smallest safe change; check nearby paths for the same mistake.\n" +
+                "4. Run the same case again, then related tests. Missing, skipped or ambiguous results mean not verified; report only the scope actually run."),
             (Tests, new Regex(@"테스트.{0,10}(?:추가|작성|만들|써\s*줘|짜)|\b(?:add|write|create)\b.{0,30}\btests?\b", Options),
                 "1. Read the code under test, and one existing test class to copy its style, framework and names.\n" +
                 "2. Cover the normal case, the limits (empty, zero, null) and each error the code reports.\n" +
                 "3. Run them with test and the class name as filter.\n" +
                 "4. When a test fails, find out whether the test or the code is wrong before changing either. Do not change the code to fit a test without saying so."),
+            ("ui", new Regex(@"(?:UI|UX|화면|대시보드).{0,30}(?:디자인|레이아웃|접근성|사용성|시각화|UX|UI\s*개선)|\b(?:ui|ux|screen|dashboard|user interface)\b.{0,40}\b(?:design|layout|accessibility|usability|visual hierarchy)\b|\b(?:design|layout|accessibility|usability)\b.{0,40}\b(?:ui|ux|screen|dashboard)\b|\b(?:improve|redesign|revamp)\b.{0,50}\b(?:ui|ux|dashboard|screen|user interface)\b", Options),
+                "1. Read the existing view, ViewModel and shared components; identify the workflow and existing design system.\n" +
+                "2. Improve hierarchy, spacing, contrast and keyboard focus in the existing framework. Keep bindings, data, warnings and commands intact.\n" +
+                "3. Cover loading, empty, error, disabled and long-text states at supported sizes. Avoid unnecessary visual effects.\n" +
+                "4. Build, run available UI checks and inspect the actual screen if possible. Report unverified states; do not invent screenshots."),
+            ("architecture", new Regex(@"(?:아키텍처|모듈\s*경계).{0,30}(?:개선|리팩|재설계|변경|정리)|\b(?:refactor|restructure|improve|redesign|update)\b.{0,60}\b(?:architecture|module boundaries)\b|\barchitecture\b.{0,35}\b(?:refactor|improvement|restructure|redesign)\b", Options),
+                "1. Locate the pain point, callers and module boundary; identify public contracts and current behavior.\n" +
+                "2. Compare small extraction versus larger redesign; choose the smallest change that improves cohesion. Record compatibility and rollback constraints.\n" +
+                "3. Establish tests at the public boundary; migrate one slice at a time and keep existing callers working.\n" +
+                "4. Rerun the same baseline and regression tests. Report actual scope, remaining migration risks and unavailable checks."),
             ("refactor", new Regex(@"리팩|정리해|분리|추출|나눠|옮겨|옮기|\b(?:refactor\w*|extract|split|clean\s?up|simplify|move)\b", Options),
                 "1. Call find_references for what you will move or change, and read those places.\n" +
-                "2. Run test with filter \"related\" first, so you know what passed before.\n" +
-                "3. Change one thing at a time and build after each. What the code does stays the same.\n" +
-                "4. Run the same tests again."),
+                "2. Record a baseline with relevant existing tests before the refactor; identify the behavior to preserve.\n" +
+                "3. Change one thing at a time and build after each. Preserve behavior and public contracts.\n" +
+                "4. Run the same tests again. Related tests are not the full suite; report the tested scope and any unverified behavior."),
             (Feature, new Regex(@"추가|구현|만들|넣어|(?:보여|표시해|띄워)\s*(?:줘|주)|(?:보이|나오|뜨|사라지)게\s*(?:해|만들어)|\b(?:add|implement|create|support|introduce)\b", Options),
                 "1. Find the most similar thing that exists, and read it: the new code follows its structure, names and place.\n" +
-                "2. Write the steps with todo_write: the types, where they are used or registered, the tests.\n" +
-                "3. Make the change in that order and call build.\n" +
-                "4. Add a test like the existing ones and run it."),
+                "2. Use todo_write for types, registration and tests. If a test project exists, add a test before changing production code and verify it fails for the intended reason.\n" +
+                "3. Implement the smallest change that makes it pass; preserve existing behavior and call build.\n" +
+                "4. Rerun the new test and related tests. Report exactly what ran and any verification that was unavailable."),
         };
 
+        // A question about a bug or refactoring is not itself permission to edit. Keep explicit change instructions
+        // (including a question followed by an actual edit request) and existing project-specific edit recipes.
+        static readonly Regex ReadOnlyQuestion = new(@"^\s*(?:why|how|what|where|which|who|explain|describe|show|find|list|summari[sz]e)\b|왜|어떻게|설명해|알려\s*줘|알려\s*주|어디", Options);
         // Words of a bug that a request for something else has too: "실패하면 다시 해 보는 도우미를 추가", "잘못된 줄은 건너뜁니다", "부르는 곳도 고치고".
         static readonly Regex WeakBugSigns = new(
             @"실패하(?:면|거나|더라도|여도|지)|(?:실패|잘못)(?:한|된|했을)(?=\s)|고쳐|고치|안\s*(?:돼|되|됨|됩|된)|\b(?:if|when|once|until|after|on)\b[^.\r\n]{0,40}?\bfail\w*|\b(?:broken|wrong|failing)\s+(?:lines?|rows?|values?|input|entr\w+|records?)\b|\bfix(?:es|ed)?\b", Options);
@@ -97,8 +110,7 @@ namespace NexaCoder.Core.Agent
         /// <summary>The kind of change a request asks for, or null when it asks for none or does not say.</summary>
         public static string? KindOf(string request)
         {
-            var route = RuleClassifier.Classify(request);
-            if (!route.Found || !route.Groups.Contains(ToolGroups.Edit)) return null;
+            if (!CanApply(request)) return null;
             var text = RuleClassifier.WithoutNegated(request);
 
             // "단위 테스트를 tests/Shop.Tests에 추가해 주세요": with a folder between the words the signs below take it for a feature, and the steps say to look for the most similar one.
@@ -124,10 +136,17 @@ namespace NexaCoder.Core.Agent
 
         static string? KindBySigns(string text) => BuiltIn.Where(r => r.Signs.IsMatch(text)).Select(r => r.Kind).FirstOrDefault();
 
+        static bool CanApply(string request)
+        {
+            var route = RuleClassifier.Classify(request);
+            return route.Found && route.Groups.Contains(ToolGroups.Edit) &&
+                (!ReadOnlyQuestion.IsMatch(RuleClassifier.WithoutNegated(request)) || RuleClassifier.TellsToChange(request));
+        }
+
         /// <summary>The note for a request, or null when no recipe fits.</summary>
         public string? For(string request, NexaConfig config)
         {
-            if (Setting(config) == "off") return null;
+            if (Setting(config) == "off" || !CanApply(request)) return null;
             var kind = KindOf(request);
             var text = RuleClassifier.WithoutNegated(request);
             foreach (var (name, words, steps) in Own())

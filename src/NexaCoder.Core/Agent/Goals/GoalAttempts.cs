@@ -283,11 +283,19 @@ namespace NexaCoder.Core.Agent.Goals
             var files = attempt.Changes.Files;
             if (attempt.Changes.Conflicts.Count > 0) return "these files were changed in the repository in the meantime: " + string.Join(", ", attempt.Changes.Conflicts);
             if (files.Select(f => f.Path).FirstOrDefault(p => context.Permissions.Evaluate("edit", p) == PermissionEffect.Deny) is { } denied) return $"edit of {denied} is blocked by a permission rule.";
-            if (files.Select(f => f.Path).FirstOrDefault(p => context.Permissions.Evaluate("edit", p) == PermissionEffect.Ask) is { } ask)
+            if (files.Any(f => !context.IsInsideRoot(context.ResolvePath(f.Path)))) return "Unsafe target path in candidate edits.";
+            var ask = files.Select(f => f.Path).FirstOrDefault(p => context.Permissions.Evaluate("edit", p) == PermissionEffect.Ask);
+            if (ask is not null)
             {
                 var title = $"Take over attempt {attempt.Number} of {of}: {string.Join(", ", files.Select(f => f.Path))} (+{files.Sum(f => f.LinesAdded)} -{files.Sum(f => f.LinesRemoved)})";
                 var answered = await context.Permissions.RequestAsync(new PermissionRequest("edit", ask, title, string.Concat(files.Select(f => f.Diff))), cancellationToken);
                 if (!answered.Allowed) return answered.Reason;
+            }
+            // A collective approval for an ordinary edit cannot cover a secret or a repository-specific Ask.
+            foreach (var file in files.Where(f => f.Path != ask && context.Permissions.RequiresExplicitApproval("edit", f.Path)))
+            {
+                var permission = await context.Permissions.RequestAsync(new PermissionRequest("edit", file.Path, $"Take over {file.Path}", file.Diff), cancellationToken);
+                if (!permission.Allowed) return permission.Reason;
             }
 
             string? problem = null;
@@ -308,6 +316,7 @@ namespace NexaCoder.Core.Agent.Goals
                 foreach (var file in attempt.Changes.Files)
                 {
                     var target = _agent.Context.ResolvePath(file.Path);
+                    if (!_agent.Context.IsInsideRoot(target)) throw new IOException("Unsafe target path in candidate edits.");
                     backups.Save(target);
                     if (file.Deleted)
                     {
@@ -366,7 +375,9 @@ namespace NexaCoder.Core.Agent.Goals
 
             public async Task<ApprovalDecision> AskAsync(PermissionRequest request, CancellationToken cancellationToken)
             {
-                if (request.Action.Equals("edit", StringComparison.OrdinalIgnoreCase) && !Path.IsPathRooted(request.Resource)) return new ApprovalDecision(ApprovalAnswer.Yes);
+                if (request.Action.Equals("edit", StringComparison.OrdinalIgnoreCase) && !Path.IsPathRooted(request.Resource)
+                    && Child?.RequiresExplicitApproval(request.Action, request.Resource) != true
+                    && !_main.RequiresExplicitApproval(request.Action, request.Resource)) return new ApprovalDecision(ApprovalAnswer.Yes);
                 if (Child is { UntrustedInput: true }) _main.UntrustedInput = true;
                 _main.Asker = _name;
                 var answer = await _main.RequestAsync(request, cancellationToken);

@@ -51,6 +51,18 @@ namespace NexaCoder.Tests
         [InlineData("왜 합계가 잘못 나오나요? 코드는 고치지 마세요", null)]
         [InlineData("Where is the total computed?", null)]
         [InlineData("안녕", null)]
+        [InlineData("장비 상태 화면 UI 디자인 개선해줘", "ui")]
+        [InlineData("update the dashboard layout", "ui")]
+        [InlineData("Improve the UI", "ui")]
+        [InlineData("Redesign the dashboard", "ui")]
+        [InlineData("Improve the architecture", "architecture")]
+        [InlineData("Explain how to redesign the dashboard", null)]
+        [InlineData("fix the dashboard layout crash", "bug")]
+        [InlineData("아키텍처 개선해줘", "architecture")]
+        [InlineData("refactor the service architecture", "architecture")]
+        [InlineData("이 버그는 왜 생기나요?", null)]
+        [InlineData("Explain how to refactor the architecture", null)]
+        [InlineData("UI 디자인을 어떻게 개선할지 설명해줘", null)]
         public void Knows_the_kind_of_a_request(string request, string? kind) => Assert.Equal(kind, Recipes.KindOf(request));
 
         [Fact]
@@ -72,6 +84,62 @@ namespace NexaCoder.Tests
             Assert.Contains("(feature)", recipes.For("Add cancel to orders", config));
             config.Agent.Recipes = "off";
             Assert.Null(recipes.For("버그 고쳐줘", config));
+        }
+
+        [Fact]
+        public void Bug_recipe_requires_the_same_regression_and_does_not_claim_unrun_tests_passed()
+        {
+            var config = new NexaConfig();
+            config.Agent.Recipes = "on";
+            var note = new Recipes().For("Fix the wrong total", config)!;
+            Assert.Contains("exact failing test", note);
+            Assert.Contains("same case", note);
+            Assert.Contains("not verified", note);
+        }
+
+        [Fact]
+        public void Feature_recipe_starts_with_a_failing_test_and_preserves_existing_behavior()
+        {
+            var config = new NexaConfig();
+            config.Agent.Recipes = "on";
+            var note = new Recipes().For("Add cancel to orders", config)!;
+            Assert.Contains("before changing production code", note);
+            Assert.Contains("fails for the intended reason", note);
+            Assert.Contains("existing behavior", note);
+        }
+
+        [Fact]
+        public void Refactor_recipe_requires_a_baseline_and_reports_scope_honestly()
+        {
+            var config = new NexaConfig();
+            config.Agent.Recipes = "on";
+            var note = new Recipes().For("refactor OrderService", config)!;
+            Assert.Contains("baseline", note);
+            Assert.Contains("same tests", note);
+            Assert.Contains("not the full suite", note);
+        }
+
+        [Fact]
+        public void Skill_recipes_are_targeted_short_and_do_not_push_read_only_requests_to_edit()
+        {
+            var config = new NexaConfig();
+            config.Agent.Recipes = "on";
+            var recipes = new Recipes();
+            var ui = recipes.For("update the dashboard layout", config)!;
+            Assert.Contains("existing design system", ui);
+            Assert.Contains("keyboard focus", ui);
+            Assert.Contains("error", ui);
+            Assert.DoesNotContain("redesign the service architecture", ui);
+            Assert.True(ui.Length <= 1500);
+            var architecture = recipes.For("refactor the service architecture", config)!;
+            Assert.Contains("public contracts", architecture);
+            Assert.Contains("module boundary", architecture);
+            Assert.Contains("rollback", architecture);
+            Assert.True(architecture.Length <= 1500);
+            Assert.Null(recipes.For("Explain how to refactor the architecture", config));
+            using var repo = new TempRepo();
+            repo.Write("AGENTS.md", "## Recipe: dashboard (dashboard)\n1. Update UI.\n");
+            Assert.Null(new Recipes(new ProjectInstructions(repo.Root)).For("Where is the dashboard?", config));
         }
 
         [Fact]

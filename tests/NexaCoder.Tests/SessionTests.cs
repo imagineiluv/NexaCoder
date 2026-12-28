@@ -299,7 +299,7 @@ namespace NexaCoder.Tests
             await agent.CompactAsync(NullAgentObserver.Instance, CancellationToken.None);
 
             var summary = Assert.Single(agent.Session.History).Content!;
-            Assert.Contains("Last test run" + (stale ? " (files changed since then)" : "") + ":\n  Tests FAILED", summary);
+            Assert.Contains("Last test run" + (defaultTarget ? "" : " (scoped)") + (stale ? " (not current verification)" : "") + ":\n  Tests FAILED", summary);
             Assert.Equal(kept, summary.Contains("  Tests FAILED\n[next] The test New_test is new, so it can be wrong itself: read ATests.cs"));
             Assert.Equal(kept, summary.Contains("[next]"));
         }
@@ -335,7 +335,7 @@ namespace NexaCoder.Tests
             Assert.Contains("nothing at all was changed.\n\n" + Compactor.FactsHeader, summary);
             Assert.Contains("- a.cs (+2 -0)\n- b.txt (new, +1 -0)\nWhat these changes are, whatever they were meant to be:\n", summary);
             Assert.Contains("+    int x;\n+    int y;\n", summary);
-            Assert.Contains("Last build (files changed since then):\n  Build FAILED: x.sln\n  a.cs(1,1): error CS0001: bad", summary);
+            Assert.Contains("Last build (not current verification):\n  Build FAILED: x.sln\n  a.cs(1,1): error CS0001: bad", summary);
             Assert.Contains("- [x] first\n- [ ] second", summary);
 
             // Old facts are not given to the next summary; new ones are added again.

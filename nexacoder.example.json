@@ -220,11 +220,11 @@
     "path": null,                   // the wiki folder, relative to the repository or absolute (a repository's file: inside it only)
     "indexChars": 3000              // characters of index.md in the prompt
   },
-  // Skip every approval prompt: edits, commands, MCP calls and starting repository MCP servers (deny rules still apply). Same as --yes.
+  // Skip ordinary read/edit/build/test prompts. Sensitive resources, raw commands, external folders and MCP still need approval or an owner rule. Same as --yes.
   // Ignored in a repository's nexacoder.json, which can only make NexaCoder ask more.
   "autoApprove": false,
   // What each action does when no rule below matches: allow, ask (approve each time) or deny. In chat: /permissions.
-  // Reading .env and key files still asks, editing .git is still denied, and chained or redirected commands still ask.
+  // Reading/editing .env and key files requires fresh approval; editing .git and .nexacoder is denied. Chained or redirected commands still ask.
   // In a repository's nexacoder.json only "ask" and "deny" apply.
   "defaultPermissions": {
     "read": "allow",
@@ -233,11 +233,10 @@
     "mcp": "ask",
     "web": "ask",
     "external_directory": "ask",
-    "build": "allow",
-    "test": "allow"
+    "build": "ask",
+    "test": "ask"
   },
-  // Added after the default rules; the last matching rule wins. In a repository's nexacoder.json, rules that would
-  // allow mcp_start are ignored.
+  // Owner deny takes precedence. A repository's nexacoder.json can ask or deny, but its allow rules are ignored.
   // Actions: read, edit, external_directory, build, test, command, mcp (path: server/tool), mcp_start (path: server),
   //          web (path: host, or "search").
   // Built-in: read allow; read .env / *.pem / *.key / *.pfx / *.p12 ask; edit ask; edit .git/** deny;

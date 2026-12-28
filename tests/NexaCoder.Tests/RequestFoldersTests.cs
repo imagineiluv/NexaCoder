@@ -98,7 +98,7 @@ namespace NexaCoder.Tests
             var allowed = await LocateAsync(Opened(repo, outside: "allow"), request);
             Assert.Contains($"- {other} (a project next to the opened folder)\n  - {other}/Services/OrderValidator.cs:3-5  public class OrderValidator", allowed);
 
-            Assert.Equal(allowed, await LocateAsync(Opened(repo, autoApprove: true), request));
+            Assert.Equal(asks, await LocateAsync(Opened(repo, autoApprove: true), request));
             Assert.Null(await LocateAsync(Opened(repo, outside: "deny", autoApprove: true), request));
         }
 

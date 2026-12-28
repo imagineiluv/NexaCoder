@@ -18,9 +18,8 @@ namespace NexaCoder.Tools.CSharp
 {
     /// <summary>
     /// Compiles the project in memory after an edit and reports the errors the edit added to that file, so a call to a
-    /// member that does not exist comes back at once instead of with the build at the end of the turn. It says nothing
-    /// when it cannot be sure: a file that already had many errors, generated code it cannot see. In a project with unresolved
-    /// references (packages not restored yet, a library this PC does not have) it says only what does not depend on them.
+    /// member that does not exist comes back at once instead of with the build at the end of the turn.
+    /// Reports confirmed errors separately from incomplete project context and reliable partial diagnostics.
     /// </summary>
     public sealed class SemanticEditCheck
     {
@@ -39,13 +38,23 @@ namespace NexaCoder.Tools.CSharp
 
         /// <summary>
         /// The new errors of a file just written, as text for the model, or null when there are none or the check could
-        /// not tell. <paramref name="before"/> is the old text, null for a new file. Never throws: the edit is already done.
+        /// not tell. <paramref name="before"/> is the old text, null for a new file. Use AnalyzeAsync to distinguish incomplete evidence.
         /// </summary>
         /// <param name="updated">The new text when it is not written yet; null: the file has it.</param>
         /// <param name="isNew">Whether a file was created by this request; null: not known.</param>
         public async Task<string?> RunAsync(string root, FileWalker walker, string file, string? before, CancellationToken cancellationToken, string? updated = null, Func<string, bool>? isNew = null)
+            => (await AnalyzeAsync(root, walker, file, before, cancellationToken, updated, isNew).ConfigureAwait(false)).Errors;
+
+        public sealed record Result(string? Errors, string? Incomplete, string? Advisory = null)
         {
-            if (_slowRuns >= MaxSlowRuns) return null;
+            // A synthetic loose-file workspace can support text-location voting, not a compile verdict.
+            public bool LooseSourceOnly { get; init; }
+        }
+
+        /// <summary>Preserves the distinction between confirmed errors, partial diagnostics and incomplete evidence.</summary>
+        public async Task<Result> AnalyzeAsync(string root, FileWalker walker, string file, string? before, CancellationToken cancellationToken, string? updated = null, Func<string, bool>? isNew = null)
+        {
+            if (_slowRuns >= MaxSlowRuns) return new Result(null, "the semantic check is suspended after repeated timeouts");
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             limit.CancelAfter(TimeLimit);
             try
@@ -56,12 +65,13 @@ namespace NexaCoder.Tools.CSharp
             }
             catch (OperationCanceledException)
             {
-                if (!cancellationToken.IsCancellationRequested) _slowRuns++;
-                return null;
+                cancellationToken.ThrowIfCancellationRequested();
+                _slowRuns++;
+                return new Result(null, "the semantic check timed out");
             }
             catch (Exception)
             {
-                return null; // a problem of the check, not of the edit
+                return new Result(null, "the in-memory compilation could not be evaluated");
             }
         }
 
@@ -309,8 +319,11 @@ namespace NexaCoder.Tools.CSharp
         }
 
         /// <summary>Whether a file has no compile error at all; false also when it cannot tell. Never throws.</summary>
-        public async Task<bool> CompilesAsync(string root, FileWalker walker, string file, CancellationToken cancellationToken) =>
-            await AskAsync(root, walker, file, (model, token) => Errors(model, token).Count == 0 ? "" : null, cancellationToken).ConfigureAwait(false) is not null;
+        public async Task<bool> CompilesAsync(string root, FileWalker walker, string file, CancellationToken cancellationToken)
+        {
+            var evidence = await AnalyzeAsync(root, walker, file, null, cancellationToken).ConfigureAwait(false);
+            return evidence.Errors is null && evidence.Advisory is null && evidence.Incomplete is null;
+        }
 
         /// <summary>What the compiler says about each changed C# file (see CompileState). Never throws.</summary>
         public async Task<List<CompiledFile>> CompileStatesAsync(ToolContext context, IReadOnlyList<ChangedFile> files, CancellationToken cancellationToken)
@@ -320,7 +333,7 @@ namespace NexaCoder.Tools.CSharp
             foreach (var file in files.Where(f => f.Exists && SyntaxChecker.IsCSharp(f.Target) && context.IsInsideRoot(f.Target)))
             {
                 var name = context.Display(file.Target);
-                var codes = states.Count >= MaxFiles ? null : await AskAsync(context.Root, context.Walker, file.Target, (model, token) =>
+                var codes = states.Count >= MaxFiles || !await CompilesAsync(context.Root, context.Walker, file.Target, cancellationToken).ConfigureAwait(false) ? null : await AskAsync(context.Root, context.Walker, file.Target, (model, token) =>
                     Errors(model, token).Count > 0 ? null : string.Join(" ", model.GetDiagnostics(null, token).Select(d => d.Id).Distinct()), cancellationToken).ConfigureAwait(false);
                 var errors = codes is not null || states.Count >= MaxFiles ? null : await RunAsync(context.Root, context.Walker, file.Target, null, cancellationToken).ConfigureAwait(false);
                 states.Add(new CompiledFile(name, codes is not null, errors, codes is null ? Array.Empty<string>() : codes.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries)));
@@ -497,7 +510,9 @@ namespace NexaCoder.Tools.CSharp
         static (CSharpCompilation Compilation, CSharpParseOptions Options)? Without(SemanticWorkspace.Snapshot snapshot, string file)
         {
             // A new file is in no project yet: the nearest one above it.
-            var project = snapshot.ProjectsContaining(file).FirstOrDefault()
+            var projects = snapshot.ProjectsContaining(file);
+            if (projects.Count > 1) return null; // do not auto-edit a linked source based on only one context
+            var project = projects.FirstOrDefault()
                 ?? snapshot.Projects.Where(p => PathUtil.IsUnder(p.Directory, file)).OrderByDescending(p => p.Directory.Length).FirstOrDefault();
             if (project is null || !IsComplete(snapshot, project)) return null;
             var compilation = snapshot.Compile(project);
@@ -559,17 +574,42 @@ namespace NexaCoder.Tools.CSharp
             return (updated, added);
         }
 
-        static string? Check(SemanticWorkspace.Snapshot snapshot, string root, string file, string? before, string? updated, Func<string, bool>? isNew)
+        static Result Check(SemanticWorkspace.Snapshot snapshot, string root, string file, string? before, string? updated, Func<string, bool>? isNew)
+        {
+            var projects = snapshot.ProjectsContaining(file);
+            if (projects.Count == 0) return new Result(null, "no project compiling this file was found");
+
+            var errors = new List<string>();
+            var incomplete = new List<string>();
+            var advisory = new List<string>();
+            foreach (var project in projects)
+            {
+                snapshot.CancellationToken.ThrowIfCancellationRequested();
+                var name = PathUtil.Relative(root, project.Path);
+                var why = IncompleteReason(snapshot, project);
+                if (why is not null) incomplete.Add(name + ": " + why);
+
+                var result = CheckProject(snapshot, project, root, file, before, updated, isNew, why is null);
+                var heading = projects.Count > 1 ? "Project " + name + ":\n" : "";
+                if (result.Errors is not null) (why is null ? errors : advisory).Add(heading + result.Errors);
+                if (result.Incomplete is not null) incomplete.Add(name + ": " + result.Incomplete);
+            }
+
+            return new Result(errors.Count == 0 ? null : string.Join("\n", errors),
+                incomplete.Count == 0 ? null : string.Join("; ", incomplete),
+                advisory.Count == 0 ? null : string.Join("\n", advisory))
+            {
+                LooseSourceOnly = projects.Count == 1 && PathUtil.Comparer.Equals(projects[0].Path, Path.Combine(root, SemanticWorkspace.LooseFilesProject))
+            };
+        }
+
+        static Result CheckProject(SemanticWorkspace.Snapshot snapshot, ProjectInfo project, string root, string file, string? before, string? updated, Func<string, bool>? isNew, bool complete)
         {
             var token = snapshot.CancellationToken;
-            var project = snapshot.ProjectsContaining(file).FirstOrDefault();
-            if (project is null) return null;
-            bool complete = IsComplete(snapshot, project);
             List<Diagnostic> ErrorsOf(SemanticModel m) => complete ? Errors(m, token) : Errors(m, token).Where(d => IsSure(m, d, token)).ToList();
-
             var compilation = snapshot.Compile(project);
             var tree = compilation.SyntaxTrees.FirstOrDefault(t => PathUtil.Comparer.Equals(t.FilePath, file));
-            if (tree is null) return null;
+            if (tree is null) return new Result(null, "the source file was missing from the in-memory compilation");
             if (updated is not null)
             {
                 var newTree = CSharpSyntaxTree.ParseText(SourceText.From(updated), (CSharpParseOptions)tree.Options, file, token);
@@ -582,7 +622,7 @@ namespace NexaCoder.Tools.CSharp
             {
                 var oldTree = CSharpSyntaxTree.ParseText(SourceText.From(before), (CSharpParseOptions)tree.Options, file, token);
                 var old = ErrorsOf(compilation.ReplaceSyntaxTree(tree, oldTree).GetSemanticModel(oldTree));
-                if (old.Count > MaxErrorsBefore) return null;
+                if (old.Count > MaxErrorsBefore) return new Result(null, "the previous source has too many compilation errors for a reliable comparison");
                 foreach (var d in old)
                 {
                     known.TryGetValue(Key(d), out var n);
@@ -592,13 +632,16 @@ namespace NexaCoder.Tools.CSharp
 
             var model = compilation.GetSemanticModel(tree);
             var added = new List<Diagnostic>();
+            bool generated = false;
             foreach (var d in ErrorsOf(model))
             {
                 if (known.TryGetValue(Key(d), out var n) && n > 0) known[Key(d)] = n - 1;
                 else if (!MayBeGenerated(model, d, token)) added.Add(d);
+                else generated = true;
             }
 
-            if (added.Count == 0) return null;
+            var unknown = generated ? "a newly referenced member may be supplied by generated code not available to this check" : null;
+            if (added.Count == 0) return new Result(null, unknown);
             var twice = added.Where(d => d.Id == "CS0101").Select(d => NodeAt(model, d, token).FirstAncestorOrSelf<BaseTypeDeclarationSyntax>()).Where(t => t is not null).ToList();
             added.RemoveAll(d => d.Id is "CS0102" or "CS0111" or "CS0229" && twice.Any(t => t!.Span.Contains(d.Location.SourceSpan))); // they go with it
             var lines = tree.GetText(token).Lines;
@@ -614,13 +657,13 @@ namespace NexaCoder.Tools.CSharp
             }
 
             if (added.Count > MaxShown) sb.Append($"  ... and {added.Count - MaxShown} more\n");
-            return sb.ToString().TrimEnd();
+            return new Result(sb.ToString().TrimEnd(), unknown);
         }
 
         static string? HintFor(SemanticWorkspace.Snapshot snapshot, SemanticModel model, Diagnostic d, string root, ISet<string> listed, Func<string, bool>? isNew, CancellationToken token) =>
             d.Id == "CS0101" ? DeclaredTwice(model, d, root, token)
             : InterfaceGaps.Explains(d) ? InterfaceGaps.Hint(model, d, NodeAt(model, d, token), isNew, token)
-            : WhoSets.Explains(d) ? WhoSets.Hint(snapshot, model, NodeAt(model, d, token), token)
+            : WhoSets.Explains(d) ? string.Join(" ", new[] { WhoSets.Hint(snapshot, model, NodeAt(model, d, token), token), Suggestion(model, d, root, listed, token) }.Where(h => !string.IsNullOrEmpty(h)))
             : Suggestion(model, d, root, listed, token);
 
         /// <summary>What to do about errors that a build found, as "line 9: ...", or null when nothing is known about them. Never throws.</summary>
@@ -642,23 +685,26 @@ namespace NexaCoder.Tools.CSharp
             }, cancellationToken);
 
         /// <summary>Whether everything the project needs was found; otherwise every use of a missing package looks like an error.</summary>
-        static bool IsComplete(SemanticWorkspace.Snapshot snapshot, ProjectInfo project)
+        static bool IsComplete(SemanticWorkspace.Snapshot snapshot, ProjectInfo project) => IncompleteReason(snapshot, project) is null;
+
+        static string? IncompleteReason(SemanticWorkspace.Snapshot snapshot, ProjectInfo project)
         {
             var queue = new Queue<ProjectInfo>(new[] { project });
             var seen = new HashSet<string>(PathUtil.Comparer) { project.Path };
             while (queue.Count > 0)
             {
                 var p = queue.Dequeue();
-                if (p.Problems.Count > 0) return false;
+                if (p.Problems.Count > 0) return p.Name + ": " + string.Join("; ", p.Problems.Take(3));
+                if (p.MultipleTargets) return p.Name + ": multiple target frameworks are configured; the in-memory check evaluates only one target";
                 foreach (var path in p.ProjectReferences)
                 {
                     if (!seen.Add(path)) continue;
-                    if (snapshot.Find(path) is not { } dependency) return false;
+                    if (snapshot.Find(path) is not { } dependency) return "project reference not found: " + Path.GetFileName(path);
                     queue.Enqueue(dependency);
                 }
             }
 
-            return true;
+            return null;
         }
 
         static List<Diagnostic> Errors(SemanticModel model, CancellationToken token) =>
@@ -754,6 +800,22 @@ namespace NexaCoder.Tools.CSharp
         static string? Suggestion(SemanticModel model, Diagnostic d, string root, ISet<string> listed, CancellationToken token)
         {
             var node = NodeAt(model, d, token);
+            if (d.Id is "CS0200" or "CS0272")
+            {
+                var access = node.AncestorsAndSelf().OfType<MemberAccessExpressionSyntax>().FirstOrDefault();
+                var symbol = model.GetSymbolInfo(access ?? node, token);
+                var property = symbol.Symbol as IPropertySymbol ?? symbol.CandidateSymbols.OfType<IPropertySymbol>().FirstOrDefault();
+                if (property is not null)
+                {
+                    var declaration = property.DeclaringSyntaxReferences.FirstOrDefault();
+                    var location = declaration is null ? property.ContainingType.Name : Path.GetFileName(declaration.SyntaxTree.FilePath) + ", line " +
+                        (declaration.SyntaxTree.GetLineSpan(declaration.Span, token).StartLinePosition.Line + 1);
+                    return property.ToDisplayString() + " is declared at " + location +
+                        ". Prefer an existing constructor or domain method to establish the value if one is available. Inspect the declaration and its existing callers. Do not make the setter public merely to satisfy this edit.";
+                }
+
+                return "Prefer an existing constructor or domain method to establish the value if one is available. Do not make the setter public merely to satisfy this edit.";
+            }
             if (MissingUsings.CanCause(d) && MissingUsings.Candidates((CSharpCompilation)model.Compilation, node, d, token) is { Count: > 0 } spaces)
             {
                 return $"{(d.Id is "CS1061" or "CS1935" ? "An extension method" : "A type")} of that name is in {string.Join(", ", spaces.Take(5))}: add the using directive you mean.";

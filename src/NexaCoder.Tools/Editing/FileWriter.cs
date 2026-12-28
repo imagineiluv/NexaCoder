@@ -29,45 +29,51 @@ namespace NexaCoder.Tools.Editing
         {
             context.Stats.Count(AgentStats.EditUnchanged);
             if (context.OnlyCompares) return ToolResult.Error(why);
-            if (File.Exists(fullPath) && ChecksCompile(context, fullPath, semantic) &&
-                await semantic!.RunAsync(context.Root, context.Walker, fullPath, before: null, cancellationToken) is { } errors)
+            SemanticEditCheck.Result? evidence = null;
+            if (File.Exists(fullPath) && ChecksCompile(context, fullPath, semantic))
             {
-                return ToolResult.Error($"{why}. Nothing was changed, and {context.Display(fullPath)} does not compile as it is:\n{errors}\n{Unasked.InErrors(context, fullPath, errors) ?? "The code has to be different at these lines."}");
+                evidence = await semantic!.AnalyzeAsync(context.Root, context.Walker, fullPath, before: null, cancellationToken);
+                if (evidence.Errors is { } errors)
+                {
+                    return ToolResult.Error($"{why}. Nothing was changed, and {context.Display(fullPath)} does not compile as it is:\n{errors}\n{Unasked.InErrors(context, fullPath, errors) ?? "The code has to be different at these lines."}" + EvidenceNotes(evidence));
+                }
             }
+
+            ToolResult WithEvidence(string message) => ToolResult.Error(message + (evidence is null ? "" : EvidenceNotes(evidence)));
 
             if (context.StillFound is { } ask && await ask(cancellationToken) is { } left)
             {
                 context.Stats.Count(AgentStats.EditUnchangedStillFound);
-                return ToolResult.Error($"{why}. Nothing was changed, and this still has to be put right:\n{left}\nWrite new_string as the code has to be after that.");
+                return WithEvidence($"{why}. Nothing was changed, and this still has to be put right:\n{left}\nWrite new_string as the code has to be after that.");
             }
 
             if (ChecksCompile(context, fullPath, semantic) && FirstChange(context, fullPath) is { Backup: null } && await semantic!.NewInterfaceAsync(context.Root, context.Walker, fullPath, cancellationToken) is { } open)
             {
-                return ToolResult.Error($"{why}. Nothing was changed, and this is still to do: {open}");
+                return WithEvidence($"{why}. Nothing was changed, and this is still to do: {open}");
             }
 
-            if (FailingLine(context, fullPath, old) is { } failing) return ToolResult.Error(why + ". Nothing was changed. " + failing);
-            if (NextStep.NewTestInstead(context, fullPath) is { } test) return ToolResult.Error(why + ". Nothing was changed. " + test);
+            if (FailingLine(context, fullPath, old) is { } failing) return WithEvidence(why + ". Nothing was changed. " + failing);
+            if (NextStep.NewTestInstead(context, fullPath) is { } test) return WithEvidence(why + ". Nothing was changed. " + test);
             if (old is not null && SyntaxChecker.IsCSharp(fullPath) && File.Exists(fullPath) && MeantCode.SaysToAdd(context.Said) && WriteTool.HowToAdd(TextFile.Read(fullPath).Text) is { } add)
             {
                 context.Stats.Count(AgentStats.EditNothingAdded);
-                return ToolResult.Error($"{why}: you wrote that something is added, but new_string is only the code that is there already. Leave that code out of the edit. {add}");
+                return WithEvidence($"{why}: you wrote that something is added, but new_string is only the code that is there already. Leave that code out of the edit. {add}");
             }
 
-            if (NotAsSaid(context, fullPath, old) is { } said) return ToolResult.Error(why + ". Nothing was changed. " + said);
+            if (NotAsSaid(context, fullPath, old) is { } said) return WithEvidence(why + ". Nothing was changed. " + said);
             if (IsMade(context, fullPath, old))
             {
-                var next = context.Verification.Verified(context.Backups) is { } passed ? $"answer the user: the last {passed} passed on this code" : $"call {(context.Verification.TestsOpen(context.Backups) ? "test" : "build")}";
-                return ToolResult.Error($"{why}. {CodingAgent.EditIsIn}: do not send it again. Make the edits that are still missing in other places; when there are none, {next}.");
+                var next = evidence?.Incomplete is null && context.Verification.Verified(context.Backups) is { } passed ? $"answer the user: the last {passed} passed on this code" : $"call {(context.Verification.TestsOpen(context.Backups) ? "test" : "build")}";
+                return WithEvidence($"{why}. {CodingAgent.EditIsIn}: do not send it again. Make the edits that are still missing in other places; when there are none, {next}.");
             }
 
             if (context.Backups.ChangedSince(context.Verification.LastVersion).FirstOrDefault(VerificationState.IsBuildInput) is { } changed)
             {
-                return ToolResult.Error($"{why}. Nothing was changed. {CodingAgent.NotBuilt} {context.Display(changed)}, so what is left to do is a guess: " +
+                return WithEvidence($"{why}. Nothing was changed. {CodingAgent.NotBuilt} {context.Display(changed)}, so what is left to do is a guess: " +
                                         $"call {(context.Verification.TestsOpen(context.Backups) ? "test" : "build")} now, it says what is wrong and where.");
             }
-
-            return ToolResult.Error(why + ". Nothing was changed. If something is still wrong, its cause is in other code: " +
+            if (evidence?.Incomplete is not null) return WithEvidence(why + ". Nothing was changed.");
+            return WithEvidence(why + ". Nothing was changed. If something is still wrong, its cause is in other code: " +
                                     "look at what calls this and what reacts to it (find_references, grep), not at the same lines again.");
         }
 
@@ -176,8 +182,14 @@ namespace NexaCoder.Tools.Editing
                 var text = MissingUsings.InsertAll(updated, given);
                 if (newErrors.Count == 0 && AddsUsings(context, fullPath, semantic)) (text, _) = await semantic!.AddUsingsAsync(context.Root, context.Walker, fullPath, original.Text, text, cancellationToken);
                 if (newErrors.Count == 0) (text, _) = await WithParametersAsync(context, fullPath, text, semantic, cancellationToken);
-                bool breaks = newErrors.Count > 0 || ChecksCompile(context, fullPath, semantic) && await semantic!.RunAsync(context.Root, context.Walker, fullPath, original.Text, cancellationToken, text) is not null;
-                previews.Add(new ChangePreview(fullPath, original.Text, updated, breaks));
+                var evidence = newErrors.Count == 0 && ChecksCompile(context, fullPath, semantic)
+                    ? await semantic!.AnalyzeAsync(context.Root, context.Walker, fullPath, original.Text, cancellationToken, text) : null;
+                bool breaks = newErrors.Count > 0 || evidence is { Errors: not null } or { Advisory: not null };
+                previews.Add(new ChangePreview(fullPath, original.Text, updated, breaks)
+                {
+                    VerificationIncomplete = evidence?.Incomplete is not null,
+                    LocationOnlyVote = evidence?.LooseSourceOnly == true,
+                });
                 return ToolResult.Ok("");
             }
 
@@ -198,14 +210,26 @@ namespace NexaCoder.Tools.Editing
                 (updated, controls) = await semantic!.MakeControlsAsync(context.Root, context.Walker, fullPath, old, updated, cancellationToken);
             }
 
+            if (newErrors.Count == 0 && ChecksCompile(context, fullPath, semantic) &&
+                string.Equals(context.Config.Agent.SemanticCheck?.Trim(), "reject", StringComparison.OrdinalIgnoreCase))
+            {
+                var evidence = await semantic!.AnalyzeAsync(context.Root, context.Walker, fullPath, original.Text, cancellationToken, updated);
+                if (evidence.Errors is { } confirmed)
+                {
+                    context.Stats.Count(AgentStats.EditCompileErrors);
+                    return ToolResult.Error($"{display} was not changed: the edit adds confirmed compile errors:\n{confirmed}\nCorrect these exact lines using the actual declared members before retrying." +
+                        EvidenceNotes(evidence));
+                }
+            }
             var diff = usings.Count + kept.Count + controls.Count == 0 ? own : LineDiff.Unified(original.Text, updated, display);
             var denied = await context.AuthorizeAsync("edit", fullPath, $"Edit {display}", diff.Text, cancellationToken);
             if (denied is not null) return ToolResult.Error(denied);
+            if (context.Tracker.CheckBeforeWrite(fullPath, display) is { } stale) return ToolResult.Error(stale);
+            if (!MatchesOriginal(fullPath, original.SourceHash)) return ToolResult.Error($"{display} changed on disk while preparing or approving the edit. Nothing was changed.");
 
-            context.Backups.Save(fullPath);
-            TextFile.Write(fullPath, updated, original.Format);
-            context.Backups.Written(fullPath);
-            context.Tracker.Record(fullPath);
+            bool writeSucceeded = TextFile.WriteIfUnchanged(fullPath, updated, original.Format, original.SourceHash, context.Backups, context.Tracker);
+            context.Permissions.RecordFileWrite(display, writeSucceeded);
+            if (!writeSucceeded) return ToolResult.Error($"{display} changed on disk before writing. Nothing was changed.");
 
             var sb = new StringBuilder($"Edited {display} (+{diff.Added} -{diff.Removed} lines");
             if (detail is not null) sb.Append("; ").Append(detail);
@@ -288,11 +312,12 @@ namespace NexaCoder.Tools.Editing
 
             var denied = await context.AuthorizeAsync("edit", fullPath, $"Create {display}", preview.ToString(), cancellationToken);
             if (denied is not null) return ToolResult.Error(denied);
+            if (!MatchesOriginal(fullPath, null) || Directory.Exists(fullPath) || context.Tracker.HasRead(fullPath))
+                return ToolResult.Error($"{display} changed on disk while preparing or approving the creation. Nothing was changed.");
 
-            context.Backups.Save(fullPath);
-            TextFile.Write(fullPath, content, TextFileFormat.Utf8(TextFile.NewLineForNewFile(fullPath)));
-            context.Backups.Written(fullPath);
-            context.Tracker.Record(fullPath);
+            bool writeSucceeded = TextFile.WriteIfUnchanged(fullPath, content, TextFileFormat.Utf8(TextFile.NewLineForNewFile(fullPath)), null, context.Backups, context.Tracker);
+            context.Permissions.RecordFileWrite(display, writeSucceeded);
+            if (!writeSucceeded) return ToolResult.Error($"{display} changed on disk before creating it. Nothing was changed.");
 
             var sb = new StringBuilder($"Created {display} ({lines.Count} lines).");
             await AddToProjectAsync(sb, context, fullPath, cancellationToken);
@@ -307,6 +332,10 @@ namespace NexaCoder.Tools.Editing
             await AppendSolvedAsync(sb, context, fullPath, semantic, cancellationToken);
             return ToolResult.Ok(sb.ToString());
         }
+
+        // Hash comparison also detects same-length edits and timestamps restored by an external editor.
+        internal static bool MatchesOriginal(string path, string? expected) =>
+            PathUtil.IsSafePath(path) && expected != BackupStore.Unreadable && BackupStore.Hash(path) == expected;
 
         /// <summary>The refusal, with the lines at the first error as they would have been: the model cannot read them anywhere else.</summary>
         static ToolResult Broken(ToolContext context, string what, IReadOnlyList<SyntaxProblem> errors, string text, string language, bool isKept = false)
@@ -374,14 +403,14 @@ namespace NexaCoder.Tools.Editing
             {
                 var file = TextFile.Read(projects[0]);
                 if (ProjectItems.WithItem(file.Text, projects[0], fullPath) is { } updated &&
-                    await context.AuthorizeAsync("edit", projects[0], $"Add {Path.GetFileName(fullPath)} to {names}", LineDiff.Unified(file.Text, updated, names).Text, cancellationToken) is null)
+                    await context.AuthorizeAsync("edit", projects[0], $"Add {Path.GetFileName(fullPath)} to {names}", LineDiff.Unified(file.Text, updated, names).Text, cancellationToken) is null && MatchesOriginal(projects[0], file.SourceHash))
                 {
-                    context.Backups.Save(projects[0]);
-                    TextFile.Write(projects[0], updated, file.Format);
-                    context.Backups.Written(projects[0]);
-                    context.Stats.Count(AgentStats.EditAddedToProject);
-                    sb.Append($"\nNexaCoder also added it to {names}, without which it is not compiled. Do not add it there again.");
-                    return;
+                    if (TextFile.WriteIfUnchanged(projects[0], updated, file.Format, file.SourceHash, context.Backups, context.Tracker))
+                    {
+                        context.Stats.Count(AgentStats.EditAddedToProject);
+                        sb.Append($"\nNexaCoder also added it to {names}, without which it is not compiled. Do not add it there again.");
+                        return;
+                    }
                 }
             }
 
@@ -476,7 +505,9 @@ namespace NexaCoder.Tools.Editing
 
             if (!ChecksCompile(context, fullPath, semantic)) return;
             bool IsNew(string file) => FirstChange(context, file) is { Backup: null };
-            var errors = await semantic!.RunAsync(context.Root, context.Walker, fullPath, before, cancellationToken, isNew: IsNew);
+            var evidence = await semantic!.AnalyzeAsync(context.Root, context.Walker, fullPath, before, cancellationToken, isNew: IsNew);
+            var errors = evidence.Errors;
+            sb.Append(EvidenceNotes(evidence));
             if (errors is null && context.DoNotCompile.Contains(fullPath) &&
                 await semantic.RunAsync(context.Root, context.Walker, fullPath, null, cancellationToken, isNew: IsNew) is { } still)
             {
@@ -488,7 +519,7 @@ namespace NexaCoder.Tools.Editing
 
             if (errors is null)
             {
-                context.DoNotCompile.Remove(fullPath);
+                if (evidence.Incomplete is null) context.DoNotCompile.Remove(fullPath);
                 var text = TextFile.Read(fullPath).Text;
                 if (TextAsNumber.Found(before, text) is { } number)
                 {
@@ -557,9 +588,16 @@ namespace NexaCoder.Tools.Editing
 
             context.DoNotCompile.Add(fullPath);
             context.Stats.Count(AgentStats.EditCompileErrors);
-            sb.Append("\nWARNING: this change adds compile errors to the file. Fix them next, unless another edit you still have to make resolves them:\n").Append(errors);
+            sb.Append("\nWARNING: this change adds compile errors to the file. Repair these exact errors next, using the actual declared members (not guessed names), or make the specifically required companion edit before continuing:\n").Append(errors);
             if (Unasked.InErrors(context, fullPath, errors) is { } unasked) sb.Append('\n').Append(unasked);
         }
+
+        static string IncompleteMessage(string reason) =>
+            "Semantic check incomplete: " + reason + ". Run the real project build before treating this edit as compiling.";
+
+        static string EvidenceNotes(SemanticEditCheck.Result evidence) =>
+            (evidence.Advisory is null ? "" : "\nWARNING: Partial semantic diagnostics (project references unresolved; not used to reject the edit):\n" + evidence.Advisory) +
+            (evidence.Incomplete is null ? "" : "\nWARNING: " + IncompleteMessage(evidence.Incomplete));
 
         /// <summary>
         /// Files that did not compile after an earlier edit, and do now. An 8B model that had used a class before it wrote it was not told, and added using directives for it

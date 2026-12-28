@@ -48,10 +48,13 @@ namespace NexaCoder.Tests
             Assert.Equal(1, context.Stats[AgentStats.EditNothingAdded]);
         }
 
-        [Fact]
-        public async Task After_a_change_that_was_not_built_a_build_says_what_is_left()
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task After_a_change_that_was_not_built_a_build_says_what_is_left(bool hasProject)
         {
             using var repo = new TempRepo();
+            if (hasProject) repo.Write("Shop.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net48</TargetFramework></PropertyGroup></Project>");
             repo.Write("Prices.cs", File);
             repo.Write("Order.cs", "class Order\n{\n    int Total() => 1;\n}\n");
             var config = new NexaConfig();
@@ -66,7 +69,17 @@ namespace NexaCoder.Tests
             await new CodingAgent(llm, StandardTools.Create(), context, new SystemPromptBuilder(repo.Root, config, "")).RunAsync("Change the total of Order.", NullAgentObserver.Instance, CancellationToken.None);
 
             string Result(int request) => llm.Requests[request].Messages.Last(m => m.Role == Roles.Tool).Content!;
-            Assert.Contains("its cause is in other code", Result(3)); // nothing is changed yet
+            if (hasProject)
+            {
+                Assert.Contains("its cause is in other code", Result(3)); // complete evidence: nothing is changed yet
+                Assert.DoesNotContain("Semantic check incomplete", Result(3));
+            }
+            else
+            {
+                Assert.Contains("Semantic check incomplete", Result(3));
+                Assert.DoesNotContain("its cause is in other code", Result(3)); // no project: cannot rule out this file
+                Assert.Contains("Semantic check incomplete", Result(5)); // still retain the build hint below
+            }
             Assert.Contains("Nothing was built since you changed Order.cs, so what is left to do is a guess: call build now", Result(5));
             Assert.Contains("build", llm.Requests.Skip(5).Select(r => r.RequiredToolName));
         }
@@ -121,7 +134,8 @@ namespace NexaCoder.Tests
             Assert.Contains("symbol \"Prices.Write\"", result);
             Assert.Null(llm.Requests[2].RequiredToolName);
             (result, llm, _) = await Run(repo, "With `CultureInfo.InvariantCulture`:", edit: "using System.Globalization;\nclass Prices");
-            Assert.EndsWith("new_string has to be the code as it should be after the edit.", result);
+            Assert.Contains("new_string has to be the code as it should be after the edit.", result);
+            Assert.DoesNotContain("call replace_symbol", result);
             Assert.Null(llm.Requests[2].RequiredToolName);
         }
     }
