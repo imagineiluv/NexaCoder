@@ -557,7 +557,7 @@ namespace NexaCoder.Tests
 
             Assert.Contains("return need - have;", repo.Read("Shelf.cs"));
             Assert.Equal(asks ? 1 : 0, agent.Context.Stats[AgentStats.EditUndecided]);
-            Assert.Equal(asks, agent.Session.History.Any(m => m.Content?.Contains("you sent only one that compiles and changes what the code does: Shelf.cs:") == true));
+            Assert.Equal(asks, agent.Session.History.Any(m => m.Content?.Contains("you sent only one usable change to what the code does: Shelf.cs:") == true));
         }
 
         [Theory]

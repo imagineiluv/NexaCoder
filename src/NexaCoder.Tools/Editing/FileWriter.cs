@@ -26,13 +26,21 @@ namespace NexaCoder.Tools.Editing
         public static async Task<ToolResult> UnchangedAsync(ToolContext context, string why, string fullPath, SemanticEditCheck? semantic, CancellationToken cancellationToken, string? old = null)
         {
             context.Stats.Count(AgentStats.EditUnchanged);
-            if (File.Exists(fullPath) && ChecksCompile(context, fullPath, semantic) &&
-                await semantic!.RunAsync(context.Root, context.Walker, fullPath, before: null, cancellationToken) is { } errors)
+            string? incomplete = null;
+            if (File.Exists(fullPath) && ChecksCompile(context, fullPath, semantic))
             {
-                return ToolResult.Error($"{why}. Nothing was changed, and {context.Display(fullPath)} does not compile as it is:\n{errors}\nThe code has to be different at these lines.");
+                var evidence = await semantic!.AnalyzeAsync(context.Root, context.Walker, fullPath, before: null, cancellationToken);
+                if (evidence.Errors is { } errors)
+                {
+                    return ToolResult.Error($"{why}. Nothing was changed, and {context.Display(fullPath)} does not compile as it is:\n{errors}\nThe code has to be different at these lines." +
+                        (evidence.Incomplete is null ? "" : "\n" + IncompleteMessage(evidence.Incomplete)));
+                }
+                incomplete = evidence.Incomplete;
             }
 
-            if (FailingLine(context, fullPath, old) is { } failing) return ToolResult.Error(why + ". Nothing was changed. " + failing);
+            if (FailingLine(context, fullPath, old) is { } failing) return ToolResult.Error(why + ". Nothing was changed. " + failing +
+                (incomplete is null ? "" : "\n" + IncompleteMessage(incomplete)));
+            if (incomplete is not null) return ToolResult.Error(why + ". Nothing was changed. " + IncompleteMessage(incomplete));
             return ToolResult.Error(why + ". Nothing was changed. If something is still wrong, its cause is in other code: " +
                                     "look at what calls this and what reacts to it (find_references, grep), not at the same lines again.");
         }
@@ -89,8 +97,14 @@ namespace NexaCoder.Tools.Editing
             {
                 var text = MissingUsings.InsertAll(updated, given);
                 if (newErrors.Count == 0 && AddsUsings(context, fullPath, semantic)) (text, _) = await semantic!.AddUsingsAsync(context.Root, context.Walker, fullPath, original.Text, text, cancellationToken);
-                bool breaks = newErrors.Count > 0 || ChecksCompile(context, fullPath, semantic) && await semantic!.RunAsync(context.Root, context.Walker, fullPath, original.Text, cancellationToken, text) is not null;
-                previews.Add(new ChangePreview(fullPath, original.Text, updated, breaks));
+                var evidence = newErrors.Count == 0 && ChecksCompile(context, fullPath, semantic)
+                    ? await semantic!.AnalyzeAsync(context.Root, context.Walker, fullPath, original.Text, cancellationToken, text) : null;
+                bool breaks = newErrors.Count > 0 || evidence?.Errors is not null;
+                previews.Add(new ChangePreview(fullPath, original.Text, text, breaks)
+                {
+                    VerificationIncomplete = evidence?.Incomplete is not null,
+                    LocationOnlyVote = evidence?.LooseSourceOnly == true,
+                });
                 return ToolResult.Ok("");
             }
 
@@ -101,6 +115,17 @@ namespace NexaCoder.Tools.Editing
             updated = MissingUsings.InsertAll(updated, given);
             if (newErrors.Count == 0 && AddsUsings(context, fullPath, semantic)) (updated, usings) = await semantic!.AddUsingsAsync(context.Root, context.Walker, fullPath, original.Text, updated, cancellationToken);
             if (given.Count > 0) usings = given.Concat(usings).ToList();
+            if (newErrors.Count == 0 && ChecksCompile(context, fullPath, semantic) &&
+                string.Equals(context.Config.Agent.SemanticCheck?.Trim(), "reject", StringComparison.OrdinalIgnoreCase))
+            {
+                var evidence = await semantic!.AnalyzeAsync(context.Root, context.Walker, fullPath, original.Text, cancellationToken, updated);
+                if (evidence.Errors is { } confirmed)
+                {
+                    context.Stats.Count(AgentStats.EditCompileErrors);
+                    return ToolResult.Error($"{display} was not changed: the edit adds confirmed compile errors:\n{confirmed}\nCorrect these exact lines using the actual declared members before retrying." +
+                        (evidence.Incomplete is null ? "" : "\n" + IncompleteMessage(evidence.Incomplete)));
+                }
+            }
             var diff = usings.Count == 0 ? own : LineDiff.Unified(original.Text, updated, display);
             var denied = await context.AuthorizeAsync("edit", fullPath, $"Edit {display}", diff.Text, cancellationToken);
             if (denied is not null) return ToolResult.Error(denied);
@@ -232,11 +257,17 @@ namespace NexaCoder.Tools.Editing
         static async Task AppendCompileErrorsAsync(StringBuilder sb, ToolContext context, string fullPath, string? before, SemanticEditCheck? semantic, CancellationToken cancellationToken)
         {
             if (!ChecksCompile(context, fullPath, semantic)) return;
-            var errors = await semantic!.RunAsync(context.Root, context.Walker, fullPath, before, cancellationToken);
-            if (errors is null) return;
-            context.Stats.Count(AgentStats.EditCompileErrors);
-            sb.Append("\nWARNING: this change adds compile errors to the file. Fix them next, unless another edit you still have to make resolves them:\n").Append(errors);
+            var evidence = await semantic!.AnalyzeAsync(context.Root, context.Walker, fullPath, before, cancellationToken);
+            if (evidence.Errors is { } errors)
+            {
+                context.Stats.Count(AgentStats.EditCompileErrors);
+                sb.Append("\nWARNING: this change adds compile errors to the file. Repair these exact errors next, using the actual declared members (not guessed names), or make the specifically required companion edit before continuing:\n").Append(errors);
+            }
+            if (evidence.Incomplete is { } incomplete) sb.Append("\nWARNING: ").Append(IncompleteMessage(incomplete));
         }
+
+        static string IncompleteMessage(string reason) =>
+            "Semantic check incomplete: " + reason + ". Run the real project build before treating this edit as compiling.";
 
         /// <summary>A longer change shows only its first and last lines: that is where a wrong place or a lost brace shows.</summary>
         const int MaxSnippetLines = 15;

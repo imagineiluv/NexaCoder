@@ -73,11 +73,14 @@ namespace NexaCoder.Core.Agent
 
         sealed class Answer
         {
-            public Answer(ChatResponse response, Place? place)
+            public Answer(ChatResponse response, Place? place, bool verificationIncomplete = false)
             {
                 Response = response;
                 Where = place;
+                VerificationIncomplete = verificationIncomplete;
             }
+
+            public bool VerificationIncomplete { get; }
 
             public ChatResponse Response { get; }
 
@@ -115,8 +118,17 @@ namespace NexaCoder.Core.Agent
             if (call is null) return first;
             if (PathOf(call) is { } target && (BugReproduction.IsTestFile(_context.Display(target)) || !File.Exists(target))) return first; // a test or a new file: the change of the code comes later
             Open = ++_rounds < Rounds;
+            var firstAnswer = await JudgeAsync(first, cancellationToken).ConfigureAwait(false);
+            if (firstAnswer.VerificationIncomplete)
+            {
+                // More model proposals do not resolve missing project references/configuration.
+                // Keep ordinary edit and approval handling; the tool will report its build requirement.
+                Open = false;
+                observer.OnNotice("Edit vote skipped: project context is incomplete; independent build evidence is required.");
+                return first;
+            }
             observer.OnNotice($"Asking up to {_answers} times where the first change belongs (agent.editVotes).");
-            var answers = new List<Answer> { await JudgeAsync(first, cancellationToken).ConfigureAwait(false) };
+            var answers = new List<Answer> { firstAnswer };
             while (answers.Count < _answers && !Settled(answers))
             {
                 try
@@ -150,8 +162,8 @@ namespace NexaCoder.Core.Agent
                 _context.Stats.Count(AgentStats.EditUndecided);
                 observer.OnNotice("Not clear: the model reads more code before it changes anything.");
                 Undecided = "Nothing is changed yet. Asked several times for the first change, you " +
-                            (chosen.Where is null ? "sent none that compiles and changes what the code does. "
-                                : others.Count == 0 ? $"sent only one that compiles and changes what the code does: {Name(chosen.Where)}. " : $"did not keep to one place: {string.Join(", ", others.Prepend(Name(chosen.Where)))}. ") +
+                            (chosen.Where is null ? "sent no usable change to what the code does. "
+                                : others.Count == 0 ? $"sent only one usable change to what the code does: {Name(chosen.Where)}. " : $"did not keep to one place: {string.Join(", ", others.Prepend(Name(chosen.Where)))}. ") +
                             "The code read so far does not show the cause. Follow the case in the request through the code first, step by step: where it comes in, " +
                             "which methods it runs through, and what each of them does with its values.";
                 return first;
@@ -213,6 +225,7 @@ namespace NexaCoder.Core.Agent
 
             var change = previews.FirstOrDefault();
             if (change is null || change.Breaks || change.Before.Length == 0 || BugReproduction.IsTestFile(_context.Display(change.Path))) return new Answer(response, null);
+            if (change.VerificationIncomplete && !change.LocationOnlyVote) return new Answer(response, null, verificationIncomplete: true);
             var lines = ChangedLines(change.Before, change.After);
             return new Answer(response, lines.Count == 0 ? null : new Place(change.Path, lines));
         }

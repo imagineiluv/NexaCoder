@@ -2,6 +2,7 @@
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
+using NexaCoder.Core.Agent;
 using NexaCoder.Core.Config;
 using NexaCoder.Core.Text;
 using NexaCoder.Core.Tools;
@@ -278,6 +279,170 @@ namespace NexaCoder.Tests
             {
                 var slow = new SemanticEditCheck(new SemanticWorkspace()) { TimeLimit = TimeSpan.Zero };
                 Assert.DoesNotContain("compile errors", (await EditAsync(context, "return 0;", "return order.Nope;", slow)).Output);
+            }
+        }
+
+        const string PortableProject = "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>";
+
+        [Fact]
+        public async Task Linked_source_is_checked_in_every_project()
+        {
+            using var repo = new TempRepo();
+            const string shared = "class Shared { int Read(Item item) => 0; }";
+            repo.Write("Shared/Shared.cs", shared);
+            repo.Write("A/A.csproj", PortableProject.Replace("</Project>", "<ItemGroup><Compile Include=\"../Shared/Shared.cs\" /></ItemGroup></Project>"));
+            repo.Write("B/B.csproj", PortableProject.Replace("</Project>", "<ItemGroup><Compile Include=\"../Shared/Shared.cs\" /></ItemGroup></Project>"));
+            repo.Write("A/Item.cs", "class Item { public int Count { get; } }");
+            repo.Write("B/Item.cs", "class Item { public int Size { get; } }");
+            var context = repo.Context();
+            await new ReadTool().Run(context, new { path = "Shared/Shared.cs" });
+            var result = await new EditTool(new SemanticEditCheck(new SemanticWorkspace())).Run(context,
+                new { path = "Shared/Shared.cs", old_string = "=> 0", new_string = "=> item.Count" });
+            Assert.Contains("B/B.csproj", result.Output.Replace('\\', '/'));
+            Assert.Contains("CS1061", result.Output);
+            Assert.Contains("Size", result.Output);
+        }
+
+        [Fact]
+        public async Task Unavailable_linked_project_does_not_hide_confirmed_errors_or_make_valid_edit_fail()
+        {
+            using var repo = new TempRepo();
+            repo.Write("Shared/Shared.cs", "class Shared { int Read(Item item) => 0; }");
+            const string link = "<ItemGroup><Compile Include=\"../Shared/Shared.cs\" /></ItemGroup>";
+            repo.Write("A/A.csproj", PortableProject.Replace("</Project>", link + "</Project>"));
+            repo.Write("B/B.csproj", PortableProject.Replace("</Project>", link +
+                "<ItemGroup><Reference Include=\"Gone\"><HintPath>lib/Gone.dll</HintPath></Reference></ItemGroup></Project>"));
+            repo.Write("A/Item.cs", "class Item { public int Count { get; } }");
+            repo.Write("B/Item.cs", "class Item { public int Size { get; } }");
+            var context = repo.Context();
+            context.Config.Agent.SemanticCheck = "reject";
+            await new ReadTool().Run(context, new { path = "Shared/Shared.cs" });
+            var tool = new EditTool(new SemanticEditCheck(new SemanticWorkspace()));
+            var broken = await tool.Run(context, new { path = "Shared/Shared.cs", old_string = "=> 0", new_string = "=> item.Nope" });
+            Assert.True(broken.IsError);
+            Assert.Contains("CS1061", broken.Output);
+            Assert.Contains("B/B.csproj", broken.Output.Replace('\\', '/'));
+            Assert.Contains("Semantic check incomplete", broken.Output);
+            var valid = await tool.Run(context, new { path = "Shared/Shared.cs", old_string = "=> 0", new_string = "=> item.Count" });
+            Assert.False(valid.IsError);
+            Assert.Contains("B/B.csproj", valid.Output.Replace('\\', '/'));
+            Assert.Contains("Semantic check incomplete", valid.Output);
+        }
+
+        [Fact]
+        public async Task Incomplete_preview_does_not_trigger_repeated_model_votes_or_claim_it_compiles()
+        {
+            var project = PortableProject.Replace("</Project>", "<ItemGroup><Reference Include=\"Gone\"><HintPath>lib/Gone.dll</HintPath></Reference></ItemGroup></Project>");
+            var (repo, context) = await OpenAsync(project: project);
+            using (repo)
+            {
+                context.Config.Agent.EditVotes = 3;
+                context.Config.Agent.AutoUsing = false;
+                var tools = new ToolRegistry().Add(new EditTool(new SemanticEditCheck(new SemanticWorkspace())));
+                var vote = EditVote.For("Fix the bug in total price", context.Config, tools, context);
+                Assert.NotNull(vote);
+                var first = new NexaCoder.Core.Llm.ChatResponse { ToolCalls = new[] { new NexaCoder.Core.Llm.ToolCall("id", "edit",
+                    "{\"path\":\"Shop/User.cs\",\"old_string\":\"return 0;\",\"new_string\":\"return order.TotalPrice;\"}") } };
+                int extra = 0;
+                var result = await vote!.ChooseAsync(first, () => { extra++; return Task.FromResult(first); }, false,
+                    NullAgentObserver.Instance, System.Threading.CancellationToken.None);
+                Assert.Same(first, result);
+                Assert.Equal(0, extra);
+                Assert.Null(vote.Undecided);
+                Assert.Equal(User, repo.Read("Shop/User.cs"));
+                Assert.Equal(0, context.Backups.Count);
+            }
+        }
+
+        [Fact]
+        public async Task Loose_source_location_votes_preserve_incomplete_compile_evidence()
+        {
+            using var repo = new TempRepo();
+            repo.Write("Shop/Order.cs", Order);
+            repo.Write("Shop/User.cs", User);
+            var config = new NexaConfig();
+            config.Llm.Model = "qwen3-8b";
+            config.Agent.EditVotes = 3;
+            var context = repo.Context(config: config);
+            await new ReadTool().Run(context, new { path = "Shop/User.cs" });
+            var tools = new ToolRegistry().Add(new EditTool(new SemanticEditCheck(new SemanticWorkspace())));
+            var vote = EditVote.For("Fix the bug in total price", config, tools, context);
+            Assert.NotNull(vote);
+            var first = new NexaCoder.Core.Llm.ChatResponse { ToolCalls = new[] { new NexaCoder.Core.Llm.ToolCall("id", "edit",
+                "{\"path\":\"Shop/User.cs\",\"old_string\":\"return 0;\",\"new_string\":\"return order.TotalPrice;\"}") } };
+            int extra = 0;
+            await vote!.ChooseAsync(first, () => { extra++; return Task.FromResult(first); }, false,
+                NullAgentObserver.Instance, System.Threading.CancellationToken.None);
+            Assert.True(extra > 0);
+            Assert.Equal(User, repo.Read("Shop/User.cs"));
+            var actual = await EditAsync(context, "return 0;", "return order.TotalPrice;");
+            Assert.False(actual.IsError);
+            Assert.Contains("Semantic check incomplete", actual.Output);
+            Assert.Contains("Run the real project build", actual.Output);
+        }
+
+        [Fact]
+        public async Task Multi_target_project_is_explicitly_incomplete_when_only_one_target_is_evaluated()
+        {
+            var project = PortableProject.Replace("<TargetFramework>net8.0</TargetFramework>", "<TargetFrameworks>net8.0;net7.0</TargetFrameworks>");
+            var (repo, context) = await OpenAsync(project: project);
+            using (repo)
+            {
+                context.Config.Agent.SemanticCheck = "reject";
+                var result = await EditAsync(context, "return 0;", "return order.TotalPrice;");
+                Assert.False(result.IsError);
+                Assert.Contains("Semantic check incomplete", result.Output);
+                Assert.Contains("target", result.Output);
+            }
+        }
+
+        [Fact]
+        public async Task Missing_reference_requires_a_build_but_does_not_refuse_the_edit()
+        {
+            var broken = PortableProject.Replace("</Project>", "<ItemGroup><Reference Include=\"Gone\"><HintPath>lib/Gone.dll</HintPath></Reference></ItemGroup></Project>");
+            var (repo, context) = await OpenAsync(project: broken);
+            using (repo)
+            {
+                context.Config.Agent.SemanticCheck = "reject";
+                var edit = await EditAsync(context, "return 0;", "return order.TotalPrice;");
+                Assert.False(edit.IsError);
+                Assert.Contains("Semantic check incomplete", edit.Output);
+                Assert.Contains("build", edit.Output);
+                Assert.Null(new NextStep(context).After("edit", "Shop/User.cs", edit));
+                Assert.Contains("return order.TotalPrice;", repo.Read("Shop/User.cs"));
+            }
+        }
+
+        [Theory]
+        [InlineData("public int TotalPrice { get; }", "CS0200")]
+        [InlineData("public int TotalPrice { get; private set; }", "CS0272")]
+        public async Task Invalid_property_assignment_points_to_real_member_and_does_not_suggest_changing_the_setter(string property, string diagnostic)
+        {
+            var (repo, context) = await OpenAsync(project: PortableProject);
+            using (repo)
+            {
+                repo.Write("Shop/Order.cs", Order.Replace("public int TotalPrice { get; set; }", property));
+                var edit = await EditAsync(context, "return 0;", "order.TotalPrice = 1; return 0;");
+                Assert.Contains(diagnostic, edit.Output);
+                Assert.Contains("Order.cs", edit.Output);
+                Assert.Contains("existing constructor or domain method", edit.Output);
+                Assert.Contains("Do not make the setter public", edit.Output);
+            }
+        }
+
+        [Fact]
+        public async Task Reject_mode_refuses_a_known_invented_member_without_writing()
+        {
+            var (repo, context) = await OpenAsync(project: PortableProject);
+            using (repo)
+            {
+                context.Config.Agent.SemanticCheck = "reject";
+                var edit = await EditAsync(context, "return 0;", "return order.Invented;");
+                Assert.True(edit.IsError);
+                Assert.Contains("CS1061", edit.Output);
+                Assert.Contains("TotalPrice", edit.Output);
+                Assert.Equal(User, repo.Read("Shop/User.cs"));
+                Assert.Equal(0, context.Backups.Count);
             }
         }
 
