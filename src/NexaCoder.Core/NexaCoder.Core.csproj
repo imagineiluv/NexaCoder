@@ -138,6 +138,7 @@
     <Compile Include="Permissions\PermissionEngine.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
     <Compile Include="Text\LineDiff.cs" />
+    <Compile Include="Text\PromptInput.cs" />
     <Compile Include="Text\NameSimilarity.cs" />
     <Compile Include="Tools\AgentStats.cs" />
     <Compile Include="Tools\ShortTools.cs" />

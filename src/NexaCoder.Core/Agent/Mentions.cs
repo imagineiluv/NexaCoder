@@ -142,6 +142,47 @@ namespace NexaCoder.Core.Agent
             return result;
         }
 
+        static readonly Regex LocalPath = new(
+            @"(?<!\S)(?:""(?<path>[A-Za-z]:[\\/][^""\r\n]+)""|(?<path>[A-Za-z]:[\\/][^\r\n""<>|?*]+))",
+            RegexOptions.CultureInvariant);
+
+        public static IReadOnlyList<Mention> ForRequest(string input)
+        {
+            var mentions = Find(input);
+            if (!Compat.IsWindows || input.IndexOf(':') < 0) return mentions;
+            // A pasted diagnostic or a code example should not attach unrelated files.
+            if (!Regex.IsMatch(input, @"읽|열어|확인|분석|보여|요약|체크|\b(read|open|inspect|summarize|review|list)\b", RegexOptions.IgnoreCase)
+                && !Regex.IsMatch(input, @"^\s*""?[A-Za-z]:[\\/]"))
+                return mentions;
+            var result = mentions.ToList();
+            var code = CodeRanges(input);
+            foreach (Match match in LocalPath.Matches(input))
+            {
+                if (code.Any(r => match.Index >= r.Start && match.Index < r.End)) continue;
+                var path = match.Groups["path"].Value.TrimEnd();
+                if (path.Length > 1024) continue;
+                if (match.Value[0] != '"')
+                {
+                    // Allow spaces inside a path, stopping at the last existing file or directory.
+                    while (path.Length > 3 && !System.IO.File.Exists(path) && !System.IO.Directory.Exists(path))
+                    {
+                        var shorter = TrimSentenceEnd(path);
+                        if (shorter == path)
+                        {
+                            int space = path.LastIndexOf(' ');
+                            if (space < 0) break;
+                            shorter = path.Substring(0, space).TrimEnd();
+                        }
+                        path = shorter;
+                    }
+                }
+                if (path.Length <= 3 || !(System.IO.File.Exists(path) || System.IO.Directory.Exists(path))) continue;
+                result.Add(new Mention(match.Index, path.Length, path, true));
+                if (result.Count >= MaxPerRequest) break;
+            }
+            return result.OrderBy(m => m.Index).ToList();
+        }
+
         /// <summary>True for "A.cs" or "nexacoder.json"; false for "Override" or "1.5".</summary>
         public static bool HasExtension(string path) => Extension.IsMatch(path);
 

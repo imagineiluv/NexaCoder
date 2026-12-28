@@ -1,4 +1,5 @@
-﻿using System;
+﻿using NexaCoder.Core.Text;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -214,7 +215,7 @@ namespace NexaCoder.Cli
                     current = cts;
                     try
                     {
-                        if (input.StartsWith('/'))
+                        if (PromptInput.IsSlashCommand(input))
                         {
                             var outcome = await HandleCommandAsync(input, app, ui, cts.Token);
                             if (outcome.Next is not null)

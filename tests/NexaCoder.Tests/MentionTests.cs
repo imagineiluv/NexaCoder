@@ -60,6 +60,33 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public async Task An_absolute_file_in_the_request_is_read_without_adding_its_folder()
+        {
+            using var repo = new TempRepo();
+            using var outside = new TempRepo();
+            var path = outside.Write("자료 폴더/문서.txt", "outside content");
+            var llm = new ScriptedLlm().ThenAnswer("done");
+            var agent = CreateAgent(repo, llm);
+            await agent.RunAsync(path + " 읽어줘", NullAgentObserver.Instance, CancellationToken.None);
+            Assert.Contains(llm.Requests[0].Messages, m => m.Kind == MessageKind.Attachment && m.Content?.Contains("outside content") == true);
+        }
+
+        [Fact]
+        public async Task A_pasted_path_respects_external_read_denials()
+        {
+            using var repo = new TempRepo();
+            using var outside = new TempRepo();
+            var path = outside.Write("data.txt", "private content");
+            var llm = new ScriptedLlm().ThenAnswer("done");
+            var config = new NexaConfig();
+            config.Permissions.Add(new PermissionRule("external_directory", "**", PermissionEffect.Deny));
+            var observer = new Recorder();
+            await CreateAgent(repo, llm, config).RunAsync($"read \"{path}\"", observer, CancellationToken.None);
+            Assert.NotNull(Assert.Single(observer.Files).Error);
+            Assert.DoesNotContain(llm.Requests[0].Messages, m => m.Content?.Contains("private content") == true);
+        }
+
+        [Fact]
         public void Finds_mentions_but_not_mail_addresses_or_code()
         {
             var found = Mentions.Find("Fix @src/A.cs and @B.cs, not me@example.com, `@C.cs` or\n```\n@D.cs\n```\n(@E.cs) @\"My Docs/F G.txt\"");

@@ -156,7 +156,13 @@ namespace NexaCoder.Tests
 
             Assert.Contains("has a password. Ask the user to save it as .xlsx", (await Read(repo, new { path = "old.xls" })).Output);
             Assert.Contains("has a password", (await Read(repo, new { path = "secret.xlsx" })).Output);
-            Assert.True((await Read(repo, new { path = "broken.xlsx" })).IsError);
+            Assert.Contains("ZIP signature", (await Read(repo, new { path = "broken.xlsx" })).Output);
+            repo.Write("truncated.xlsx", "PK");
+            repo.Write("~$locked.xlsx", "lock");
+            repo.Write("zero.xlsx", "");
+            Assert.Contains("incomplete or damaged", (await Read(repo, new { path = "truncated.xlsx" })).Output);
+            Assert.Contains("lock file", (await Read(repo, new { path = "~$locked.xlsx" })).Output);
+            Assert.Contains("0 bytes", (await Read(repo, new { path = "zero.xlsx" })).Output);
             Assert.Contains("cannot be read as an Excel workbook", (await Read(repo, new { path = "bad.xlsx" })).Output);
             Assert.Equal("empty.xlsx is empty.\nThat is its sheet \"S\".", (await Read(repo, new { path = "empty.xlsx" })).Output);
 

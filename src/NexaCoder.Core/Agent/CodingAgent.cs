@@ -558,7 +558,6 @@ namespace NexaCoder.Core.Agent
             bool overflowRetried = false;
             int answerRetries = 0;
             bool thinkLess = false;
-            string? lastThoughts = null;
             bool rawLogged = false;
             bool roomForAnswer = false;
             bool requireTool = false;
@@ -609,7 +608,7 @@ namespace NexaCoder.Core.Agent
                     // A note or a failed check is the newest message then: something to think about.
                     bool less = thinkLess || (adaptive && step > 1 && !wentWrong && Session.History[Session.History.Count - 1].Role == Roles.Tool);
                     thinkLess = false;
-                    response = await CompleteWithRetryAsync(system, tools, fixedTokens, maxTokens, observer, cancellationToken, required, less, onlyTool);
+                    response = await CompleteWithRetryAsync(system, tools, fixedTokens, maxTokens, observer, cancellationToken, required, less, onlyTool, varied: answerRetries > 0);
                     bool fromText = false;
                     if (asText is { } wanted)
                     {
@@ -752,7 +751,6 @@ namespace NexaCoder.Core.Agent
                     if (empty)
                     {
                         Stats.Count(AgentStats.AnswerEmpty);
-                        if (!string.IsNullOrWhiteSpace(response.Reasoning)) lastThoughts = response.Reasoning;
                         if (response.RawExchange is { } raw && _log is not null) rawLogged |= _log.WriteEmptyReply(raw);
                     }
 
@@ -930,13 +928,9 @@ namespace NexaCoder.Core.Agent
                     if (empty)
                     {
                         observer.OnNotice(NoAnswerNotice + (rawLogged ? $" What the server sent is in {_log!.EmptyRepliesPath}." : ""));
-                        if (lastThoughts is not null)
-                        {
-                            // Better than nothing: the user sees how far the model came, and so does the model when asked to go on.
-                            final = "[No answer. The end of the model's thoughts:]\n" + LastPart(lastThoughts);
-                            observer.OnTextDelta(final);
-                            reply = ChatMessage.Assistant(final);
-                        }
+                        final = "모델이 재시도 후에도 답변을 보내지 않았습니다.";
+                        observer.OnTextDelta(final);
+                        reply = ChatMessage.Assistant(final);
                     }
                     else if (cutOff)
                     {
@@ -1646,18 +1640,6 @@ namespace NexaCoder.Core.Agent
             return EnglishIntent.IsMatch(last) || KoreanIntent.IsMatch(last);
         }
 
-        /// <summary>The last paragraphs of a text, about 800 characters.</summary>
-        static string LastPart(string text)
-        {
-            const int Max = 800;
-            text = text.Trim();
-            if (text.Length <= Max) return text;
-            int start = text.Length - Max;
-            int line = text.IndexOf('\n', start);
-            if (line < 0 || line > text.Length - Max / 4) line = text.IndexOf(' ', start);
-            return "..." + text.Substring(line < 0 ? start : line).TrimStart();
-        }
-
         const string NoAnswerNotice =
             "The model ended without an answer, also when asked again. If it ran out of room while thinking, raise " +
             "llm.maxOutputTokens or lower llm.reasoningEffort; otherwise ask again.";
@@ -1670,7 +1652,7 @@ namespace NexaCoder.Core.Agent
         {
             if (!cutOff)
             {
-                observer.OnNotice("The model ended without an answer; asking it again.");
+                roomForAnswer = true;
                 return "Your last reply had no text for the user. If the request is done, answer now with what you found or changed; " +
                        "if it is not, call the next tool.";
             }
@@ -2272,7 +2254,7 @@ namespace NexaCoder.Core.Agent
         /// </summary>
         async Task<string?> ReadMentionsAsync(string input, List<ChatImage> images, IAgentObserver observer, CancellationToken cancellationToken)
         {
-            var mentions = Mentions.Find(input);
+            var mentions = Mentions.ForRequest(input);
             var read = mentions.Count > 0 ? _tools.Find("read") : null;
             if (read is null) return null;
 

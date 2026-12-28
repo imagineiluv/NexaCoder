@@ -78,6 +78,13 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public void Empty_table_rows_do_not_take_up_space()
+        {
+            var table = MarkdownParser.ParseTable("| A | B |\n|---|---|\n| | |\n| 1 | |\n| | |");
+            Assert.Equal(new[] { "1", "" }, Assert.Single(table!.Rows));
+        }
+
+        [Fact]
         public void A_table_has_a_header_aligned_columns_and_rows()
         {
             var block = MarkdownParser.Parse(
@@ -136,6 +143,19 @@ namespace NexaCoder.Tests
             Assert.Equal(
                 new[] { (MdSpanKind.Text, "Call "), (MdSpanKind.Code, "Foo()"), (MdSpanKind.Text, " with "), (MdSpanKind.Bold, "care"), (MdSpanKind.Text, " and "), (MdSpanKind.Italic, "style"), (MdSpanKind.Text, ", not snake_case_name.") },
                 spans.Select(s => (s.Kind, s.Text)));
+        }
+
+        [Theory]
+        [InlineData("// 주석", false)]
+        [InlineData("/// <summary>설명</summary>", false)]
+        [InlineData("/* 여러 줄\n주석 */\nint x = 1;", false)]
+        [InlineData("/help", true)]
+        [InlineData("/unknown", true)]
+        [InlineData("/diff src/A.cs", true)]
+        [InlineData("hello", false)]
+        public void Chat_dispatch_distinguishes_comments_from_commands(string input, bool command)
+        {
+            Assert.Equal(command, PromptInput.IsSlashCommand(input));
         }
 
         [Fact]
@@ -513,6 +533,22 @@ namespace NexaCoder.Tests
         {
             var (result, end) = FileMentions.Insert(text, caret, new[] { "@a.cs", "@b.cs" });
             Assert.Equal(expected, result.Insert(end, "|"));
+        }
+
+        [Fact]
+        public async Task A_file_path_can_start_a_request_without_an_open_project()
+        {
+            using var repo = new TempRepo();
+            using var other = new TempRepo();
+            using var server = new LocalServer("Done.");
+            repo.Write("file-requests/nexacoder.json", "{ \"llm\": { \"baseUrl\": \"" + server.Url + "\", \"model\": \"m\" }, \"permissions\": [{\"action\":\"external_directory\",\"path\":\"**\",\"effect\":\"allow\"}] }");
+            var model = new MainViewModel(a => a(), new DesktopSettings(), repo.Path_("desktop.json"));
+            model.Prompt = other.Write("notes.txt", "hello") + " 읽어줘";
+            await model.SubmitAsync();
+            Assert.Equal(repo.Path_("file-requests"), model.Root);
+            var attachment = Assert.Single(model.Feed.Items.OfType<UserItem>().Single().Attachments);
+            Assert.False(attachment.IsError, attachment.Detail);
+            model.Dispose();
         }
 
         [Fact]

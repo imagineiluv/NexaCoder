@@ -1,4 +1,5 @@
-﻿using System;
+﻿using NexaCoder.Core.Text;
+using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Diagnostics;
@@ -1019,7 +1020,7 @@ namespace NexaCoder.Desktop.ViewModels
         {
             var input = Prompt.Trim();
             if (input.Length == 0) return;
-            if (input.StartsWith('/'))
+            if (PromptInput.IsSlashCommand(input))
             {
                 SetPrompt("");
                 Remember(input);
@@ -1027,6 +1028,14 @@ namespace NexaCoder.Desktop.ViewModels
                 return;
             }
 
+            if (!HasFolder && !IsBusy && Mentions.ForRequest(input).Any(m => Path.IsPathRooted(m.Text)))
+            {
+                // Keep project settings and session files out of the folder named for reading.
+                var workspace = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(_settingsPath))!, "file-requests");
+                Directory.CreateDirectory(workspace);
+                await OpenFolderAsync(workspace);
+                SetPrompt(input);
+            }
             if (!Ready()) return;
             if (IsBusy && !_requestRunning)
             {

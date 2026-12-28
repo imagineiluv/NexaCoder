@@ -50,12 +50,18 @@ namespace NexaCoder.Tools.Excel
                 // It may be open in Excel, which keeps the file for writing.
                 using var stream = new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
                 if (!Workbook.IsReadable(full) || IsCompound(stream)) return ToolResult.Error($"{display} is in an Excel format that cannot be read, or has a password. {Advice}");
+                if (Path.GetFileName(full).StartsWith("~$", StringComparison.Ordinal))
+                    return ToolResult.Error($"{display} is an Excel lock file. Open the original workbook without the ~$ prefix.");
+                if (stream.Length == 0) return ToolResult.Error($"{display} is empty (0 bytes). Check that saving or syncing has finished.");
+                if (stream.ReadByte() != 'P' || stream.ReadByte() != 'K')
+                    return ToolResult.Error($"{display} has no ZIP signature. Check the actual file format. {Advice}");
+                stream.Position = 0;
                 using var book = Workbook.Open(stream);
                 return Read(book, display, where, offset, limit, limits, cancellationToken);
             }
             catch (Exception ex) when (ex is InvalidDataException or XmlException)
             {
-                return ToolResult.Error($"{display} cannot be read as an Excel workbook: {ex.Message} {Advice}");
+                return ToolResult.Error($"{display} cannot be read as an Excel workbook. The package is incomplete or damaged. Check that the file has finished syncing and opens in Excel. {Advice}");
             }
         }
 

@@ -49,6 +49,7 @@ namespace NexaCoder.Desktop.Controls
             VerticalScrollBarVisibility = ScrollBarVisibility.Disabled;
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
             Document = new FlowDocument { PagePadding = new Thickness(0) };
+            SizeChanged += (_, e) => { if (e.WidthChanged) FitTables(); };
         }
 
         public string Markdown
@@ -130,7 +131,8 @@ namespace NexaCoder.Desktop.Controls
                         doc.Blocks.Add(CodeBlock(block, element, muted, colors, highlights));
                         break;
                     case MdBlockKind.Table when MarkdownParser.ParseTable(block.Text) is { } rows:
-                        doc.Blocks.Add(TableBlock(rows, border, element, code));
+                        if (rows.Rows.Count > 0 || rows.Header.Any(h => !string.IsNullOrWhiteSpace(h)))
+                            doc.Blocks.Add(TableBlock(rows, border, element, code));
                         break;
                     case MdBlockKind.Table:
                         var table = new Paragraph
@@ -175,28 +177,35 @@ namespace NexaCoder.Desktop.Controls
             // No space under the last block, so the answer lines up with what follows.
             if (doc.Blocks.LastBlock is Block last) last.Margin = new Thickness(last.Margin.Left, last.Margin.Top, last.Margin.Right, 0);
             Document = doc;
+            FitTables();
             _highlights = highlights;
         }
 
         /// <summary>
-        /// A table with lines between its cells and the header on the code background. Each column's share of the width
-        /// follows its longest cell, so a column of names does not take as much room as one of sentences.
+        /// Size columns to their content and omit empty columns in the rendered table.
         /// </summary>
-        static Block TableBlock(MdTable rows, Brush border, Brush headerBackground, Brush code)
+        Block TableBlock(MdTable rows, Brush border, Brush headerBackground, Brush code)
         {
             var table = new Table { CellSpacing = 0, Margin = new Thickness(0, 2, 0, 10), BorderBrush = border, BorderThickness = new Thickness(1, 1, 0, 0) };
-            for (int c = 0; c < rows.Header.Count; c++)
+            var columns = Enumerable.Range(0, rows.Header.Count)
+                .Where(c => !string.IsNullOrWhiteSpace(rows.Header[c]) || rows.Rows.Any(row => !string.IsNullOrWhiteSpace(row[c])))
+                .ToList();
+            double width = 0;
+            foreach (int c in columns)
             {
-                int longest = rows.Rows.Select(r => r[c]).Prepend(rows.Header[c]).Max(t => t.Split('\n').Max(l => l.Length));
-                table.Columns.Add(new TableColumn { Width = new GridLength(Math.Max(4, Math.Min(longest, 60)), GridUnitType.Star) });
+                // Reserve one em per character for CJK text. Let WPF wrap long cells in narrow windows.
+                int longest = rows.Rows.Select(r => r[c]).Prepend(rows.Header[c]).Max(t => t.Split('\n').Max(line => line.Length));
+                width += 12 + Math.Max(2, longest) * FontSize;
+                table.Columns.Add(new TableColumn { Width = GridLength.Auto });
             }
+            table.Tag = width;
 
             var group = new TableRowGroup();
             TableRow Row(IReadOnlyList<string> cells, bool header)
             {
                 var row = new TableRow();
                 if (header) row.Background = headerBackground;
-                for (int c = 0; c < cells.Count; c++)
+                foreach (int c in columns)
                 {
                     var p = new Paragraph
                     {
@@ -205,7 +214,7 @@ namespace NexaCoder.Desktop.Controls
                     };
                     if (header) p.FontWeight = FontWeights.Bold;
                     AddInlines(p, cells[c], headerBackground, code);
-                    row.Cells.Add(new TableCell(p) { Padding = new Thickness(8, 3, 8, 3), BorderBrush = border, BorderThickness = new Thickness(0, 0, 1, 1) });
+                    row.Cells.Add(new TableCell(p) { Padding = new Thickness(5, 1, 5, 1), BorderBrush = border, BorderThickness = new Thickness(0, 0, 1, 1) });
                 }
 
                 return row;
@@ -215,6 +224,15 @@ namespace NexaCoder.Desktop.Controls
             foreach (var r in rows.Rows) group.Rows.Add(Row(r, header: false));
             table.RowGroups.Add(group);
             return table;
+        }
+
+        void FitTables()
+        {
+            foreach (var table in Document.Blocks.OfType<Table>())
+            {
+                if (table.Tag is double width)
+                    table.Margin = new Thickness(0, 2, Math.Max(0, ActualWidth - width - 12), 10);
+            }
         }
 
         // ---- code blocks -----------------------------------------------------------------

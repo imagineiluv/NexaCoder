@@ -270,7 +270,9 @@ namespace NexaCoder.Tests
             Assert.Equal(MessageKind.Note, second.Last().Kind);
             Assert.Contains("no text for the user", second.Last().Content);
             Assert.DoesNotContain(agent.Session.History, m => m.Role == Roles.Assistant && string.IsNullOrEmpty(m.Content));
-            Assert.Contains(observer.Messages, m => m.Contains("ended without an answer; asking it again"));
+            Assert.DoesNotContain(observer.Messages, m => m.Contains("ended without an answer"));
+            Assert.True(llm.Requests[1].ThinkLess);
+            Assert.True(llm.Requests[1].Varied);
         }
 
         [Fact]
@@ -351,14 +353,14 @@ namespace NexaCoder.Tests
             var result = await agent.RunAsync("hello?", observer, CancellationToken.None);
 
             Assert.Equal(AgentStopReason.Completed, result.Reason);
-            Assert.Equal("", result.FinalText.Trim());
+            Assert.Contains("재시도", result.FinalText);
             Assert.Equal(3, llm.Requests.Count);
             Assert.Equal(Roles.Assistant, agent.Session.History.Last().Role);
             Assert.Contains(observer.Messages, m => m.Contains("also when asked again") && m.Contains("llm.reasoningEffort"));
         }
 
         [Fact]
-        public async Task When_no_answer_comes_the_last_thoughts_are_shown_and_the_reply_is_logged()
+        public async Task When_no_answer_comes_the_failure_is_visible_and_the_reply_is_logged()
         {
             using var repo = new TempRepo();
             var context = repo.Context();
@@ -372,7 +374,8 @@ namespace NexaCoder.Tests
 
             var result = await agent.RunAsync("where is the bug?", observer, CancellationToken.None);
 
-            Assert.Equal("[No answer. The end of the model's thoughts:]\n...The bug is in Parse." + new string('.', 400), result.FinalText);
+            Assert.Contains("재시도", result.FinalText);
+            Assert.DoesNotContain("The bug is in Parse", result.FinalText);
             Assert.Equal(result.FinalText, agent.Session.History.Last().Content);
             Assert.Contains(observer.Messages, m => m.Contains("s1.empty-replies.log"));
             var written = System.IO.File.ReadAllText(log.EmptyRepliesPath);
