@@ -1,8 +1,11 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
 using NexaCoder.Core.Build;
+using NexaCoder.Core.Agent.Goals;
+using NexaCoder.Core.Permissions;
 using NexaCoder.Core.Config;
 using NexaCoder.Core.Files;
 using NexaCoder.Core.Tools;
@@ -74,20 +77,30 @@ namespace NexaCoder.Core.Agent
 
             // The order in which the report lists them: the files this request changed first.
             var error = report.Diagnostics
-                .Where(d => d.IsError && d.File is not null && d.Line > 0 && PathUtil.IsUnder(_context.Root, d.File))
+                .Where(d => d.IsError && d.File is not null && d.Line > 0 && CanReadTraceFile(_context, d.File))
                 .OrderBy(d => changed.Contains(d.File!, PathUtil.Comparer) ? 0 : 1).FirstOrDefault();
             if (error is { Code: "CS0101" } && DeclaredTwice(error) is { } twice) return twice;
             if (error is not null) return $"[next] Start with one error: {Read(error.File!, error.Line)}, fix it, then build again.";
 
-            foreach (var failure in report.Tests?.Failures ?? Enumerable.Empty<TestCaseResult>())
+            var failures = report.Tests?.Failures ?? Enumerable.Empty<TestCaseResult>();
+            var shared = SharedFailureFrames(_context, failures);
+            if (shared.Count > 0)
             {
-                var frames = BuildRunner.Frames(failure.StackTrace, _context.Root).ToList();
+                var top = shared[0];
+                return "[next] Shared stack evidence (observed in distinct failed tests, not proof of the cause): " +
+                       string.Join("; ", shared.Select(f => $"{_context.Display(f.Path)}:{f.Line} ({f.Count} failed tests)")) +
+                       $". First {Read(top.Path, top.Line)}; compare each failing test's expected behavior, then fix the cause and rerun. Do not change tests just to make them pass.";
+            }
+            foreach (var failure in failures.Take(5))
+            {
+                var raw = BuildRunner.Frames(failure.StackTrace, _context.Root).Take(12).ToList();
+                var frames = raw.Where(f => CanReadTraceFile(_context, f.Path)).ToList();
                 if (frames.Count == 0) continue;
-                if (frames.Count > 1 && WrongCall(failure, frames[0], frames[frames.Count - 1]) is { } wrong) return wrong;
+                if (raw.Count == frames.Count && frames.Count > 1 && WrongCall(failure, frames[0], frames[frames.Count - 1]) is { } wrong) return wrong;
                 var frame = frames[0];
 
                 // The model wrote the expected value too, minutes ago: when it miscounted, no change of the code helps.
-                if (PathUtil.Comparer.Equals(frame.Path, frames[frames.Count - 1].Path) && IsNew(failure, frame.Path))
+                if (raw.Count == frames.Count && PathUtil.Comparer.Equals(frame.Path, frames[frames.Count - 1].Path) && IsNew(failure, frame.Path))
                 {
                     return $"[next] The test {ShortName(failure)} is new, so it can be wrong itself: {Read(frame.Path, frame.Line)}, and work out from its input, value by value, what the request asks for. " +
                            "If the test expects something else, correct the test. Otherwise fix the code it calls.";
@@ -97,6 +110,21 @@ namespace NexaCoder.Core.Agent
             }
 
             return null;
+        }
+
+        // A hint may use only readable in-repository paths. Stack locations are evidence, not authorization.
+        internal static bool CanReadTraceFile(ToolContext context, string path) => PathUtil.IsUnder(context.Root, path) &&
+            context.Permissions.Evaluate("read", context.Display(path)) == PermissionEffect.Allow && PathUtil.IsSafePath(path);
+
+        /// <summary>Bounded shared production-path evidence, counting each named test once at each exact location.</summary>
+        internal static List<(string Path, int Line, int Count)> SharedFailureFrames(ToolContext context, IEnumerable<TestCaseResult> failures)
+        {
+            return failures.Take(5).SelectMany(f => BuildRunner.Frames(f.StackTrace, context.Root).Take(12)
+                    .Where(p => CanReadTraceFile(context, p.Path) && !BugReproduction.IsTestFile(context.Display(p.Path)))
+                    .Select(p => (p.Path, p.Line, f.Name)))
+                .GroupBy(f => f.Path, PathUtil.Comparer)
+                .SelectMany(g => g.GroupBy(f => f.Line).Select(l => (Path: g.Key, Line: l.Key, Count: l.Select(f => f.Name).Distinct(StringComparer.Ordinal).Count())))
+                .Where(f => f.Count > 1).OrderByDescending(f => f.Count).ThenBy(f => context.Display(f.Path), StringComparer.OrdinalIgnoreCase).ThenBy(f => f.Line).Take(3).ToList();
         }
 
         /// <summary>The compiler says that a type is defined already, but not where.</summary>

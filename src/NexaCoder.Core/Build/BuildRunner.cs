@@ -100,7 +100,11 @@ namespace NexaCoder.Core.Build
             foreach (var line in (stackTrace ?? "").Split('\n'))
             {
                 var m = StackLocation.Match(line);
-                if (m.Success && PathUtil.IsUnder(root, Path.GetFullPath(m.Groups["path"].Value))) yield return (Path.GetFullPath(m.Groups["path"].Value), int.Parse(m.Groups["line"].Value, CultureInfo.InvariantCulture));
+                if (!m.Success || !int.TryParse(m.Groups["line"].Value, NumberStyles.None, CultureInfo.InvariantCulture, out int number) || number <= 0) continue;
+                string path;
+                try { path = Path.GetFullPath(m.Groups["path"].Value); }
+                catch (Exception ex) when (ex is ArgumentException or IOException or NotSupportedException) { continue; }
+                if (PathUtil.IsUnder(root, path)) yield return (path, number);
             }
         }
         static readonly char[] FilterOperators = { '=', '~', '!', '|', '&', '(', ')' };
