@@ -483,6 +483,22 @@ namespace NexaCoder.Tests
             Assert.Equal(blankFailure ? "Explain the second question." : "", model.Prompt);
         }
         [Fact]
+        public async Task Desktop_persistent_goal_command_requires_explicit_checks_and_shows_the_budget()
+        {
+            using var repo = new TempRepo();
+            using var server = new LocalServer("Done.");
+            repo.Write("nexacoder.json", "{ \"llm\": { \"baseUrl\": \"" + server.Url + "\", \"model\": \"m\" }, \"agent\": { \"typeMapChars\": 0, \"goal\": { \"judge\": \"off\" } } }");
+            repo.Write("a.txt", "ready");
+            var model = new MainViewModel(a => a(), new DesktopSettings(), repo.Path_("desktop.json"));
+            await model.OpenFolderAsync(repo.Root);
+            await model.ExecuteCommandAsync("/goal --persistent Inspect without checks");
+            Assert.Contains("explicit --check", model.Feed.Items.OfType<NoticeItem>().Last().Text);
+            await model.ExecuteCommandAsync("/goal --persistent Inspect --check file a.txt has ready");
+            var notice = model.Feed.Items.OfType<NoticeItem>().Last().Text;
+            Assert.Contains("Done.", notice);
+            Assert.Contains("Persistent budget:", notice);
+        }
+        [Fact]
         public async Task A_goal_shows_over_the_prompt_while_it_runs()
         {
             using var repo = new TempRepo();

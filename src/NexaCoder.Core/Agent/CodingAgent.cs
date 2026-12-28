@@ -1698,6 +1698,40 @@ namespace NexaCoder.Core.Agent
             }
         }
 
+        internal IDisposable? AcquirePersistentGoalLease(IAgentObserver observer)
+        {
+            try { return _store?.AcquirePersistentLease(Session.Id); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            { observer.OnNotice("Persistent goal checkpoint is busy or unavailable: " + ex.Message); return null; }
+        }
+
+        internal bool PersistentGoalCheckpointMatches(Goals.GoalState state)
+        {
+            if (_store is null) return false;
+            try
+            {
+                var saved = _store.Load(Session.Id).Session;
+                return saved.Id == Session.Id && saved.Goal?.PersistentBudget is not null &&
+                    string.Equals(saved.Goal.ToJson().ToJsonString(), state.ToJson().ToJsonString(), StringComparison.Ordinal);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or FormatException or ArgumentException)
+            { return false; }
+        }
+        /// <summary>Persistent reservations must be stored before any inference, even with an empty conversation.</summary>
+        internal bool TryCheckpointPersistentGoal(IAgentObserver observer)
+        {
+            if (_store is null || Session.Goal?.PersistentBudget is null) return false;
+            try
+            {
+                _store.Save(Session, _context.Backups, _context.Config.Llm.Model);
+                return true;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+            {
+                observer.OnNotice("Could not save persistent goal checkpoint: " + ex.Message);
+                return false;
+            }
+        }
         static string TitleFrom(string input)
         {
             var line = input.Trim().Split('\n')[0].Trim();

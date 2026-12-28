@@ -1517,6 +1517,8 @@ namespace NexaCoder.Desktop.ViewModels
             {
                 if (IsPlan) throw new ArgumentException("The Plan agent cannot change files: switch to Build (tab) first.");
                 if (argument.Contains("--check")) spec = GoalSpec.Parse(argument);
+                else if (GoalSpec.HasPersistentFlag(argument) || app.Config.Agent.Goal.CumulativeLimits)
+                    throw new ArgumentException("Persistent goals require explicit --check conditions.");
                 else
                 {
                     var (proposed, cancelled, error) = await RunTaskAsync("Choosing checks", ct => runner.ProposeChecksAsync(argument, ct));

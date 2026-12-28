@@ -645,9 +645,12 @@ namespace NexaCoder.Core.Config
         public JsonObject? Llm { get; set; }
     }
 
-    /// <summary>When a goal (several requests until its checks pass) stops. Resuming it starts new limits.</summary>
+    /// <summary>When a goal (several requests until its checks pass) stops. Legacy goals resume with new limits.</summary>
     public sealed class GoalOptions
     {
+        /// <summary>Opt in to persisted cumulative limits and fail-closed interruption recovery for new goals.</summary>
+        public bool CumulativeLimits { get; set; }
+
         /// <summary>Rounds; each is one request.</summary>
         public int MaxRounds { get; set; } = 5;
 

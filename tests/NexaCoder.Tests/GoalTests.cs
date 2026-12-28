@@ -47,6 +47,28 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public async Task Persistent_can_be_selected_for_one_goal_without_changing_defaults()
+        {
+            using var repo = new TempRepo();
+            var spec = GoalSpec.Parse("--persistent Write it --check file a.txt");
+            Assert.Equal("Write it", spec.Goal);
+            var llm = new ScriptedLlm().ThenAnswer("BLOCKED: user input required.");
+            var (agent, runner) = Create(repo, llm, store: SessionStore.ForRepository(repo.Root));
+            var state = await runner.StartAsync(spec, NullAgentObserver.Instance, CancellationToken.None);
+            Assert.Contains("persistentBudget", state.ToJson().ToJsonString());
+            Assert.NotNull(state.ToJson()["persistentBudget"]);
+            Assert.False(agent.Context.Config.Agent.Goal.CumulativeLimits);
+        }
+
+        [Fact]
+        public void Persistent_cli_flag_is_reserved_for_run_goal()
+        {
+            var options = NexaCoder.Cli.CliOptions.Parse(new[] { "run", "--goal", "--persistent", "--check", "file a.txt", "Write it" });
+            Assert.Equal("Write it", options.Prompt);
+            Assert.Throws<ArgumentException>(() => NexaCoder.Cli.CliOptions.Parse(new[] { "run", "--persistent", "Write it" }));
+            Assert.Throws<ArgumentException>(() => NexaCoder.Cli.CliOptions.Parse(new[] { "eval", "--goal", "--persistent" }));
+        }
+        [Fact]
         public async Task Goes_on_with_what_failed_until_every_check_passes()
         {
             using var repo = new TempRepo();
@@ -194,6 +216,204 @@ namespace NexaCoder.Tests
             Assert.Contains("maxTotalSteps", state.Detail);
         }
 
+        static void Persistent(GoalOptions options) => options.CumulativeLimits = true;
+
+        [Fact]
+        public async Task Persistent_resume_cannot_reset_the_original_round_budget()
+        {
+            using var repo = new TempRepo();
+            var store = SessionStore.ForRepository(repo.Root);
+            var llm = new ScriptedLlm().ThenAnswer("First attempt.").ThenAnswer("Unexpected second attempt.");
+            var (agent, runner) = Create(repo, llm, o => { Persistent(o); o.MaxRounds = 1; }, store);
+            var state = await runner.StartAsync(GoalSpec.Parse("Write it --check file a.txt"), NullAgentObserver.Instance, CancellationToken.None);
+            Assert.Equal(GoalStatus.LimitReached, state.Status);
+            var restored = store.Load(agent.Session.Id).Session;
+            var resumedLlm = new ScriptedLlm().ThenAnswer("Unexpected retry.").ThenAnswer("Unexpected second retry.").ThenAnswer("Unexpected third retry.");
+            var (_, resumed) = Create(repo, resumedLlm, o => { Persistent(o); o.MaxRounds = 9; }, store, session: restored);
+            state = await resumed.ResumeAsync(NullAgentObserver.Instance, CancellationToken.None);
+            Assert.Equal(GoalStatus.LimitReached, state.Status);
+            Assert.Single(state.Rounds);
+            Assert.Empty(resumedLlm.Requests);
+            Assert.False(File.Exists(repo.Path_("a.txt")));
+        }
+
+        [Fact]
+        public async Task Persistent_work_does_not_start_without_a_writable_checkpoint()
+        {
+            using var repo = new TempRepo();
+            var store = SessionStore.ForRepository(repo.Root);
+            var llm = new ScriptedLlm().ThenAnswer("Unexpected model call.");
+            var (agent, runner) = Create(repo, llm, o => { Persistent(o); o.MaxRounds = 1; }, store);
+            Directory.CreateDirectory(store.PathFor(agent.Session.Id)); // fixed target cannot be replaced with a session file
+            var state = await runner.StartAsync(GoalSpec.Parse("Write it --check file a.txt"), NullAgentObserver.Instance, CancellationToken.None);
+            Assert.Equal(GoalStatus.Stopped, state.Status);
+            Assert.Contains("checkpoint", state.Detail, StringComparison.OrdinalIgnoreCase);
+            Assert.Empty(llm.Requests);
+        }
+
+        sealed class CheckpointProbe : ILlmClient
+        {
+            readonly string _path;
+            public CheckpointProbe(string path) => _path = path;
+            public string? Snapshot { get; private set; }
+            public Task<ChatResponse> CompleteAsync(ChatRequest request, IStreamObserver? observer, CancellationToken cancellationToken)
+            {
+                Snapshot = File.Exists(_path) ? File.ReadAllText(_path) : null;
+                return Task.FromResult(new ChatResponse { Content = "BLOCKED: user input required." });
+            }
+        }
+
+        [Fact]
+        public async Task Persistent_round_is_reserved_before_first_model_call_and_an_interrupted_round_is_not_replayed()
+        {
+            using var repo = new TempRepo();
+            var session = new AgentSession();
+            var store = SessionStore.ForRepository(repo.Root);
+            var probe = new CheckpointProbe(store.PathFor(session.Id));
+            var (_, runner) = Create(repo, probe, o => { Persistent(o); o.MaxRounds = 3; }, store, session: session);
+            await runner.StartAsync(GoalSpec.Parse("Write it --check file a.txt"), NullAgentObserver.Instance, CancellationToken.None);
+            Assert.NotNull(probe.Snapshot);
+            var inFlight = System.Text.Json.Nodes.JsonNode.Parse(probe.Snapshot!)!;
+            Assert.True((bool?)inFlight["goal"]?["persistentBudget"]?["inFlight"] == true);
+            File.WriteAllText(store.PathFor(session.Id), probe.Snapshot!); // exactly the on-disk reservation observed before inference
+            var restored = store.Load(session.Id).Session;
+            var llm = new ScriptedLlm().ThenAnswer("Unexpected replay.");
+            var (_, resumed) = Create(repo, llm, Persistent, store, session: restored);
+            var state = await resumed.ResumeAsync(NullAgentObserver.Instance, CancellationToken.None);
+            Assert.Equal(GoalStatus.Stopped, state.Status);
+            Assert.Contains("interrupted", state.Detail, StringComparison.OrdinalIgnoreCase);
+            Assert.Empty(llm.Requests);
+            Assert.False(File.Exists(repo.Path_("a.txt")));
+        }
+
+        [Fact]
+        public async Task Persistent_stale_or_missing_checkpoint_does_not_restart_work()
+        {
+            using var repo = new TempRepo();
+            var store = SessionStore.ForRepository(repo.Root);
+            var llm = new ScriptedLlm().ThenAnswer("BLOCKED: user input required.")
+                .ThenCall("write", new { path = "a.txt", content = "finished" }).ThenAnswer("Done.");
+            var (agent, runner) = Create(repo, llm, Persistent, store);
+            await runner.StartAsync(GoalSpec.Parse("Write it --check file a.txt has finished"), NullAgentObserver.Instance, CancellationToken.None);
+            var stale = store.Load(agent.Session.Id).Session;
+            Assert.Equal(GoalStatus.Done, (await runner.ResumeAsync(NullAgentObserver.Instance, CancellationToken.None)).Status);
+            var otherLlm = new ScriptedLlm().ThenAnswer("Unexpected retry.");
+            var otherStore = SessionStore.ForRepository(repo.Root);
+            var (_, other) = Create(repo, otherLlm, Persistent, otherStore, session: stale);
+            var refused = await other.ResumeAsync(NullAgentObserver.Instance, CancellationToken.None);
+            Assert.Equal(GoalStatus.Stopped, refused.Status);
+            Assert.Contains("checkpoint", refused.Detail, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal(2, store.Load(agent.Session.Id).Session.Goal!.Rounds.Count);
+            File.Delete(store.PathFor(agent.Session.Id));
+            refused = await other.ResumeAsync(NullAgentObserver.Instance, CancellationToken.None);
+            Assert.Equal(GoalStatus.Stopped, refused.Status);
+            Assert.Empty(otherLlm.Requests);
+            Assert.False(File.Exists(store.PathFor(agent.Session.Id)));
+        }
+
+        sealed class GatedGoalLlm : ILlmClient
+        {
+            public TaskCompletionSource<bool> Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            public TaskCompletionSource<bool> Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            public async Task<ChatResponse> CompleteAsync(ChatRequest request, IStreamObserver? observer, CancellationToken cancellationToken)
+            {
+                Entered.TrySetResult(true);
+                await Task.WhenAny(Release.Task, Task.Delay(5000, cancellationToken));
+                return new ChatResponse { Content = "BLOCKED: user input required." };
+            }
+        }
+
+        [Fact]
+        public async Task Persistent_session_has_one_writer_even_across_store_instances()
+        {
+            using var repo = new TempRepo();
+            var store = SessionStore.ForRepository(repo.Root);
+            var (agent, runner) = Create(repo, new ScriptedLlm().ThenAnswer("BLOCKED: user input required."), Persistent, store);
+            await runner.StartAsync(GoalSpec.Parse("Write it --check file a.txt"), NullAgentObserver.Instance, CancellationToken.None);
+            var firstState = store.Load(agent.Session.Id).Session;
+            var secondState = store.Load(agent.Session.Id).Session;
+            var gated = new GatedGoalLlm();
+            var (_, first) = Create(repo, gated, Persistent, SessionStore.ForRepository(repo.Root), session: firstState);
+            var secondLlm = new ScriptedLlm().ThenAnswer("BLOCKED: unexpected parallel attempt.");
+            var otherStore = SessionStore.ForRepository(repo.Root);
+            var (_, second) = Create(repo, secondLlm, Persistent, otherStore, session: secondState);
+            var active = first.ResumeAsync(NullAgentObserver.Instance, CancellationToken.None);
+            try
+            {
+                Assert.Same(gated.Entered.Task, await Task.WhenAny(gated.Entered.Task, Task.Delay(5000)));
+                Assert.Throws<IOException>(() => otherStore.Save(secondState));
+                var refused = await second.ResumeAsync(NullAgentObserver.Instance, CancellationToken.None);
+                Assert.Equal(GoalStatus.Stopped, refused.Status);
+                Assert.Empty(secondLlm.Requests);
+            }
+            finally { gated.Release.TrySetResult(true); await active; }
+        }
+        [Fact]
+        public async Task Persistent_changes_without_improved_checks_do_not_count_as_progress()
+        {
+            using var repo = new TempRepo();
+            var llm = new ScriptedLlm();
+            for (int i = 0; i < 4; i++) llm.ThenCall("write", new { path = $"unrelated{i}.txt", content = "x" }).ThenAnswer("Still working.");
+            var (_, runner) = Create(repo, llm, o => { Persistent(o); o.MaxRounds = 4; o.NoProgressRounds = 2; }, SessionStore.ForRepository(repo.Root));
+            var state = await runner.StartAsync(GoalSpec.Parse("Write the target --check file target.txt"), NullAgentObserver.Instance, CancellationToken.None);
+            Assert.Equal(GoalStatus.Blocked, state.Status);
+            Assert.Equal(2, state.Rounds.Count);
+            Assert.False(File.Exists(repo.Path_("unrelated2.txt")));
+            state = await runner.ResumeAsync(NullAgentObserver.Instance, CancellationToken.None);
+            Assert.Equal(GoalStatus.Blocked, state.Status);
+            Assert.Equal(2, state.Rounds.Count);
+            Assert.Equal(4, llm.Requests.Count);
+        }
+
+        [Fact]
+        public async Task Persistent_exhausted_time_or_missing_budget_cannot_run_even_a_resume_check()
+        {
+            using var repo = new TempRepo();
+            var store = SessionStore.ForRepository(repo.Root);
+            var (agent, runner) = Create(repo, new ScriptedLlm().ThenAnswer("BLOCKED: input required."), o => { Persistent(o); o.MaxMinutes = 1; }, store);
+            await runner.StartAsync(GoalSpec.Parse("Work --check run echo check> marker.txt"), NullAgentObserver.Instance, CancellationToken.None);
+            var path = store.PathFor(agent.Session.Id);
+            var raw = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(path))!;
+            raw["goal"]!["persistentBudget"]!["usedMilliseconds"] = 60000L;
+            File.WriteAllText(path, raw.ToJsonString());
+            var llm = new ScriptedLlm().ThenAnswer("Unexpected.");
+            var (_, resumed) = Create(repo, llm, Persistent, store, session: store.Load(agent.Session.Id).Session);
+            Assert.Equal(GoalStatus.LimitReached, (await resumed.ResumeAsync(NullAgentObserver.Instance, CancellationToken.None)).Status);
+            Assert.False(File.Exists(repo.Path_("marker.txt")));
+            raw = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(path))!;
+            raw["goal"]!.AsObject().Remove("persistentBudget");
+            File.WriteAllText(path, raw.ToJsonString());
+            var (_, broken) = Create(repo, llm, Persistent, store, session: store.Load(agent.Session.Id).Session);
+            Assert.Equal(GoalStatus.Stopped, (await broken.ResumeAsync(NullAgentObserver.Instance, CancellationToken.None)).Status);
+            Assert.False(File.Exists(repo.Path_("marker.txt")));
+            Assert.Empty(llm.Requests);
+        }
+        [Fact]
+        public void A_malformed_persistent_marker_cannot_downgrade_to_legacy_resume()
+        {
+            var raw = new GoalState(GoalSpec.Parse("Write --check file a.txt"), 1).ToJson();
+            raw["persistent"] = "invalid";
+            raw.Remove("persistentBudget");
+            var loaded = GoalState.FromJson(raw)!;
+            Assert.NotNull(loaded.PersistentBudget);
+            Assert.Equal(GoalStatus.Stopped, loaded.Status);
+            Assert.Contains("checkpoint", loaded.Detail);
+        }
+        [Fact]
+        public async Task Persistent_clean_pause_can_resume_within_the_remaining_budget()
+        {
+            using var repo = new TempRepo();
+            var store = SessionStore.ForRepository(repo.Root);
+            var llm = new ScriptedLlm().ThenAnswer("BLOCKED: user input required.")
+                .ThenCall("write", new { path = "a.txt", content = "finished" }).ThenAnswer("Done.");
+            var (_, runner) = Create(repo, llm, o => { Persistent(o); o.MaxTotalSteps = 3; }, store);
+            var state = await runner.StartAsync(GoalSpec.Parse("Write it --check file a.txt has finished"), NullAgentObserver.Instance, CancellationToken.None);
+            Assert.Equal(GoalStatus.Blocked, state.Status);
+            state = await runner.ResumeAsync(NullAgentObserver.Instance, CancellationToken.None);
+            Assert.Equal(GoalStatus.Done, state.Status);
+            Assert.Equal(3, state.Rounds.Sum(r => r.Steps));
+            Assert.Equal("finished", repo.Read("a.txt"));
+        }
         [Fact]
         public async Task A_refused_command_stops_it_and_plan_mode_does_not_start_it()
         {

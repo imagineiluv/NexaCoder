@@ -32,6 +32,8 @@ namespace NexaCoder.Core.Agent
         static readonly JsonSerializerOptions WriteOptions = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
         readonly string _root;
+        readonly object _leaseGate = new();
+        string? _leasedSession;
 
         public SessionStore(string root, string folder)
         {
@@ -49,8 +51,51 @@ namespace NexaCoder.Core.Agent
 
         public string LogPathFor(string id) => Path.Combine(Folder, id + ".jsonl");
 
+        FileStream OpenWriteLease(string id)
+        {
+            string path = PathFor(id) + ".persistent.lock";
+            if (!PathUtil.IsUnder(Folder, path)) throw new IOException("Unsafe session lease path.");
+            Directory.CreateDirectory(Folder);
+            if (!PathUtil.IsUnder(Folder, path)) throw new IOException("Unsafe session lease path.");
+            return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        }
+
+        internal IDisposable AcquirePersistentLease(string id)
+        {
+            lock (_leaseGate)
+            {
+                if (_leasedSession is not null) throw new IOException("A persistent session already owns this store.");
+                var stream = OpenWriteLease(id);
+                _leasedSession = id;
+                return new GoalLease(this, stream);
+            }
+        }
+
+        sealed class GoalLease : IDisposable
+        {
+            readonly SessionStore _owner;
+            FileStream? _stream;
+            public GoalLease(SessionStore owner, FileStream stream) { _owner = owner; _stream = stream; }
+            public void Dispose()
+            {
+                lock (_owner._leaseGate)
+                {
+                    if (_stream is null) return;
+                    _stream.Dispose();
+                    _stream = null;
+                    _owner._leasedSession = null;
+                }
+            }
+        }
+
+        FileStream? WriteLease(string id)
+        {
+            lock (_leaseGate)
+                return string.Equals(_leasedSession, id, StringComparison.Ordinal) ? null : OpenWriteLease(id);
+        }
         public void Save(AgentSession session, BackupStore? backups = null, string? model = null)
         {
+            using var writeLease = WriteLease(session.Id);
             var messages = new JsonArray();
             foreach (var m in session.History) messages.Add(ToJson(m));
 
@@ -92,6 +137,30 @@ namespace NexaCoder.Core.Agent
 
             Directory.CreateDirectory(Folder);
             var path = PathFor(session.Id);
+            if (session.Goal?.PersistentBudget is not null)
+            {
+                // Persistent work cannot rely on a fallback that may overwrite a valid reservation with a partial copy.
+                var strictTemp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                if (!PathUtil.IsUnder(Folder, path) || !PathUtil.IsUnder(Folder, strictTemp)) throw new IOException("Unsafe persistent goal checkpoint path.");
+                try
+                {
+                    var bytes = new UTF8Encoding(false).GetBytes(o.ToJsonString(WriteOptions));
+                    using (var stream = new FileStream(strictTemp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                    {
+                        stream.Write(bytes, 0, bytes.Length);
+                        stream.Flush(true);
+                    }
+                    if (!PathUtil.IsUnder(Folder, path) || !PathUtil.IsUnder(Folder, strictTemp)) throw new IOException("Unsafe persistent goal checkpoint path.");
+                    if (File.Exists(path)) File.Replace(strictTemp, path, null);
+                    else File.Move(strictTemp, path);
+                }
+                finally
+                {
+                    try { if (PathUtil.IsUnder(Folder, strictTemp) && File.Exists(strictTemp)) File.Delete(strictTemp); }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+                }
+                return;
+            }
             var temp = path + ".tmp";
             File.WriteAllText(temp, o.ToJsonString(WriteOptions), new UTF8Encoding(false));
             ReplaceFile(temp, path);
