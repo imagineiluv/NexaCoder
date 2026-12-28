@@ -1094,7 +1094,7 @@ namespace NexaCoder.Desktop.ViewModels
             if (result is not null) AddFooter(app, result, watch.Elapsed, isPlan);
             else if (cancelled) Feed.AddFooter(isPlan, $"{AgentName} · stopped after {Seconds(watch.Elapsed)}", problem: true);
             RefreshAll();
-            return result is not null && result.Reason != AgentStopReason.Cancelled;
+            return result is { Reason: AgentStopReason.Completed, Refused: false };
         }
 
         /// <summary>What to do about an error the agent could not get past.</summary>

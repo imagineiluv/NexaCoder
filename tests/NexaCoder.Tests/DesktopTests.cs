@@ -428,6 +428,7 @@ namespace NexaCoder.Tests
                     while (_listener.IsListening)
                     {
                         var c = await _listener.GetContextAsync();
+                        if (c.Request.HttpMethod != "GET" && BeforePost is not null) await BeforePost(next);
                         var json = c.Request.HttpMethod == "GET"
                             ? "{\"data\":[{\"id\":\"m\"}]}"
                             : "{\"choices\":[{\"message\":{\"content\":\"" + answers[Math.Min(next++, answers.Length - 1)] + "\"},\"finish_reason\":\"stop\"}]}";
@@ -440,10 +441,47 @@ namespace NexaCoder.Tests
             }
 
             public string Url { get; }
+            public Func<int, Task>? BeforePost { get; set; }
 
             public void Dispose() => _listener.Close();
         }
 
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task Queued_requests_only_run_after_success(bool blankFailure)
+        {
+            using var repo = new TempRepo();
+            using var server = blankFailure
+                ? new LocalServer("", "", "", "Second answer.")
+                : new LocalServer("First answer.", "Second answer.");
+            var entered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            server.BeforePost = async index =>
+            {
+                if (index != 0) return;
+                entered.TrySetResult(true);
+                await Task.WhenAny(release.Task, Task.Delay(5000));
+            };
+            repo.Write("nexacoder.json", "{ \"llm\": { \"baseUrl\": \"" + server.Url + "\", \"model\": \"m\" }, \"agent\": { \"typeMapChars\": 0 } }");
+            var model = new MainViewModel(a => a(), new DesktopSettings(), repo.Path_("desktop.json"));
+            await model.OpenFolderAsync(repo.Root);
+            model.Prompt = "Explain the first question.";
+            var first = model.SubmitAsync();
+            try
+            {
+                Assert.Same(entered.Task, await Task.WhenAny(entered.Task, Task.Delay(5000)));
+                model.Prompt = "Explain the second question.";
+                await model.SubmitAsync();
+                Assert.True(model.HasQueue);
+            }
+            finally { release.TrySetResult(true); }
+            Assert.Same(first, await Task.WhenAny(first, Task.Delay(15000)));
+            await first;
+            Assert.False(model.HasQueue);
+            Assert.Equal(blankFailure ? 1 : 2, model.Feed.Items.OfType<UserItem>().Count());
+            Assert.Equal(blankFailure ? "Explain the second question." : "", model.Prompt);
+        }
         [Fact]
         public async Task A_goal_shows_over_the_prompt_while_it_runs()
         {
