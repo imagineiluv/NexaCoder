@@ -31,6 +31,11 @@ namespace NexaCoder.Tests
 
 
         [Fact]
+        public void Existing_openai_client_constructor_signature_is_preserved()
+        {
+            Assert.NotNull(typeof(OpenAiChatClient).GetConstructor(new[] { typeof(LlmOptions), typeof(System.Net.Http.HttpMessageHandler) }));
+        }
+        [Fact]
         public async Task Keepalive_comments_do_not_keep_a_response_without_progress_alive()
         {
             using var client = new OpenAiChatClient(new LlmOptions { IdleTimeoutSeconds = 5 }, new CommentHandler());

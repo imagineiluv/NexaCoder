@@ -10,7 +10,9 @@ namespace NexaCoder.Core.Agent.Goals
     /// <summary>What the user wants, and the checks that say when it is reached.</summary>
     public sealed class GoalSpec
     {
-        public GoalSpec(string goal, IEnumerable<IGoalCheck> checks, bool persistent = false)
+        public GoalSpec(string goal, IEnumerable<IGoalCheck> checks) : this(goal, checks, false) { }
+
+        public GoalSpec(string goal, IEnumerable<IGoalCheck> checks, bool persistent)
         {
             Goal = goal.Trim();
             Checks = checks.ToList();
@@ -50,7 +52,9 @@ namespace NexaCoder.Core.Agent.Goals
             return Create(first < 0 ? text : text.Substring(0, first), checks, persistent);
         }
 
-        public static GoalSpec Create(string goal, IReadOnlyList<IGoalCheck> checks, bool persistent = false)
+        public static GoalSpec Create(string goal, IReadOnlyList<IGoalCheck> checks) => Create(goal, checks, false);
+
+        public static GoalSpec Create(string goal, IReadOnlyList<IGoalCheck> checks, bool persistent)
         {
             if (string.IsNullOrWhiteSpace(goal)) throw new ArgumentException("Say what the goal is, e.g. /goal Add cancel to OrderService --check build --check \"test OrderTests\"");
             if (checks.Count == 0) throw new ArgumentException("A goal needs at least one check that says when it is reached. " + GoalChecks.Help);

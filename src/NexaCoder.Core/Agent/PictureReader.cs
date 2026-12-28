@@ -46,7 +46,7 @@ namespace NexaCoder.Core.Agent
             var question = ChatMessage.User("Describe only the visible evidence relevant to this request, preserving ambiguity:\n" + request.Trim() + "\nImage: " + image.Path);
             question.Images = new[] { image };
             // Consent was for this configured endpoint; redirects must not silently move image bytes to another endpoint.
-            using var noRedirect = _llm is OpenAiChatClient live ? new OpenAiChatClient(live.Options, forbidRedirects: true) : null;
+            using var noRedirect = _llm is OpenAiChatClient live ? new OpenAiChatClient(live.Options, handler: null, forbidRedirects: true) : null;
             var answer = await (noRedirect ?? _llm).CompleteAsync(new ChatRequest { Messages = new[] { system, question }, MaxTokens = 1600 }, null, cancellationToken);
             if (answer.Usage is { } usage) session.AddSideUsage(usage);
             return ValidateWorkbookObservation(answer.Content);

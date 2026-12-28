@@ -33,6 +33,12 @@ namespace NexaCoder.Tests
         static string Request(ScriptedLlm llm, int i) => llm.Requests[i].Messages.Last(m => m.Role == Roles.User).Content!;
 
         [Fact]
+        public void Existing_goal_spec_constructor_and_factory_signatures_are_preserved()
+        {
+            Assert.NotNull(typeof(GoalSpec).GetConstructor(new[] { typeof(string), typeof(System.Collections.Generic.IEnumerable<IGoalCheck>) }));
+            Assert.NotNull(typeof(GoalSpec).GetMethod("Create", new[] { typeof(string), typeof(System.Collections.Generic.IReadOnlyList<IGoalCheck>) }));
+        }
+        [Fact]
         public void Reads_a_goal_with_its_checks()
         {
             var spec = GoalSpec.Parse("Add cancel --check build --check \"test Order Tests\" --check run git diff --exit-code --check file a.txt lacks TODO");

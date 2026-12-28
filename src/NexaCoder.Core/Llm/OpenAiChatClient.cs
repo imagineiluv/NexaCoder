@@ -23,7 +23,9 @@ namespace NexaCoder.Core.Llm
         readonly HttpClient _http;
         readonly LlmOptions _options;
 
-        public OpenAiChatClient(LlmOptions options, HttpMessageHandler? handler = null, bool forbidRedirects = false)
+        public OpenAiChatClient(LlmOptions options, HttpMessageHandler? handler = null) : this(options, handler, false) { }
+
+        public OpenAiChatClient(LlmOptions options, HttpMessageHandler? handler, bool forbidRedirects)
         {
             _options = options;
             _http = new HttpClient(handler ?? CreateHandler(options, forbidRedirects), disposeHandler: true)
