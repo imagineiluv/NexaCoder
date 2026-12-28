@@ -103,7 +103,7 @@ namespace NexaCoder.Tools.CSharp
         {
             bool enabled = (_context.Config.Agent.SemanticRequestHints ?? "").Trim().ToLowerInvariant() switch
             {
-                "on" => true, "off" => false, _ => ModelProfile.For(_context.Config) == ModelProfile.Small,
+                "on" => true, "off" => false, _ => ModelProfile.For(_context.Config).GuidedHints,
             };
             // A project-wide implicit compilation must not widen restrictive read rules or ask for access.
             if (!enabled || HasRestrictedReadRules(_context) || _context.Permissions.DefaultEffects["read"] != PermissionEffect.Allow) return null;

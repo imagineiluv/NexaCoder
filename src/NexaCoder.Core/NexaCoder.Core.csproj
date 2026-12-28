@@ -35,6 +35,7 @@
   <ItemGroup>
     <!-- LLM client, agent loop, permissions, file handling. -->
     <PackageReference Include="System.Text.Json" Version="10.0.16" />
+    <PackageReference Include="YamlDotNet" Version="18.1.2" />
   </ItemGroup>
   <ItemGroup>
     <Compile Include="..\SharedAssemblyInfo.cs">
@@ -93,6 +94,7 @@
     <Compile Include="Build\VerificationState.cs" />
     <Compile Include="Compat.cs" />
     <Compile Include="Config\NexaConfig.cs" />
+    <Compile Include="Config\YamlConfig.cs" />
     <Compile Include="Files\FileState.cs" />
     <Compile Include="Files\FileWalker.cs" />
     <Compile Include="Files\Glob.cs" />

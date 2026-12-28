@@ -37,7 +37,7 @@ namespace NexaCoder.Core.Agent
         {
             "on" => true,
             "off" => false,
-            _ => ModelProfile.For(config) == ModelProfile.Small,
+            _ => ModelProfile.For(config).GuidedHints,
         };
 
         /// <summary>The hint for a tool's result, or null when there is nothing to say that the result does not say.</summary>

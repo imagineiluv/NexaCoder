@@ -97,7 +97,7 @@ namespace NexaCoder.Core.Config
                 JsonNode? node;
                 try
                 {
-                    node = JsonNode.Parse(File.ReadAllText(path), documentOptions: DocumentOptions);
+                    node = IsYaml(path) ? YamlConfig.Read(path) : JsonNode.Parse(File.ReadAllText(path), documentOptions: DocumentOptions);
                 }
                 catch (JsonException ex)
                 {
@@ -117,10 +117,10 @@ namespace NexaCoder.Core.Config
                 return obj;
             }
 
-            if (appConfigPath is not null) MergeFile(appConfigPath);
-            MergeFile(UserConfigPath);
+            if (appConfigPath is not null) MergeFile(PreferExistingConfig(appConfigPath));
+            MergeFile(PreferExistingConfig(UserConfigPath));
             // Null when it is also the application's file (NexaCoder run in its own folder): then it is not the repository's.
-            var repositoryPath = Path.Combine(root, ProjectFileName);
+            var repositoryPath = PreferExistingConfig(Path.Combine(root, ProjectFileName));
             var repository = MergeFile(repositoryPath, repository: true);
             if (explicitPath is not null)
             {
@@ -152,6 +152,7 @@ namespace NexaCoder.Core.Config
             }
 
             config.DefaultPermissions = defaults;
+            NexaCoder.Core.Agent.ModelProfile.ValidateRules(config.Agent.ModelProfiles);
             config.Permissions.AddRange(repositoryRestrictions);
             config.Notices.AddRange(notices);
             config.ApplyEnvironment();
@@ -162,6 +163,18 @@ namespace NexaCoder.Core.Config
             config.ShareGeminiKey();
             config.CheckOtherModels(ownServer);
             return config;
+        }
+
+        static bool IsYaml(string path) => Path.GetExtension(path).Equals(".yaml", StringComparison.OrdinalIgnoreCase) || Path.GetExtension(path).Equals(".yml", StringComparison.OrdinalIgnoreCase);
+
+        // Keep existing JSON installations unchanged; otherwise accept YAML at the same configuration layer.
+        static string PreferExistingConfig(string path)
+        {
+            if (File.Exists(path) || !Path.GetExtension(path).Equals(".json", StringComparison.OrdinalIgnoreCase)) return path;
+            var yaml = Path.ChangeExtension(path, ".yaml");
+            if (File.Exists(yaml)) return yaml;
+            var yml = Path.ChangeExtension(path, ".yml");
+            return File.Exists(yml) ? yml : path;
         }
 
         /// <summary>
@@ -409,6 +422,9 @@ namespace NexaCoder.Core.Config
         /// "auto" (default): by the size in the model's name ("qwen3-8b"); a name without one gets "full".
         /// </summary>
         public string Profile { get; set; } = "auto";
+
+        /// <summary>Model ID patterns selecting a client profile when Profile is auto; exact names beat wildcards.</summary>
+        public Dictionary<string, string> ModelProfiles { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
         /// <summary>
         /// When a model that can think does so. "always": as llm.reasoningEffort and the server say, on every step. "adaptive": on the

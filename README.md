@@ -463,6 +463,8 @@ Visual Studio는 vswhere와 기본 설치 폴더(2017~2026)에서 찾고, 떠 �
 
 설정이 어디에도 없으면 처음 실행할 때 `nexacoder.exe` 옆에 `nexacoder.json`을 만들어 줍니다. `baseUrl`과 `model`만 고치면 됩니다(서버가 키를 요구하면 `apiKey`도). 이 파일은 `"autoApprove": false`로 만들어집니다. 신뢰하는 저장소에서 일반 읽기·수정·빌드·테스트를 자동 승인하려면 직접 `true`를 선택할 수 있습니다. 명령·MCP·웹·외부 폴더와 민감 파일은 별도 권한이 필요합니다. 폴더에 쓸 권한이 없으면 만들지 않고 위치만 알려줍니다. 실제로 읽은 파일은 `nexacoder ping`과 대화 모드 시작 화면의 `Config:` 줄에 나옵니다. 전체 옵션과 기본값은 `nexacoder.example.json`에 있습니다.
 
+**모델별 클라이언트 최적화**: [nexacoder.example.yaml](nexacoder.example.yaml)은 JSON 설정의 선택적 대안입니다. 같은 계층에 두 형식이 있으면 기존 JSON이 우선이며, `--config file.yaml`로 명시적으로 덮어쓸 수 있습니다. `agent.profile: auto`와 `agent.modelProfiles`에 정확한 모델 ID 또는 따옴표로 감싼 `*` 패턴을 지정합니다. 프로필 값은 `auto`, `small`, `full`, `gpt-oss`입니다. 수동 프로필이 모델 규칙보다 우선하며, 정확한 ID는 와일드카드보다 우선합니다. `gpt-oss-20b` 기본 프로필은 전체 도구와 규칙을 유지하면서 제한된 코드 위치·실패 추적 힌트를 클라이언트에서 활성화합니다. 서버 설정이나 모델 재학습은 필요하지 않습니다. 실제 정확도 효과는 동일한 모델의 비교 평가가 필요합니다. YAML은 JSON 호환 구조만 허용하며 앵커, 별칭, 태그, 병합 키, 중복 키를 거부합니다.
+
 **API 키**: 서버를 `--api-key`로 띄웠거나(vLLM, SGLang, llama-server) 게이트웨이를 거친다면 키가 필요합니다. `nexacoder.exe` 옆의 `nexacoder.json`(데스크톱 앱의 `/settings`가 여는 파일)이나 `~/.nexacoder/config.json`의 `llm`에 넣습니다.
 ```json
 "llm": {
