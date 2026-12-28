@@ -103,6 +103,7 @@ namespace NexaCoder.Tools.Editing
                 previews.Add(new ChangePreview(fullPath, original.Text, text, breaks)
                 {
                     VerificationIncomplete = evidence?.Incomplete is not null,
+                    LocationOnlyVote = evidence?.LooseSourceOnly == true,
                 });
                 return ToolResult.Ok("");
             }

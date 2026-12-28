@@ -159,6 +159,8 @@ namespace NexaCoder.Core.Tools
     {
         /// <summary>Project/semantic evidence is unavailable; this is not a verified nonbreaking preview.</summary>
         public bool VerificationIncomplete { get; init; }
+        /// <summary>Loose-source previews may vote on changed text locations only, never on compilation success.</summary>
+        public bool LocationOnlyVote { get; init; }
     }
 
     /// <summary>Everything a tool needs: repository root, limits, permissions and file state.</summary>

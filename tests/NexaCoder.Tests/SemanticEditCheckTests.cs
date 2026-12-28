@@ -355,6 +355,33 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public async Task Loose_source_location_votes_preserve_incomplete_compile_evidence()
+        {
+            using var repo = new TempRepo();
+            repo.Write("Shop/Order.cs", Order);
+            repo.Write("Shop/User.cs", User);
+            var config = new NexaConfig();
+            config.Llm.Model = "qwen3-8b";
+            config.Agent.EditVotes = 3;
+            var context = repo.Context(config: config);
+            await new ReadTool().Run(context, new { path = "Shop/User.cs" });
+            var tools = new ToolRegistry().Add(new EditTool(new SemanticEditCheck(new SemanticWorkspace())));
+            var vote = EditVote.For("Fix the bug in total price", config, tools, context);
+            Assert.NotNull(vote);
+            var first = new NexaCoder.Core.Llm.ChatResponse { ToolCalls = new[] { new NexaCoder.Core.Llm.ToolCall("id", "edit",
+                "{\"path\":\"Shop/User.cs\",\"old_string\":\"return 0;\",\"new_string\":\"return order.TotalPrice;\"}") } };
+            int extra = 0;
+            await vote!.ChooseAsync(first, () => { extra++; return Task.FromResult(first); }, false,
+                NullAgentObserver.Instance, System.Threading.CancellationToken.None);
+            Assert.True(extra > 0);
+            Assert.Equal(User, repo.Read("Shop/User.cs"));
+            var actual = await EditAsync(context, "return 0;", "return order.TotalPrice;");
+            Assert.False(actual.IsError);
+            Assert.Contains("Semantic check incomplete", actual.Output);
+            Assert.Contains("Run the real project build", actual.Output);
+        }
+
+        [Fact]
         public async Task Multi_target_project_is_explicitly_incomplete_when_only_one_target_is_evaluated()
         {
             var project = PortableProject.Replace("<TargetFramework>net8.0</TargetFramework>", "<TargetFrameworks>net8.0;net7.0</TargetFrameworks>");

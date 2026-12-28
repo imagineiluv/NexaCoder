@@ -162,8 +162,8 @@ namespace NexaCoder.Core.Agent
                 _context.Stats.Count(AgentStats.EditUndecided);
                 observer.OnNotice("Not clear: the model reads more code before it changes anything.");
                 Undecided = "Nothing is changed yet. Asked several times for the first change, you " +
-                            (chosen.Where is null ? "sent none that compiles and changes what the code does. "
-                                : others.Count == 0 ? $"sent only one that compiles and changes what the code does: {Name(chosen.Where)}. " : $"did not keep to one place: {string.Join(", ", others.Prepend(Name(chosen.Where)))}. ") +
+                            (chosen.Where is null ? "sent no usable change to what the code does. "
+                                : others.Count == 0 ? $"sent only one usable change to what the code does: {Name(chosen.Where)}. " : $"did not keep to one place: {string.Join(", ", others.Prepend(Name(chosen.Where)))}. ") +
                             "The code read so far does not show the cause. Follow the case in the request through the code first, step by step: where it comes in, " +
                             "which methods it runs through, and what each of them does with its values.";
                 return first;
@@ -225,7 +225,7 @@ namespace NexaCoder.Core.Agent
 
             var change = previews.FirstOrDefault();
             if (change is null || change.Breaks || change.Before.Length == 0 || BugReproduction.IsTestFile(_context.Display(change.Path))) return new Answer(response, null);
-            if (change.VerificationIncomplete) return new Answer(response, null, verificationIncomplete: true);
+            if (change.VerificationIncomplete && !change.LocationOnlyVote) return new Answer(response, null, verificationIncomplete: true);
             var lines = ChangedLines(change.Before, change.After);
             return new Answer(response, lines.Count == 0 ? null : new Place(change.Path, lines));
         }

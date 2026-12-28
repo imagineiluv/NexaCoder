@@ -41,7 +41,11 @@ namespace NexaCoder.Tools.CSharp
         public async Task<string?> RunAsync(string root, FileWalker walker, string file, string? before, CancellationToken cancellationToken, string? updated = null)
             => (await AnalyzeAsync(root, walker, file, before, cancellationToken, updated).ConfigureAwait(false)).Errors;
 
-        public sealed record Result(string? Errors, string? Incomplete);
+        public sealed record Result(string? Errors, string? Incomplete)
+        {
+            // A synthetic loose-file workspace can support text-location voting, not a compile verdict.
+            public bool LooseSourceOnly { get; init; }
+        }
 
         /// <summary>Preserves the distinction between no new errors found and a check that could not be completed.</summary>
         public async Task<Result> AnalyzeAsync(string root, FileWalker walker, string file, string? before, CancellationToken cancellationToken, string? updated = null)
@@ -171,7 +175,10 @@ namespace NexaCoder.Tools.CSharp
                 if (result.Incomplete is not null) incomplete.Add(name + ": " + result.Incomplete);
             }
 
-            return new Result(errors.Count == 0 ? null : string.Join("\n", errors), incomplete.Count == 0 ? null : string.Join("; ", incomplete));
+            return new Result(errors.Count == 0 ? null : string.Join("\n", errors), incomplete.Count == 0 ? null : string.Join("; ", incomplete))
+            {
+                LooseSourceOnly = projects.Count == 1 && PathUtil.Comparer.Equals(projects[0].Path, Path.Combine(root, SemanticWorkspace.LooseFilesProject))
+            };
         }
 
         static Result CheckProject(SemanticWorkspace.Snapshot snapshot, ProjectInfo project, string root, string file, string? before, string? updated)
