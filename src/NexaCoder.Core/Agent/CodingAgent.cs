@@ -121,6 +121,7 @@ namespace NexaCoder.Core.Agent
             _escalated = next.Config;
             _llm = next.Llm;
             _prompt = next.Prompt;
+            _prompt.RequestMemory(Session.CurrentRequest ?? "");
             Session.EstimateScale = 1; // measured with the other model's tokens
             Stats.Count(AgentStats.Escalated);
             observer.OnNotice($"Handing over to {next.Config.Llm.Model} (llm.escalation): {reason}.");
@@ -441,6 +442,7 @@ namespace NexaCoder.Core.Agent
                 return new AgentRunResult(unresolved, 0, AgentStopReason.CheckFailed);
             if (!_sameWork) BackToMainModel();
             _sameWork = false;
+            _prompt.RequestMemory(input);
             AppendPendingNotes();
 
             if (_chosenTools is { } chosen)
