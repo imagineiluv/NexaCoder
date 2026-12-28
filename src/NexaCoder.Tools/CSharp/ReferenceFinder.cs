@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text;
 using System.Threading;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -9,7 +10,11 @@ using NexaCoder.Core.Files;
 
 namespace NexaCoder.Tools.CSharp
 {
-    public sealed record ReferenceHit(string File, int Line, int Column, string LineText, string Kind, bool Candidate);
+    public sealed record ReferenceHit(string File, int Line, int Column, string LineText, string Kind, bool Candidate)
+    {
+        public string? EnclosingMember { get; init; }
+        public string? BoundMember { get; init; }
+    }
 
     public sealed class ReferenceSearch
     {
@@ -339,6 +344,7 @@ namespace NexaCoder.Tools.CSharp
                     var text = tree.GetText(cancellationToken).ToString();
                     if (!words.Any(w => text.IndexOf(w, StringComparison.Ordinal) >= 0)) continue;
                     var model = compilation.GetSemanticModel(tree);
+                    bool singleOwner = snapshot.ProjectsContaining(tree.FilePath).Count == 1;
                     foreach (var node in tree.GetRoot(cancellationToken).DescendantNodes())
                     {
                         cancellationToken.ThrowIfCancellationRequested();
@@ -367,14 +373,14 @@ namespace NexaCoder.Tools.CSharp
                             var ctorInfo = model.GetSymbolInfo(creation, cancellationToken);
                             if (Matches(ctorInfo, out var ctorCandidate, out _))
                             {
-                                Add(simple.Identifier.SpanStart, "new", ctorCandidate);
+                                Add(simple.Identifier.SpanStart, "new", ctorCandidate, ctorInfo.Symbol);
                                 return;
                             }
                         }
 
                         if (Matches(info, out var candidate, out var via))
                         {
-                            Add(simple.Identifier.SpanStart, Classify(simple) + via, candidate);
+                            Add(simple.Identifier.SpanStart, Classify(simple) + via, candidate, info.Symbol);
                         }
                         else if (info.Symbol is IMethodSymbol { MethodKind: MethodKind.Constructor } attributeCtor
                                  && simple.Parent is AttributeSyntax or QualifiedNameSyntax { Parent: AttributeSyntax }
@@ -390,7 +396,8 @@ namespace NexaCoder.Tools.CSharp
 
                     void CheckNode(SyntaxNode n, int position, string kind)
                     {
-                        if (Matches(model.GetSymbolInfo(n, cancellationToken), out var candidate, out _)) Add(position, kind, candidate);
+                        var info = model.GetSymbolInfo(n, cancellationToken);
+                        if (Matches(info, out var candidate, out _)) Add(position, kind, candidate, info.Symbol);
                     }
 
                     void CheckImplementation(SyntaxNode n)
@@ -405,10 +412,14 @@ namespace NexaCoder.Tools.CSharp
                         if (!search.Implementations.Contains(hit)) search.Implementations.Add(hit);
                     }
 
-                    void Add(int position, string kind, bool candidate)
+                    void Add(int position, string kind, bool candidate, ISymbol? bound = null)
                     {
                         if (!seen.Add((tree.FilePath, position))) return;
-                        search.References.Add(Hit(tree, position, kind, candidate));
+                        var hit = Hit(tree, position, kind, candidate);
+                        if (singleOwner && !candidate && bound is IMethodSymbol && (kind.StartsWith("call", StringComparison.Ordinal) || kind is "new" or "base call") &&
+                            model.GetEnclosingSymbol(position, cancellationToken) is { } enclosing)
+                            hit = hit with { EnclosingMember = Normalize(enclosing).ToDisplayString(Display), BoundMember = Normalize(bound).ToDisplayString(Display) };
+                        search.References.Add(hit);
                     }
                 }
 
@@ -462,6 +473,24 @@ namespace NexaCoder.Tools.CSharp
             }
         }
 
+        /// <summary>Bounded observed calls with exact overload binding; not a runtime or exhaustive call graph.</summary>
+        public static string? CompactCallEvidence(ReferenceSearch search, Func<string, string> display, Func<string, bool> allowed, int maxChars = 1000)
+        {
+            var confirmed = search.References.Where(h => !h.Candidate && h.EnclosingMember is not null && h.BoundMember is not null && allowed(h.File))
+                .GroupBy(h => (h.EnclosingMember, h.BoundMember)).ToList();
+            var sb = new StringBuilder("Compiler-bound call edges (selected static evidence; read code before changes):");
+            int count = 0;
+            foreach (var group in confirmed.Take(12))
+            {
+                var h = group.First();
+                var line = $"\n- {h.EnclosingMember} -> {h.BoundMember} ({display(h.File)}:{h.Line}" +
+                    (group.Count() > 1 ? $", {group.Count()} observed calls)" : ")");
+                if (sb.Length + line.Length > maxChars) continue;
+                sb.Append(line);
+                if (++count == 8) break;
+            }
+            return count == 0 ? null : sb.ToString();
+        }
         static int ByPlace(ReferenceHit a, ReferenceHit b)
         {
             int byFile = string.Compare(a.File, b.File, StringComparison.OrdinalIgnoreCase);

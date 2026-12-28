@@ -218,6 +218,36 @@ namespace App
         }
 
         [Fact]
+        public async Task Semantic_reference_search_refuses_project_wide_scan_with_restricted_reads()
+        {
+            using var repo = new TempRepo();
+            repo.Write("Shop/Shop.csproj", SdkNet48);
+            repo.Write("Shop/Calc.cs", Calc);
+            repo.Write("Shop/Secret.cs", "namespace Shop { class ForbiddenSentinel { int Run()=>new Calc().Add(1,2); } }");
+            var context = repo.Context(rules: new[] { new PermissionRule("read", "Shop/Secret.cs", PermissionEffect.Deny) });
+            var result = await new FindReferencesTool(new SemanticWorkspace()).Run(context, new { name = "Calc.Add" });
+            Assert.True(result.IsError, result.Output);
+            Assert.Contains("restricted read", result.Output);
+            Assert.DoesNotContain("ForbiddenSentinel", result.Output);
+            Assert.DoesNotContain("Secret.cs", result.Output);
+        }
+
+        [Fact]
+        public async Task Semantic_reference_output_maps_each_confirmed_call_to_its_actual_overload_and_enclosing_member()
+        {
+            using var repo = new TempRepo();
+            repo.Write("Shop/Shop.csproj", SdkNet48);
+            repo.Write("Shop/Calc.cs", Calc);
+            repo.Write("Shop/Program.cs", Program);
+            var (output, isError) = await Refs(repo, new { name = "Calc.Add" });
+            Assert.False(isError, output);
+            Assert.Contains("Compiler-bound call edges", output);
+            Assert.Contains("Shop.Program.Main()", output);
+            Assert.Contains("Shop.Calc.Add(int, int)", output);
+            Assert.Contains("Shop.Calc.Add(double, double)", output);
+            Assert.DoesNotContain("new Other()", output);
+        }
+        [Fact]
         public async Task A_type_qualified_name_takes_all_overloads_and_a_bare_name_is_ambiguous()
         {
             using var repo = new TempRepo();

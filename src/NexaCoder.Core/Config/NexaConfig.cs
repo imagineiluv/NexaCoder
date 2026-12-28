@@ -524,6 +524,9 @@ namespace NexaCoder.Core.Config
         /// <summary>Tell the model where the types, members and files named in a request are (places and signatures, up to 800 tokens).</summary>
         public bool LocateNames { get; set; } = true;
 
+        /// <summary>Bounded semantic call evidence for qualified method requests: auto for small models, on, or off.</summary>
+        public string SemanticRequestHints { get; set; } = "auto";
+
         /// <summary>
         /// Look up what an answer says is missing ("ShopB has no OrderValidator"). When it is there, the model is told where, once,
         /// and answers again. Costs nothing when the answer is right.

@@ -38,7 +38,7 @@ namespace NexaCoder.Tools.CSharp
         /// <returns>Null when the lines have nothing to do with other files.</returns>
         public static string? Describe(SymbolIndex index, ToolContext context, string file, string text, int first, int last, CancellationToken cancellationToken)
         {
-            var sources = context.Walker.EnumerateFiles(context.Root).Where(f => SyntaxChecker.IsCSharp(f) && !ProjectScanner.IsGenerated(f)).Take(MaxSources + 1).ToList();
+            var sources = context.Walker.EnumerateFiles(context.Root).Where(f => SyntaxChecker.IsCSharp(f) && !ProjectScanner.IsGenerated(f) && context.Permissions.Evaluate("read", context.Display(f)) == PermissionEffect.Allow).Take(MaxSources + 1).ToList();
             if (sources.Count > MaxSources || !sources.Contains(file, PathUtil.Comparer)) return null;
             index.Refresh(sources, context.Limits.MaxFileBytes, cancellationToken);
             var others = sources.Where(f => !PathUtil.Comparer.Equals(f, file) && !RequestMap.IsAside(context.Display(f)) &&
