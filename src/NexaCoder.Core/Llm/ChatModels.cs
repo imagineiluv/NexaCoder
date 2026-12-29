@@ -179,6 +179,11 @@ namespace NexaCoder.Core.Llm
             @"context|too long|exceed|n_ctx|maximum.*tokens|token limit",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
+        // "oMLX prefill memory guard rejected this prompt: ... reduce context length", "CUDA out of memory", "Insufficient Memory (kIOGPU...)" (Metal)
+        static readonly Regex MemoryPattern = new(
+            @"memory guard|out of memory|OutOfMemory|(?:insufficient|not enough)\s+(?:\w+\s+)?memory",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
         public LlmException(string message, int? statusCode = null, Exception? inner = null)
             : this(message, statusCode, inner, false) { }
 
@@ -201,12 +206,36 @@ namespace NexaCoder.Core.Llm
         /// Worth another try, also when a part of the reply was there: nothing was done with it. Tools run only from a reply that
         /// came to its end.
         /// </summary>
-        public bool IsTransient => StatusCode is null or >= 500 or 429;
+        public bool IsTransient => StatusCode is null or >= 500 or 429 || IsOutOfMemory;
+
+        /// <summary>
+        /// The server has no memory free for this prompt, also when it is much shorter than the context window: other requests and what it keeps
+        /// of earlier ones take it, so it may have room again in a moment.
+        /// </summary>
+        public bool IsOutOfMemory => StatusCode is 400 or 413 or >= 500 && MemoryPattern.IsMatch(Message);
 
         /// <summary>No credit left, or not let in: the next request gets the same answer.</summary>
         public bool IsRefusal => StatusCode is 401 or 402 or 403;
 
-        public bool IsContextOverflow => StatusCode is 400 or 413 && OverflowPattern.IsMatch(Message);
+        public bool IsContextOverflow => StatusCode is 400 or 413 && OverflowPattern.IsMatch(Message) && !IsOutOfMemory;
+
+        // "Prompt is too long: 8800 tokens > 8192 maximum context length" (oMLX), "you requested 9216 tokens (8192 in the messages, ...", "your request has 9000 input
+        // tokens" (vLLM), "8192 tokens from the input messages" (SGLang), "request (8800 tokens) exceeds the available context size (8192 tokens)" (llama.cpp).
+        static readonly Regex SentTokens = new(
+            @"too long:\s*(?<n>[\d,]+)\s*tokens|(?<n>[\d,]+)\s*(?:tokens\s*)?(?:in the messages|input tokens|prompt tokens|(?:tokens )?from the input)|resulted in\s*(?<n>[\d,]+)\s*tokens|""n_prompt_tokens""\s*:\s*(?<n>\d+)|(?:request|input|prompt)\s*\((?<n>[\d,]+)\s*tokens\)",
+            RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+
+        static readonly Regex ServerWindow = new(
+            @"(?:maximum context length|context length|context size|context window)\s*(?:is|of|:)?\s*\(?(?<n>[\d,]+)|>\s*(?<n>[\d,]+)\s*maximum context|""n_ctx""\s*:\s*(?<n>\d+)",
+            RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+
+        /// <summary>How many tokens the prompt had that was too long, as the server counted them; null when it does not say.</summary>
+        public int? PromptTokens => NumberIn(SentTokens);
+
+        /// <summary>The context window of the server; null when it does not say.</summary>
+        public int? ContextWindow => NumberIn(ServerWindow);
+
+        int? NumberIn(Regex pattern) => IsContextOverflow && pattern.Match(Message) is { Success: true } m && int.TryParse(m.Groups["n"].Value.Replace(",", ""), out var n) && n > 0 ? n : null;
     }
 
     public static class ToolCallIds

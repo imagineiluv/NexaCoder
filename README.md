@@ -672,6 +672,7 @@ vLLM에서 gpt-oss를 쓸 때 나는 오류는 [문제 해결](#문제-해결)�
    - 진행 중인 요청은 요약과 별도로 원문 그대로 남깁니다.
    - 최근 단계는 요약하지 않고 그대로 둡니다.
 3. 요약에 실패하거나 `agent.compaction`이 `"drop"`이면 오래된 턴을 지웁니다.
+4. 서버가 프롬프트가 길다고 거절하면, 오류에 적힌 토큰 수로 어림값을 바로잡고 줄여서 최대 세 번 다시 보냅니다. 방금 읽은 결과만으로도 넘치면 앞부분만 남기고, 필요한 부분을 나눠 읽으라고 모델에게 알려 줍니다.
 
 `/compact`로 언제든 직접 요약할 수 있습니다. 긴 작업을 끝내고 다음 작업으로 넘어가기 전에 쓰면 좋습니다.
 
@@ -849,17 +850,28 @@ vLLM에서 gpt-oss를 쓸 때 나는 오류는 [문제 해결](#문제-해결)�
 |---|---|
 | 호출과 호출한 곳 | `_stock.Reserve(id)`, `Selector.For(kind).Charge()`, `foreach (var g in _gateways) g.Charge()` |
 | 인터페이스와 상위 클래스 뒤의 실제 클래스 | `IStock.Reserve` → `SqlStock.Reserve`. `AddSingleton<IStock, SqlStock>()`처럼 등록한 곳이 있으면 어느 클래스인지도 알려 줍니다 |
-| 이벤트와 메시지 | `Changed += OnChanged`, `Subscribe<OrderPlaced>(Take)`와 `Publish(new OrderPlaced(id))` |
+| 이벤트와 메시지 | `Changed += OnChanged`, `Changed += (s, e) => { Take(e); }`, `Subscribe<OrderPlaced>(Take)`와 `Publish(new OrderPlaced(id))` |
 | 이름으로 찾아서 부르는 메서드(리플렉션) | `GetMethod("OnStart")`, `GetMethod(nameof(X.Run))`, `InvokeMember(...)`, `CreateDelegate(...)`, `GetMethod("On" + name)`(앞뒤가 맞는 메서드 모두) |
+| 조각으로 만든 이름으로 부르는 메서드 | `Run("NET", Tags.DOOR_OPEN)`이 안에서 `GetMethod(kind + "_" + name)`을 하면 `NET_DOOR_OPEN` |
 | 특성으로 찾는 메서드 | `GetCustomAttribute<CommandAttribute>()`와 `[Command("LOAD")]`가 붙은 메서드 |
 | 스레드, 타이머, 대리자 | `new Thread(Loop)`, `new Timer(Tick, ...)`, `Task.Run(() => Work())` |
-| 화면 | XAML의 `Click="OnSave"`와 코드 비하인드의 `OnSave` |
+| 화면 | XAML의 `Click="OnSave"`, WinForms `Designer.cs`의 `Click += ...`와 그 메서드. `new MainForm()`에서는 열릴 때 실행되는 `OnLoad`, `Load` 처리기까지 |
 | 상태 변경과 설정값 | `Status = OrderStatus.Paid`, `config["Mail:Host"]`의 값이 있는 곳(비밀번호나 키의 값은 보여 주지 않습니다) |
 
-- 가까운 코드부터 컨텍스트의 1/5까지(최대 10,000토큰) 코드를 그대로 붙입니다. 90줄이 넘는 메서드는 분기와 호출만 추려서 보여 줍니다.
+- 어디서 시작된 호출인지도 거꾸로 따라가서 한 줄로 적습니다(`which is reached from ...`). 이벤트를 거치면 그 이벤트를 일으키는 코드까지 이어집니다.
+- 어디까지인지 말한 질문("호스트(MES)로 보고가 나갈 때까지", "`OrderService`에서 `Mailer`까지")에는 거기까지 가는 가장 짧은 호출 길을 맨 위에 적습니다. 보내는 메서드(`Send...`, `Report...`)가 그 뒤에 있으면 거기까지 이어집니다.
+- 요청에 메서드 이름이 없고 태그나 메시지 이름(`DOOR_OPEN`)만 있어도 그 이름을 처리하는 메서드에서 출발합니다.
+- 어느 프로젝트도 컴파일하지 않는 파일(옛 복사본, 백업 폴더)은 따라가지 않고, 뺀 폴더를 알려 줍니다. `find_symbol`, `grep`, `read`의 결과에도 `not compiled: in no project`라고 표시합니다.
+- 가까운 코드부터 컨텍스트의 1/5까지(최대 10,000토큰) 코드를 그대로 붙입니다. 컨텍스트가 작으면(예: 8K) 최대 두 배까지 붙입니다. 90줄이 넘는 메서드는 분기와 호출만 추려서 보여 줍니다.
 - 그래도 자리가 없는 코드는 나눠 읽습니다. 부분마다 모델에게 짧게 물어 메모를 받고, 그 메모를 요청에 붙입니다. 최대 `agent.codeFlowParts`번(기본 4, 0이면 끔)이고, 그만큼 답이 늦어집니다.
+- 미리 읽는 데 6분이 넘게 걸릴 것 같으면 읽은 부분까지만 가지고 답합니다. 부분마다 걸린 시간을 알려 줍니다.
+- 컨텍스트가 작아(예: 8K) 이 자료를 붙인 뒤 파일을 더 읽을 자리가 없으면, 모델은 도구 없이 이 자료만으로 바로 답합니다. 파일을 더 읽으면 붙인 자료가 밀려나고, 같은 곳을 다시 읽다가 답 없이 끝나기 때문입니다. 모자란 부분은 답에 적고, 다음에 물어볼 메서드를 알려 줍니다.
+- 전체를 묻는 질문("전체 구조를 분석해 줘", "프로그램이 어디서 시작해?")에는 프로젝트 목록(프로그램과 라이브러리, 줄 수, 큰 클래스, 참조 관계)과 `Main`이나 `App.xaml`에서 시작하는 흐름을 붙입니다. 모델이 `.sln`과 `.csproj`를 읽느라 컨텍스트를 쓰지 않아도 됩니다.
+- 동시성이나 성능을 묻는 질문("느린 이유가 뭐야?", "동시성 문제가 될 곳을 찾아 줘")에는 코드에서 찾은 사실을 함께 붙입니다. 락과 그 안에서 부르는 코드(다른 락, `Thread.Sleep`, DB 접근까지 이어지는 경로 포함), 아무도 기다리지 않는 `Task.Run`과 `BeginInvoke`, `.Result`와 `.Wait()`, `async void`, 쉬지 않는 `while (true)`, 락 없이 바꾸는 공유 필드가 대상입니다. 문제인지는 모델이 판단합니다.
+- 응답이 없을 때를 묻는 질문("설비가 응답하지 않으면 어떻게 돼?", "타임아웃 처리를 설명해 줘")에는 그 코드에서 이어지는 시간 제한을 붙입니다. 타이머와 `WaitOne(...)`이 어디 있는지, 몇 초인지(상수는 계산해서), 시간이 지나면 어느 메서드가 실행되고 무엇을 부르는지 적고 그 메서드의 코드도 보여 줍니다.
 - 요청에 코드 이름이 없으면("주문 처리 흐름을 분석해 줘") 클래스 목록에서 관련된 것을 모델이 먼저 고르게 합니다.
-- 답이 읽지 않은 클래스의 동작을 이야기하면, 그 파일의 위치를 알려 주고 한 번 다시 답하게 합니다.
+- 답이 읽지 않은 클래스의 동작을 이야기하면, 답에 나온 메서드의 코드를 함께 보내 한 번 다시 답하게 합니다. 긴 메서드는 앞부분과 답이 말한 줄 근처를 보냅니다. 새 답이 나오지 않으면 먼저 나온 답을 그대로 씁니다. 컨텍스트가 작으면 답 전체를 다시 쓰지 않고 고칠 것과 더할 것만 이어서 답합니다. `Log.Write`처럼 곳곳에서 부르는 도우미는 읽지 않아도 됩니다.
+- 답에 나온 이름이 코드 어디에도 없으면 비슷한 이름을, 답에 나온 메서드를 아무도 부르지 않으면 그 사실을 답 아래에 알려 줍니다. 모델에게 다시 묻지 않으므로 답이 늦어지지 않습니다.
 - 컴파일하지 않고 코드 모양만 봅니다. 실행할 때 정해지는 이름(설정 파일이나 DB에서 읽은 메서드 이름)은 찾지 못합니다. 형식을 알 수 없어 이름만으로 이은 호출에는 `by its name only`라고 적습니다. 정확한 참조가 필요하면 `find_references`를 쓰세요.
 - 큰 저장소의 첫 질문에서는 파일을 읽느라 몇 초 걸립니다(C# 파일 3,200개에서 약 7초). 30초를 넘거나 C# 파일이 5,000개를 넘으면 건너뜁니다.
 - 끄려면 `"agent": { "codeFlow": false }`로 둡니다.
@@ -874,7 +886,9 @@ vLLM에서 gpt-oss를 쓸 때 나는 오류는 [문제 해결](#문제-해결)�
 
 **동작 방식**: MSBuild를 실행하지 않고 NexaCoder가 `.csproj`를 직접 읽어 메모리에서 컴파일합니다.
 - SDK 형식과 예전 형식 프로젝트를 모두 읽습니다. `Directory.Build.props`, 조건(`Condition`), `Compile Include/Remove`, `ProjectReference`, `DefineConstants`, `LangVersion`, `ImplicitUsings`를 반영합니다.
-- 패키지 참조는 복원 결과(`obj/project.assets.json`)에서, 예전 형식의 DLL 참조는 `HintPath`에서 찾습니다.
+- 패키지 참조는 복원 결과(`obj/project.assets.json`)에서, 예전 형식의 DLL 참조는 `HintPath`에서 찾습니다. `HintPath`의 DLL이 같은 저장소의 프로젝트가 만드는 것이면 프로젝트 참조로 봅니다. 그래서 빌드하지 않은 저장소에서도 프로젝트 사이의 호출이 나옵니다.
+- 공유 프로젝트(`.projitems`)의 파일은 가져다 쓰는 프로젝트의 파일로 읽습니다.
+- 실행할 때 만들어지는 이름으로 부르는 곳(`GetMethod(kind + "_" + name)`)은 컴파일러의 참조에 없습니다. 이런 곳은 결과 끝에 `Called by a name that is put together when the program runs`로 따로 보여 줍니다.
 - .NET Framework 참조 어셈블리는 `Reference Assemblies` 폴더, `Microsoft.NETFramework.ReferenceAssemblies` 패키지, Windows의 .NET Framework 폴더 순으로 찾습니다. .NET Core와 .NET 5 이상은 dotnet 설치 폴더의 `packs`에서 찾습니다.
 - 파일이 바뀌면 바뀐 파일만 다시 파싱합니다. 첫 실행은 프로젝트 크기에 따라 몇 초 걸립니다.
 
@@ -1135,6 +1149,7 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `request.map` | 요청과 가까운 파일 목록을 앞에 붙임(`agent.requestMapChars`) |
 | `request.flow`, `request.flowParts` | 설명·분석 요청에 연결된 코드를 따라가서 붙임, 자리가 없어 나눠 읽은 부분의 수(`agent.codeFlow`, `agent.codeFlowParts`) |
 | `answer.unread` | 읽지 않은 클래스의 동작을 이야기한 답을 모델에게 돌려보냄(`agent.codeFlow`) |
+| `answer.names` | 답에 나온 이름이 코드에 없거나, 답에 나온 메서드를 아무도 부르지 않아 답 아래에 알림(`agent.codeFlow`) |
 | `read.again` | 그 사이 바뀐 것이 없는데 같은 부분을 세 번 넘게 읽음. 아직 안 읽은 관련 파일을 알려 줌 |
 | `search.again` | 그 사이 바뀐 것이 없는데 같은 검색을 세 번 넘게 부름. 다시 하지 않고, 확인하지 않은 수정이 있으면 테스트를 하게 함 |
 | `calls.changeForced` | 알려 준 뒤에도 같은 곳만 돌아가며 읽어 수정 도구만 남겼는데 다른 도구를 부름. 거절하고 수정을 하게 함 |
@@ -1248,7 +1263,12 @@ powershell -ExecutionPolicy Bypass -File evals\compare-options.ps1 -Options rout
 
 **컨텍스트 길이 오류가 나거나, 모델이 규칙과 요청을 잊은 듯이 답합니다**: `llm.contextWindow`를 서버 값과 같게 맞추세요(llama-server `-c`, Ollama `OLLAMA_CONTEXT_LENGTH`, vLLM `--max-model-len`, SGLang `--context-length`). 서버의 실제 값은 `nexacoder ping`의 `Context:` 줄에 나옵니다. Ollama는 기본값이 작고(4,096일 수 있음), 넘치는 요청의 앞부분을 오류 없이 잘라 낼 수 있습니다.
 
+**`The model server has no memory free` 메시지가 나옵니다**
+- 모델 서버의 메모리가 모자라 요청을 거절한 것입니다(oMLX의 `prefill memory guard`, `CUDA out of memory` 등). 프롬프트가 컨텍스트보다 짧아도 납니다.
+- NexaCoder는 5초, 20초, 60초를 기다리며 다시 보냅니다. 그래도 안 되면 대화를 지우지 않고 멈춥니다. 서버에서 모델을 다시 불러오거나 메모리 한도를 올린 뒤 다시 보내세요.
+
 **답이 안 나오거나 중간에 끊깁니다**
+- 출력 한도가 4,000토큰보다 작으면, 컨텍스트가 좁을 때의 분석 질문에는 답을 짧게 쓰라고 모델에게 알립니다. 그래도 잘렸는데 이어 쓸 자리가 없으면 그때까지의 답을 남깁니다. 한도를 올리거나 한 부분만 다시 물어보세요.
 - 모델이 답 없이 끝나면(생각만 하고 끝나거나 빈 답) NexaCoder가 답을 다시 요청합니다. 생각하다 출력 한도(`llm.maxOutputTokens`, 기본 25,000)를 다 쓴 경우에는 한도를 두 배, 그다음 네 배로 늘려 다시 묻고, 답이 한도에서 끊기면 이어서 쓰게 합니다. 도구를 부르지 않는 동안 두 번까지입니다.
 - 다시 물을 때는 생각을 끄거나 줄입니다: `chat_template_kwargs.enable_thinking=false`, gpt-oss와 Gemini, 생각을 끌 수 없는 GLM-5.3과 Muse Glimmer는 `reasoning_effort=low`. 서버가 거부하면 그 값 없이 다시 보냅니다.
 - 그래도 `The model ended without an answer` 경고가 나오면, 생각이 긴 모델(gpt-oss 등)은 `llm.maxOutputTokens`를 올리거나 `"reasoningEffort": "low"`로 생각을 줄이세요(`reasoning_effort`로 보냅니다). 이때 모델이 마지막으로 하던 생각의 끝부분을 답 대신 보여 주고, 서버가 보낸 원본은 `.nexacoder/sessions/<id>.empty-replies.log`에 남깁니다(요청 설정 포함, 대화 내용과 API 키는 제외). 대화에는 `contextWindow`에서 답변용으로 비워 두는 자리를 뺀 만큼만 쓰입니다([최대 출력 토큰](#llm-서버)).

@@ -23,6 +23,11 @@ namespace NexaCoder.Core.Agent
     {
         public const string PrunedMarker = "[old tool output removed to save context; run the tool again if you need it]";
 
+        /// <summary>Before a new result of which only the beginning fits; the file of a read then does not count as shown.</summary>
+        public const string CutMarker = "[only the beginning: all of it does not fit into the context] ";
+        const string CutNote = "\n[cut here; ask for the part you need: read with offset and limit, or a narrower search]";
+        const int MinCutChars = 1200;
+
         /// <summary>Outdated reads go once the history passes this share of the budget (or agent.pruneThreshold, if lower).</summary>
         const double OutdatedThreshold = 0.5;
 
@@ -56,6 +61,13 @@ namespace NexaCoder.Core.Agent
 
         public static int Budget(NexaConfig config, int fixedTokens) =>
             Math.Max(1024, config.Llm.ContextWindow - config.Llm.ReservedOutputTokens - fixedTokens);
+
+        /// <summary>Whether <see cref="Prune"/> would take something out of the conversation before the next request.</summary>
+        internal static bool IsFull(AgentSession session, NexaConfig config, int budget)
+        {
+            double scale = Scale(session);
+            return session.History.Sum(m => (int)(TokenEstimator.Estimate(m) * scale)) >= budget * Shares(config, budget).Threshold;
+        }
 
         /// <summary>Removes old tool output and shortens old assistant text when the history nears the budget.</summary>
         public static PruneResult Prune(AgentSession session, NexaConfig config, int fixedTokens, IAgentObserver observer, bool force = false)
@@ -122,10 +134,26 @@ namespace NexaCoder.Core.Agent
                 used = Resize(history, sizes, i, used, scale);
             }
 
+            // 3. The newest results alone do not fit: the beginning of the longest ones stays.
+            int most = force ? target : budget;
+            foreach (int i in Enumerable.Range(protectFrom, history.Count - protectFrom).Where(i => history[i].Role == Roles.Tool && !history[i].Pruned).OrderByDescending(i => sizes[i]).ToList())
+            {
+                var content = history[i].Content;
+                if (used <= most || content is null || content.Length < MinCutChars) break;
+                int chars = Math.Max(MinCutChars / 2, (int)(content.Length * (double)Math.Max(0, sizes[i] - (used - most)) / sizes[i]) - CutMarker.Length - CutNote.Length);
+                if (chars >= content.Length) continue;
+                int line = content.LastIndexOf('\n', chars);
+                history[i].Content = (content.StartsWith(CutMarker, StringComparison.Ordinal) ? "" : CutMarker) + content.Substring(0, line > chars / 2 ? line : chars) + CutNote;
+                used = Resize(history, sizes, i, used, scale);
+            }
+
             int freed = before - used;
             if (freed > 0) observer.OnNotice($"Context pruned: ~{freed:N0} tokens of old tool output freed (~{used:N0} of {budget:N0} in use).");
             return new PruneResult(freed, used, limit);
         }
+
+        /// <summary>A window in which a few files read at once push out all that was read before.</summary>
+        internal static bool IsTight(int budget) => budget < FollowedTokens;
 
         /// <summary>The share of the budget from which on old tool output goes, and the share that may stay then.</summary>
         internal static (double Threshold, double Keep) Shares(NexaConfig config, int budget)
@@ -175,6 +203,27 @@ namespace NexaCoder.Core.Agent
         internal static HashSet<string> FilesShown(IReadOnlyList<ChatMessage> history) =>
             new(history.Where(m => m.Role == Roles.Tool && !m.Pruned && m.Content is not null && m.ToolName is not null && ToolRegistry.CanonicalName(m.ToolName) == "read")
                 .Select(m => ReadHeader.Match(m.Content!)).Where(m => m.Success).Select(m => m.Groups["path"].Value), StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>Takes away only as much of the tool output as is too much, the oldest first, also of the newest messages.</summary>
+        public static PruneResult CutToolOutput(AgentSession session, NexaConfig config, int fixedTokens, int limit)
+        {
+            var history = session.History;
+            double scale = Scale(session);
+            var sizes = history.Select(m => (int)(TokenEstimator.Estimate(m) * scale)).ToList();
+            int used = sizes.Sum(), before = used;
+            for (int i = 0; i < history.Count && used > limit; i++)
+            {
+                var m = history[i];
+                if (m.Role != Roles.Tool || m.Pruned || m.Content is not { } content || content.Length <= PrunedMarker.Length) continue;
+                double stays = (sizes[i] - (used - limit) - 50) / (double)Math.Max(1, sizes[i]);
+                bool whole = stays < 0.3;
+                m.Content = whole ? PrunedMarker : (content.StartsWith(CutMarker, StringComparison.Ordinal) ? "" : CutMarker) + content.Substring(0, (int)(content.Length * stays));
+                m.Pruned = whole;
+                used = Resize(history, sizes, i, used, scale);
+            }
+
+            return new PruneResult(before - used, used, limit);
+        }
 
         /// <summary>
         /// Drops whole old turns (a user message up to the next one, never the current turn) until the history is

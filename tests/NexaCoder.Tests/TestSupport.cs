@@ -115,6 +115,12 @@ namespace NexaCoder.Tests
 
         public ScriptedLlm ThenAnswer(string text) => Then(new ChatResponse { Content = text });
 
+        public ScriptedLlm ThenFail(LlmException error)
+        {
+            _responses.Enqueue(_ => throw error);
+            return this;
+        }
+
         public Task<ChatResponse> CompleteAsync(ChatRequest request, IStreamObserver? observer, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -123,6 +129,31 @@ namespace NexaCoder.Tests
             var response = _responses.Dequeue()(request);
             if (response.Content.Length > 0) observer?.OnTextDelta(response.Content);
             return Task.FromResult(response);
+        }
+    }
+
+    internal static class LocalPort
+    {
+        /// <summary>A server on a free local port. Another program or test may take the port before the listener does: then the next one.</summary>
+        public static System.Net.HttpListener Listen(out string url)
+        {
+            for (int attempt = 0; ; attempt++)
+            {
+                var probe = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+                probe.Start();
+                url = $"http://localhost:{((System.Net.IPEndPoint)probe.LocalEndpoint).Port}/";
+                probe.Stop();
+                var listener = new System.Net.HttpListener();
+                listener.Prefixes.Add(url);
+                try
+                {
+                    listener.Start();
+                    return listener;
+                }
+                catch (System.Net.HttpListenerException) when (attempt < 20)
+                {
+                }
+            }
         }
     }
 
