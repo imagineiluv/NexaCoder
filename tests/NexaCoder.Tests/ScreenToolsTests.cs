@@ -293,6 +293,40 @@ namespace NexaCoder.Tests
             Assert.Contains("Rows 299-300 of 300:\nId | Slot\nLOT298 | 23\nLOT299 | 24\nThe end.", rows.Output);
         }
 
+        /// <summary>WPF makes only the rows on the screen: a list of 60 must not be told as one of the 5 that are seen.</summary>
+        [Fact]
+        public async Task A_WPF_list_has_all_its_rows_and_stays_where_the_user_left_it()
+        {
+            var title = "nexacoder test " + Guid.NewGuid().ToString("N").Substring(0, 8);
+            double place = -1;
+            using var window = TestWindow.Wpf(title, () =>
+            {
+                var row = new System.Windows.FrameworkElementFactory(typeof(Wpf.TextBlock));
+                row.SetBinding(Wpf.TextBlock.TextProperty, new System.Windows.Data.Binding("Id"));
+                var list = new Wpf.ListBox { Name = "Lots", Height = 120, ItemsSource = Enumerable.Range(0, 60).Select(i => new Row { Id = "LOT" + i }).ToList(), ItemTemplate = new System.Windows.DataTemplate { VisualTree = row } };
+                list.AddHandler(Wpf.ScrollViewer.ScrollChangedEvent, new Wpf.ScrollChangedEventHandler((_, e) => place = e.VerticalOffset));
+                return list;
+            });
+            using var repo = new TempRepo();
+            var config = On();
+            using var tools = new ScreenTools(config);
+            var context = repo.Context(prompt: new FixedApproval(ApprovalAnswer.Yes), config: config);
+
+            var read = await Tool(tools, "screen_read").Run(context, new { window = title });
+
+            // These tests are no program for .NET Framework 4.8, so the rows are counted, or judged when that takes too long.
+            var list = System.Text.RegularExpressions.Regex.Match(read.Output, @"\[(\d+)\] list #Lots: (60|about \d\d) rows, screen_table reads them");
+            Assert.True(list.Success, read.Output);
+            var rows = await Tool(tools, "screen_table").Run(context, new { window = title, table = int.Parse(list.Groups[1].Value), offset = 58 });
+            Assert.Contains("Rows 58-60 of 60:\nLOT57\nLOT58\nLOT59\nThe end.", rows.Output);
+            Assert.Equal(0, place);
+        }
+
+        public sealed class Row
+        {
+            public string Id { get; set; } = "";
+        }
+
         /// <summary>
         /// The window is one of this very process: asking the grid of Windows Forms for a single cell ends the program with an error
         /// inside the runtime, and then ends these tests.

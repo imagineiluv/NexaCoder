@@ -28,6 +28,7 @@ namespace NexaCoder.Screen
         const int MaxValue = 300;     // characters of a value in the overview
         const int MaxText = 20_000;   // characters of one text that is read on its own
         const int MaxColumns = 40;
+        const int CountTime = 1500;   // milliseconds to count the rows of a list that does not say how many it has
 
         /// <summary>WPF names an item after its class when the program gives it no name: "Shop.ViewModels.OrderItem" says nothing.</summary>
         static readonly Regex TypeName = new(@"^[A-Za-z_]\w*(\.[A-Za-z_]\w*)+(\s*[,{+].*)?$", RegexOptions.CultureInvariant | RegexOptions.Singleline);
@@ -265,7 +266,9 @@ namespace NexaCoder.Screen
 
             if (kind != ControlType.List && node["rows"] is not null) return;
             var items = Items(element);
-            node["rows"] = Math.Max(items.Count, (int?)node["rows"] ?? 0);
+            var (count, about) = CountOf(element, items);
+            node["rows"] = Math.Max(count, (int?)node["rows"] ?? 0);
+            if (about) node["about"] = true;
             if (kind != ControlType.List) return;
             var shown = new JsonArray();
             foreach (var item in items.Take(MaxItems))
@@ -293,6 +296,47 @@ namespace NexaCoder.Screen
                 if (items.Count > 0 && KindOf(items[0]) == ControlType.Unknown && IsHeaderRow(items[0])) items.RemoveAt(0);
                 return items;
             }
+        }
+
+        /// <summary>
+        /// WPF gives only the rows that are on the screen. Each of them says how many there are when the program was made for .NET Framework 4.8;
+        /// else they are counted, and a long list is judged by how much of it is seen.
+        /// </summary>
+        (int Count, bool About) CountOf(AutomationElement element, List<AutomationElement> items)
+        {
+            if (items.Count == 0) return (0, false);
+            if (Get(items[0], _automation.PropertyLibrary.Element.SizeOfSet, 0) is var said && said >= items.Count) return (said, false);
+            if (Get(element, _automation.PropertyLibrary.Element.FrameworkId, "") != "WPF" || element.Patterns.ItemContainer.PatternOrDefault is not { } container) return (items.Count, false);
+            var clock = Stopwatch.StartNew();
+            int count = 0;
+            for (AutomationElement? at = null; clock.ElapsedMilliseconds < CountTime; count++)
+            {
+                at = container.FindItemByProperty(at, null, null);
+                if (at is null) return (Math.Max(count, items.Count), false);
+            }
+
+            double seen = element.Patterns.Scroll.PatternOrDefault?.VerticalViewSize.ValueOrDefault ?? 0;
+            int inView = items.Count(i => !Get(i, _automation.PropertyLibrary.Element.IsOffscreen, false));
+            return (Math.Max(count, seen > 0 ? (int)Math.Round(inView * 100 / seen) : 0), true);
+        }
+
+        /// <summary>
+        /// Some rows of a list, also of those WPF has not made because they are scrolled away. Their text is known only when WPF makes them,
+        /// which scrolls the list: it is put back afterwards.
+        /// </summary>
+        List<AutomationElement> Rows(AutomationElement element, List<AutomationElement> items, int offset, int limit)
+        {
+            if (Get(element, _automation.PropertyLibrary.Element.FrameworkId, "") != "WPF" || element.Patterns.ItemContainer.PatternOrDefault is not { } container) return items.Skip(offset - 1).Take(limit).ToList();
+            var rows = new List<AutomationElement>();
+            AutomationElement? at = null;
+            for (int row = 1; row < offset + limit && !Enough(); row++)
+            {
+                at = container.FindItemByProperty(at, null, null);
+                if (at is null) break;
+                if (row >= offset) rows.Add(at);
+            }
+
+            return rows;
         }
 
         JsonObject Described(AutomationElement element)
@@ -431,10 +475,27 @@ namespace NexaCoder.Screen
         {
             var items = Items(element);
             var rows = new JsonArray();
-            foreach (var item in items.Skip(offset - 1).Take(limit))
+            var scroll = element.Patterns.Scroll.PatternOrDefault;
+            double place = scroll?.VerticalScrollPercent.ValueOrDefault ?? -1;
+            bool scrolled = false;
+            foreach (var item in Rows(element, items, offset, limit))
             {
                 if (Enough()) break;
                 var cells = new JsonArray();
+                var name = Clean(Get(item, _automation.PropertyLibrary.Element.Name, ""));
+                if ((name.Length == 0 || TypeName.IsMatch(name)) && item.Patterns.VirtualizedItem.PatternOrDefault is { } away)
+                {
+                    try
+                    {
+                        away.Realize();
+                        scrolled = true;
+                    }
+                    catch (Exception ex) when (IsGone(ex))
+                    {
+                        // Then the row has no text.
+                    }
+                }
+
                 using (_properties.Activate())
                 {
                     foreach (var cell in ChildrenOf(item).Where(c => KindOf(c) is not (ControlType.Header or ControlType.HeaderItem)).Take(MaxColumns)) cells.Add(CellText(cell));
@@ -444,7 +505,12 @@ namespace NexaCoder.Screen
                 rows.Add(cells);
             }
 
-            var answer = new JsonObject { ["total"] = items.Count, ["offset"] = offset, ["rows"] = rows };
+            if (scrolled && place >= 0) scroll!.SetScrollPercent(-1, place);
+            var (total, about) = CountOf(element, items);
+            if (about && rows.Count > 0 && rows.Count < limit && !_cut) (total, about) = (offset + rows.Count - 1, false);
+            else if (about) total = Math.Max(total, offset + rows.Count);
+            var answer = new JsonObject { ["total"] = total, ["offset"] = offset, ["rows"] = rows };
+            if (about) answer["about"] = true;
             if (Headers(element) is { Count: > 0 } headers) answer["columns"] = headers;
             if (_cut) answer["cut"] = true;
             return answer;

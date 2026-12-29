@@ -59,7 +59,8 @@ namespace NexaCoder.Tools.Screen
             }
 
             int last = offset + shown - 1;
-            return (shown == 1 ? $"Row {offset} of {total}:\n" : $"Rows {offset}-{last} of {total}:\n") + columns + sb + (last < total ? $"More follow: offset={last + 1}." : "The end.");
+            var of = ((bool?)table["about"] ?? false ? "about " : "") + total;
+            return (shown == 1 ? $"Row {offset} of {of}:\n" : $"Rows {offset}-{last} of {of}:\n") + columns + sb + (last < total ? $"More follow: offset={last + 1}." : "The end.");
 
             static string Row(JsonArray cells) => string.Join(" | ", cells.Select(c => ((string?)c ?? "").Replace("|", "/")));
         }
@@ -120,7 +121,7 @@ namespace NexaCoder.Tools.Screen
                     case "datagrid":
                         int rows = (int?)node["rows"] ?? 0, columns = (int?)node["columns"] ?? 0;
                         var shown = (inside ?? new JsonArray()).OfType<JsonObject>().Take(_items).ToList();
-                        Line(depth, $"{Number(node)}{(kind == "list" ? "list" : "table")}{Name(node)}{state}: {rows} row{(rows == 1 ? "" : "s")}{(columns > 1 ? $", {columns} columns" : "")}" + (rows > shown.Count ? ", screen_table reads them" : ""));
+                        Line(depth, $"{Number(node)}{(kind == "list" ? "list" : "table")}{Name(node)}{state}: {(Is(node, "about") ? "about " : "")}{rows} row{(rows == 1 ? "" : "s")}{(columns > 1 ? $", {columns} columns" : "")}" + (rows > shown.Count ? ", screen_table reads them" : ""));
                         foreach (var item in shown) Line(depth + 1, Item(item));
                         return;
                     case "tree":
