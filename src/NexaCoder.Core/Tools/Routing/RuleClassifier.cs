@@ -71,6 +71,20 @@ namespace NexaCoder.Core.Tools.Routing
         /// </summary>
         public static bool IsComparison(string request) => Comparison.IsMatch(request);
 
+        static readonly Regex Whole = new(
+            @"(?:전체|전반)적?\S{0,3}\s*(?:구조|구성|코드|흐름|소스|프로젝트|시스템|솔루션|아키텍처)|(?:프로젝트|솔루션|프로그램|시스템|저장소|코드베이스)\S{0,2}\s*(?:전체|구조|구성|개요)|아키텍처|개요|어디서\s*시작|시작\s*(?:점|지점|순서)|진입점|기동|(?:켜질|켤|실행될|시작할|시작될)\s*때|초기화\s*(?:순서|과정)|" +
+            @"\b(?:architecture|overview|overall|entry\s*points?|start-?up|starts?\s+up|codebase|(?:whole|entire)\s+(?:code|project|program|solution|repo\w*|system|thing)|(?:project|solution|repo\w*|program|code)\s+(?:structure|layout)|structure\s+of\s+(?:the|this)\s+(?:project|solution|repo\w*|program|code)|(?:program|application|app)\s+(?:starts?|begins?))\b", Options);
+
+        static readonly Regex Threads = new(
+            @"동시성|동시에|[스쓰]레드|교착|데드\s*락|경쟁\s*(?:상태|조건)|경합|레이스|성능|느려|느린|느리|병목|지연|멈추|멈춤|멈춘|잠금|(?<![가-힣])락(?=\s|을|이|\b)|비동기|" +
+            @"\b(?:concurren\w*|threads?|threading|thread-safe\w*|dead-?locks?|locks?|locking|race\s+conditions?|races?|performance|slow\w*|bottlenecks?|hangs?|hanging|freez\w+|block(?:s|ed|ing)|async\w*|latency)\b", Options);
+
+        /// <summary>Whether a question is about a program as a whole: its structure, where it starts. Use it only for one that names no code.</summary>
+        public static bool AsksAboutWhole(string request) => Whole.IsMatch(request);
+
+        /// <summary>Whether a question is about threads, locks or speed.</summary>
+        public static bool AsksAboutThreads(string request) => Threads.IsMatch(request);
+
         /// <summary>Whether a request has a word for it: "분석", "설명", "explain", "analyze".</summary>
         public static bool SaysToExplain(string request) => Explains.IsMatch(request);
 

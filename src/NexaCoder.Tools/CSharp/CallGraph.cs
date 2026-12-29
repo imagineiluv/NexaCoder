@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text.RegularExpressions;
 using System.Threading;
+using NexaCoder.Core.Files;
 
 namespace NexaCoder.Tools.CSharp
 {
@@ -22,6 +23,8 @@ namespace NexaCoder.Tools.CSharp
 
         readonly SymbolIndex _index;
         readonly IReadOnlyList<string> _sources;
+        readonly HashSet<string> _screens;
+        readonly Dictionary<string, IReadOnlyList<Member>> _opens = new(StringComparer.Ordinal);
         readonly Dictionary<string, List<(string File, SymbolIndex.Entry Entry)>> _types = new(StringComparer.Ordinal);
         readonly Dictionary<(string Type, string Name), Member> _members = new();
         readonly Dictionary<string, List<Member>> _byName = new(StringComparer.Ordinal);
@@ -36,6 +39,7 @@ namespace NexaCoder.Tools.CSharp
         readonly Dictionary<string, IReadOnlyList<string>> _allDerived = new(StringComparer.Ordinal);
         readonly Dictionary<(string? Type, bool Own, string Name), (IReadOnlyList<Member> To, bool ByName)> _targets = new();
         readonly Dictionary<Member, string?> _results = new();
+        readonly Dictionary<Member, List<Step>> _steps = new();
         Dictionary<Member, List<Place>>? _callers;
         Dictionary<string, List<(Member Taker, Place At, string? Owner)>>? _takers;
         Dictionary<(string Service, string Class), Place>? _registered;
@@ -45,10 +49,12 @@ namespace NexaCoder.Tools.CSharp
 
         /// <param name="index">Refreshed for <paramref name="sources"/>.</param>
         /// <param name="sources">The files to look in: those that may be read, without generated ones and tests.</param>
-        public CallGraph(SymbolIndex index, IReadOnlyList<string> sources, CancellationToken cancellationToken)
+        /// <param name="screens">What designers write (.Designer.cs, also indexed, and .xaml): only the handlers count that they connect.</param>
+        public CallGraph(SymbolIndex index, IReadOnlyList<string> sources, CancellationToken cancellationToken, IEnumerable<string>? screens = null)
         {
             _index = index;
             _sources = sources;
+            _screens = new HashSet<string>(screens ?? Enumerable.Empty<string>(), PathUtil.Comparer);
             foreach (var file in sources)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -170,14 +176,31 @@ namespace NexaCoder.Tools.CSharp
         }
 
         /// <summary>What a member calls and sends, in the order it is written.</summary>
-        public List<Step> StepsOf(Member member)
+        public IReadOnlyList<Step> StepsOf(Member member) => _steps.TryGetValue(member, out var known) ? known : _steps[member] = FindSteps(member);
+
+        /// <summary>How many members run because of this one, as far as it matters for telling a large part of a program from a small one.</summary>
+        public int Reach(Member member, int max = 200)
+        {
+            var seen = new HashSet<Member> { member };
+            var next = new Queue<Member>(seen);
+            while (next.Count > 0 && seen.Count < max) foreach (var to in StepsOf(next.Dequeue()).SelectMany(s => s.To)) if (seen.Add(to)) next.Enqueue(to);
+            return seen.Count - 1;
+        }
+
+        List<Step> FindSteps(Member member)
         {
             var steps = new List<Step>();
             foreach (var (file, entry) in member.Parts)
             {
                 foreach (var call in _index.Calls(file).Calls.Where(c => c.Line >= entry.Line && c.Line <= entry.EndLine))
                 {
-                    if (call.Name == ".ctor") continue;
+                    if (call.Name == ".ctor")
+                    {
+                        var opened = call.Type is { } made ? Opens(made).Where(t => t != member).ToList() : new List<Member>();
+                        foreach (var one in opened) steps.Add(new Step(call.Line, new[] { one }, null, null, one.Name == ".ctor" ? "a screen" : "runs when it opens"));
+                        continue;
+                    }
+
                     var (targets, byName) = Targets(call.Type, call.Own, call.Name);
                     var to = targets.Where(t => t != member).ToList();
                     if (to.Count > 0) steps.Add(new Step(call.Line, to, null, null, byName ? "by its name only" : null));
@@ -238,11 +261,13 @@ namespace NexaCoder.Tools.CSharp
                     foreach (var call in calls.Calls) AddTo(Targets(call.Type, call.Own, call.Name).To, file, call.Line);
                     foreach (var handler in calls.Handlers) AddTo(Handles(handler), file, handler.Line, handler.To is { } taken ? "handed to " + taken : "connected to " + handler.Event, false,
                         handler.To is null && handler.Event is { } name ? (name, OwnerOf(handler.Owner)) : null);
+                    foreach (var made in calls.Calls.Where(c => c.Name == ".ctor" && c.Type is not null)) AddTo(Opens(made.Type!).Where(m => m.Name != ".ctor"), file, made.Line, "by opening it");
                     foreach (var lookup in calls.Lookups) AddTo(Found(lookup, Around(file, lookup.Line)), file, lookup.Line, How(lookup), !lookup.Whole);
                     foreach (var (attribute, line) in calls.Scans) AddTo(Marked(attribute), file, line, $"by its attribute [{attribute}]");
                     foreach (var (line, to, through) in GivenIn(file)) AddTo(new[] { to }, file, line, $"by its name through {through}", true);
                 }
 
+                foreach (var file in _screens) foreach (var handler in _index.Calls(file).Handlers) AddTo(Handles(handler), file, handler.Line, "connected to " + handler.Event);
                 _callers = all;
 
                 void AddTo(IEnumerable<Member> members, string file, int line, string? how = null, bool putTogether = false, (string, string?)? connected = null)
@@ -252,6 +277,61 @@ namespace NexaCoder.Tools.CSharp
             }
 
             return _callers.TryGetValue(member, out var places) ? places.Where(p => p.In != member).ToList() : Array.Empty<Place>();
+        }
+
+        // What Windows Forms, WPF and services call by themselves once an object is made and shown or started.
+        static readonly string[] Overrides = { "OnStartup", "OnStart", "OnInitialized", "OnSourceInitialized", "OnHandleCreated", "OnLoad", "OnShown", "OnContentRendered" };
+        static readonly HashSet<string> Openings = new(StringComparer.Ordinal) { "Startup", "Initialized", "SourceInitialized", "HandleCreated", "Load", "Loaded", "Shown", "ContentRendered" };
+        static readonly Regex XamlOpening = new(@"\b(?:" + string.Join("|", Openings) + @")\s*=\s*""(?<name>\w+)""", RegexOptions.CultureInvariant);
+
+        /// <summary>
+        /// What runs of a screen, an application or a service when it is made and shown: its constructor, the overrides the framework
+        /// calls, and the handlers of its Load event, which often only the designer's file names. Empty for other classes.
+        /// </summary>
+        public IReadOnlyList<Member> Opens(string type)
+        {
+            if (_opens.TryGetValue(type, out var known)) return known;
+            _opens[type] = Array.Empty<Member>();
+            var found = new List<Member>();
+            foreach (var name in Overrides)
+            {
+                var own = UpFrom(type).Select(t => Find(t, name)).FirstOrDefault(m => m is not null && m.Parts.Any(p => p.Entry.Signature.Contains("override ")));
+                if (own is not null) found.Add(own);
+            }
+
+            foreach (var file in Types(type).Select(t => t.File).Distinct())
+            {
+                var designer = file.Substring(0, file.Length - 3) + ".Designer.cs";
+                if (_screens.Contains(designer))
+                {
+                    foreach (var handler in _index.Calls(designer).Handlers.Where(h => h.Event is not null && Openings.Contains(h.Event) && h.Owner == type)) found.AddRange(Handles(handler).Where(m => !found.Contains(m)));
+                }
+
+                var view = file.EndsWith(".xaml.cs", StringComparison.OrdinalIgnoreCase) ? file.Substring(0, file.Length - 3) : null;
+                if (view is null || !_screens.Contains(view)) continue;
+                var text = TextFile.Read(view).Text;
+                int end = Regex.Match(text, @"<[\w:.]+[^>]*>", RegexOptions.CultureInvariant) is { Success: true } first ? first.Index + first.Length : 0; // the window itself, not a control in it
+                foreach (Match opening in XamlOpening.Matches(text.Substring(0, end))) if (Find(type, opening.Groups["name"].Value) is { } handler && !found.Contains(handler)) found.Add(handler);
+            }
+
+            if (found.Count > 0 && Find(type, ".ctor") is { } made) found.Insert(0, made);
+            return _opens[type] = found;
+        }
+
+        /// <summary>A member as one file has it: "Program.Main" of two programs are two.</summary>
+        public Member? In(string file, string name)
+        {
+            foreach (var entry in _index.Entries(file).Where(e => e.Name == name && e.Kind == "method"))
+            {
+                var type = Last(entry.Container);
+                if (Find(type, name) is not { } whole) continue;
+                if (whole.Parts.All(p => p.File == file)) return whole;
+                var own = new Member(type, name);
+                own.Parts.Add((file, entry));
+                return own;
+            }
+
+            return null;
         }
 
         /// <summary>Where the event is raised that a method is connected to: what comes before the method when the program runs.</summary>

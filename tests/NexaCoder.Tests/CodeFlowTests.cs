@@ -322,6 +322,29 @@ class Panel
         }
 
         [Fact]
+        public async Task A_slow_model_does_not_read_all_parts_first()
+        {
+            using var repo = Repo(("Big.cs", LongMethod()), ("Bigger.cs", LongMethod().Replace("class Big", "class Bigger")), ("Biggest.cs", LongMethod().Replace("class Big", "class Biggest")));
+            var config = new NexaConfig();
+            config.Llm.ContextWindow = 8192;
+            foreach (var slow in new[] { false, true })
+            {
+                int asked = 0;
+                var notices = new System.Collections.Generic.List<string>();
+                var flow = new CodeFlow(repo.Context(config: config), new SymbolIndex())
+                {
+                    Ask = (rules, question, ct) => Task.FromResult<string?>("note " + ++asked),
+                    PartsTimeLimit = slow ? TimeSpan.Zero : TimeSpan.FromMinutes(5),
+                    NoticeAfter = TimeSpan.FromTicks(-1),
+                };
+                var note = (await flow.FollowAsync("Big.Run, Bigger.Run, Biggest.Run 분석해 줘", notices.Add, CancellationToken.None))!.Note;
+                Assert.Contains("note 1", note);
+                Assert.Equal(slow, !note.Contains("note 2"));
+                Assert.Equal(slow, notices.Any(n => n.StartsWith("Read part 1 of ", StringComparison.Ordinal) && n.EndsWith("so the answer comes without the others.", StringComparison.Ordinal)));
+            }
+        }
+
+        [Fact]
         public async Task A_request_in_words_only_starts_at_the_classes_the_model_picks()
         {
             using var repo = Shop();

@@ -17,6 +17,7 @@ namespace NexaCoder.Tools.CSharp
         const int MaxNodes = 90;
         const int MaxCallers = 6;
         const int MaxBehind = 4; // classes behind an interface that are followed; the others are named on one line
+        const int MaxOverriding = 3;
         const int MaxTogether = 5; // methods connected to one event; with more they are named on one line, and not followed
         const int MaxNamed = 12;
         const int MaxHelpers = 6;
@@ -34,14 +35,21 @@ namespace NexaCoder.Tools.CSharp
         readonly Func<string, string> _display;
         readonly Func<CallGraph.Member, string?> _inXaml;
         readonly CancellationToken _cancellationToken;
+        readonly bool _startUp;
+        readonly IReadOnlyCollection<string> _words;
         readonly HashSet<CallGraph.Member> _seen;
         readonly List<Node> _roots = new();
         readonly HashSet<CallGraph.Member> _told = new(); // callers whose own way back is in the list
         readonly List<(CallGraph.Member Member, double Cost)> _order = new();
 
         /// <param name="inXaml">Which elements of a view name the method, null when none do.</param>
-        public FlowTree(CallGraph graph, IReadOnlyList<CallGraph.Member> starts, Func<string, string> display, Func<CallGraph.Member, string?> inXaml, int maxTokens, CancellationToken cancellationToken)
+        /// <param name="startUp">From where a program starts: what much hangs on is followed first, not what is nearest.</param>
+        /// <param name="words">What the request says in the letters of code: "START" makes the branch with StartOrder the nearer one.</param>
+        public FlowTree(CallGraph graph, IReadOnlyList<CallGraph.Member> starts, Func<string, string> display, Func<CallGraph.Member, string?> inXaml, int maxTokens, CancellationToken cancellationToken, bool startUp = false,
+            IReadOnlyCollection<string>? words = null)
         {
+            _startUp = startUp;
+            _words = words ?? Array.Empty<string>();
             _graph = graph;
             _display = display;
             _inXaml = inXaml;
@@ -139,6 +147,11 @@ namespace NexaCoder.Tools.CSharp
                 }
 
                 var targets = step.To.Where(t => told.Add((step.Event ?? "") + "/" + t)).ToList();
+
+                // A method that many classes override: what it does by itself is the usual way, and following each of the others leaves no room for it.
+                var overriding = step.Event is null && step.How is null && targets.Count > MaxOverriding && targets[0] == step.To[0] && targets[0].Parts.Any(p => p.Entry.Signature.Contains("virtual ")) && _graph.HasBody(targets[0])
+                    ? targets.Skip(1).ToList() : new List<CallGraph.Member>();
+                targets.RemoveAll(overriding.Contains);
                 foreach (var target in targets)
                 {
                     if (step.Event is null && step.How is null && _graph.IsSingleton(target)) continue; // "Shop.GetInstance()" only says where Shop comes from
@@ -162,7 +175,8 @@ namespace NexaCoder.Tools.CSharp
                     }
 
                     bool leads = first && !usual && (step.How is not null || step.To.Count > 1 || _graph.StepsOf(target).Count > 0) && node.Calls < MaxCalls && targets.IndexOf(target) <= MaxBehind;
-                    double cost = target.Type == node.Member!.Type ? OwnCost : CallCost;
+                    double cost = _startUp ? Weight(target) : target.Type == node.Member!.Type ? OwnCost : CallCost;
+                    if (_words.Any(w => target.Name.IndexOf(w, StringComparison.OrdinalIgnoreCase) >= 0)) cost /= 2;
                     if (first) _order.Add((target, node.Cost + cost + (usual ? 100 : 0)));
                     _seen.Add(target);
                     if (!leads)
@@ -173,6 +187,13 @@ namespace NexaCoder.Tools.CSharp
 
                     Flush();
                     Add(How(step, target) + Named(target) + States(target) + (step.How is null ? "" : $" ({step.How})"), cost, target, node.Calls + 1);
+                }
+
+                if (overriding.Count > 0)
+                {
+                    Flush();
+                    foreach (var target in overriding.Where(_seen.Add)) _order.Add((target, plainCost + 1));
+                    node.Children.Add(new Node($"{step.To[0]} is overridden in {overriding.Count} classes: {string.Join(", ", overriding.Take(MaxHelpers).Select(o => o.Type))}{(overriding.Count > MaxHelpers ? ", ..." : "")}", plainCost, null));
                 }
             }
 
@@ -188,6 +209,15 @@ namespace NexaCoder.Tools.CSharp
             }
         }
 
+        /// <summary>The cost of a step while a program starts: little for what brings up a large part of it.</summary>
+        double Weight(CallGraph.Member target) => _graph.Reach(target) switch
+        {
+            >= 100 => EventCost,
+            >= 30 => OwnCost,
+            >= 8 => CallCost,
+            _ => CallCost * 2,
+        };
+
         /// <summary>"calls ", or for a class behind an interface whether it is the one that is registered.</summary>
         string How(CallGraph.Step step, CallGraph.Member target)
         {
@@ -202,7 +232,7 @@ namespace NexaCoder.Tools.CSharp
             foreach (var place in places.Take(2)) if (place.In is { } caller && !starts.Contains(caller)) _order.Add((caller, 1.5));
             if (places.Count > 0)
             {
-                yield return "called by " + string.Join(", ", places.Take(MaxCallers).Select(p => $"{p.In?.ToString() ?? "code outside of a member"} ({At(p.File, p.Line)}){(p.How is null ? "" : " " + p.How)}")) +
+                yield return "called by " + string.Join(", ", places.Take(MaxCallers).Select(p => $"{p.In?.ToString() ?? (ProjectScanner.IsGenerated(p.File) ? "the designer" : "code outside of a member")} ({At(p.File, p.Line)}){(p.How is null ? "" : " " + p.How)}")) +
                     (places.Count > MaxCallers ? $" and {places.Count - MaxCallers} more" : "");
             }
 

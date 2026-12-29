@@ -6,6 +6,7 @@ using NexaCoder.Core.Agent;
 using NexaCoder.Core.Config;
 using NexaCoder.Core.Llm;
 using NexaCoder.Core.Tools;
+using NexaCoder.Core.Tools.Routing;
 using NexaCoder.Tools;
 using NexaCoder.Tools.CSharp;
 using Xunit;
@@ -241,6 +242,35 @@ namespace Bakery
         }
 
         [Fact]
+        public async Task Many_classes_that_override_a_method_are_named_on_one_line()
+        {
+            using var repo = new TempRepo();
+            repo.Write("Machine.cs", "class Machine\n{\n    public void Start() { Prepare(); }\n    protected virtual void Prepare() { Lamp.On(); }\n}\nstatic class Lamp { public static void On() { Power.Use(); } }\nstatic class Power { public static void Use() { } }\n");
+            repo.Write("Kinds.cs", string.Concat(Enumerable.Range(0, 20).Select(i => $"class Kind{i} : Machine {{ protected override void Prepare() {{ Power.Use(); }} }}\n")));
+            var note = await NoteAsync(repo.Context(), "Machine.Start 설명해 줘");
+            Assert.Contains("calls Machine.Prepare (Machine.cs:4)\n      calls Lamp.On (Machine.cs:6)", note);
+            Assert.Contains("Machine.Prepare is overridden in 20 classes: Kind0, Kind1, Kind2, Kind3, Kind4, Kind5, ...\n", note);
+            Assert.DoesNotContain("which can be Kind", note);
+        }
+
+        [Fact]
+        public async Task The_branch_the_request_names_comes_first()
+        {
+            using var repo = new TempRepo();
+            var kinds = Enumerable.Range(0, 40).Select(i => "Step" + (char)('A' + i / 26) + (char)('a' + i % 26)).Concat(new[] { "Begin", "Weigh" }).ToList();
+            repo.Write("Line.cs", "class Line\n{\n    public void OnCommand(string kind)\n    {\n" + string.Concat(kinds.Select(k => $"        if (kind == \"{k}\") new {k}Work().Do{k}();\n")) + "    }\n}\n");
+            repo.Write("Work.cs", string.Concat(kinds.Select(k => $"class {k}Work\n{{\n    public void Do{k}() {{ First{k}(); Last{k}(); }}\n    void First{k}() {{ Tools.Use{k}(); }}\n    void Last{k}() {{ Tools.Use{k}(); }}\n}}\n")));
+            repo.Write("Tools.cs", "static class Tools\n{\n" + string.Concat(kinds.Select(k => $"    public static void Use{k}() {{ }}\n")) + "}\n");
+            var config = new NexaConfig();
+            config.Llm.ContextWindow = 4096;
+            var note = await NoteAsync(repo.Context(config: config), "Line.OnCommand에 BEGIN 명령이 오면 어떻게 되는지 설명해 줘");
+            var list = note.Substring(0, note.IndexOf("The code of these places"));
+            Assert.Contains("calls BeginWork.DoBegin", list);
+            Assert.Contains("calls BeginWork.LastBegin", list);
+            Assert.DoesNotContain("WeighWork.LastWeigh", list);
+        }
+
+        [Fact]
         public async Task The_way_to_the_one_instance_of_a_class_is_no_step()
         {
             using var repo = new TempRepo();
@@ -249,6 +279,206 @@ namespace Bakery
             var note = await NoteAsync(repo.Context(), "Shop.Sell 설명해 줘");
             Assert.Contains("calls Stock.Take (Stock.cs:5)", note);
             Assert.DoesNotContain("calls Stock.GetInstance", note);
+        }
+
+        static TempRepo BakeryApp()
+        {
+            var repo = Bakery();
+            repo.Write("src/App/App.csproj", Project("Bakery.App", Compile("Program.cs", "MainForm.cs", "MainForm.Designer.cs", "OrderForm.cs") + "    <ProjectReference Include=\"..\\Server\\Server.csproj\" />\n").Replace("Library", "WinExe"));
+            repo.Write("src/App/Program.cs", "namespace Bakery.App\n{\n    static class Program\n    {\n        static void Main()\n        {\n            Application.Run(new MainForm());\n        }\n    }\n}\n");
+            repo.Write("src/App/MainForm.cs", @"namespace Bakery.App
+{
+    public partial class MainForm : Form
+    {
+        readonly OvenServer _server = new OvenServer();
+        public MainForm()
+        {
+            InitializeComponent();
+        }
+        private void MainForm_Load(object sender, EventArgs e)
+        {
+            _server.Start();
+        }
+        private void ordersButton_Click(object sender, EventArgs e)
+        {
+            new OrderForm().Show();
+        }
+        private void Unused() { }
+    }
+}
+");
+            repo.Write("src/App/MainForm.Designer.cs", @"namespace Bakery.App
+{
+    partial class MainForm
+    {
+        private void InitializeComponent()
+        {
+            this.ordersButton = new System.Windows.Forms.Button();
+            this.ordersButton.Click += new System.EventHandler(this.ordersButton_Click);
+            this.Load += new System.EventHandler(this.MainForm_Load);
+        }
+        private System.Windows.Forms.Button ordersButton;
+    }
+}
+");
+            repo.Write("src/App/OrderForm.cs", "namespace Bakery.App\n{\n    public class OrderForm : Form\n    {\n        protected override void OnLoad(EventArgs e)\n        {\n            base.OnLoad(e);\n            Fill();\n        }\n        void Fill() { }\n    }\n}\n");
+            repo.Write("tools/Clean/Clean.csproj", Project("Clean", Compile("Program.cs")).Replace("Library", "Exe"));
+            repo.Write("tools/Clean/Program.cs", "namespace Clean\n{\n    static class Program\n    {\n        static void Main() { Sweep(); }\n        static void Sweep() { }\n    }\n}\n");
+            repo.Write("tests/Server.Tests/Server.Tests.csproj", Project("Server.Tests", Compile("ServerTests.cs")));
+            repo.Write("tests/Server.Tests/ServerTests.cs", "class ServerTests { void Test() { } }\n");
+            return repo;
+        }
+
+        [Theory]
+        [InlineData("이 코드의 전체 구조를 분석해 줘. 프로그램이 어디서 시작하고 켜질 때 어떤 순서로 초기화되는지 설명해 줘.")]
+        [InlineData("Explain the architecture of this solution and what happens when the program starts.")]
+        public async Task A_question_about_the_whole_gets_the_projects_and_where_the_program_starts(string request)
+        {
+            using var repo = BakeryApp();
+            var note = await NoteAsync(repo.Context(), request);
+            Assert.StartsWith("How this repository is built up", note);
+            Assert.Contains("- App (src/App/App.csproj): program, 33 lines, starts in Program.Main (src/App/Program.cs:5); largest classes: MainForm, OrderForm; uses Server\n", note);
+            Assert.Contains("- Devices (src/Devices/Devices.csproj): library, ", note);
+            Assert.Contains("used by Server", note);
+            Assert.Contains("- 1 test project", note);
+            Assert.True(note.IndexOf("- App (") < note.IndexOf("- Clean (") && note.IndexOf("- Clean (") < note.IndexOf("- Server ("));
+
+            // From the main program on, not from the tool: through the form and the handler that only the designer names.
+            Assert.Contains("- Program.Main (src/App/Program.cs:5)", note);
+            Assert.DoesNotContain("Sweep", note);
+            Assert.Contains("calls MainForm.MainForm_Load (MainForm.cs:10) (runs when it opens)", note);
+            Assert.Contains("calls OvenServer.Start (src/Server/OvenServer.cs:7)", note);
+        }
+
+        [Fact]
+        public async Task Handlers_that_only_the_designer_connects_have_a_caller()
+        {
+            using var repo = BakeryApp();
+            var note = await NoteAsync(repo.Context(), "MainForm.ordersButton_Click 설명해 줘");
+            Assert.Contains("called by the designer (src/App/MainForm.Designer.cs:8) connected to Click", note);
+            Assert.Contains("calls OrderForm.OnLoad (src/App/OrderForm.cs:5) (runs when it opens)", note);
+
+            note = await NoteAsync(repo.Context(), "OvenServer.Start 설명해 줘");
+            Assert.Contains("called by MainForm.MainForm_Load (src/App/MainForm.cs:12)", note);
+            Assert.Contains("which is reached from Program.Main (src/App/Program.cs:7, by opening it)", note);
+        }
+
+        [Fact]
+        public async Task A_wpf_program_starts_in_its_app_xaml()
+        {
+            using var repo = new TempRepo();
+            repo.Write("Shop.csproj", Project("Shop", Compile("App.xaml.cs", "MainWindow.xaml.cs")).Replace("Library", "WinExe"));
+            repo.Write("App.xaml", "<Application x:Class=\"Shop.App\" StartupUri=\"MainWindow.xaml\" />\n");
+            repo.Write("App.xaml.cs", "namespace Shop\n{\n    public partial class App : Application\n    {\n        protected override void OnStartup(StartupEventArgs e) { Settings.Load(); }\n    }\n    static class Settings { public static void Load() { } }\n}\n");
+            repo.Write("MainWindow.xaml", "<Window x:Class=\"Shop.MainWindow\" Loaded=\"Window_Loaded\">\n  <Button Loaded=\"Other\" />\n</Window>\n");
+            repo.Write("MainWindow.xaml.cs", "namespace Shop\n{\n    public partial class MainWindow : Window\n    {\n        void Window_Loaded(object sender, RoutedEventArgs e) { Fill(); }\n        void Fill() { }\n        void Other(object sender, RoutedEventArgs e) { }\n    }\n}\n");
+            var note = await NoteAsync(repo.Context(), "프로젝트 구조와 시작점을 설명해 줘");
+            Assert.Contains("- Shop (Shop.csproj): program, 11 lines, starts in App.OnStartup (App.xaml.cs:5) and MainWindow.Window_Loaded (MainWindow.xaml.cs:5)", note);
+            Assert.Contains("- MainWindow.Window_Loaded (MainWindow.xaml.cs:5)", note);
+        }
+
+        [Fact]
+        public void An_overview_of_many_projects_fits_and_names_the_small_ones()
+        {
+            using var repo = new TempRepo();
+            for (int i = 0; i < 60; i++)
+            {
+                repo.Write($"src/Part{i}/Part{i}.csproj", Project("Part" + i, Compile("C.cs") + (i > 0 ? $"    <ProjectReference Include=\"..\\Part{i - 1}\\Part{i - 1}.csproj\" />\n" : "")));
+                repo.Write($"src/Part{i}/C.cs", $"class OfPart{i}\n{{\n" + new string('\n', i) + "}\n");
+            }
+
+            var context = repo.Context();
+            var all = context.Walker.EnumerateFiles(repo.Root).ToList();
+            var index = new SymbolIndex();
+            var sources = all.Where(f => f.EndsWith(".cs")).ToList();
+            index.Refresh(sources, 1_000_000, CancellationToken.None);
+            var text = new ProgramOverview(repo.Root, all, index, new CallGraph(index, sources, CancellationToken.None), context.Display, CancellationToken.None).Write(800);
+            _output.WriteLine(text);
+            Assert.InRange(TokenEstimator.Estimate(text), 200, 800);
+            Assert.StartsWith("- Part59 (src/Part59/): library, 62 lines", text);
+            Assert.Contains("- Also: ", text);
+            Assert.Contains(" and ", text.Substring(text.IndexOf("- Also: ")));
+        }
+
+        [Theory]
+        [InlineData("이 솔루션 구조 설명해 줘", true, false)]
+        [InlineData("프로그램이 켜질 때 하는 일을 설명해 줘", true, false)]
+        [InlineData("How is the whole project organized?", true, false)]
+        [InlineData("What is the entry point?", true, false)]
+        [InlineData("OvenServer의 성능 문제를 분석해 줘", false, true)]
+        [InlineData("동시성 문제가 될 수 있는 곳을 찾아 줘", false, true)]
+        [InlineData("화면이 왜 멈추는지 설명해 줘", false, true)]
+        [InlineData("Can this deadlock?", false, true)]
+        [InlineData("Explain the race conditions in Hub", false, true)]
+        [InlineData("블락 처리를 설명해 줘", false, false)]
+        [InlineData("주문이 어떻게 저장되는지 설명해 줘", false, false)]
+        [InlineData("Explain how a clock block is drawn", false, false)]
+        public void Questions_about_the_whole_and_about_threads_are_told_apart(string request, bool whole, bool threads)
+        {
+            Assert.Equal(whole, RuleClassifier.AsksAboutWhole(request));
+            Assert.Equal(threads, RuleClassifier.AsksAboutThreads(request));
+        }
+
+        const string Kitchen = @"using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
+class Kitchen
+{
+    readonly object _gate = new object();
+    readonly List<string> _orders = new List<string>();
+    readonly Oven _oven = new Oven();
+    string _last;
+    readonly string _name = ""kitchen"";
+    public void Take(string order)
+    {
+        lock (_gate)
+        {
+            _orders.Add(order);
+            _oven.Heat(order);
+        }
+        _last = order;
+        Task.Run(() => Tell(order));
+        Task.Run(() => { try { Tell(_last); } catch { } });
+    }
+    public void Clear() { _orders.Clear(); }
+    void Tell(string order) { System.Console.WriteLine(_name + order); }
+    public async void Refresh() { await Task.Delay(1); }
+    public string Load() { return LoadAsync().Result; }
+    Task<string> LoadAsync() { return Task.FromResult(string.Join("","", _orders)); }
+    void Spin() { while (true) { Tell(""""); } }
+    void Work() { while (true) { Thread.Sleep(10); } }
+}
+class Oven
+{
+    public void Heat(string order) { Wait(); }
+    void Wait() { Thread.Sleep(3000); }
+}
+class Quiet
+{
+    int _count;
+    public void Add() { _count++; }
+}
+";
+
+        [Fact]
+        public async Task A_question_about_threads_gets_the_locks_and_what_happens_in_them()
+        {
+            using var repo = new TempRepo();
+            repo.Write("Kitchen.cs", Kitchen);
+            var note = await NoteAsync(repo.Context(), "Kitchen의 동시성이나 성능 문제를 찾아서 설명해 줘");
+            Assert.Contains("- Kitchen.Take (Kitchen.cs:13): lock (_gate) around 3 lines; while it is held it calls Oven.Heat; these calls can lead to Thread.Sleep(3000) in Oven.Wait (Kitchen.cs:33)", note);
+            Assert.Contains("Kitchen.Take (Kitchen.cs:19): Task.Run that nobody waits for: the order of several is open, an exception in it is not seen", note);
+            Assert.Contains("Kitchen.Take (Kitchen.cs:20): Task.Run that nobody waits for: the order of several is open\n", note);
+            Assert.Contains("Kitchen.Load (Kitchen.cs:25): LoadAsync().Result blocks until the task is done", note);
+            Assert.Contains("Kitchen.Refresh (Kitchen.cs:24): async void without try: an exception in it ends the program", note);
+            Assert.Contains("Kitchen.Spin (Kitchen.cs:27): endless loop without waiting", note);
+            Assert.DoesNotContain("Kitchen.Work (Kitchen.cs:28): endless", note);
+            Assert.Contains("field Kitchen._last: set without a lock in Take (Kitchen.cs:18), read by another thread in Take (Kitchen.cs:20)", note);
+            Assert.Contains("field Kitchen._orders: set without a lock in Clear (Kitchen.cs:22), set under a lock in Take (Kitchen.cs:15)", note);
+            Assert.DoesNotContain("Kitchen._name", note);
+
+            Assert.DoesNotContain("Locks, threads and waiting", await NoteAsync(repo.Context(), "Kitchen.Take가 하는 일을 설명해 줘"));
+            Assert.DoesNotContain("Locks, threads and waiting", await NoteAsync(repo.Context(), "Quiet의 성능 문제를 설명해 줘"));
         }
 
         [Theory]
