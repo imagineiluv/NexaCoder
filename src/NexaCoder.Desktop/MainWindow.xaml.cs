@@ -360,14 +360,14 @@ namespace NexaCoder.Desktop
                 if (CopiedFiles() is { } copied)
                 {
                     e.Handled = true;
-                    _vm.Attach(copied);
+                    _vm.RunSafely(() => _vm.AttachFilesAsync(copied));
                     return;
                 }
 
                 if (ClipboardPicture.Read() is { } picture)
                 {
                     e.Handled = true;
-                    _vm.AttachPicture(picture);
+                    _vm.RunSafely(() => _vm.AttachPictureAsync(picture));
                     return;
                 }
             }
@@ -606,8 +606,7 @@ namespace NexaCoder.Desktop
         void ShowDropEffect(DragEventArgs e)
         {
             if (DroppedPaths(e) is not { } paths) return;
-            bool open = paths.Length == 1 && (Directory.Exists(paths[0]) || !_vm.HasFolder);
-            e.Effects = (open ? DragDropEffects.Link : DragDropEffects.Copy) & e.AllowedEffects;
+            e.Effects = (_vm.OpensFolder(paths) ? DragDropEffects.Link : DragDropEffects.Copy) & e.AllowedEffects;
             if (e.Effects == DragDropEffects.None) e.Effects = e.AllowedEffects & (DragDropEffects.Copy | DragDropEffects.Link);
             e.Handled = true;
         }
