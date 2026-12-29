@@ -11,7 +11,7 @@ namespace NexaCoder.Screen
     /// <summary>
     /// Reads windows of other programs for NexaCoder: one JSON request per line on stdin, one JSON answer per line on stdout. A program
     /// of its own, because a window that hangs can hang whoever reads it; NexaCoder then stops this program and starts it again.
-    /// It only reads. The end of stdin ends it.
+    /// It reads, and presses or fills in what it is told to ("work"). The end of stdin ends it.
     /// </summary>
     static class Program
     {
@@ -46,6 +46,7 @@ namespace NexaCoder.Screen
                     "windows" => WindowList.Read(),
                     "read" => reader.Read(Handle(asked), (int?)asked["part"], (int?)asked["seconds"] ?? 15),
                     "table" => reader.Table(Handle(asked), (int?)asked["element"] ?? 0, (int?)asked["offset"] ?? 1, (int?)asked["limit"] ?? 30, (int?)asked["seconds"] ?? 15),
+                    "work" => new WindowWorker(reader).Work(Handle(asked), asked["steps"] as JsonArray ?? new JsonArray(), (int?)asked["seconds"] ?? 20),
                     var other => throw new ScreenException($"unknown request '{other}'"),
                 };
                 return new JsonObject { ["jsonrpc"] = "2.0", ["id"] = id, ["result"] = result };

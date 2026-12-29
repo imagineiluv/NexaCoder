@@ -35,7 +35,7 @@ namespace NexaCoder.Screen
         static readonly Regex TypeName = new(@"^[A-Za-z_]\w*(\.[A-Za-z_]\w*)+(\s*[,{+].*)?$", RegexOptions.CultureInvariant | RegexOptions.Singleline);
 
         readonly UIA3Automation _automation = new() { ConnectionTimeout = TimeSpan.FromSeconds(5), TransactionTimeout = TimeSpan.FromSeconds(10) };
-        readonly Dictionary<long, List<AutomationElement>> _numbers = new();
+        readonly Dictionary<long, Numbers> _numbers = new();
         readonly CacheRequest _properties;
         readonly CacheRequest _kinds;
         readonly Stopwatch _clock = new();
@@ -45,12 +45,15 @@ namespace NexaCoder.Screen
 
         public WindowReader()
         {
+            // Else filling in a field takes the keyboard away from the user.
+            if (_automation.NativeAutomation is Interop.UIAutomationClient.IUIAutomation2 settings) settings.AutoSetFocus = 0;
             var known = _automation.PropertyLibrary;
             _properties = new CacheRequest { TreeScope = TreeScope.Element, AutomationElementMode = AutomationElementMode.Full };
             foreach (var property in new[]
             {
                 known.Element.Name, known.Element.ControlType, known.Element.AutomationId, known.Element.IsEnabled, known.Element.IsPassword, known.Element.BoundingRectangle,
                 known.Value.Value, known.Toggle.ToggleState, known.SelectionItem.IsSelected, known.ExpandCollapse.ExpandCollapseState, known.Grid.RowCount, known.Grid.ColumnCount, known.RangeValue.Value,
+                known.Element.RuntimeId,
             }) _properties.Add(property);
             _kinds = new CacheRequest { TreeScope = TreeScope.Element, AutomationElementMode = AutomationElementMode.Full };
             _kinds.Add(known.Element.ControlType);
@@ -64,8 +67,7 @@ namespace NexaCoder.Screen
         {
             Begin(seconds);
             var top = part is int number ? Numbered(handle, number) : Window(handle);
-            if (part is null) _numbers[handle.ToInt64()] = new List<AutomationElement>();
-            var numbers = _numbers[handle.ToInt64()];
+            if (!_numbers.TryGetValue(handle.ToInt64(), out var numbers)) _numbers[handle.ToInt64()] = numbers = new Numbers();
             var answer = new JsonObject();
             var kind = KindOf(top);
             if (part is not null && kind is ControlType.Edit or ControlType.Document or ControlType.Text)
@@ -111,14 +113,36 @@ namespace NexaCoder.Screen
             return _automation.FromHandle(handle) ?? throw new ScreenException("Windows gives no controls for this window.");
         }
 
-        AutomationElement Numbered(IntPtr handle, int number)
+        internal AutomationElement Numbered(IntPtr handle, int number)
         {
             Window(handle);
             if (!_numbers.TryGetValue(handle.ToInt64(), out var numbers)) throw new ScreenException("Read the window first: the numbers come from there.");
-            if (number < 1 || number > numbers.Count) throw new ScreenException($"There is no number {number} in the last reading of this window (1 to {numbers.Count}).");
-            var element = numbers[number - 1];
+            if (number < 1 || number > numbers.Elements.Count) throw new ScreenException($"There is no number {number} in this window (1 to {numbers.Elements.Count}).");
+            var element = numbers.Elements[number - 1];
             if (!element.IsAvailable) throw new ScreenException($"Number {number} is not there any more: the window has changed. Read it again.");
             return element;
+        }
+
+        /// <summary>The controls of a window that were given a number.</summary>
+        sealed class Numbers
+        {
+            public List<AutomationElement> Elements { get; } = new();
+            public Dictionary<string, int> Known { get; } = new();
+        }
+
+        /// <summary>A control keeps its number for as long as it is there: a second reading then shows what changed, and earlier numbers still hold.</summary>
+        int NumberOf(AutomationElement element, Numbers numbers)
+        {
+            var id = string.Join(".", Get(element, _automation.PropertyLibrary.Element.RuntimeId, Array.Empty<int>()));
+            if (id.Length > 0 && numbers.Known.TryGetValue(id, out int known))
+            {
+                numbers.Elements[known - 1] = element;
+                return known;
+            }
+
+            numbers.Elements.Add(element);
+            if (id.Length > 0) numbers.Known[id] = numbers.Elements.Count;
+            return numbers.Elements.Count;
         }
 
         T Get<T>(AutomationElement element, PropertyId property, T otherwise)
@@ -136,7 +160,7 @@ namespace NexaCoder.Screen
         }
 
         /// <summary>A control that went away, or does not do what it says, while the window is read: the rest is still worth reading.</summary>
-        static bool IsGone(Exception ex) =>
+        internal static bool IsGone(Exception ex) =>
             ex is COMException or PropertyNotSupportedException or PropertyNotCachedException or ElementNotAvailableException or PatternNotSupportedException or UnauthorizedAccessException or InvalidCastException or TimeoutException or InvalidOperationException;
 
         AutomationElement[] ChildrenOf(AutomationElement element)
@@ -157,7 +181,7 @@ namespace NexaCoder.Screen
             return _cut = true;
         }
 
-        JsonArray Children(AutomationElement parent, ControlType of, List<AutomationElement> numbers, int depth)
+        JsonArray Children(AutomationElement parent, ControlType of, Numbers numbers, int depth)
         {
             var nodes = new JsonArray();
             if (depth > MaxDepth || Enough()) return nodes;
@@ -179,8 +203,7 @@ namespace NexaCoder.Screen
             {
                 if (IsWorked(kind) || HasRows(kind))
                 {
-                    numbers.Add(element);
-                    node["n"] = numbers.Count;
+                    node["n"] = NumberOf(element, numbers);
                 }
 
                 if (HasRows(kind)) Rows(element, node, kind, numbers, depth);
@@ -194,8 +217,7 @@ namespace NexaCoder.Screen
                     int number = 0;
                     if (node["name"] is not null || node["id"] is not null)
                     {
-                        numbers.Add(element);
-                        number = numbers.Count;
+                        number = NumberOf(element, numbers);
                     }
 
                     var inside = Children(element, kind, numbers, depth + 1);
@@ -207,7 +229,7 @@ namespace NexaCoder.Screen
                     else if (kind is ControlType.Pane or ControlType.Custom or ControlType.Group && node["drawn"] is null && IsLarge(element)) node["drawn"] = true;
                 }
 
-                if (kind == ControlType.Spinner && node["value"] is null && Children(element, kind, new List<AutomationElement>(), depth + 1).OfType<JsonObject>().Select(c => (string?)c["value"]).FirstOrDefault(v => v is not null) is { } spun) node["value"] = spun;
+                if (kind == ControlType.Spinner && node["value"] is null && Children(element, kind, new Numbers(), depth + 1).OfType<JsonObject>().Select(c => (string?)c["value"]).FirstOrDefault(v => v is not null) is { } spun) node["value"] = spun;
                 nodes.Add(node);
             }
 
@@ -277,7 +299,7 @@ namespace NexaCoder.Screen
         }
 
         /// <summary>Of a list the first items, of a tree what is open, of a table how large it is.</summary>
-        void Rows(AutomationElement element, JsonObject node, ControlType kind, List<AutomationElement> numbers, int depth)
+        void Rows(AutomationElement element, JsonObject node, ControlType kind, Numbers numbers, int depth)
         {
             if (kind == ControlType.Tree)
             {
@@ -299,8 +321,7 @@ namespace NexaCoder.Screen
                 if (Enough()) break;
                 _nodes++;
                 var described = Described(item);
-                numbers.Add(item);
-                described["n"] = numbers.Count;
+                described["n"] = NumberOf(item, numbers);
                 if (((string?)described["name"] ?? "").Length == 0 && Texts(item) is { Length: > 0 } inside) described["name"] = inside;
                 shown.Add(described);
             }
@@ -362,6 +383,71 @@ namespace NexaCoder.Screen
             return rows;
         }
 
+        /// <summary>The items of a list or an open combo box, to choose one.</summary>
+        internal List<AutomationElement> ItemsOf(AutomationElement element) => Items(element);
+
+        /// <summary>The name a reading gives this control.</summary>
+        internal string NameOf(AutomationElement element, ControlType kind)
+        {
+            var name = Clean(Get(element, _automation.PropertyLibrary.Element.Name, ""));
+            if (kind is not (ControlType.Button or ControlType.SplitButton or ControlType.ListItem or ControlType.DataItem or ControlType.TreeItem or ControlType.TabItem or ControlType.Custom)) return Cut(name, MaxValue);
+            if (name.Length > 0 && !TypeName.IsMatch(name)) return Cut(name, MaxValue);
+            Begin(5);
+            return Texts(element);
+        }
+
+        /// <summary>An item of a WPF list that is scrolled away, found by its text.</summary>
+        internal AutomationElement? FarItem(AutomationElement element, string text)
+        {
+            if (Get(element, _automation.PropertyLibrary.Element.FrameworkId, "") != "WPF" || element.Patterns.ItemContainer.PatternOrDefault is not { } container) return null;
+            Begin(8);
+            for (AutomationElement? at = null; !Enough();)
+            {
+                at = container.FindItemByProperty(at, null, null);
+                if (at is null) return null;
+                var name = Clean(Get(at, _automation.PropertyLibrary.Element.Name, ""));
+                bool unnamed = name.Length == 0 || TypeName.IsMatch(name);
+                if (!unnamed && !name.Equals(text, StringComparison.OrdinalIgnoreCase)) continue;
+                at.Patterns.VirtualizedItem.PatternOrDefault?.Realize();
+                if (!unnamed || Texts(at).Equals(text, StringComparison.OrdinalIgnoreCase)) return at;
+            }
+
+            return null;
+        }
+
+        /// <summary>Another control of the same window that takes the focus, a button first.</summary>
+        internal AutomationElement? OtherField(AutomationElement field)
+        {
+            var window = field;
+            while (window.Parent is { } parent && KindOf(window) != ControlType.Window) window = parent;
+            var takes = window.FindAllDescendants(f => f.ByControlType(ControlType.Button).Or(f.ByControlType(ControlType.Edit)).Or(f.ByControlType(ControlType.CheckBox)).Or(f.ByControlType(ControlType.ComboBox)).Or(f.ByControlType(ControlType.TabItem)).Or(f.ByControlType(ControlType.ListItem)));
+            return takes.Where(t => !t.Equals(field) && t.Properties.IsKeyboardFocusable.ValueOrDefault && t.Properties.IsEnabled.ValueOrDefault).OrderBy(t => KindOf(t) == ControlType.Button ? 0 : 1).FirstOrDefault();
+        }
+
+        /// <summary>What can be pressed, filled in or chosen and has this name; "Save as..." is found as "save as".</summary>
+        internal List<AutomationElement> ByName(IntPtr handle, string name)
+        {
+            var wanted = Plain(name);
+            Begin(5);
+            var found = new List<AutomationElement>();
+            using (_kinds.Activate()) Look(Window(handle), 0);
+            return found;
+
+            void Look(AutomationElement at, int depth)
+            {
+                foreach (var child in ChildrenOf(at))
+                {
+                    if (depth > MaxDepth || Enough()) return;
+                    _nodes++;
+                    var kind = KindOf(child);
+                    if (IsWorked(kind) && wanted.Length > 0 && Plain(Get(child, _automation.PropertyLibrary.Element.Name, "")) == wanted) found.Add(child);
+                    if (!HasRows(kind) && kind is not (ControlType.Button or ControlType.Text or ControlType.Edit or ControlType.ScrollBar or ControlType.TitleBar)) Look(child, depth + 1);
+                }
+            }
+
+            static string Plain(string text) => Clean(text).Replace("&", "").TrimEnd('.', '\u2026', ' ').ToUpperInvariant();
+        }
+
         JsonObject Described(AutomationElement element)
         {
             using (_properties.Activate())
@@ -379,11 +465,11 @@ namespace NexaCoder.Screen
             }
         }
 
-        ControlType KindOf(AutomationElement element) => Get(element, _automation.PropertyLibrary.Element.ControlType, ControlType.Unknown);
+        internal ControlType KindOf(AutomationElement element) => Get(element, _automation.PropertyLibrary.Element.ControlType, ControlType.Unknown);
 
         bool IsHeaderRow(AutomationElement row) => ChildrenOf(row) is { Length: > 0 } cells && cells.All(c => KindOf(c) is ControlType.Header or ControlType.HeaderItem);
 
-        JsonArray TreeItems(AutomationElement parent, List<AutomationElement> numbers, int depth, ref int left)
+        JsonArray TreeItems(AutomationElement parent, Numbers numbers, int depth, ref int left)
         {
             var nodes = new JsonArray();
             if (depth > MaxDepth) return nodes;
@@ -397,8 +483,7 @@ namespace NexaCoder.Screen
             {
                 if (--left < 0 || Enough()) break;
                 _nodes++;
-                numbers.Add(item);
-                node["n"] = numbers.Count;
+                node["n"] = NumberOf(item, numbers);
                 if (((string?)node["name"] ?? "").Length == 0 && Texts(item) is { Length: > 0 } inside) node["name"] = inside;
                 var state = item.Patterns.ExpandCollapse.PatternOrDefault?.ExpandCollapseState.ValueOrDefault ?? ExpandCollapseState.LeafNode;
                 if (state == ExpandCollapseState.Collapsed) node["closed"] = true;
@@ -568,6 +653,6 @@ namespace NexaCoder.Screen
 
         static string Clean(string? text) => Regex.Replace(text ?? "", @"\s+", " ").Trim();
 
-        static string Cut(string text, int length) => text.Length <= length ? text : text.Substring(0, length) + "...";
+        internal static string Cut(string text, int length) => text.Length <= length ? text : text.Substring(0, length) + "...";
     }
 }

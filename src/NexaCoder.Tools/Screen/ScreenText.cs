@@ -41,6 +41,69 @@ namespace NexaCoder.Tools.Screen
             return kept.ToString() + $"({all.Length - count} more lines. Read one part with \"part\": the number of a group" + (parts.Count > 0 ? ", such as " + string.Join(", ", parts) : "") + ".)";
         }
 
+        /// <summary>
+        /// The lines that are new or say something else than before, and what is gone; all of the window when most of it is different.
+        /// Empty when nothing changed. A control keeps its number, so its line is the same when nothing about it changed.
+        /// </summary>
+        public static string Changes(JsonArray before, JsonArray after, int maxTokens)
+        {
+            var old = new Dictionary<string, int>();
+            foreach (var line in LinesOf(before)) old[line] = old.TryGetValue(line, out int times) ? times + 1 : 1;
+            var now = LinesOf(after);
+            var changed = new List<string>();
+            foreach (var line in now)
+            {
+                if (old.TryGetValue(line, out int times) && times > 0) old[line] = times - 1;
+                else changed.Add(line);
+            }
+
+            var gone = Numbered(before).Where(n => !Numbered(after).ContainsKey(n.Key)).Select(n => n.Value).ToList();
+            if (changed.Count == 0 && gone.Count == 0) return "";
+            if (changed.Count > 6 && changed.Count * 3 > now.Count * 2) return Window(after, maxTokens);
+            var sb = new StringBuilder();
+            int used = 0, shown = 0;
+            foreach (var line in changed)
+            {
+                used += TokenEstimator.Estimate(line);
+                if (used > maxTokens) break;
+                sb.Append(line).Append('\n');
+                shown++;
+            }
+
+            if (shown < changed.Count) sb.Append($"({changed.Count - shown} more lines are different: read the window.)\n");
+            const int most = 8;
+            if (gone.Count > 0) sb.Append("No longer there: " + string.Join(", ", gone.Take(most)) + (gone.Count > most ? $" and {gone.Count - most} more" : ""));
+            return sb.ToString().TrimEnd('\n');
+
+            static List<string> LinesOf(JsonArray nodes)
+            {
+                var lines = new Lines(true, 8);
+                lines.Add(nodes, 0);
+                return lines.ToString().Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0).ToList();
+            }
+
+            static Dictionary<int, string> Numbered(JsonArray nodes)
+            {
+                var found = new Dictionary<int, string>();
+                Add(nodes);
+                return found;
+
+                void Add(JsonArray all)
+                {
+                    foreach (var node in all.OfType<JsonObject>())
+                    {
+                        var name = (string?)node["name"] is { Length: > 0 } said ? $" \"{said}\"" : (string?)node["id"] is { Length: > 0 } id ? " #" + id : "";
+                        if ((int?)node["n"] is int number) found[number] = $"[{number}]{name}";
+                        if (node["in"] is JsonArray inside) Add(inside);
+                    }
+                }
+            }
+        }
+
+        /// <summary>Whether the window has a control of this kind and name.</summary>
+        public static bool Has(JsonArray nodes, string kind, string name) => nodes.OfType<JsonObject>()
+            .Any(n => ((string?)n["kind"] == kind && (string?)n["name"] == name) || (n["in"] is JsonArray inside && Has(inside, kind, name)));
+
         public static string Table(JsonObject table, int maxTokens)
         {
             int total = (int?)table["total"] ?? 0, offset = (int?)table["offset"] ?? 1;

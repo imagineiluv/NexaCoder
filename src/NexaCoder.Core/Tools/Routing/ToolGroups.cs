@@ -44,7 +44,7 @@ namespace NexaCoder.Core.Tools.Routing
             ["wiki_search"] = Knowledge, ["wiki_read"] = Knowledge, ["remember"] = Knowledge,
             ["web_fetch"] = Web, ["web_search"] = Web,
             ["sqlite_query"] = Data, ["sqlite_execute"] = Data,
-            ["screen_windows"] = Screen, ["screen_read"] = Screen, ["screen_table"] = Screen,
+            ["screen_windows"] = Screen, ["screen_read"] = Screen, ["screen_table"] = Screen, ["screen_act"] = Screen,
             ["subagent"] = Delegate,
         };
 

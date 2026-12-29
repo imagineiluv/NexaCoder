@@ -22,12 +22,14 @@ namespace NexaCoder.Tests
     public class ScreenToolsTests
     {
         /// <summary>Two windows, and what the helper says about them.</summary>
-        sealed class FakeScreen : IScreen
+        internal sealed class FakeScreen : IScreen
         {
             public string EqpPath { get; set; } = @"C:\Other\EqpControl.exe";
+            public string Program { get; set; } = "EqpControl.exe";
             public string Nodes { get; set; } = "[]";
             public string Extra { get; set; } = "";
             public string Rows { get; set; } = "{\"total\":0}";
+            public string Work { get; set; } = "{\"done\":[]}";
             public List<string> Asked { get; } = new();
 
             public Task<JsonNode> AskAsync(string method, JsonObject parameters, CancellationToken cancellationToken)
@@ -35,9 +37,10 @@ namespace NexaCoder.Tests
                 Asked.Add(method + " " + parameters.ToJsonString());
                 return Task.FromResult(JsonNode.Parse(method switch
                 {
-                    "windows" => "[{\"handle\":11,\"title\":\"Equipment\",\"program\":\"EqpControl.exe\",\"path\":" + System.Text.Json.JsonSerializer.Serialize(EqpPath) + ",\"front\":true}," +
+                    "windows" => "[{\"handle\":11,\"title\":\"Equipment\",\"program\":\"" + Program + "\",\"path\":" + System.Text.Json.JsonSerializer.Serialize(EqpPath) + ",\"front\":true}," +
                                  "{\"handle\":22,\"title\":\"Inbox - Mail\",\"program\":\"mail.exe\",\"path\":\"C:\\\\Mail\\\\mail.exe\",\"minimized\":true}]",
                     "read" => "{\"nodes\":" + Nodes + Extra + "}",
+                    "work" => Work,
                     _ => Rows,
                 })!);
             }
@@ -45,16 +48,16 @@ namespace NexaCoder.Tests
             public void Dispose() { }
         }
 
-        static NexaConfig On()
+        internal static NexaConfig On()
         {
             var config = new NexaConfig();
             config.Computer.Enabled = true;
             return config;
         }
 
-        static ITool Tool(ScreenTools tools, string name) => tools.Tools.Single(t => t.Name == name);
+        internal static ITool Tool(ScreenTools tools, string name) => tools.Tools.Single(t => t.Name == name);
 
-        const string Main = "[{\"kind\":\"tab\",\"in\":[{\"kind\":\"tabitem\",\"name\":\"Main\",\"selected\":true,\"n\":1},{\"kind\":\"tabitem\",\"name\":\"Alarm\",\"n\":2}," +
+        internal const string Main = "[{\"kind\":\"tab\",\"in\":[{\"kind\":\"tabitem\",\"name\":\"Main\",\"selected\":true,\"n\":1},{\"kind\":\"tabitem\",\"name\":\"Alarm\",\"n\":2}," +
             "{\"kind\":\"pane\",\"name\":\"Main\",\"n\":3,\"in\":[{\"kind\":\"text\",\"name\":\"Temp 1:\"},{\"kind\":\"edit\",\"name\":\"Temp 1\",\"id\":\"txtTemp1\",\"value\":\"301\",\"n\":4}," +
             "{\"kind\":\"text\",\"name\":\"IDLE\",\"id\":\"lblState\"},{\"kind\":\"button\",\"name\":\"Start\",\"id\":\"btnStart\",\"off\":true,\"n\":5},{\"kind\":\"checkbox\",\"name\":\"Auto\",\"checked\":\"on\",\"n\":6}," +
             "{\"kind\":\"pane\",\"id\":\"pnlChamber\",\"drawn\":true},{\"kind\":\"edit\",\"id\":\"txtPin\",\"secret\":true,\"n\":7}," +
@@ -138,8 +141,8 @@ namespace NexaCoder.Tests
             Assert.StartsWith("Computer off", ScreenTools.StateText(config));
 
             config.Computer.Enabled = true;
-            Assert.Equal(new[] { "screen_windows", "screen_read", "screen_table" }, tools.Tools.Select(t => t.Name));
-            Assert.All(tools.Tools, t => Assert.True(t.IsReadOnly));
+            Assert.Equal(new[] { "screen_windows", "screen_read", "screen_table", "screen_act" }, tools.Tools.Select(t => t.Name));
+            Assert.Equal(new[] { "screen_act" }, tools.Tools.Where(t => !t.IsReadOnly).Select(t => t.Name));
             Assert.All(tools.Tools, t => Assert.True(ScreenTools.IsOne(t.Name)));
             Assert.All(tools.Tools, t => Assert.Equal(ToolGroups.Screen, ToolGroups.Of(t)));
             Assert.StartsWith("Computer on", ScreenTools.StateText(config));
@@ -149,6 +152,7 @@ namespace NexaCoder.Tests
             var router = new ToolRouter(registry, new RouterOptions());
             var state = new RouteState("ask", new[] { ToolGroups.Core }, false);
             Assert.Equal(3, router.Offered(state, AgentMode.Plan).Count);
+            Assert.Equal(4, router.Offered(state, AgentMode.Build).Count);
         }
 
         [Fact]
@@ -370,7 +374,7 @@ namespace NexaCoder.Tests
         }
 
         /// <summary>A window on a thread of its own, off the screen and without taking the focus.</summary>
-        sealed class TestWindow : IDisposable
+        internal sealed class TestWindow : IDisposable
         {
             readonly Thread _thread;
             readonly Action _close;

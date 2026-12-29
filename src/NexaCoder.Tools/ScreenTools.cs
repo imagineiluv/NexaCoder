@@ -16,7 +16,7 @@ using NexaCoder.Tools.Screen;
 namespace NexaCoder.Tools
 {
     /// <summary>
-    /// Offers the tools that read the windows of other programs as text (UI Automation) while computer.enabled is on: a model
+    /// Offers the tools that read the windows of other programs as text and work in them (UI Automation) while computer.enabled is on: a model
     /// that sees no pictures can use them too. It is read on every request, so /computer takes effect at the next step.
     /// </summary>
     public sealed class ScreenTools : IToolProvider, IDisposable
@@ -30,19 +30,20 @@ namespace NexaCoder.Tools
             _config = config;
             _screen = screen ?? new ScreenProcess(() => config.Computer.TimeoutSeconds);
             var windows = new OpenWindows(_screen);
-            _tools = new ITool[] { new ScreenWindowsTool(windows), new ScreenReadTool(windows), new ScreenTableTool(windows) };
+            _tools = new ITool[] { new ScreenWindowsTool(windows), new ScreenReadTool(windows), new ScreenTableTool(windows), new ScreenActTool(windows) };
         }
 
         public IReadOnlyList<ITool> Tools => _config.Computer.Enabled ? _tools : Array.Empty<ITool>();
 
         /// <summary>The names of these tools, for a session that goes on after a break.</summary>
-        public static bool IsOne(string? tool) => tool is "screen_windows" or "screen_read" or "screen_table";
+        public static bool IsOne(string? tool) => tool is "screen_windows" or "screen_read" or "screen_table" or ScreenActTool.ToolName;
 
         /// <summary>What /computer says after it changed or not.</summary>
         public static string StateText(NexaConfig config) => config.Computer.Enabled
-            ? "Computer on: the agent can list the open windows and read them as text (screen_windows, screen_read, screen_table); it presses and types nothing. " +
-              "Each program asks first (\"Always\" keeps the answer); password fields are never read, and after another program's window commands ask again."
-            : "Computer off: the agent cannot read other windows.";
+            ? "Computer on: the agent can read the open windows as text and press and fill in their controls, without your mouse. " +
+              "Each program asks first, once for reading and once for working in it; buttons such as Start, Stop or Delete ask every time. " +
+              "Password fields are never read or filled in. Working in the window yourself, or cancelling the request, stops it."
+            : "Computer off: the agent cannot see or use other windows.";
 
         public void Dispose() => _screen.Dispose();
     }
@@ -58,6 +59,7 @@ namespace NexaCoder.Tools
 
         readonly IScreen _screen;
         readonly List<long> _numbers = new();
+        readonly Dictionary<long, JsonArray> _last = new(); // what each window had in it when it was read last
 
         public OpenWindows(IScreen screen) => _screen = screen;
 
@@ -126,6 +128,21 @@ namespace NexaCoder.Tools
 
         public Task<JsonNode> AskAsync(string method, JsonObject parameters, CancellationToken cancellationToken) => _screen.AskAsync(method, parameters, cancellationToken);
 
+        public JsonArray? LastOf(OpenWindow window)
+        {
+            lock (_last) return _last.TryGetValue(window.Handle, out var nodes) ? nodes : null;
+        }
+
+        public void Remember(OpenWindow window, JsonArray nodes)
+        {
+            lock (_last) _last[window.Handle] = nodes;
+        }
+
+        public void Forget(OpenWindow window)
+        {
+            lock (_last) _last.Remove(window.Handle);
+        }
+
         /// <summary>
         /// The text for the model. A program in the opened folders is what the user works on; any other can show what a stranger wrote,
         /// such as a mail or a web page.
@@ -149,7 +166,7 @@ namespace NexaCoder.Tools
             $"{window.Number}. {window.Program} \"{Cut(window.Title)}\"" + (window.Front ? " (in front)" : "") + (window.Minimized ? " (minimized)" : "") +
             (window.Hung ? " (does not respond)" : "") + (window.Admin ? " (runs as administrator: Windows keeps its controls from NexaCoder)" : "");
 
-        static string Cut(string title) => title.Length <= MaxTitle ? title : title.Substring(0, MaxTitle) + "...";
+        public static string Cut(string title) => title.Length <= MaxTitle ? title : title.Substring(0, MaxTitle) + "...";
 
         /// <summary>How long one reading may be, for the model's context window.</summary>
         public static int Room(ToolContext context) => Math.Min(4000, Math.Max(700, context.Config.Llm.ContextWindow / 6));
@@ -199,7 +216,7 @@ namespace NexaCoder.Tools
 
         public string Description =>
             "Read an open window as text: its fields with their values, buttons, tabs, lists and tables, each with a number in []. " +
-            "The word after # is the control's name in the program's code. It only reads, nothing is pressed or changed.";
+            "The word after # is the control's name in the program's code. It changes nothing; screen_act works with the numbers.";
 
         public bool IsReadOnly => true;
 
@@ -219,6 +236,7 @@ namespace NexaCoder.Tools
                 if (args.GetInt("part") is int part) asked["part"] = part;
                 var found = await _windows.AskAsync("read", asked, cancellationToken) as JsonObject ?? new JsonObject();
                 if ((bool?)found["secret"] == true) return ToolResult.Error("That is a password field: its content is never read.");
+                if (asked["part"] is null && found["nodes"] is JsonArray all) _windows.Remember(window, all);
                 var room = OpenWindows.Room(context);
                 var text = (string?)found["text"] ?? ScreenText.Window(found["nodes"] as JsonArray ?? new JsonArray(), room);
                 if (text.Length > room * 4) text = text.Substring(0, room * 4) + $"\n({text.Length - room * 4:N0} more characters)";

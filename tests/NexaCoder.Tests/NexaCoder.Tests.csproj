@@ -121,6 +121,7 @@
     <Compile Include="SearchScopeTests.cs" />
     <Compile Include="SemanticEditCheckTests.cs" />
     <Compile Include="SemanticTests.cs" />
+    <Compile Include="ScreenActTests.cs" />
     <Compile Include="ScreenToolsTests.cs" />
     <Compile Include="SessionTests.cs" />
     <Compile Include="SimulatorServersTests.cs" />

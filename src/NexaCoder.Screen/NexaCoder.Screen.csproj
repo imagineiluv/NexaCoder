@@ -50,6 +50,7 @@
     <Compile Include="Program.cs" />
     <Compile Include="WindowList.cs" />
     <Compile Include="WindowReader.cs" />
+    <Compile Include="WindowWorker.cs" />
   </ItemGroup>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
 </Project>

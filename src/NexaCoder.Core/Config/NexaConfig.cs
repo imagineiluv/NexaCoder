@@ -820,7 +820,7 @@ namespace NexaCoder.Core.Config
     /// </summary>
     public sealed class ComputerOptions
     {
-        /// <summary>Offer screen_windows, screen_read and screen_table. /computer changes it for this run.</summary>
+        /// <summary>Offer screen_windows, screen_read, screen_table and screen_act. /computer changes it for this run.</summary>
         public bool Enabled { get; set; }
 
         /// <summary>How long one window may take to be read; what was found by then is given.</summary>

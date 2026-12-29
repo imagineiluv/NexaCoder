@@ -69,7 +69,7 @@ namespace NexaCoder.Desktop.Controls
             "test" => Checklist,
             "todo_write" => Commands,
             "web_fetch" or "web_search" => Web,
-            "screen_windows" or "screen_read" or "screen_table" => Screen,
+            "screen_windows" or "screen_read" or "screen_table" or "screen_act" => Screen,
             "wiki_read" or "wiki_search" => Library,
             "remember" => Pin,
             _ => Plug,
