@@ -677,7 +677,7 @@ namespace NexaCoder.Cli
                 sb.Append("  ").Append(action.PadRight(20)).Append(Name(value)).Append(changed).Append('\n');
             }
 
-            sb.Append("Always: reading .env and key files asks, editing .git is denied, and a command that chains or redirects (&&, |, >) is asked about even when commands are allowed.\n");
+            sb.Append("Always: reading .env and key files asks, and so do the folders outside this one where programs keep sign-ins (.ssh, AppData, ...); editing .git is denied, and a command that chains or redirects (&&, |, >) is asked about even when commands are allowed.\n");
             if (engine.CustomRules.Count > 0)
             {
                 sb.Append("Rules from nexacoder.json (applied after the defaults; the last match wins):\n");

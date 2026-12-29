@@ -35,7 +35,7 @@ namespace NexaCoder.Tests
             var file = other.Write("orders.txt", "one\n");
 
             // Nobody can be asked: what needs a question is refused.
-            var context = repo.Context(autoApprove: false);
+            var context = repo.Context(autoApprove: false, config: new NexaConfig { DefaultPermissions = { ["external_read"] = PermissionEffect.Ask } });
             Assert.NotNull(await context.AuthorizeAsync("read", file, "Read", null, CancellationToken.None));
             context.HandOver(file);
             Assert.Null(await context.AuthorizeAsync("read", file, "Read", null, CancellationToken.None));

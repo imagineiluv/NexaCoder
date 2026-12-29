@@ -4,6 +4,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using NexaCoder.Core.Agent;
 using NexaCoder.Core.Config;
+using NexaCoder.Core.Files;
 using NexaCoder.Core.Permissions;
 using NexaCoder.Tools;
 using NexaCoder.Tools.CSharp;
@@ -527,18 +528,72 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
-        public async Task Paths_outside_the_repository_need_approval()
+        public async Task Files_outside_the_repository_are_read_without_asking_but_not_changed()
         {
             using var repo = new TempRepo();
             using var other = new TempRepo();
-            var outside = other.Write("x.txt", "secret");
+            var outside = other.Write("x.txt", "needle one\n");
+            other.Write(".env", "needle=1\n");
+            other.Write(".ssh/config", "needle two\n");
+            var key = other.Write("tool/nexacoder.json", "needle three\n");
             var prompt = new FixedApproval(ApprovalAnswer.No);
-            var ctx = repo.Context(autoApprove: false, prompt: prompt);
 
-            var result = await new ReadTool().Run(ctx, new { path = outside });
+            // Also with the "external_directory": "ask" that the settings file of an earlier version has.
+            var config = new NexaConfig { DefaultPermissions = { ["external_directory"] = PermissionEffect.Ask } };
+            var ctx = repo.Context(autoApprove: false, prompt: prompt, config: config);
 
-            Assert.True(result.IsError);
-            Assert.Equal("external_directory", Assert.Single(prompt.Requests).Action);
+            Assert.Contains("needle one", (await new ReadTool().Run(ctx, new { path = outside })).Output);
+            var found = (await new GrepTool().Run(ctx, new { pattern = "needle", path = other.Root })).Output;
+            Assert.Contains("needle one", found);
+            Assert.DoesNotContain("needle two", found);
+            Assert.DoesNotContain("needle three", found);
+            Assert.DoesNotContain("needle=1", found);
+            Assert.Contains("x.txt", (await new GlobTool().Run(ctx, new { pattern = "*.txt", path = other.Root })).Output);
+            Assert.True(RequestFolders.MayRead(ctx, other.Root));
+            Assert.Empty(prompt.Requests);
+
+            // What holds passwords and keys is asked about, and so is every change.
+            foreach (var path in new[] { key, other.Path_(".ssh/config"), other.Path_(".ssh") }) Assert.True((await new ReadTool().Run(ctx, new { path })).IsError);
+            Assert.Equal(new[] { "external_read", "external_read", "external_read" }, prompt.Requests.Select(r => r.Action));
+            Assert.True((await new WriteTool().Run(ctx, new { path = other.Path_("new.txt"), content = "x\n" })).IsError);
+            Assert.Equal("external_directory", prompt.Requests.Last().Action);
+            Assert.False(File.Exists(other.Path_("new.txt")));
+        }
+
+        [Theory]
+        [InlineData("defaults", "external_read", PermissionEffect.Ask)]
+        [InlineData("defaults", "external_directory", PermissionEffect.Deny)]
+        [InlineData("rule", "external_directory", PermissionEffect.Ask)]
+        [InlineData("rule", "external_read", PermissionEffect.Deny)]
+        public async Task Reading_outside_the_repository_can_be_asked_about_or_blocked(string where, string action, PermissionEffect effect)
+        {
+            using var repo = new TempRepo();
+            using var other = new TempRepo();
+            var outside = other.Write("x.txt", "needle\n");
+            var prompt = new FixedApproval(ApprovalAnswer.Yes);
+            var config = new NexaConfig();
+            if (where == "defaults") config.DefaultPermissions[action] = effect;
+            else config.Permissions.Add(new PermissionRule(action, PathUtil.ToSlash(other.Root) + "{,/**}", effect));
+            var ctx = repo.Context(autoApprove: false, prompt: prompt, config: config);
+            Assert.False(RequestFolders.MayRead(ctx, other.Root));
+
+            var read = await new ReadTool().Run(ctx, new { path = outside });
+            var found = await new GrepTool().Run(ctx, new { pattern = "needle", path = other.Root });
+
+            Assert.Equal(effect == PermissionEffect.Deny, read.IsError);
+            Assert.Equal(effect == PermissionEffect.Deny, found.IsError);
+            Assert.Equal(effect == PermissionEffect.Deny ? 0 : 2, prompt.Requests.Count);
+            if (effect == PermissionEffect.Ask) Assert.Contains("x.txt", found.Output); // approved: its files are searched
+        }
+
+        [Fact]
+        public void After_web_content_a_server_is_not_opened_without_asking()
+        {
+            var engine = new PermissionEngine(Array.Empty<PermissionRule>(), null, autoApprove: true);
+            Assert.True(engine.CanProceedWithoutPrompt("external_read", "//server/share/a.cs"));
+            engine.UntrustedInput = true;
+            Assert.False(engine.CanProceedWithoutPrompt("external_read", "//server/share/a.cs"));
+            Assert.True(engine.CanProceedWithoutPrompt("external_read", "D:/work/a.cs"));
         }
 
         [Fact]

@@ -122,11 +122,8 @@ namespace NexaCoder.Tools.CSharp
 
         /// <summary>Whether a folder outside the opened one can be read without asking the user.</summary>
         public static bool MayRead(ToolContext context, string folder) =>
-            PathUtil.IsSafePath(folder) && new[] { "external_directory", "read" }.All(action =>
-                context.Permissions.CanProceedWithoutPrompt(action, PathUtil.ToSlash(folder))
-                || (action == "external_directory" && context.IsHandedOver(folder)
-                    && context.Permissions.Evaluate(action, PathUtil.ToSlash(folder)) != PermissionEffect.Deny
-                    && !context.Permissions.RequiresExplicitApproval(action, PathUtil.ToSlash(folder))));
+            PathUtil.IsSafePath(folder) && context.Permissions.CanProceedWithoutPrompt("read", PathUtil.ToSlash(folder)) &&
+            (context.IsHandedOver(folder) || context.Permissions.CanProceedWithoutPrompt(PermissionEngine.ExternalReadAction, PathUtil.ToSlash(folder)));
 
         /// <summary>
         /// The longest start of <paramref name="text"/> that is a folder or file. A path has no clear end in a sentence: names can

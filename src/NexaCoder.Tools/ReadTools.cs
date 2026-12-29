@@ -404,6 +404,7 @@ namespace NexaCoder.Tools
             var results = new ConcurrentBag<(string File, int Line, string Text)>();
             int total = 0;
             int skippedByPermission = 0, skippedBySize = 0, unreadable = 0;
+            bool leavePrivate = !context.IsInsideRoot(target) && !context.IsHandedOver(target) && !context.Permissions.IsPrivate(PathUtil.ToSlash(target));
             Parallel.ForEach(files, new ParallelOptions { CancellationToken = cancellationToken }, (file, state) =>
             {
                 if (Volatile.Read(ref total) > max * 20)
@@ -415,7 +416,8 @@ namespace NexaCoder.Tools
                 // Files the user must approve for reading (.env, keys) are not searched silently.
                 bool inside = PathUtil.IsBelow(context.Root, file);
                 if ((inside || !file.Equals(target, PathUtil.Comparison)) &&
-                    context.Permissions.Evaluate("read", inside ? PathUtil.Below(context.Root, file) : PathUtil.ToSlash(file)) != PermissionEffect.Allow)
+                    (context.Permissions.Evaluate("read", inside ? PathUtil.Below(context.Root, file) : PathUtil.ToSlash(file)) != PermissionEffect.Allow ||
+                     (leavePrivate && context.Permissions.IsPrivate(PathUtil.ToSlash(file)))))
                 {
                     Interlocked.Increment(ref skippedByPermission);
                     return;
