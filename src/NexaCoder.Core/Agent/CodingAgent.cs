@@ -520,6 +520,12 @@ namespace NexaCoder.Core.Agent
             // and then the model reads the same places again until it stops without an answer.
             bool mayAnswerFromNote = followed is { HasCode: true } && !made && !RuleClassifier.TellsToChange(input);
             bool noRoomSaid = false;
+
+            // The same happens later: a few files at once are more than such a window holds, each round pushes the one before out,
+            // and nothing that was found stays. So the model writes down what it knows, and answers after a few rounds.
+            bool mayEndReading = !made && !RuleClassifier.TellsToChange(input);
+            bool mustAnswer = false, lossSaid = false;
+            _lostReads = 0;
             bool thinkLess = false;
             string? lastThoughts = null;
             bool rawLogged = false;
@@ -555,7 +561,23 @@ namespace NexaCoder.Core.Agent
                 if (cancellationToken.IsCancellationRequested) return new AgentRunResult("", step - 1, AgentStopReason.Cancelled);
                 observer.OnStepStart(step);
 
-                bool fromNote = mayAnswerFromNote && !toolAttempted && !HasRoomToRead();
+                if (mayEndReading && !mustAnswer && !answerOnlyRecovery && toolAttempted && _lostReads > 0 && !Changed() && ContextPruner.IsTight(RoomForHistory()))
+                {
+                    if (_lostReads >= MaxLostReads)
+                    {
+                        mustAnswer = noRoomSaid = true;
+                        Stats.Count(AgentStats.AnswerReadEnough);
+                        observer.OnNotice("The context window (llm.contextWindow) is too small to read on: what was read falls out again. Asking the model to answer with what it found.");
+                        Append(ChatMessage.User("[note] " + ReadEnough + HowLong(Config.Llm.MaxOutputTokens), MessageKind.Note));
+                    }
+                    else if (!lossSaid)
+                    {
+                        lossSaid = true;
+                        Append(ChatMessage.User("[note] " + KeepFindings, MessageKind.Note));
+                    }
+                }
+
+                bool fromNote = mustAnswer || (mayAnswerFromNote && !toolAttempted && !HasRoomToRead());
                 if (fromNote && !noRoomSaid)
                 {
                     noRoomSaid = true;
@@ -590,7 +612,7 @@ namespace NexaCoder.Core.Agent
                     response = await CompleteWithRetryAsync(system, tools, fixedTokens, maxTokens, observer, cancellationToken, required, less, onlyTool);
                     Requote(response);
                     MarkCutOff(response, maxTokens);
-                    if (answerOnlyRecovery && response.ToolCalls.Count > 0)
+                    if ((answerOnlyRecovery || mustAnswer) && response.ToolCalls.Count > 0)
                     {
                         // Some models still emit a tool call despite an empty schema.
                         // Never execute or replay it; the previous tool result is the evidence.
@@ -647,6 +669,7 @@ namespace NexaCoder.Core.Agent
                     {
                         overflows++;
                         Stats.Count(AgentStats.ContextPruned);
+                        _lostReads++;
                         KeepShown();
                         step--;
                         continue;
@@ -1506,6 +1529,20 @@ namespace NexaCoder.Core.Agent
             "The context window has no room to read files besides the code and facts above. Answer the request now, in full, from them, with the names, files and lines they give. " +
             "Where they are not enough, say so and name the method to ask about next.";
 
+        /// <summary>So often tool output may be lost in a tight window before a question is answered with what is there.</summary>
+        const int MaxLostReads = 3;
+
+        /// <summary>How often tool output was taken out of this request's conversation.</summary>
+        int _lostReads;
+
+        const string KeepFindings =
+            "The context window is small: what you read before is gone already, and what you read now goes with the next results. So first write in two or three lines what you found so far, " +
+            "with the names, files and lines; these lines stay. Then read only what is still missing, one method at a time (offset and limit), not whole files.";
+
+        const string ReadEnough =
+            "What you read falls out of the context window again and again, so you cannot read more. Answer the request now, in full, from the code, the facts and the summary above, with the names, files and lines they give. " +
+            "Say what you could not confirm, and name the method to ask about next.";
+
         /// <summary>How long to wait for a server without memory: until the requests of others are done.</summary>
         internal TimeSpan[] MemoryWaits { get; set; } = { TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(20), TimeSpan.FromSeconds(60) };
 
@@ -1533,9 +1570,14 @@ namespace NexaCoder.Core.Agent
         bool HasRoomToRead()
         {
             const int OneRead = 2000;
+            return RoomForHistory() - TokenEstimator.Estimate(Session.History) * ContextPruner.Scale(Session) >= OneRead;
+        }
+
+        /// <summary>The tokens the conversation may take beside the system prompt and the tools.</summary>
+        int RoomForHistory()
+        {
             var tools = OfferedTools();
-            int fixedTokens = TokenEstimator.Estimate(_prompt.Build(Session.Mode, tools)) + (Config.Llm.IsTextToolMode ? 0 : TokenEstimator.Estimate(tools));
-            return ContextPruner.Budget(Config, fixedTokens) - TokenEstimator.Estimate(Session.History) * ContextPruner.Scale(Session) >= OneRead;
+            return ContextPruner.Budget(Config, TokenEstimator.Estimate(_prompt.Build(Session.Mode, tools)) + (Config.Llm.IsTextToolMode ? 0 : TokenEstimator.Estimate(tools)));
         }
 
         /// <summary>The last paragraphs of a text, about 800 characters.</summary>
@@ -1672,6 +1714,7 @@ namespace NexaCoder.Core.Agent
             if (pruned.Freed > 0)
             {
                 Stats.Count(AgentStats.ContextPruned);
+                _lostReads++;
                 KeepShown();
             }
 

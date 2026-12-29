@@ -148,6 +148,9 @@ namespace NexaCoder.Core.Tools
         /// <summary>A question was answered from the code that went with it, as the context window had no room to read more.</summary>
         public const string AnswerFromNote = "answer.fromNote";
 
+        /// <summary>A question was answered after a small context window had lost what was read again and again.</summary>
+        public const string AnswerReadEnough = "answer.readEnough";
+
         /// <summary>The two projects a request compares went with it, compared by NexaCoder.</summary>
         public const string RequestCompared = "request.compared";
 

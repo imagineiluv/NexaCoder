@@ -145,6 +145,9 @@ namespace NexaCoder.Core.Agent
             return new PruneResult(freed, used, limit);
         }
 
+        /// <summary>A window in which a few files read at once push out all that was read before.</summary>
+        internal static bool IsTight(int budget) => budget < FollowedTokens;
+
         /// <summary>The share of the budget from which on old tool output goes, and the share that may stay then.</summary>
         internal static (double Threshold, double Keep) Shares(NexaConfig config, int budget)
         {

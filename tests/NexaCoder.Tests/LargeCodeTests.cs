@@ -439,6 +439,45 @@ namespace Bakery
             Assert.DoesNotContain(agent.Session.History, m => m.Content?.Contains("has no room to read files") == true);
         }
 
+        /// <summary>Four questions about a large program got no answer in 25 minutes: the model read on, and each round pushed out the one before.</summary>
+        [Theory]
+        [InlineData(8192, "Oven의 흐름을 분석해 줘", true)]
+        [InlineData(65536, "Oven의 흐름을 분석해 줘", false)]
+        [InlineData(8192, "Oven의 버그를 고쳐 줘", false)]
+        public async Task Reading_ends_with_an_answer_when_a_small_window_holds_no_more(int window, string request, bool ends)
+        {
+            using var repo = new TempRepo();
+            for (int i = 0; i < 12; i++) repo.Write($"Part{i}.cs", $"class Part{i}\n{{\n" + string.Concat(Enumerable.Range(0, 150).Select(n => $"    public int Value{n}() => {n} + Other{i}.Value{n}();\n")) + "}\n");
+            var config = new NexaConfig();
+            config.Llm.ContextWindow = window;
+            config.Llm.MaxOutputTokens = 1024;
+            var context = repo.Context(config: config);
+            var llm = new ScriptedLlm();
+            int reads = 0;
+            for (; reads < 12; reads++) llm.ThenCall("read", new { path = $"Part{reads}.cs" });
+            llm.ThenAnswer("Oven begins in Part3.cs.").ThenAnswer("Oven begins in Part3.cs.").ThenAnswer("Oven begins in Part3.cs.");
+            var agent = new CodingAgent(llm, StandardTools.Create(), context, new SystemPromptBuilder(repo.Root, config, ""));
+            var notices = new Notices();
+
+            await agent.RunAsync(request, notices, CancellationToken.None);
+
+            bool Said(ChatRequest sent, string text) => sent.Messages.Any(m => m.Content?.Contains(text) == true);
+            Assert.Equal(ends ? 1 : 0, context.Stats[AgentStats.AnswerReadEnough]);
+            Assert.Equal(ends, notices.All.Any(n => n.Contains("too small to read on")));
+            if (!ends)
+            {
+                Assert.DoesNotContain(llm.Requests, r => Said(r, "you cannot read more"));
+                return;
+            }
+
+            // Two rounds after the first loss, with a word to write down what was found; then no more tools.
+            int first = llm.Requests.FindIndex(r => Said(r, "these lines stay"));
+            int last = llm.Requests.FindIndex(r => Said(r, "you cannot read more"));
+            Assert.InRange(first, 1, last - 1);
+            Assert.InRange(llm.Requests.Count(r => r.Tools.Count > 0), 4, reads - 1); // the others are summaries
+            Assert.All(llm.Requests.Skip(last), r => Assert.Empty(r.Tools));
+        }
+
         sealed class Notices : NullAgentObserver
         {
             public List<string> All { get; } = new();
