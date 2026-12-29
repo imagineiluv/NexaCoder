@@ -81,6 +81,7 @@ namespace NexaCoder.Desktop.ViewModels
 
         bool? _autoApproveOverride;
         bool? _webOverride;
+        bool? _computerOverride;
         string? _wikiShownFor;
 
         // The server's last token count no longer matches the conversation (after /compact or an /undo that rewound it):
@@ -778,6 +779,7 @@ namespace NexaCoder.Desktop.ViewModels
             bool sameFolder = _root is not null && string.Equals(_root, root, StringComparison.OrdinalIgnoreCase);
             bool? autoApprove = sameFolder ? _autoApproveOverride : null;
             bool? web = sameFolder ? _webOverride : null;
+            bool? computer = sameFolder ? _computerOverride : null;
             CloseFolder();
             Feed.Clear();
             _root = root;
@@ -814,6 +816,8 @@ namespace NexaCoder.Desktop.ViewModels
             _autoApproveOverride = autoApprove;
             _webOverride = web;
             if (web is bool webOn) _config.Web.Enabled = webOn;
+            _computerOverride = computer;
+            if (computer is bool computerOn) _config.Computer.Enabled = computerOn;
             if (autoApprove is bool auto) _config.AutoApprove = auto;
             if (_config.AutoApprove)
             {
@@ -1630,6 +1634,9 @@ namespace NexaCoder.Desktop.ViewModels
                 case "/web":
                     SetWeb(argument);
                     break;
+                case "/computer":
+                    SetComputer(argument);
+                    break;
                 case "/auto":
                     SetAutoApprove(argument);
                     break;
@@ -1885,6 +1892,24 @@ namespace NexaCoder.Desktop.ViewModels
             Feed.AddNotice(WebEnabled
                 ? $"Web on: {WebText}. Each page asks first (web.allowDomains and \"Always\" skip that); after web content is read, commands ask again."
                 : "Web off: the agent has no web tools.");
+        }
+
+        void SetComputer(string argument)
+        {
+            if (_config is null)
+            {
+                Ready();
+                return;
+            }
+
+            _config.Computer.Enabled = argument.ToLowerInvariant() switch
+            {
+                "on" => true,
+                "off" => false,
+                _ => !_config.Computer.Enabled,
+            };
+            _computerOverride = _config.Computer.Enabled;
+            Feed.AddNotice(ScreenTools.StateText(_config));
         }
 
         void SetAutoApprove(string argument)

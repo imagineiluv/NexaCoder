@@ -1,0 +1,483 @@
+﻿using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+using FlaUI.Core;
+using FlaUI.Core.AutomationElements;
+using FlaUI.Core.Conditions;
+using FlaUI.Core.Definitions;
+using FlaUI.Core.Exceptions;
+using FlaUI.Core.Identifiers;
+using FlaUI.UIA3;
+
+namespace NexaCoder.Screen
+{
+    /// <summary>
+    /// The controls of a window as a small tree, through UI Automation. The window is read container by container and never into a table:
+    /// a grid of 200 rows is more than a thousand elements and takes seconds. What can be worked or read on its own gets a number.
+    /// </summary>
+    sealed class WindowReader : IDisposable
+    {
+        const int MaxNodes = 1500;
+        const int MaxDepth = 40;
+        const int MaxItems = 8;       // of a list; the rest is read as a table
+        const int MaxTreeItems = 40;
+        const int MaxValue = 300;     // characters of a value in the overview
+        const int MaxText = 20_000;   // characters of one text that is read on its own
+        const int MaxColumns = 40;
+
+        /// <summary>WPF names an item after its class when the program gives it no name: "Shop.ViewModels.OrderItem" says nothing.</summary>
+        static readonly Regex TypeName = new(@"^[A-Za-z_]\w*(\.[A-Za-z_]\w*)+(\s*[,{+].*)?$", RegexOptions.CultureInvariant | RegexOptions.Singleline);
+
+        readonly UIA3Automation _automation = new() { ConnectionTimeout = TimeSpan.FromSeconds(5), TransactionTimeout = TimeSpan.FromSeconds(10) };
+        readonly Dictionary<long, List<AutomationElement>> _numbers = new();
+        readonly CacheRequest _properties;
+        readonly CacheRequest _kinds;
+        readonly Stopwatch _clock = new();
+        TimeSpan _limit;
+        int _nodes;
+        bool _cut;
+
+        public WindowReader()
+        {
+            var known = _automation.PropertyLibrary;
+            _properties = new CacheRequest { TreeScope = TreeScope.Element, AutomationElementMode = AutomationElementMode.Full };
+            foreach (var property in new[]
+            {
+                known.Element.Name, known.Element.ControlType, known.Element.AutomationId, known.Element.IsEnabled, known.Element.IsPassword, known.Element.BoundingRectangle,
+                known.Value.Value, known.Toggle.ToggleState, known.SelectionItem.IsSelected, known.ExpandCollapse.ExpandCollapseState, known.Grid.RowCount, known.Grid.ColumnCount, known.RangeValue.Value,
+            }) _properties.Add(property);
+            _kinds = new CacheRequest { TreeScope = TreeScope.Element, AutomationElementMode = AutomationElementMode.Full };
+            _kinds.Add(known.Element.ControlType);
+            _kinds.Add(known.Element.Name);
+        }
+
+        public void Dispose() => _automation.Dispose();
+
+        /// <summary>The whole window, or the part with this number of the last reading.</summary>
+        public JsonNode Read(IntPtr handle, int? part, int seconds)
+        {
+            Begin(seconds);
+            var top = part is int number ? Numbered(handle, number) : Window(handle);
+            if (part is null) _numbers[handle.ToInt64()] = new List<AutomationElement>();
+            var numbers = _numbers[handle.ToInt64()];
+            var answer = new JsonObject();
+            var kind = KindOf(top);
+            if (part is not null && kind is ControlType.Edit or ControlType.Document or ControlType.Text)
+            {
+                bool secret = Get(top, _automation.PropertyLibrary.Element.IsPassword, false);
+                answer["text"] = secret ? null : WholeText(top);
+                if (secret) answer["secret"] = true;
+                return answer;
+            }
+
+            if (part is not null && HasRows(kind)) throw new ScreenException($"Number {part} is a table or a list: screen_table reads its rows.");
+            var nodes = Children(top, kind, numbers, 0);
+            if (part is not null && nodes.Count == 0) nodes.Add(Described(top));
+            answer["nodes"] = nodes;
+            if (part is null && WindowList.DialogOf(handle) is { } dialog) answer["dialog"] = dialog;
+            if (_cut) answer["cut"] = true;
+            return answer;
+        }
+
+        /// <summary>Rows of a table, list or tree with the number of the last reading.</summary>
+        public JsonNode Table(IntPtr handle, int number, int offset, int limit, int seconds)
+        {
+            Begin(seconds);
+            var element = Numbered(handle, number);
+            offset = Math.Max(1, offset);
+            var grid = MayAskForCells(element) ? element.Patterns.Grid.PatternOrDefault : null;
+            return (grid is null ? null : FromGrid(element, grid, offset, limit)) ?? FromRows(element, offset, limit);
+        }
+
+        void Begin(int seconds)
+        {
+            _limit = TimeSpan.FromSeconds(Math.Max(1, seconds));
+            _clock.Restart();
+            _nodes = 0;
+            _cut = false;
+        }
+
+        AutomationElement Window(IntPtr handle)
+        {
+            if (!WindowList.IsWindow(handle)) throw new ScreenException("The window is not there any more.");
+            if (WindowList.Describe(handle) is null) throw new ScreenException("This window cannot be read.");
+            if (WindowList.IsHungAppWindow(handle)) throw new ScreenException("The program of this window does not respond at the moment.");
+            return _automation.FromHandle(handle) ?? throw new ScreenException("Windows gives no controls for this window.");
+        }
+
+        AutomationElement Numbered(IntPtr handle, int number)
+        {
+            Window(handle);
+            if (!_numbers.TryGetValue(handle.ToInt64(), out var numbers)) throw new ScreenException("Read the window first: the numbers come from there.");
+            if (number < 1 || number > numbers.Count) throw new ScreenException($"There is no number {number} in the last reading of this window (1 to {numbers.Count}).");
+            var element = numbers[number - 1];
+            if (!element.IsAvailable) throw new ScreenException($"Number {number} is not there any more: the window has changed. Read it again.");
+            return element;
+        }
+
+        T Get<T>(AutomationElement element, PropertyId property, T otherwise)
+        {
+            try
+            {
+                return element.FrameworkAutomationElement.TryGetPropertyValue(property, out var value) && value is T known ? known : otherwise;
+            }
+            catch (Exception ex) when (IsGone(ex))
+            {
+                return otherwise;
+            }
+        }
+
+        /// <summary>A control that went away, or does not do what it says, while the window is read: the rest is still worth reading.</summary>
+        static bool IsGone(Exception ex) =>
+            ex is COMException or PropertyNotSupportedException or PropertyNotCachedException or ElementNotAvailableException or PatternNotSupportedException or UnauthorizedAccessException or InvalidCastException or TimeoutException or InvalidOperationException;
+
+        AutomationElement[] ChildrenOf(AutomationElement element)
+        {
+            try
+            {
+                return element.FindAllChildren();
+            }
+            catch (Exception ex) when (IsGone(ex))
+            {
+                return Array.Empty<AutomationElement>();
+            }
+        }
+
+        bool Enough()
+        {
+            if (_nodes < MaxNodes && _clock.Elapsed < _limit) return false;
+            return _cut = true;
+        }
+
+        JsonArray Children(AutomationElement parent, ControlType of, List<AutomationElement> numbers, int depth)
+        {
+            var nodes = new JsonArray();
+            if (depth > MaxDepth || Enough()) return nodes;
+            var found = new List<(AutomationElement Element, JsonObject Node, ControlType Kind)>();
+            using (_properties.Activate())
+            {
+                foreach (var child in ChildrenOf(parent))
+                {
+                    if (Enough()) break;
+                    var kind = KindOf(child);
+                    if (kind is ControlType.ScrollBar or ControlType.TitleBar or ControlType.Thumb or ControlType.Separator or ControlType.Header) continue;
+                    _nodes++;
+                    found.Add((child, Describe(child, kind), kind));
+                }
+            }
+
+            // Windows Forms gives the page of a tab first and the tabs after it.
+            foreach (var (element, node, kind) in of == ControlType.Tab ? found.OrderBy(f => f.Kind == ControlType.TabItem ? 0 : 1) : found.AsEnumerable())
+            {
+                if (IsWorked(kind) || HasRows(kind))
+                {
+                    numbers.Add(element);
+                    node["n"] = numbers.Count;
+                }
+
+                if (HasRows(kind)) Rows(element, node, kind, numbers, depth);
+                else if (kind is ControlType.Button or ControlType.SplitButton or ControlType.ListItem or ControlType.DataItem or ControlType.Hyperlink or ControlType.CheckBox or ControlType.RadioButton or ControlType.MenuItem)
+                {
+                    if (((string?)node["name"] ?? "").Length == 0 && Texts(element) is { Length: > 0 } inside) node["name"] = inside;
+                }
+                else if (kind is not (ControlType.Text or ControlType.Edit or ControlType.ComboBox or ControlType.Document or ControlType.Image or ControlType.ProgressBar or ControlType.Slider or ControlType.Spinner))
+                {
+                    // Its number comes before those inside of it, so it can be read on its own when the window is too long.
+                    int number = 0;
+                    if (node["name"] is not null || node["id"] is not null)
+                    {
+                        numbers.Add(element);
+                        number = numbers.Count;
+                    }
+
+                    var inside = Children(element, kind, numbers, depth + 1);
+                    if (inside.Count > 0)
+                    {
+                        node["in"] = inside;
+                        if (number > 0 && node["n"] is null) node["n"] = number;
+                    }
+                    else if (kind is ControlType.Pane or ControlType.Custom or ControlType.Group && node["drawn"] is null && IsLarge(element)) node["drawn"] = true;
+                }
+
+                if (kind == ControlType.Spinner && node["value"] is null && Children(element, kind, new List<AutomationElement>(), depth + 1).OfType<JsonObject>().Select(c => (string?)c["value"]).FirstOrDefault(v => v is not null) is { } spun) node["value"] = spun;
+                nodes.Add(node);
+            }
+
+            return nodes;
+        }
+
+        /// <summary>What a request can name later: it can be pressed, filled in or chosen, or holds a long text.</summary>
+        static bool IsWorked(ControlType kind) => kind is ControlType.Button or ControlType.SplitButton or ControlType.Edit or ControlType.Document or ControlType.CheckBox or ControlType.RadioButton or ControlType.ComboBox
+            or ControlType.ListItem or ControlType.DataItem or ControlType.TreeItem or ControlType.TabItem or ControlType.MenuItem or ControlType.Hyperlink or ControlType.Slider or ControlType.Spinner;
+
+        static bool HasRows(ControlType kind) => kind is ControlType.Table or ControlType.DataGrid or ControlType.List or ControlType.Tree;
+
+        JsonObject Describe(AutomationElement element, ControlType kind)
+        {
+            var known = _automation.PropertyLibrary;
+            var node = new JsonObject { ["kind"] = kind.ToString().ToLowerInvariant() };
+            var name = Clean(Get(element, known.Element.Name, ""));
+            if (TypeName.IsMatch(name) && kind is ControlType.ListItem or ControlType.DataItem or ControlType.TreeItem or ControlType.TabItem or ControlType.Custom) name = "";
+            if (name.Length > 0) node["name"] = Cut(name, MaxValue);
+            var id = Get(element, known.Element.AutomationId, "");
+            if (id.Length is > 0 and < 60 && !id.All(char.IsDigit)) node["id"] = id;
+            if (!Get(element, known.Element.IsEnabled, true)) node["off"] = true;
+            if (Get(element, known.Element.IsPassword, false)) node["secret"] = true;
+            else
+            {
+                var value = Get(element, known.Value.Value, "");
+                if (value.Length > 0 && !value.Equals(name, StringComparison.Ordinal)) node["value"] = Cut(Clean(value), MaxValue);
+                else if (kind == ControlType.Document) node["value"] = Cut(Clean(WholeText(element)), MaxValue);
+                else if (kind is ControlType.Slider or ControlType.ProgressBar or ControlType.Spinner && Get(element, known.RangeValue.Value, double.NaN) is var number && !double.IsNaN(number)) node["value"] = number.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
+            }
+
+            if (kind is ControlType.CheckBox or ControlType.Button && Get(element, known.Toggle.ToggleState, ToggleState.Off) is var toggle && (toggle != ToggleState.Off || kind == ControlType.CheckBox)) node["checked"] = toggle.ToString().ToLowerInvariant();
+            if (Get(element, known.SelectionItem.IsSelected, false)) node["selected"] = true;
+            if (HasRows(kind))
+            {
+                if (Get(element, known.Grid.RowCount, 0) is > 0 and var rows) node["rows"] = rows;
+                if (Get(element, known.Grid.ColumnCount, 0) is > 0 and var columns) node["columns"] = columns;
+            }
+
+            return node;
+        }
+
+        bool IsLarge(AutomationElement element)
+        {
+            var place = Get(element, _automation.PropertyLibrary.Element.BoundingRectangle, System.Drawing.Rectangle.Empty);
+            return place.Width >= 60 && place.Height >= 24;
+        }
+
+        /// <summary>Of a list the first items, of a tree what is open, of a table how large it is.</summary>
+        void Rows(AutomationElement element, JsonObject node, ControlType kind, List<AutomationElement> numbers, int depth)
+        {
+            if (kind == ControlType.Tree)
+            {
+                int left = MaxTreeItems;
+                node["in"] = TreeItems(element, numbers, depth, ref left);
+                if (left <= 0) node["more"] = true;
+                return;
+            }
+
+            if (kind != ControlType.List && node["rows"] is not null) return;
+            var items = Items(element);
+            node["rows"] = Math.Max(items.Count, (int?)node["rows"] ?? 0);
+            if (kind != ControlType.List) return;
+            var shown = new JsonArray();
+            foreach (var item in items.Take(MaxItems))
+            {
+                if (Enough()) break;
+                _nodes++;
+                var described = Described(item);
+                numbers.Add(item);
+                described["n"] = numbers.Count;
+                if (((string?)described["name"] ?? "").Length == 0 && Texts(item) is { Length: > 0 } inside) described["name"] = inside;
+                shown.Add(described);
+            }
+
+            if (shown.Count > 0) node["in"] = shown;
+        }
+
+        /// <summary>What a list or a table holds, with no more than the kind and the name: a grid can have thousands of rows, and most of them are only counted.</summary>
+        List<AutomationElement> Items(AutomationElement element)
+        {
+            using (_kinds.Activate())
+            {
+                var items = ChildrenOf(element).Where(c => KindOf(c) is ControlType.ListItem or ControlType.DataItem or ControlType.TreeItem or ControlType.Custom or ControlType.Group or ControlType.CheckBox or ControlType.RadioButton or ControlType.Unknown).ToList();
+
+                // The rows of a grid of Windows Forms are of no kind, and the first of them has the column names.
+                if (items.Count > 0 && KindOf(items[0]) == ControlType.Unknown && IsHeaderRow(items[0])) items.RemoveAt(0);
+                return items;
+            }
+        }
+
+        JsonObject Described(AutomationElement element)
+        {
+            using (_properties.Activate())
+            {
+                try
+                {
+                    element = element.FindFirst(TreeScope.Element, TrueCondition.Default) ?? element;
+                }
+                catch (Exception ex) when (IsGone(ex))
+                {
+                    return new JsonObject { ["kind"] = "listitem" };
+                }
+
+                return Describe(element, KindOf(element));
+            }
+        }
+
+        ControlType KindOf(AutomationElement element) => Get(element, _automation.PropertyLibrary.Element.ControlType, ControlType.Unknown);
+
+        bool IsHeaderRow(AutomationElement row) => ChildrenOf(row) is { Length: > 0 } cells && cells.All(c => KindOf(c) is ControlType.Header or ControlType.HeaderItem);
+
+        JsonArray TreeItems(AutomationElement parent, List<AutomationElement> numbers, int depth, ref int left)
+        {
+            var nodes = new JsonArray();
+            if (depth > MaxDepth) return nodes;
+            List<(AutomationElement Item, JsonObject Node)> found;
+            using (_properties.Activate())
+            {
+                found = ChildrenOf(parent).Where(c => KindOf(c) is ControlType.TreeItem or ControlType.ListItem or ControlType.DataItem or ControlType.Custom).Select(c => (c, Describe(c, KindOf(c)))).ToList();
+            }
+
+            foreach (var (item, node) in found)
+            {
+                if (--left < 0 || Enough()) break;
+                _nodes++;
+                numbers.Add(item);
+                node["n"] = numbers.Count;
+                if (((string?)node["name"] ?? "").Length == 0 && Texts(item) is { Length: > 0 } inside) node["name"] = inside;
+                var state = item.Patterns.ExpandCollapse.PatternOrDefault?.ExpandCollapseState.ValueOrDefault ?? ExpandCollapseState.LeafNode;
+                if (state == ExpandCollapseState.Collapsed) node["closed"] = true;
+                else if (state != ExpandCollapseState.LeafNode && TreeItems(item, numbers, depth + 1, ref left) is { Count: > 0 } below) node["in"] = below;
+                nodes.Add(node);
+            }
+
+            return nodes;
+        }
+
+        /// <summary>The texts inside of a control that has no name of its own, e.g. an item with a template.</summary>
+        string Texts(AutomationElement element)
+        {
+            var texts = new List<string>();
+            Gather(element, 0);
+            return Cut(string.Join(" | ", texts), MaxValue);
+
+            void Gather(AutomationElement at, int depth)
+            {
+                if (depth > 6 || texts.Count >= 8 || Enough()) return;
+                List<(AutomationElement Element, ControlType Kind, string Text)> found;
+                using (_properties.Activate())
+                {
+                    var known = _automation.PropertyLibrary;
+                    found = ChildrenOf(at).Select(c => (c, Get(c, known.Element.ControlType, ControlType.Unknown), Get(c, known.Element.IsPassword, false) ? "" : Clean(Get(c, known.Value.Value, "") is { Length: > 0 } value ? value : Get(c, known.Element.Name, "")))).ToList();
+                }
+
+                foreach (var (child, kind, text) in found)
+                {
+                    if (kind is ControlType.ScrollBar or ControlType.Thumb or ControlType.Image) continue;
+                    if (text.Length > 0 && !TypeName.IsMatch(text) && kind is not (ControlType.Pane or ControlType.Group)) texts.Add(text);
+                    else Gather(child, depth + 1);
+                }
+            }
+        }
+
+        string WholeText(AutomationElement element)
+        {
+            try
+            {
+                using (CacheRequest.ForceNoCache())
+                {
+                    if (element.Patterns.Text.PatternOrDefault is { } text) return text.DocumentRange.GetText(MaxText) ?? "";
+                    if (element.Patterns.Value.PatternOrDefault is { } value) return value.Value.ValueOrDefault ?? "";
+                    return element.Properties.Name.ValueOrDefault ?? "";
+                }
+            }
+            catch (Exception ex) when (IsGone(ex))
+            {
+                return "";
+            }
+        }
+
+        /// <summary>
+        /// Only WPF is asked for single cells, which it needs for rows that are not on the screen. The grid of Windows Forms in .NET Framework 4.8
+        /// answers GetItem with an error inside the runtime (80131506) that ends its program: reading a window must never do that. Its rows are all there as children.
+        /// </summary>
+        bool MayAskForCells(AutomationElement element) => Get(element, _automation.PropertyLibrary.Element.FrameworkId, "").Equals("WPF", StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>The cells through the table itself, also of rows that are not on the screen; null when it does not give them.</summary>
+        JsonObject? FromGrid(AutomationElement element, FlaUI.Core.Patterns.IGridPattern grid, int offset, int limit)
+        {
+            int total = grid.RowCount.ValueOrDefault, columns = Math.Min(MaxColumns, grid.ColumnCount.ValueOrDefault);
+            if (total <= 0 || columns <= 0) return null;
+            var rows = new JsonArray();
+            int filled = 0;
+            for (int row = offset - 1; row < total && rows.Count < limit && !Enough(); row++)
+            {
+                var cells = new JsonArray();
+                for (int column = 0; column < columns; column++)
+                {
+                    string text;
+                    try
+                    {
+                        text = grid.GetItem(row, column) is { } cell ? CellText(cell) : "";
+                    }
+                    catch (Exception ex) when (IsGone(ex) || ex is ArgumentException)
+                    {
+                        text = "";
+                    }
+
+                    if (text.Length > 0) filled++;
+                    cells.Add(text);
+                }
+
+                rows.Add(cells);
+            }
+
+            if (filled == 0 && rows.Count > 0) return null;
+            var answer = new JsonObject { ["total"] = total, ["offset"] = offset, ["rows"] = rows };
+            if (Headers(element) is { Count: > 0 } headers) answer["columns"] = headers;
+            if (_cut) answer["cut"] = true;
+            return answer;
+        }
+
+        JsonObject FromRows(AutomationElement element, int offset, int limit)
+        {
+            var items = Items(element);
+            var rows = new JsonArray();
+            foreach (var item in items.Skip(offset - 1).Take(limit))
+            {
+                if (Enough()) break;
+                var cells = new JsonArray();
+                using (_properties.Activate())
+                {
+                    foreach (var cell in ChildrenOf(item).Where(c => KindOf(c) is not (ControlType.Header or ControlType.HeaderItem)).Take(MaxColumns)) cells.Add(CellText(cell));
+                }
+
+                if (cells.Count == 0) cells.Add(Clean(Get(item, _automation.PropertyLibrary.Element.Name, "")));
+                rows.Add(cells);
+            }
+
+            var answer = new JsonObject { ["total"] = items.Count, ["offset"] = offset, ["rows"] = rows };
+            if (Headers(element) is { Count: > 0 } headers) answer["columns"] = headers;
+            if (_cut) answer["cut"] = true;
+            return answer;
+        }
+
+        string CellText(AutomationElement cell)
+        {
+            var known = _automation.PropertyLibrary;
+            if (Get(cell, known.Element.IsPassword, false)) return "(hidden)";
+            var value = Get(cell, known.Value.Value, "");
+            if (value.Length == 0 && Get(cell, known.Toggle.ToggleState, ToggleState.Indeterminate) is var toggle && toggle != ToggleState.Indeterminate) value = toggle.ToString().ToLowerInvariant();
+            if (value.Length == 0) value = Texts(cell);
+            if (value.Length == 0) value = Get(cell, known.Element.Name, "");
+            return TypeName.IsMatch(value) && value.Contains(".") && !value.Any(char.IsDigit) ? "" : Cut(Clean(value), MaxValue);
+        }
+
+        JsonArray Headers(AutomationElement element)
+        {
+            var names = new JsonArray();
+            var headers = element.Patterns.Table.PatternOrDefault?.ColumnHeaders.ValueOrDefault;
+            if (headers is null || headers.Length == 0)
+            {
+                var row = ChildrenOf(element).FirstOrDefault(c => KindOf(c) == ControlType.Header || (KindOf(c) == ControlType.Unknown && IsHeaderRow(c)));
+                bool grid = row is not null && KindOf(row) == ControlType.Unknown; // its first cell is the corner above the row headers
+                headers = row is null ? Array.Empty<AutomationElement>() : ChildrenOf(row).Where(c => KindOf(c) is ControlType.HeaderItem or ControlType.Header).Skip(grid ? 1 : 0).ToArray();
+            }
+
+            foreach (var header in headers.Take(MaxColumns)) names.Add(Clean(Get(header, _automation.PropertyLibrary.Element.Name, "")));
+            return names;
+        }
+
+        static string Clean(string? text) => Regex.Replace(text ?? "", @"\s+", " ").Trim();
+
+        static string Cut(string text, int length) => text.Length <= length ? text : text.Substring(0, length) + "...";
+    }
+}

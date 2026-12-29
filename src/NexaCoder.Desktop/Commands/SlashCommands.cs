@@ -53,6 +53,7 @@ namespace NexaCoder.Desktop.Commands
             new SlashCommand("/auto", "Auto-approve edits and commands: on or off", argument: "[on|off]"),
             new SlashCommand("/permissions", "What runs without asking, and what your \"Always\" answers allow here; forget deletes one", argument: "[forget <number|all>]"),
             new SlashCommand("/web", "Let the agent fetch web pages (and search, when web.search is set): on or off", argument: "[on|off]"),
+            new SlashCommand("/computer", "Let the agent read the windows of other programs as text: on or off", argument: "[on|off]"),
             new SlashCommand("/model", "Choose the model, from those the server serves", argument: "[name]"),
             new SlashCommand("/output", "The longest reply in tokens (thinking included), for this run; llm.maxOutputTokens in the settings keeps it", argument: "[tokens|default]"),
             new SlashCommand("/open", "Open another project folder", "ctrl+o", "[path]"),

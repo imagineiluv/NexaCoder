@@ -43,6 +43,9 @@ namespace NexaCoder.Core.Config
         /// <summary>The optional web tools (off by default).</summary>
         public WebOptions Web { get; set; } = new();
 
+        /// <summary>Reading the windows of other programs (off by default).</summary>
+        public ComputerOptions Computer { get; set; } = new();
+
         /// <summary>The project wiki (markdown pages with an index.md) the agent reads before the code.</summary>
         public WikiOptions Wiki { get; set; } = new();
 
@@ -204,6 +207,11 @@ namespace NexaCoder.Core.Config
                 else if (property.Key.Equals("web", StringComparison.OrdinalIgnoreCase))
                 {
                     notices.Add($"{path}: web is ignored in a repository's file: the web tools and the hosts they may reach are your choice; {Where}.");
+                    config.Remove(property.Key);
+                }
+                else if (property.Key.Equals("computer", StringComparison.OrdinalIgnoreCase))
+                {
+                    notices.Add($"{path}: computer is ignored in a repository's file: whether the agent reads the windows of other programs is your choice; {Where}.");
                     config.Remove(property.Key);
                 }
                 else if (property.Key.Equals("simulators", StringComparison.OrdinalIgnoreCase) && property.Value is JsonObject simulators)
@@ -810,6 +818,15 @@ namespace NexaCoder.Core.Config
     /// The web_fetch and web_search tools. Off by default: most PCs NexaCoder runs on have no internet, and web pages can carry
     /// instructions meant for the model. Only the user's own settings can turn them on or allow hosts, never a repository's file.
     /// </summary>
+    public sealed class ComputerOptions
+    {
+        /// <summary>Offer screen_windows, screen_read and screen_table. /computer changes it for this run.</summary>
+        public bool Enabled { get; set; }
+
+        /// <summary>How long one window may take to be read; what was found by then is given.</summary>
+        public int TimeoutSeconds { get; set; } = 20;
+    }
+
     public sealed class WebOptions
     {
         /// <summary>Offer web_fetch (and web_search when a search service is set). The desktop's Web switch changes it.</summary>

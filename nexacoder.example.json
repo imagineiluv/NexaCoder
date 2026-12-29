@@ -226,6 +226,12 @@
       "maxResults": 5
     }
   },
+  // Reading the windows of other programs as text (screen_windows, screen_read, screen_table); models that see no pictures can use it too.
+  // Each program asks first. Ignored in a repository's file. In chat: /computer on.
+  "computer": {
+    "enabled": false,
+    "timeoutSeconds": 20            // for one window; what was read by then is given
+  },
   // The team's markdown wiki about this code (read only): its index goes into the prompt, and wiki_search / wiki_read find and
   // read pages, following [[links]]. Found by itself in wiki/, docs/wiki/, .wiki/ or <top folder>/wiki/ with an index.md.
   "wiki": {
@@ -245,15 +251,16 @@
     "command": "ask",
     "mcp": "ask",
     "web": "ask",
+    "screen": "ask",
     "external_directory": "ask",
     "build": "ask",
     "test": "ask"
   },
   // Owner deny takes precedence. A repository's nexacoder.json can ask or deny, but its allow rules are ignored.
   // Actions: read, edit, external_directory, build, test, command, mcp (path: server/tool), mcp_start (path: server),
-  //          web (path: host, or "search").
+  //          web (path: host, or "search"), screen (path: program, e.g. "EqpControl.exe", or "windows" for the list of open windows).
   // Built-in: read allow; read .env / *.pem / *.key / *.pfx / *.p12 ask; edit ask; edit .git/** deny;
-  //           external_directory ask; build allow; test allow; command ask; mcp ask; mcp_start ask; web ask.
+  //           external_directory ask; build allow; test allow; command ask; mcp ask; mcp_start ask; web ask; screen ask.
   // For "command", path is the command line and * matches any text. Commands with & | < > ^ % always ask.
   "permissions": [
     // { "action": "edit", "path": "src/**", "effect": "allow" },

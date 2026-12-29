@@ -81,6 +81,7 @@ cd NexaCoder
 |---|---|
 | [`src/NexaCoder.Core`](src/NexaCoder.Core) | 에이전트 루프, LLM과 MCP 통신, 권한, 세션, 빌드 출력 읽기 |
 | [`src/NexaCoder.Tools`](src/NexaCoder.Tools) | 파일 읽기와 편집, Roslyn으로 하는 C# 분석, 설정 읽기 |
+| [`src/NexaCoder.Screen`](src/NexaCoder.Screen) | 다른 프로그램의 창을 글로 읽는 도우미 프로그램 |
 | [`src/NexaCoder.Cli`](src/NexaCoder.Cli) | 콘솔 프로그램과 모델 평가 |
 | [`src/NexaCoder.Desktop`](src/NexaCoder.Desktop) | WPF 창 |
 | [`tests/NexaCoder.Tests`](tests/NexaCoder.Tests) | LLM 서버 없이 도는 xUnit 시험 |
@@ -144,6 +145,7 @@ cd NexaCoder
   - 컨텍스트가 차면 오래된 도구 출력을 먼저 지우고, 그래도 부족하면 모델이 이전 대화를 요약합니다. 원래 요청은 그대로 남깁니다.
 - **프로젝트 메모**: `/init`이 저장소를 살펴보고 `AGENTS.md`(빌드 방법, 구조, 규칙)를 씁니다. `/remember`로 한 줄씩 더할 수 있고, 모델은 요청마다 이 파일을 읽습니다. `~/.nexacoder/AGENTS.md`는 모든 저장소에 적용됩니다. `AGENTS.md`가 없으면 `/init`을 권합니다. 모델도 `remember` 도구로 다음 세션에 필요한 사실을 `.nexacoder/memory.md`에 직접 적습니다.
 - **웹 조회 (선택)**: 켜면 `web_fetch`, `web_search`로 문서를 찾아봅니다. 기본은 꺼져 있고, 페이지마다 승인을 받습니다([웹 조회](#웹-조회-선택)).
+- **창 읽기 (선택)**: 켜면 열려 있는 다른 프로그램의 창을 글로 읽습니다. 그림을 못 보는 모델도 쓸 수 있고, 프로그램마다 승인을 받습니다([창 읽기](#다른-프로그램의-창-읽기-선택)).
 - **프로젝트 위키 (선택)**: 팀이 코드 설명을 마크다운 위키(Obsidian 등)로 쓰고 있다면, 에이전트가 `index.md`를 먼저 보고 `wiki_search`, `wiki_read`로 페이지를 찾아 읽은 다음 코드를 봅니다([프로젝트 위키](#프로젝트-위키-선택)).
 - **MCP 서버 연결**: stdio와 Streamable HTTP 방식의 MCP 서버 도구(이슈 트래커, 사내 문서 검색 등)를 에이전트가 쓸 수 있습니다. 호출마다 승인을 받습니다. NexaEmulator와 NexaSimulator는 이 PC에 있으면 설정 없이 붙습니다.
 - **권한 규칙**: 경로마다 allow/ask/deny를 지정합니다. `.env`와 키 파일 읽기는 확인을 받고, `.git` 수정은 차단합니다.
@@ -158,7 +160,7 @@ cd NexaCoder
   - 인자 JSON이 조금 깨져 있어도 받아들이고, 도구 이름 별칭을 지원합니다. 정규식(`\s`, `\b`)이나 Windows 경로(`src\Services`)의 `\`를 JSON 규칙대로 두 번 쓰지 않아도 쓴 그대로 읽습니다.
   - 컨텍스트가 넘치면 오래된 내용을 정리하고 재시도합니다.
   - 답 없이 끝나거나 출력 한도에서 끊기면 답을 다시 요청하거나 이어 쓰게 합니다. 단계 한도나 반복 호출로 멈출 때는 한 일과 남은 일을 정리해 달라고 합니다.
-- **의존성**: `Microsoft.CodeAnalysis.CSharp`, `System.Text.Json`, 그리고 데스크톱 앱의 Google 검색용 `Microsoft.Web.WebView2`뿐입니다(테스트 제외).
+- **의존성**: `Microsoft.CodeAnalysis.CSharp`, `System.Text.Json`, `YamlDotNet`, 창 읽기용 `FlaUI.UIA3`, 그리고 데스크톱 앱의 Google 검색용 `Microsoft.Web.WebView2`뿐입니다(테스트 제외).
 
 ## 빠른 시작
 처음 쓰는 경우 이 네 단계만 따라 하면 됩니다. 이미 빌드된 `dist` 폴더를 받았다면 1단계는 건너뜁니다.
@@ -342,6 +344,7 @@ Visual Studio에서는 **테스트 > 테스트 탐색기**에서 실행하고 �
 | `/sessions`, `/resume <id>` | 저장된 세션 목록, 다른 세션으로 전환 |
 | `/permissions` | 권한 기본값과 "always"로 허용한 것 보기, `forget <번호>`로 지우기 ([권한](#권한)) |
 | `/web on`, `/web off` | 웹 조회(`web_fetch`, `web_search`) 켜기/끄기 ([웹 조회](#웹-조회-선택)) |
+| `/computer on`, `/computer off` | 다른 프로그램의 창 읽기 켜기/끄기 ([창 읽기](#다른-프로그램의-창-읽기-선택)) |
 | `/status` | 세션, 모드, 컨텍스트 사용량, 저장 파일 위치 |
 | `/mcp` | MCP 서버 상태와 도구 목록. `/mcp start\|stop\|restart <이름>`은 서버 하나를 켜기, 끄기, 다시 켜기 ([MCP 서버](#mcp-서버-외부-도구)) |
 | `/tools` | 마지막 요청에 보낸 도구와 보내지 않은 도구. `/tools all`이나 `/tools ask`(`change`, `run`, `research`, 묶음 이름)는 다음 요청 하나의 도구를 직접 고르고, `/tools auto`는 되돌림 |
@@ -465,7 +468,7 @@ Windows PowerShell 5.1은 파이프 출력 인코딩(`$OutputEncoding`)이 기�
 ```
 Visual Studio는 vswhere와 기본 설치 폴더(2017~2026)에서 찾고, 떠 있는 Visual Studio는 COM(실행 중 개체 테이블)으로 찾아 그 창에서 파일을 열고 줄로 옮깁니다. Visual Studio에 대화 상자가 떠 있으면 응답하지 않으므로 그렇다고 알려줍니다. 고른 에디터는 사용자별 `~/.nexacoder/desktop.txt`(`editor=`)에 저장됩니다. 실행할 프로그램을 정하는 값이라 저장소의 `nexacoder.json`에는 두지 않습니다.
 
-**명령**: 콘솔판의 명령에 더해 `/auto [on|off]`(자동 승인), `/web [on|off]`(웹 조회), `/model [이름]`(모델 바꾸기), `/output [토큰 수|default]`(이번 실행에서 쓸 답변의 최대 길이), `/editor [이름]`(파일을 열 에디터), `/open [폴더]`, `/settings`(프로그램 옆 `nexacoder.json` 열기), `/reload`(설정 다시 읽기), `/help`가 있습니다. `/undo`를 하면 되돌린 요청이 프롬프트에 다시 들어가서, 고쳐서 다시 보낼 수 있습니다.
+**명령**: 콘솔판의 명령에 더해 `/auto [on|off]`(자동 승인), `/web [on|off]`(웹 조회), `/computer [on|off]`(다른 프로그램의 창 읽기), `/model [이름]`(모델 바꾸기), `/output [토큰 수|default]`(이번 실행에서 쓸 답변의 최대 길이), `/editor [이름]`(파일을 열 에디터), `/open [폴더]`, `/settings`(프로그램 옆 `nexacoder.json` 열기), `/reload`(설정 다시 읽기), `/help`가 있습니다. `/undo`를 하면 되돌린 요청이 프롬프트에 다시 들어가서, 고쳐서 다시 보낼 수 있습니다.
 
 에이전트가 일하는 중에 창을 닫으면 먼저 묻고, 에이전트를 멈춘 뒤(실행 중인 빌드와 명령도 끝냄) 마지막 단계를 저장하고 닫습니다.
 
@@ -770,7 +773,7 @@ vLLM에서 gpt-oss를 쓸 때 나는 오류는 [문제 해결](#문제-해결)�
 **프로그램 실행**: "만들고 실행해줘"라고 하면 에이전트가 빌드한 뒤 `run_command`로 실행하고 출력을 보여줍니다. NexaCoder는 이 PC에 무엇으로 빌드할 수 있는지(.NET SDK, Visual Studio의 MSBuild)를 모델에게 알려줍니다. .NET SDK 없이 Visual Studio만 있으면 `dotnet new`/`dotnet run` 대신 옛 형식 csproj(.NET Framework)를 만들어 MSBuild로 빌드하고 `bin\*.exe`를 실행하게 합니다. 입력을 받는 프로그램은 입력 파일로 실행하고(`app.exe < input.txt`), 창을 띄우는 프로그램은 실행하지 않고 이유를 알려줍니다.
 
 ## 권한
-- 기본값: 일반 읽기는 허용하고, 수정(`edit`), 빌드(`build`), 테스트(`test`), 명령(`command`), MCP 도구(`mcp`), 웹 조회(`web`, [웹 조회](#웹-조회-선택)), 저장소 밖 폴더의 파일 수정과 명령 실행(`external_directory`)은 확인합니다. 처음 실행할 때 `autoApprove`는 `false`입니다.
+- 기본값: 일반 읽기는 허용하고, 수정(`edit`), 빌드(`build`), 테스트(`test`), 명령(`command`), MCP 도구(`mcp`), 웹 조회(`web`, [웹 조회](#웹-조회-선택)), 다른 프로그램의 창 읽기(`screen`), 저장소 밖 폴더의 파일 수정과 명령 실행(`external_directory`)은 확인합니다. 처음 실행할 때 `autoApprove`는 `false`입니다.
 - 저장소 밖 폴더의 파일은 묻지 않고 읽습니다(`external_read`). 다른 프로젝트를 읽고, 찾고, 비교할 때 승인이 필요 없습니다. 수정은 그대로 묻습니다.
   - 비밀번호나 로그인 정보가 있는 곳은 읽을 때도 묻습니다. `.ssh`, `.aws`, `.azure`, `.config`, `.nexacoder` 같은 폴더, `AppData`의 프로그램 데이터, `nexacoder.json`(API 키), `id_rsa`, `.git-credentials` 등입니다. 검색에서는 빼고, 뺐다고 알려 줍니다.
   - 밖의 파일을 읽을 때마다 확인하려면 `"external_read": "ask"`, 아예 막으려면 `"external_directory": "deny"`로 두세요. `external_directory`에 폴더별 규칙을 적었다면 읽기에도 그 규칙이 적용됩니다.
@@ -825,6 +828,29 @@ vLLM에서 gpt-oss를 쓸 때 나는 오류는 [문제 해결](#문제-해결)�
   - 사내망 주소(10.x, 192.168.x, localhost 등)는 받지 않습니다. 사내 위키처럼 필요한 호스트는 `web.privateHosts`에 적습니다. 다른 호스트로 넘겨주는(redirect) 페이지는 따라가지 않고 모델에게 새 주소를 알려줍니다.
   - 프록시는 기본으로 Windows 설정을 로그인한 계정으로 씁니다(`web.proxy`: `"system"`, `"none"`, `"http://proxy:8080"`).
   - 저장소의 `nexacoder.json`에 있는 `web` 설정과 `web` 허용 규칙은 무시합니다.
+
+## 다른 프로그램의 창 읽기 (선택)
+켜면 에이전트가 PC에 열려 있는 창을 글로 읽습니다. 만들고 있는 프로그램을 띄워 두고 "Main 탭에 온도 값이 제대로 나오는지 봐줘"처럼 부탁할 수 있습니다. 화면 그림이 아니라 Windows의 UI Automation으로 읽으므로 **그림을 못 보는 텍스트 모델도 쓸 수 있습니다**. 읽기만 하고, 누르거나 입력하지 않습니다. 기본은 꺼져 있습니다.
+
+- 켜기: `/computer on`(콘솔과 데스크톱 앱 모두). 이번 실행에만 적용되고, 계속 쓰려면 설정 파일에 `"computer": { "enabled": true }`를 넣습니다.
+- 도구:
+  - `screen_windows`: 열린 창의 번호, 프로그램, 제목
+  - `screen_read`: 창 하나의 입력 칸과 값, 버튼, 탭, 목록, 표. 모델이 받는 글은 이렇습니다.
+    ```
+    tabs: [1] "Main" (open) | [2] "Alarm"
+    [4] edit "Temp 1" #txtTemp1 = 301
+    [5] button "Start" #btnStart (disabled)
+    [14] table #gridLot: 201 rows, 5 columns, screen_table reads them
+    ```
+    `#` 뒤는 코드에 있는 컨트롤 이름이라, 화면에서 본 것을 코드에서 바로 찾습니다. 창이 크면 컨텍스트에 맞게 줄이고, 묶음 번호로 나눠 읽습니다.
+  - `screen_table`: 표, 목록, 트리의 행. 스크롤해야 보이는 행도 읽습니다.
+- 안전장치:
+  - 프로그램마다 승인을 받습니다("Always"는 그 프로그램에만 적용). 자동 승인(`-y`, `/auto on`)도 건너뛰지 않습니다. 규칙으로도 정합니다: `{ "action": "screen", "path": "EqpControl.exe", "effect": "allow" }`. `deny`인 프로그램은 창 목록에도 나오지 않습니다.
+  - 비밀번호 칸은 읽지 않습니다. NexaCoder 자신의 창도 목록에서 뺍니다.
+  - 연 폴더 밖의 프로그램에서 읽은 글은 `<untrusted_window_content>`로 감싸고, 그 뒤에는 명령과 MCP 도구가 다시 승인을 받습니다. 메일이나 웹 페이지처럼 남이 쓴 글일 수 있기 때문입니다.
+  - 창은 별도 프로그램(`nexacoder-screen.exe`)이 읽습니다. 응답하지 않는 창이 있으면 그 프로그램만 끝내고 다시 시작합니다. 한 창을 읽는 시간은 `computer.timeoutSeconds`(기본 20초)까지입니다.
+  - 저장소의 `nexacoder.json`에 있는 `computer` 설정은 무시합니다.
+- 못 읽는 것: 프로그램이 직접 그린 화면(차트, 챔버 그림)은 "직접 그린 영역"이라고만 나옵니다. 관리자 권한으로 실행한 프로그램은 NexaCoder도 관리자로 실행해야 읽힙니다.
 
 ## 프로젝트 위키 (선택)
 팀이 코드 구조, 흐름, 디버깅 방법을 마크다운 위키로 정리해 두었다면 작은 모델도 코드를 뒤지기 전에 위키부터 읽게 할 수 있습니다. 읽기만 하고 위키를 고치지는 않습니다.
@@ -1287,6 +1313,7 @@ NexaCoder 자체를 고칠 때 보는 내용입니다. **.NET Framework 4.8 + C#
   - `YamlDotNet` 18.1.2 (YAML 설정 파일)
   - `Microsoft.CodeAnalysis.CSharp` 5.0.0과 의존성(`Microsoft.CodeAnalysis.Common`, `System.Collections.Immutable`, `System.Reflection.Metadata`, `System.Memory` 등)
   - `Microsoft.Web.WebView2` 1.0.3179.45 (데스크톱 앱. Edge WebView2 런타임은 Windows 10/11에 들어 있음)
+  - `FlaUI.UIA3` 5.0.0과 의존성(`FlaUI.Core` 5.0.0, `Interop.UIAutomationClient` 10.19041.0, `System.Management` 8.0.0, `System.CodeDom` 8.0.0) (다른 프로그램의 창 읽기)
 - 테스트: `Microsoft.NET.Test.Sdk` 16.11.0, `xunit` 2.4.2, `xunit.runner.visualstudio` 2.4.5
 - 선택
   - `Microsoft.Net.Compilers.Toolset` 3.11.0: `-Vs2019Check`용
@@ -1299,6 +1326,7 @@ NexaCoder 자체를 고칠 때 보는 내용입니다. **.NET Framework 4.8 + C#
 - `src/NexaCoder.Tools`: read/glob/grep/outline/find_symbol/find_references/edit/replace_symbol/write/rename_symbol/build/test/changes/run_command/sqlite_query/sqlite_execute/remember, Roslyn
   - `CSharp/`: 구문 분석, `.csproj` 읽기와 참조 어셈블리 찾기, 메모리 컴파일과 참조 찾기
   - `Hosting/`: 설정 읽기와 에이전트·세션 준비 (콘솔과 데스크톱 앱이 함께 씀)
+- `src/NexaCoder.Screen`: 다른 프로그램의 창을 UI Automation으로 읽는 도우미 (실행 파일 `nexacoder-screen`). 표준 입출력으로 JSON을 한 줄씩 주고받습니다.
 - `src/NexaCoder.Cli`: 콘솔 UI와 명령 (실행 파일 `nexacoder`)
 - `src/NexaCoder.Desktop`: WPF 데스크톱 앱 (실행 파일 `nexacoder-desktop`)
   - `ViewModels/`: 화면 상태(MVVM). 에이전트 이벤트는 백그라운드 스레드에서 오므로 `UiObserver`가 UI 스레드로 모아서 넘깁니다.

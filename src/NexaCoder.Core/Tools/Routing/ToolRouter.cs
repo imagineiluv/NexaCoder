@@ -141,7 +141,7 @@ namespace NexaCoder.Core.Tools.Routing
             if (Listed(_options.NeverOffer, tool)) return false;
             var group = ToolGroups.Of(tool);
             if (tool is McpTool { OnRequestOnly: true } || group == ToolGroups.Data) return state.Groups.Contains(group) || Listed(_options.AlwaysOffer, tool);
-            return state.All || tool is McpTool { AlwaysOffered: true } || group == ToolGroups.Delegate || state.Groups.Contains(group) || Listed(_options.AlwaysOffer, tool);
+            return state.All || tool is McpTool { AlwaysOffered: true } || group is ToolGroups.Delegate or ToolGroups.Screen || state.Groups.Contains(group) || Listed(_options.AlwaysOffer, tool);
         }
 
         static bool Listed(IEnumerable<string> names, ITool tool) =>
