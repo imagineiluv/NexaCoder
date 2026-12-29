@@ -300,13 +300,7 @@ namespace NexaCoder.Screen
         {
             const uint quiet = 0x0001 | 0x0002 | 0x0010; // SWP_NOSIZE, SWP_NOMOVE, SWP_NOACTIVATE
             bool always = (GetWindowLong(handle, -20) & 8) != 0; // WS_EX_TOPMOST
-            if (always || GetAncestor(WindowFromPoint(point), 2) == handle)
-            {
-                press();
-                return;
-            }
-
-            var above = GetWindow(handle, 3); // GW_HWNDPREV
+            var above = GetWindow(handle, 3); // GW_HWNDPREV; also where nothing covers the place: the next moment another window may open there
             SetWindowPos(handle, new IntPtr(-1), 0, 0, 0, 0, quiet); // HWND_TOPMOST
             try
             {
@@ -316,8 +310,11 @@ namespace NexaCoder.Screen
             }
             finally
             {
-                SetWindowPos(handle, new IntPtr(-2), 0, 0, 0, 0, quiet); // HWND_NOTOPMOST
-                if (above != IntPtr.Zero && (GetWindowLong(above, -20) & 8) == 0) SetWindowPos(handle, above, 0, 0, 0, 0, quiet);
+                if (!always)
+                {
+                    SetWindowPos(handle, new IntPtr(-2), 0, 0, 0, 0, quiet); // HWND_NOTOPMOST
+                    if (above != IntPtr.Zero && (GetWindowLong(above, -20) & 8) == 0) SetWindowPos(handle, above, 0, 0, 0, 0, quiet);
+                }
             }
         }
 
