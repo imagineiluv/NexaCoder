@@ -4,6 +4,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using NexaCoder.Core.Agent;
 using NexaCoder.Core.Config;
+using NexaCoder.Core.Files;
 using NexaCoder.Core.Llm;
 using NexaCoder.Core.Tools;
 using NexaCoder.Tools;
@@ -190,6 +191,101 @@ namespace NexaCoder.Tests
             Assert.Empty(plan.Files);
             Assert.Equal(new[] { "dotnet format" }, plan.Commands);
             Assert.True(plan.RewindsConversation);
+        }
+
+        [Fact]
+        public async Task Single_files_are_reverted_and_the_rest_stays()
+        {
+            using var repo = new TempRepo();
+            repo.Write("A.cs", "class A { int x = 1; }\n");
+            var llm = EditScript()
+                .ThenCall("read", new { path = "A.cs" })
+                .ThenCall("edit", new { path = "A.cs", old_string = "x = 3", new_string = "x = 4" })
+                .ThenCall("write", new { path = "sub/Ab.cs", content = "class Ab { }\n" })
+                .ThenAnswer("Changed A again.");
+            var (agent, context) = Create(repo, llm);
+            await Run(agent, "Hi");
+            await Run(agent, "Change x and add B");
+            await Run(agent, "Change x again");
+            var undo = agent.Undo;
+            string[] Changed() => undo.ChangedFiles().Select(f => PathUtil.ToSlash(context.Display(f.Target))).ToArray();
+            Assert.Equal(new[] { "A.cs", "B.cs", "sub/Ab.cs" }, Changed());
+
+            // The exact path wins over the paths that contain it; a part is enough otherwise.
+            Assert.Equal(new[] { "sub/Ab.cs" }, undo.Matching("ab").Select(f => PathUtil.ToSlash(context.Display(f.Target))));
+            Assert.Equal(3, undo.Matching(".cs").Count);
+            Assert.Empty(undo.Matching("C.cs"));
+            Assert.Null(undo.PlanRevert(new[] { repo.Path_("C.cs") }));
+
+            // Two requests changed A: it goes back to before the first. The messages stay and the model is told.
+            int messages = agent.Session.History.Count;
+            var plan = undo.PlanRevert(undo.Matching("a.cs").Select(f => f.Target))!;
+            Assert.True(plan.IsRevert);
+            Assert.False(plan.HasConflicts);
+            var a = undo.Undo(plan);
+            Assert.Equal("class A { int x = 1; }\n", repo.Read("A.cs"));
+            Assert.Equal(new[] { "B.cs", "sub/Ab.cs" }, Changed());
+            Assert.Equal(messages + 1, agent.Session.History.Count);
+            var note = agent.Session.History.Last();
+            Assert.Equal(MessageKind.Note, note.Kind);
+            Assert.Contains("took back your changes to single files: restored A.cs. Your other changes are still there.", note.Content);
+
+            // A file it created is deleted.
+            var b = undo.Undo(undo.PlanRevert(undo.Matching("B.cs").Where(f => f.Target.EndsWith("\\B.cs")).Select(f => f.Target))!);
+            Assert.False(File.Exists(repo.Path_("B.cs")));
+
+            // Each can be put back by itself, also when another was taken back after it; once.
+            undo.Redo(undo.PlanRedo(a.Undone)!);
+            Assert.Equal("class A { int x = 4; }\n", repo.Read("A.cs"));
+            Assert.False(File.Exists(repo.Path_("B.cs")));
+            Assert.Null(undo.PlanRedo(a.Undone));
+            Assert.Equal(new[] { "A.cs", "sub/Ab.cs" }, Changed());
+            undo.Redo(undo.PlanRedo()!);
+            Assert.True(File.Exists(repo.Path_("B.cs")));
+            Assert.False(undo.CanRedo);
+            Assert.Null(undo.PlanRedo(b.Undone));
+
+            // Undoing requests goes on as before, without the file that was taken back.
+            var again = undo.Undo(undo.PlanRevert(new[] { repo.Path_("A.cs") })!);
+            var last = undo.PlanUndo()!;
+            Assert.Equal(3, last.Turn);
+            Assert.Equal("Ab.cs", Path.GetFileName(Assert.Single(last.Files).Target));
+            undo.Undo(last);
+            Assert.Equal("class A { int x = 1; }\n", repo.Read("A.cs"));
+
+            // All at once; then the first revert of A must wait for the newer one of the same file.
+            undo.Redo(undo.PlanRedo(again.Undone)!);
+            var both = undo.Undo(undo.PlanRevert(undo.ChangedFiles().Select(f => f.Target))!);
+            Assert.Equal(2, both.Changed.Count);
+            Assert.Empty(Changed());
+            Assert.Equal("class A { int x = 1; }\n", repo.Read("A.cs"));
+        }
+
+        [Fact]
+        public async Task A_revert_warns_about_a_later_change_and_a_locked_file_stays_in_the_list()
+        {
+            using var repo = new TempRepo();
+            repo.Write("A.cs", "class A { int x = 1; }\n");
+            var (agent, _) = Create(repo, EditScript());
+            await Run(agent, "Hi");
+            await Run(agent, "Change x and add B");
+            repo.Write("A.cs", "class A { int x = 3; } // mine\n");
+            var plan = agent.Undo.PlanRevert(new[] { repo.Path_("A.cs") })!;
+            Assert.True(plan.HasConflicts);
+
+            UndoOutcome failed;
+            using (new FileStream(repo.Path_("A.cs"), FileMode.Open, FileAccess.Read, FileShare.None)) failed = agent.Undo.Undo(plan);
+            Assert.StartsWith("A.cs:", Assert.Single(failed.Failed));
+            Assert.Null(failed.Undone);
+            Assert.False(agent.Undo.CanRedo);
+            Assert.Equal(2, agent.Undo.ChangedFiles().Count);
+
+            var done = agent.Undo.Undo(agent.Undo.PlanRevert(new[] { repo.Path_("A.cs") })!);
+            Assert.Equal("class A { int x = 1; }\n", repo.Read("A.cs"));
+
+            // What the user had written comes back too.
+            agent.Undo.Redo(agent.Undo.PlanRedo(done.Undone)!);
+            Assert.Equal("class A { int x = 3; } // mine\n", repo.Read("A.cs"));
         }
 
         [Fact]

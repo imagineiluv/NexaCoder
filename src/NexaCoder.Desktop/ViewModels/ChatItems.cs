@@ -561,8 +561,10 @@ namespace NexaCoder.Desktop.ViewModels
     /// <summary>The diff of a file changed in this session (/changes, /diff, a click in the sidebar).</summary>
     public sealed class DiffItem : ChatItem
     {
-        public DiffItem(string path, string stats, string diffText)
+        /// <param name="revert">Takes these changes back; null hides the button.</param>
+        public DiffItem(string path, string stats, string diffText, ICommand? revert = null)
         {
+            RevertCommand = revert;
             Path = path;
             Stats = stats;
             Diff = UnifiedDiff.Parse(diffText, path);
@@ -572,6 +574,7 @@ namespace NexaCoder.Desktop.ViewModels
         public string Path { get; }
         public string Stats { get; }
         public IReadOnlyList<DiffLine> Diff { get; }
+        public ICommand? RevertCommand { get; }
 
         /// <summary>Where the first change is, for the link on the file name; null for a deleted file.</summary>
         public FileLocation? Location { get; }
@@ -581,8 +584,9 @@ namespace NexaCoder.Desktop.ViewModels
 
     public sealed class ChangedFileEntry
     {
-        public ChangedFileEntry(string path, string status, int added, int removed, ICommand show)
+        public ChangedFileEntry(string path, string status, int added, int removed, ICommand show, ICommand revert)
         {
+            RevertCommand = revert;
             Path = path;
             Status = status;
             Added = added > 0 ? "+" + added : "";
@@ -604,6 +608,17 @@ namespace NexaCoder.Desktop.ViewModels
         public string Added { get; }
         public string Removed { get; }
         public ICommand ShowCommand { get; }
+
+        /// <summary>Takes back every change to this file.</summary>
+        public ICommand RevertCommand { get; }
+
+        /// <summary>What reverting does to this file.</summary>
+        public string RevertTip => Status switch
+        {
+            "A" => "Revert: delete this file (NexaCoder created it)",
+            "D" => "Revert: bring this file back",
+            _ => "Revert: take back NexaCoder's changes to this file",
+        };
     }
 
     public sealed class LinkEntry

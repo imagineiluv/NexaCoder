@@ -73,8 +73,8 @@ namespace NexaCoder.Tests
 
             Assert.Equal(2, new DiffItem("src/A.cs", "+1 -1", LineDiff.Unified("a\nb\n", "a\nB\n", "src/A.cs", 1, 100).Text).Location!.Line);
             Assert.Null(new DiffItem("src/A.cs", "deleted", "").Location);
-            Assert.True(new ChangedFileEntry("src/A.cs", "M", 1, 1, new RelayCommand(() => { })).HasLocation);
-            Assert.False(new ChangedFileEntry("src/B.cs", "D", 0, 3, new RelayCommand(() => { })).HasLocation);
+            Assert.True(new ChangedFileEntry("src/A.cs", "M", 1, 1, new RelayCommand(() => { }), new RelayCommand(() => { })).HasLocation);
+            Assert.False(new ChangedFileEntry("src/B.cs", "D", 0, 3, new RelayCommand(() => { }), new RelayCommand(() => { })).HasLocation);
         }
 
         [Fact]

@@ -154,6 +154,9 @@ namespace NexaCoder.Desktop.ViewModels
         public ChatFeed Feed { get; }
         public ObservableCollection<PromptSuggestion> Suggestions { get; } = new();
         public ObservableCollection<ChangedFileEntry> ChangedFiles { get; } = new();
+
+        /// <summary>Takes back the changes to every file of the list, after asking.</summary>
+        public ICommand RevertAllCommand => new RelayCommand(() => Revert("all"));
         public ObservableCollection<LinkEntry> RecentSessions { get; } = new();
         public ObservableCollection<LinkEntry> RecentFolders { get; } = new();
 
@@ -1654,6 +1657,9 @@ namespace NexaCoder.Desktop.ViewModels
                 case "/memory":
                     ShowMemory(argument);
                     break;
+                case "/revert":
+                    Revert(argument);
+                    break;
                 case "/changes":
                     ShowChanges("");
                     break;
@@ -1938,21 +1944,58 @@ namespace NexaCoder.Desktop.ViewModels
         public void UndoRedo(bool redo)
         {
             if (!Ready() || BusyGuard()) return;
+            var undo = _app!.Agent.Undo;
+            var plan = redo ? undo.PlanRedo() : undo.PlanUndo();
+            if (plan is null) Feed.AddNotice(redo ? "Nothing to redo." : "Nothing to undo.", NoticeLevel.Warning);
+            else TakeBack(plan);
+        }
+
+        /// <summary>/revert: the changes to one file (a part of its path is enough), or with "all" to every file.</summary>
+        void Revert(string argument)
+        {
+            if (!Ready() || BusyGuard()) return;
             var app = _app!;
             var undo = app.Agent.Undo;
-            var plan = redo ? undo.PlanRedo() : undo.PlanUndo();
-            if (plan is null)
+            bool all = argument.Equals("all", StringComparison.OrdinalIgnoreCase);
+            var files = all ? undo.ChangedFiles() : argument.Length == 0 ? Array.Empty<ChangedFile>() : undo.Matching(argument);
+            if (undo.ChangedFiles().Count == 0) Feed.AddNotice("No files changed in this session yet.", NoticeLevel.Warning);
+            else if (argument.Length == 0) Feed.AddNotice("Usage: /revert <file> (a part of the path is enough), or /revert all. /changes shows every changed file.", NoticeLevel.Warning);
+            else if (files.Count == 0) Feed.AddNotice($"No changed file matches '{argument}'.", NoticeLevel.Warning);
+            else if (files.Count > 1 && !all)
             {
-                Feed.AddNotice(redo ? "Nothing to redo." : "Nothing to undo.", NoticeLevel.Warning);
-                return;
+                Feed.AddNotice($"'{argument}' matches {files.Count} files. Which one?\n  " + string.Join("\n  ", files.Select(f => app.Context.Display(f.Target))), NoticeLevel.Warning);
             }
+            else RevertFiles(files.Select(f => f.Target).ToList());
+        }
 
+        void RevertFiles(IReadOnlyList<string> targets)
+        {
+            if (!Ready() || BusyGuard()) return;
+            if (_app!.Agent.Undo.PlanRevert(targets) is { } plan) TakeBack(plan);
+            else Feed.AddNotice("Those changes were taken back already.", NoticeLevel.Warning);
+        }
+
+        /// <summary>The button under the notice of a revert.</summary>
+        void PutBack(object undone)
+        {
+            if (!Ready() || BusyGuard()) return;
+            if (_app!.Agent.Undo.PlanRedo(undone) is { } plan) TakeBack(plan);
+            else Feed.AddNotice("These changes cannot be put back any more: that works until the next request. When something else was undone after them, /redo puts that back first.", NoticeLevel.Warning);
+        }
+
+        void TakeBack(UndoPlan plan)
+        {
+            var app = _app!;
+            var undo = app.Agent.Undo;
+            bool redo = plan.IsRedo;
             var sb = new StringBuilder();
-            var what = plan.Turn > 0 ? $"request #{plan.Turn}" : "the changes of an earlier version of this session";
+            var what = plan.IsRevert ? "the changes to " + (plan.Files.Count == 1 ? app.Context.Display(plan.Files[0].Target) : plan.Files.Count + " files")
+                : plan.Turn > 0 ? $"request #{plan.Turn}" : "the changes of an earlier version of this session";
             sb.Append(redo ? "Redo " : "Undo ").Append(what);
             if (plan.Request is not null) sb.Append(": ").Append(OneLine(plan.Request, 80));
             foreach (var file in plan.Files)
             {
+                if (plan.IsRevert && plan.Files.Count == 1 && file.Source is not null && !file.ChangedSince) break; // the first line says it all
                 var action = file.Source is null ? "delete" : redo ? "re-apply" : "restore";
                 sb.Append("\n  ").Append(action).Append(' ').Append(app.Context.Display(file.Target));
                 if (file.ChangedSince) sb.Append("  (changed since: those changes will be lost)");
@@ -1961,7 +2004,9 @@ namespace NexaCoder.Desktop.ViewModels
             if (plan.Files.Count == 0) sb.Append("\n  (no file changes)");
             if (plan.Commands.Count > 0) sb.Append("\n  Not undone: what these commands did: ").Append(string.Join("; ", plan.Commands.Select(c => OneLine(c, 60))));
 
-            if (plan.HasConflicts && Confirm is not null && !Confirm(redo ? "Redo" : "Undo", sb + "\n\n" + (redo ? "Redo anyway?" : "Undo anyway?")))
+            bool several = plan.IsRevert && !redo && plan.Files.Count > 1;
+            if ((plan.HasConflicts || several) && Confirm is not null &&
+                !Confirm(redo ? "Redo" : "Undo", sb + "\n\n" + (redo ? "Redo anyway?" : plan.HasConflicts ? "Undo anyway?" : "Undo all of these?")))
             {
                 Feed.AddNotice("Nothing changed.", NoticeLevel.Warning);
                 return;
@@ -1985,7 +2030,10 @@ namespace NexaCoder.Desktop.ViewModels
                 sb.Append("\nThe request is back in the prompt. /redo puts everything back.");
             }
 
-            Feed.AddNotice(sb.ToString(), outcome.Failed.Count > 0 ? NoticeLevel.Error : NoticeLevel.Success);
+            if (plan.IsRevert && outcome.Changed.Count > 0) sb.Remove(0, 5).Insert(0, redo ? "Put back " : "Took back ");
+            var level = outcome.Failed.Count > 0 ? NoticeLevel.Error : NoticeLevel.Success;
+            if (plan.IsRevert && outcome.Undone is { } undone) Feed.AddNotice(sb.ToString(), level, "Put the changes back", () => PutBack(undone));
+            else Feed.AddNotice(sb.ToString(), level);
             RefreshAll();
         }
 
@@ -2040,7 +2088,7 @@ namespace NexaCoder.Desktop.ViewModels
                     var diff = file.Diff(display);
                     var stats = !file.Exists ? "deleted" : file.Original is null ? $"new · +{diff.Added}" : $"+{diff.Added} -{diff.Removed}";
                     if (diff.Added + diff.Removed == 0 && file.Exists) Feed.AddNotice($"{display}: unchanged again");
-                    else Feed.AddDiff(display, stats, diff.Text);
+                    else Feed.AddDiff(display, stats, diff.Text, RevertCommand(file.Target));
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
@@ -2177,6 +2225,8 @@ namespace NexaCoder.Desktop.ViewModels
         /// The sidebar's changed files with their +/- counts. Counting means reading each file and diffing it (big files take a
         /// while), so that part runs off the UI thread. The list of changes is read here, while the agent does not change it.
         /// </summary>
+        ICommand RevertCommand(string target) => new RelayCommand(() => RevertFiles(new[] { target }));
+
         void RefreshChangedFiles()
         {
             var version = ++_changedFilesVersion;
@@ -2196,11 +2246,11 @@ namespace NexaCoder.Desktop.ViewModels
                     {
                         var diff = f.File.Diff(f.Display, maxLines: 0);
                         var status = !f.File.Exists ? "D" : f.File.Original is null ? "A" : diff.Added + diff.Removed == 0 ? "" : "M";
-                        return (f.Display, Status: status, diff.Added, diff.Removed);
+                        return (f.Display, f.File.Target, Status: status, diff.Added, diff.Removed);
                     }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                     {
-                        return (f.Display, Status: "?", Added: 0, Removed: 0);
+                        return (f.Display, f.File.Target, Status: "?", Added: 0, Removed: 0);
                     }
                 }).ToList());
 
@@ -2209,7 +2259,7 @@ namespace NexaCoder.Desktop.ViewModels
                 foreach (var row in rows)
                 {
                     var display = row.Display;
-                    ChangedFiles.Add(new ChangedFileEntry(display, row.Status, row.Added, row.Removed, new RelayCommand(() => ShowChanges(display, exact: true))));
+                    ChangedFiles.Add(new ChangedFileEntry(display, row.Status, row.Added, row.Removed, new RelayCommand(() => ShowChanges(display, exact: true)), RevertCommand(row.Target)));
                 }
             });
         }

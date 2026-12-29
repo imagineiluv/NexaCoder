@@ -78,7 +78,7 @@ namespace NexaCoder.Desktop.Controls
         {
             "/new" => Add,
             "/sessions" => History,
-            "/undo" => Undo,
+            "/undo" or "/revert" => Undo,
             "/redo" => Redo,
             "/plan" => Search,
             "/build" => Build,

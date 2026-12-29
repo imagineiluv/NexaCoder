@@ -390,6 +390,9 @@ namespace NexaCoder.Cli
                 case "/redo":
                     RunUndo(app, ui, redo: true);
                     break;
+                case "/revert":
+                    RunRevert(app, ui, argument);
+                    break;
                 case "/changes":
                     PrintChanges(app, ui);
                     break;
@@ -533,7 +536,8 @@ namespace NexaCoder.Cli
                         "/plan          read-only mode: investigate and propose a plan\n" +
                         "/build         allow edits again\n" +
                         "/undo          take back the last request: its file changes and its messages (repeatable)\n" +
-                        "/redo          put back what /undo took back\n" +
+                        "/redo          put back what /undo or /revert took back\n" +
+                        "/revert <file> take back the changes to one file, whichever request made them; all: to every file\n" +
                         "/changes       files changed in this session\n" +
                         "/diff [file]   show those changes\n" +
                         "/compact       summarize the conversation so far, to free context\n" +
@@ -698,7 +702,28 @@ namespace NexaCoder.Cli
                 return;
             }
 
-            var what = plan.Turn > 0 ? $"request #{plan.Turn}" : "the changes of an earlier version of this session";
+            TakeBack(app, ui, plan);
+        }
+
+        /// <summary>/revert: the changes to one file, or to every file, back to before NexaCoder first changed them.</summary>
+        static void RunRevert(AppHost app, ConsoleUi ui, string argument)
+        {
+            var undo = app.Agent.Undo;
+            bool all = argument.Equals("all", StringComparison.OrdinalIgnoreCase);
+            var files = all ? undo.ChangedFiles() : argument.Length == 0 ? Array.Empty<ChangedFile>() : undo.Matching(argument);
+            if (undo.ChangedFiles().Count == 0) ui.WriteLine("No changed files in this session.", ConsoleColor.Yellow);
+            else if (argument.Length == 0) ui.WriteLine("Usage: /revert <file> (a part of the path is enough), or /revert all. /changes lists the changed files.", ConsoleColor.Yellow);
+            else if (files.Count == 0) ui.WriteLine($"No changed file matches '{argument}'. /changes lists them.", ConsoleColor.Yellow);
+            else if (files.Count > 1 && !all) ui.WriteLine($"'{argument}' matches {files.Count} files. Which one? " + string.Join(", ", files.Select(f => app.Context.Display(f.Target))), ConsoleColor.Yellow);
+            else if (undo.PlanRevert(files.Select(f => f.Target)) is { } plan) TakeBack(app, ui, plan);
+        }
+
+        static void TakeBack(AppHost app, ConsoleUi ui, UndoPlan plan)
+        {
+            var undo = app.Agent.Undo;
+            bool redo = plan.IsRedo;
+            var what = plan.IsRevert ? $"the changes to {(plan.Files.Count == 1 ? app.Context.Display(plan.Files[0].Target) : Count(plan.Files.Count, "file"))}"
+                : plan.Turn > 0 ? $"request #{plan.Turn}" : "the changes of an earlier version of this session";
             var request = plan.Request is null ? "" : ": " + OneLine(plan.Request, 70);
             ui.WriteLine($"{(redo ? "Redo" : "Undo")} {what}{request}", ConsoleColor.Yellow);
             foreach (var file in plan.Files)
@@ -731,7 +756,7 @@ namespace NexaCoder.Cli
                 ui.WriteLine("  The conversation keeps it (it was summarized); the model is told the files were restored.", ConsoleColor.DarkGray);
             }
 
-            if (plan.HasConflicts && !ui.Confirm(redo ? "Redo anyway?" : "Undo anyway?"))
+            if ((plan.HasConflicts || (plan.IsRevert && !redo && plan.Files.Count > 1)) && !ui.Confirm(redo ? "Redo anyway?" : plan.HasConflicts ? "Undo anyway?" : "Undo all of these?"))
             {
                 ui.WriteLine("Nothing changed.", ConsoleColor.Yellow);
                 return;
@@ -864,7 +889,7 @@ namespace NexaCoder.Cli
                 if (app.Agent.Undo.RequestOf(t) is { } text) ui.WriteLine($"  #{t}: {OneLine(text, 90)}", ConsoleColor.DarkGray);
             }
 
-            ui.WriteLine("/diff [file] shows the changes. /undo takes back the newest request.", ConsoleColor.DarkGray);
+            ui.WriteLine("/diff [file] shows the changes. /undo takes back the newest request, /revert <file> the changes to one file.", ConsoleColor.DarkGray);
         }
 
         static void PrintChangeDiffs(AppHost app, ConsoleUi ui, string filter)
