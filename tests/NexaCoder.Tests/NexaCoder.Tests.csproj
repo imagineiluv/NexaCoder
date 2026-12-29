@@ -80,6 +80,7 @@
     <Compile Include="FailingLineTests.cs" />
     <Compile Include="BuildTests.cs" />
     <Compile Include="CodeHighlightTests.cs" />
+    <Compile Include="CompanyPolicyTests.cs" />
     <Compile Include="CompareProjectsTests.cs" />
     <Compile Include="CSharpToolTests.cs" />
     <Compile Include="DesktopTests.cs" />

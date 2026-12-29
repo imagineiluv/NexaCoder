@@ -771,7 +771,9 @@ namespace NexaCoder.Desktop.ViewModels
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
                 _config = null;
-                Feed.AddNotice($"The settings could not be read: {ex.Message}\nFix the file (/settings opens the one next to the program), then /reload.", NoticeLevel.Error);
+                // The company policy is no file the user would fix: its message says what it allows.
+                Feed.AddNotice(ex.Message.StartsWith("The company policy", StringComparison.Ordinal) ? ex.Message
+                    : $"The settings could not be read: {ex.Message}\nFix the file (/settings opens the one next to the program), then /reload.", NoticeLevel.Error);
                 RefreshAll();
                 return;
             }
@@ -1946,7 +1948,8 @@ namespace NexaCoder.Desktop.ViewModels
             };
             Feed.AddNotice(AutoApprove
                 ? "Auto-approve on: ordinary edits/builds/tests can proceed; sensitive resources and commands still require approval or an explicit owner rule."
-                : "Auto-approve off: each edit and command asks first, unless defaultPermissions allows it.");
+                : CompanyPolicy.Current.AllowsAutoApprove ? "Auto-approve off: each edit and command asks first, unless defaultPermissions allows it."
+                : "Auto-approve stays off. " + CompanyPolicy.Current.AutoApproveRefused);
         }
 
         public void UndoRedo(bool redo)
@@ -2121,6 +2124,7 @@ namespace NexaCoder.Desktop.ViewModels
                 $"Instructions: {InstructionFiles(app)}\n" +
                 $"Memory: {app.Memory.Describe(app.Config.Agent.Memory)}\n" +
                 $"Wiki: {app.WikiStatus}\n" +
+                (CompanyPolicy.Current.Exists ? $"Company policy: {CompanyPolicy.Current.Summary}\n" : "") +
                 (session.Folders.Added.Count == 0 ? "" : $"Also open: {string.Join(", ", session.Folders.Added)}\n") +
                 $"Settings: {_configSources.Replace("\n", ", ")}\nSaved: {app.Store.PathFor(session.Id)}\nLog:   {app.Log.FilePath}");
         }

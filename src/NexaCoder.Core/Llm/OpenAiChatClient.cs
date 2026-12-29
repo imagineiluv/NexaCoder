@@ -14,6 +14,7 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 
+using NexaCoder.Core.Config;
 namespace NexaCoder.Core.Llm
 {
     /// <summary>
@@ -30,7 +31,8 @@ namespace NexaCoder.Core.Llm
         public OpenAiChatClient(LlmOptions options, HttpMessageHandler? handler, bool forbidRedirects)
         {
             _options = options;
-            _http = new HttpClient(handler ?? CreateHandler(options, forbidRedirects), disposeHandler: true)
+            var policy = CompanyPolicy.Current;
+            _http = new HttpClient(UnderPolicy(handler ?? CreateHandler(options, forbidRedirects || policy.LimitsLlmServers), options, policy), disposeHandler: true)
             {
                 // Generation can take minutes; idle time is limited per read instead (IdleTimeoutSeconds).
                 Timeout = Timeout.InfiniteTimeSpan,
@@ -785,6 +787,17 @@ namespace NexaCoder.Core.Llm
         void AddAuth(HttpRequestMessage req)
         {
             if (!string.IsNullOrEmpty(_options.ApiKey)) req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _options.ApiKey);
+        }
+
+        /// <summary>
+        /// Where the company policy names the model servers, a request to another one ends here, whichever setting or command chose
+        /// it; and a redirect is not followed. A proxy of the settings sees what is sent, so it has to be allowed like a server.
+        /// </summary>
+        static HttpMessageHandler UnderPolicy(HttpMessageHandler inner, LlmOptions options, CompanyPolicy policy)
+        {
+            if (!policy.LimitsLlmServers) return inner;
+            var proxy = options.Proxy?.Trim() is { Length: > 0 } text && text.ToLowerInvariant() is not ("none" or "system") ? new Uri(text) : null;
+            return new PolicyHandler(inner, uri => policy.RefuseLlm(uri) ?? (proxy is null ? null : policy.RefuseLlm(proxy, "proxy")), reason => new LlmException(reason, 403));
         }
 
         static HttpMessageHandler CreateHandler(LlmOptions options, bool forbidRedirects)

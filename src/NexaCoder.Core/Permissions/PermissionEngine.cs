@@ -6,6 +6,7 @@ using System.Linq;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
+using NexaCoder.Core.Config;
 using NexaCoder.Core.Files;
 
 namespace NexaCoder.Core.Permissions
@@ -148,7 +149,9 @@ namespace NexaCoder.Core.Permissions
             new("edit", "**/.nexacoder", PermissionEffect.Deny),
         };
 
+        readonly CompanyPolicy _policy = CompanyPolicy.Current;
         readonly List<PermissionRule> _customRules;
+        bool _autoApprove;
         readonly Dictionary<string, PermissionEffect> _defaults = new(StringComparer.OrdinalIgnoreCase);
         List<PermissionRule> _rules;
         readonly List<Approval> _sessionApprovals = new();
@@ -187,7 +190,7 @@ namespace NexaCoder.Core.Permissions
         /// <param name="defaults">Overrides <see cref="BuiltInDefaults"/> per action (nexacoder.json "defaultPermissions").</param>
         public PermissionEngine(IEnumerable<PermissionRule> rules, IApprovalPrompt? prompt, bool autoApprove, IReadOnlyDictionary<string, PermissionEffect>? defaults = null)
         {
-            _customRules = rules.ToList();
+            _customRules = rules.Concat(_policy.Rules).ToList();
             foreach (var pair in BuiltInDefaults) _defaults[pair.Key] = pair.Value;
             if (defaults is not null)
             {
@@ -203,7 +206,15 @@ namespace NexaCoder.Core.Permissions
             AutoApprove = autoApprove;
         }
 
-        public bool AutoApprove { get; set; }
+        /// <summary>Stays off where the company policy does not allow it.</summary>
+        public bool AutoApprove
+        {
+            get => _autoApprove;
+            set => _autoApprove = value && _policy.AllowsAutoApprove;
+        }
+
+        /// <summary>The opened folder, which relative paths start from.</summary>
+        public string? Root { get; init; }
 
         /// <summary>The project's "Always" answers, kept on this PC. Null: they hold for this session.</summary>
         public SavedApprovals? Saved { get; init; }
@@ -260,7 +271,7 @@ namespace NexaCoder.Core.Permissions
         /// <summary>The current default effect of each configurable action.</summary>
         public IReadOnlyDictionary<string, PermissionEffect> DefaultEffects => _defaults;
 
-        /// <summary>The rules from nexacoder.json, applied after the defaults.</summary>
+        /// <summary>The rules from nexacoder.json and the company policy, applied after the defaults.</summary>
         public IReadOnlyList<PermissionRule> CustomRules => _customRules;
 
         /// <summary>Changes the default effect of an action from now on (e.g. /permissions command allow).</summary>
@@ -302,6 +313,7 @@ namespace NexaCoder.Core.Permissions
         public PermissionEffect Evaluate(string action, string resource)
         {
             var effect = PermissionEffect.Ask;
+            if (_policy.RefuseFile(action, resource, Root) is not null) return PermissionEffect.Deny;
             if (_defaults.TryGetValue(action, out var initial) && initial == PermissionEffect.Deny) return PermissionEffect.Deny;
             foreach (var rule in _rules.Where(r => !r.RestrictsOnly && Matches(r, action, resource)))
             {
@@ -354,7 +366,7 @@ namespace NexaCoder.Core.Permissions
         async Task<PermissionResult> RequestCoreAsync(PermissionRequest request, CancellationToken cancellationToken)
         {
             var effect = Evaluate(request.Action, request.Resource);
-            if (effect == PermissionEffect.Deny) return PermissionResult.Refused($"{request.Action} of {request.Resource} is blocked by a permission rule.");
+            if (effect == PermissionEffect.Deny) return PermissionResult.Refused(WhyDenied(request.Action, request.Resource));
             var approval = Approval.For(request, Saved?.Root);
             bool explicitApproval = RequiresExplicitApproval(request.Action, request.Resource);
             if (UntrustedInput && IsOutbound(request.Action, request.Resource))
@@ -400,6 +412,13 @@ namespace NexaCoder.Core.Permissions
                     return PermissionResult.Refused(reason);
             }
         }
+
+        /// <summary>For a resource that <see cref="Evaluate"/> denies. The policy is named: no setting of the user's changes that answer.</summary>
+        public string WhyDenied(string action, string resource) =>
+            _policy.RefuseFile(action, resource, Root) ??
+            (_policy.Rules.Any(r => r.Effect == PermissionEffect.Deny && Matches(r, action, resource))
+                ? $"{action} of {resource} is blocked by the company policy ({_policy.Summary})."
+                : $"{action} of {resource} is blocked by a permission rule.");
 
         bool IsAlwaysAllowed(Approval approval)
         {

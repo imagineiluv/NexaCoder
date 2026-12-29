@@ -50,7 +50,13 @@ namespace NexaCoder.Core.Config
         public List<PermissionRule> Permissions { get; set; } = new();
 
         /// <summary>Skip ordinary read/edit/build/test approval; sensitive actions and repository restrictions still ask.</summary>
-        public bool AutoApprove { get; set; }
+        public bool AutoApprove
+        {
+            get => _autoApprove && CompanyPolicy.Current.AllowsAutoApprove;
+            set => _autoApprove = value;
+        }
+
+        bool _autoApprove;
 
         /// <summary>
         /// The default effect per action (read, edit, command, mcp, external_directory, external_read, build, test), e.g. {"edit": "allow"}.
@@ -93,6 +99,8 @@ namespace NexaCoder.Core.Config
         /// </summary>
         public static NexaConfig Load(string root, string? explicitPath = null, List<string>? sources = null, string? appConfigPath = null, string? baseUrl = null)
         {
+            var policy = CompanyPolicy.Current;
+            if (policy.RefuseRoot(root) is { } refused) throw new InvalidDataException(refused);
             var merged = new JsonObject();
             var loaded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var notices = new List<string>();
@@ -163,6 +171,7 @@ namespace NexaCoder.Core.Config
             }
 
             config.DefaultPermissions = defaults;
+            if (config._autoApprove && !policy.AllowsAutoApprove) notices.Add("autoApprove is off: " + policy.AutoApproveRefused);
             NexaCoder.Core.Agent.ModelProfile.ValidateRules(config.Agent.ModelProfiles);
             config.Permissions.AddRange(repositoryRestrictions);
             config.Notices.AddRange(notices);
@@ -812,8 +821,17 @@ namespace NexaCoder.Core.Config
     /// </summary>
     public sealed class WebOptions
     {
-        /// <summary>Offer web_fetch (and web_search when a search service is set). The desktop's Web switch changes it.</summary>
-        public bool Enabled { get; set; }
+        /// <summary>
+        /// Offer web_fetch (and web_search when a search service is set). The desktop's Web switch changes it. Stays off where the
+        /// company policy allows no address on the web.
+        /// </summary>
+        public bool Enabled
+        {
+            get => _enabled && CompanyPolicy.Current.AllowsWeb;
+            set => _enabled = value;
+        }
+
+        bool _enabled;
 
         public WebSearchOptions Search { get; set; } = new();
 
