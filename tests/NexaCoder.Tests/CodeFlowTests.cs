@@ -402,6 +402,8 @@ class Panel
         [InlineData("OrderService.Place가 어떻게 동작하나요?", true)]
         [InlineData("Explain how OrderService works", true)]
         [InlineData("How is the total worked out?", true)]
+        [InlineData("Explain OrderService.Update", true)]
+        [InlineData("Explain it. Update the total.", false)]
         [InlineData("분석해서 고쳐 줘", false)]
         [InlineData("OrderService에 로그 추가해 줘", false)]
         [InlineData("Fix the bug in OrderService", false)]

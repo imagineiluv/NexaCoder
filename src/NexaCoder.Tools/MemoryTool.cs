@@ -22,7 +22,7 @@ namespace NexaCoder.Tools
             "Save a fact about this repository for later sessions, which start without this conversation: how to build, test or run " +
             "it, a convention it follows, a pitfall you ran into, something the user asked you to always do. One short fact per call, " +
             "only when a later session would need it. Do not save what the project instructions already say, the state of the " +
-            "current task, or what you plan to do next. To correct a saved note, pass part of its text as replaces.";
+            "current task, credentials, API keys, personal secrets, or what you plan to do next. To correct a saved note, pass part of its text as replaces.";
 
         public bool IsReadOnly => true;
 

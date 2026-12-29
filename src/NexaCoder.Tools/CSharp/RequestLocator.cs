@@ -41,19 +41,24 @@ namespace NexaCoder.Tools.CSharp
 
         readonly ToolContext _context;
         readonly SymbolIndex _index;
+        readonly SemanticWorkspace _workspace;
         readonly ProjectDiff _diff;
         string? _lastMap;
         string? _lastComparison;
 
-        public RequestLocator(ToolContext context, SymbolIndex index)
+        public RequestLocator(ToolContext context, SymbolIndex index, SemanticWorkspace? workspace = null)
         {
             _context = context;
             _index = index;
+            _workspace = workspace ?? new SemanticWorkspace();
             _diff = new ProjectDiff(context);
         }
 
         /// <summary>Longer than this and the request goes without the note (the index is then partly filled for the next one).</summary>
         public TimeSpan TimeLimit { get; set; } = TimeSpan.FromSeconds(10);
+
+        /// <summary>The calls come from the compiler, whose first use takes a few seconds; the note goes without them after this.</summary>
+        public TimeSpan CallsTimeLimit { get; set; } = TimeSpan.FromSeconds(5);
 
         /// <summary>The note for the model, or null when the request names nothing that exists here.</summary>
         public async Task<string?> LocateAsync(string request, CancellationToken cancellationToken)
@@ -65,19 +70,24 @@ namespace NexaCoder.Tools.CSharp
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             limit.CancelAfter(TimeLimit);
             string? outside = null;
+            List<string>? semanticInputs = null;
             try
             {
-                return await Task.Run(() =>
+                var note = await Task.Run(() =>
                 {
-                    var all = new Lazy<List<string>>(() => _context.Walker.EnumerateFiles(_context.Root).Take(50_000).ToList());
+                    var all = new Lazy<List<string>>(() => _context.Walker.EnumerateFiles(_context.Root).Take(50_000).Where(CanRead).ToList());
                     var folders = RequestFolders.Remember(request, _context, () => all.Value, limit.Token);
                     outside = Outside(folders, names, search: false, limit.Token);
                     var compared = Compared(request, folders.Select(f => f.Folder).ToList(), () => all.Value, limit.Token);
                     outside = Join(outside, compared);
                     var inside = files.Count == 0 && names.Count == 0 && mapChars <= 0 ? null : Locate(request, all.Value, files, names, mapChars, limit.Token);
                     outside = Join(Outside(folders, names, search: true, limit.Token), compared);
+                    if (outside is null && inside is not null) semanticInputs = all.Value;
                     return Join(outside, inside);
                 }, limit.Token).ConfigureAwait(false);
+                if (note is not null && semanticInputs is not null)
+                    note = Join(note, await CallHintAsync(request, names, semanticInputs, limit.Token, cancellationToken).ConfigureAwait(false));
+                return note;
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
@@ -87,6 +97,38 @@ namespace NexaCoder.Tools.CSharp
             {
                 return outside; // a help only
             }
+        }
+
+        bool CanRead(string file) => _context.Permissions.Evaluate("read", _context.Display(file)) == PermissionEffect.Allow;
+
+        /// <summary>Who calls the method that the request names, and which overload. A request to explain code gets more from <see cref="CodeFlow"/>.</summary>
+        async Task<string?> CallHintAsync(string request, List<(string Name, bool Sure)> names, List<string> inputs, CancellationToken limit, CancellationToken caller)
+        {
+            bool enabled = (_context.Config.Agent.SemanticRequestHints ?? "").Trim().ToLowerInvariant() switch
+            {
+                "on" => true, "off" => false, _ => ModelProfile.For(_context.Config).GuidedHints,
+            };
+            if (!enabled || (_context.Config.Agent.CodeFlow && RuleClassifier.AsksToExplain(request))) return null;
+            var qualified = names.FirstOrDefault(n => n.Sure && n.Name.Contains(".")).Name;
+            if (string.IsNullOrEmpty(qualified) || inputs.Count(SyntaxChecker.IsCSharp) > 250 ||
+                inputs.Count(f => f.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase)) is 0 or > 8) return null;
+            using var bounded = CancellationTokenSource.CreateLinkedTokenSource(limit);
+            bounded.CancelAfter(CallsTimeLimit);
+            try
+            {
+                _workspace.MaxFileBytes = _context.Limits.MaxFileBytes;
+                return await _workspace.UseAsync(_context.Root, _context.Walker, snapshot =>
+                {
+                    if (snapshot.Projects.Count > 8 || snapshot.Projects.Sum(p => p.SourceFiles.Count) > 500 ||
+                        snapshot.Projects.Any(p => p.SourceFiles.Concat(p.ProjectReferences).Concat(new[] { p.Path }).Any(f => !PathUtil.IsUnder(_context.Root, f) || !PathUtil.IsSafePath(f)))) return null;
+                    var (targets, _, _) = FindReferencesTool.Resolve(snapshot, _context, qualified, null, null, null);
+                    if (targets is null || targets.Count == 0 || targets.Any(t => t is not Microsoft.CodeAnalysis.IMethodSymbol || !t.Locations.Any(l => l.IsInSource))) return null;
+                    var search = ReferenceFinder.Find(snapshot, targets, 8);
+                    return ReferenceFinder.CompactCallEvidence(search, _context.Display, CanRead, 900);
+                }, bounded.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!caller.IsCancellationRequested) { return null; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException) { return null; }
         }
 
         static string? Join(string? first, string? second) => first is null ? second : second is null ? first : first + "\n\n" + second;
@@ -126,7 +168,7 @@ namespace NexaCoder.Tools.CSharp
             var lines = new List<string>();
             void AddNamesIn(string folder)
             {
-                var sources = _context.Walker.EnumerateFiles(folder).Where(SyntaxChecker.IsCSharp).Take(20_000).ToList();
+                var sources = _context.Walker.EnumerateFiles(folder).Where(f => SyntaxChecker.IsCSharp(f) && CanRead(f)).Take(20_000).ToList();
                 _index.Refresh(sources, _context.Limits.MaxFileBytes, cancellationToken);
                 AddNames(lines, "  - ", sources, names, null, cancellationToken);
             }

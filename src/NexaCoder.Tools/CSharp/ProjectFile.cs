@@ -182,7 +182,7 @@ namespace NexaCoder.Tools.CSharp
             var ev = tf.Length > 0 ? Evaluate(tf) : first;
             var props = ev.Properties;
 
-            var objDir = System.IO.Path.Combine(dir, props.TryGetValue("BaseIntermediateOutputPath", out var obj) ? obj : "obj");
+            var objDir = System.IO.Path.Combine(dir, NativeBuildPath(props.TryGetValue("BaseIntermediateOutputPath", out var obj) ? obj : "obj"));
             var sources = CollectSources(dir, sdkStyle, props, ev.Items, objDir);
             var references = new List<string>();
             var projectReferences = new List<string>();
@@ -292,6 +292,9 @@ namespace NexaCoder.Tools.CSharp
             if (version.Major < 5) yield return $"NETCOREAPP{version.Major}_{Math.Max(0, version.Minor)}_OR_GREATER";
         }
 
+        // MSBuild property values may use Windows separators even on a portable SDK host.
+        static string NativeBuildPath(string path) => path.Replace('\\', System.IO.Path.DirectorySeparatorChar).Replace('/', System.IO.Path.DirectorySeparatorChar);
+
         static List<string> CollectSources(string dir, bool sdkStyle, Dictionary<string, string> props, List<(string Kind, string Value, string Dir, XElement Element)> items, string objDir)
         {
             var files = new List<string>();
@@ -301,7 +304,7 @@ namespace NexaCoder.Tools.CSharp
                 && !IsFalse(props, "EnableDefaultCompileItems");
             if (defaults)
             {
-                var outDir = System.IO.Path.Combine(dir, props.TryGetValue("BaseOutputPath", out var bin) ? bin : "bin");
+                var outDir = System.IO.Path.Combine(dir, NativeBuildPath(props.TryGetValue("BaseOutputPath", out var bin) ? bin : "bin"));
                 foreach (var file in EnumerateCSharp(dir, outDir, objDir))
                 {
                     if (seen.Add(file)) files.Add(file);

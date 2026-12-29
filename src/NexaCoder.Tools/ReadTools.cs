@@ -39,7 +39,7 @@ namespace NexaCoder.Tools
 
         public string Description =>
             "Read a text file with line numbers, or list a directory. For large files use offset/limit, " +
-            "or symbol to read one C# type or member (\"Type.Member\"). Word documents (.docx, .doc) are shown as text, Excel workbooks (.xlsx) and SQLite databases (.db) as tables.";
+            "or symbol to read one C# type or member (\"Type.Member\"). Word documents (.docx, .doc) are shown as text, Excel workbooks (.xlsx, with their drawings) and SQLite databases (.db) as tables.";
 
         public bool IsReadOnly => true;
 
@@ -48,7 +48,9 @@ namespace NexaCoder.Tools
             ("offset", Schema.Integer("First line to read (1-based)."), false),
             ("limit", Schema.Integer("Maximum number of lines to read."), false),
             ("symbol", Schema.String("C# type or member to read instead of a line range."), false),
-            ("sheet", Schema.String("Excel: sheet or range, e.g. \"Sheet1\" or \"Sheet1!C5:H40\" (default: the first sheet). SQLite: table (default: list the tables)."), false));
+            ("sheet", Schema.String("Excel: sheet or range, e.g. \"Sheet1\" or \"Sheet1!C5:H40\" (default: the first sheet). SQLite: table (default: list the tables)."), false),
+            ("view", Schema.String("Excel: \"diagram\" shows only the drawings of the sheet."), false),
+            ("include_images", Schema.Boolean("Excel: also describe the pictures in the sheet."), false));
 
         public string Summarize(ToolArgs args)
         {
@@ -77,7 +79,7 @@ namespace NexaCoder.Tools
             if (Workbook.IsWorkbook(full))
             {
                 var where = args.GetString("sheet") is { Length: > 0 } sheet ? sheet : args.GetString("symbol");
-                return WorkbookText.Read(full, display, where, args.GetInt("offset"), args.GetInt("limit"), context.Limits, cancellationToken);
+                return WorkbookText.Read(full, display, where, args.GetInt("offset"), args.GetInt("limit"), context.Limits, cancellationToken, args.GetString("view"), args.GetBool("include_images"), MaxChars(context));
             }
 
             if (WordText.IsDocument(full))
@@ -728,6 +730,17 @@ namespace NexaCoder.Tools
 
         /// <summary>How many C# files a search looks at.</summary>
         public const int MaxSources = 50_000;
+
+        /// <summary>
+        /// Whether what a search over the whole folder finds in this file may be shown: not when a rule is stricter about the file
+        /// than about the folder, which the search itself was allowed for.
+        /// </summary>
+        public static bool MayShow(ToolContext context, string file) => context.Permissions.Evaluate("read", context.Display(file)) switch
+        {
+            PermissionEffect.Allow => true,
+            PermissionEffect.Ask => context.Permissions.Evaluate("read", ".") == PermissionEffect.Ask,
+            _ => false,
+        };
 
         /// <summary>
         /// The folders outside the opened one that the request names: those a search looks in too, and those it must ask about.

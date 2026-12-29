@@ -79,8 +79,11 @@ namespace NexaCoder.Core.Config
         /// <summary>The MCP servers of the simulators, which are there without being configured.</summary>
         public SimulatorOptions Simulators { get; set; } = new();
 
-        public static string UserConfigPath => Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".nexacoder", "config.json");
+        /// <summary>The user's own settings and instructions: ~/.nexacoder, or the folder NEXACODER_USER_DIR names.</summary>
+        public static string UserFolder => EnvironmentValue("NEXACODER_USER_DIR") ??
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".nexacoder");
+
+        public static string UserConfigPath => Path.Combine(UserFolder, "config.json");
 
         /// <summary>
         /// Merges <paramref name="appConfigPath"/> (nexacoder.json next to nexacoder.exe), ~/.nexacoder/config.json,
@@ -104,14 +107,15 @@ namespace NexaCoder.Core.Config
                 JsonNode? node;
                 try
                 {
-                    node = JsonNode.Parse(File.ReadAllText(path), documentOptions: DocumentOptions);
+                    node = IsYaml(path) ? YamlConfig.Read(path) : JsonNode.Parse(File.ReadAllText(path), documentOptions: DocumentOptions);
                 }
-                catch (JsonException ex)
+                catch (Exception ex) when (ex is JsonException or InvalidDataException)
                 {
                     throw new InvalidDataException($"{path}: {ex.Message}", ex);
                 }
 
                 if (node is not JsonObject obj) throw new InvalidDataException($"{path}: the root must be a JSON object.");
+                if (Path.GetExtension(path).Equals(".json", StringComparison.OrdinalIgnoreCase) && YamlNextTo(path) is { } unused) notices.Add($"{unused} is not read: {Path.GetFileName(path)} is there too.");
                 if (repository)
                 {
                     RestrictRepositoryConfig(obj, path, notices, repositoryRestrictions);
@@ -124,10 +128,10 @@ namespace NexaCoder.Core.Config
                 return obj;
             }
 
-            if (appConfigPath is not null) MergeFile(appConfigPath);
-            MergeFile(UserConfigPath);
+            if (appConfigPath is not null) MergeFile(ExistingFile(appConfigPath));
+            MergeFile(ExistingFile(UserConfigPath));
             // Null when it is also the application's file (NexaCoder run in its own folder): then it is not the repository's.
-            var repositoryPath = Path.Combine(root, ProjectFileName);
+            var repositoryPath = ExistingFile(Path.Combine(root, ProjectFileName));
             var repository = MergeFile(repositoryPath, repository: true);
             if (explicitPath is not null)
             {
@@ -159,6 +163,7 @@ namespace NexaCoder.Core.Config
             }
 
             config.DefaultPermissions = defaults;
+            NexaCoder.Core.Agent.ModelProfile.ValidateRules(config.Agent.ModelProfiles);
             config.Permissions.AddRange(repositoryRestrictions);
             config.Notices.AddRange(notices);
             config.ApplyEnvironment();
@@ -170,6 +175,13 @@ namespace NexaCoder.Core.Config
             config.CheckOtherModels(ownServer);
             return config;
         }
+
+        static bool IsYaml(string path) => Path.GetExtension(path).Equals(".yaml", StringComparison.OrdinalIgnoreCase) || Path.GetExtension(path).Equals(".yml", StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>The settings file at this place: the .json file, or the .yaml or .yml file when only that is there. The .json path when none is.</summary>
+        public static string ExistingFile(string path) => File.Exists(path) ? path : YamlNextTo(path) ?? path;
+
+        static string? YamlNextTo(string path) => new[] { ".yaml", ".yml" }.Select(e => Path.ChangeExtension(path, e)).FirstOrDefault(File.Exists);
 
         /// <summary>
         /// A repository's nexacoder.json comes with the repository, so it may make NexaCoder ask more, never less:
@@ -424,6 +436,9 @@ namespace NexaCoder.Core.Config
         /// </summary>
         public string Profile { get; set; } = "auto";
 
+        /// <summary>Model ID patterns selecting a client profile when Profile is auto; exact names beat wildcards.</summary>
+        public Dictionary<string, string> ModelProfiles { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
         /// <summary>
         /// When a model that can think does so. "always": as llm.reasoningEffort and the server say, on every step. "adaptive": on the
         /// first step of a request and after something went wrong; the other steps are asked to think little or not at all.
@@ -537,6 +552,9 @@ namespace NexaCoder.Core.Config
 
         /// <summary>Tell the model where the types, members and files named in a request are (places and signatures, up to 800 tokens).</summary>
         public bool LocateNames { get; set; } = true;
+
+        /// <summary>Bounded semantic call evidence for qualified method requests: auto for small models, on, or off.</summary>
+        public string SemanticRequestHints { get; set; } = "auto";
 
         /// <summary>
         /// Look up what an answer says is missing ("ShopB has no OrderValidator"). When it is there, the model is told where, once,
@@ -672,9 +690,12 @@ namespace NexaCoder.Core.Config
         public JsonObject? Llm { get; set; }
     }
 
-    /// <summary>When a goal (several requests until its checks pass) stops. Resuming it starts new limits.</summary>
+    /// <summary>When a goal (several requests until its checks pass) stops. Legacy goals resume with new limits.</summary>
     public sealed class GoalOptions
     {
+        /// <summary>Opt in to persisted cumulative limits and fail-closed interruption recovery for new goals.</summary>
+        public bool CumulativeLimits { get; set; }
+
         /// <summary>Rounds; each is one request.</summary>
         public int MaxRounds { get; set; } = 5;
 

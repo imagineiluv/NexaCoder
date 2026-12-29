@@ -1,4 +1,5 @@
 ﻿using System;
+using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -110,6 +111,64 @@ namespace NexaCoder.Tests
             Assert.Null(await LocateAsync(repo.Context(autoApprove: false, rules: new[] { new PermissionRule("read", "**", PermissionEffect.Ask) }), "OrderService 고쳐 줘"));
         }
 
+        [Fact]
+        public async Task Small_model_request_gets_compiler_bound_overload_call_edges_not_same_name_decoys()
+        {
+            using var repo = new TempRepo();
+            repo.Write("Shop/Shop.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net48</TargetFramework></PropertyGroup></Project>");
+            repo.Write("Shop/Calc.cs", "namespace Shop { public class Calc { public int Add(int a, int b) => a+b; public double Add(double a, double b) => a+b; } public class Other { public int Add(int a,int b)=>a-b; } }");
+            repo.Write("Shop/Consumer.cs", "namespace Shop { class Consumer { int IntPath()=>new Calc().Add(1,2); double DoublePath()=>new Calc().Add(1.5,2.5); int OtherPath()=>new Other().Add(1,2); } }");
+            var context = repo.Context();
+            context.Config.Agent.Profile = "small";
+            var locator = new RequestLocator(context, new SymbolIndex()) { CallsTimeLimit = TimeSpan.FromSeconds(60), TimeLimit = TimeSpan.FromSeconds(60) };
+            var note = await locator.LocateAsync("Change Shop.Calc.Add", CancellationToken.None);
+            Assert.Contains("Compiler-bound call edges", note);
+            Assert.Contains("Consumer.IntPath()", note);
+            Assert.Contains("Calc.Add(int, int)", note);
+            Assert.Contains("Consumer.DoublePath()", note);
+            Assert.Contains("Calc.Add(double, double)", note);
+            Assert.DoesNotContain("OtherPath()", note);
+
+            // The flow of the code goes with a request to explain it.
+            Assert.DoesNotContain("Compiler-bound call edges", await locator.LocateAsync("Explain Shop.Calc.Add", CancellationToken.None));
+        }
+
+        [Fact]
+        public async Task Compiler_call_hints_can_be_disabled_and_use_fresh_source_on_next_request()
+        {
+            using var repo = new TempRepo();
+            repo.Write("Shop/Shop.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net48</TargetFramework></PropertyGroup></Project>");
+            repo.Write("Shop/Calc.cs", "namespace Shop { public class Calc { public int Add(int a, int b) => a+b; public int Sub(int a,int b)=>a-b; } }");
+            repo.Write("Shop/Consumer.cs", "namespace Shop { class Consumer { int Run()=>new Calc().Add(1,2); } }");
+            var context = repo.Context();
+            context.Config.Agent.Profile = "small";
+            context.Config.Agent.SemanticRequestHints = "off";
+            var locator = new RequestLocator(context, new SymbolIndex()) { CallsTimeLimit = TimeSpan.FromSeconds(60), TimeLimit = TimeSpan.FromSeconds(60) };
+            var note = await locator.LocateAsync("Change Shop.Calc.Add", CancellationToken.None);
+            Assert.Contains("Calc.cs", note);
+            Assert.DoesNotContain("Compiler-bound call edges", note);
+            context.Config.Agent.SemanticRequestHints = "on";
+            note = await locator.LocateAsync("Fix Shop.Calc.Add", CancellationToken.None);
+            Assert.Contains("Consumer.Run()", note);
+            repo.Write("Shop/Consumer.cs", "namespace Shop { class Consumer { int Run()=>new Calc().Sub(1,2); } }");
+            File.SetLastWriteTimeUtc(Path.Combine(repo.Root, "Shop", "Consumer.cs"), DateTime.UtcNow.AddSeconds(5));
+            note = await locator.LocateAsync("Extend Shop.Calc.Add", CancellationToken.None);
+            Assert.DoesNotContain("Compiler-bound call edges", note);
+        }
+
+        [Fact]
+        public async Task Automatic_location_and_call_hints_do_not_read_or_expose_denied_symbols()
+        {
+            using var repo = Repo();
+            repo.Write("Secret/Hidden.cs", "public class ForbiddenLedger { public string VeryPrivateMethod() => \"sentinel\"; }");
+            var context = repo.Context(rules: new[] { new PermissionRule("read", "Secret/**", PermissionEffect.Deny) });
+            context.Config.Agent.Profile = "small";
+            var note = await LocateAsync(context, "OrderService.Submit, ForbiddenLedger, Secret/Hidden.cs");
+            Assert.Contains("OrderService.cs", note);
+            Assert.DoesNotContain("Secret/Hidden.cs", note);
+            Assert.DoesNotContain("ForbiddenLedger", note);
+            Assert.DoesNotContain("Compiler-bound call edges", note);
+        }
         [Fact]
         public async Task Long_lists_are_cut()
         {

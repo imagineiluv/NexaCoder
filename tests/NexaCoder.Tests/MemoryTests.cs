@@ -94,6 +94,116 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public void Instruction_consumers_do_not_read_a_stale_memory_snapshot()
+        {
+            using var repo = new TempRepo();
+            var memory = new ProjectMemory(repo.Root);
+            Assert.True(memory.Save("Use the old audit receipt.", null, out _));
+            var instructions = new ProjectInstructions(repo.Root, memory: memory);
+            Assert.Contains("old audit receipt", instructions.Text);
+            Assert.True(memory.Save("Use the current audit receipt.", "old audit receipt", out _));
+            Assert.Contains("current audit receipt", instructions.Text);
+            Assert.DoesNotContain("old audit receipt", instructions.Text);
+        }
+        [Fact]
+        public void Tiny_context_receives_an_old_relevant_fact_not_the_full_local_memory()
+        {
+            using var repo = new TempRepo();
+            var memory = new ProjectMemory(repo.Root);
+            string filler = string.Join("\n", Enumerable.Range(0, 70).Select(i => $"- Example{i:D2}: " + new string('x', 100)));
+            repo.Write(".nexacoder/memory.md", "- LedgerVoucher needs the audit receipt.\n" + filler + "\n");
+            var config = new NexaConfig();
+            config.Llm.ContextWindow = 2048;
+            var builder = new SystemPromptBuilder(repo.Root, config, "", null, new ProjectInstructions(repo.Root, memory: memory));
+            builder.RequestMemory("LedgerVoucher");
+            var prompt = builder.Build(AgentMode.Build, Array.Empty<ToolDefinition>());
+            Assert.Contains("LedgerVoucher needs the audit receipt.", prompt);
+            int start = prompt.IndexOf("# Memory (", StringComparison.Ordinal);
+            Assert.True(start >= 0 && prompt.Length - start <= 1400);
+        }
+
+        [Theory]
+        [InlineData("출하검사에서는 뭘 봐야 해?")]
+        [InlineData("출하검사를 고쳐 줘")]
+        [InlineData("LedgerVoucher를 고쳐 줘")]
+        public void A_note_is_found_when_the_word_has_a_particle(string request)
+        {
+            using var repo = new TempRepo();
+            string filler = string.Join("\n", Enumerable.Range(0, 70).Select(i => $"- Example{i:D2}: " + new string('x', 100)));
+            repo.Write(".nexacoder/memory.md", "- 출하검사: LedgerVoucher needs the audit receipt.\n" + filler + "\n");
+            Assert.StartsWith("- 출하검사", new ProjectMemory(repo.Root).Select(request, 1000));
+        }
+
+        [Fact]
+        public void A_busy_memory_writer_cannot_lose_an_existing_note()
+        {
+            using var repo = new TempRepo();
+            var memory = new ProjectMemory(repo.Root);
+            Assert.True(memory.Save("Original fact.", null, out _));
+            using (var held = new FileStream(repo.Path_(".nexacoder/memory.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+            {
+                Assert.False(memory.Save("Concurrent fact.", null, out var message));
+                Assert.Contains("Memory", message);
+                Assert.Equal("- Original fact.", memory.Read());
+                Assert.False(memory.Clear());
+            }
+            Assert.True(memory.Save("Concurrent fact.", null, out _));
+            Assert.Equal("- Original fact.\n- Concurrent fact.", memory.Read());
+        }
+
+        [Fact]
+        public void A_locked_destination_keeps_the_prior_memory_and_reports_failure()
+        {
+            using var repo = new TempRepo();
+            var memory = new ProjectMemory(repo.Root);
+            Assert.True(memory.Save("Original fact.", null, out _));
+            using (var held = new FileStream(memory.FilePath, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                Assert.False(memory.Save("New fact.", null, out var message));
+                Assert.Contains("Memory", message);
+                Assert.Equal("- Original fact.", memory.Read());
+            }
+            Assert.True(memory.Save("New fact.", null, out _));
+            Assert.Equal("- Original fact.\n- New fact.", memory.Read());
+        }
+        [Fact]
+        public void Local_memory_can_store_more_than_one_prompt_budget()
+        {
+            using var repo = new TempRepo();
+            var memory = new ProjectMemory(repo.Root);
+            for (int i = 0; i < 30; i++) Assert.True(memory.Save($"Fact {i:D2}: " + new string('x', 170), null, out var message), message);
+            Assert.Equal(30, memory.CountNotes());
+            Assert.True(memory.Read().Length > 4000);
+        }
+
+        [Fact]
+        public async Task Each_request_recalls_relevant_current_notes_without_expanding_the_prompt()
+        {
+            using var repo = new TempRepo();
+            var memory = new ProjectMemory(repo.Root);
+            string filler = string.Join("\n", Enumerable.Range(0, 65).Select(i => $"- Example{i:D2}: " + new string('x', 100)));
+            repo.Write(".nexacoder/memory.md", filler + "\n- LedgerVoucher uses the old receipt policy.\n- 출하검사 설비 상태는 대기 중입니다.\n");
+            var instructions = new ProjectInstructions(repo.Root, null, memory: memory);
+            var context = repo.Context();
+            var llm = new ScriptedLlm().ThenAnswer("Answer one.").ThenAnswer("Answer two.");
+            var builder = new SystemPromptBuilder(repo.Root, context.Config, "", null, instructions);
+            var agent = new CodingAgent(llm, StandardTools.Create(), context, builder);
+            await agent.RunAsync("Recall the LedgerVoucher policy.", NullAgentObserver.Instance, CancellationToken.None);
+            string first = llm.Requests[0].Messages.First(m => m.Role == Roles.System).Content!;
+            Assert.Contains("LedgerVoucher uses the old receipt policy.", first);
+            Assert.DoesNotContain("Example00:", first);
+            // Simulate a user correction in the same repository during the session.
+            repo.Write(".nexacoder/memory.md", filler + "\n- LedgerVoucher uses the new audit policy.\n- 출하검사 설비 상태는 대기 중입니다.\n");
+            await agent.RunAsync("Recall LedgerVoucher and 출하검사 now.", NullAgentObserver.Instance, CancellationToken.None);
+            string second = llm.Requests.Last().Messages.First(m => m.Role == Roles.System).Content!;
+            Assert.Contains("LedgerVoucher uses the new audit policy.", second);
+            Assert.Contains("출하검사 설비 상태는 대기 중입니다.", second);
+            Assert.DoesNotContain("LedgerVoucher uses the old receipt policy.", second);
+            Assert.DoesNotContain("Example00:", second);
+            int memoryStart = second.IndexOf("# Memory (", StringComparison.Ordinal);
+            Assert.True(memoryStart >= 0 && second.Length - memoryStart <= 4500);
+        }
+        [Fact]
         public async Task The_model_saves_a_note_in_plan_mode_without_approval()
         {
             using var repo = new TempRepo();

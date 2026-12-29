@@ -65,6 +65,17 @@ namespace NexaCoder.Core.Tools
         /// <summary>A new .cs file was added to the classic project file it belongs to.</summary>
         public const string EditAddedToProject = "edit.addedToProject";
 
+        /// <summary>Refused: the request limits its changes to other files.</summary>
+        public const string EditOutsideRequest = "edit.outsideRequest";
+
+        /// <summary>The place of the change was not put to the vote: the request names the one file it can be in.</summary>
+        public const string EditVoteExplicitFile = "edit.voteExplicitFile";
+
+        /// <summary>See RepairEvidence: all tests passed after the repair, a change that broke them was taken back, a call was refused.</summary>
+        public const string RepairVerified = "repair.verified";
+        public const string RepairRestored = "repair.restored";
+        public const string RepairRefused = "repair.refused";
+
         /// <summary>Edits that made a failing build worse were taken back.</summary>
         public const string EditReverted = "edit.reverted";
         public const string CallsFromText = "calls.fromText";

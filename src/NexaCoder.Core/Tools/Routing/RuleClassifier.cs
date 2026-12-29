@@ -36,7 +36,7 @@ namespace NexaCoder.Core.Tools.Routing
         static readonly Regex Instruction = new(
             @"(?:(?:고쳐|바꿔|지워|옮겨|잡아|없애)|(?:수정|추가|구현|변경|삭제|제거|적용|개선|해결|교체|반영|보완|리팩토링|리팩터링)(?:을|를)?\s*해)\s*(?:줘(?!서|야)|주(?:세|십|시|실)|줄(?:래|\s*수)|라(?![가-힣])|봐|놔|둬|[.!]|$)" +
             @"|(?:고치|바꾸|지우|옮기|(?:수정|추가|구현|변경|삭제|제거|적용|개선|해결|교체|반영)하)(?:세요|십시오|시오|도록)|(?:수정|추가|구현|변경|삭제|제거|적용|개선|해결|교체|반영)\s*(?:부탁|바랍|바람|요청)" +
-            @"|(?:^|[.!?:\n]\s*|\bplease\s+|\b(?:can|could|would|will)\s+you\s+|\b(?:and|then)\s+(?=fix))(?:fix|add|implement|change|update|remove|delete|refactor|rename|move|replace)\b", Options);
+            @"|(?:^|[!?:\n]\s*|\.\s+|\bplease\s+|\b(?:can|could|would|will)\s+you\s+|\b(?:and|then)\s+(?=fix))(?:fix|add|implement|change|update|remove|delete|refactor|rename|move|replace)\b", Options);
 
         // Narrow imperative design requests; do not turn explanations about design into edit requests.
         static readonly Regex DesignInstruction = new(@"^\s*(?:please\s+|(?:can|could|would|will)\s+you\s+)?(?:improve|redesign|restructure|revamp)\b.{0,60}\b(?:ui|ux|dashboard|screen|user interface|architecture|module boundaries)\b", Options);

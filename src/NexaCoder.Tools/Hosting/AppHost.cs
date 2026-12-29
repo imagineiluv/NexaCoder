@@ -81,8 +81,8 @@ namespace NexaCoder.Tools.Hosting
         /// <summary>The saved session this one continues, or null for a new session.</summary>
         public SavedSession? Resumed { get; }
 
-        /// <summary>nexacoder.json next to the program: settings for every repository on this PC (the least specific file).</summary>
-        public static string AppConfigPath => Path.Combine(AppDomain.CurrentDomain.BaseDirectory, NexaConfig.ProjectFileName);
+        /// <summary>nexacoder.json (or .yaml) next to the program: settings for every repository on this PC (the least specific file).</summary>
+        public static string AppConfigPath => NexaConfig.ExistingFile(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, NexaConfig.ProjectFileName));
 
         /// <summary>
         /// Loads the settings for <paramref name="root"/>. <paramref name="messages"/> receives the warnings, and, when there
@@ -208,7 +208,8 @@ namespace NexaCoder.Tools.Hosting
             var llm = new OpenAiChatClient(config.Llm);
             var log = new TranscriptLog(store.LogPathFor(session.Id));
             var index = new SymbolIndex();
-            var tools = StandardTools.Create(index);
+            var workspace = new SemanticWorkspace();
+            var tools = StandardTools.Create(index, workspace);
             if (config.Agent.Memory) tools.Add(new RememberTool(memory));
             tools.Add(new TodoWriteTool(session));
             if (wiki is not null) tools.Add(new WikiSearchTool(wiki)).Add(new WikiReadTool(wiki));
@@ -219,7 +220,7 @@ namespace NexaCoder.Tools.Hosting
             var subagentLlm = config.Agent.Subagent is { Enabled: true, Llm: { } other } ? new OpenAiChatClient(config.Llm.With(other)) : null;
             var newLog = SubagentLogs(store, session);
             var subagentNotices = AddSubagents(tools, config, subagentLlm ?? llm, promptBuilder, session, newLog, subagentLlm?.Options);
-            var agent = new CodingAgent(llm, tools, context, promptBuilder, session, log, store);
+            var agent = new CodingAgent(llm, tools, context, promptBuilder, session, log, store) { TestNamesForFile = TestWriter.MethodNames, TestSourceProof = TestWriter.ProvesTestSource };
             var escalationLlm = config.Llm.Escalation is { } stronger ? new OpenAiChatClient(config.Llm.With(stronger)) : null;
             if (escalationLlm is not null) agent.EscalateTo(escalationLlm, escalationLlm.Options);
             var visionLlm = config.Llm.ForPictures() is { } sees ? new OpenAiChatClient(sees) : null;
@@ -239,7 +240,7 @@ namespace NexaCoder.Tools.Hosting
             if (FixPipeline.Mode(config) is not { } pipeline) subagentNotices.Add($"agent.pipeline: '{config.Agent.Pipeline}' is not off or bugfix; it is off.");
             else if (pipeline != "off") agent.Pipeline = new FixPipeline(context, new CodeMap(context, index), () => instructions.Text);
             if (config.Agent.SimilarExample) agent.Example = new SimilarExample(config.Agent.ExamplesFolder ?? store.Folder, session.Id);
-            if (config.Agent.LocateNames) agent.Locate = new RequestLocator(context, index).LocateAsync;
+            if (config.Agent.LocateNames) agent.Locate = new RequestLocator(context, index, workspace).LocateAsync;
             var checks = new List<Func<string, string, IReadOnlyCollection<string>, CancellationToken, Task<AnswerProblem?>>>();
             if (config.Agent.CheckMissing) checks.Add(new MissingClaims(context, index).CheckAsync);
             if (config.Agent.CodeFlow)

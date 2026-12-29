@@ -89,7 +89,7 @@ namespace NexaCoder.Tools.CSharp
             {
                 foreach (var folder in folders)
                 {
-                    var full = Path.Combine(folder, relative.Replace('/', '\\'));
+                    var full = Path.Combine(folder, relative.Replace('/', Path.DirectorySeparatorChar).Replace('\\', Path.DirectorySeparatorChar));
                     if (File.Exists(full) || Directory.Exists(full)) return PathUtil.Normalize(full);
                 }
 

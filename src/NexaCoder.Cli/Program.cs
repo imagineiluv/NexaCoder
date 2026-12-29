@@ -79,7 +79,7 @@ namespace NexaCoder.Cli
         static int Init(CliOptions options)
         {
             var root = CliHost.ResolveRoot(options);
-            var path = Path.Combine(root, NexaConfig.ProjectFileName);
+            var path = NexaConfig.ExistingFile(Path.Combine(root, NexaConfig.ProjectFileName));
             if (File.Exists(path))
             {
                 Console.Error.WriteLine($"{path} already exists.");
@@ -126,7 +126,7 @@ namespace NexaCoder.Cli
 
             if (options.Checks.Count > 0 && !options.Goal) throw new ArgumentException("--check goes with --goal.");
             if (options.Goal && options.Plan) throw new ArgumentException("--goal changes files: it does not go with --plan.");
-            var goal = options.Goal ? GoalSpec.Create(prompt, options.Checks.Select(GoalChecks.Parse).ToList()) : null;
+            var goal = options.Goal ? GoalSpec.Create(prompt, options.Checks.Select(GoalChecks.Parse).ToList(), options.Persistent) : null;
 
             var root = CliHost.ResolveRoot(options);
             var config = CliHost.LoadConfig(options, root);
@@ -783,6 +783,8 @@ namespace NexaCoder.Cli
                     default:
                         GoalSpec spec;
                         if (argument.Contains("--check")) spec = GoalSpec.Parse(argument);
+                        else if (GoalSpec.HasPersistentFlag(argument) || app.Config.Agent.Goal.CumulativeLimits)
+                            throw new ArgumentException("Persistent goals require explicit --check conditions.");
                         else
                         {
                             var proposed = await runner.ProposeChecksAsync(argument, cancellationToken);

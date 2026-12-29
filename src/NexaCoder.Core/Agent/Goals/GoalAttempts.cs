@@ -282,6 +282,8 @@ namespace NexaCoder.Core.Agent.Goals
         {
             var context = _agent.Context;
             var files = attempt.Changes.Files;
+            if (FileMutationScope.From(request, context) is { } scope && files.Select(f => f.Path).FirstOrDefault(p => !scope.Allows(context.ResolvePath(p))) is { } outside)
+                return $"it changes {outside}. {scope.Describe(context)}";
             if (attempt.Changes.Conflicts.Count > 0) return "these files were changed in the repository in the meantime: " + string.Join(", ", attempt.Changes.Conflicts);
             if (files.Select(f => f.Path).FirstOrDefault(p => context.Permissions.Evaluate("edit", p) == PermissionEffect.Deny) is { } denied) return $"edit of {denied} is blocked by a permission rule.";
             if (files.Any(f => !context.IsInsideRoot(context.ResolvePath(f.Path)))) return "Unsafe target path in candidate edits.";

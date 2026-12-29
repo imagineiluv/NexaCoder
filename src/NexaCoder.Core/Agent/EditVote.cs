@@ -40,14 +40,16 @@ namespace NexaCoder.Core.Agent
         readonly ToolRegistry _tools;
         readonly ToolContext _context;
         readonly int _answers;
+        readonly string _request;
         readonly List<Answer> _earlier = new();
         int _rounds;
 
-        EditVote(ToolRegistry tools, ToolContext context, int answers)
+        EditVote(ToolRegistry tools, ToolContext context, int answers, string request)
         {
             _tools = tools;
             _context = context;
             _answers = answers;
+            _request = request;
         }
 
         /// <summary>The vote on the first change of code is still to come.</summary>
@@ -64,7 +66,7 @@ namespace NexaCoder.Core.Agent
         internal static EditVote? For(string? request, NexaConfig config, ToolRegistry tools, ToolContext context)
         {
             int answers = Answers(config);
-            return answers > 1 && request is not null && Recipes.KindOf(request) == Recipes.Bug ? new EditVote(tools, context, answers) : null;
+            return answers > 1 && request is not null && Recipes.KindOf(request) == Recipes.Bug ? new EditVote(tools, context, answers, request) : null;
         }
 
         /// <summary>How many answers the configuration asks for; 1: no vote.</summary>
@@ -73,14 +75,16 @@ namespace NexaCoder.Core.Agent
 
         sealed class Answer
         {
-            public Answer(ChatResponse response, Place? place, bool verificationIncomplete = false)
+            public Answer(ChatResponse response, Place? place, bool verificationIncomplete = false, bool locationOnly = false)
             {
                 Response = response;
                 Where = place;
                 VerificationIncomplete = verificationIncomplete;
+                LocationOnly = locationOnly;
             }
 
             public bool VerificationIncomplete { get; }
+            public bool LocationOnly { get; }
 
             public ChatResponse Response { get; }
 
@@ -117,9 +121,8 @@ namespace NexaCoder.Core.Agent
             var call = EditCall(first);
             if (call is null) return first;
             if (PathOf(call) is { } target && (BugReproduction.IsTestFile(_context.Display(target)) || !File.Exists(target))) return first; // a test or a new file: the change of the code comes later
-            Open = ++_rounds < Rounds;
-            var firstAnswer = await JudgeAsync(first, cancellationToken).ConfigureAwait(false);
-            if (firstAnswer.VerificationIncomplete)
+            var firstJudgment = await JudgeAsync(first, cancellationToken).ConfigureAwait(false);
+            if (firstJudgment.VerificationIncomplete)
             {
                 // More model proposals do not resolve missing project references/configuration.
                 // Keep ordinary edit and approval handling; the tool will report its build requirement.
@@ -127,8 +130,20 @@ namespace NexaCoder.Core.Agent
                 observer.OnNotice("Edit vote skipped: project context is incomplete; independent build evidence is required.");
                 return first;
             }
+            // A unique, explicitly named source file and a deterministic legal preview already
+            // resolve the location question. Actual test evidence still decides the repair.
+            if (_context.Config.Agent.EditVotes is null && _tools.Find("test") is not null && ModelProfile.For(_context.Config) == ModelProfile.Small &&
+                string.Equals(_context.Config.Build.Verify, "test", StringComparison.OrdinalIgnoreCase) &&
+                first.ToolCalls.Count == 1 && !firstJudgment.LocationOnly && firstJudgment.Where is { } grounded && ExplicitUniqueFile(grounded.Path))
+            {
+                Open = false;
+                _context.Stats.Count(AgentStats.EditVoteExplicitFile);
+                observer.OnNotice("The request names this unique file and the edit preview is valid; checking the actual change instead of voting on its location.");
+                return first;
+            }
+            Open = ++_rounds < Rounds;
             observer.OnNotice($"Asking up to {_answers} times where the first change belongs (agent.editVotes).");
-            var answers = new List<Answer> { firstAnswer };
+            var answers = new List<Answer> { firstJudgment };
             while (answers.Count < _answers && !Settled(answers))
             {
                 try
@@ -172,6 +187,16 @@ namespace NexaCoder.Core.Agent
             if (chosen.Where is not null) Open = false;
             if (!ReferenceEquals(chosen.Response, first)) _context.Stats.Count(AgentStats.EditVotedOther);
             return chosen.Response;
+        }
+
+        bool ExplicitUniqueFile(string path)
+        {
+            if (!PathUtil.IsUnder(_context.Root, path) || _context.Permissions.Evaluate("read", _context.Display(path)) != Permissions.PermissionEffect.Allow) return false;
+            var file = Path.GetFileName(path);
+            if (!Regex.IsMatch(_request, @"(?<![A-Za-z0-9_.])" + Regex.Escape(file) + @"(?![A-Za-z0-9_]|\.[A-Za-z0-9_])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)) return false;
+            // A cap prevents turning this small optimization into a repository-wide scan.
+            var files = _context.Walker.EnumerateFiles(_context.Root).Take(5001).ToList();
+            return files.Count <= 5000 && files.Count(f => string.Equals(Path.GetFileName(f), file, PathUtil.Comparison)) == 1;
         }
 
         string Name(Place place) => $"{_context.Display(place.Path)}:{place.Lines.Min()}";
@@ -227,7 +252,7 @@ namespace NexaCoder.Core.Agent
             if (change is null || change.Breaks || change.Before.Length == 0 || BugReproduction.IsTestFile(_context.Display(change.Path))) return new Answer(response, null);
             if (change.VerificationIncomplete && !change.LocationOnlyVote) return new Answer(response, null, verificationIncomplete: true);
             var lines = ChangedLines(change.Before, change.After);
-            return new Answer(response, lines.Count == 0 ? null : new Place(change.Path, lines));
+            return new Answer(response, lines.Count == 0 ? null : new Place(change.Path, lines), locationOnly: change.VerificationIncomplete && change.LocationOnlyVote);
         }
 
         static readonly Regex Hunk = new(@"^@@ -(\d+),(\d+) ", RegexOptions.CultureInvariant | RegexOptions.Multiline);

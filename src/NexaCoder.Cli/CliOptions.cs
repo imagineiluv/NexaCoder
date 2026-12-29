@@ -52,6 +52,7 @@ namespace NexaCoder.Cli
 
         /// <summary>run: go on over several requests until every --check passes.</summary>
         public bool Goal { get; private set; }
+        public bool Persistent { get; private set; }
 
         /// <summary>run --goal: the checks (see GoalChecks).</summary>
         public List<string> Checks { get; } = new();
@@ -93,6 +94,7 @@ namespace NexaCoder.Cli
                     case "--goal-rounds": o.GoalRounds = int.TryParse(Next(), out var g) && g > 0 ? g : throw new ArgumentException("--goal-rounds needs a positive number."); break;
                     case "--attempts": o.Attempts = int.TryParse(Next(), out var t) && t > 0 ? t : throw new ArgumentException("--attempts needs a positive number."); break;
                     case "--goal": o.Goal = true; break;
+                    case "--persistent": o.Persistent = true; break;
                     case "--check": o.Checks.Add(Next()); break;
                     case "--check-tasks": o.CheckTasks = true; break;
                     case "--passed": o.Passed = true; break;
@@ -122,6 +124,7 @@ namespace NexaCoder.Cli
                 }
             }
 
+            if (o.Persistent && (o.Command != "run" || !o.Goal)) throw new ArgumentException("--persistent requires run --goal and explicit checks.");
             return o;
         }
 
@@ -165,11 +168,13 @@ Options:
       --passed           export-trajectories: only requests with a passed build, test, goal or eval check
       --out <file>       export-trajectories: the file to write (default: .nexacoder/trajectories.jsonl)
       --goal             run: go on until every --check passes, at most agent.goal.maxRounds requests (exit code 0 when they pass)
+      --persistent       run --goal: keep original cumulative limits across resumes, refuse interrupted checkpoints
       --check <check>    run --goal: build | test | ""test <filter>"" | ""run <command>"" | ""file <path> has <regex>"" (repeatable)
       --attempts <n>     run --goal, eval: try n times in copies of the repository and take over the smallest change that passes (agent.goal.attempts)
       --test             check: run the tests instead of only building
 
 In a session: /help /plan /build /undo /redo /revert /changes /diff /compact /new /sessions /resume /status /mcp /tools /add-dir /goal /exit
-Environment: NEXACODER_BASE_URL, NEXACODER_MODEL, NEXACODER_API_KEY, NEXACODER_CONTEXT_WINDOW";
+Environment: NEXACODER_BASE_URL, NEXACODER_MODEL, NEXACODER_API_KEY, NEXACODER_CONTEXT_WINDOW,
+             NEXACODER_USER_DIR (the folder of your own settings instead of ~/.nexacoder)";
     }
 }
