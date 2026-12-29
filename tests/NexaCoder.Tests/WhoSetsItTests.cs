@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Threading;
 using System.Threading.Tasks;
 using NexaCoder.Tools;
 using NexaCoder.Tools.CSharp;
@@ -25,6 +26,7 @@ namespace NexaCoder.Tests
         [InlineData("customer.Visits = 2;", "Only Customer itself can set Visits. Its value comes from: Customer.Visit(int times). Remove the assignment and use that.")]
         [InlineData("customer.Name = \"Lee\";", "Name has no setter. Its value comes from: new Customer(string name, int grade = 0). Remove the assignment and use that.")]
         [InlineData("customer.Left = 5m;", "Left is worked out from other values (100m - Spent): give it those, not Left itself.")]
+        [InlineData("new CustomerService().Promote(customer);", "Only CustomerService itself can call Promote. It is called by: CustomerService.RecordPurchase(Customer customer, decimal amount). Call that here, and leave Promote as it is.")]
         [InlineData("customer.Never = 5;", null)]
         [InlineData("\"abc\".Length = 5;", null)] // not of this repository
         public async Task An_assignment_the_compiler_refuses_comes_with_what_to_call_instead(string code, string? hint)
@@ -39,6 +41,25 @@ namespace NexaCoder.Tests
             Assert.Contains("adds compile errors", result.Output);
             if (hint is not null) Assert.Contains("\n    " + hint, result.Output);
             Assert.Equal(hint is null ? -1 : result.Output.IndexOf(hint, StringComparison.Ordinal), hint is null ? result.Output.IndexOf("Its value comes from", StringComparison.Ordinal) : result.Output.LastIndexOf(hint, StringComparison.Ordinal)); // once
+        }
+
+        [Theory] // the build sees the project Shop as a DLL, without its internal members
+        [InlineData("customer.Spent = 5m;", "CS0200", "line 8: Only code of the project Shop can set Spent. Its value comes from: CustomerService.RecordPurchase(")]
+        [InlineData("customer.Spent = 5m;", "CS0272", "line 8: Only code of the project Shop can set Spent. Its value comes from: CustomerService.RecordPurchase(")]
+        [InlineData("new CustomerService().Raise(customer);", "CS1061", "line 8: Only code of the project Shop can call Raise. It is called by: CustomerService.RecordPurchase(")]
+        [InlineData("customer.Spent = 5m;", "CS1061", null)]
+        public async Task A_build_names_the_same_error_differently(string code, string ofBuild, string? hint)
+        {
+            using var repo = new TempRepo();
+            repo.Write("Shop/Shop.csproj", string.Format(Project, ""));
+            repo.Write("Shop/Customer.cs", Customer);
+            repo.Write("Shop/CustomerService.cs", Service.Replace("static void Promote", "internal void Raise").Replace("Promote(", "Raise("));
+            repo.Write("Tests/Tests.csproj", string.Format(Project, "<ItemGroup><ProjectReference Include=\"..\\Shop\\Shop.csproj\" /></ItemGroup>"));
+            repo.Write("Tests/T.cs", "using Shop;\n\nclass T\n{\n    void Silver()\n    {\n        var customer = new Customer(\"Kim\");\n        " + code + "\n    }\n}\n");
+            var context = repo.Context();
+            var hints = await new SemanticEditCheck(new SemanticWorkspace()).HintsAsync(context.Root, context.Walker, repo.Path_("Tests/T.cs"), new[] { (8, ofBuild) }, CancellationToken.None);
+            if (hint is null) Assert.Null(hints);
+            else Assert.StartsWith(hint, hints);
         }
     }
 

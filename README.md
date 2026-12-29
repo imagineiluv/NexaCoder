@@ -659,6 +659,7 @@ files: Plc*.cs
 - 원래 있던 오류라면 에이전트가 그렇게 답하고 끝낼 수 있습니다.
 - NuGet 복원 실패처럼 빌드 환경 문제는 에이전트가 아니라 사용자에게 알립니다. 솔루션이나 빌드 도구가 없으면 한 번 알리고 그 세션에서는 끕니다.
 - `"test"`로 두면 테스트까지 실행하고, `"off"`로 두면 끕니다.
+- 빌드가 통과해도 창을 여는 순간 예외가 나는 코드가 있습니다. 그래서 작은 모델에서는 빌드가 통과한 뒤 고친 코드를 쓰는 테스트도 이어서 실행하고, 실패하면 빌드 오류처럼 에이전트에게 돌려줍니다(`build.relatedTests`, 기본 `"auto"`). 에이전트가 마지막 수정 뒤에 테스트를 직접 돌렸거나 그 코드를 쓰는 테스트가 없으면 실행하지 않습니다. `"on"`이면 모든 모델에서 실행하고, `"off"`면 빌드만 합니다.
 
 **빌드가 읽지 않는 파일의 확인** (`build.checks`):
 - 워크플로우(`.workflow`)나 YAML처럼 빌드가 읽지 않는 파일은 빌드로 확인되지 않습니다. 그런 파일을 검사하는 명령을 `build.checks`에 적으면, 에이전트가 그 파일을 고친 턴이 끝날 때 NexaCoder가 실행합니다. 종료 코드가 0이 아니면 출력을 빌드 오류처럼 에이전트에게 돌려줘 같은 턴에서 고치게 합니다(`build.maxFixAttempts`까지).
@@ -974,6 +975,10 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `edit.textAsNumber` | 글자를 숫자로 바꿨다가 다시 글자로만 쓰는 코드를 짚어 줌 (`A-002` 같은 ID에서 실행 중 오류) |
 | `edit.compileErrors` | 수정 직후 메모리 컴파일에서 새 오류를 찾음 |
 | `edit.addedToProject` | 새 `.cs`, `.xaml`, `.resx` 파일을 예전 형식 `.csproj`에 자동으로 등록함(`agent.autoAddToProject`) |
+| `edit.xamlSpaces` | XAML에서 빠진 `xmlns:` 선언(예: `<local:OrderButtons />`의 `xmlns:local`)을 넣거나 틀린 표준 주소를 바로잡음(`agent.autoUsing`) |
+| `edit.xamlChildren` | `Window`나 `Border`처럼 요소를 하나만 받는 곳에 둘 이상 넣어 빌드가 안 되는 것을 수정 결과에서 바로 알림 |
+| `test.tookOut` | 이번 요청이 고치지 않은 테스트가 실패해, 그 테스트가 쓰는 코드에서 이번에 없어진 줄을 결과에 적음 |
+| `check.related` / `check.relatedFailed` | 자동 확인이 고친 코드를 쓰는 테스트를 실행함 / 그 테스트가 실패해 모델에게 돌려줌(`build.relatedTests`) |
 | `edit.usingAdded` | 빠진 `using`을 수정에 자동으로 더함(`agent.autoUsing`) |
 | `edit.reverted` | 빌드를 더 나쁘게 만든 수정을 되돌림 |
 | `calls.fromText` | 본문 글에서 살려 낸 도구 호출 |

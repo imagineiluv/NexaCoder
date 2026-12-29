@@ -45,6 +45,9 @@ namespace NexaCoder.Core.Agent
         // The build check could not run (refused, or nothing to build): it stays off; build.checks go on.
         bool _buildCheckOff;
 
+        /// <summary>Tests cannot run here, or the user does not want them: only the build is checked.</summary>
+        bool _relatedCheckOff;
+
         // build.checks: the change version when each last ran, and those that cannot run in this session.
         readonly Dictionary<string, int> _fileCheckVersions = new(StringComparer.Ordinal);
         readonly HashSet<string> _fileChecksOff = new(StringComparer.Ordinal);
@@ -207,6 +210,9 @@ namespace NexaCoder.Core.Agent
         /// MissingClaims). What it finds wrong goes back to the model once. Null: no check.
         /// </summary>
         public Func<string, string, IReadOnlyCollection<string>, CancellationToken, Task<AnswerProblem?>>? CheckAnswer { get; set; }
+
+        /// <summary>The test classes that use the code this session changed, for the automatic check (build.relatedTests). Null: it only builds.</summary>
+        public Func<CancellationToken, Task<IReadOnlyList<string>>>? RelatedTests { get; set; }
 
         /// <summary>The steps for common kinds of requests (agent.recipes). Null: none.</summary>
         public Recipes? Recipes { get; set; }
@@ -2039,6 +2045,7 @@ namespace NexaCoder.Core.Agent
 
             var failures = new List<string>();
             if ((mode == "build" || mode == "test") && !_buildCheckOff && await BuildCheckAsync(mode == "test", observer, cancellationToken) is { } build) failures.Add(build);
+            else if (mode == "build" && await RelatedCheckAsync(observer, cancellationToken) is { } tests) failures.Add(tests);
             failures.AddRange(await FileChecksAsync(observer, cancellationToken));
             return failures.Count == 0 ? null : string.Join("\n\n", failures) + "\n\n" + FixRequest;
         }
@@ -2101,12 +2108,45 @@ namespace NexaCoder.Core.Agent
         async Task<string?> BuildCheckAsync(bool test, IAgentObserver observer, CancellationToken cancellationToken)
         {
             var state = _context.Verification;
-            var changed = _context.Backups.ChangedSince(test ? state.TestedVersion : state.BuiltVersion);
             if (!state.NeedsCheck(test, _context.Backups)) return null;
+            return await RunCheckAsync(test, new JsonObject { ["automatic"] = true }, _context.Backups.ChangedSince(test ? state.TestedVersion : state.BuiltVersion),
+                () => _buildCheckOff = true, observer, cancellationToken);
+        }
+
+        /// <summary>
+        /// The tests that use the changed code, when it builds and no test ran since the last change. A window that a change broke builds: an 8B model finished
+        /// three times with one that threw an exception as soon as it opened, and the repository had tests that open it.
+        /// </summary>
+        async Task<string?> RelatedCheckAsync(IAgentObserver observer, CancellationToken cancellationToken)
+        {
+            var state = _context.Verification;
+            if (RelatedTests is null || _relatedCheckOff || !IsOn(Config.Build.RelatedTests) || _tools.Find("test") is null) return null;
+            var changed = _context.Backups.ChangedSince(state.TestRunVersion);
+            if (!changed.Any(VerificationState.IsBuildInput) || state.Verified(_context.Backups) != "build") return null;
+            if ((await RelatedTests(cancellationToken)).Count == 0) return null;
+
+            Stats.Count(AgentStats.CheckRelated);
+            var failure = await RunCheckAsync(test: true, new JsonObject { ["filter"] = "related", ["automatic"] = true }, changed, () => _relatedCheckOff = true, observer, cancellationToken);
+            if (failure is not null) Stats.Count(AgentStats.CheckRelatedFailed);
+            return failure;
+
+            bool IsOn(string? setting) => (setting ?? "").Trim().ToLowerInvariant() switch
+            {
+                "on" => true,
+                "off" => false,
+                _ => ModelProfile.For(Config) == ModelProfile.Small,
+            };
+        }
+
+        /// <summary>Runs the build or test tool as the automatic check; returns its failure for the model.</summary>
+        /// <param name="switchOff">Called when it cannot run here at all.</param>
+        async Task<string?> RunCheckAsync(bool test, JsonObject arguments, IReadOnlyCollection<string> changed, Action switchOff, IAgentObserver observer, CancellationToken cancellationToken)
+        {
+            var state = _context.Verification;
             var tool = _tools.Find(test ? "test" : "build");
             if (tool is null) return null;
 
-            var args = new ToolArgs(new JsonObject { ["automatic"] = true });
+            var args = new ToolArgs(arguments);
             var call = new ToolCall("auto-check-" + ToolCallIds.New(), tool.Name, args.Raw.ToJsonString());
             var before = state.LastReport;
             observer.OnToolCall(call, SafeSummary(tool, args));
@@ -2132,7 +2172,7 @@ namespace NexaCoder.Core.Agent
             if (!ran)
             {
                 // Refused by the user or a rule, or the tool failed before running: do not ask again this session.
-                _buildCheckOff = true;
+                switchOff();
                 observer.OnNotice("The automatic check did not run, and is off for this session: " + FirstLine(result.Output));
                 return null;
             }
@@ -2142,7 +2182,7 @@ namespace NexaCoder.Core.Agent
                 case CheckOutcome.Passed:
                     return null;
                 case CheckOutcome.Unavailable:
-                    if (report.ProblemIsPermanent) _buildCheckOff = true;
+                    if (report.ProblemIsPermanent) switchOff();
                     observer.OnNotice("Automatic check skipped: " + FirstLine(report.Text) + (report.ProblemIsPermanent ? " (off for this session)" : ""));
                     return null;
             }
@@ -2153,7 +2193,8 @@ namespace NexaCoder.Core.Agent
                 return null;
             }
 
-            var text = report.Text;
+            // With the hints of the tool, which are not in the report.
+            var text = result.Output;
             int max = Math.Max(1000, Config.Limits.ToolOutputMaxChars);
             if (text.Length > max) text = text.Substring(0, max) + "\n...[truncated]";
             return $"[automatic check] You changed code, so the {(test ? "tests" : "build")} ran automatically and failed:\n{text}";

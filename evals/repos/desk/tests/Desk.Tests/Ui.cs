@@ -12,12 +12,21 @@ namespace Desk.Tests
         const int Outside = -20000;
         static readonly TimeSpan Limit = TimeSpan.FromSeconds(30);
         static readonly Lazy<Dispatcher> WpfThread = new(StartWpf);
+        static volatile ExceptionDispatchInfo? _ended;
 
         /// <summary>For WPF: one thread for all tests, with the resources of App.xaml.</summary>
         public static void Wpf(Action test)
         {
             var operation = WpfThread.Value.InvokeAsync(test);
-            if (!((IAsyncResult)operation.Task).AsyncWaitHandle.WaitOne(Limit)) throw new TimeoutException("The window did not come back within 30 seconds.");
+            var done = ((IAsyncResult)operation.Task).AsyncWaitHandle;
+            var started = DateTime.UtcNow;
+            while (!done.WaitOne(50))
+            {
+                // App.xaml opens a window too. When that throws, the thread ends, and nothing runs on it any more.
+                _ended?.Throw();
+                if (DateTime.UtcNow - started > Limit) throw new TimeoutException("The window did not come back within 30 seconds.");
+            }
+
             operation.Task.GetAwaiter().GetResult();
         }
 
@@ -82,7 +91,9 @@ namespace Desk.Tests
                 catch (Exception e) { failed = ExceptionDispatchInfo.Capture(e); }
                 dispatcher = Dispatcher.CurrentDispatcher;
                 started.Set();
-                if (failed is null) Dispatcher.Run();
+                if (failed is not null) return;
+                try { Dispatcher.Run(); }
+                catch (Exception e) { _ended = ExceptionDispatchInfo.Capture(e); }
             }) { IsBackground = true };
             thread.SetApartmentState(ApartmentState.STA);
             thread.Start();

@@ -158,6 +158,8 @@
     "timeoutSeconds": 900,          // per build or test run
     "commandTimeoutSeconds": 120,   // default for run_command (the model may ask for up to timeoutSeconds)
     "verify": "build",              // after a turn that changed code: "build", "test" or "off"
+    "relatedTests": "auto",         // with "verify": "build": after a build that passes, also run the tests that use the changed code, unless the
+                                    // agent did. "auto": with the small profile (agent.profile); "on", "off"
     "maxFixAttempts": 3,            // how often a failing automatic check is sent back to the model per turn
     // Checks for files the build does not read (workflows, YAML...). After a turn that changed a file in "files" (globs from
     // the root; one without "/" matches the file name in any folder), "command" runs with cmd.exe in the root, and a non-zero

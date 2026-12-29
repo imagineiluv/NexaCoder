@@ -97,8 +97,14 @@ namespace NexaCoder.Core.Build
         // "at A.B() in C:\r\a.cs:line 42"; the .NET Framework translates "in" and "line" ("파일 C:\r\a.cs:줄 42").
         static readonly Regex StackLocation = new(@"\s\S+\s(?<path>(?:[A-Za-z]:[\\/]|/)[^:]+):\S+?\s*(?<line>\d+)\s*$", RegexOptions.Compiled);
 
+        // "... Line number '12' and line position '15'.", in the language of Windows.
+        static readonly Regex XamlPosition = new(@"XamlParseException\b.*?'(?<line>\d+)'\D{1,60}'\d+'", RegexOptions.Compiled | RegexOptions.Singleline | RegexOptions.CultureInvariant);
+
+        /// <summary>A shorter message is said again.</summary>
+        const int RepeatedMessage = 120;
+
         /// <summary>The places of a stack trace that are in repository files, the innermost first.</summary>
-        internal static IEnumerable<(string Path, int Line)> Frames(string? stackTrace, string root)
+        public static IEnumerable<(string Path, int Line)> Frames(string? stackTrace, string root)
         {
             foreach (var line in (stackTrace ?? "").Split('\n'))
             {
@@ -430,10 +436,19 @@ namespace NexaCoder.Core.Build
             if (missingSources.Count > 0)
                 text.Append("No case evidence from expected test assembly: ").Append(string.Join(", ", missingSources.Take(10))).Append('\n');
 
+            // A window that does not open fails every test that opens it, each with the same long message.
+            var said = new Dictionary<string, string>(StringComparer.Ordinal);
             foreach (var f in summary.Failures.Take(MaxFailuresShown))
             {
                 text.Append("\nFAILED ").Append(f.Name).Append('\n');
-                if (f.Message is { Length: > 0 }) AppendIndented(text, Shorten(f.Message.Trim(), 1000), 12);
+                if (f.Message is { Length: > RepeatedMessage } && said.TryGetValue(f.Message, out var first)) text.Append("  The same message as ").Append(first).Append(".\n");
+                else if (f.Message is { Length: > 0 })
+                {
+                    AppendIndented(text, Shorten(f.Message.Trim(), 1000), 12);
+                    if (XamlLine(f) is { } xaml) text.Append("  The line it means: ").Append(xaml).Append('\n');
+                    said[f.Message] = f.Name;
+                }
+
                 foreach (var frame in StackFrames(f.StackTrace)) text.Append("  ").Append(frame).Append('\n');
             }
 
@@ -554,6 +569,25 @@ namespace NexaCoder.Core.Build
         }
 
         /// <summary>Stack frames in repository files, with repository-relative paths; otherwise the first frames.</summary>
+        /// <summary>
+        /// The line of the XAML file that a XamlParseException is about: the message has the numbers only, and which file it is stands in the stack trace.
+        /// </summary>
+        string? XamlLine(TestCaseResult failure)
+        {
+            if (failure.Message is null || XamlPosition.Match(failure.Message) is not { Success: true } position || !int.TryParse(position.Groups["line"].Value, NumberStyles.None, CultureInfo.InvariantCulture, out int number)) return null;
+            var path = Frames(failure.StackTrace, _root).Select(f => f.Path).FirstOrDefault(p => p.EndsWith(".xaml", StringComparison.OrdinalIgnoreCase));
+            if (path is null) return null;
+            try
+            {
+                var lines = TextFile.SplitLines(TextFile.Read(path).Text);
+                return number < 1 || number > lines.Count ? null : $"{PathUtil.Relative(_root, path)}({number}): {Shorten(lines[number - 1].Trim(), 200)}";
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return null;
+            }
+        }
+
         IEnumerable<string> StackFrames(string? stackTrace)
         {
             if (stackTrace is null || stackTrace.Trim().Length == 0) yield break;

@@ -77,8 +77,10 @@
     <Compile Include="CSharp\UnboundRow.cs" />
     <Compile Include="CSharp\ObjectAsText.cs" />
     <Compile Include="CSharp\WhoSets.cs" />
+    <Compile Include="CSharp\XamlChildren.cs" />
     <Compile Include="CSharp\XamlEmpty.cs" />
     <Compile Include="CSharp\XamlNames.cs" />
+    <Compile Include="CSharp\XamlSpaces.cs" />
     <Compile Include="CSharp\XmlChecker.cs" />
     <Compile Include="CSharp\JsonChecker.cs" />
     <Compile Include="CSharp\DesignerLines.cs" />
@@ -120,6 +122,7 @@
     <Compile Include="Editing\FileLines.cs" />
     <Compile Include="Editing\KeptTests.cs" />
     <Compile Include="Editing\SentTwice.cs" />
+    <Compile Include="Editing\TookOut.cs" />
     <Compile Include="Editing\Unasked.cs" />
     <Compile Include="Editing\Unread.cs" />
     <Compile Include="Excel\Workbook.cs" />

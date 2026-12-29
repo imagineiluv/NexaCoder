@@ -123,6 +123,12 @@ namespace NexaCoder.Core.Tools
         /// <summary>A property element of XAML without a value, which the build refuses, was named in the result of the edit.</summary>
         public const string EditXamlEmpty = "edit.xamlEmpty";
 
+        /// <summary>A XAML element that takes one element got a second one, and the result of the edit said what to do.</summary>
+        public const string EditXamlChildren = "edit.xamlChildren";
+
+        /// <summary>A xmlns declaration that was missing or wrong in a XAML file was put right.</summary>
+        public const string EditXamlSpaces = "edit.xamlSpaces";
+
         /// <summary>An edit writes an object as text that has no text of its own: "Shop.Customer".</summary>
         public const string EditObjectAsText = "edit.objectAsText";
 
@@ -293,6 +299,15 @@ namespace NexaCoder.Core.Tools
         /// <summary>The answer said that something is missing that is there, and went back to the model.</summary>
         public const string AnswerMissingClaim = "answer.missingClaim";
         public const string CheckFixRounds = "check.fixRounds";
+
+        /// <summary>A test the request did not change failed, and the result named the lines the request took out of the code it tests.</summary>
+        public const string TestTookOut = "test.tookOut";
+
+        /// <summary>The automatic check ran the tests that use the changed code (build.relatedTests).</summary>
+        public const string CheckRelated = "check.related";
+
+        /// <summary>They failed, and that went back to the model.</summary>
+        public const string CheckRelatedFailed = "check.relatedFailed";
 
         /// <summary>The request named code that was found and pointed out to the model.</summary>
         public const string RequestLocated = "request.located";

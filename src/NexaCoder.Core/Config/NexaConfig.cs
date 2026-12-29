@@ -761,6 +761,12 @@ namespace NexaCoder.Core.Config
         /// </summary>
         public string Verify { get; set; } = "build";
 
+        /// <summary>
+        /// With verify "build": when the build passes, also run the tests that use the changed code, unless the agent ran tests after its last
+        /// change. "auto": with the small profile (see agent.profile). "on", "off". When no test uses the code, nothing runs.
+        /// </summary>
+        public string RelatedTests { get; set; } = "auto";
+
         public int MaxFixAttempts { get; set; } = 3;
 
         /// <summary>

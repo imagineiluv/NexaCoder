@@ -153,6 +153,32 @@ namespace NexaCoder.Tools.CSharp
             }
         }
 
+        /// <summary>The text of a XAML file that is about to be written, with its xmlns declarations put right (see XamlSpaces); null when there is nothing to do. Never throws.</summary>
+        internal async Task<(string Text, string What)?> XamlSpacesAsync(string root, FileWalker walker, string file, string? before, string text, CancellationToken cancellationToken)
+        {
+            if (_slowXamlRuns >= MaxSlowRuns) return null;
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            limit.CancelAfter(TimeLimit);
+            try
+            {
+                return await _workspace.UseAsync(root, walker, snapshot =>
+                {
+                    var project = snapshot.Projects.Where(p => PathUtil.IsUnder(p.Directory, file)).OrderByDescending(p => p.Directory.Length).FirstOrDefault();
+                    return XamlSpaces.Repair(text, before, project is not null && XamlNames.IsWpf(project), type => project is null ? null : XamlSpaces.SpaceOf(snapshot, project, type));
+                }, limit.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                _slowXamlRuns++;
+                return null;
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
         /// <summary>The lines of a file just written that still depend on the language of the PC, where the request made the rest independent of it (see CultureLeft). Never throws.</summary>
         /// <param name="original">The file before the request, empty for a new one.</param>
         public Task<string?> CultureLeftAsync(string root, FileWalker walker, string file, string original, CancellationToken cancellationToken) =>
@@ -677,12 +703,23 @@ namespace NexaCoder.Tools.CSharp
                 foreach (var d in Errors(model, token))
                 {
                     int line = d.Location.GetLineSpan().StartLinePosition.Line + 1;
-                    if (hints.Count == MaxHints || !errors.Contains((line, d.Id)) || HintFor(snapshot, model, d, root, listed, isNew, token) is not { } hint || !listed.Add(hint)) continue;
+                    if (hints.Count == MaxHints || !errors.Any(e => e.Line == line && IsSameError(e.Code, d.Id)) || HintFor(snapshot, model, d, root, listed, isNew, token) is not { } hint || !listed.Add(hint)) continue;
                     hints.Add($"line {line}: {hint}");
                 }
 
                 return hints.Count == 0 ? null : string.Join("\n", hints);
             }, cancellationToken);
+
+        /// <summary>
+        /// Whether a build and this check mean the same error. A build sees another project as its DLL, without the internal members: a setter that is internal
+        /// is one that is not there (CS0200), and an internal method does not exist (CS1061, CS0117). From the source they are there and out of reach.
+        /// </summary>
+        static bool IsSameError(string ofBuild, string ofCheck) => ofBuild == ofCheck || ofCheck switch
+        {
+            "CS0272" => ofBuild == "CS0200",
+            "CS0122" => ofBuild is "CS1061" or "CS0117",
+            _ => false,
+        };
 
         /// <summary>Whether everything the project needs was found; otherwise every use of a missing package looks like an error.</summary>
         static bool IsComplete(SemanticWorkspace.Snapshot snapshot, ProjectInfo project) => IncompleteReason(snapshot, project) is null;
