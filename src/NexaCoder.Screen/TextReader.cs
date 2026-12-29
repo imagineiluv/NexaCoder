@@ -17,26 +17,30 @@ namespace NexaCoder.Screen
     /// </summary>
     static class TextReader
     {
+        const int RulerHeight = 30;
+
         static readonly Lazy<(object? Engine, string? Problem)> Found = new(Find);
 
         /// <summary>Why no text can be read, or null.</summary>
         public static string? Problem => Found.Value.Problem;
 
-        public static int MaxSide { get; private set; } = 2600;
+        public static int MaxSide { get; private set; } = 2600 - RulerHeight;
 
         /// <summary>The texts in a picture with their places. Words that stand far apart in one line are texts of their own.</summary>
         public static List<(string Text, Rectangle Place)> Read(Bitmap picture)
         {
             var texts = new List<(string, Rectangle)>();
             if (Found.Value.Engine is not { } engine) return texts;
-            var result = Wait(engine.GetType().GetMethod("RecognizeAsync")!.Invoke(engine, new[] { Copy(picture) })!, Named("Windows.Media.Ocr.OcrResult", "Windows.Foundation"));
+            using var ruled = WithRuler(picture);
+            var result = Wait(engine.GetType().GetMethod("RecognizeAsync")!.Invoke(engine, new[] { Copy(ruled) })!, Named("Windows.Media.Ocr.OcrResult", "Windows.Foundation"));
             foreach (var line in (IEnumerable)Get(result, "Lines"))
             {
                 var words = new List<(string Text, Rectangle Place)>();
                 foreach (var word in (IEnumerable)Get(line, "Words"))
                 {
                     var box = Get(word, "BoundingRect");
-                    words.Add(((string)Get(word, "Text"), Rectangle.Round(new RectangleF(Side("X"), Side("Y"), Side("Width"), Side("Height")))));
+                    var place = Rectangle.Round(new RectangleF(Side("X"), Side("Y"), Side("Width"), Side("Height")));
+                    if (place.Y + place.Height / 2 < picture.Height) words.Add(((string)Get(word, "Text"), place));
 
                     float Side(string name) => Convert.ToSingle(Get(box, name));
                 }
@@ -60,12 +64,30 @@ namespace NexaCoder.Screen
             return texts;
         }
 
+        /// <summary>
+        /// The picture with a straight line of text below it. A few texts that stand at different heights are taken for a picture that was
+        /// scanned askew: then the places are off by up to a line, and the letters are read worse.
+        /// </summary>
+        static Bitmap WithRuler(Bitmap picture)
+        {
+            var ruled = new Bitmap(picture.Width, picture.Height + RulerHeight, PixelFormat.Format32bppPArgb);
+            using var g = Graphics.FromImage(ruled);
+            using var font = new Font("Segoe UI", 18, GraphicsUnit.Pixel);
+            g.Clear(Color.White);
+            g.DrawImageUnscaled(picture, 0, 0);
+            var line = "this line is straight and so is all that is above it ";
+            while (g.MeasureString(line, font).Width < ruled.Width) line += line;
+            using var one = new StringFormat(StringFormatFlags.NoWrap);
+            g.DrawString(line, font, Brushes.Black, new RectangleF(4, picture.Height + 2, Math.Max(1, ruled.Width - 8), RulerHeight - 4), one);
+            return ruled;
+        }
+
         static (object? Engine, string? Problem) Find()
         {
             try
             {
                 var type = Named("Windows.Media.Ocr.OcrEngine", "Windows.Foundation");
-                MaxSide = (int)Math.Min(5000, Convert.ToInt64(type.GetProperty("MaxImageDimension")!.GetValue(null)));
+                MaxSide = (int)Math.Min(5000, Convert.ToInt64(type.GetProperty("MaxImageDimension")!.GetValue(null))) - RulerHeight;
                 var engine = type.GetMethod("TryCreateFromUserProfileLanguages")!.Invoke(null, null);
                 return engine is null ? (null, "Windows has no text recognition for the user's languages (Settings > Time & language > Language: add one with text recognition).") : (engine, null);
             }

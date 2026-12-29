@@ -161,7 +161,8 @@ namespace NexaCoder.Tests
                 {
                     using var font = new Font("Segoe UI", 16);
                     e.Graphics.Clear(Color.White);
-                    e.Graphics.DrawString("Chamber", font, Brushes.Black, 20, 20);
+                    e.Graphics.DrawString("Chamber", font, Brushes.Black, 20, 8);
+                    e.Graphics.DrawString("Slot 12", font, Brushes.Black, 250, 32); // uneven rows are not a tilted picture
                     e.Graphics.DrawString(state, font, Brushes.Black, 20, 100);
                     e.Graphics.FillRectangle(Brushes.Khaki, 240, 90, 160, 50);
                     e.Graphics.DrawString("Vent now", font, Brushes.Black, 260, 98);
@@ -196,8 +197,8 @@ namespace NexaCoder.Tests
             {
                 var pressed = await act.Run(context, new { window = title, steps = "press " + vent.Groups[1].Value });
                 Assert.False(pressed.IsError, pressed.Output);
-                Assert.InRange(heard.Single().X, 260, 360);
-                Assert.InRange(heard.Single().Y, 95, 130);
+                Assert.InRange(heard.Single().X, 285, 330); // the middle of the text
+                Assert.InRange(heard.Single().Y, 105, 122);
                 Assert.Contains("VENTING", pressed.Output);
             }
             else Assert.Contains("text recognition", look.Output);
