@@ -732,6 +732,7 @@ namespace NexaCoder.Tools.CSharp
 
         static string? HintFor(SemanticWorkspace.Snapshot snapshot, SemanticModel model, Diagnostic d, string root, ISet<string> listed, Func<string, bool>? isNew, CancellationToken token) =>
             d.Id == "CS0101" ? DeclaredTwice(model, d, root, token)
+            : MemberTwice.Explains(d) && MemberTwice.Hint(model, d, NodeAt(model, d, token), root, token) is { } twice ? twice
             : InterfaceGaps.Explains(d) ? InterfaceGaps.Hint(model, d, NodeAt(model, d, token), isNew, token)
             : WhoSets.Explains(d) ? string.Join(" ", new[] { WhoSets.Hint(snapshot, model, NodeAt(model, d, token), token), Suggestion(model, d, root, listed, token) }.Where(h => !string.IsNullOrEmpty(h)))
             : Suggestion(model, d, root, listed, token);

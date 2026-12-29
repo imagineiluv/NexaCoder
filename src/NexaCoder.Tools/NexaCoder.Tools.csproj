@@ -69,6 +69,7 @@
     <Compile Include="CSharp\ReferenceFinder.cs" />
     <Compile Include="CSharp\References.cs" />
     <Compile Include="CSharp\RelatedTests.cs" />
+    <Compile Include="CSharp\MemberTwice.cs" />
     <Compile Include="CSharp\MissingClaims.cs" />
     <Compile Include="CSharp\FolderNamespace.cs" />
     <Compile Include="CSharp\FoundFromHere.cs" />
