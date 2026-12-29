@@ -156,6 +156,9 @@ namespace NexaCoder.Tools.CSharp
         /// <summary>Designer files and XAML, which only connect events.</summary>
         public IReadOnlyCollection<string> Screens => _screens;
 
+        /// <summary>What a type derives from, near and far.</summary>
+        public IEnumerable<string> BasesOf(string type) => UpFrom(type).Skip(1);
+
         /// <summary>It derives from a class or an interface of a library, which may call what the code itself never does.</summary>
         public bool HasForeignBase(string type) => UpFrom(type).Any(t => _bases.TryGetValue(t, out var up) && up.Any(b => !_types.ContainsKey(b)));
 

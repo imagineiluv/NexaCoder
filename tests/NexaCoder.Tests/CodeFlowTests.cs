@@ -787,6 +787,23 @@ class Panel
             Assert.Contains("nothing in the code (tests left out) calls or names Tags.Lost (Tags.cs:5): what it does never happens", note);
         }
 
+        /// <summary>What no project file says: the one object of a class, the place that chooses a class, the files with settings.</summary>
+        [Fact]
+        public async Task The_overview_names_what_holds_the_program_together()
+        {
+            using var repo = Repo(("App.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><OutputType>Exe</OutputType></PropertyGroup></Project>"),
+                ("Program.cs", "public class Program\n{\n    static void Main(string[] args) { Store.Instance.Load(\"a\"); Machine.Create(args[0]).Run(); }\n}\n"),
+                ("Store.cs", "public class Store\n{\n    public static readonly Store Instance = new Store();\n    public void Load(string line) { Read($\"Settings\\\\{line}.json\"); }\n    void Read(string file) { }\n}\n"),
+                ("Machine.cs", "public abstract class Machine\n{\n    public abstract void Run();\n    public static Machine Create(string kind)\n    {\n        switch (kind)\n        {\n            case \"A\": return new Press();\n            case \"B\": return new Oven();\n            default: return new Belt();\n        }\n    }\n}\n"),
+                ("Press.cs", "public class Press : Machine { public override void Run() { Store.Instance.Load(\"p\"); } }\n"),
+                ("Oven.cs", "public class Oven : Machine { public override void Run() { Store.Instance.Load(\"o\"); } }\n"),
+                ("Belt.cs", "public class Belt : Machine { public override void Run() { } }\n"));
+            var note = await NoteOf(repo, "이 프로그램의 전체 구조를 설명해 줘");
+            Assert.Contains("- only one object of each, used all over: Store (Store.cs:3, by 3 files)", note);
+            Assert.Contains("- chooses the class when the program runs: Machine.Create (Machine.cs:4) makes one of 3 classes of Machine (Press, Oven, Belt) by `kind`", note);
+            Assert.Contains("- files it reads settings or data from: Settings\\<line>.json (Store.Load, Store.cs:4)", note);
+        }
+
         /// <summary>An answer that named Log.Write went back to the model for the code of the log.</summary>
         [Theory]
         [InlineData(25, false)]

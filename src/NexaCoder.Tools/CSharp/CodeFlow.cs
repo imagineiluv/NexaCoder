@@ -197,7 +197,10 @@ namespace NexaCoder.Tools.CSharp
                 var overview = new ProgramOverview(_context.Root, all.Where(MayRead).ToList(), _index, work.Graph, _context.Display, cancellationToken);
                 if (overview.Count > 0)
                 {
-                    work.Overview = overview.Write(Math.Max(500, Math.Min(4000, _context.Config.Llm.ContextWindow / 10)));
+                    int window = _context.Config.Llm.ContextWindow;
+                    work.Overview = overview.Write(Math.Max(500, Math.Min(4000, window / 10)));
+                    var facts = new ProgramFacts(work.Graph, _index, f => string.Join("\n", Lines(f)), _context.Display).Write(Math.Max(350, Math.Min(1500, window / 20)), cancellationToken);
+                    if (facts.Length > 0) work.Overview += "\n" + facts;
                     work.Starts = overview.MainStarts;
                     return work;
                 }
