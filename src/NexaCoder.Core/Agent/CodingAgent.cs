@@ -568,6 +568,7 @@ namespace NexaCoder.Core.Agent
             var worked = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             bool hasLooked = false; // a tool showed something; a summary may have taken its result out of the conversation since
             bool ranTests = false; // in this loop: agent.pipeline says itself what still fails
+            int brokenSaid = 0;
             bool fewTestsSaid = false, notRunSaid = false, failSaid = false, notMadeSaid = false, nothingWrongSaid = false, acted = false; // acted: a command or another tool ran that may have changed files itself
             var again = new ReadAgain(Session.History, _context, toldToChange);
             var worse = Config.Agent.RevertWorseEdits && Session.Mode == AgentMode.Build ? new WorseEdits(_context) : null;
@@ -942,6 +943,21 @@ namespace NexaCoder.Core.Agent
                         Append(ChatMessage.User("[note] The last test run failed, and nothing was changed after it:\n" + lines + "\n" +
                             "The change is not finished while a test fails, also when you expected that. If a test that you wrote asks for something else than the request, " +
                             "correct that test; else correct the code. Then call test. If the test failed before your change too, say so in your answer.", MessageKind.Note));
+                        continue;
+                    }
+
+                    if (!empty && !cutOff && brokenSaid < (ModelProfile.For(Config) == ModelProfile.Small ? 2 : 1) && Session.Mode == AgentMode.Build && _childSteps is null && Changed() &&
+                        !response.Content.TrimEnd().EndsWith("?", StringComparison.Ordinal) && _context.Verification.LastJob is { IsTest: false } && _context.Verification.Fails(_context.Backups) is { } broken &&
+                        OwnErrors(broken) is { } own)
+                    {
+                        // "The build errors are likely due to a build system issue": an 8B model had added three files to the project that do not exist.
+                        brokenSaid++;
+                        Stats.Count(AgentStats.NudgeBuildFails);
+                        requireTool = ModelProfile.For(Config) == ModelProfile.Small;
+                        Append(reply);
+                        observer.OnNotice("The model finished although what it changed does not build; asking it to fix that.");
+                        Append(ChatMessage.User("[note] The code does not build, and these errors are in what you changed:\n" + own + "\n" +
+                            "They come from the change, not from the build system or this PC. Fix them with edit, then call build.", MessageKind.Note));
                         continue;
                     }
 
@@ -2088,6 +2104,36 @@ namespace NexaCoder.Core.Agent
 
             observer.OnToolResult(call, result);
             return result;
+        }
+
+        /// <summary>The errors of a build that are in the files this request changed, a few of them; null when all are somewhere else.</summary>
+        string? OwnErrors(CheckReport report)
+        {
+            var own = new List<string>();
+            try
+            {
+                var changed = Undo.ChangedFiles(Session.Turns).Where(f => f.Exists).ToList();
+                foreach (var error in report.Diagnostics.Where(d => d.IsError))
+                {
+                    if (error.File is not null && changed.FirstOrDefault(f => PathUtil.Comparer.Equals(PathUtil.Normalize(error.File), f.Target)) is { } file)
+                    {
+                        own.Add($"{_context.Display(file.Target)}({error.Line}): {error.Code}: {error.Message}");
+                    }
+                    else if (error.Code == "CS2001" && Regex.Match(error.Message, "'(?<path>[^']+)'") is { Success: true } missing)
+                    {
+                        // The project names a file that is not there.
+                        var name = missing.Groups["path"].Value.Split('\\', '/').Last();
+                        var project = changed.FirstOrDefault(f => VerificationState.IsProjectFile(f.Target) && TextFile.Read(f.Target).Text.Contains(name) && !(f.Original is not null && File.Exists(f.Original) && TextFile.Read(f.Original).Text.Contains(name)));
+                        if (project is not null) own.Add($"{_context.Display(project.Target)}: you added {name} there, and no such file exists. Take that line out, or write the file.");
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return null; // only a reminder
+            }
+
+            return own.Count == 0 ? null : string.Join("\n", own.Distinct().Take(5));
         }
 
         const string FixRequest =

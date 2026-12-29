@@ -282,6 +282,9 @@ namespace NexaCoder.Core.Tools
         /// <summary>The answer came right after a failed test run, with nothing changed since; the model was told to look at it again.</summary>
         public const string NudgeTestsFail = "nudge.testsFail";
 
+        /// <summary>The model finished, and the files it changed do not build.</summary>
+        public const string NudgeBuildFails = "nudge.buildFails";
+
         /// <summary>A search in the last quarter of the steps, with nothing changed yet (see StepBudget).</summary>
         public const string CallsSearchStopped = "calls.searchStopped";
 

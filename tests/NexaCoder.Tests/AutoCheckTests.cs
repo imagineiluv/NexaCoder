@@ -105,6 +105,86 @@ namespace NexaCoder.Tests
             }
         }
 
+        /// <summary>Stands in for the build tool: gives these errors until the text is in no file any more.</summary>
+        sealed class BrokenBuildTool : ITool
+        {
+            readonly string _file, _wrong;
+            readonly Func<ToolContext, BuildDiagnostic> _error;
+
+            public BrokenBuildTool(string file, string wrong, Func<ToolContext, BuildDiagnostic> error) => (_file, _wrong, _error) = (file, wrong, error);
+
+            public string Name => "build";
+            public string Description => "fake build";
+            public JsonObject Parameters { get; } = Schema.Object();
+            public bool IsReadOnly => true;
+            public string Summarize(ToolArgs args) => "build";
+
+            public Task<ToolResult> ExecuteAsync(ToolArgs args, ToolContext context, CancellationToken cancellationToken)
+            {
+                bool passed = !System.IO.File.ReadAllText(context.ResolvePath(_file)).Contains(_wrong);
+                var job = new CheckJob { IsTest = false, IsDefaultTarget = true, Tool = "dotnet", WorkingDirectory = context.Root, Display = "fake" };
+                var report = new CheckReport(passed ? CheckOutcome.Passed : CheckOutcome.Failed, passed ? "Build passed: fake." : "Build FAILED: fake.")
+                {
+                    Diagnostics = passed ? Array.Empty<BuildDiagnostic>() : new[] { _error(context) }, InputFingerprint = VerificationInputs.Capture(context.Root),
+                };
+                report = context.Verification.Record(job, report, context.Backups.Version);
+                return Task.FromResult(new ToolResult(report.Text, report.Outcome != CheckOutcome.Passed));
+            }
+        }
+
+        [Theory]
+        [InlineData("src/Calc.cs", "The error is not from my change. Done.", true)]
+        [InlineData("src/Other.cs", "The error is not from my change. Done.", false)]
+        [InlineData("src/Calc.cs", "It does not build. Shall I go on?", false)]
+        public async Task An_answer_right_after_a_build_that_the_change_broke_is_not_the_end(string errorIn, string answer, bool asked)
+        {
+            using var repo = RepoWithCalc();
+            var config = new NexaConfig();
+            config.Agent.SelfReview = false;
+            config.Build.Verify = "off";
+            var llm = new ScriptedLlm()
+                .ThenCall("read", new { path = "src/Calc.cs" })
+                .ThenCall("edit", new { path = "src/Calc.cs", old_string = "a + b", new_string = "a - c" })
+                .ThenCall("build", new { })
+                .ThenAnswer(answer);
+            if (asked) llm.ThenCall("edit", new { path = "src/Calc.cs", old_string = "a - c", new_string = "a - b" }).ThenCall("build", new { }).ThenAnswer("Fixed.");
+            var context = repo.Context(config: config);
+            var tools = new ToolRegistry().Add(new ReadTool()).Add(new EditTool()).Add(new BrokenBuildTool("src/Calc.cs", "a - c", c => new BuildDiagnostic("error", "CS0103", "The name 'c' does not exist", c.ResolvePath(errorIn), 3, 5, null, null)));
+            var agent = new CodingAgent(llm, tools, context, new SystemPromptBuilder(repo.Root, config, ""));
+
+            var result = await agent.RunAsync("change Add", new Recorder(), CancellationToken.None);
+
+            Assert.Equal(asked ? "Fixed." : answer, result.FinalText);
+            Assert.Equal(asked ? 1 : 0, context.Stats[AgentStats.NudgeBuildFails]);
+            if (asked) Assert.StartsWith("[note] The code does not build, and these errors are in what you changed:\nsrc/Calc.cs(3): CS0103: The name 'c' does not exist\nThey come from the change", llm.Requests[4].Messages.Last().Content);
+        }
+
+        [Fact]
+        public async Task A_file_that_was_added_to_the_project_and_does_not_exist_is_from_the_change_too()
+        {
+            using var repo = RepoWithCalc();
+            repo.Write("src/Calc.xml.csproj", "<Project>\n  <Compile Include=\"Calc.cs\" />\n</Project>\n");
+            var config = new NexaConfig();
+            config.Agent.SelfReview = false;
+            config.Build.Verify = "off";
+            const string line = "<Compile Include=\"Calc.cs\" />", more = line + "\n  <!-- OrderLine.cs -->";
+            var llm = new ScriptedLlm()
+                .ThenCall("read", new { path = "src/Calc.xml.csproj" })
+                .ThenCall("edit", new { path = "src/Calc.xml.csproj", old_string = line, new_string = more })
+                .ThenCall("build", new { })
+                .ThenAnswer("These errors are likely due to a build system issue.")
+                .ThenCall("edit", new { path = "src/Calc.xml.csproj", old_string = more, new_string = line })
+                .ThenCall("build", new { })
+                .ThenAnswer("Fixed.");
+            var context = repo.Context(config: config);
+            var tools = new ToolRegistry().Add(new ReadTool()).Add(new EditTool()).Add(new BrokenBuildTool("src/Calc.xml.csproj", "OrderLine.cs",
+                c => new BuildDiagnostic("error", "CS2001", $"'{c.ResolvePath("src/OrderLine.cs")}' 소스 파일을 찾을 수 없습니다.", null, 0, 0, null, "CSC")));
+            var agent = new CodingAgent(llm, tools, context, new SystemPromptBuilder(repo.Root, config, ""));
+
+            Assert.Equal("Fixed.", (await agent.RunAsync("add a class", new Recorder(), CancellationToken.None)).FinalText);
+            Assert.Contains("src/Calc.xml.csproj: you added OrderLine.cs there, and no such file exists. Take that line out, or write the file.", llm.Requests[4].Messages.Last().Content);
+        }
+
         [Theory]
         [InlineData(1, "It fails as expected. Done.", true)]
         [InlineData(1, "Adds fails. Shall I change it?", false)]
