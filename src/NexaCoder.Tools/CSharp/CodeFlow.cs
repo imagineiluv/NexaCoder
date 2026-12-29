@@ -129,7 +129,10 @@ namespace NexaCoder.Tools.CSharp
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or AggregateException)
             {
-                return default; // a help only
+                // A help only, but "no code is named" would be wrong.
+                var cause = (ex as AggregateException)?.Flatten().InnerException ?? ex;
+                notice?.Invoke($"The code could not be followed, so the model reads it by itself: {cause.GetType().Name}: {cause.Message}");
+                return default;
             }
         }
 
@@ -254,18 +257,28 @@ namespace NexaCoder.Tools.CSharp
             int window = _context.Config.Llm.ContextWindow, budget = Math.Max(Budget(window), Math.Min(2 * Budget(window), RoomForAnswer?.Invoke() * 36 / 100 ?? 0));
             var ways = WayTo.Find(work.Graph, work.Starts, work.Ends, cancellationToken);
             var way = WayTo.Render(ways, _context.Display);
+            int forList = work.Overview is null ? budget / 2 : budget * 3 / 4;
             var limits = new List<TimeLimits.Limit>();
-            if (work.NoAnswer)
+            if (work.Starts.Count > 0)
             {
+                // Without a word about it only a wait that other code ends: the flow goes on there.
+                bool small = window <= 16_384;
                 var times = new TimeLimits(work.Graph, _index, f => string.Join("\n", Lines(f)));
-                limits = times.Find(work.Starts, work.Words, window <= 16_384 ? 3 : 6, cancellationToken);
-                way += times.Render(limits, _context.Display);
+                limits = times.Find(work.Starts, work.Words, work.NoAnswer ? small ? 3 : 6 : small ? 1 : 2, cancellationToken, !work.NoAnswer);
+                var told = times.Render(limits, _context.Display);
+                while (limits.Count > 1 && TokenEstimator.Estimate(way + told) > forList * 6 / 10)
+                {
+                    limits.RemoveAt(limits.Count - 1); // the least of them, or no room is left for the calls
+                    told = times.Render(limits, _context.Display);
+                }
+
+                way += told;
             }
 
-            var tree = new FlowTree(work.Graph, work.Starts, _context.Display, InXaml, (work.Overview is null ? budget / 2 : budget * 3 / 4) - TokenEstimator.Estimate(way), cancellationToken, startUp: work.Overview is not null, words: work.Words);
+            var tree = new FlowTree(work.Graph, work.Starts, _context.Display, InXaml, Math.Max(forList / 4, forList - TokenEstimator.Estimate(way)), cancellationToken, startUp: work.Overview is not null, words: work.Words);
             if (tree.Count == 0) return work.Overview is null ? null : ("", "", new List<string>(), new List<string>());
             var list = way + tree.Render();
-            work.Over = limits.Select(l => l.Then).OfType<CallGraph.Member>().Distinct().Take(2).ToList();
+            work.Over = limits.Take(1).SelectMany(l => new[] { work.NoAnswer ? l.Then : null, l.Ends.Count > 0 ? l.Ends[0].In : null }).Concat(limits.Skip(1).Select(l => work.NoAnswer ? l.Then : null)).OfType<CallGraph.Member>().Distinct().Take(2).ToList();
             var order = work.Starts.Concat(work.Over).Concat(ways.SelectMany(w => w)).Concat(tree.Order).Concat(limits.Take(1).Select(l => l.In)).Distinct().Where(m => work.Starts.Contains(m) || work.Graph.HasBody(m)).ToList();
             var shown = new List<(string File, int First, int Last)>();
             var code = Code(work, order, budget - TokenEstimator.Estimate(list), shown, cancellationToken);
