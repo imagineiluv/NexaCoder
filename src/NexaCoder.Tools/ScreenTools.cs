@@ -30,17 +30,17 @@ namespace NexaCoder.Tools
             _config = config;
             _screen = screen ?? new ScreenProcess(() => config.Computer.TimeoutSeconds);
             var windows = new OpenWindows(_screen);
-            _tools = new ITool[] { new ScreenWindowsTool(windows), new ScreenReadTool(windows), new ScreenTableTool(windows), new ScreenActTool(windows) };
+            _tools = new ITool[] { new ScreenWindowsTool(windows), new ScreenReadTool(windows), new ScreenTableTool(windows), new ScreenLookTool(windows), new ScreenActTool(windows) };
         }
 
         public IReadOnlyList<ITool> Tools => _config.Computer.Enabled ? _tools : Array.Empty<ITool>();
 
         /// <summary>The names of these tools, for a session that goes on after a break.</summary>
-        public static bool IsOne(string? tool) => tool is "screen_windows" or "screen_read" or "screen_table" or ScreenActTool.ToolName;
+        public static bool IsOne(string? tool) => tool is "screen_windows" or "screen_read" or "screen_table" or ScreenLookTool.ToolName or ScreenActTool.ToolName;
 
         /// <summary>What /computer says after it changed or not.</summary>
         public static string StateText(NexaConfig config) => config.Computer.Enabled
-            ? "Computer on: the agent can read the open windows as text and press and fill in their controls, without your mouse. " +
+            ? "Computer on: the agent can read the open windows as text, look at them, and press and fill in their controls, without your mouse. " +
               "Each program asks first, once for reading and once for working in it; buttons such as Start, Stop or Delete ask every time. " +
               "Password fields are never read or filled in. Working in the window yourself, or cancelling the request, stops it."
             : "Computer off: the agent cannot see or use other windows.";
@@ -60,6 +60,8 @@ namespace NexaCoder.Tools
         readonly IScreen _screen;
         readonly List<long> _numbers = new();
         readonly Dictionary<long, JsonArray> _last = new(); // what each window had in it when it was read last
+
+        readonly HashSet<long> _pictured = new();
 
         public OpenWindows(IScreen screen) => _screen = screen;
 
@@ -127,6 +129,17 @@ namespace NexaCoder.Tools
         }
 
         public Task<JsonNode> AskAsync(string method, JsonObject parameters, CancellationToken cancellationToken) => _screen.AskAsync(method, parameters, cancellationToken);
+
+        /// <summary>A picture of it was taken for the model: only then can a place in it be meant.</summary>
+        public void Pictured(OpenWindow window)
+        {
+            lock (_pictured) _pictured.Add(window.Handle);
+        }
+
+        public bool WasPictured(OpenWindow window)
+        {
+            lock (_pictured) return _pictured.Contains(window.Handle);
+        }
 
         public JsonArray? LastOf(OpenWindow window)
         {

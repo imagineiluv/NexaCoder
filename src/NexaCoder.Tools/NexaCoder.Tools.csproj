@@ -107,6 +107,7 @@
     <Compile Include="Screen\ScreenSteps.cs" />
     <Compile Include="Screen\ScreenText.cs" />
     <Compile Include="ScreenActTool.cs" />
+    <Compile Include="ScreenLookTool.cs" />
     <Compile Include="ScreenTools.cs" />
     <Compile Include="WebTools.cs" />
     <Compile Include="PlanningTools.cs" />

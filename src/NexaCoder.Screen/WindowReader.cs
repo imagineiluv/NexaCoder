@@ -68,6 +68,12 @@ namespace NexaCoder.Screen
             Begin(seconds);
             var top = part is int number ? Numbered(handle, number) : Window(handle);
             if (!_numbers.TryGetValue(handle.ToInt64(), out var numbers)) _numbers[handle.ToInt64()] = numbers = new Numbers();
+            if (part is null)
+            {
+                numbers.Drawn.Clear();
+                numbers.Spots.Clear();
+            }
+
             var answer = new JsonObject();
             var kind = KindOf(top);
             if (part is not null && kind is ControlType.Edit or ControlType.Document or ControlType.Text)
@@ -118,7 +124,8 @@ namespace NexaCoder.Screen
             Window(handle);
             if (!_numbers.TryGetValue(handle.ToInt64(), out var numbers)) throw new ScreenException("Read the window first: the numbers come from there.");
             if (number < 1 || number > numbers.Elements.Count) throw new ScreenException($"There is no number {number} in this window (1 to {numbers.Elements.Count}).");
-            var element = numbers.Elements[number - 1];
+            if (numbers.Elements[number - 1] is not { } element)
+                throw new ScreenException(numbers.Spots.ContainsKey(number) ? $"Number {number} is a text that the window draws itself: it can only be pressed." : $"Number {number} is not there any more: the window has changed. Look at it again.");
             if (!element.IsAvailable) throw new ScreenException($"Number {number} is not there any more: the window has changed. Read it again.");
             return element;
         }
@@ -126,9 +133,53 @@ namespace NexaCoder.Screen
         /// <summary>The controls of a window that were given a number.</summary>
         sealed class Numbers
         {
-            public List<AutomationElement> Elements { get; } = new();
+            public List<AutomationElement?> Elements { get; } = new(); // null: the number of a drawn text
             public Dictionary<string, int> Known { get; } = new();
+            public Dictionary<int, Spot> Spots { get; } = new(); // the drawn texts that the last look found
+            public List<(JsonObject Node, System.Drawing.Rectangle Place)> Drawn { get; } = new(); // what the program draws itself, in the last reading
         }
+
+        internal List<(JsonObject Node, System.Drawing.Rectangle Place)> Drawn(IntPtr handle) => _numbers.TryGetValue(handle.ToInt64(), out var numbers) ? numbers.Drawn.ToList() : new();
+
+        internal bool HasSpots(IntPtr handle) => _numbers.TryGetValue(handle.ToInt64(), out var numbers) && numbers.Spots.Count > 0;
+
+        internal int NumberOf(IntPtr handle, Spot spot)
+        {
+            var numbers = _numbers[handle.ToInt64()];
+            var id = $"{spot.Text}@{(spot.Place.X + spot.Place.Width / 2) / 24},{(spot.Place.Y + spot.Place.Height / 2) / 24}";
+            if (!numbers.Known.TryGetValue(id, out int number))
+            {
+                numbers.Elements.Add(null);
+                numbers.Known[id] = number = numbers.Elements.Count;
+            }
+
+            numbers.Spots[number] = spot;
+            return number;
+        }
+
+        internal Spot? SpotOf(IntPtr handle, int number) => _numbers.TryGetValue(handle.ToInt64(), out var numbers) && numbers.Spots.TryGetValue(number, out var spot) ? spot : null;
+
+        /// <summary>Where these numbers are, for a picture.</summary>
+        internal IEnumerable<(int Number, System.Drawing.Rectangle Place)> Marks(IntPtr handle, HashSet<int> shown)
+        {
+            var numbers = _numbers[handle.ToInt64()];
+            for (int i = 0; i < numbers.Elements.Count; i++)
+            {
+                if (!shown.Contains(i + 1)) continue;
+                if (numbers.Elements[i] is not { } element)
+                {
+                    if (numbers.Spots.TryGetValue(i + 1, out var spot)) yield return (i + 1, spot.Place);
+                }
+                else if (IsWorked(KindOf(element)) && !Get(element, _automation.PropertyLibrary.Element.IsOffscreen, false))
+                {
+                    yield return (i + 1, Get(element, _automation.PropertyLibrary.Element.BoundingRectangle, System.Drawing.Rectangle.Empty));
+                }
+            }
+        }
+
+        internal IEnumerable<System.Drawing.Rectangle> Secrets(IntPtr handle) => _numbers.TryGetValue(handle.ToInt64(), out var numbers)
+            ? numbers.Elements.Where(e => e is not null && Get(e, _automation.PropertyLibrary.Element.IsPassword, false)).Select(e => Get(e!, _automation.PropertyLibrary.Element.BoundingRectangle, System.Drawing.Rectangle.Empty)).ToList()
+            : new List<System.Drawing.Rectangle>();
 
         /// <summary>A control keeps its number for as long as it is there: a second reading then shows what changed, and earlier numbers still hold.</summary>
         int NumberOf(AutomationElement element, Numbers numbers)
@@ -226,7 +277,11 @@ namespace NexaCoder.Screen
                         node["in"] = inside;
                         if (number > 0 && node["n"] is null) node["n"] = number;
                     }
-                    else if (kind is ControlType.Pane or ControlType.Custom or ControlType.Group && node["drawn"] is null && IsLarge(element)) node["drawn"] = true;
+                    else if (kind is ControlType.Pane or ControlType.Custom or ControlType.Group && node["drawn"] is null && IsLarge(element))
+                    {
+                        node["drawn"] = true;
+                        numbers.Drawn.Add((node, Get(element, _automation.PropertyLibrary.Element.BoundingRectangle, System.Drawing.Rectangle.Empty)));
+                    }
                 }
 
                 if (kind == ControlType.Spinner && node["value"] is null && Children(element, kind, new Numbers(), depth + 1).OfType<JsonObject>().Select(c => (string?)c["value"]).FirstOrDefault(v => v is not null) is { } spun) node["value"] = spun;

@@ -114,6 +114,9 @@ namespace NexaCoder.Core.Permissions
         /// <summary>Fresh per-workbook approval of the actual vision endpoint; never covered by auto-approve or Always.</summary>
         public const string WorkbookVisionAction = "workbook_vision";
 
+        /// <summary>The same for the picture of a window that goes to another server than the conversation.</summary>
+        public const string ScreenVisionAction = "screen_vision";
+
         static readonly ConcurrentDictionary<string, Regex> CommandPatterns = new(StringComparer.OrdinalIgnoreCase);
 
         /// <summary>The actions whose default effect can be changed, in display order.</summary>
@@ -183,7 +186,8 @@ namespace NexaCoder.Core.Permissions
         {
             var action = ConfigurableActions.Contains(request.Action, StringComparer.OrdinalIgnoreCase) ? request.Action.ToLowerInvariant()
                 : request.Action.Equals(McpStartAction, StringComparison.OrdinalIgnoreCase) ? McpStartAction :
-                  request.Action.Equals(WorkbookVisionAction, StringComparison.OrdinalIgnoreCase) ? WorkbookVisionAction : "other";
+                  request.Action.Equals(WorkbookVisionAction, StringComparison.OrdinalIgnoreCase) ? WorkbookVisionAction :
+                  request.Action.Equals(ScreenVisionAction, StringComparison.OrdinalIgnoreCase) ? ScreenVisionAction : "other";
             var hash = BackupStore.HashBytes(System.Text.Encoding.UTF8.GetBytes(request.Resource + "\0" + request.Scope));
             lock (_audit)
             {
@@ -340,7 +344,7 @@ namespace NexaCoder.Core.Permissions
 
         /// <summary>These actions require a fresh, specific approval instead of a global auto-approve or cached Always.</summary>
         public bool RequiresExplicitApproval(string action, string resource) =>
-            action.Equals(WorkbookVisionAction, StringComparison.OrdinalIgnoreCase) ||
+            action.Equals(WorkbookVisionAction, StringComparison.OrdinalIgnoreCase) || action.Equals(ScreenVisionAction, StringComparison.OrdinalIgnoreCase) ||
             _customRules.Any(r => r.RestrictsOnly && r.Effect == PermissionEffect.Ask && Matches(r, action, resource))
             || Protections.Any(p => p.Effect == PermissionEffect.Ask && Matches(p, action, resource))
             || (action.Equals("edit", StringComparison.OrdinalIgnoreCase) && Protections.Any(p => p.Action == "read" && Matches(p, "read", resource)))

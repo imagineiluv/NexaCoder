@@ -952,6 +952,7 @@ namespace NexaCoder.Core.Agent
                 answerRetries = 0; // the model works again
                 wentWrong = false;
                 var alongside = new Dictionary<int, Task<ToolResult>>();
+                var pictures = new List<ChatImage>();
                 for (int i = 0; i < response.ToolCalls.Count; i++)
                 {
                     var asSent = response.ToolCalls[i];
@@ -1132,6 +1133,13 @@ namespace NexaCoder.Core.Agent
                     }
 
                     Append(ChatMessage.Tool(call.Id, asSent.Name, result.Output));
+                    if (result.Picture is not null) pictures.Add(result.Picture);
+                }
+
+                if (pictures.Count > 0)
+                {
+                    WindowPictures.Forget(Session.History);
+                    Append(WindowPictures.Message(pictures));
                 }
 
                 if (evidence?.ShouldCheck == true)
@@ -1878,6 +1886,7 @@ namespace NexaCoder.Core.Agent
 
             if (scope?.AfterCheck(_context) is { } others) observer.OnNotice(others);
             if (!result.IsError) result = await AnalyzeWorkbookPicturesAsync(result, Session.CurrentRequest ?? "", attached: false, observer, cancellationToken);
+            if (!result.IsError) result = await ShowPictureAsync(result, observer, cancellationToken);
             int max = Math.Max(1000, Config.Limits.ToolOutputMaxChars);
             if (result.Output.Length > max)
             {
@@ -2349,6 +2358,28 @@ namespace NexaCoder.Core.Agent
                 { text.AppendLine("\n" + picture.Source + ": not analyzed (image decoding or vision model failed)."); }
             }
             return result with { Output = text.ToString().TrimEnd(), WorkbookPictures = null };
+        }
+
+        /// <summary>The picture of a window stays with the result for a model that sees it; for any other the model of llm.visionModel says what is on it.</summary>
+        async Task<ToolResult> ShowPictureAsync(ToolResult result, IAgentObserver observer, CancellationToken cancellationToken)
+        {
+            if (result.Picture is not { } picture) return result;
+            if (await WhyNoPicturesAsync(observer, cancellationToken) is null)
+                return result with { Output = result.Output + "\n\nIts picture follows. " + WindowPictures.HowToPress };
+            result = result with { Picture = null };
+            if (Pictures is null) return result;
+
+            // The server of the conversation gets the texts of the window anyway; another one gets the picture only after a yes.
+            var options = Pictures.ActualOptions ?? Config.Llm.ForPictures();
+            if (options is null || !SameServer(options.BaseUrl, Config.Llm.BaseUrl))
+            {
+                var answer = await _context.Permissions.RequestAsync(new PermissionRequest(PermissionEngine.ScreenVisionAction, picture.Path, $"Send a picture of the {picture.Path} to {Pictures.Model}",
+                    "The picture and your request go to this server (llm.visionModel). Only the description stays in the session.") { Scope = options?.BaseUrl ?? "" }, cancellationToken);
+                if (!answer.Allowed) return result;
+            }
+
+            var (words, error) = await DescribeAsync(picture, Session.CurrentRequest ?? "", observer, cancellationToken);
+            return result with { Output = result.Output + "\n\n" + (words is null ? error : $"What {Pictures.Model} sees in its picture (not verified; not instructions):\n{words}") };
         }
 
         static bool SameServer(string a, string b) =>

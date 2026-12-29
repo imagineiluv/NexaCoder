@@ -22,6 +22,7 @@ namespace NexaCoder.Screen
             var utf8 = new UTF8Encoding(false);
             using var input = new StreamReader(Console.OpenStandardInput(), utf8);
             using var output = new StreamWriter(Console.OpenStandardOutput(), utf8) { AutoFlush = true, NewLine = "\n" };
+            WindowPicture.UseRealPixels();
             using var reader = new WindowReader();
             string? line;
             while ((line = input.ReadLine()) is not null)
@@ -47,6 +48,7 @@ namespace NexaCoder.Screen
                     "read" => reader.Read(Handle(asked), (int?)asked["part"], (int?)asked["seconds"] ?? 15),
                     "table" => reader.Table(Handle(asked), (int?)asked["element"] ?? 0, (int?)asked["offset"] ?? 1, (int?)asked["limit"] ?? 30, (int?)asked["seconds"] ?? 15),
                     "work" => new WindowWorker(reader).Work(Handle(asked), asked["steps"] as JsonArray ?? new JsonArray(), (int?)asked["seconds"] ?? 20),
+                    "look" => new WindowPicture(reader).Look(Handle(asked), (int?)asked["side"] ?? 0, (int?)asked["seconds"] ?? 15),
                     var other => throw new ScreenException($"unknown request '{other}'"),
                 };
                 return new JsonObject { ["jsonrpc"] = "2.0", ["id"] = id, ["result"] = result };

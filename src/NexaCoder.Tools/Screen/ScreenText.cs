@@ -196,7 +196,11 @@ namespace NexaCoder.Tools.Screen
 
                 if (Is(node, "drawn"))
                 {
-                    Line(depth, $"area{Name(node)}: drawn by the program itself, Windows gives no text for it");
+                    // Its texts as they stand: those beside each other in one line.
+                    var rows = (inside ?? new JsonArray()).OfType<JsonObject>().GroupBy(t => (int?)t["row"] ?? 0).ToList();
+                    Line(depth, $"area{Name(node)}: drawn by the program itself" + (rows.Count > 0 ? ", its texts are read from the picture and can have wrong letters:"
+                        : Text(node, "unread") is { Length: > 0 } why ? $". {why}" : inside is null ? ", Windows gives no text for it; screen_look reads its picture" : ", without a text in its picture"));
+                    foreach (var row in rows) Line(depth + 1, string.Join(" | ", row.Select(t => Number(t) + $"\"{Text(t, "name")}\"" + (Is(t, "unsure") ? " (unsure)" : ""))));
                     return;
                 }
 

@@ -62,6 +62,8 @@ namespace NexaCoder.Tools
 
                 var before = _windows.LastOf(window);
                 if (before is null && steps.Any(s => s.Element is not null)) return ToolResult.Error("Read the window first with screen_read: the numbers come from there.");
+                if (steps.Any(s => s.At is not null) && !(context.Config.Llm.SeesImages && _windows.WasPictured(window)))
+                    return ToolResult.Error("A place in percent is only for a model that has seen the picture of the window: call screen_look first, or press a number or a name.");
                 steps = steps.Select(s => s.Element is int number ? s with { Known = Find(before!, number) ?? throw new ScreenException($"There is no number {number} in the last reading of this window.") } : s).ToList();
                 if (steps.FirstOrDefault(s => (bool?)s.Known?["secret"] == true) is not null) return ToolResult.Error("That is a password field: only the user fills it in.");
                 if (await RefusedAsync(window, steps, context, cancellationToken) is { } refused) return ToolResult.Error(refused);

@@ -226,7 +226,7 @@
       "maxResults": 5
     }
   },
-  // Reading the windows of other programs as text and working in them (screen_windows, screen_read, screen_table, screen_act); models that see
+  // Reading the windows of other programs as text and working in them (screen_windows, screen_read, screen_table, screen_look, screen_act); models that see
   // no pictures can use it too. Each program asks first; buttons such as Start or Delete ask every time. Ignored in a repository's file. In chat: /computer on.
   "computer": {
     "enabled": false,

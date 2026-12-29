@@ -13,6 +13,9 @@ namespace NexaCoder.Tools.Screen
         /// <summary>The control as the last reading had it, to say what is meant and to notice when another one stands there now.</summary>
         public JsonObject? Known { get; init; }
 
+        /// <summary>A place in percent of the picture of the window, from the left and from the top.</summary>
+        public (double X, double Y)? At { get; init; }
+
         public string KnownName => (string?)Known?["name"] ?? Name;
 
         /// <summary>For the user who is asked, such as: type "302" into "Temp 1" #txtTemp1.</summary>
@@ -20,6 +23,7 @@ namespace NexaCoder.Tools.Screen
         {
             get
             {
+                if (At is { } place) return string.Format(CultureInfo.InvariantCulture, "press the place {0}%, {1}% of the window", place.X, place.Y);
                 var id = (string?)Known?["id"] ?? "";
                 var what = (KnownName.Length > 0 ? $"\"{KnownName}\"" : id.Length > 0 ? "" : $"the {(string?)Known?["kind"] ?? "control"} {Element}") + (id.Length > 0 ? (KnownName.Length > 0 ? " #" : "#") + id : "");
                 return Do switch
@@ -34,8 +38,9 @@ namespace NexaCoder.Tools.Screen
             }
         }
 
-        /// <summary>Pressing this can start a machine, or do what cannot be taken back: the user is asked every time.</summary>
-        public bool Risky => Do is "press" or "check" or "uncheck" && (Risk.IsMatch(Words(KnownName)) || Risk.IsMatch(Words((string?)Known?["id"] ?? "")));
+        /// <summary>Pressing this can start a machine, or do what cannot be taken back: the user is asked every time. What a drawn place does is not known.</summary>
+        public bool Risky => At is not null || (string?)Known?["kind"] == "drawntext" ||
+            (Do is "press" or "check" or "uncheck" && (Risk.IsMatch(Words(KnownName)) || Risk.IsMatch(Words((string?)Known?["id"] ?? ""))));
 
         /// <summary>For the helper.</summary>
         public JsonObject ToJson()
@@ -44,6 +49,13 @@ namespace NexaCoder.Tools.Screen
             if (Do == "wait")
             {
                 step["ms"] = (int)(double.Parse(Text, CultureInfo.InvariantCulture) * 1000);
+                return step;
+            }
+
+            if (At is { } place)
+            {
+                step["x"] = place.X;
+                step["y"] = place.Y;
                 return step;
             }
 
@@ -111,8 +123,17 @@ namespace NexaCoder.Tools.Screen
 
         const string Form = "Write one step per line: press 5, press \"Save\", type 4 = 302, choose 9 = RCP-B, check 6, uncheck 6, open 12, close 12, wait 2.";
 
+        static readonly Regex Place = new(@"^(?:[-*]\s+|\d+[.)]\s+)?(?:press|click|push|tap)\s+(?:(?:at|on|the|place|point)\s+)*\(?(?<x>\d{1,3}(?:\.\d+)?)\s*%?\s*[,;/x ]\s*(?<y>\d{1,3}(?:\.\d+)?)\s*%\)?$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
         static ScreenStep One(string line)
         {
+            if (Place.Match(line) is { Success: true } at)
+            {
+                double x = double.Parse(at.Groups["x"].Value, CultureInfo.InvariantCulture), y = double.Parse(at.Groups["y"].Value, CultureInfo.InvariantCulture);
+                if (x > 100 || y > 100) throw new ScreenException($"\"{line}\" is outside of the window: 0% to 100%, from the left and from the top.");
+                return new ScreenStep("press", null, "", "") { At = (x, y) };
+            }
+
             var match = Line.Match(line);
             if (!match.Success || !Verbs.TryGetValue(match.Groups["do"].Value, out var what)) throw new ScreenException($"\"{line}\" is no step. {Form}");
             int? number = match.Groups["n"].Success && int.TryParse(match.Groups["n"].Value, out int n) ? n : null;

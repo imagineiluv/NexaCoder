@@ -97,8 +97,9 @@ namespace NexaCoder.Core.Agent
             {
                 var m = history[i];
                 bool attached = m.Role == Roles.User && m.Kind == MessageKind.Attachment;
-                if ((m.Role != Roles.Tool && !attached) || m.Pruned) continue;
-                var marker = attached ? Mentions.PrunedMarker(m.Content) : PrunedMarker;
+                bool window = WindowPictures.Is(m);
+                if ((m.Role != Roles.Tool && !attached && !window) || m.Pruned) continue;
+                var marker = attached ? Mentions.PrunedMarker(m.Content) : window ? WindowPictures.Gone : PrunedMarker;
                 if ((m.Content?.Length ?? 0) <= marker.Length && m.Images is null) continue;
                 m.Content = marker;
                 m.Images = null;

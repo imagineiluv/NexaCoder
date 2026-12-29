@@ -30,6 +30,7 @@ namespace NexaCoder.Tests
             public string Extra { get; set; } = "";
             public string Rows { get; set; } = "{\"total\":0}";
             public string Work { get; set; } = "{\"done\":[]}";
+            public string Look { get; set; } = "{\"nodes\":[]}";
             public List<string> Asked { get; } = new();
 
             public Task<JsonNode> AskAsync(string method, JsonObject parameters, CancellationToken cancellationToken)
@@ -41,6 +42,7 @@ namespace NexaCoder.Tests
                                  "{\"handle\":22,\"title\":\"Inbox - Mail\",\"program\":\"mail.exe\",\"path\":\"C:\\\\Mail\\\\mail.exe\",\"minimized\":true}]",
                     "read" => "{\"nodes\":" + Nodes + Extra + "}",
                     "work" => Work,
+                    "look" => Look,
                     _ => Rows,
                 })!);
             }
@@ -78,7 +80,7 @@ namespace NexaCoder.Tests
                 "  text \"IDLE\" #lblState",
                 "  [5] button \"Start\" #btnStart (disabled)",
                 "  [6] checkbox \"Auto\" on",
-                "  area #pnlChamber: drawn by the program itself, Windows gives no text for it",
+                "  area #pnlChamber: drawn by the program itself, Windows gives no text for it; screen_look reads its picture",
                 "  [7] password field #txtPin: its content is never read",
                 "  [8] list #lstLog: 30 rows, screen_table reads them",
                 "    [9] event 0",
@@ -141,7 +143,7 @@ namespace NexaCoder.Tests
             Assert.StartsWith("Computer off", ScreenTools.StateText(config));
 
             config.Computer.Enabled = true;
-            Assert.Equal(new[] { "screen_windows", "screen_read", "screen_table", "screen_act" }, tools.Tools.Select(t => t.Name));
+            Assert.Equal(new[] { "screen_windows", "screen_read", "screen_table", "screen_look", "screen_act" }, tools.Tools.Select(t => t.Name));
             Assert.Equal(new[] { "screen_act" }, tools.Tools.Where(t => !t.IsReadOnly).Select(t => t.Name));
             Assert.All(tools.Tools, t => Assert.True(ScreenTools.IsOne(t.Name)));
             Assert.All(tools.Tools, t => Assert.Equal(ToolGroups.Screen, ToolGroups.Of(t)));
@@ -151,8 +153,8 @@ namespace NexaCoder.Tests
             registry.AddProvider(tools);
             var router = new ToolRouter(registry, new RouterOptions());
             var state = new RouteState("ask", new[] { ToolGroups.Core }, false);
-            Assert.Equal(3, router.Offered(state, AgentMode.Plan).Count);
-            Assert.Equal(4, router.Offered(state, AgentMode.Build).Count);
+            Assert.Equal(4, router.Offered(state, AgentMode.Plan).Count);
+            Assert.Equal(5, router.Offered(state, AgentMode.Build).Count);
         }
 
         [Fact]

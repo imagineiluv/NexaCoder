@@ -29,6 +29,9 @@
     <Reference Include="System" />
     <Reference Include="System.Core" />
     <Reference Include="System.Drawing" />
+    <Reference Include="System.Runtime" />
+    <Reference Include="System.Runtime.InteropServices.WindowsRuntime" />
+    <Reference Include="System.Runtime.WindowsRuntime" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\NexaCoder.Core\NexaCoder.Core.csproj">
@@ -49,6 +52,8 @@
     </Compile>
     <Compile Include="Program.cs" />
     <Compile Include="WindowList.cs" />
+    <Compile Include="TextReader.cs" />
+    <Compile Include="WindowPicture.cs" />
     <Compile Include="WindowReader.cs" />
     <Compile Include="WindowWorker.cs" />
   </ItemGroup>

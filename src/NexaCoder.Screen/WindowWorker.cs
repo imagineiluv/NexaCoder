@@ -37,6 +37,7 @@ namespace NexaCoder.Screen
             string? problem = null;
             var clock = Stopwatch.StartNew();
             _since = unchecked((uint)Environment.TickCount - UserIdle);
+            bool drew = _reader.HasSpots(handle); // then what is drawn is looked at again afterwards
             foreach (var step in steps.OfType<JsonObject>())
             {
                 try
@@ -62,7 +63,8 @@ namespace NexaCoder.Screen
                 return answer;
             }
 
-            var after = _reader.Read(handle, null, Math.Max(3, seconds - (int)clock.Elapsed.TotalSeconds)).AsObject();
+            int left = Math.Max(3, seconds - (int)clock.Elapsed.TotalSeconds);
+            var after = drew ? new WindowPicture(_reader).Look(handle, 0, left) : _reader.Read(handle, null, left).AsObject();
             answer["after"] = after;
             return answer;
         }
@@ -78,6 +80,9 @@ namespace NexaCoder.Screen
                 return "waited";
             }
 
+            var spot = (int?)step["element"] is int drawn ? _reader.SpotOf(handle, drawn) : null;
+            if (spot is not null && (string?)step["name"] is { Length: > 0 } said && said != spot.Text) throw new ScreenException($"It is \"{spot.Text}\" now and no longer \"{said}\": the window has changed. Look at it again.");
+            if (what == "press" && (spot is not null || step["x"] is not null)) return PressPlace(handle, spot, (double?)step["x"] ?? 0, (double?)step["y"] ?? 0);
             var element = (int?)step["element"] is int number ? _reader.Numbered(handle, number) : Named(handle, (string?)step["name"] ?? "");
             var kind = _reader.KindOf(element);
 
@@ -272,7 +277,12 @@ namespace NexaCoder.Screen
             var window = IntPtr.Zero;
             for (var at = element; at is not null && window == IntPtr.Zero; at = at.Parent) window = at.Properties.NativeWindowHandle.ValueOrDefault;
             if (window == IntPtr.Zero) return false;
-            var point = new Spot { X = place.Left + place.Width / 2, Y = place.Top + place.Height / 2 };
+            return Click(window, new Point { X = place.Left + place.Width / 2, Y = place.Top + place.Height / 2 });
+        }
+
+        /// <summary>A click that only this window gets; the mouse pointer stays where it is.</summary>
+        static bool Click(IntPtr window, Point point)
+        {
             if (!ScreenToClient(window, ref point)) return false;
             var where = new IntPtr((point.Y << 16) | (point.X & 0xFFFF));
             PostMessage(window, 0x0200, IntPtr.Zero, where); // WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP
@@ -280,6 +290,60 @@ namespace NexaCoder.Screen
             PostMessage(window, 0x0202, IntPtr.Zero, where);
             Thread.Sleep(150);
             return true;
+        }
+
+        /// <summary>
+        /// WinForms takes a press for a click only when nothing covers the place. A covered window is put on top meanwhile and then back
+        /// again; the keyboard stays with the window that has it.
+        /// </summary>
+        static void OnTop(IntPtr handle, Point point, Action press)
+        {
+            const uint quiet = 0x0001 | 0x0002 | 0x0010; // SWP_NOSIZE, SWP_NOMOVE, SWP_NOACTIVATE
+            bool always = (GetWindowLong(handle, -20) & 8) != 0; // WS_EX_TOPMOST
+            if (always || GetAncestor(WindowFromPoint(point), 2) == handle)
+            {
+                press();
+                return;
+            }
+
+            var above = GetWindow(handle, 3); // GW_HWNDPREV
+            SetWindowPos(handle, new IntPtr(-1), 0, 0, 0, 0, quiet); // HWND_TOPMOST
+            try
+            {
+                Thread.Sleep(50);
+                press();
+                Thread.Sleep(150);
+            }
+            finally
+            {
+                SetWindowPos(handle, new IntPtr(-2), 0, 0, 0, 0, quiet); // HWND_NOTOPMOST
+                if (above != IntPtr.Zero && (GetWindowLong(above, -20) & 8) == 0) SetWindowPos(handle, above, 0, 0, 0, 0, quiet);
+            }
+        }
+
+        /// <summary>A text that the window draws itself, or a place in its picture.</summary>
+        string PressPlace(IntPtr handle, Spot? spot, double x, double y)
+        {
+            if (_leave is not null) LeaveField();
+            if (ClassOf(handle).StartsWith("HwndWrapper[", StringComparison.Ordinal))
+                throw new ScreenException("A window made with WPF takes a press at a place it draws itself only from the real mouse. Ask the user to press it.");
+            bool different = new WindowPicture(_reader).Press(handle, spot, x, y, place =>
+            {
+                // The innermost window at that place, as Windows finds it for the mouse.
+                var point = new Point { X = place.X, Y = place.Y };
+                var window = handle;
+                while (true)
+                {
+                    var inside = point;
+                    ScreenToClient(window, ref inside);
+                    var child = ChildWindowFromPointEx(window, inside, 1 | 2 | 4); // not hidden, disabled or transparent ones
+                    if (child == IntPtr.Zero || child == window) break;
+                    window = child;
+                }
+
+                OnTop(handle, point, () => Click(window, point));
+            });
+            return different ? "pressed" : "pressed, but the window looks the same as before";
         }
 
         string Choose(AutomationElement element, ControlType kind, string text)
@@ -423,17 +487,32 @@ namespace NexaCoder.Screen
         static extern int GetClassName(IntPtr window, StringBuilder name, int size);
 
         [StructLayout(LayoutKind.Sequential)]
-        struct Spot
+        struct Point
         {
             public int X;
             public int Y;
         }
 
         [DllImport("user32.dll")]
+        static extern IntPtr GetAncestor(IntPtr window, uint which);
+
+        [DllImport("user32.dll")]
+        static extern IntPtr WindowFromPoint(Point point);
+
+        [DllImport("user32.dll")]
+        static extern IntPtr GetWindow(IntPtr window, uint which);
+
+        [DllImport("user32.dll")]
+        static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);
+
+        [DllImport("user32.dll")]
+        static extern IntPtr ChildWindowFromPointEx(IntPtr window, Point point, uint flags);
+
+        [DllImport("user32.dll")]
         static extern bool PostMessage(IntPtr window, uint message, IntPtr first, IntPtr second);
 
         [DllImport("user32.dll")]
-        static extern bool ScreenToClient(IntPtr window, ref Spot point);
+        static extern bool ScreenToClient(IntPtr window, ref Point point);
 
         [DllImport("user32.dll", EntryPoint = "GetWindowLongW")]
         static extern int GetWindowLong(IntPtr window, int index);
