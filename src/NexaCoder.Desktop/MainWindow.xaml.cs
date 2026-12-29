@@ -339,6 +339,7 @@ namespace NexaCoder.Desktop
                 return;
             }
 
+            if (e.Key is Key.Enter or Key.Tab or Key.Up or Key.Down) _vm.FinishSuggestions();
             if (_vm.Suggestions.Count > 0 && (plain || e.Key == Key.Tab))
             {
                 switch (e.Key)

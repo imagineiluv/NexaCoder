@@ -445,6 +445,9 @@
                     </ListBox>
                 </Border>
 
+                <TextBlock Text="{Binding FilesNote}" Foreground="{StaticResource MutedBrush}" FontSize="12" Margin="12,0,0,6"
+                           Visibility="{Binding FilesNote, Converter={StaticResource Vis}}" />
+
                 <!-- Requests typed while the agent works: sent one by one when it finishes. -->
                 <Border Background="{StaticResource ElementBrush}" Padding="12,6" Margin="0,0,0,4"
                         Visibility="{Binding HasQueue, Converter={StaticResource Vis}}">

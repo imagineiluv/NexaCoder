@@ -53,8 +53,8 @@ namespace NexaCoder.Tools.CSharp
         /// <summary>A folder and those around it, up to the opened folder (or the one outside) and without it.</summary>
         IEnumerable<string> Upwards(string folder)
         {
-            var top = _outside.FirstOrDefault(o => PathUtil.IsUnder(o, folder)) ?? _root;
-            for (var f = folder; f is not null && f.Length > top.Length && PathUtil.IsUnder(top, f); f = Path.GetDirectoryName(f)) yield return f;
+            var top = _outside.FirstOrDefault(o => PathUtil.IsAtOrBelow(o, folder)) ?? _root;
+            for (var f = folder; f is not null && PathUtil.IsBelow(top, f); f = Path.GetDirectoryName(f)) yield return f;
         }
 
         public string? Find(string place)
@@ -65,7 +65,7 @@ namespace NexaCoder.Tools.CSharp
             try
             {
                 var full = PathUtil.Normalize(Path.Combine(_root, place));
-                return _files.Any(f => PathUtil.IsUnder(full, f)) ? full : null;
+                return _files.Any(f => PathUtil.IsAtOrBelow(full, f)) ? full : null;
             }
             catch (Exception ex) when (ex is ArgumentException or NotSupportedException or IOException)
             {
@@ -134,10 +134,10 @@ namespace NexaCoder.Tools.CSharp
             return null;
         }
 
-        public List<string> FilesOf(string folder) => _files.Where(f => PathUtil.IsUnder(folder, f)).ToList();
+        public List<string> FilesOf(string folder) => _files.Where(f => PathUtil.IsAtOrBelow(folder, f)).ToList();
 
         /// <summary>The innermost project folder of a file, or the opened folder.</summary>
-        public string Of(string file) => _projectFolders.Where(p => PathUtil.IsUnder(p, file)).OrderByDescending(p => p.Length).FirstOrDefault() ?? _root;
+        public string Of(string file) => _projectFolders.Where(p => PathUtil.IsAtOrBelow(p, file)).OrderByDescending(p => p.Length).FirstOrDefault() ?? _root;
 
         public string NameOf(string folder) => Path.GetFileName(folder);
     }

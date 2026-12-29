@@ -183,8 +183,9 @@ namespace NexaCoder.Tools.CSharp
         /// <param name="other">The other side; a folder inside this one is not compared with itself.</param>
         Side Read(string folder, string other, CancellationToken cancellationToken)
         {
+            bool within = PathUtil.IsUnder(other, folder);
             var files = _context.Walker.EnumerateFiles(folder).Take(ToolHelpers.MaxSources)
-                .Where(f => !ProjectScanner.IsGenerated(f) && (PathUtil.IsUnder(other, folder) || !PathUtil.IsUnder(other, f))).ToList();
+                .Where(f => !ProjectScanner.IsGenerated(f) && (within || !PathUtil.IsAtOrBelow(other, f))).ToList();
             var sources = files.Where(SyntaxChecker.IsCSharp).ToList();
             int tooLarge = 0;
             Parallel.ForEach(sources, new ParallelOptions { CancellationToken = cancellationToken }, file =>

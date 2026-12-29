@@ -23,6 +23,61 @@ namespace NexaCoder.Tests
     public class DesktopTests
     {
         [Fact]
+        public async Task The_file_list_is_searched_in_the_background_and_a_key_takes_the_match_of_what_is_typed()
+        {
+            using var repo = new TempRepo();
+            using var server = new LocalServer("Done.");
+            repo.Write("nexacoder.json", "{ \"llm\": { \"baseUrl\": \"" + server.Url + "\", \"model\": \"m\" }, \"agent\": { \"typeMapChars\": 0 } }");
+            foreach (var name in new[] { "Order", "OrderLine", "Origin", "Main" }) repo.Write("src/" + name + ".cs", "class A { }\n");
+            var model = new MainViewModel(a => a(), new DesktopSettings(), repo.Path_("desktop.json")) { SearchedAtOnce = -1 };
+            await model.OpenFolderAsync(repo.Root);
+            string Shown() => string.Join(" ", model.Suggestions.Select(s => s.Usage));
+            async Task Wait(Func<bool> until)
+            {
+                for (int i = 0; i < 200 && !until(); i++) await Task.Delay(25);
+                Assert.True(until(), Shown());
+            }
+
+            void Type(string text)
+            {
+                model.Prompt = text;
+                model.PromptCaret = text.Length;
+            }
+
+            Type("see @");
+            await Wait(() => model.Suggestions.Count == 6); // and the two .json files
+            Assert.Equal("", model.FilesNote);
+            Type("see @or");
+            await Wait(() => Shown() == "Order.cs Origin.cs OrderLine.cs nexacoder.json"); // the last: an o, and later an r
+
+            // The one chosen stays when only the caret or the files change.
+            model.MoveSuggestion(1);
+            var chosen = model.SelectedSuggestion;
+            model.PromptCaret = 6;
+            model.PromptCaret = 7;
+            await Wait(() => model.Suggestions.Count == 4);
+            Assert.Equal("Origin.cs", chosen!.Usage);
+            Assert.Equal("Origin.cs", model.SelectedSuggestion!.Usage);
+
+            // Enter before the search is done: the match of "orderl", not the old list's.
+            Type("see @orderl");
+            model.FinishSuggestions();
+            Assert.Equal("OrderLine.cs", Shown());
+            Assert.True(model.AcceptSuggestion(run: true));
+            Assert.Equal("see @src/OrderLine.cs ", model.Prompt);
+            Assert.Empty(model.Suggestions);
+
+            // Closed with esc: it stays closed until something else is typed.
+            Type("see @mai");
+            model.FinishSuggestions();
+            Assert.Equal("Main.cs", Shown());
+            model.DismissSuggestions();
+            Assert.Empty(model.Suggestions);
+            Type("see @main");
+            await Wait(() => Shown() == "Main.cs");
+        }
+
+        [Fact]
         public void Unified_diff_rows_carry_line_numbers()
         {
             var diff = LineDiff.Unified("a\nb\nc\nd\n", "a\nB\nc\nd\ne\n", "src/A.cs", context: 1, maxLines: 100).Text;
@@ -481,8 +536,9 @@ namespace NexaCoder.Tests
 
             await model.ExecuteCommandAsync("/add-dir"); // asks for the folder
             Assert.Contains("is open too", Last());
+            var before = model.SessionId;
             await model.ExecuteCommandAsync("/new"); // goes on in the background
-            for (int i = 0; i < 1000 && model.IsBusy; i++) await Task.Delay(10);
+            for (int i = 0; i < 1000 && (model.IsBusy || model.SessionId == before); i++) await Task.Delay(10);
             await model.ExecuteCommandAsync("/status");
             Assert.Contains("Also open: " + PathUtil.Normalize(other.Root), Last());
 

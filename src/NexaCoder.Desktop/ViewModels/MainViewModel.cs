@@ -60,7 +60,7 @@ namespace NexaCoder.Desktop.ViewModels
 
         // @ completion: the caret in the prompt, and the files of the repository (read in the background, then kept a while).
         int _caret;
-        List<FileEntry>? _files;
+        FileSearch? _files;
         DateTime _filesRead;
         bool _readingFiles;
         PickerViewModel? _picker;
@@ -401,66 +401,180 @@ namespace NexaCoder.Desktop.ViewModels
         /// <summary>Raised to put the caret at a position of the prompt (after completing an @).</summary>
         public event Action<int>? PromptCaretRequested;
 
-        /// <summary>Commands after '/' at the start; otherwise files after an '@' the caret is in.</summary>
+        /// <summary>
+        /// Commands after '/' at the start; otherwise files after an '@' the caret is in. This runs for every key and every move
+        /// of the caret, so it only starts what takes time, and what is already shown is left alone.
+        /// </summary>
         void UpdateSuggestions()
         {
-            var selected = _selectedSuggestion;
-            var key = _suggestionsFor;
-            _suggestionsFor = null;
-            Suggestions.Clear();
             var commands = SlashCommands.Suggest(_prompt);
-            if (commands.Count > 0)
+            var token = commands.Count > 0 || _app is null ? null : FileMentions.TokenAt(_prompt, _caret);
+            if (token is null)
             {
-                foreach (var command in commands) Suggestions.Add(command);
+                StopFileSearch();
+                _suggestionsFor = null;
+                FilesNote = "";
+                ShowSuggestions(commands, keepSelected: false);
+                return;
             }
-            else if (_app is not null && FileMentions.TokenAt(_prompt, _caret) is { } token)
-            {
-                _suggestionsFor = token.Start + ":" + token.Query;
-                if (_files is null || DateTime.UtcNow - _filesRead > FilesMaxAge) ReadFiles();
-                var matches = _files is null ? Array.Empty<FileEntry>() : FileMentions.Rank(_files, token.Query);
 
-                // A path typed out in full needs no list, so enter sends the request.
-                if (!matches.Any(m => FileMentions.IsComplete(m, token.Query)))
+            if (!_readingFiles && (_files is null || DateTime.UtcNow - _filesRead > _filesMaxAge)) ReadFiles();
+            FilesNote = _filesSoFar switch { null => "", 0 => "Reading the files...", int count => $"Reading the files: {count:N0} so far..." };
+            var key = token.Start + ":" + token.Query;
+            bool same = key == _suggestionsFor;
+            if (same && ReferenceEquals(_files, _suggestionsFrom)) return;
+            _suggestionsFor = key;
+            _suggestionsFrom = _files;
+            StopFileSearch();
+            if (_files is not { } files)
+            {
+                ShowSuggestions(Array.Empty<PromptSuggestion>(), keepSelected: false);
+                return;
+            }
+
+            if (files.Work(token.Query) is var work && (work == 0 || work <= SearchedAtOnce))
+            {
+                ShowFiles(files.Find(token.Query), token.Query, same);
+                return;
+            }
+
+            // What is shown stays until the search is done: a list that comes and goes with every key is hard to read.
+            var search = _fileSearch = new CancellationTokenSource();
+            _fileSearchFor = (files, token.Query, same);
+            RunSafely(async () =>
+            {
+                try
                 {
-                    foreach (var entry in matches) Suggestions.Add(new FileSuggestion(entry));
+                    var found = await Task.Run(() => files.Find(token.Query, search.Token));
+                    if (!ReferenceEquals(search, _fileSearch)) return;
+                    _fileSearch = null;
+                    ShowFiles(found, token.Query, same);
                 }
-            }
-
-            // The best match is highlighted after each key; the one chosen with up/down stays while the same text is
-            // completed (the list is drawn again when the caret moves or the files have been read).
-            bool same = key is not null && key == _suggestionsFor;
-            SelectedSuggestion = (same ? Suggestions.OfType<FileSuggestion>().FirstOrDefault(s => selected is FileSuggestion old && old.Entry == s.Entry) : null)
-                                 ?? Suggestions.FirstOrDefault();
+                catch (OperationCanceledException)
+                {
+                    // Another key came first.
+                }
+            });
         }
 
-        /// <summary>The @ (its position and text) the file list was made for; null when it shows commands or nothing.</summary>
+        /// <summary>A search through no more files than this takes about a millisecond: it is done before the key returns. Longer ones run in the background.</summary>
+        public int SearchedAtOnce { get; set; } = 3_000;
+
+        /// <summary>The search that runs in the background, and what it is for.</summary>
+        CancellationTokenSource? _fileSearch;
+        (FileSearch Files, string Query, bool Same) _fileSearchFor;
+
+        void StopFileSearch()
+        {
+            _fileSearch?.Cancel();
+            _fileSearch = null;
+        }
+
+        /// <summary>A key that acts on the list (enter, tab, up, down) came while it is being searched: it acts on the matches of what is typed, not of what was typed before.</summary>
+        public void FinishSuggestions()
+        {
+            if (_fileSearch is null) return;
+            StopFileSearch();
+            var (files, query, same) = _fileSearchFor;
+            ShowFiles(files.Find(query), query, same);
+        }
+
+        /// <summary>A path typed out in full needs no list, so enter sends the request.</summary>
+        void ShowFiles(IReadOnlyList<FileEntry> found, string query, bool keepSelected) =>
+            ShowSuggestions(found.Any(m => FileMentions.IsComplete(m, query)) ? Array.Empty<PromptSuggestion>() : found.Select(m => new FileSuggestion(m)).ToArray(), keepSelected);
+
+        /// <summary>
+        /// Shows a list, changing only the lines that are not there yet. The best match is highlighted after each key; the one
+        /// chosen with up/down stays while the same text is completed.
+        /// </summary>
+        void ShowSuggestions(IReadOnlyList<PromptSuggestion> items, bool keepSelected)
+        {
+            var selected = keepSelected ? _selectedSuggestion : null;
+            for (int i = 0; i < items.Count; i++)
+            {
+                if (i == Suggestions.Count) Suggestions.Add(items[i]);
+                else if (!Suggestions[i].IsSame(items[i])) Suggestions[i] = items[i];
+            }
+
+            while (Suggestions.Count > items.Count) Suggestions.RemoveAt(Suggestions.Count - 1);
+            SelectedSuggestion = (selected is null ? null : Suggestions.FirstOrDefault(s => s.IsSame(selected))) ?? Suggestions.FirstOrDefault();
+        }
+
+        /// <summary>The @ (its position and text) the file list was made for, and the files it was made from; null when it shows commands or nothing.</summary>
         string? _suggestionsFor;
+        FileSearch? _suggestionsFrom;
 
-        static readonly TimeSpan FilesMaxAge = TimeSpan.FromSeconds(30);
+        /// <summary>The files are read again after this long; longer in a repository that takes long to read.</summary>
+        TimeSpan _filesMaxAge = FilesMinAge;
 
-        /// <summary>Reads the files of the repository in the background, then shows the matches for the @ being typed.</summary>
+        static readonly TimeSpan FilesMinAge = TimeSpan.FromSeconds(30);
+
+        string _filesNote = "";
+
+        /// <summary>"Reading the files: 12,000 so far", under the list while a large repository is read for the first time.</summary>
+        public string FilesNote
+        {
+            get => _filesNote;
+            private set => Set(ref _filesNote, value);
+        }
+
+        /// <summary>Reads the files of the repository in the background, then shows the matches for the @ being typed; the first time in a large one, those read so far.</summary>
         void ReadFiles()
         {
             if (_readingFiles || _app is null) return;
             _readingFiles = true;
             var app = _app;
+            bool first = _files is null;
+            var stop = _filesStop = new CancellationTokenSource();
+            if (first) _filesSoFar = 0;
+
+            void Use(List<FileEntry> files, bool all)
+            {
+                if (!ReferenceEquals(app, _app) || stop.IsCancellationRequested) return;
+                _files = new FileSearch(files);
+                _filesSoFar = all ? null : files.Count(f => !f.IsDirectory);
+                if (FileMentions.TokenAt(_prompt, _caret) is not null) UpdateSuggestions();
+            }
+
             RunSafely(async () =>
             {
-                List<FileEntry> files;
+                var time = Stopwatch.StartNew();
                 try
                 {
-                    files = await Task.Run(() => FileMentions.Scan(app.Context.Walker, app.Context.Root));
+                    var files = await Task.Run(() => FileMentions.Scan(app.Context.Walker, app.Context.Root,
+                        first ? soFar => _post(() => Use(soFar, all: false)) : null, stop.Token));
+                    _filesRead = DateTime.UtcNow;
+                    _filesMaxAge = TimeSpan.FromSeconds(Math.Max(FilesMinAge.TotalSeconds, time.Elapsed.TotalSeconds * 30));
+                    if (ReferenceEquals(stop, _filesStop)) _readingFiles = false;
+                    Use(files, all: true);
+                }
+                catch (OperationCanceledException)
+                {
+                    // Another folder was opened.
                 }
                 finally
                 {
-                    _readingFiles = false;
+                    if (ReferenceEquals(stop, _filesStop)) _readingFiles = false;
                 }
-
-                if (!ReferenceEquals(app, _app)) return;
-                _files = files;
-                _filesRead = DateTime.UtcNow;
-                if (FileMentions.TokenAt(_prompt, _caret) is not null) UpdateSuggestions();
             });
+        }
+
+        CancellationTokenSource? _filesStop;
+
+        /// <summary>How many files a first reading that still runs has read; null when none does.</summary>
+        int? _filesSoFar;
+
+        /// <summary>Another folder: what was read of this one is no longer wanted.</summary>
+        void ForgetFiles()
+        {
+            _filesStop?.Cancel();
+            _filesStop = null;
+            _filesSoFar = null;
+            _readingFiles = false;
+            StopFileSearch();
+            _files = null;
+            _suggestionsFor = null;
+            FilesNote = "";
         }
 
         public PromptSuggestion? SelectedSuggestion
@@ -706,7 +820,7 @@ namespace NexaCoder.Desktop.ViewModels
         {
             _app?.Dispose();
             _app = null;
-            _files = null;
+            ForgetFiles();
             if (_mcp is { } mcp)
             {
                 // Stopping servers can take seconds each: not on the UI thread.
@@ -959,7 +1073,7 @@ namespace NexaCoder.Desktop.ViewModels
             }
 
             // The files for @ completion: read now, so the list is there when an @ is typed.
-            _files = null;
+            ForgetFiles();
             ReadFiles();
 
             _contextStale = false;
@@ -1460,6 +1574,7 @@ namespace NexaCoder.Desktop.ViewModels
         /// <summary>Esc while suggestions show: hide them and keep what was typed.</summary>
         public void DismissSuggestions()
         {
+            StopFileSearch();
             Suggestions.Clear();
             SelectedSuggestion = null;
         }

@@ -260,11 +260,11 @@ namespace NexaCoder.Tools
             foreach (var folder in ToolHelpers.PlacesOf(baseDir, others, referenced))
             {
                 place = folder;
-                foreach (var file in context.Walker.EnumerateFiles(folder))
+                foreach (var file in context.Walker.Files(folder))
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    var candidate = nameOnly ? Path.GetFileName(file) : PathUtil.Relative(folder, file);
-                    if (regex.IsMatch(candidate)) found.Add((file, File.GetLastWriteTimeUtc(file)));
+                    var candidate = nameOnly ? Path.GetFileName(file.Path) : PathUtil.Below(folder, file.Path);
+                    if (regex.IsMatch(candidate)) found.Add((file.Path, file.ModifiedUtc));
                 }
 
                 if (found.Count > 0) break;
@@ -343,7 +343,7 @@ namespace NexaCoder.Tools
             List<string> FilesOf(string place) => File.Exists(place)
                 ? new List<string> { place }
                 : context.Walker.EnumerateFiles(place)
-                    .Where(f => includeRegex is null || includeRegex.IsMatch(includeNameOnly ? Path.GetFileName(f) : PathUtil.Relative(place, f)))
+                    .Where(f => includeRegex is null || includeRegex.IsMatch(includeNameOnly ? Path.GetFileName(f) : PathUtil.Below(place, f)))
                     .ToList();
 
             // Without a match: the other folders of the request, those of referenced projects, then all of them without regard to case.
@@ -400,7 +400,9 @@ namespace NexaCoder.Tools
                 }
 
                 // Files the user must approve for reading (.env, keys) are not searched silently.
-                if ((context.IsInsideRoot(file) || !file.Equals(target, PathUtil.Comparison)) && context.Permissions.Evaluate("read", context.Display(file)) != PermissionEffect.Allow)
+                bool inside = PathUtil.IsBelow(context.Root, file);
+                if ((inside || !file.Equals(target, PathUtil.Comparison)) &&
+                    context.Permissions.Evaluate("read", inside ? PathUtil.Below(context.Root, file) : PathUtil.ToSlash(file)) != PermissionEffect.Allow)
                 {
                     Interlocked.Increment(ref skippedByPermission);
                     return;

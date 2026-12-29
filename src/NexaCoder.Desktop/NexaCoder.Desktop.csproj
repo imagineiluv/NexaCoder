@@ -102,6 +102,7 @@
     <Compile Include="Services\VisualStudioAutomation.cs" />
     <Compile Include="Text\CodeHighlighter.cs" />
     <Compile Include="Text\FileMentions.cs" />
+    <Compile Include="Text\FileSearch.cs" />
     <Compile Include="Text\MarkdownParser.cs" />
     <Compile Include="Text\UnifiedDiff.cs" />
     <Compile Include="ViewModels\ChatFeed.cs" />
