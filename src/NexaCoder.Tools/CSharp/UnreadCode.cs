@@ -15,11 +15,12 @@ namespace NexaCoder.Tools.CSharp
 {
     /// <summary>
     /// Finds the classes an explanation tells about whose code the model never saw: it knows them from a name in another file, and says
-    /// what the name sounds like. They go back to the model once, to be read (agent.codeFlow).
+    /// what the name sounds like. The answer goes back to the model once, with the code of the methods it names (agent.codeFlow).
     /// </summary>
     public sealed class UnreadCode
     {
         const int MaxShown = 4;
+        const int MaxMethods = 3; // of a class
         static readonly Regex Name = new(@"(?<![A-Za-z0-9_.@/\\])(?<n>[A-Z][A-Za-z0-9_]*)(?:\.(?<m>[A-Z][A-Za-z0-9_]*))?(?![A-Za-z0-9_])", RegexOptions.CultureInvariant);
 
         readonly ToolContext _context;
@@ -68,7 +69,7 @@ namespace NexaCoder.Tools.CSharp
             _index.Refresh(sources, _context.Limits.MaxFileBytes, cancellationToken);
 
             // Only what has code of its own to be wrong about: a class with a method. An interface, a record of data or an enum is told by its name.
-            var unread = new List<(string Type, string File, int Line, int Times)>();
+            var unread = new List<(string Type, string File, int Line, int Times, List<(string File, SymbolIndex.Entry Entry)> Named)>();
             foreach (var group in sources.SelectMany(f => _index.Entries(f).Where(e => e.Kind is "class" or "struct" && names.ContainsKey(e.Name)).Select(e => (File: f, Entry: e))).GroupBy(t => t.Entry.Name))
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -77,18 +78,26 @@ namespace NexaCoder.Tools.CSharp
                 if ((places.Count > 2 && !places.All(p => p.Entry.Signature.Contains("partial "))) || places.Any(p => _context.Tracker.HasRead(p.File))) continue;
 
                 // Of a class that was shown in part, the methods the answer names have to be in this part; one of a few lines is told by its call.
-                var named = places.SelectMany(p => _index.Entries(p.File).Where(e => e.Kind == "method" && members.Contains(e.Name) && e.Line >= p.Entry.Line && e.EndLine <= p.Entry.EndLine && e.EndLine - e.Line > 2).Select(e => (p.File, e.Line))).ToList();
-                if (places.Any(p => _flow.WasShown(p.File)) && (named.Count == 0 || named.Any(m => _flow.WasShown(m.File, m.Line)))) continue;
+                var named = places.SelectMany(p => _index.Entries(p.File).Where(e => e.Kind == "method" && members.Contains(e.Name) && e.Line >= p.Entry.Line && e.EndLine <= p.Entry.EndLine && e.EndLine - e.Line > 2).Select(e => (p.File, Entry: e))).ToList();
+                if (places.Any(p => _flow.WasShown(p.File)) && (named.Count == 0 || named.Any(m => _flow.WasShown(m.File, m.Entry.Line)))) continue;
                 if (!places.Any(p => _index.Entries(p.File).Any(e => e.Kind == "method" && e.Line >= p.Entry.Line && e.EndLine <= p.Entry.EndLine))) continue;
-                if (times > 1 || members.Count > 0) unread.Add((group.Key, places[0].File, places[0].Entry.Line, times));
+                if (times > 1 || members.Count > 0) unread.Add((group.Key, places[0].File, places[0].Entry.Line, times, named));
             }
 
             if (unread.Count == 0) return null;
-            var shown = string.Join("\n", unread.OrderByDescending(u => u.Times).ThenBy(u => u.Type, StringComparer.Ordinal).Take(MaxShown).Select(u => $"- {u.Type}: {_context.Display(u.File)}:{u.Line}"));
+            var told = unread.OrderByDescending(u => u.Times).ThenBy(u => u.Type, StringComparer.Ordinal).Take(MaxShown).ToList();
+            var shown = string.Join("\n", told.Select(u => $"- {u.Type}: {_context.Display(u.File)}:{u.Line}"));
+
+            // The code comes along: in a small context the model would lose what it was given before while it searches for it, and each
+            // step of a slow one takes minutes.
+            var code = _flow.CodeOf(told.SelectMany(u => u.Named.Take(MaxMethods)).ToList(), Math.Max(500, Math.Min(4000, _context.Config.Llm.ContextWindow / 8)));
+            bool whole = code.Length > 0 && told.All(u => u.Named.Any(n => _flow.WasShown(n.File, n.Entry.Line)));
             return new AnswerProblem(
                 "NexaCoder checked your answer. It tells about these classes, but you have not read their code, only their names:\n" + shown +
-                "\nRead them now, as far as the question needs them. Then give the whole answer again, corrected and completed from the code. Do not write about this check.",
-                "The answer tells about classes that were not read; asking the model to read them first (agent.codeFlow):\n" + shown)
+                (code.Length == 0 ? "\nRead them now, as far as the question needs them. Then give" : "\n\nThe code of the methods you name:\n" + code +
+                    (whole ? "\n\nRead more only where the question cannot be answered without it. Give" : "\n\nRead the others now, as far as the question needs them. Then give")) +
+                " the whole answer again, corrected and completed from the code. Do not write about this check.",
+                $"The answer tells about classes that were not read; {(code.Length == 0 ? "asking the model to read them first" : "giving their code to the model and asking again")} (agent.codeFlow):\n" + shown)
             {
                 Statistic = AgentStats.AnswerUnread,
             };

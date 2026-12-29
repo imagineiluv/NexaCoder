@@ -481,6 +481,8 @@ class Panel
             Assert.NotNull(problem);
             Assert.Contains("- OrderService: src/OrderService.cs:3", problem!.Note);
             Assert.Contains("- Mailer: src/Mailer.cs:3", problem.Note);
+            Assert.Contains("The code of the methods you name:\nsrc/OrderService.cs (lines ", problem.Note);
+            Assert.Contains("public void Place", problem.Note);
             Assert.DoesNotContain("IStock:", problem.Note); // told by its name
             Assert.DoesNotContain("OrderPlaced:", problem.Note);
             Assert.Equal(AgentStats.AnswerUnread, problem.Statistic);
@@ -493,6 +495,23 @@ class Panel
             Assert.Contains("- Host:", (await CheckAsync("Host.Start가 연결합니다."))!.Note);
             await new ReadTool().Run(context, new { path = "src/Host.cs" });
             Assert.Null(await CheckAsync("Host.Start가 연결합니다."));
+        }
+
+        [Fact]
+        public async Task The_code_that_goes_back_with_an_answer_fits_a_small_context()
+        {
+            using var repo = new TempRepo();
+            var body = string.Concat(Enumerable.Range(0, 200).Select(i => $"            Step({i}, \"the temperature of the zone\");\n"));
+            repo.Write("Oven.cs", "class Oven\n{\n    public void Heat()\n    {\n" + body + "    }\n    public void Cool()\n    {\n        Fan();\n        Wait();\n    }\n    void Step(int n, string s) { }\n    void Fan() { }\n    void Wait() { }\n}\n");
+            var config = new NexaConfig();
+            config.Llm.ContextWindow = 8192;
+            var context = repo.Context(config: config);
+            var index = new SymbolIndex();
+            var problem = await new UnreadCode(context, index, new CodeFlow(context, index)).CheckAsync("Oven을 분석해 줘", "Oven.Heat가 온도를 올리고 Oven.Cool이 식힙니다.", Array.Empty<string>(), CancellationToken.None);
+            Assert.Matches(@"Oven\.cs \(lines 3-\d\d of 3-205\)\n    3\|     public void Heat\(\)", problem!.Note);
+            Assert.Contains("Oven.cs (lines 206-210)\n", problem.Note);
+            Assert.InRange(NexaCoder.Core.Agent.TokenEstimator.Estimate(problem.Note), 600, 1300);
+            Assert.StartsWith("The answer tells about classes that were not read; giving their code to the model", problem.Notice);
         }
 
         [Fact]

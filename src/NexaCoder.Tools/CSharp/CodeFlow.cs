@@ -540,6 +540,40 @@ namespace NexaCoder.Tools.CSharp
             }
         }
 
+        /// <summary>
+        /// The code of some methods, each with its part of the room; of a longer one its beginning. What is given out counts as shown.
+        /// </summary>
+        internal string CodeOf(IReadOnlyList<(string File, SymbolIndex.Entry Entry)> methods, int maxTokens)
+        {
+            const int least = 60; // tokens: with less, the lines say nothing
+            var sb = new StringBuilder();
+            for (int i = 0; i < methods.Count; i++)
+            {
+                var (file, entry) = methods[i];
+                int room = maxTokens / (methods.Count - i);
+                if (room < least) break;
+                var lines = Lines(file);
+                int last = Math.Min(entry.EndLine, lines.Length), next = entry.Line;
+                var block = new StringBuilder();
+                int used = 0;
+                for (; next <= last; next++)
+                {
+                    var line = $"{next,5}| {Short(lines[next - 1])}\n";
+                    int cost = TokenEstimator.Estimate(line);
+                    if (used + cost > room) break;
+                    used += cost;
+                    block.Append(line);
+                }
+
+                if (used == 0) continue;
+                sb.Append($"{_context.Display(file)} (lines {entry.Line}-{next - 1}{(next <= last ? $" of {entry.Line}-{last}" : "")})\n").Append(block);
+                maxTokens -= used;
+                _shown.Add((file, entry.Line, next - 1));
+            }
+
+            return sb.ToString().TrimEnd();
+        }
+
         static string[] Lines(string file) => TextFile.Read(file).Text.Replace("\r\n", "\n").Split('\n');
 
         string Short(string line) => line.Length > _context.Limits.LineMaxChars ? line.Substring(0, _context.Limits.LineMaxChars) + " ..." : line;
