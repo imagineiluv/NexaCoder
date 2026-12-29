@@ -715,7 +715,8 @@ namespace NexaCoder.Tests
             Directory.CreateDirectory(pc.Path_("NexaEmulator"));
             File.Copy(McpStdioTests.Server.Value, pc.Path_("NexaEmulator/NexaEmulator.Console.exe"));
             repo.Write("sim/emulator.yaml", "devices:\n  - name: PLC1\n    mapFile: PLC1.csv\n");
-            repo.Write("nexacoder.json", "{ \"llm\": { \"baseUrl\": \"http://127.0.0.1:9/v1\", \"model\": \"m\" } }");
+            using var server = new LocalServer("Done."); // one that answers: a notice that it does not could come in between
+            repo.Write("nexacoder.json", "{ \"llm\": { \"baseUrl\": \"" + server.Url + "\", \"model\": \"m\" } }");
             using var model = new MainViewModel(a => a(), new DesktopSettings(), repo.Path_("desktop.json")) { ProgramFolder = app };
             await model.OpenFolderAsync(repo.Root);
 
