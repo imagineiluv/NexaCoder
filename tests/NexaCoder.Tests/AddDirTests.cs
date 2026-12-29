@@ -47,7 +47,7 @@ namespace NexaCoder.Tests
         public async Task An_added_folder_is_read_and_searched_without_asking()
         {
             using var repo = Projects();
-            using var app = Host(repo);
+            using var app = Host(repo, c => c.DefaultPermissions["external_read"] = PermissionEffect.Ask);
             var far = PathUtil.ToSlash(Far(repo));
             Assert.Contains("needs approval", (await new ReadTool().Run(app.Context, new { path = far + "/OrderValidator.cs" })).Output);
 

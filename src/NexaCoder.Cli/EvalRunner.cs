@@ -14,6 +14,7 @@ using NexaCoder.Core.Agent.Subagents;
 using NexaCoder.Core.Build;
 using NexaCoder.Core.Config;
 using NexaCoder.Core.Llm;
+using NexaCoder.Core.Permissions;
 using NexaCoder.Core.Tools;
 using NexaCoder.Tools.Hosting;
 
@@ -49,6 +50,9 @@ namespace NexaCoder.Cli
 
             var config = CliHost.LoadConfig(options, root);
             config.AutoApprove = true;
+
+            // A task is about its own folder: the solution of a task, or another task, must not be found beside it.
+            config.DefaultPermissions[PermissionEngine.ExternalReadAction] = PermissionEffect.Ask;
             if (options.GoalRounds > 0) config.Agent.Goal.MaxRounds = options.GoalRounds;
             if (options.Attempts > 0) config.Agent.Goal.Attempts = options.Attempts;
             bool asGoals = options.GoalRounds > 0 || options.Attempts > 1;

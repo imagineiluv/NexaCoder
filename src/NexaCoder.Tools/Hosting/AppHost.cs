@@ -120,12 +120,14 @@ namespace NexaCoder.Tools.Hosting
   },
   // New installations ask before editing or running code. Auto-approve is an explicit opt-in for ordinary edits/builds/tests.
   ""autoApprove"": false,
-  // Owner-controlled permissions. Raw commands, MCP and external folder access ask by default.
+  // Owner-controlled permissions. Raw commands, MCP and changes outside the opened folder (external_directory) ask by default;
+  // reading files there (external_read) does not.
   ""defaultPermissions"": {
     ""edit"": ""ask"",
     ""command"": ""ask"",
     ""mcp"": ""ask"",
     ""external_directory"": ""ask"",
+    ""external_read"": ""allow"",
     ""build"": ""ask"",
     ""test"": ""ask""
   }

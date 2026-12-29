@@ -53,7 +53,7 @@ namespace NexaCoder.Core.Config
         public bool AutoApprove { get; set; }
 
         /// <summary>
-        /// The default effect per action (read, edit, command, mcp, external_directory, build, test), e.g. {"edit": "allow"}.
+        /// The default effect per action (read, edit, command, mcp, external_directory, external_read, build, test), e.g. {"edit": "allow"}.
         /// Rules in <see cref="Permissions"/> still win; reading secrets is still asked about and .git is never edited.
         /// </summary>
         public Dictionary<string, PermissionEffect> DefaultPermissions { get; set; } = new(StringComparer.OrdinalIgnoreCase);

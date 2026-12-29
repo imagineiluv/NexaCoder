@@ -299,7 +299,9 @@ namespace NexaCoder.Core.Tools
             if (!IsInsideRoot(fullPath) && !(action == "read" && IsHandedOver(fullPath)))
             {
                 var external = await Permissions.RequestAsync(
-                    new PermissionRequest("external_directory", PathUtil.ToSlash(fullPath), $"Access outside the repository: {fullPath}", null),
+                    action == "read"
+                        ? new PermissionRequest(PermissionEngine.ExternalReadAction, PathUtil.ToSlash(fullPath), $"Read outside the repository: {fullPath}", null)
+                        : new PermissionRequest("external_directory", PathUtil.ToSlash(fullPath), $"Access outside the repository: {fullPath}", null),
                     cancellationToken);
                 if (!external.Allowed) return external.Reason;
             }
