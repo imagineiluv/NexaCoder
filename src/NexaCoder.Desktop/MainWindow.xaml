@@ -846,42 +846,6 @@
                                 <TextBlock><Run Text="Change model" Foreground="{StaticResource PrimaryBrush}" /><Run Text="  /model" Foreground="{StaticResource MutedBrush}" /></TextBlock>
                             </StackPanel>
                         </Button>
-                        <!-- The longest reply (llm.maxOutputTokens): typed here, kept for the model; empty is the default. -->
-                        <DockPanel Margin="0,10,0,0" ToolTip="The longest reply in tokens, thinking included (8192, 8k). Empty: the default. A long one goes as far as the context has room.">
-                            <Border DockPanel.Dock="Right" Background="{StaticResource ElementBrush}" BorderThickness="1" Padding="8,3" Width="92">
-                                <Border.Style>
-                                    <Style TargetType="Border">
-                                        <Setter Property="BorderBrush" Value="{StaticResource BorderBrush}" />
-                                        <Style.Triggers>
-                                            <Trigger Property="IsKeyboardFocusWithin" Value="True">
-                                                <Setter Property="BorderBrush" Value="{StaticResource PrimaryBrush}" />
-                                            </Trigger>
-                                            <DataTrigger Binding="{Binding OutputLimitError, Converter={StaticResource Vis}}" Value="Visible">
-                                                <Setter Property="BorderBrush" Value="{StaticResource ErrorBrush}" />
-                                            </DataTrigger>
-                                        </Style.Triggers>
-                                    </Style>
-                                </Border.Style>
-                                <TextBox x:Name="OutputBox" Style="{StaticResource InputBox}" Text="{Binding OutputLimitText, UpdateSourceTrigger=LostFocus}" TextAlignment="Right" MaxLength="12"
-                                         AutomationProperties.Name="Max output tokens" PreviewKeyDown="OutputBox_PreviewKeyDown" GotKeyboardFocus="OutputBox_GotKeyboardFocus" />
-                            </Border>
-                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                <TextBlock Text="{x:Static c:Glyphs.Length}" Style="{StaticResource Icon}" Margin="0,0,8,0" />
-                                <TextBlock Text="Max output tokens" />
-                            </StackPanel>
-                        </DockPanel>
-                        <DockPanel Margin="22,3,0,0">
-                            <Button DockPanel.Dock="Right" Style="{StaticResource Link}" Command="{Binding ResetOutputLimitCommand}" Padding="4,0" Margin="6,0,0,0" ToolTip="Back to the default"
-                                    AutomationProperties.Name="Back to the default" Visibility="{Binding HasOwnOutputLimit, Converter={StaticResource Vis}}">
-                                <TextBlock Text="{x:Static c:Glyphs.Undo}" Style="{StaticResource Icon}" FontSize="12" Foreground="{StaticResource PrimaryBrush}" />
-                            </Button>
-                            <StackPanel>
-                                <TextBlock Text="{Binding OutputLimitHint}" Foreground="{StaticResource MutedBrush}" FontSize="11" TextWrapping="Wrap" TextAlignment="Right"
-                                           Visibility="{Binding OutputLimitHint, Converter={StaticResource Vis}}" />
-                                <TextBlock Text="{Binding OutputLimitError}" Foreground="{StaticResource ErrorBrush}" FontSize="11" TextWrapping="Wrap"
-                                           Visibility="{Binding OutputLimitError, Converter={StaticResource Vis}}" />
-                            </StackPanel>
-                        </DockPanel>
                         <CheckBox Style="{StaticResource Toggle}" IsChecked="{Binding AutoApprove}" Margin="0,10,0,0" Content="Auto-approve"
                                   ToolTip="On: edits, builds and tests run without asking (deny rules still apply). Off: each one asks first." />
                         <Button Style="{StaticResource Link}" Command="{Binding PermissionsCommand}" Focusable="False" HorizontalAlignment="Left" Margin="0,4,0,0" ToolTip="What your &quot;Always&quot; answers allow in this project (/permissions)"
