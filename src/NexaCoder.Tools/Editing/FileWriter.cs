@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using NexaCoder.Core.Build;
 using NexaCoder.Core.Files;
 using NexaCoder.Core.Agent;
 using NexaCoder.Core.Text;
@@ -268,6 +269,17 @@ namespace NexaCoder.Tools.Editing
             sb.Append("\nNexaCoder also added what was missing at the top: ").Append(string.Join(" ", usings.Select(u => $"using {u};")));
         }
 
+        /// <summary>
+        /// The last build failed in this file. The model often corrects the first place and leaves the next one ("and 1 more place"): those errors were there
+        /// before its edit, so the edit itself does not show them.
+        /// </summary>
+        static bool BuildFailedIn(ToolContext context, string fullPath) =>
+            context.Verification.LastReport is { Outcome: CheckOutcome.Failed } report && report.Diagnostics.Any(d => d.IsError && d.File is not null && PathUtil.Comparer.Equals(PathUtil.Normalize(d.File), fullPath));
+
+        /// <summary>The errors a file has as it is now, or null when there are none or nothing can tell.</summary>
+        internal static async Task<string?> ErrorsNowAsync(ToolContext context, string fullPath, SemanticEditCheck? semantic, CancellationToken cancellationToken) =>
+            ChecksCompile(context, fullPath, semantic) ? await semantic!.RunAsync(context.Root, context.Walker, fullPath, before: null, cancellationToken) : null;
+
         /// <summary>Compiles the project in memory and adds the errors this change brought into the file.</summary>
         static async Task AppendCompileErrorsAsync(StringBuilder sb, ToolContext context, string fullPath, string? before, SemanticEditCheck? semantic, CancellationToken cancellationToken)
         {
@@ -278,6 +290,12 @@ namespace NexaCoder.Tools.Editing
                 context.Stats.Count(AgentStats.EditCompileErrors);
                 sb.Append("\nWARNING: this change adds compile errors to the file. Repair these exact errors next, using the actual declared members (not guessed names), or make the specifically required companion edit before continuing:\n").Append(errors);
             }
+            else if (BuildFailedIn(context, fullPath) && await ErrorsNowAsync(context, fullPath, semantic, cancellationToken) is { } still)
+            {
+                context.Stats.Count(AgentStats.EditStillErrors);
+                sb.Append("\nWARNING: this file still does not compile:\n").Append(still);
+            }
+
             if (evidence.Incomplete is { } incomplete) sb.Append("\nWARNING: ").Append(IncompleteMessage(incomplete));
         }
 
