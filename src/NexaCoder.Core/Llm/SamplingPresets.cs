@@ -32,6 +32,13 @@ namespace NexaCoder.Core.Llm
 
         static readonly Regex GptOss = new(@"gpt[-_ ]?oss", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
+        // DeepSeek's V4 family: "deepseek-ai/DeepSeek-V4.1-Flash-1214", "deepseek-v4-pro", and "deepseek-flash" on its own server.
+        static readonly Regex DeepSeek4 = new(@"deepseek[-_ ]*(?:v?4(?!\d)|flash)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        static readonly Regex DeepSeek41 = new(@"deepseek[-_ ]*(?:v?4[._]1(?!\d)|flash)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+        // "zai-org/GLM-5.3-Flash", "glm-5-3-flash".
+        static readonly Regex Glm53 = new(@"glm[-_ ]*5[._-]?3(?!\d)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
         // First match wins, so the more specific names come first.
         static readonly (Regex Name, Preset Preset)[] Presets =
         {
@@ -45,6 +52,15 @@ namespace NexaCoder.Core.Llm
 
             // OpenAI's gpt-oss: temperature 1.0, top_p 1.0.
             (GptOss, new Preset("gpt-oss", 1.0, 1.0, null, null, Thinks: true)),
+
+            // DeepSeek-V4.1-Flash-1214's model card: 1.0 / 1.0 ("deepseek-flash" is the name of its newest version on DeepSeek's
+            // server). The first V4.1-Flash was measured as an agent with 1.0 / 0.95. V4: 1.0 / 1.0 (vLLM's recipe).
+            (Name(@"deepseek[\w.\- ]*1214|deepseek[-_ ]*flash"), new Preset("DeepSeek-V4.1-Flash-1214", 1.0, 1.0, null, null, Thinks: true)),
+            (DeepSeek41, new Preset("DeepSeek-V4.1", 1.0, 0.95, null, null, Thinks: true)),
+            (DeepSeek4, new Preset("DeepSeek-V4", 1.0, 1.0, null, null, Thinks: true)),
+
+            // GLM-5.3-Flash's generation_config.json and Z.ai's guide.
+            (Name(@"glm[-_ ]*5[._-]?3[-_ ]*flash"), new Preset("GLM-5.3-Flash", 1.0, 0.95, null, null, Thinks: true)),
 
             // Mistral's Devstral model card: temperature 0.15.
             (Name(@"devstral"), new Preset("Devstral", 0.15, null, null, null)),
@@ -71,5 +87,17 @@ namespace NexaCoder.Core.Llm
         }
 
         public static bool IsGptOss(string? model) => model is not null && GptOss.IsMatch(model);
+
+        /// <summary>DeepSeek V4 or V4.1: with tools, it wants the reasoning of every earlier reply back. Not R1 or V3, which refuse it.</summary>
+        public static bool IsDeepSeek4(string? model) => model is not null && DeepSeek4.IsMatch(model);
+
+        /// <summary>
+        /// GLM-5.3, which always thinks: its chat template has reasoning_effort and clear_thinking, and no enable_thinking. SGLang
+        /// lets a request with tools and enable_thinking false run on to its output limit (sgl-project/sglang issue 48336).
+        /// </summary>
+        public static bool IsGlm53(string? model) => model is not null && Glm53.IsMatch(model);
+
+        /// <summary>DeepSeek V4.1, whose thinking effort is a number from 1 to 100.</summary>
+        public static bool IsDeepSeek41(string? model) => model is not null && DeepSeek41.IsMatch(model);
     }
 }

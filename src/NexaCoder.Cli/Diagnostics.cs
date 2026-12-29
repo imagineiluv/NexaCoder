@@ -32,7 +32,8 @@ namespace NexaCoder.Cli
             var sampling = config.Llm.EffectiveSampling();
             Console.WriteLine($"Sampling: {sampling.Describe()}" + (sampling.Family is { } family ? $" (recommended for {family}; llm.temperature etc. override)" : ""));
             Console.WriteLine($"Profile: {NexaCoder.Core.Agent.ModelProfile.For(config).Name} (agent.profile){(ShortTools.IsOn(config) ? ", short tool texts (agent.shortTools)" : "")}, replies up to {config.Llm.MaxOutputTokens:N0} tokens (llm.maxOutputTokens)");
-            if (config.Llm.SendsReasoning) Console.WriteLine("        reasoning is sent back with tool calls (llm.sendReasoning)");
+            Console.WriteLine("Seed:   " + (client.SentSeed is long seed ? $"{seed} (llm.seed; the same request once more gets the next one)" : "not sent"));
+            if (client.DescribeThinking() is { } thinking) Console.WriteLine("Thinking: " + thinking);
             if (client.SendsHarmonyStopTokens) Console.WriteLine("        gpt-oss: requests carry stop_token_ids " + string.Join(", ", OpenAiChatClient.HarmonyStopTokenIds));
 
             try

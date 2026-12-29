@@ -2,6 +2,7 @@
 using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 
 namespace NexaCoder.Core.Llm
 {
@@ -18,17 +19,37 @@ namespace NexaCoder.Core.Llm
         /// <summary>The context size the server actually runs with (llama.cpp -c, Ollama OLLAMA_CONTEXT_LENGTH, vLLM --max-model-len, SGLang --context-length).</summary>
         public int ContextWindow { get; set; } = 32768;
 
+        /// <summary><see cref="MaxOutputTokens"/> when nothing else was set.</summary>
+        public const int DefaultMaxOutputTokens = 25_000;
+
         /// <summary>
-        /// The longest reply, thinking included. Not set: 4096, or 8192 for a model known to think before it answers when the
-        /// context window has room for it (32768 or more).
+        /// The longest reply, thinking included; as much of it is asked for as the context window has room for beside the prompt.
+        /// Not set: 25,000.
         /// </summary>
         public int MaxOutputTokens
         {
-            get => _maxOutputTokens ?? (ContextWindow >= 32768 && SamplingPresets.For(Model) is { Thinks: true } ? 8192 : 4096);
+            get => _maxOutputTokens ?? DefaultMaxOutputTokens;
             set => _maxOutputTokens = value;
         }
 
+        /// <summary>
+        /// What the conversation leaves free for the reply in any case, so that a long <see cref="MaxOutputTokens"/> does not push the
+        /// request and the files read out of a small context window: a quarter of the window, in one of 32768 or less 4096, or 8192
+        /// for a model known to think before it answers when the window has room for it. A reply is longer when the prompt is short.
+        /// </summary>
+        [JsonIgnore]
+        public int ReservedOutputTokens => Math.Min(MaxOutputTokens,
+            ContextWindow > 32768 ? ContextWindow / 4 : ContextWindow == 32768 && SamplingPresets.For(Model) is { Thinks: true } ? 8192 : 4096);
+
         int? _maxOutputTokens;
+
+        /// <summary><see cref="MaxOutputTokens"/> as it was set; null: not set, so it is the default.</summary>
+        [JsonIgnore]
+        public int? GivenMaxOutputTokens
+        {
+            get => _maxOutputTokens;
+            set => _maxOutputTokens = value;
+        }
 
         /// <summary>
         /// Sampling temperature. Not set: the value recommended for the model (<see cref="SamplingPresets"/>), else 0.2.
@@ -76,6 +97,12 @@ namespace NexaCoder.Core.Llm
                 _repetitionPenaltySet = true;
             }
         }
+
+        /// <summary>
+        /// Sent as seed: the same question then gets (nearly) the same answer again. The same request sent once more within a
+        /// session gets the next number, or asking again would be no use. null: not sent, so every answer is a new draw.
+        /// </summary>
+        public long? Seed { get; set; } = 42;
 
         double? _temperature = 0.2;
         double? _topP;
@@ -131,12 +158,21 @@ namespace NexaCoder.Core.Llm
         /// <summary>
         /// Send the model's reasoning back with its tool calls (as reasoning and reasoning_content), for the steps of the
         /// current request; earlier requests go without it. null (default): for gpt-oss, which OpenAI says needs it between
-        /// tool calls. Other servers may refuse the field (DeepSeek), so false for them.
+        /// tool calls, and for DeepSeek V4 and GLM-5.3 (see <see cref="SendsAllReasoning"/>). Other servers may refuse the field.
         /// </summary>
         public bool? SendReasoning { get; set; }
 
         /// <summary>Whether reasoning goes back to the server (see <see cref="SendReasoning"/>).</summary>
-        public bool SendsReasoning => SendReasoning ?? SamplingPresets.IsGptOss(Model);
+        public bool SendsReasoning => SendReasoning ?? (SamplingPresets.IsGptOss(Model) || KeepsReasoning);
+
+        bool KeepsReasoning => SamplingPresets.IsDeepSeek4(Model) || SamplingPresets.IsGlm53(Model);
+
+        /// <summary>
+        /// The reasoning of every reply goes back, not only of the current request's. DeepSeek V4: "in all subsequent requests",
+        /// or its own server answers 400; its chat template keeps all of it once tools are offered. GLM-5.3: Z.ai recommends it
+        /// for coding agents ("preserved thinking").
+        /// </summary>
+        public bool SendsAllReasoning => SendsReasoning && KeepsReasoning;
 
         /// <summary>A copy, with what was set in the settings and what was left to the model's recommended values.</summary>
         public LlmOptions Clone()
@@ -162,6 +198,7 @@ namespace NexaCoder.Core.Llm
                     BaseUrl = BaseUrl,
                     ApiKey = ApiKey,
                     ContextWindow = ContextWindow,
+                    Seed = Seed,
                     ToolMode = ToolMode,
                     StreamUsage = StreamUsage,
                     ParallelToolCalls = ParallelToolCalls,
@@ -178,7 +215,9 @@ namespace NexaCoder.Core.Llm
 
         /// <summary>
         /// Sent as reasoning_effort when set: "low", "medium" or "high", for gpt-oss on vLLM or SGLang and other reasoning
-        /// models. Lower thinks less and leaves more of llm.maxOutputTokens for the answer. null leaves it out.
+        /// models. Lower thinks less and leaves more of llm.maxOutputTokens for the answer. null leaves it out, but for DeepSeek
+        /// V4.1, which gets what its makers have as the default ("high"; "low", "max" and a number from 1 to 100 work too), and
+        /// GLM-5.3, which gets "high" ("low" and "max" work too): left alone it thinks at "max", made for replies of 65,536 tokens.
         /// </summary>
         public string? ReasoningEffort { get; set; }
 

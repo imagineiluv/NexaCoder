@@ -397,6 +397,33 @@ namespace NexaCoder.Desktop
             Dispatcher.BeginInvoke(new Action(() => _vm.RunSafely(_vm.SubmitAsync)), DispatcherPriority.Background);
         }
 
+        void Send_Click(object sender, RoutedEventArgs e)
+        {
+            PromptBox.Focus();
+            Submit();
+        }
+
+        // ---- the longest reply --------------------------------------------------------------
+
+        /// <summary>Enter takes the number and goes back to the prompt; a wrong one stays, with what is wrong under it. Esc takes back what was typed.</summary>
+        void OutputBox_PreviewKeyDown(object sender, KeyEventArgs e)
+        {
+            if (e.Key is not (Key.Enter or Key.Escape)) return;
+            e.Handled = true;
+            var binding = OutputBox.GetBindingExpression(TextBox.TextProperty);
+            if (e.Key == Key.Enter)
+            {
+                binding.UpdateSource();
+                if (_vm.OutputLimitError.Length > 0) return;
+            }
+
+            _vm.ForgetWrongOutputLimit();
+            binding.UpdateTarget();
+            PromptBox.Focus();
+        }
+
+        void OutputBox_GotKeyboardFocus(object sender, KeyboardFocusChangedEventArgs e) => OutputBox.SelectAll();
+
         bool OnFirstLine() => PromptBox.GetLineIndexFromCharacterIndex(PromptBox.CaretIndex) <= 0;
 
         bool OnLastLine()

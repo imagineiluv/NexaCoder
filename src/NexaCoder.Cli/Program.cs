@@ -495,6 +495,22 @@ namespace NexaCoder.Cli
                           ". Each page asks first; after web content is read, commands ask again."
                         : "Web off: the agent has no web tools.", ConsoleColor.DarkGray);
                     break;
+                case "/output":
+                    var llm = app.Config.Llm;
+                    if (argument.Trim().Length > 0)
+                    {
+                        if (!OutputLimit.TryRead(argument, llm.ContextWindow, out var outputTokens, out var outputError))
+                        {
+                            ui.WriteLine(outputError, ConsoleColor.Yellow);
+                            break;
+                        }
+
+                        llm.GivenMaxOutputTokens = outputTokens;
+                    }
+
+                    ui.WriteLine($"Replies up to {OutputLimit.Format(llm.MaxOutputTokens)} tokens{(llm.GivenMaxOutputTokens is null ? " (the default)" : "")}. " +
+                        $"/output 8192 changes it for this run, /output default goes back to {OutputLimit.Format(LlmOptions.DefaultMaxOutputTokens)}; llm.maxOutputTokens in the settings keeps it.", ConsoleColor.DarkGray);
+                    break;
                 case "/permissions":
                     RunPermissions(app, ui, argument);
                     break;
@@ -535,6 +551,7 @@ namespace NexaCoder.Cli
                         "/goal          how far it came; /goal resume goes on, /goal undo takes back all its rounds, /goal clear forgets it\n" +
                         "/permissions   what runs without asking; /permissions <action> <allow|ask|deny> changes it\n" +
                         "/web [on|off]  let the agent fetch web pages and search (web.search); off by default\n" +
+                        "/output [n]    the longest reply in tokens, for this run: 8192, 8k, or default (25,000)\n" +
                         "/exit          quit (the session stays saved: nexacoder -c continues it)",
                         ConsoleColor.DarkGray);
                     break;
@@ -903,7 +920,7 @@ namespace NexaCoder.Cli
     ""model"": ""qwen3-coder"",
     // Must match the server's real context size (llama-server -c, OLLAMA_CONTEXT_LENGTH, vLLM --max-model-len, SGLang --context-length).
     ""contextWindow"": 32768,
-    // maxOutputTokens: left out, 4096, or 8192 for models known to think before they answer.
+    // maxOutputTokens: the longest reply, thinking included; left out, 25000, as far as the context window has room beside the prompt.
     // temperature, topP, topK, repetitionPenalty: left out, the values recommended for the model (Qwen3, gpt-oss, ...) are sent.
     // ""native"" uses the tool_calls API; ""text"" asks the model for <tool_call> blocks (see: nexacoder toolcheck).
     ""toolMode"": ""native"",

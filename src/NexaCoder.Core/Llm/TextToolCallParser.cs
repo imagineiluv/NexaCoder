@@ -10,7 +10,9 @@ namespace NexaCoder.Core.Llm
     /// <summary>
     /// Recovers tool calls that a model wrote as text instead of using the native tool_calls field:
     /// Hermes/Qwen &lt;tool_call&gt;{json}&lt;/tool_call&gt;, Qwen3-Coder &lt;function=name&gt;&lt;parameter=x&gt;,
-    /// and a bare or fenced {"name":..,"arguments":..} object. Only names of known tools are accepted.
+    /// GLM's &lt;tool_call&gt;name&lt;arg_key&gt;x&lt;/arg_key&gt;&lt;arg_value&gt;,
+    /// DeepSeek V4's &lt;｜DSML｜ invoke name="x"&gt; (a server without its tool call parser), and a bare or fenced
+    /// {"name":..,"arguments":..} object. Only names of known tools are accepted.
     /// </summary>
     public static class TextToolCallParser
     {
@@ -19,6 +21,19 @@ namespace NexaCoder.Core.Llm
         static readonly Regex ToolCallBlock = new(@"<tool_call>\s*(?<body>.*?)\s*(?:</tool_call>|$)", Options);
         static readonly Regex FunctionBlock = new(@"<function=(?<name>[^>\s]+)>(?<body>.*?)(?:</function>|$)", Options);
         static readonly Regex ParameterBlock = new(@"<parameter=(?<name>[^>\s]+)>(?<value>.*?)</parameter>", Options);
+        static readonly Regex GlmCall = new(@"^(?<name>[\w.-]+)\s*(?<arguments>(?:<arg_key>.*)?)$", Options);
+        static readonly Regex GlmArgument = new(@"<arg_key>\s*(?<name>.*?)\s*</arg_key>\s*<arg_value>(?<value>.*?)</arg_value>", Options);
+
+        // V4.1 writes "<｜DSML｜ calls>", V4 "<｜DSML｜tool_calls>"; the bars are U+FF5C. The values of string="false" are JSON.
+        const string Dsml = @"[｜|]DSML[｜|]\s*";
+        const string DsmlCalls = Dsml + "(?:tool_calls|function_calls|calls)>";
+        static readonly Regex DsmlWrapper = new("</?" + DsmlCalls, Options);
+        static readonly Regex DsmlInvoke = new("<" + Dsml + @"invoke\s+name=""(?<name>[^""]+)""\s*>(?<body>.*?)(?:(?<end></" + Dsml + @"invoke>)|$)", Options);
+        static readonly Regex DsmlParameter = new("<" + Dsml + @"parameter\s+name=""(?<name>[^""]+)""(?:\s+string=""(?<string>true|false)"")?\s*>(?<value>.*?)(?:(?<end></" + Dsml + "parameter>)|$)", Options);
+
+        /// <summary>A whole block of DeepSeek's calls, for a regular expression with <see cref="Options"/>.</summary>
+        internal const string DsmlBlock = "<" + DsmlCalls + "(?:(?!<" + DsmlCalls + ").)*?</" + DsmlCalls;
+
         static readonly Regex CallStart = new(@"^\{\s*""name""\s*:\s*""(?<name>[^""]+)""\s*,\s*""(?:arguments|parameters)""\s*:\s*(?<arguments>\{.*)$", Options);
         static readonly Regex JsonFence = new(@"```(?:json)?\s*(?<body>[\[{].*?[\]}])\s*```", Options);
 
@@ -27,6 +42,13 @@ namespace NexaCoder.Core.Llm
             var calls = new List<ToolCall>();
             if (string.IsNullOrWhiteSpace(content) || toolNames.Count == 0) return (content ?? "", calls);
             var names = new HashSet<string>(toolNames, StringComparer.OrdinalIgnoreCase);
+
+            // First: a value stands there as it is, so it may hold what looks like one of the other formats.
+            if (content.IndexOf("DSML", StringComparison.Ordinal) >= 0)
+            {
+                var without = DsmlInvoke.Replace(content, m => TryParseDsml(m, names, calls) ? "" : m.Value);
+                if (calls.Count > 0) return (DsmlWrapper.Replace(without, "").Replace("<｜end▁of▁sentence｜>", "").Trim(), calls);
+            }
 
             string rest = ToolCallBlock.Replace(content, m =>
                 TryParseBody(m.Groups["body"].Value, names, calls)
@@ -57,7 +79,7 @@ namespace NexaCoder.Core.Llm
                 return any;
             }
 
-            return TryParseJson(trimmed, names, calls);
+            return TryParseGlm(trimmed, names, calls) || TryParseJson(trimmed, names, calls);
         }
 
         /// <summary>
@@ -84,6 +106,53 @@ namespace NexaCoder.Core.Llm
 
             calls.Add(new ToolCall(ToolCallIds.New(), name, args.ToJsonString()));
             return true;
+        }
+
+        /// <summary>GLM writes a value as it is, whatever its type; the tool that is called knows what it should be.</summary>
+        static bool TryParseGlm(string body, HashSet<string> names, List<ToolCall> calls)
+        {
+            var call = GlmCall.Match(body);
+            if (!call.Success || !names.Contains(call.Groups["name"].Value)) return false;
+            var args = new JsonObject();
+            var given = call.Groups["arguments"].Value;
+            foreach (Match a in GlmArgument.Matches(given)) args[a.Groups["name"].Value] = a.Groups["value"].Value;
+
+            // Cut off within a value: broken JSON, which is refused with the reason.
+            bool cutOff = given.LastIndexOf("<arg_value>", StringComparison.Ordinal) > given.LastIndexOf("</arg_value>", StringComparison.Ordinal);
+            var text = args.ToJsonString();
+            calls.Add(new ToolCall(ToolCallIds.New(), call.Groups["name"].Value, cutOff ? text.Substring(0, text.Length - 1) : text));
+            return true;
+        }
+
+        static bool TryParseDsml(Match m, HashSet<string> names, List<ToolCall> calls)
+        {
+            var name = m.Groups["name"].Value.Trim();
+            if (!names.Contains(name)) return false;
+            var args = new JsonObject();
+            bool cutOff = false;
+            foreach (Match p in DsmlParameter.Matches(m.Groups["body"].Value))
+            {
+                var value = p.Groups["value"].Value;
+                cutOff |= !p.Groups["end"].Success;
+                args[p.Groups["name"].Value] = p.Groups["string"].Value == "false" ? JsonOrText(value) : value;
+            }
+
+            // A value without its end is half a file: broken JSON, which is refused with the reason instead of being carried out.
+            var text = args.ToJsonString();
+            calls.Add(new ToolCall(ToolCallIds.New(), name, cutOff && !m.Groups["end"].Success ? text.Substring(0, text.Length - 1) : text));
+            return true;
+        }
+
+        static JsonNode? JsonOrText(string value)
+        {
+            try
+            {
+                return JsonNode.Parse(value);
+            }
+            catch (JsonException)
+            {
+                return JsonValue.Create(value);
+            }
         }
 
         static bool TryParseJson(string json, HashSet<string> names, List<ToolCall> calls)

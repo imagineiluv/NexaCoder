@@ -4,7 +4,7 @@
         xmlns:vm="clr-namespace:NexaCoder.Desktop.ViewModels"
         xmlns:c="clr-namespace:NexaCoder.Desktop.Controls"
         xmlns:t="clr-namespace:NexaCoder.Desktop.Text"
-        Title="{Binding WindowTitle}" Width="1280" Height="840" MinWidth="720" MinHeight="480"
+        Title="{Binding WindowTitle}" Icon="Assets/nexacoder.ico" Width="1280" Height="840" MinWidth="720" MinHeight="480"
         WindowStartupLocation="CenterScreen"
         Background="{StaticResource BgBrush}" Foreground="{StaticResource TextBrush}"
         FontFamily="{StaticResource MonoFont}" FontSize="13"
@@ -98,7 +98,7 @@
                                     </Border.InputBindings>
                                     <StackPanel>
                                         <StackPanel Orientation="Horizontal">
-                                            <TextBlock Text="@ " Foreground="{StaticResource AccentBrush}" />
+                                            <TextBlock Text="{x:Static c:Glyphs.Attach}" Style="{StaticResource Icon}" Foreground="{StaticResource AccentBrush}" Margin="0,0,6,0" />
                                             <TextBlock x:Name="Name" Text="{Binding Path}" />
                                             <TextBlock x:Name="Detail" Text="{Binding Detail}" Margin="8,0,0,0" Foreground="{StaticResource MutedBrush}" />
                                         </StackPanel>
@@ -170,29 +170,32 @@
                     <!-- Hidden (keeping its room, so the label does not move) until the row is pointed at. -->
                     <Button x:Name="Open" DockPanel.Dock="Right" Style="{StaticResource FileLink}" Padding="8,1" Margin="8,0,0,0" VerticalAlignment="Top"
                             Visibility="Collapsed">
-                        <TextBlock Text="open ↗" Foreground="{StaticResource PrimaryBrush}" />
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="{x:Static c:Glyphs.Open}" Style="{StaticResource Icon}" FontSize="13" Foreground="{StaticResource PrimaryBrush}" Margin="0,0,6,0" />
+                            <TextBlock Text="open" Foreground="{StaticResource PrimaryBrush}" />
+                        </StackPanel>
                     </Button>
                     <Button Style="{StaticResource Link}" Command="{Binding ToggleCommand}" Padding="0,1" HorizontalContentAlignment="Stretch">
                         <Grid>
                             <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="20" />
+                                <ColumnDefinition Width="24" />
                                 <ColumnDefinition Width="*" />
                             </Grid.ColumnDefinitions>
                             <Grid.RowDefinitions>
                                 <RowDefinition />
                                 <RowDefinition />
                             </Grid.RowDefinitions>
-                            <TextBlock x:Name="Icon" Text="{Binding Icon}" Foreground="{StaticResource MutedBrush}" />
+                            <TextBlock x:Name="Icon" Text="{Binding Icon}" Style="{StaticResource Icon}" />
                             <TextBlock Grid.Column="1" Text="{Binding Summary}" TextTrimming="CharacterEllipsis" />
                             <TextBlock x:Name="Hint" Grid.Row="1" Grid.Column="1" Text="{Binding ResultHint}" Foreground="{StaticResource MutedBrush}"
                                        TextTrimming="CharacterEllipsis" Visibility="{Binding HasHint, Converter={StaticResource Vis}}" />
                         </Grid>
                     </Button>
                 </DockPanel>
-                <Border Background="{StaticResource PanelBrush}" Padding="0,6" Margin="20,4,0,6" Visibility="{Binding HasDiff, Converter={StaticResource Vis}}">
+                <Border Background="{StaticResource PanelBrush}" Padding="0,6" Margin="24,4,0,6" Visibility="{Binding HasDiff, Converter={StaticResource Vis}}">
                     <ItemsControl ItemsSource="{Binding Diff}" ItemTemplate="{StaticResource DiffRow}" Focusable="False" />
                 </Border>
-                <Border Background="{StaticResource PanelBrush}" Padding="12,8" Margin="20,4,0,6" MaxHeight="420"
+                <Border Background="{StaticResource PanelBrush}" Padding="12,8" Margin="24,4,0,6" MaxHeight="420"
                         Visibility="{Binding IsExpanded, Converter={StaticResource Vis}}">
                     <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                         <TextBox Style="{StaticResource PlainText}" Text="{Binding Output, Mode=OneWay}" Foreground="{StaticResource MutedBrush}" />
@@ -223,26 +226,32 @@
         <DataTemplate DataType="{x:Type vm:NoticeItem}">
             <Border x:Name="Box" BorderThickness="3,0,0,0" BorderBrush="{StaticResource BorderBrush}" Background="{StaticResource PanelBrush}"
                     Padding="14,8" Margin="0,6">
-                <StackPanel>
-                    <TextBox x:Name="Message" Style="{StaticResource PlainText}" Text="{Binding Text, Mode=OneWay}" Foreground="{StaticResource MutedBrush}" />
-                    <Button Style="{StaticResource Chip}" Command="{Binding ActionCommand}" HorizontalAlignment="Left" Margin="0,8,0,2"
-                            Visibility="{Binding ActionText, Converter={StaticResource Vis}}">
-                        <TextBlock Text="{Binding ActionText, Mode=OneWay}" />
-                    </Button>
-                </StackPanel>
+                <DockPanel>
+                    <TextBlock x:Name="Icon" DockPanel.Dock="Left" Text="{Binding Icon}" Style="{StaticResource Icon}" FontSize="15" VerticalAlignment="Top" Margin="0,1,10,0" />
+                    <StackPanel>
+                        <TextBox x:Name="Message" Style="{StaticResource PlainText}" Text="{Binding Text, Mode=OneWay}" Foreground="{StaticResource MutedBrush}" />
+                        <Button Style="{StaticResource Chip}" Command="{Binding ActionCommand}" HorizontalAlignment="Left" Margin="0,8,0,2"
+                                Visibility="{Binding ActionText, Converter={StaticResource Vis}}">
+                            <TextBlock Text="{Binding ActionText, Mode=OneWay}" />
+                        </Button>
+                    </StackPanel>
+                </DockPanel>
             </Border>
             <DataTemplate.Triggers>
                 <DataTrigger Binding="{Binding Level}" Value="Warning">
                     <Setter TargetName="Box" Property="BorderBrush" Value="{StaticResource WarningBrush}" />
                     <Setter TargetName="Message" Property="Foreground" Value="{StaticResource WarningBrush}" />
+                    <Setter TargetName="Icon" Property="Foreground" Value="{StaticResource WarningBrush}" />
                 </DataTrigger>
                 <DataTrigger Binding="{Binding Level}" Value="Error">
                     <Setter TargetName="Box" Property="BorderBrush" Value="{StaticResource ErrorBrush}" />
                     <Setter TargetName="Message" Property="Foreground" Value="{StaticResource ErrorBrush}" />
+                    <Setter TargetName="Icon" Property="Foreground" Value="{StaticResource ErrorBrush}" />
                 </DataTrigger>
                 <DataTrigger Binding="{Binding Level}" Value="Success">
                     <Setter TargetName="Box" Property="BorderBrush" Value="{StaticResource SuccessBrush}" />
                     <Setter TargetName="Message" Property="Foreground" Value="{StaticResource TextBrush}" />
+                    <Setter TargetName="Icon" Property="Foreground" Value="{StaticResource SuccessBrush}" />
                 </DataTrigger>
             </DataTemplate.Triggers>
         </DataTemplate>
@@ -253,9 +262,10 @@
                 <Border BorderThickness="3,0,0,0" BorderBrush="{StaticResource WarningBrush}" Background="{StaticResource PanelBrush}" Padding="14,10"
                         Visibility="{Binding IsPending, Converter={StaticResource Vis}}">
                     <StackPanel>
-                        <TextBlock>
-                            <Run Text="△ " Foreground="{StaticResource WarningBrush}" /><Run Text="Permission required" FontWeight="Bold" />
-                        </TextBlock>
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="{x:Static c:Glyphs.Shield}" Style="{StaticResource Icon}" FontSize="15" Foreground="{StaticResource WarningBrush}" Margin="0,0,8,0" />
+                            <TextBlock Text="Permission required" FontWeight="Bold" />
+                        </StackPanel>
                         <TextBlock Text="{Binding Title}" Margin="0,6,0,0" TextWrapping="Wrap" />
                         <Border Background="{StaticResource BgBrush}" Padding="0,6" Margin="0,8,0,0" MaxHeight="420"
                                 Visibility="{Binding HasDiff, Converter={StaticResource Vis}}">
@@ -265,13 +275,22 @@
                         </Border>
                         <WrapPanel Margin="0,10,0,0">
                             <Button Style="{StaticResource Chip}" Command="{Binding AllowCommand}" Loaded="PermissionButton_Loaded" Margin="0,0,8,4">
-                                <TextBlock><Run Text="Allow once" /><Run Text="  enter" Foreground="{StaticResource MutedBrush}" /></TextBlock>
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="{x:Static c:Glyphs.Check}" Style="{StaticResource Icon}" FontSize="13" Foreground="{StaticResource SuccessBrush}" Margin="0,0,6,0" />
+                                    <TextBlock><Run Text="Allow once" /><Run Text="  enter" Foreground="{StaticResource MutedBrush}" /></TextBlock>
+                                </StackPanel>
                             </Button>
                             <Button Style="{StaticResource Chip}" Command="{Binding AlwaysCommand}" Margin="0,0,8,4">
-                                <TextBlock><Run Text="{Binding AlwaysLabel, Mode=OneWay}" /><Run Text="  a" Foreground="{StaticResource MutedBrush}" /></TextBlock>
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="{x:Static c:Glyphs.Pin}" Style="{StaticResource Icon}" FontSize="13" Foreground="{StaticResource InfoBrush}" Margin="0,0,6,0" />
+                                    <TextBlock><Run Text="{Binding AlwaysLabel, Mode=OneWay}" /><Run Text="  a" Foreground="{StaticResource MutedBrush}" /></TextBlock>
+                                </StackPanel>
                             </Button>
                             <Button Style="{StaticResource Chip}" Command="{Binding RejectCommand}" Margin="0,0,12,4">
-                                <TextBlock><Run Text="Reject" /><Run Text="  esc" Foreground="{StaticResource MutedBrush}" /></TextBlock>
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="{x:Static c:Glyphs.Cancel}" Style="{StaticResource Icon}" FontSize="13" Foreground="{StaticResource ErrorBrush}" Margin="0,0,6,0" />
+                                    <TextBlock><Run Text="Reject" /><Run Text="  esc" Foreground="{StaticResource MutedBrush}" /></TextBlock>
+                                </StackPanel>
                             </Button>
                             <Border Background="{StaticResource ElementBrush}" Padding="8,4" Width="320" Margin="0,0,0,4"
                                     Visibility="{Binding CanExplain, Converter={StaticResource Vis}}">
@@ -296,7 +315,7 @@
 
         <DataTemplate DataType="{x:Type vm:FooterItem}">
             <StackPanel Orientation="Horizontal" Margin="17,4,0,14">
-                <TextBlock Text="▣ " Style="{StaticResource AgentText}" />
+                <TextBlock Text="{x:Static c:Glyphs.Agent}" FontFamily="{StaticResource IconFont}" FontSize="14" VerticalAlignment="Center" Margin="0,0,8,0" Style="{StaticResource AgentText}" />
                 <TextBlock x:Name="Text" Text="{Binding Text}" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" />
             </StackPanel>
             <DataTemplate.Triggers>
@@ -310,7 +329,7 @@
             <StackPanel Margin="17,6,0,6">
                 <!-- The file name opens the file at its first change. -->
                 <StackPanel Orientation="Horizontal">
-                    <TextBlock Text="← " Foreground="{StaticResource MutedBrush}" />
+                    <TextBlock Text="{x:Static c:Glyphs.Compare}" Style="{StaticResource Icon}" Margin="0,0,8,0" />
                     <Button Style="{StaticResource FileLink}">
                         <TextBlock Text="{Binding Path}" />
                     </Button>
@@ -327,11 +346,13 @@
             <Button Style="{StaticResource Link}" Command="{Binding OpenCommand}" Padding="8,4" HorizontalContentAlignment="Stretch" ToolTip="{Binding Detail}">
                 <Grid>
                     <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
-                    <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis" />
-                    <TextBlock Grid.Column="1" Text="{Binding Detail}" Foreground="{StaticResource MutedBrush}" Margin="16,0,0,0" MaxWidth="320"
+                    <TextBlock Text="{Binding Icon}" Style="{StaticResource Icon}" Margin="0,0,10,0" />
+                    <TextBlock Grid.Column="1" Text="{Binding Title}" TextTrimming="CharacterEllipsis" />
+                    <TextBlock Grid.Column="2" Text="{Binding Detail}" Foreground="{StaticResource MutedBrush}" Margin="16,0,0,0" MaxWidth="320"
                                TextTrimming="CharacterEllipsis" />
                 </Grid>
             </Button>
@@ -363,7 +384,8 @@
                           ScrollChanged="FeedScroll_ScrollChanged" PreviewMouseWheel="FeedScroll_PreviewMouseWheel">
                 <StackPanel Margin="28,8,28,12">
                     <!-- Home: shown until the first request of a session. -->
-                    <StackPanel Visibility="{Binding IsHome, Converter={StaticResource Vis}}" Margin="0,56,0,24" HorizontalAlignment="Center" Width="620">
+                    <StackPanel Visibility="{Binding IsHome, Converter={StaticResource Vis}}" Margin="0,40,0,24" HorizontalAlignment="Center" Width="620">
+                        <Image Source="{StaticResource LogoImage}" Height="76" Margin="0,0,0,6" HorizontalAlignment="Center" />
                         <TextBlock HorizontalAlignment="Center" FontSize="44" FontWeight="Bold">
                             <Run Text="nexa" Foreground="{StaticResource MutedBrush}" /><Run Text="coder" />
                         </TextBlock>
@@ -379,7 +401,10 @@
 
                         <StackPanel Visibility="{Binding HasFolder, Converter={StaticResource Vis}, ConverterParameter=not}">
                             <Button Style="{StaticResource Chip}" Command="{Binding OpenFolderCommand}" HorizontalAlignment="Center" Padding="18,8">
-                                <TextBlock><Run Text="Open a project folder" /><Run Text="  ctrl+o" Foreground="{StaticResource MutedBrush}" /></TextBlock>
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="{x:Static c:Glyphs.Folder}" Style="{StaticResource Icon}" FontSize="16" Foreground="{StaticResource PrimaryBrush}" Margin="0,0,10,0" />
+                                    <TextBlock><Run Text="Open a project folder" /><Run Text="  ctrl+o" Foreground="{StaticResource MutedBrush}" /></TextBlock>
+                                </StackPanel>
                             </Button>
                             <TextBlock Text="Recent folders" Style="{StaticResource SectionTitle}" Margin="8,26,0,6"
                                        Visibility="{Binding RecentFolders.Count, Converter={StaticResource Vis}}" />
@@ -407,11 +432,13 @@
                             <DataTemplate>
                                 <Grid>
                                     <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="26" />
                                         <ColumnDefinition Width="190" />
                                         <ColumnDefinition Width="*" />
                                     </Grid.ColumnDefinitions>
-                                    <TextBlock Text="{Binding Usage}" TextTrimming="CharacterEllipsis" Margin="0,0,12,0" />
-                                    <TextBlock Grid.Column="1" Text="{Binding Description}" Foreground="{StaticResource MutedBrush}" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Text="{Binding Icon}" Style="{StaticResource Icon}" />
+                                    <TextBlock Grid.Column="1" Text="{Binding Usage}" TextTrimming="CharacterEllipsis" Margin="0,0,12,0" />
+                                    <TextBlock Grid.Column="2" Text="{Binding Description}" Foreground="{StaticResource MutedBrush}" TextTrimming="CharacterEllipsis" />
                                 </Grid>
                             </DataTemplate>
                         </ListBox.ItemTemplate>
@@ -426,6 +453,7 @@
                                 ToolTip="Take the queued requests back into the prompt">
                             <TextBlock Text="edit" Foreground="{StaticResource PrimaryBrush}" />
                         </Button>
+                        <TextBlock DockPanel.Dock="Left" Text="{x:Static c:Glyphs.History}" Style="{StaticResource Icon}" Foreground="{StaticResource WarningBrush}" Margin="0,0,8,0" />
                         <TextBlock TextTrimming="CharacterEllipsis">
                             <Run Text="queued " Foreground="{StaticResource WarningBrush}" /><Run Text="{Binding QueuedText, Mode=OneWay}" /><Run Text="  sent when the agent finishes" Foreground="{StaticResource MutedBrush}" />
                         </TextBlock>
@@ -440,6 +468,7 @@
                                 ToolTip="Stop the goal; /goal resume goes on with it">
                             <TextBlock Text="stop" Foreground="{StaticResource PrimaryBrush}" />
                         </Button>
+                        <TextBlock DockPanel.Dock="Left" Text="{x:Static c:Glyphs.Flag}" Style="{StaticResource Icon}" Foreground="{StaticResource PrimaryBrush}" Margin="0,0,8,0" />
                         <TextBlock TextTrimming="CharacterEllipsis" ToolTip="{Binding GoalText}">
                             <Run Text="goal " Foreground="{StaticResource PrimaryBrush}" /><Run Text="{Binding GoalText, Mode=OneWay}" />
                         </TextBlock>
@@ -462,6 +491,25 @@
                             <RowDefinition Height="Auto" />
                         </Grid.RowDefinitions>
                         <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Bottom" Margin="12,0,0,0">
+                                <Button Style="{StaticResource IconButton}" Content="{x:Static c:Glyphs.Stop}" Command="{Binding StopCommand}" Foreground="{StaticResource ErrorBrush}"
+                                        Margin="0,0,6,0" ToolTip="Stop (esc)" AutomationProperties.Name="Stop" Visibility="{Binding IsBusy, Converter={StaticResource Vis}}" />
+                                <Button Content="{x:Static c:Glyphs.Send}" Click="Send_Click" ToolTip="Send (enter)" AutomationProperties.Name="Send">
+                                    <Button.Style>
+                                        <Style TargetType="Button" BasedOn="{StaticResource IconButton}">
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding Prompt.Length}" Value="0">
+                                                    <Setter Property="IsEnabled" Value="False" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Button.Style>
+                                </Button>
+                            </StackPanel>
                             <TextBox x:Name="PromptBox" Style="{StaticResource InputBox}" Text="{Binding Prompt, UpdateSourceTrigger=PropertyChanged}"
                                      AcceptsReturn="True" TextWrapping="Wrap" MinHeight="40" MaxHeight="260" VerticalContentAlignment="Top"
                                      PreviewKeyDown="PromptBox_PreviewKeyDown" SelectionChanged="PromptBox_SelectionChanged" />
@@ -469,16 +517,33 @@
                                        TextTrimming="CharacterEllipsis" Visibility="{Binding Prompt, Converter={StaticResource Vis}, ConverterParameter=not}" />
                         </Grid>
                         <DockPanel Grid.Row="1" Margin="0,8,0,0">
-                            <TextBlock DockPanel.Dock="Right" Foreground="{StaticResource MutedBrush}" Margin="16,0,0,0" Visibility="{Binding IsBusy, Converter={StaticResource Vis}}">
-                                <Run Text="{Binding BusyStatus, Mode=OneWay}" Foreground="{StaticResource PrimaryBrush}" /><Run Text="  esc " /><Run Text="stop" />
+                            <TextBlock DockPanel.Dock="Right" Margin="16,0,0,0" Visibility="{Binding IsBusy, Converter={StaticResource Vis}}" VerticalAlignment="Center">
+                                <Run Text="{Binding BusyStatus, Mode=OneWay}" Foreground="{StaticResource PrimaryBrush}" /><Run Text="  esc stop" Foreground="{StaticResource MutedBrush}" />
                             </TextBlock>
-                            <TextBlock DockPanel.Dock="Right" Foreground="{StaticResource MutedBrush}" Margin="16,0,0,0" Visibility="{Binding IsBusy, Converter={StaticResource Vis}, ConverterParameter=not}">
-                                <Run Text="@ " /><Run Text="files" Foreground="{StaticResource TextBrush}" /><Run Text="   tab " /><Run Text="agents" Foreground="{StaticResource TextBrush}" /><Run Text="   ctrl+p " /><Run Text="commands" Foreground="{StaticResource TextBrush}" />
-                            </TextBlock>
-                            <Button DockPanel.Dock="Right" Style="{StaticResource Link}" Command="{Binding AttachCommand}" Focusable="False" Padding="0" Margin="16,0,0,0"
-                                    ToolTip="Attach files to the request (or drop them on the window)">
-                                <TextBlock Foreground="{StaticResource MutedBrush}"><Run Text="ctrl+u " /><Run Text="attach" Foreground="{StaticResource TextBrush}" /></TextBlock>
-                            </Button>
+                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="4,0,0,0">
+                                <Button Style="{StaticResource Link}" Command="{Binding AttachCommand}" Focusable="False" Padding="4,0" Margin="8,0,0,0" ToolTip="Attach files to the request (ctrl+u, or drop them on the window)">
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Text="{x:Static c:Glyphs.Attach}" Style="{StaticResource Icon}" Margin="0,0,6,0" />
+                                        <TextBlock Text="attach" />
+                                    </StackPanel>
+                                </Button>
+                                <!-- While the agent works, its status takes the place of these. -->
+                                <StackPanel Orientation="Horizontal" Visibility="{Binding IsBusy, Converter={StaticResource Vis}, ConverterParameter=not}">
+                                    <Button Style="{StaticResource Link}" Command="{Binding ToggleModeCommand}" Focusable="False" Padding="4,0" Margin="8,0,0,0" ToolTip="Switch between Build (edits files) and Plan (only reads)">
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock Text="{x:Static c:Glyphs.Compare}" Style="{StaticResource Icon}" Margin="0,0,6,0" />
+                                            <TextBlock><Run Text="tab " Foreground="{StaticResource MutedBrush}" /><Run Text="agents" /></TextBlock>
+                                        </StackPanel>
+                                    </Button>
+                                    <Button Style="{StaticResource Link}" Command="{Binding CommandsCommand}" Focusable="False" Padding="4,0" Margin="8,0,0,0" ToolTip="All commands; / in the prompt lists them too, and @ the files">
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock Text="{x:Static c:Glyphs.Commands}" Style="{StaticResource Icon}" Margin="0,0,6,0" />
+                                            <TextBlock><Run Text="ctrl+p " Foreground="{StaticResource MutedBrush}" /><Run Text="commands" /></TextBlock>
+                                        </StackPanel>
+                                    </Button>
+                                </StackPanel>
+                            </StackPanel>
+                            <TextBlock DockPanel.Dock="Left" Text="{x:Static c:Glyphs.Agent}" Style="{StaticResource AgentText}" FontFamily="{StaticResource IconFont}" FontSize="15" VerticalAlignment="Center" Margin="0,0,8,0" />
                             <TextBlock DockPanel.Dock="Left" Text="{Binding AgentName}" Style="{StaticResource AgentText}" FontWeight="Bold" />
                             <!-- Fills what is left; trimmed rather than running under the keys on the right. -->
                             <TextBlock Foreground="{StaticResource MutedBrush}" TextTrimming="CharacterEllipsis" Visibility="{Binding ModelName, Converter={StaticResource Vis}}">
@@ -495,10 +560,16 @@
             <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
                 <StackPanel Margin="20,16,20,16">
                     <StackPanel Visibility="{Binding SessionId, Converter={StaticResource Vis}}">
-                        <TextBlock Text="{Binding SessionTitle}" FontWeight="Bold" TextWrapping="Wrap" />
+                        <DockPanel>
+                            <TextBlock DockPanel.Dock="Left" Text="{x:Static c:Glyphs.Chat}" Style="{StaticResource Icon}" FontSize="15" Foreground="{StaticResource InfoBrush}" VerticalAlignment="Top" Margin="0,1,8,0" />
+                            <TextBlock Text="{Binding SessionTitle}" FontWeight="Bold" TextWrapping="Wrap" />
+                        </DockPanel>
                         <TextBlock Text="{Binding SessionId}" Foreground="{StaticResource MutedBrush}" Margin="0,2,0,0" />
 
-                        <TextBlock Text="Context" Style="{StaticResource SectionTitle}" />
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="{x:Static c:Glyphs.Context}" Style="{StaticResource SectionIcon}" />
+                            <TextBlock Text="Context" Style="{StaticResource SectionTitle}" />
+                        </StackPanel>
                         <TextBlock Text="{Binding ContextText}" />
                         <Grid Height="4" Margin="0,6,0,6">
                             <ProgressBar Value="{Binding ContextPercent, Mode=OneWay}" Maximum="100" Height="4" BorderThickness="0"
@@ -508,7 +579,10 @@
                         <TextBlock Text="{Binding TotalTokensText}" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap"
                                    Visibility="{Binding TotalTokensText, Converter={StaticResource Vis}}" />
 
-                        <TextBlock Text="Agent" Style="{StaticResource SectionTitle}" />
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="{x:Static c:Glyphs.Agent}" Style="{StaticResource SectionIcon}" />
+                            <TextBlock Text="Agent" Style="{StaticResource SectionTitle}" />
+                        </StackPanel>
                         <TextBlock>
                             <Run Text="{Binding AgentName, Mode=OneWay}" FontWeight="Bold" /><Run Text="   tab to switch" Foreground="{StaticResource MutedBrush}" />
                         </TextBlock>
@@ -537,8 +611,47 @@
                             <TextBlock Text="{Binding ServerText}" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" />
                         </DockPanel>
                         <Button Style="{StaticResource Link}" Command="{Binding ModelCommand}" Margin="0,4,0,0" HorizontalAlignment="Left">
-                            <TextBlock><Run Text="Change model" Foreground="{StaticResource PrimaryBrush}" /><Run Text="  /model" Foreground="{StaticResource MutedBrush}" /></TextBlock>
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="{x:Static c:Glyphs.Model}" Style="{StaticResource Icon}" Foreground="{StaticResource PrimaryBrush}" Margin="0,0,8,0" />
+                                <TextBlock><Run Text="Change model" Foreground="{StaticResource PrimaryBrush}" /><Run Text="  /model" Foreground="{StaticResource MutedBrush}" /></TextBlock>
+                            </StackPanel>
                         </Button>
+                        <!-- The longest reply (llm.maxOutputTokens): typed here, kept for the model; empty is the default. -->
+                        <DockPanel Margin="0,10,0,0" ToolTip="The longest reply in tokens, thinking included (8192, 8k). Empty: the default. A long one goes as far as the context has room.">
+                            <Border DockPanel.Dock="Right" Background="{StaticResource ElementBrush}" BorderThickness="1" Padding="8,3" Width="92">
+                                <Border.Style>
+                                    <Style TargetType="Border">
+                                        <Setter Property="BorderBrush" Value="{StaticResource BorderBrush}" />
+                                        <Style.Triggers>
+                                            <Trigger Property="IsKeyboardFocusWithin" Value="True">
+                                                <Setter Property="BorderBrush" Value="{StaticResource PrimaryBrush}" />
+                                            </Trigger>
+                                            <DataTrigger Binding="{Binding OutputLimitError, Converter={StaticResource Vis}}" Value="Visible">
+                                                <Setter Property="BorderBrush" Value="{StaticResource ErrorBrush}" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </Border.Style>
+                                <TextBox x:Name="OutputBox" Style="{StaticResource InputBox}" Text="{Binding OutputLimitText, UpdateSourceTrigger=LostFocus}" TextAlignment="Right" MaxLength="12"
+                                         AutomationProperties.Name="Max output tokens" PreviewKeyDown="OutputBox_PreviewKeyDown" GotKeyboardFocus="OutputBox_GotKeyboardFocus" />
+                            </Border>
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <TextBlock Text="{x:Static c:Glyphs.Length}" Style="{StaticResource Icon}" Margin="0,0,8,0" />
+                                <TextBlock Text="Max output tokens" />
+                            </StackPanel>
+                        </DockPanel>
+                        <DockPanel Margin="22,3,0,0">
+                            <Button DockPanel.Dock="Right" Style="{StaticResource Link}" Command="{Binding ResetOutputLimitCommand}" Padding="4,0" Margin="6,0,0,0" ToolTip="Back to the default"
+                                    AutomationProperties.Name="Back to the default" Visibility="{Binding HasOwnOutputLimit, Converter={StaticResource Vis}}">
+                                <TextBlock Text="{x:Static c:Glyphs.Undo}" Style="{StaticResource Icon}" FontSize="12" Foreground="{StaticResource PrimaryBrush}" />
+                            </Button>
+                            <StackPanel>
+                                <TextBlock Text="{Binding OutputLimitHint}" Foreground="{StaticResource MutedBrush}" FontSize="11" TextWrapping="Wrap" TextAlignment="Right"
+                                           Visibility="{Binding OutputLimitHint, Converter={StaticResource Vis}}" />
+                                <TextBlock Text="{Binding OutputLimitError}" Foreground="{StaticResource ErrorBrush}" FontSize="11" TextWrapping="Wrap"
+                                           Visibility="{Binding OutputLimitError, Converter={StaticResource Vis}}" />
+                            </StackPanel>
+                        </DockPanel>
                         <CheckBox Style="{StaticResource Toggle}" IsChecked="{Binding AutoApprove}" Margin="0,10,0,0" Content="Auto-approve"
                                   ToolTip="On: edits and commands run without asking (deny rules still apply). Off: each one asks first." />
                         <CheckBox Style="{StaticResource Toggle}" IsChecked="{Binding WebEnabled}" Margin="0,8,0,0" Content="Web lookups"
@@ -546,7 +659,10 @@
                         <TextBlock Text="{Binding WebText}" Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="0,2,0,0" TextWrapping="Wrap" />
                     </StackPanel>
 
-                    <TextBlock Text="MCP" Style="{StaticResource SectionTitle}" Visibility="{Binding McpServers.Count, Converter={StaticResource Vis}}" />
+                    <StackPanel Orientation="Horizontal" Visibility="{Binding McpServers.Count, Converter={StaticResource Vis}}">
+                        <TextBlock Text="{x:Static c:Glyphs.Plug}" Style="{StaticResource SectionIcon}" />
+                        <TextBlock Text="MCP" Style="{StaticResource SectionTitle}" />
+                    </StackPanel>
                     <ItemsControl ItemsSource="{Binding McpServers}" Focusable="False">
                         <ItemsControl.ItemTemplate>
                             <DataTemplate DataType="{x:Type vm:McpEntry}">
@@ -571,7 +687,10 @@
                     </ItemsControl>
 
                     <StackPanel Visibility="{Binding SessionId, Converter={StaticResource Vis}}">
-                        <TextBlock Text="Modified Files" Style="{StaticResource SectionTitle}" />
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="{x:Static c:Glyphs.Edit}" Style="{StaticResource SectionIcon}" />
+                            <TextBlock Text="Modified Files" Style="{StaticResource SectionTitle}" />
+                        </StackPanel>
                         <TextBlock Text="None yet" Foreground="{StaticResource MutedBrush}"
                                    Visibility="{Binding ChangedFiles.Count, Converter={StaticResource Vis}, ConverterParameter=not}" />
                         <ItemsControl ItemsSource="{Binding ChangedFiles}" Focusable="False">
@@ -581,19 +700,21 @@
                                     <DockPanel x:Name="Root" Background="Transparent">
                                         <Button x:Name="Open" DockPanel.Dock="Right" Style="{StaticResource FileLink}" Padding="6,2" Margin="2,0,0,0"
                                                 Visibility="Hidden">
-                                            <TextBlock Text="↗" Foreground="{StaticResource PrimaryBrush}" />
+                                            <TextBlock Text="{x:Static c:Glyphs.Open}" Style="{StaticResource Icon}" FontSize="13" Foreground="{StaticResource PrimaryBrush}" />
                                         </Button>
                                         <Button Style="{StaticResource Link}" Command="{Binding ShowCommand}" Padding="0,2" HorizontalContentAlignment="Stretch"
                                                 ToolTip="{Binding Path}">
                                             <Grid>
                                                 <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto" />
                                                     <ColumnDefinition Width="*" />
                                                     <ColumnDefinition Width="Auto" />
                                                     <ColumnDefinition Width="Auto" />
                                                 </Grid.ColumnDefinitions>
-                                                <TextBlock Text="{Binding Path}" TextTrimming="CharacterEllipsis" />
-                                                <TextBlock Grid.Column="1" Text="{Binding Added}" Foreground="{StaticResource SuccessBrush}" Margin="8,0,0,0" />
-                                                <TextBlock Grid.Column="2" Text="{Binding Removed}" Foreground="{StaticResource ErrorBrush}" Margin="6,0,0,0" />
+                                                <TextBlock Text="{x:Static c:Glyphs.Document}" Style="{StaticResource Icon}" Margin="0,0,8,0" />
+                                                <TextBlock Grid.Column="1" Text="{Binding Path}" TextTrimming="CharacterEllipsis" />
+                                                <TextBlock Grid.Column="2" Text="{Binding Added}" Foreground="{StaticResource SuccessBrush}" Margin="8,0,0,0" />
+                                                <TextBlock Grid.Column="3" Text="{Binding Removed}" Foreground="{StaticResource ErrorBrush}" Margin="6,0,0,0" />
                                             </Grid>
                                         </Button>
                                     </DockPanel>
@@ -611,26 +732,38 @@
                         </ItemsControl>
                     </StackPanel>
 
-                    <TextBlock Text="Settings" Style="{StaticResource SectionTitle}" />
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="{x:Static c:Glyphs.Settings}" Style="{StaticResource SectionIcon}" />
+                        <TextBlock Text="Settings" Style="{StaticResource SectionTitle}" />
+                    </StackPanel>
                     <TextBlock Text="{Binding ConfigSources}" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" FontSize="11"
                                Visibility="{Binding ConfigSources, Converter={StaticResource Vis}}" />
                     <Button Style="{StaticResource Link}" Command="{Binding SettingsCommand}" Margin="0,6,0,0" HorizontalAlignment="Left">
-                        <TextBlock Text="Edit nexacoder.json" Foreground="{StaticResource PrimaryBrush}" />
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="{x:Static c:Glyphs.Edit}" Style="{StaticResource Icon}" Foreground="{StaticResource PrimaryBrush}" Margin="0,0,8,0" />
+                            <TextBlock Text="Edit nexacoder.json" Foreground="{StaticResource PrimaryBrush}" />
+                        </StackPanel>
                     </Button>
                     <Button Style="{StaticResource Link}" Command="{Binding OpenFolderCommand}" Margin="0,4,0,0" HorizontalAlignment="Left">
-                        <TextBlock><Run Text="Open another folder" Foreground="{StaticResource PrimaryBrush}" /><Run Text="  ctrl+o" Foreground="{StaticResource MutedBrush}" /></TextBlock>
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="{x:Static c:Glyphs.Folder}" Style="{StaticResource Icon}" Foreground="{StaticResource PrimaryBrush}" Margin="0,0,8,0" />
+                            <TextBlock><Run Text="Open another folder" Foreground="{StaticResource PrimaryBrush}" /><Run Text="  ctrl+o" Foreground="{StaticResource MutedBrush}" /></TextBlock>
+                        </StackPanel>
                     </Button>
                 </StackPanel>
             </ScrollViewer>
         </Border>
 
         <!-- Status bar -->
-        <Grid Grid.Row="1" Grid.ColumnSpan="2" Margin="28,3,20,5">
-            <TextBlock Foreground="{StaticResource MutedBrush}" TextTrimming="CharacterEllipsis" Margin="0,0,180,0">
-                <Run Text="{Binding Root, Mode=OneWay}" /><Run Text="{Binding BranchText, Mode=OneWay}" Foreground="{StaticResource PrimaryBrush}" />
-            </TextBlock>
-            <TextBlock Text="{Binding VersionText}" Foreground="{StaticResource MutedBrush}" HorizontalAlignment="Right" />
-        </Grid>
+        <DockPanel Grid.Row="1" Grid.ColumnSpan="2" Margin="28,3,20,5">
+            <TextBlock DockPanel.Dock="Right" Text="{Binding VersionText}" Foreground="{StaticResource MutedBrush}" Margin="24,0,0,0" />
+            <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" Margin="0,0,18,0" Visibility="{Binding Branch, Converter={StaticResource Vis}}" ToolTip="Git branch">
+                <Path Data="{StaticResource BranchGeometry}" Stroke="{StaticResource PrimaryBrush}" StrokeThickness="1.2" Width="14" Height="17" VerticalAlignment="Center" Margin="0,0,6,0" />
+                <TextBlock Text="{Binding Branch}" Foreground="{StaticResource PrimaryBrush}" VerticalAlignment="Center" />
+            </StackPanel>
+            <TextBlock DockPanel.Dock="Left" Text="{x:Static c:Glyphs.Folder}" Style="{StaticResource Icon}" Margin="0,0,8,0" Visibility="{Binding Root, Converter={StaticResource Vis}}" />
+            <TextBlock Text="{Binding Root}" Foreground="{StaticResource MutedBrush}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+        </DockPanel>
 
         <!-- Command palette, sessions, recent folders -->
         <Grid x:Name="Overlay" Grid.RowSpan="2" Grid.ColumnSpan="2" Background="{StaticResource OverlayBrush}"
@@ -657,15 +790,17 @@
                             <DataTemplate DataType="{x:Type vm:PickerEntry}">
                                 <Grid>
                                     <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="30" />
                                         <ColumnDefinition Width="*" />
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
-                                    <StackPanel>
+                                    <TextBlock Text="{Binding Icon}" Style="{StaticResource Icon}" FontSize="16" VerticalAlignment="Top" Margin="0,1,0,0" />
+                                    <StackPanel Grid.Column="1">
                                         <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis" />
                                         <TextBlock Text="{Binding Detail}" Foreground="{StaticResource MutedBrush}" TextTrimming="CharacterEllipsis"
                                                    Visibility="{Binding Detail, Converter={StaticResource Vis}}" />
                                     </StackPanel>
-                                    <TextBlock Grid.Column="1" Text="{Binding Hint}" Foreground="{StaticResource MutedBrush}" Margin="16,0,0,0" VerticalAlignment="Top" />
+                                    <TextBlock Grid.Column="2" Text="{Binding Hint}" Foreground="{StaticResource MutedBrush}" Margin="16,0,0,0" VerticalAlignment="Top" />
                                 </Grid>
                             </DataTemplate>
                         </ListBox.ItemTemplate>

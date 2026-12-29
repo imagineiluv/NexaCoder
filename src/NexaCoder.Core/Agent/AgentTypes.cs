@@ -287,6 +287,7 @@ namespace NexaCoder.Core.Agent
             }
 
             if (m.Images is not null) n += m.Images.Sum(i => i.Tokens);
+            if (m.ReasoningStays && m.Reasoning is not null) n += Estimate(m.Reasoning);
 
             return n;
         }

@@ -49,6 +49,12 @@ namespace NexaCoder.Core.Agent
         /// <summary>The ids of calls that the reply had no room for.</summary>
         readonly HashSet<string> _cutOffCalls = new(StringComparer.Ordinal);
 
+        /// <summary>The longest reply the last request asked for.</summary>
+        int _replyLimit;
+
+        /// <summary>The server had no room for a long reply beside the prompt: from then on only what is kept free for one is asked for.</summary>
+        bool _noLongReplies;
+
         /// <summary>The step limit of a subagent; null for the agent that talks to the user.</summary>
         readonly int? _childSteps;
         string? _saveError;
@@ -416,7 +422,7 @@ namespace NexaCoder.Core.Agent
             void MarkCutOff(ChatResponse from, int? maxTokens)
             {
                 const int Kept = 400;
-                int limit = maxTokens ?? Config.Llm.MaxOutputTokens;
+                int limit = maxTokens ?? Config.Llm.ReservedOutputTokens;
                 bool full = from.FinishReason == "length" || (limit > 0 && from.Usage?.CompletionTokens >= limit);
                 if (!full || from.ToolCalls.Count == 0) return;
                 var calls = from.ToolCalls.ToList();
@@ -469,12 +475,14 @@ namespace NexaCoder.Core.Agent
                 var system = _prompt.Build(Session.Mode, tools);
                 if (_childSteps is null) _log?.WritePrompt(system, tools, Config.Llm);
                 int fixedTokens = TokenEstimator.Estimate(system) + (Config.Llm.IsTextToolMode ? 0 : TokenEstimator.Estimate(tools));
+                foreach (var m in Session.History) m.ReasoningStays = Config.Llm.SendsAllReasoning;
 
                 ChatResponse response;
                 try
                 {
                     await FitContextAsync(fixedTokens, observer, force: false, cancellationToken);
-                    int? maxTokens = roomForAnswer ? LargerOutputLimit(fixedTokens, answerRetries) : null;
+                    int? maxTokens = (roomForAnswer ? LargerOutputLimit(fixedTokens, answerRetries) : null) ?? LongReply(fixedTokens);
+                    _replyLimit = maxTokens ?? Config.Llm.ReservedOutputTokens;
                     roomForAnswer = false;
                     bool required = (requireTool || forceTool is not null) && Config.Llm.ForceToolOnNudge;
                     var onlyTool = forceTool;
@@ -517,6 +525,14 @@ namespace NexaCoder.Core.Agent
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
                     return new AgentRunResult("", step, AgentStopReason.Cancelled);
+                }
+                catch (LlmException ex) when (ex.IsContextOverflow && !_noLongReplies && _replyLimit > Config.Llm.ReservedOutputTokens)
+                {
+                    // The reply asked for may be what does not fit: first a shorter one, before anything of the conversation goes.
+                    _noLongReplies = true;
+                    observer.OnNotice($"The server has no room for a reply of {OutputLimit.Format(_replyLimit)} tokens beside the prompt; asking for {OutputLimit.Format(Config.Llm.ReservedOutputTokens)}.");
+                    step--;
+                    continue;
                 }
                 catch (LlmException ex) when (ex.IsContextOverflow && !overflowRetried)
                 {
@@ -1214,6 +1230,21 @@ namespace NexaCoder.Core.Agent
         }
 
         /// <summary>
+        /// llm.maxOutputTokens where that is more than what is kept free for a reply (<see cref="LlmOptions.ReservedOutputTokens"/>), as far as the
+        /// context window has room beside this prompt; null when what is kept free is all there is.
+        /// </summary>
+        int? LongReply(int fixedTokens)
+        {
+            int kept = Config.Llm.ReservedOutputTokens;
+            if (_noLongReplies || Config.Llm.MaxOutputTokens <= kept) return null;
+            double prompt = (fixedTokens + TokenEstimator.Estimate(Session.History)) * ContextPruner.Scale(Session);
+            // The size of the prompt is an estimate until the server has counted one of this session.
+            prompt *= Session.LastUsage is null ? 1.5 : 1.1;
+            int room = Config.Llm.ContextWindow - (int)prompt - 512;
+            return room > kept ? Math.Min(Config.Llm.MaxOutputTokens, room) : null;
+        }
+
+        /// <summary>
         /// Twice llm.maxOutputTokens for the request after the reasoning used up the limit, then four times, as far as the context window
         /// leaves room; null when there is no more room, or no limit is sent.
         /// </summary>
@@ -1446,7 +1477,7 @@ namespace NexaCoder.Core.Agent
                 {
                     Stats.Count(AgentStats.CallsCutOff);
                     return Refuse(call, tool.Name + " (cut off)", ToolResult.Error("The call was cut off: it was longer than a reply may be " +
-                        $"({Config.Llm.MaxOutputTokens} tokens). Nothing was done. Send it again, but shorter: {Shorter(tool.Name)}"), observer);
+                        $"({_replyLimit} tokens). Nothing was done. Send it again, but shorter: {Shorter(tool.Name)}"), observer);
                 }
 
                 Stats.Count(AgentStats.CallsBadJson);

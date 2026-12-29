@@ -24,6 +24,7 @@ namespace NexaCoder.Core.Llm
         /// </summary>
         public static int? FirstCopyEnd(StringBuilder text)
         {
+            if (SameCharacterFrom(text) is { } from) return from;
             int start = System.Math.Max(0, text.Length - (Copies * MaxPeriod + MinLength));
             var tail = text.ToString(start, text.Length - start);
             int last = tail.Length - 1;
@@ -49,6 +50,19 @@ namespace NexaCoder.Core.Llm
             }
 
             return at;
+        }
+
+        /// <summary>
+        /// Where a run of one character starts that is far longer than any line drawn with it; else null. A server whose cache
+        /// or weights are broken writes "!!!!" without end (GLM-5.3-Flash on SGLang 0.5.23).
+        /// </summary>
+        static int? SameCharacterFrom(StringBuilder text)
+        {
+            const int Longest = 3000;
+            if (text.Length < Longest || char.IsWhiteSpace(text[text.Length - 1])) return null;
+            int at = text.Length - 1;
+            while (at > 0 && text[at - 1] == text[text.Length - 1]) at--;
+            return text.Length - at >= Longest ? at : null;
         }
     }
 }
