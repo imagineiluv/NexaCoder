@@ -65,6 +65,7 @@ namespace NexaCoder.Desktop.Commands
             new SlashCommand("/mcp", "MCP servers: their state and tools; start, stop or restart one", argument: "[restart <name>]"),
             new SlashCommand("/tools", "Which tools the last request got; all, ask, change, run or research chooses for the next one", argument: "[kind]"),
             new SlashCommand("/goal", "Go on until every check passes; alone: how far it came", argument: "<what> --check <check> | resume | undo | clear"),
+            new SlashCommand("/agent", "Have a subagent look something up or review the changes; only its report comes back. A number shows one", argument: "[review] <task> | <number> [question]"),
             new SlashCommand("/help", "Keys and commands"),
             new SlashCommand("/exit", "Quit (the session stays saved)"),
         };
@@ -72,6 +73,7 @@ namespace NexaCoder.Desktop.Commands
         static readonly Dictionary<string, string> Aliases = new(StringComparer.OrdinalIgnoreCase)
         {
             ["/clear"] = "/new",
+            ["/agents"] = "/agent",
             ["/resume"] = "/sessions",
             ["/quit"] = "/exit",
             ["/q"] = "/exit",

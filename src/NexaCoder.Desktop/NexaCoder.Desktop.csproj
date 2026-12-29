@@ -112,11 +112,13 @@
     <Compile Include="ViewModels\MainViewModel.Mcp.cs" />
     <Compile Include="ViewModels\MainViewModel.Pictures.cs" />
     <Compile Include="ViewModels\MainViewModel.Permissions.cs" />
+    <Compile Include="ViewModels\MainViewModel.Subagents.cs" />
     <Compile Include="ViewModels\McpItems.cs" />
     <Compile Include="ViewModels\PermissionsItem.cs" />
     <Compile Include="Services\Thumbnail.cs" />
     <Compile Include="ViewModels\ObservableObject.cs" />
     <Compile Include="ViewModels\PickerViewModel.cs" />
+    <Compile Include="ViewModels\SubagentItems.cs" />
     <Compile Include="ViewModels\UiObserver.cs" />
   </ItemGroup>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
