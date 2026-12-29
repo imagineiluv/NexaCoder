@@ -221,6 +221,12 @@ namespace NexaCoder.Core.Agent
         /// </summary>
         public Func<string, string, IReadOnlyCollection<string>, CancellationToken, Task<AnswerProblem?>>? CheckAnswer { get; set; }
 
+        /// <summary>
+        /// Looks at the last answer of a request (the request, the answer): what it returns is told to the user below the answer, and to
+        /// the model with the next request (see AnswerNames). Null: nothing.
+        /// </summary>
+        public Func<string, string, CancellationToken, Task<string?>>? LookAtAnswer { get; set; }
+
         /// <summary>The steps for common kinds of requests (agent.recipes). Null: none.</summary>
         public Recipes? Recipes { get; set; }
 
@@ -306,6 +312,25 @@ namespace NexaCoder.Core.Agent
                     var nothing = scope.DescribeRefused(_context);
                     observer.OnNotice(nothing);
                     result = result with { FinalText = (result.FinalText + "\n\n" + nothing).Trim(), Reason = AgentStopReason.CheckFailed };
+                }
+
+                if (result.Reason == AgentStopReason.Completed && LookAtAnswer is not null && !_context.Backups.Changes.Any(c => c.Turn == _context.Backups.CurrentTurn) && !cancellationToken.IsCancellationRequested && await SeenInAnswerAsync() is { } seen)
+                {
+                    Stats.Count(AgentStats.AnswerNames);
+                    observer.OnNotice(seen);
+                    AddNoteForNextTurn("About your last answer. " + seen);
+                }
+
+                async Task<string?> SeenInAnswerAsync()
+                {
+                    try
+                    {
+                        return await LookAtAnswer!(input, result.FinalText, cancellationToken);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        return null; // the answer is there
+                    }
                 }
 
                 bool changedCode = _context.Backups.Changes.Any(c => c.Turn == Session.Turns && VerificationState.IsBuildInput(c.Target));

@@ -79,6 +79,10 @@ namespace NexaCoder.Core.Tools.Routing
             @"동시성|동시에|[스쓰]레드|교착|데드\s*락|경쟁\s*(?:상태|조건)|경합|레이스|성능|느려|느린|느리|병목|지연|멈추|멈춤|멈춘|잠금|(?<![가-힣])락(?=\s|을|이|\b)|비동기|" +
             @"\b(?:concurren\w*|threads?|threading|thread-safe\w*|dead-?locks?|locks?|locking|race\s+conditions?|races?|performance|slow\w*|bottlenecks?|hangs?|hanging|freez\w+|block(?:s|ed|ing)|async\w*|latency)\b", Options);
 
+        // "동시성 문제가 될 수 있는 곳을 찾아 줘", "where may this deadlock": to look for something bad.
+        static readonly Regex Faults = new(@"문제|위험|취약|버그|결함|누수|리스크|\b(?:problems?|issues?|risks?|risky|bugs?|leaks?|vulnerab\w*|unsafe)\b", Options);
+        static readonly Regex Looks = new(@"찾아|찾을|알려|어디|있는지|있(?:나|니|을까)|확인|점검|체크|\b(?:find|where|list|show|tell|point\s+out|look\s+for|check|any)\b", Options);
+
         /// <summary>Whether a question is about a program as a whole: its structure, where it starts. Use it only for one that names no code.</summary>
         public static bool AsksAboutWhole(string request) => Whole.IsMatch(request);
 
@@ -97,7 +101,7 @@ namespace NexaCoder.Core.Tools.Routing
             if (TellsToChange(request)) return false;
             if (Explains.IsMatch(request)) return true;
             var route = Classify(request);
-            return route.Kind == Ask && Works.IsMatch(request);
+            return (route.Kind == Ask && Works.IsMatch(request)) || (route.Kind is Ask or Change && !Builds.IsMatch(request) && Looks.IsMatch(request) && (Faults.IsMatch(request) || Threads.IsMatch(request)));
         }
 
         /// <summary>Whether a request names a SQLite file, or says that it is about a database file.</summary>

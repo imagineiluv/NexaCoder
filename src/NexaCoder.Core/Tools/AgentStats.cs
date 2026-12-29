@@ -134,6 +134,9 @@ namespace NexaCoder.Core.Tools
 
         /// <summary>The answer told about classes whose code the model had not seen, and went back to it.</summary>
         public const string AnswerUnread = "answer.unread";
+
+        /// <summary>The answer named something that is nowhere in the code, or a method nothing calls, and the user was told.</summary>
+        public const string AnswerNames = "answer.names";
         public const string CheckFixRounds = "check.fixRounds";
 
         /// <summary>The request named code that was found and pointed out to the model.</summary>

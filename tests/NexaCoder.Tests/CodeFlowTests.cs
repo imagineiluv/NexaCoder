@@ -465,6 +465,15 @@ class Panel
         [InlineData("OrderService에 로그 추가해 줘", false)]
         [InlineData("Fix the bug in OrderService", false)]
         [InlineData("OrderService 파일을 찾아 줘", false)]
+        [InlineData("OrderService에서 동시성이나 성능 문제가 될 수 있는 곳을 찾아 줘", true)]
+        [InlineData("OrderService에 버그가 있는지 확인해 줘", true)]
+        [InlineData("Find risky places in OrderService", true)]
+        [InlineData("Where can OrderService hang?", true)]
+        [InlineData("느린 곳을 찾아서 고쳐 줘", false)]
+        [InlineData("버그를 찾아서 고쳐 주세요", false)]
+        [InlineData("OrderService 성능을 개선해 줘", false)]
+        [InlineData("빌드하고 문제가 있으면 알려 줘", false)]
+        [InlineData("테스트를 실행하고 문제가 있는지 확인해 줘", false)]
         public void Requests_to_explain_are_told_from_the_others(string request, bool explain) => Assert.Equal(explain, RuleClassifier.AsksToExplain(request));
 
         [Fact]
