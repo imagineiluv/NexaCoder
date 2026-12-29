@@ -2178,7 +2178,7 @@ namespace NexaCoder.Core.Agent
 
         async Task<string?> ReadMentionsAsync(string input, List<ChatImage> images, IAgentObserver observer, CancellationToken cancellationToken)
         {
-            var mentions = Mentions.Find(input);
+            var mentions = Mentions.ForRequest(input);
             var read = mentions.Count > 0 ? _tools.Find("read") : null;
             if (read is null) return null;
 

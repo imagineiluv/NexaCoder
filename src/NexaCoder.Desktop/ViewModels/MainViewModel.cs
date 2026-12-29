@@ -16,6 +16,7 @@ using NexaCoder.Core.Config;
 using NexaCoder.Core.Files;
 using NexaCoder.Core.Llm;
 using NexaCoder.Core.Mcp;
+using NexaCoder.Core.Text;
 using NexaCoder.Core.Tools;
 using NexaCoder.Desktop.Commands;
 using NexaCoder.Desktop.Controls;
@@ -117,7 +118,7 @@ namespace NexaCoder.Desktop.ViewModels
             SettingsCommand = new RelayCommand(OpenSettingsFile);
             PermissionsCommand = new RelayCommand(() => RunPermissions(""));
             ModelCommand = new RelayCommand(() => RunSafely(ShowModelsAsync), () => HasFolder);
-            AttachCommand = new RelayCommand(PickAndAttach, () => HasFolder);
+            AttachCommand = new RelayCommand(PickAndAttach);
             ReloadCommand = new RelayCommand(() => RunSafely(ReloadAsync), () => HasFolder && !IsBusy);
             TryPicturesCommand = new RelayCommand(TryPicturesAgain, () => HasFolder);
             EditQueueCommand = new RelayCommand(RestoreQueue, () => _queued.Count > 0);
@@ -193,7 +194,7 @@ namespace NexaCoder.Desktop.ViewModels
         public string WindowTitle => _root is null ? "NexaCoder" : $"{FolderName} - NexaCoder";
 
         public string PromptPlaceholder => _root is null
-            ? "Open a project folder first: ctrl+o"
+            ? "Open a project folder (ctrl+o), or attach files to ask about (ctrl+u)"
             : IsPlan ? "Ask about the code or plan a change...  (the plan agent does not edit files)" : "Ask anything...  \"Add null checks to OrderService\"";
 
         public bool IsBusy
@@ -625,35 +626,58 @@ namespace NexaCoder.Desktop.ViewModels
 
         /// <summary>
         /// What was dropped on the window: a folder is opened as the project, files go into the request with @. With no project
-        /// open yet there is no request to put a file in: then its folder is opened.
+        /// open yet, a solution or a project file opens its folder too.
         /// </summary>
         public async Task DropAsync(IReadOnlyList<string> paths)
         {
-            if (paths.Count == 1 && (Directory.Exists(paths[0]) || (!HasFolder && File.Exists(paths[0]))))
-            {
-                await OpenFolderAsync(Directory.Exists(paths[0]) ? paths[0] : Path.GetDirectoryName(paths[0])!);
-                return;
-            }
-
-            Attach(paths);
+            if (OpensFolder(paths)) await OpenFolderAsync(Directory.Exists(paths[0]) ? paths[0] : Path.GetDirectoryName(paths[0])!);
+            else await AttachFilesAsync(paths);
         }
+
+        static readonly string[] ProjectFiles = { ".sln", ".slnx", ".csproj", ".vbproj", ".fsproj" };
+
+        /// <summary>Whether dropping these opens a project rather than attaching files.</summary>
+        public bool OpensFolder(IReadOnlyList<string> paths) => paths.Count == 1 &&
+            (Directory.Exists(paths[0]) || (!HasFolder && File.Exists(paths[0]) && ProjectFiles.Contains(Path.GetExtension(paths[0]), StringComparer.OrdinalIgnoreCase)));
 
         public void PickAndAttach()
         {
-            if (_app is null) Attach(Array.Empty<string>());
-            else if (PickFiles?.Invoke() is { Count: > 0 } paths) Attach(paths);
+            if (HasFolder && !Ready()) return;
+            if (PickFiles?.Invoke() is { Count: > 0 } paths) RunSafely(() => AttachFilesAsync(paths));
+        }
+
+        /// <summary>
+        /// The folder for questions about files alone, with no project open. The settings and sessions of a folder that is open are kept
+        /// in it: nothing of that has to land next to the user's documents.
+        /// </summary>
+        string FilesFolder => Path.Combine(Path.GetDirectoryName(Path.GetFullPath(_settingsPath))!, "file-requests");
+
+        bool IsFilesFolder(string root) => PathUtil.Comparer.Equals(root, PathUtil.Normalize(FilesFolder));
+
+        /// <summary>Opens the folder for files when no project is open; what is written in the prompt stays.</summary>
+        async Task OpenFilesFolderAsync()
+        {
+            if (HasFolder || IsBusy) return;
+            Directory.CreateDirectory(FilesFolder);
+            var (draft, caret) = (_prompt, _caret);
+            await OpenFolderAsync(FilesFolder);
+            Prompt = draft;
+            _caret = caret;
+        }
+
+        /// <summary>Attaches files to the request, also before a project is open.</summary>
+        public async Task AttachFilesAsync(IReadOnlyList<string> paths)
+        {
+            if (paths.Any(p => File.Exists(p) || Directory.Exists(p))) await OpenFilesFolderAsync();
+            Attach(paths);
         }
 
         /// <summary>A picture pasted from the clipboard: saved in .nexacoder/pasted, then attached like any other file.</summary>
-        public void AttachPicture(byte[] png)
+        public async Task AttachPictureAsync(byte[] png)
         {
-            if (_app is null)
-            {
-                Attach(Array.Empty<string>());
-                return;
-            }
-
-            if (SavePicture(_app, png, DateTime.Now.ToString("yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture)) is { } path) Attach(new[] { path });
+            await OpenFilesFolderAsync();
+            if (!Ready()) return;
+            if (SavePicture(_app!, png, DateTime.Now.ToString("yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture)) is { } path) Attach(new[] { path });
         }
 
         string? SavePicture(AppHost app, byte[] png, string name)
@@ -680,20 +704,20 @@ namespace NexaCoder.Desktop.ViewModels
         /// </summary>
         public void Attach(IReadOnlyList<string> paths)
         {
-            if (_app is null)
-            {
-                Feed.AddNotice("Open a project folder first (ctrl+o); then files can be attached.", NoticeLevel.Warning);
-                return;
-            }
-
-            var context = _app.Context;
+            if (!Ready()) return;
+            var context = _app!.Context;
             var added = new List<string>();
             var named = Mentions.Find(_prompt);
             int room = Mentions.MaxPerRequest - named.Count;
             int left = 0;
             foreach (var path in paths)
             {
-                if (!File.Exists(path) && !Directory.Exists(path)) continue;
+                if (!File.Exists(path) && !Directory.Exists(path))
+                {
+                    Feed.AddNotice($"{path} was not found, so it is not attached.", NoticeLevel.Warning);
+                    continue;
+                }
+
                 var full = PathUtil.Normalize(path);
                 if (Converted.Contains(Path.GetExtension(full), StringComparer.OrdinalIgnoreCase) && File.Exists(full))
                 {
@@ -703,7 +727,7 @@ namespace NexaCoder.Desktop.ViewModels
                         continue;
                     }
 
-                    if (SavePicture(_app, png, Path.GetFileNameWithoutExtension(full)) is not { } saved) continue;
+                    if (SavePicture(_app!, png, Path.GetFileNameWithoutExtension(full)) is not { } saved) continue;
                     full = saved;
                 }
 
@@ -759,8 +783,12 @@ namespace NexaCoder.Desktop.ViewModels
             _root = root;
             Feed.Root = root;
             _branch = GitInfo.Branch(root);
-            _settings.Remember(root);
-            _settings.Save(_settingsPath);
+            if (!IsFilesFolder(root))
+            {
+                _settings.Remember(root);
+                _settings.Save(_settingsPath);
+            }
+
             RefreshRecentFolders();
 
             var sources = new List<string>();
@@ -1044,7 +1072,7 @@ namespace NexaCoder.Desktop.ViewModels
             }
 
             // Once per project and run: a project without AGENTS.md starts every session knowing nothing about it.
-            if (!next.Instructions.HasRepositoryFile && !string.Equals(_initSuggestedFor, root, StringComparison.OrdinalIgnoreCase))
+            if (!next.Instructions.HasRepositoryFile && !string.Equals(_initSuggestedFor, root, StringComparison.OrdinalIgnoreCase) && !IsFilesFolder(root))
             {
                 _initSuggestedFor = root;
                 Feed.AddNotice(
@@ -1122,7 +1150,7 @@ namespace NexaCoder.Desktop.ViewModels
         {
             var input = Prompt.Trim();
             if (input.Length == 0) return;
-            if (input.StartsWith('/'))
+            if (PromptInput.IsSlashCommand(input))
             {
                 SetPrompt("");
                 Remember(input);
@@ -1130,6 +1158,8 @@ namespace NexaCoder.Desktop.ViewModels
                 return;
             }
 
+            // "C:\Work\orders.xlsx 요약해 줘" needs no project.
+            if (!HasFolder && Mentions.ForRequest(input).Any(m => Path.IsPathRooted(m.Text))) await OpenFilesFolderAsync();
             if (!Ready()) return;
             if (IsBusy && !_requestRunning)
             {
@@ -1547,8 +1577,8 @@ namespace NexaCoder.Desktop.ViewModels
                     AddDir(argument);
                     break;
                 case "/attach":
-                    if (argument.Length > 0 && _app is not null) Attach(new[] { _app.Context.ResolvePath(argument) });
-                    else PickAndAttach();
+                    if (argument.Length == 0) PickAndAttach();
+                    else await AttachFilesAsync(new[] { _app is null ? argument.Trim('"') : _app.Context.ResolvePath(argument) });
                     break;
                 case "/settings":
                     OpenSettingsFile();
