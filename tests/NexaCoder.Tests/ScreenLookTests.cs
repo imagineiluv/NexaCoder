@@ -197,6 +197,7 @@ namespace NexaCoder.Tests
             {
                 var pressed = await act.Run(context, new { window = title, steps = "press " + vent.Groups[1].Value });
                 Assert.False(pressed.IsError, pressed.Output);
+                Assert.True(heard.Count == 1, pressed.Output);
                 Assert.InRange(heard.Single().X, 285, 330); // the middle of the text
                 Assert.InRange(heard.Single().Y, 105, 122);
                 Assert.Contains("VENTING", pressed.Output);
@@ -208,6 +209,7 @@ namespace NexaCoder.Tests
             heard.Clear();
             var place = await act.Run(context, new { window = number, steps = "press 50%, 60%" });
             Assert.False(place.IsError, place.Output);
+            Assert.True(heard.Count == 1, place.Output);
             Assert.InRange(heard.Single().X, 200, 260);
         }
     }

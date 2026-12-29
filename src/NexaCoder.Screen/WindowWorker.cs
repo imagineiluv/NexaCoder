@@ -294,18 +294,34 @@ namespace NexaCoder.Screen
 
         /// <summary>
         /// WinForms takes a press for a click only when nothing covers the place. A covered window is put on top meanwhile and then back
-        /// again; the keyboard stays with the window that has it.
+        /// again; the keyboard stays with the window that has it. Beside other windows that open, Windows at times says that it put the
+        /// window on top and leaves it where it is, so this looks whether it is there.
         /// </summary>
         static void OnTop(IntPtr handle, Point point, Action press)
         {
             const uint quiet = 0x0001 | 0x0002 | 0x0010; // SWP_NOSIZE, SWP_NOMOVE, SWP_NOACTIVATE
             bool always = (GetWindowLong(handle, -20) & 8) != 0; // WS_EX_TOPMOST
             var above = GetWindow(handle, 3); // GW_HWNDPREV; also where nothing covers the place: the next moment another window may open there
-            SetWindowPos(handle, new IntPtr(-1), 0, 0, 0, 0, quiet); // HWND_TOPMOST
             try
             {
+                bool there = false;
+                for (int i = 0; i < 6 && !there; i++)
+                {
+                    if (i > 0)
+                    {
+                        Thread.Sleep(20 * i);
+                        SetWindowPos(handle, new IntPtr(-2), 0, 0, 0, 0, quiet); // asked once more it does nothing; taken back before, it does
+                    }
+
+                    SetWindowPos(handle, new IntPtr(-1), 0, 0, 0, 0, quiet); // HWND_TOPMOST
+                    there = GetAncestor(WindowFromPoint(point), 2) == handle; // GA_ROOT
+                }
+
+                if (!there && ClassOf(handle).StartsWith("WindowsForms", StringComparison.Ordinal))
+                    throw new ScreenException("Another window covers that place, and Windows did not let this one be put on top. Ask the user to bring it to the front.");
                 Thread.Sleep(50);
                 press();
+                SendMessageTimeout(handle, 0, IntPtr.Zero, IntPtr.Zero, 2, 1000, out _); // WM_NULL: a busy program has not taken the press yet
                 Thread.Sleep(150);
             }
             finally
