@@ -76,6 +76,26 @@ namespace NexaCoder.Tests
         const string Refunds = "using Shop.Data;\n\nnamespace Shop\n{\n    class Refunds\n    {\n        readonly Invoices _invoices = new();\n\n        void Cancel(Customer customer)\n        {\n            // here\n        }\n    }\n}\n";
         const string Here = " What can be called here with a Customer: _invoices.Unpaid(string customerId) -> List<Invoice>.";
 
+        [Theory] // the date by which an order has to be paid is in its invoice
+        [InlineData("order.DueDate", " DueDate is a property of Invoice (Data.cs), not of Order. An Order has InvoiceId: get the Invoice with it.")]
+        [InlineData("order.Reason", " Reason is a property of Return (Data.cs), not of Order. A Return has OrderId: look for the Return of the Order with it.")]
+        [InlineData("order.Color", " Color is a property of Box (Data.cs), not of Order.")]
+        [InlineData("order.Name", "")] // too many have it
+        [InlineData("order.Weight", "")]
+        [InlineData("order.Secret", "")]
+        public async Task A_property_of_another_type_comes_with_the_way_to_it(string code, string hint)
+        {
+            using var repo = new TempRepo();
+            repo.Write("Shop.csproj", string.Format(Project, ""));
+            repo.Write("Data.cs", "class Order { public string Id { get; } = \"\"; public string? InvoiceId { get; set; } }\nclass Invoice { public System.DateTime DueDate { get; set; } string Secret { get; } = \"\"; }\n" +
+                "class Return { public string OrderId { get; } = \"\"; public string Reason { get; } = \"\"; }\nclass Box { public int Color { get; } }\n" +
+                "class A { public string Name { get; } = \"\"; }\nclass B { public string Name { get; } = \"\"; }\nclass C { public string Name { get; } = \"\"; }\nclass D { public string Name { get; } = \"\"; }\n");
+            var result = await new WriteTool(new SemanticEditCheck(new SemanticWorkspace())).Run(repo.Context(), new { path = "Bills.cs", content = "class Bills\n{\n    object Of(Order order) => " + code + ";\n}\n" });
+
+            Assert.Contains("Order (Data.cs) has: string Id; string? InvoiceId." + hint, result.Output);
+            if (hint.Length == 0) Assert.DoesNotContain("is a property of", result.Output);
+        }
+
         [Theory]
         [InlineData("_ = customer.Orders;", "Customer (Data.cs) has: string Id." + Here + " Orders of a Customer come from Orders.Of(string customerId) -> IEnumerable<Order>, which this code does not have yet.")]
         [InlineData("_ = customer.Payments;", "Customer (Data.cs) has: string Id." + Here)]

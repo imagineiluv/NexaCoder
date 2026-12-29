@@ -45,8 +45,35 @@ namespace NexaCoder.Tools.CSharp
                 .Where(t => !holders.Contains(t) && !SymbolEqualityComparer.Default.Equals(t, owner) && !SymbolEqualityComparer.Default.Equals(t, model.GetEnclosingSymbol(position, token)?.ContainingType))
                 .SelectMany(t => Takers(t, owner, model, position).Where(m => IsNamed(Element(m.ReturnType), name)).Select(m => Text(t.Name, m))).ToList();
             if (elsewhere.Count > 0) text = (text is null ? "" : text + " ") + $"{name} of a {owner.Name} come from {Join(elsewhere)}, which this code does not have yet.";
+            if (HaveIt(model, position, owner, name, token) is { } have) text = (text is null ? "" : text + " ") + have;
             return text;
         }
+
+        /// <summary>
+        /// The types that do have the property, and how to get from one to the other: "DueDate is a property of Invoice. An Order has InvoiceId." An 8B model wrote order.DueDate, was
+        /// told what an Order has, and set out to add a DueDate to it, which nothing would ever have set.
+        /// </summary>
+        static string? HaveIt(SemanticModel model, int position, INamedTypeSymbol owner, string name, CancellationToken token)
+        {
+            var types = Types(model.Compilation, token).Take(MaxTypes).Where(t => t.TypeKind is TypeKind.Class or TypeKind.Struct or TypeKind.Interface && !t.IsStatic && !SymbolEqualityComparer.Default.Equals(t, owner))
+                .Where(t => t.GetMembers(name).Any(m => !m.IsStatic && m is IPropertySymbol or IFieldSymbol && model.IsAccessible(position, m))).Take(MaxTypes).ToList();
+            // A name that many have, such as Name, says nothing.
+            if (types.Count is 0 or > 3) return null;
+            var text = $"{name} is a property of {string.Join(", ", types.Select(t => $"{t.Name} ({System.IO.Path.GetFileName(t.DeclaringSyntaxReferences[0].SyntaxTree.FilePath)})"))}, not of {owner.Name}.";
+            foreach (var type in types)
+            {
+                if (Link(owner, type) is { } there) return $"{text} {A(owner)} has {there}: get the {type.Name} with it.";
+                if (Link(type, owner) is { } back) return $"{text} {A(type)} has {back}: look for the {type.Name} of the {owner.Name} with it.";
+            }
+
+            return text;
+        }
+
+        /// <summary>The property of one type that leads to another: order.Invoice or order.InvoiceId.</summary>
+        static string? Link(INamedTypeSymbol from, INamedTypeSymbol to) => from.GetMembers().OfType<IPropertySymbol>()
+            .FirstOrDefault(p => !p.IsStatic && p.DeclaredAccessibility == Accessibility.Public && (SymbolEqualityComparer.Default.Equals(p.Type, to) || p.Name.Equals(to.Name + "Id", StringComparison.OrdinalIgnoreCase)))?.Name;
+
+        static string A(INamedTypeSymbol type) => (IsVowel(type.Name) ? "An " : "A ") + type.Name;
 
         /// <summary>
         /// Another object in reach that has the member: "line.Customer" in a loop over the lines of an order, where order.Customer is meant. An 8B model was told what a

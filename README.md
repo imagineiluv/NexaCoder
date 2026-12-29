@@ -1046,6 +1046,7 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `review.limits` | 경계값을 확인하는 테스트를 추가하라는 요청인데, 코드가 비교하는 값 중 새 테스트에 없는 것을 짚어 줌 |
 | `review.noIgnoreCase` | "대소문자 무시"라는 요청인데 새 코드의 `Contains`나 `Equals`가 대소문자를 구분한다고 짚어 줌 |
 | `review.noLook` | "MainWindow에 빨간 글씨로"처럼 보이는 모양을 정한 요청인데 창 파일도 글꼴도 색도 바뀌지 않았다고 짚어 줌 |
+| `review.early` | 단계의 절반을 쓰거나 같은 호출을 되풀이할 때, 요청에 있는데 아직 없는 것을 작은 모델에 미리 알려 줌. 그래도 막히면 처음부터 다시 시작 |
 | `review.layout` | 창과 함께 커져야 할 것을 `Top \| Left`로 붙이거나, 간격을 `Padding`으로, 같은 크기를 `MinWidth`로 넣은 것을 짚어 줌 |
 | `review.noControl` | 새 창에 넣으라고 요청에 적힌 컨트롤(`Label`, `NumericUpDown` 등)이 그 창에 하나도 없다고 짚어 줌 |
 | `review.noName` | "줄 배경을 LightYellow로"처럼 요청에 적힌 코드 이름이 어느 파일에도 없다고 짚어 줌(글로만 쓰고 고치지 않은 코드) |

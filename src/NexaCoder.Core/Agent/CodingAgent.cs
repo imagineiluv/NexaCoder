@@ -550,6 +550,16 @@ namespace NexaCoder.Core.Agent
             var values = next is not null && _childSteps is null && HideValue is { } hide && ExpectedValue.Fits(ChangeRequest(input) ?? input, Config) ? new ExpectedValue(_llm, Session, _context, hide) : null;
             int askedAgain = 0;
             var fresh = _freshStarts > 0 && _childSteps is null && pipeline is null && toldToChange && Session.Mode == AgentMode.Build ? new FreshStart(Stats, maxSteps) : null;
+
+            // An 8B model that still works after half of its steps rarely gets to the review: it runs out of steps before, or begins again. So what the review
+            // sees without a model is said now, once: which name of the request no file has, which control is not in the window.
+            bool lookedOver = !Config.Agent.SelfReview || _childSteps is not null || pipeline is not null || !toldToChange || Session.Mode != AgentMode.Build || ModelProfile.For(Config) != ModelProfile.Small;
+            async Task<string?> MissingSoFarAsync(int step, bool blocked)
+            {
+                if (lookedOver || step >= maxSteps || !blocked && step * 2 < maxSteps || !Changed()) return null;
+                lookedOver = true;
+                return await FoundNowAsync(input, cancellationToken);
+            }
             bool byItself = false; // a command or another tool ran whose changes cannot be taken back
             var vote = _childSteps is null ? EditVote.For(ChangeRequest(input), Config, _tools, _context) : null;
             async Task<bool> JudgedAsync() => values is not null && next!.NewFailure() is { } own && await values.JudgeAsync(ChangeRequest(input) ?? input, own, cancellationToken);
@@ -1256,6 +1266,16 @@ namespace NexaCoder.Core.Agent
                     blockedRepeats = 0;
                     stuck = new StuckDetector();
                     Append(ChatMessage.User("[note] " + TakeOverNote, MessageKind.Note));
+                }
+                else if (!byItself && await MissingSoFarAsync(step, blockedRepeats >= 3) is { } missing)
+                {
+                    Stats.Count(AgentStats.ReviewEarly);
+                    blockedRepeats = 0;
+                    stuck = new StuckDetector();
+                    if (fresh is not null) fresh = new FreshStart(Stats, maxSteps);
+                    observer.OnNotice("The request is not done yet, and many steps are used: the model is told what its changes lack so far.");
+                    Append(ChatMessage.User("[note] NexaCoder looked at your changes so far. This is not done yet:\n" + missing +
+                                            "\nDo not read everything again. Make the change for the first point now with edit or replace_symbol, then build and test.", MessageKind.Note));
                 }
                 else if (fresh?.IsDue(step, blockedRepeats >= 3) == true && !byItself && _escalated is null &&
                          (!Changed() || _context.Verification.Verified(_context.Backups) is null || _context.Verification.TestsOpen(_context.Backups)) && Undo.ConflictsSince(Session.Turns).Count == 0)

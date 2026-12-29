@@ -376,6 +376,9 @@ namespace NexaCoder.Core.Tools
         public const string SubagentReportChars = "subagent.reportChars";
         public const string ReviewAsked = "review.asked";
 
+        /// <summary>After half of the steps, or in a circle, a small model was told what its changes lack so far.</summary>
+        public const string ReviewEarly = "review.early";
+
         /// <summary>A NumericUpDown, ProgressBar or TrackBar gets a value that is outside of its range: that throws.</summary>
         public const string ReviewNumberRange = "review.numberRange";
 
