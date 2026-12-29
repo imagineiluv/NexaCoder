@@ -150,6 +150,20 @@ namespace Bakery
                 " <- Port.Poll (src/Devices/Port.cs:9, raises Changed, connected in Hub.Open (Hub.cs:10))", note);
         }
 
+        /// <summary>A handler that connects another one: the inner event is the reason, not the one that only connected it.</summary>
+        [Fact]
+        public async Task Back_through_a_handler_inside_of_another_one()
+        {
+            using var repo = new TempRepo();
+            repo.Write("Door.cs", "using System;\nclass Door\n{\n    public event EventHandler Moved;\n    public void Poll()\n    {\n        Moved?.Invoke(this, EventArgs.Empty);\n    }\n}\n");
+            repo.Write("House.cs", "using System;\nusing System.Collections.Generic;\nclass House\n{\n    public event EventHandler Added;\n    public void Add(Door door)\n    {\n        Added?.Invoke(door, EventArgs.Empty);\n    }\n}\n");
+            repo.Write("Hub.cs", "using System;\nclass Hub\n{\n    readonly House _house = new House();\n    public event EventHandler DoorMoved;\n    public void Connect()\n    {\n        _house.Added += (s, e) =>\n        {\n            if (s is Door door)\n            {\n" +
+                "                door.Moved += (ss, ee) => { DoorMoved?.Invoke(this, ee); };\n            }\n        };\n    }\n}\n");
+            repo.Write("Alarm.cs", "class Alarm\n{\n    readonly Hub _hub = new Hub();\n    public void Start() { _hub.DoorMoved += (s, e) => { OnMoved(); }; }\n    void OnMoved() { Ring(); }\n    public void Ring()\n    {\n        System.Console.Beep();\n    }\n}\n");
+            Assert.Contains("which is reached from Hub.Connect (Hub.cs:12, raises DoorMoved, connected in Alarm.Start (Alarm.cs:4)) <- Door.Poll (Door.cs:7, raises Moved, connected in Hub.Connect (Hub.cs:12))\n",
+                await NoteAsync(repo.Context(), "Alarm.Ring이 어떻게 불리는지 설명해 줘"));
+        }
+
         [Fact]
         public async Task Files_of_no_project_are_not_followed_and_say_so()
         {

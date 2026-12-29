@@ -570,7 +570,8 @@ namespace NexaCoder.Tools.CSharp
                 var calls = (inline.Body is BlockSyntax block ? block.Statements.OfType<ExpressionStatementSyntax>().Select(s => s.Expression) : new[] { inline.Body as ExpressionSyntax }).OfType<InvocationExpressionSyntax>().ToList();
                 if (calls.Count > 3) return; // more of a method of its own
                 var (name, owner) = left is MemberAccessExpressionSyntax m ? (m.Name.Identifier.ValueText, m.Expression is ThisExpressionSyntax ? _type : TypeOf(m.Expression)) : (left.ToString(), _type);
-                foreach (var raise in inline.DescendantNodes().OfType<InvocationExpressionSyntax>()) if (RaisedBy(raise) is { } raised) _found._relays.Add((raised, name, owner, Line(raise)));
+                // Not what a handler inside of this one raises: that comes from the other event.
+                foreach (var raise in inline.DescendantNodes(n => n is not AssignmentExpressionSyntax { Right: AnonymousFunctionExpressionSyntax } set || !set.IsKind(SyntaxKind.AddAssignmentExpression)).OfType<InvocationExpressionSyntax>()) if (RaisedBy(raise) is { } raised) _found._relays.Add((raised, name, owner, Line(raise)));
                 foreach (var call in calls)
                 {
                     if (call.Expression is IdentifierNameSyntax own && !_functions.Contains(own.Identifier.ValueText)) _found._handlers.Add(new Handler(_type, true, own.Identifier.ValueText, name, owner, null, Line(call)));

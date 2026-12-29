@@ -552,6 +552,27 @@ class Panel
             Assert.StartsWith("The answer tells about classes that were not read; giving their code to the model", problem.Notice);
         }
 
+        /// <summary>The line an answer named was left out, and the model wrote that the code does not show it.</summary>
+        [Fact]
+        public async Task The_lines_that_an_answer_names_go_back_with_it()
+        {
+            using var repo = new TempRepo();
+            var body = string.Concat(Enumerable.Range(0, 200).Select(i => i == 150 ? "            Door.Open();\n" : $"            Step({i}, \"the temperature of the zone\");\n"));
+            repo.Write("src/Oven.cs", "class Oven\n{\n    public void Heat()\n    {\n" + body + "    }\n    void Step(int n, string s) { }\n}\n");
+            var config = new NexaConfig();
+            config.Llm.ContextWindow = 8192;
+            var context = repo.Context(config: config);
+            var index = new SymbolIndex();
+            async Task<string> Note(string answer) => (await new UnreadCode(context, index, new CodeFlow(context, index)).CheckAsync("Oven을 분석해 줘", answer, Array.Empty<string>(), CancellationToken.None))!.Note;
+
+            var note = await Note("Oven.Heat(src/Oven.cs:155)가 문을 엽니다. Oven.Heat는 온도도 올립니다.");
+            Assert.Matches(@"src/Oven\.cs \(lines 3-\d\d, 1[34]\d-1[67]\d of 3-205\)\n    3\|     public void Heat\(\)", note);
+            Assert.Contains("\n  ...\n", note);
+            Assert.Contains("  155|             Door.Open();\n", note);
+            Assert.InRange(NexaCoder.Core.Agent.TokenEstimator.Estimate(note), 600, 1300);
+            Assert.DoesNotContain("Door.Open", await Note("Oven.Heat가 온도를 올립니다. Oven.Heat는 문도 엽니다."));
+        }
+
         [Theory]
         [InlineData("LOT_READY가 바뀌면 호스트(MES)로 보고가 나갈 때까지 설명해 줘", "Host,MES")]
         [InlineData("OrderService에서 Mailer까지 어떻게 가는지 설명해 줘", "Mailer")]

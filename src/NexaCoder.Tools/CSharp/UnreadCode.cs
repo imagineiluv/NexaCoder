@@ -24,6 +24,9 @@ namespace NexaCoder.Tools.CSharp
         const int UsualCalls = 20;
         static readonly Regex Name = new(@"(?<![A-Za-z0-9_.@/\\])(?<n>[A-Z][A-Za-z0-9_]*)(?:\.(?<m>[A-Z][A-Za-z0-9_]*))?(?![A-Za-z0-9_])", RegexOptions.CultureInvariant);
 
+        // "Server.cs:1177", also with folders before it
+        static readonly Regex Place = new(@"(?<f>[\w.\-]+\.cs):(?<l>\d{1,6})", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
         readonly ToolContext _context;
         readonly SymbolIndex _index;
         readonly CodeFlow _flow;
@@ -100,7 +103,8 @@ namespace NexaCoder.Tools.CSharp
 
             // The code comes along: in a small context the model would lose what it was given before while it searches for it, and each
             // step of a slow one takes minutes.
-            var code = _flow.CodeOf(told.SelectMany(u => u.Named.Take(MaxMethods)).ToList(), Math.Max(500, Math.Min(4000, _context.Config.Llm.ContextWindow / 8)));
+            var said = Place.Matches(answer).Cast<Match>().ToLookup(m => m.Groups["f"].Value, m => int.Parse(m.Groups["l"].Value), StringComparer.OrdinalIgnoreCase);
+            var code = _flow.CodeOf(told.SelectMany(u => u.Named.Take(MaxMethods)).ToList(), Math.Max(500, Math.Min(4000, _context.Config.Llm.ContextWindow / 8)), f => said[Path.GetFileName(f)]);
             bool whole = code.Length > 0 && told.All(u => u.Named.Any(n => _flow.WasShown(n.File, n.Entry.Line)));
             var found = "NexaCoder checked your answer. It tells about these classes, but you have not read their code, only their names:\n" + shown;
             return new AnswerProblem(
@@ -112,7 +116,7 @@ namespace NexaCoder.Tools.CSharp
             {
                 Statistic = AgentStats.AnswerUnread,
                 NoteForMore = code.Length == 0 ? null : found + "\n\nThe code of the methods you name:\n" + code +
-                    "\n\nThe user has your answer. Do not write it again: write only what this code corrects in it or adds to it for the question, in at most 8 lines, in the language of the answer. When there is nothing, say so in one sentence. Do not write about this check.",
+                    "\n\nThe user has your answer. Do not write it again: write only what this code corrects in it or adds to it for the question, in at most 8 lines, in the language of the answer. When there is nothing, say so in one sentence. Do not write about this check, nor what this code does not show: it is only a part.",
             };
         }
     }

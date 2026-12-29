@@ -570,9 +570,11 @@ namespace NexaCoder.Tools.CSharp
         }
 
         /// <summary>
-        /// The code of some methods, each with its part of the room; of a longer one its beginning. What is given out counts as shown.
+        /// The code of some methods, each with its part of the room; of a longer one its beginning and the lines asked for. What is given
+        /// out counts as shown.
         /// </summary>
-        internal string CodeOf(IReadOnlyList<(string File, SymbolIndex.Entry Entry)> methods, int maxTokens)
+        /// <param name="asked">The lines of a file that something was said about.</param>
+        internal string CodeOf(IReadOnlyList<(string File, SymbolIndex.Entry Entry)> methods, int maxTokens, Func<string, IEnumerable<int>>? asked = null)
         {
             const int least = 60; // tokens: with less, the lines say nothing
             var sb = new StringBuilder();
@@ -582,22 +584,50 @@ namespace NexaCoder.Tools.CSharp
                 int room = maxTokens / (methods.Count - i);
                 if (room < least) break;
                 var lines = Lines(file);
-                int last = Math.Min(entry.EndLine, lines.Length), next = entry.Line;
-                var block = new StringBuilder();
-                int used = 0;
-                for (; next <= last; next++)
+                int last = Math.Min(entry.EndLine, lines.Length), used = 0;
+                var taken = new SortedSet<int>();
+                string Text(int line) => $"{line,5}| {Short(lines[line - 1])}\n";
+                bool Take(int line, int most)
                 {
-                    var line = $"{next,5}| {Short(lines[next - 1])}\n";
-                    int cost = TokenEstimator.Estimate(line);
-                    if (used + cost > room) break;
+                    if (taken.Contains(line)) return true;
+                    int cost = TokenEstimator.Estimate(Text(line));
+                    if (used + cost > most) return false;
                     used += cost;
-                    block.Append(line);
+                    return taken.Add(line);
+                }
+
+                bool FromTheTop(int most)
+                {
+                    for (int line = entry.Line; line <= last; line++) if (!Take(line, most)) return false;
+                    return true;
+                }
+
+                var wanted = asked?.Invoke(file).Where(l => l > entry.Line && l <= last).Distinct().OrderBy(l => l).ToList() ?? new List<int>();
+                if (wanted.Count == 0 || Enumerable.Range(entry.Line, last - entry.Line + 1).Sum(l => TokenEstimator.Estimate(Text(l))) <= room)
+                {
+                    FromTheTop(room);
+                }
+                else
+                {
+                    FromTheTop(room / 3);
+                    for (int away = 0; away <= last - entry.Line; away++)
+                    {
+                        if (!wanted.SelectMany(l => away == 0 ? new[] { l } : new[] { l - away, l + away }).Where(l => l >= entry.Line && l <= last).All(l => Take(l, room))) break;
+                    }
                 }
 
                 if (used == 0) continue;
-                sb.Append($"{_context.Display(file)} (lines {entry.Line}-{next - 1}{(next <= last ? $" of {entry.Line}-{last}" : "")})\n").Append(block);
+                var parts = new List<(int First, int Last)>();
+                foreach (int line in taken)
+                {
+                    if (parts.Count > 0 && parts[parts.Count - 1].Last == line - 1) parts[parts.Count - 1] = (parts[parts.Count - 1].First, line);
+                    else parts.Add((line, line));
+                }
+
+                sb.Append($"{_context.Display(file)} (lines {string.Join(", ", parts.Select(p => p.First == p.Last ? p.First.ToString() : $"{p.First}-{p.Last}"))}{(taken.Count <= last - entry.Line ? $" of {entry.Line}-{last}" : "")})\n")
+                    .Append(string.Join("  ...\n", parts.Select(p => string.Concat(Enumerable.Range(p.First, p.Last - p.First + 1).Select(Text)))));
                 maxTokens -= used;
-                _shown.Add((file, entry.Line, next - 1));
+                _shown.AddRange(parts.Select(p => (file, p.First, p.Last)));
             }
 
             return sb.ToString().TrimEnd();
