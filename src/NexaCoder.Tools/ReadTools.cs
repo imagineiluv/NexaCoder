@@ -18,6 +18,7 @@ using NexaCoder.Core.Tools;
 using NexaCoder.Tools.CSharp;
 using NexaCoder.Tools.Excel;
 using NexaCoder.Tools.Sqlite;
+using NexaCoder.Tools.Word;
 
 namespace NexaCoder.Tools
 {
@@ -38,7 +39,7 @@ namespace NexaCoder.Tools
 
         public string Description =>
             "Read a text file with line numbers, or list a directory. For large files use offset/limit, " +
-            "or symbol to read one C# type or member (\"Type.Member\"). An Excel workbook (.xlsx) or SQLite database (.db) is shown as tables.";
+            "or symbol to read one C# type or member (\"Type.Member\"). Word documents (.docx, .doc) are shown as text, Excel workbooks (.xlsx) and SQLite databases (.db) as tables.";
 
         public bool IsReadOnly => true;
 
@@ -77,6 +78,11 @@ namespace NexaCoder.Tools
             {
                 var where = args.GetString("sheet") is { Length: > 0 } sheet ? sheet : args.GetString("symbol");
                 return WorkbookText.Read(full, display, where, args.GetInt("offset"), args.GetInt("limit"), context.Limits, cancellationToken);
+            }
+
+            if (WordText.IsDocument(full))
+            {
+                return await Task.Run(() => WordText.Read(full, display, args.GetInt("offset"), args.GetInt("limit"), context.Limits, MaxChars(context), cancellationToken), cancellationToken);
             }
 
             if (ImageFile.IsImage(full)) return ToolResult.Error($"{display} is a picture, and this tool reads text. The user can attach it to a request with @{display}.");

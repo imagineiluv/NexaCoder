@@ -90,6 +90,9 @@
     <Compile Include="SemanticTools.cs" />
     <Compile Include="Sqlite\DatabaseText.cs" />
     <Compile Include="Sqlite\SqliteTools.cs" />
+    <Compile Include="Word\WordAutomation.cs" />
+    <Compile Include="Word\WordDocument.cs" />
+    <Compile Include="Word\WordText.cs" />
     <Compile Include="Web\HtmlText.cs" />
     <Compile Include="Web\BrowserSearch.cs" />
     <Compile Include="Web\WebAccess.cs" />

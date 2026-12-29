@@ -13,6 +13,7 @@ using NexaCoder.Tools.CSharp;
 using NexaCoder.Tools.Editing;
 using NexaCoder.Tools.Excel;
 using NexaCoder.Tools.Sqlite;
+using NexaCoder.Tools.Word;
 
 namespace NexaCoder.Tools
 {
@@ -45,6 +46,7 @@ namespace NexaCoder.Tools
             var display = context.Display(full);
             if (!PathUtil.IsSafePath(full)) return ToolResult.Error("Unsafe path: links/reparse points and unverifiable paths are blocked.");
             if (Workbook.IsWorkbook(full)) return ToolResult.Error(WorkbookText.CannotWrite(display));
+            if (WordText.IsDocument(full)) return ToolResult.Error(WordText.CannotWrite(display));
             if (SqliteFile.IsDatabase(full)) return ToolResult.Error(DatabaseText.CannotWrite(display));
             var oldText = FileWriter.Normalize(args.GetString("old_string") ?? "");
             var newText = FileWriter.Normalize(args.GetString("new_string") ?? throw new ToolArgException("Missing required parameter 'new_string'."));
@@ -146,6 +148,7 @@ namespace NexaCoder.Tools
             var display = context.Display(full);
             if (!PathUtil.IsSafePath(full)) return ToolResult.Error("Unsafe path: links/reparse points and unverifiable paths are blocked.");
             if (Workbook.IsWorkbook(full)) return ToolResult.Error(WorkbookText.CannotWrite(display));
+            if (WordText.IsDocument(full)) return ToolResult.Error(WordText.CannotWrite(display));
             if (SqliteFile.CanOpen(full) || (!File.Exists(full) && SqliteFile.HasName(full))) return ToolResult.Error(DatabaseText.CannotWrite(display));
             var content = FileWriter.Normalize(args.GetString("content") ?? throw new ToolArgException("Missing required parameter 'content'."));
             if (Directory.Exists(full)) return ToolResult.Error($"{display} is a directory.");
