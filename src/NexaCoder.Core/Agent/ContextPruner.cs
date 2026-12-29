@@ -62,6 +62,13 @@ namespace NexaCoder.Core.Agent
         public static int Budget(NexaConfig config, int fixedTokens) =>
             Math.Max(1024, config.Llm.ContextWindow - config.Llm.ReservedOutputTokens - fixedTokens);
 
+        /// <summary>Whether <see cref="Prune"/> would take something out of the conversation before the next request.</summary>
+        internal static bool IsFull(AgentSession session, NexaConfig config, int budget)
+        {
+            double scale = Scale(session);
+            return session.History.Sum(m => (int)(TokenEstimator.Estimate(m) * scale)) >= budget * Shares(config, budget).Threshold;
+        }
+
         /// <summary>Removes old tool output and shortens old assistant text when the history nears the budget.</summary>
         public static PruneResult Prune(AgentSession session, NexaConfig config, int fixedTokens, IAgentObserver observer, bool force = false)
         {

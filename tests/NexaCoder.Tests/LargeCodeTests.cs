@@ -478,6 +478,50 @@ namespace Bakery
             Assert.All(llm.Requests.Skip(last), r => Assert.Empty(r.Tools));
         }
 
+        /// <summary>A slow model read for twenty minutes; then a summary took the rest of the time, and there was no answer.</summary>
+        [Theory]
+        [InlineData(0)]
+        [InlineData(10)]
+        public async Task After_ten_minutes_the_answer_comes_before_a_summary(int minutes)
+        {
+            using var repo = new TempRepo();
+            for (int i = 0; i < 2; i++) repo.Write($"Part{i}.cs", $"class Part{i}\n{{\n" + string.Concat(Enumerable.Range(0, 230).Select(n => $"    public int Value{n}() => {n} + Other{i}.Value{n}();\n")) + "}\n");
+            var config = new NexaConfig();
+            config.Llm.ContextWindow = 8192;
+            config.Llm.MaxOutputTokens = 1024;
+            var context = repo.Context(config: config);
+            var llm = new ScriptedLlm().ThenCall("read", new { path = "Part0.cs" }).ThenCall("read", new { path = "Part1.cs" });
+            for (int i = 0; i < 4; i++) llm.ThenAnswer("Part0 calls Other0.");
+            var agent = new CodingAgent(llm, StandardTools.Create(), context, new SystemPromptBuilder(repo.Root, config, "")) { ReadingTime = TimeSpan.FromMinutes(minutes) };
+            var result = await agent.RunAsync("Oven의 흐름을 분석해 줘", NullAgentObserver.Instance, CancellationToken.None);
+            Assert.Equal(AgentStopReason.Completed, result.Reason);
+            Assert.Equal(minutes == 0 ? 1 : 0, context.Stats[AgentStats.AnswerReadEnough]);
+            Assert.Equal(minutes == 0, llm.Requests[2].Messages.Any(m => m.Content?.Contains("you cannot read more") == true));
+            Assert.Equal(minutes == 0 ? 3 : 4, llm.Requests.Count); // one of the four asks for a summary
+        }
+
+        [Theory]
+        [InlineData(0, 2)]
+        [InlineData(10, 4)]
+        public async Task After_ten_minutes_an_answer_stands_when_its_check_brings_nothing(int minutes, int requests)
+        {
+            using var repo = new TempRepo();
+            repo.Write("Oven.cs", "class Oven { public void Heat() { } }\n");
+            var config = new NexaConfig();
+            config.Llm.ContextWindow = 8192;
+            config.Llm.MaxOutputTokens = 1024;
+            var llm = new ScriptedLlm().ThenAnswer("Oven.Heat heats.");
+            for (int i = 0; i < 4; i++) llm.Then(new ChatResponse { Content = "", Reasoning = "Let me see.", FinishReason = "length" });
+            var agent = new CodingAgent(llm, StandardTools.Create(), repo.Context(config: config), new SystemPromptBuilder(repo.Root, config, ""))
+            {
+                ReadingTime = TimeSpan.FromMinutes(minutes),
+                CheckAnswer = (r, answer, changed, ct) => Task.FromResult<AnswerProblem?>(new AnswerProblem("Oven.Heat was not read.", "not read")),
+            };
+            var result = await agent.RunAsync("Oven의 흐름을 분석해 줘", NullAgentObserver.Instance, CancellationToken.None);
+            Assert.Equal((AgentStopReason.Completed, "Oven.Heat heats."), (result.Reason, result.FinalText));
+            Assert.Equal(requests, llm.Requests.Count);
+        }
+
         /// <summary>Of three files read at once only the last was still there when the model got to see them.</summary>
         [Theory]
         [InlineData(8192, 1)]

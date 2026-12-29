@@ -547,6 +547,9 @@ namespace NexaCoder.Core.Agent
             string? sentBack = null;
             int filesThen = 0;
 
+            // With a slow model and a small window each round takes minutes: from here on the shortest way to an answer.
+            bool TimeIsUp() => mayEndReading && _asked.Elapsed > ReadingTime && !Changed() && ContextPruner.IsTight(RoomForHistory());
+
             AgentRunResult Failed(string text, int at, bool refused = false)
             {
                 if (sentBack is null || filesThen != _context.Backups.Version) return new AgentRunResult(text, at, AgentStopReason.Error) { Refused = refused };
@@ -562,16 +565,16 @@ namespace NexaCoder.Core.Agent
                 if (cancellationToken.IsCancellationRequested) return new AgentRunResult("", step - 1, AgentStopReason.Cancelled);
                 observer.OnStepStart(step);
 
-                if (mayEndReading && !mustAnswer && !answerOnlyRecovery && toolAttempted && _lostReads > 0 && !Changed() && ContextPruner.IsTight(RoomForHistory()))
+                if (mayEndReading && !mustAnswer && !answerOnlyRecovery && toolAttempted && (_lostReads > 0 || ContextPruner.IsFull(Session, Config, RoomForHistory())) && !Changed() && ContextPruner.IsTight(RoomForHistory()))
                 {
-                    if (_lostReads >= MaxLostReads || _asked.Elapsed > ReadingTime)
+                    if (_lostReads >= MaxLostReads || TimeIsUp())
                     {
                         mustAnswer = noRoomSaid = true;
                         Stats.Count(AgentStats.AnswerReadEnough);
                         observer.OnNotice("The context window (llm.contextWindow) is too small to read on: what was read falls out again. Asking the model to answer with what it found.");
                         Append(ChatMessage.User("[note] " + ReadEnough + HowLong(Config.Llm.MaxOutputTokens), MessageKind.Note));
                     }
-                    else if (!lossSaid)
+                    else if (!lossSaid && _lostReads > 0)
                     {
                         lossSaid = true;
                         Append(ChatMessage.User("[note] " + KeepFindings, MessageKind.Note));
@@ -762,7 +765,8 @@ namespace NexaCoder.Core.Agent
 
                     if (cutOff) Stats.Count(repeats ? AgentStats.AnswerRepeated : AgentStats.AnswerCutOff);
                     bool noRoomToGoOn = fromNote && cutOff && !empty && !repeats && !HasRoomToGoOn(fixedTokens, reply);
-                    if ((empty || cutOff) && answerRetries < MaxAnswerRetries && step < maxSteps && !noRoomToGoOn)
+                    bool checkedLongEnough = empty && sentBack is not null && filesThen == _context.Backups.Version && TimeIsUp(); // its answer from before stands
+                    if ((empty || cutOff) && answerRetries < MaxAnswerRetries && step < maxSteps && !noRoomToGoOn && !checkedLongEnough)
                     {
                         // Ask again in the same turn. A blank reply is left out of the history: the model answers the request,
                         // not an empty turn of its own.
@@ -1550,7 +1554,10 @@ namespace NexaCoder.Core.Agent
         /// <summary>So often tool output may be lost in a tight window before a question is answered with what is there.</summary>
         const int MaxLostReads = 3;
 
-        /// <summary>After this time the first loss is enough: with a slow model a round of reading takes minutes.</summary>
+        /// <summary>
+        /// After this time a question in a tight window is answered before anything is lost or summed up, and an answer that was sent back for a
+        /// check stands when the model has nothing to say to it: with a slow model a round takes minutes.
+        /// </summary>
         internal TimeSpan ReadingTime { get; set; } = TimeSpan.FromMinutes(10);
 
         readonly System.Diagnostics.Stopwatch _asked = new();
