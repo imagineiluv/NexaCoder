@@ -339,6 +339,18 @@ namespace NexaCoder.Desktop
                 return;
             }
 
+            // The same with a list open ("/ㅡ체", "@주문"): it takes the choice, once the syllable is in the text.
+            if (e.Key == Key.ImeProcessed && e.ImeProcessedKey == Key.Enter && plain)
+            {
+                e.Handled = true;
+                Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    _vm.FinishSuggestions();
+                    if (_vm.Suggestions.Count == 0 || !_vm.AcceptSuggestion(run: true)) Submit();
+                }), DispatcherPriority.Background);
+                return;
+            }
+
             if (e.Key is Key.Enter or Key.Tab or Key.Up or Key.Down) _vm.FinishSuggestions();
             if (_vm.Suggestions.Count > 0 && (plain || e.Key == Key.Tab))
             {
@@ -619,7 +631,7 @@ namespace NexaCoder.Desktop
                 Title = "Attach files to the request",
                 Multiselect = true,
                 InitialDirectory = _vm.Root,
-                Filter = "All files|*.*|Pictures|*.png;*.jpg;*.jpeg;*.gif;*.bmp;*.tif;*.tiff|Excel workbooks|*.xlsx;*.xlsm;*.xltx;*.xltm",
+                Filter = "Files and pictures|*.*|Pictures|*.png;*.jpg;*.jpeg;*.jfif;*.gif;*.bmp;*.tif;*.tiff;*.webp;*.heic;*.avif|Excel workbooks|*.xlsx;*.xlsm;*.xltx;*.xltm",
             };
             return dialog.ShowDialog(this) == true ? dialog.FileNames : null;
         }

@@ -172,6 +172,14 @@ namespace NexaCoder.Desktop.ViewModels
             Add(new NoticeItem(text, level, actionText, action));
         }
 
+        /// <summary>The MCP servers; those shown further up go, as they would show the same.</summary>
+        public void AddMcpStatus(McpStatusItem item)
+        {
+            EndStreaming();
+            foreach (var shown in Items.OfType<McpStatusItem>().ToList()) Items.Remove(shown);
+            Add(item);
+        }
+
         public PermissionItem AddPermission(PermissionRequest request, Action<ApprovalDecision> answer)
         {
             EndStreaming();

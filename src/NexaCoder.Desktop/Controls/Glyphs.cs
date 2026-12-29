@@ -34,6 +34,7 @@ namespace NexaCoder.Desktop.Controls
         public const string Model = "\uE950";
         public const string NewFolder = "\uE8F4";
         public const string Open = "\uE8A7";
+        public const string Picture = "\uE91B";
         public const string Pin = "\uE840";
         public const string Plug = "\uE74C";
         public const string Power = "\uE7E8";

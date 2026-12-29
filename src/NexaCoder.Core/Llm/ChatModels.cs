@@ -184,6 +184,9 @@ namespace NexaCoder.Core.Llm
 
         public int? StatusCode { get; }
 
+        /// <summary>The server did not take the pictures of the request.</summary>
+        public bool RefusedPictures { get; set; }
+
         /// <summary>Connection failures, timeouts, 5xx and 429 are worth retrying.</summary>
         public bool IsTransient => StatusCode is null or >= 500 or 429;
 

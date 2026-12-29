@@ -2,6 +2,7 @@
 using System.Collections.Generic;
 using System.Linq;
 using NexaCoder.Desktop.Controls;
+using NexaCoder.Desktop.Text;
 
 namespace NexaCoder.Desktop.Commands
 {
@@ -59,7 +60,7 @@ namespace NexaCoder.Desktop.Commands
             new SlashCommand("/settings", "Edit nexacoder.json next to the program"),
             new SlashCommand("/reload", "Read the settings again and reconnect"),
             new SlashCommand("/status", "Session, model, context use and files"),
-            new SlashCommand("/mcp", "MCP servers and their tools"),
+            new SlashCommand("/mcp", "MCP servers: their state and tools; start, stop or restart one", argument: "[restart <name>]"),
             new SlashCommand("/tools", "Which tools the last request got; all, ask, change, run or research chooses for the next one", argument: "[kind]"),
             new SlashCommand("/goal", "Go on until every check passes; alone: how far it came", argument: "<what> --check <check> | resume | undo | clear"),
             new SlashCommand("/help", "Keys and commands"),
@@ -79,6 +80,7 @@ namespace NexaCoder.Desktop.Commands
         public static IReadOnlyList<SlashCommand> Suggest(string input)
         {
             if (input.Length == 0 || input[0] != '/' || input.IndexOfAny(new[] { ' ', '\n' }) >= 0) return Array.Empty<SlashCommand>();
+            if (KoreanKeys.HasHangul(input)) input = KoreanKeys.ToLatin(input);
             return All.Where(c => c.Name.StartsWith(input, StringComparison.OrdinalIgnoreCase)).ToList();
         }
 
@@ -89,6 +91,13 @@ namespace NexaCoder.Desktop.Commands
             int space = text.IndexOfAny(new[] { ' ', '\t', '\n' });
             var name = (space < 0 ? text : text.Substring(0, space)).ToLowerInvariant();
             var argument = space < 0 ? "" : text.Substring(space + 1).Trim();
+            if (name.StartsWith("/", StringComparison.Ordinal) && KoreanKeys.HasHangul(name))
+            {
+                // Typed with the Korean input method on: "/ㅡ체" for "/mcp".
+                var typed = KoreanKeys.ToLatin(name).ToLowerInvariant();
+                if (Aliases.ContainsKey(typed) || All.Any(c => c.Name == typed)) name = typed;
+            }
+
             return (Aliases.TryGetValue(name, out var canonical) ? canonical : name, argument);
         }
     }

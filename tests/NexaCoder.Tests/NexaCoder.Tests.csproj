@@ -110,6 +110,7 @@
     <Compile Include="SemanticEditCheckTests.cs" />
     <Compile Include="SemanticTests.cs" />
     <Compile Include="SessionTests.cs" />
+    <Compile Include="SimulatorServersTests.cs" />
     <Compile Include="TestSupport.cs" />
     <Compile Include="TextCopyTests.cs" />
     <Compile Include="ToolCallFixerTests.cs" />

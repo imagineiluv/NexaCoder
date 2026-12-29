@@ -39,6 +39,9 @@ namespace NexaCoder.Desktop.Services
         /// <summary>The longest reply typed for a model (/output, the sidebar), by model name; a model without one follows the settings files.</summary>
         public Dictionary<string, int> OutputLimits { get; } = new(StringComparer.OrdinalIgnoreCase);
 
+        /// <summary>Models that read a test picture, though neither the settings nor their name say that they see any.</summary>
+        public HashSet<string> SeeingModels { get; } = new(StringComparer.OrdinalIgnoreCase);
+
         public static DesktopSettings Load(string path)
         {
             var settings = new DesktopSettings();
@@ -73,6 +76,9 @@ namespace NexaCoder.Desktop.Services
                         case "output" when value.IndexOf(' ') is > 0 and var space && int.TryParse(value.Substring(0, space), NumberStyles.None, CultureInfo.InvariantCulture, out var tokens) && tokens > 0:
                             settings.OutputLimits[value.Substring(space + 1).Trim()] = tokens;
                             break;
+                        case "sees" when value.Length > 0:
+                            settings.SeeingModels.Add(value);
+                            break;
                         case "zoom" when double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var zoom):
                             settings.Zoom = ClampZoom(zoom);
                             break;
@@ -105,6 +111,7 @@ namespace NexaCoder.Desktop.Services
                 sb.Append("zoom=").Append(Zoom.ToString("0.##", CultureInfo.InvariantCulture)).Append('\n');
                 sb.Append("editor=").Append(Editor.Replace("\r", "").Replace("\n", " ")).Append('\n');
                 foreach (var limit in OutputLimits) sb.Append("output=").Append(limit.Value.ToString(CultureInfo.InvariantCulture)).Append(' ').Append(limit.Key.Replace("\r", "").Replace("\n", " ")).Append('\n');
+                foreach (var model in SeeingModels) sb.Append("sees=").Append(model.Replace("\r", "").Replace("\n", " ")).Append('\n');
                 File.WriteAllText(path, sb.ToString(), new UTF8Encoding(false));
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

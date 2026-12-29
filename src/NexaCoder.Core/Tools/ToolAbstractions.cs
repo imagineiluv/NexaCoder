@@ -50,6 +50,13 @@ namespace NexaCoder.Core.Tools
         IReadOnlyList<ITool> Tools { get; }
     }
 
+    /// <summary>A provider with tools that only come when a request needs them, such as those of a server that is not started before.</summary>
+    public interface IOnDemandToolProvider : IToolProvider
+    {
+        /// <param name="tell">Shown to the user: what is started, or why it could not be.</param>
+        Task PrepareAsync(string request, Action<string> tell, CancellationToken cancellationToken);
+    }
+
     public sealed record ToolResult(string Output, bool IsError = false)
     {
         public static ToolResult Ok(string output) => new(output);
@@ -363,6 +370,12 @@ namespace NexaCoder.Core.Tools
         {
             _providers.Add(provider);
             return this;
+        }
+
+        /// <summary>Lets the providers bring the tools this request needs, before its tools are chosen.</summary>
+        public async Task PrepareAsync(string request, Action<string> tell, CancellationToken cancellationToken)
+        {
+            foreach (var provider in _providers.OfType<IOnDemandToolProvider>()) await provider.PrepareAsync(request, tell, cancellationToken);
         }
 
         public ITool? Find(string name)

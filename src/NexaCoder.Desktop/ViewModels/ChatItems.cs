@@ -7,12 +7,12 @@ using System.Linq;
 using System.Text;
 using System.Windows.Input;
 using System.Windows.Media;
-using System.Windows.Media.Imaging;
 using NexaCoder.Core.Agent;
 using NexaCoder.Core.Files;
 using NexaCoder.Core.Permissions;
 using NexaCoder.Core.Tools;
 using NexaCoder.Desktop.Controls;
+using NexaCoder.Desktop.Services;
 using NexaCoder.Desktop.Text;
 
 namespace NexaCoder.Desktop.ViewModels
@@ -75,32 +75,7 @@ namespace NexaCoder.Desktop.ViewModels
         public bool IsPicture { get; }
 
         /// <summary>The picture, made small; null when it cannot be read (any more). Read from a background thread.</summary>
-        public ImageSource? Preview
-        {
-            get
-            {
-                if (_picture is null) return null;
-                try
-                {
-                    using var file = new FileStream(_picture, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                    int height = BitmapDecoder.Create(file, BitmapCreateOptions.DelayCreation, BitmapCacheOption.None).Frames[0].PixelHeight;
-                    file.Position = 0;
-                    var small = new BitmapImage();
-                    small.BeginInit();
-                    small.CacheOption = BitmapCacheOption.OnLoad;
-                    small.CreateOptions = BitmapCreateOptions.IgnoreColorProfile;
-                    if (height > PreviewHeight) small.DecodePixelHeight = PreviewHeight;
-                    small.StreamSource = file;
-                    small.EndInit();
-                    small.Freeze();
-                    return small;
-                }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException or System.Runtime.InteropServices.ExternalException or OverflowException)
-                {
-                    return null;
-                }
-            }
-        }
+        public ImageSource? Preview => _picture is null ? null : Thumbnail.Read(_picture, PreviewHeight);
 
         /// <summary>Twice what is shown, for screens with a high resolution.</summary>
         const int PreviewHeight = 360;
@@ -629,24 +604,6 @@ namespace NexaCoder.Desktop.ViewModels
         public string Added { get; }
         public string Removed { get; }
         public ICommand ShowCommand { get; }
-    }
-
-    public sealed class McpEntry
-    {
-        public McpEntry(string name, string state, string detail, bool connected, bool problem)
-        {
-            Name = name;
-            State = state;
-            Detail = detail;
-            IsConnected = connected;
-            IsProblem = problem;
-        }
-
-        public string Name { get; }
-        public string State { get; }
-        public string Detail { get; }
-        public bool IsConnected { get; }
-        public bool IsProblem { get; }
     }
 
     public sealed class LinkEntry

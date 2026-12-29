@@ -147,7 +147,17 @@ namespace NexaCoder.Core.Llm
         public bool? Vision { get; set; }
 
         /// <summary>Whether pictures are sent to the model (see <see cref="Vision"/>).</summary>
-        public bool SeesImages => Vision ?? ChatImage.NameSaysVision(Model);
+        public bool SeesImages => Vision ?? Found ?? ChatImage.NameSaysVision(Model);
+
+        /// <summary>Whether the settings, the model's name or a test picture say what <see cref="SeesImages"/> is; otherwise it is a guess.</summary>
+        public bool KnowsSight => Vision is not null || Found is not null || ChatImage.NameSaysVision(Model);
+
+        (string Model, bool Sees)? _found;
+
+        bool? Found => _found is { } found && found.Model == Model ? found.Sees : null;
+
+        /// <summary>Keeps what a test picture showed about the model in use (see <see cref="PictureCheck"/>); null forgets it.</summary>
+        public void FoundSight(bool? sees) => _found = sees is bool known ? (Model, known) : null;
 
         /// <summary>"none" (default, a local server needs no proxy), "system", or a proxy URL.</summary>
         public string Proxy { get; set; } = "none";

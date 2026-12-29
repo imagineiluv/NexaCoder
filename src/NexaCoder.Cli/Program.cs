@@ -474,7 +474,7 @@ namespace NexaCoder.Cli
                     RunMemory(app, ui, argument);
                     break;
                 case "/mcp":
-                    McpCommands.PrintStatus(app.Mcp, ui);
+                    await McpCommands.RunCommandAsync(app.Mcp, ui, argument, cancellationToken);
                     break;
                 case "/tools":
                     ui.WriteLine(app.Agent.RunToolsCommand(argument), ConsoleColor.DarkGray);
@@ -545,7 +545,7 @@ namespace NexaCoder.Cli
                         "/remember <n>  add a note to AGENTS.md, which every request reads (--user <n>: ~/.nexacoder/AGENTS.md, every repository)\n" +
                         "/memory        what the model saved for later sessions (.nexacoder/memory.md); /memory clear deletes it\n" +
                         "/status        session, mode, context use, files\n" +
-                        "/mcp           MCP servers and their tools\n" +
+                        "/mcp           MCP servers and their tools; start, stop or restart <name>\n" +
                         "/tools         which tools the last request got; /tools all (or ask, change, run, research) chooses for the next one\n" +
                         "/goal <what> --check <check> ...  go on until every check passes (build; test [filter]; run <command>; file <path> has <regex>)\n" +
                         "/goal          how far it came; /goal resume goes on, /goal undo takes back all its rounds, /goal clear forgets it\n" +

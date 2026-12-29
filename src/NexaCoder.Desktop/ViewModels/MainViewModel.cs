@@ -30,7 +30,7 @@ namespace NexaCoder.Desktop.ViewModels
     /// The state of the window: the open folder, its settings and MCP servers, the current session and the conversation.
     /// Every member runs on the UI thread; the agent runs on the thread pool and reports through <see cref="UiObserver"/>.
     /// </summary>
-    public sealed class MainViewModel : ObservableObject, IDisposable
+    public sealed partial class MainViewModel : ObservableObject, IDisposable
     {
         const string BusyMessage = "Wait for the current task to finish, or press Esc to stop it.";
 
@@ -44,7 +44,6 @@ namespace NexaCoder.Desktop.ViewModels
         readonly List<string> _sent = new();
         int _sentIndex = -1;
         AppHost? _app;
-        McpManager? _mcp;
         NexaConfig? _config;
         CancellationTokenSource? _running;
         string? _root;
@@ -115,6 +114,8 @@ namespace NexaCoder.Desktop.ViewModels
             ModelCommand = new RelayCommand(() => RunSafely(ShowModelsAsync), () => HasFolder);
             AttachCommand = new RelayCommand(PickAndAttach, () => HasFolder);
             ResetOutputLimitCommand = new RelayCommand(() => SetOutputLimit(""), () => HasOwnOutputLimit);
+            ReloadCommand = new RelayCommand(() => RunSafely(ReloadAsync), () => HasFolder && !IsBusy);
+            TryPicturesCommand = new RelayCommand(TryPicturesAgain, () => HasFolder);
             EditQueueCommand = new RelayCommand(RestoreQueue, () => _queued.Count > 0);
             RefreshRecentFolders();
         }
@@ -153,7 +154,6 @@ namespace NexaCoder.Desktop.ViewModels
         public ChatFeed Feed { get; }
         public ObservableCollection<PromptSuggestion> Suggestions { get; } = new();
         public ObservableCollection<ChangedFileEntry> ChangedFiles { get; } = new();
-        public ObservableCollection<McpEntry> McpServers { get; } = new();
         public ObservableCollection<LinkEntry> RecentSessions { get; } = new();
         public ObservableCollection<LinkEntry> RecentFolders { get; } = new();
 
@@ -169,6 +169,7 @@ namespace NexaCoder.Desktop.ViewModels
         public ICommand EditQueueCommand { get; }
         public ICommand AttachCommand { get; }
         public ICommand ResetOutputLimitCommand { get; }
+        public ICommand ReloadCommand { get; }
 
         public static string Version =>
             typeof(MainViewModel).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "?";
@@ -383,6 +384,7 @@ namespace NexaCoder.Desktop.ViewModels
             {
                 if (!Set(ref _prompt, value ?? "")) return;
                 UpdateSuggestions();
+                UpdatePictures();
             }
         }
 
@@ -645,23 +647,25 @@ namespace NexaCoder.Desktop.ViewModels
                 return;
             }
 
-            string path;
+            if (SavePicture(_app, png, DateTime.Now.ToString("yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture)) is { } path) Attach(new[] { path });
+        }
+
+        string? SavePicture(AppHost app, byte[] png, string name)
+        {
             try
             {
-                var folder = Path.Combine(StateDirectory.Ensure(_app.Context.Root), "pasted");
+                var folder = Path.Combine(StateDirectory.Ensure(app.Context.Root), "pasted");
                 Directory.CreateDirectory(folder);
-                var name = DateTime.Now.ToString("yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture);
-                path = Path.Combine(folder, name + ".png");
+                var path = Path.Combine(folder, name + ".png");
                 for (int n = 2; File.Exists(path); n++) path = Path.Combine(folder, $"{name}-{n}.png");
                 File.WriteAllBytes(path, png);
+                return path;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 Feed.AddNotice("The picture could not be saved: " + ex.Message, NoticeLevel.Error);
-                return;
+                return null;
             }
-
-            Attach(new[] { path });
         }
 
         /// <summary>
@@ -685,6 +689,18 @@ namespace NexaCoder.Desktop.ViewModels
             {
                 if (!File.Exists(path) && !Directory.Exists(path)) continue;
                 var full = PathUtil.Normalize(path);
+                if (Converted.Contains(Path.GetExtension(full), StringComparer.OrdinalIgnoreCase) && File.Exists(full))
+                {
+                    if (Thumbnail.ToPng(full) is not { } png)
+                    {
+                        Feed.AddNotice($"{Path.GetFileName(full)} cannot be read as a picture on this PC; save it as .png or .jpg.", NoticeLevel.Warning);
+                        continue;
+                    }
+
+                    if (SavePicture(_app, png, Path.GetFileNameWithoutExtension(full)) is not { } saved) continue;
+                    full = saved;
+                }
+
                 var display = context.Display(full);
                 var mention = FileMentions.For(display);
                 if (added.Contains(mention) || named.Any(m => m.Text == display)) continue;
@@ -704,11 +720,6 @@ namespace NexaCoder.Desktop.ViewModels
             }
 
             if (added.Count == 0) return;
-            if (paths.Any(ImageFile.IsImage) && context.Config.Llm is { SeesImages: false, VisionModel: null } llm)
-            {
-                Feed.AddNotice($"{llm.Model} is not known to see pictures, so they are not sent. If it does, set llm.vision to true in the settings ('nexacoder imagecheck' tries it); or name a model that describes them in llm.visionModel. Then /reload.", NoticeLevel.Warning);
-            }
-
             var (text, caret) = FileMentions.Insert(_prompt, _caret, added);
             _caret = caret;
             Prompt = text;
@@ -765,6 +776,7 @@ namespace NexaCoder.Desktop.ViewModels
             Feed.ExpandReasoning = _config.Agent.ShowReasoning;
             _configuredOutput = _config.Llm.GivenMaxOutputTokens;
             ApplyOutputLimit();
+            ApplySight();
             _autoApproveOverride = autoApprove;
             _webOverride = web;
             if (web is bool webOn) _config.Web.Enabled = webOn;
@@ -793,51 +805,13 @@ namespace NexaCoder.Desktop.ViewModels
             if (await CreateSessionAsync(resumeId, mode: null, clearFeed: false)) RunSafely(() => CheckServerAsync(quiet: false));
         }
 
-        async Task StartMcpAsync(string root, NexaConfig config)
-        {
-            if (config.McpServers.Count == 0) return;
-            var manager = new McpManager(config, root);
-            _mcp = manager;
-            int enabled = manager.Servers.Count(s => s.State != McpServerState.Disabled);
-            if (enabled > 0)
-            {
-                var (_, _, error) = await RunTaskAsync($"Starting {enabled} MCP server{(enabled == 1 ? "" : "s")}", async ct =>
-                {
-                    await manager.StartAsync(_observer, ct).ConfigureAwait(false);
-                    return true;
-                });
-                if (error is not null) Feed.AddNotice("MCP: " + error.Message, NoticeLevel.Error);
-                foreach (var server in manager.Servers.Where(s => s.State is McpServerState.Failed or McpServerState.NotApproved))
-                {
-                    Feed.AddNotice($"MCP server {server.Name} is not available: {server.Problem}", NoticeLevel.Warning);
-                }
-            }
-
-            RefreshMcp();
-        }
-
         void CloseFolder()
         {
             _app?.Dispose();
             _app = null;
             ForgetFiles();
-            if (_mcp is { } mcp)
-            {
-                // Stopping servers can take seconds each: not on the UI thread.
-                _mcp = null;
-                Task.Run(() =>
-                {
-                    try
-                    {
-                        mcp.Dispose();
-                    }
-                    catch (Exception)
-                    {
-                        // Best effort: the processes end with the program anyway.
-                    }
-                });
-            }
-
+            ForgetPictures();
+            StopMcp();
             _config = null;
             _root = null;
             _branch = null;
@@ -846,7 +820,6 @@ namespace NexaCoder.Desktop.ViewModels
             _serverDetail = "";
             Server = ServerState.Unknown;
             ChangedFiles.Clear();
-            McpServers.Clear();
             RecentSessions.Clear();
         }
 
@@ -1038,6 +1011,7 @@ namespace NexaCoder.Desktop.ViewModels
 
             _app?.Dispose();
             _app = next;
+            next.Agent.TryPictures = TryPicturesAsync;
             if (clearFeed) Feed.Clear();
             if (next.Resumed is { } saved)
             {
@@ -1075,6 +1049,8 @@ namespace NexaCoder.Desktop.ViewModels
             // The files for @ completion: read now, so the list is there when an @ is typed.
             ForgetFiles();
             ReadFiles();
+            _picturesFor = "";
+            UpdatePictures();
 
             _contextStale = false;
             _contextTokens = 0;
@@ -1210,6 +1186,7 @@ namespace NexaCoder.Desktop.ViewModels
             Feed.AddUser(input, isPlan);
             var watch = Stopwatch.StartNew();
             var (result, cancelled, error) = await RunTaskAsync("Working", ct => app.Agent.RunAsync(input, _observer, ct));
+            KeepSight();
             if (error is not null) Feed.AddNotice("Error: " + error.Message + ErrorHint(error), NoticeLevel.Error);
             if (result is not null) AddFooter(app, result, watch.Elapsed, isPlan);
             else if (cancelled) Feed.AddFooter(isPlan, $"{AgentName} · stopped after {Seconds(watch.Elapsed)}", problem: true);
@@ -1345,6 +1322,7 @@ namespace NexaCoder.Desktop.ViewModels
             _config.Llm.Model = id;
             OnPropertyChanged(nameof(ModelName));
             ApplyOutputLimit();
+            ApplySight();
             Server = _serverModels.Contains(id, StringComparer.Ordinal) ? ServerState.Connected : Server;
             OnPropertyChanged(nameof(ServerText));
             Feed.AddNotice($"Model: {id} (for this run; to keep it, set \"llm\": {{ \"model\": \"{id}\" }} in the settings).", NoticeLevel.Success);
@@ -1710,7 +1688,7 @@ namespace NexaCoder.Desktop.ViewModels
                     ShowStatus();
                     break;
                 case "/mcp":
-                    ShowMcp();
+                    await RunMcpCommandAsync(argument.Trim());
                     break;
                 case "/goal":
                     await GoalAsync(argument.Trim());
@@ -2097,31 +2075,6 @@ namespace NexaCoder.Desktop.ViewModels
             return files.Count == 0 ? "none (/init writes AGENTS.md)" : string.Join(", ", files);
         }
 
-        void ShowMcp()
-        {
-            if (_mcp is null || _mcp.Servers.Count == 0)
-            {
-                Feed.AddNotice("No MCP servers are configured. Add them under \"mcpServers\" in nexacoder.json (see nexacoder.example.json).");
-                return;
-            }
-
-            var sb = new StringBuilder();
-            foreach (var server in _mcp.Servers)
-            {
-                sb.Append(server.Name).Append(": ").Append(server.State.ToString().ToLowerInvariant());
-                if (server.ServerInfo is { } info) sb.Append(" (").Append(info).Append(')');
-                sb.Append("  ").Append(server.Describe()).Append('\n');
-                if (server.Problem is { } problem) sb.Append("  ").Append(problem).Append('\n');
-                foreach (var tool in _mcp.Tools.OfType<McpTool>().Where(t => t.ServerName == server.Name))
-                {
-                    var description = tool.Description.Substring(tool.Description.IndexOf(']') + 1).Trim().Split('\n')[0].Trim();
-                    sb.Append("  ").Append(tool.Name).Append(tool.IsReadOnly ? " [read-only]" : "").Append(": ").Append(OneLine(description, 90)).Append('\n');
-                }
-            }
-
-            Feed.AddNotice(sb.ToString().TrimEnd());
-        }
-
         void ShowHelp()
         {
             var sb = new StringBuilder("Keys: enter send · shift+enter new line · tab switch Build/Plan · esc stop · up/down earlier requests\n");
@@ -2293,19 +2246,6 @@ namespace NexaCoder.Desktop.ViewModels
                     RecentSessions.Add(new LinkEntry(Glyphs.Chat, s.Title.Length > 0 ? OneLine(s.Title, 70) : "(no request yet)", s.Updated.LocalDateTime.ToString("MM-dd HH:mm"), new RelayCommand(() => Resume(id))));
                 }
             });
-        }
-
-        void RefreshMcp()
-        {
-            McpServers.Clear();
-            if (_mcp is null) return;
-            foreach (var server in _mcp.Servers)
-            {
-                var state = server.State.ToString().ToLowerInvariant();
-                var detail = server.State == McpServerState.Connected ? $"{server.Tools.Count} tool{(server.Tools.Count == 1 ? "" : "s")}" : server.Problem ?? "";
-                McpServers.Add(new McpEntry(server.Name, state, detail, server.State == McpServerState.Connected,
-                    server.State is McpServerState.Failed or McpServerState.NotApproved));
-            }
         }
 
         void RefreshRecentFolders()

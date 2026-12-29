@@ -36,7 +36,7 @@
     "forceToolOnNudge": true,       // when the model says what it will do next but makes no tool call, send tool_choice "required" with
                                     // the next request (left out by itself when the server refuses it)
     "vision": null,                 // the model sees pictures: those attached to a request (@shot.png) are sent to it. null = when its name
-                                    // says so ("Qwen3-VL-32B"); 'nexacoder imagecheck' finds out
+                                    // says so ("Qwen3-VL-32B"), else a test picture finds out with the first picture attached
     "visionModel": null,            // a model that sees pictures and describes the attached ones in words, when the main model cannot see them: what
                                     // differs from this section, e.g. { "model": "qwen3-vl-8b" }. Ignored in a repository's file
     "proxy": "none",                // "none", "system" or a proxy URL such as "http://proxy.local:3128"
@@ -186,6 +186,14 @@
     //   "url": "http://docs.internal:8080/mcp",
     //   "headers": { "Authorization": "Bearer ${DOCS_TOKEN}" }
     // }
+  },
+  // The simulators NexaEmulator (PLC) and NexaSimulator (SECS/GEM) are MCP servers without being set up: "plc" and "secs". They
+  // start, and their tools are sent, when a request is about them. A server of that name in mcpServers takes the place of one.
+  "simulators": {
+    "enabled": true,
+    "folder": null,                 // where NexaEmulator.Console.exe and NexaSimulator.Console.exe are; null: looked for beside NexaCoder's folder. Ignored in a repository's file
+    "plcSettings": null,            // the emulator's settings file (emulator.yaml); null: found in the repository, else the one its window had open last
+    "secsSettings": null            // the SECS simulator's (simulator.yaml), likewise
   },
   // Web lookups: web_fetch (read a page) and web_search (needs "search"). Off by default; on a PC without internet leave it off.
   // The desktop's "Web lookups" switch and /web on|off change "enabled" for the running session. Each page asks first, even
