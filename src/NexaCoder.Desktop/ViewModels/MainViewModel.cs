@@ -18,6 +18,7 @@ using NexaCoder.Core.Llm;
 using NexaCoder.Core.Mcp;
 using NexaCoder.Core.Tools;
 using NexaCoder.Desktop.Commands;
+using NexaCoder.Desktop.Controls;
 using NexaCoder.Desktop.Services;
 using NexaCoder.Desktop.Text;
 using NexaCoder.Tools;
@@ -113,6 +114,7 @@ namespace NexaCoder.Desktop.ViewModels
             SettingsCommand = new RelayCommand(OpenSettingsFile);
             ModelCommand = new RelayCommand(() => RunSafely(ShowModelsAsync), () => HasFolder);
             AttachCommand = new RelayCommand(PickAndAttach, () => HasFolder);
+            ResetOutputLimitCommand = new RelayCommand(() => SetOutputLimit(""), () => HasOwnOutputLimit);
             EditQueueCommand = new RelayCommand(RestoreQueue, () => _queued.Count > 0);
             RefreshRecentFolders();
         }
@@ -166,6 +168,7 @@ namespace NexaCoder.Desktop.ViewModels
         public ICommand ModelCommand { get; }
         public ICommand EditQueueCommand { get; }
         public ICommand AttachCommand { get; }
+        public ICommand ResetOutputLimitCommand { get; }
 
         public static string Version =>
             typeof(MainViewModel).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "?";
@@ -646,6 +649,8 @@ namespace NexaCoder.Desktop.ViewModels
             _configSources = sources.Count > 0 ? string.Join("\n", sources) : "built-in defaults";
             foreach (var message in messages) Feed.AddNotice(message, message.StartsWith("Warning", StringComparison.Ordinal) ? NoticeLevel.Warning : NoticeLevel.Info);
             Feed.ExpandReasoning = _config.Agent.ShowReasoning;
+            _configuredOutput = _config.Llm.GivenMaxOutputTokens;
+            ApplyOutputLimit();
             _autoApproveOverride = autoApprove;
             _webOverride = web;
             if (web is bool webOn) _config.Web.Enabled = webOn;
@@ -859,7 +864,7 @@ namespace NexaCoder.Desktop.ViewModels
         {
             var current = _settings.Editor;
             string Hint(string id) => id.Equals(current, StringComparison.OrdinalIgnoreCase) ? "current" : "";
-            PickerEntry Entry(string title, string detail, string id) => new(title, detail, Hint(id), () => UseEditor(id, installed));
+            PickerEntry Entry(string title, string detail, string id) => new(Glyphs.Edit, title, detail, Hint(id), () => UseEditor(id, installed));
 
             var entries = new List<PickerEntry>
             {
@@ -873,7 +878,7 @@ namespace NexaCoder.Desktop.ViewModels
             entries.AddRange(installed.Select(e => Entry(e.Name, e.Program, e.Id)));
             entries.Add(Entry("Windows default", "the app Windows uses for the file type; it does not go to the line", EditorLauncher.WindowsDefault));
             entries.Add(new PickerEntry(
-                "A command...", "/editor \"C:\\Tools\\editor.exe\" --line {line} {file}", EditorLauncher.IsCommand(current) ? "current" : "", () => SetPrompt("/editor ")));
+                Glyphs.Terminal, "A command...", "/editor \"C:\\Tools\\editor.exe\" --line {line} {file}", EditorLauncher.IsCommand(current) ? "current" : "", () => SetPrompt("/editor ")));
             OpenPicker("Editor", "Search editors", entries);
         }
 
@@ -983,6 +988,7 @@ namespace NexaCoder.Desktop.ViewModels
             if (!ReferenceEquals(app, _app)) return;
             var entries = sessions
                 .Select(s => new PickerEntry(
+                    Glyphs.Chat,
                     (s.Id == current ? "● " : "") + (s.Title.Length > 0 ? s.Title : "(no request yet)"),
                     $"{s.Id} · {s.Messages} messages{(s.Mode == AgentMode.Plan ? " · plan" : "")}",
                     s.Updated.LocalDateTime.ToString("MM-dd HH:mm"),
@@ -1212,7 +1218,7 @@ namespace NexaCoder.Desktop.ViewModels
             }
 
             var entries = _serverModels
-                .Select(id => new PickerEntry((id == current ? "● " : "") + id, id == current ? "in use" : "", "", () => UseModel(id)))
+                .Select(id => new PickerEntry(Glyphs.Model, (id == current ? "● " : "") + id, id == current ? "in use" : "", "", () => UseModel(id)))
                 .ToList();
             OpenPicker("Models on " + ServerUrl, "Search models", entries);
         }
@@ -1224,9 +1230,127 @@ namespace NexaCoder.Desktop.ViewModels
             if (_config.Llm.Model == id) return;
             _config.Llm.Model = id;
             OnPropertyChanged(nameof(ModelName));
+            ApplyOutputLimit();
             Server = _serverModels.Contains(id, StringComparer.Ordinal) ? ServerState.Connected : Server;
             OnPropertyChanged(nameof(ServerText));
             Feed.AddNotice($"Model: {id} (for this run; to keep it, set \"llm\": {{ \"model\": \"{id}\" }} in the settings).", NoticeLevel.Success);
+        }
+
+        // ---- the longest reply -----------------------------------------------------------
+
+        /// <summary>llm.maxOutputTokens of the settings files; null when they do not say.</summary>
+        int? _configuredOutput;
+
+        /// <summary>What was typed and is no usable number: it stays in the box, with <see cref="OutputLimitError"/> under it.</summary>
+        string? _rejectedOutput;
+
+        string _outputError = "";
+
+        /// <summary>The longest reply in tokens, as shown and typed in the sidebar. It counts from the next reply, also while the agent works.</summary>
+        public string OutputLimitText
+        {
+            get => _rejectedOutput ?? (_config is null ? "" : OutputLimit.Format(_config.Llm.MaxOutputTokens));
+            set => SetOutputLimit(value);
+        }
+
+        public string OutputLimitError => _outputError;
+
+        /// <summary>A number typed here for this model is in use, instead of what the settings say.</summary>
+        public bool HasOwnOutputLimit => _config is not null && _settings.OutputLimits.ContainsKey(_config.Llm.Model);
+
+        public string OutputLimitHint => _config is null || _outputError.Length > 0 ? ""
+            : HasOwnOutputLimit ? $"kept for this model · empty: {OutputLimit.Format(DefaultOutputLimit)}"
+            : _configuredOutput is not null ? "from the settings file" : "default";
+
+        /// <summary>The limit without a typed one: that of the settings files, else 25,000.</summary>
+        int DefaultOutputLimit => _configuredOutput ?? LlmOptions.DefaultMaxOutputTokens;
+
+        /// <summary>Takes "8192" or "8k" and remembers it for the model in use; nothing or "default" goes back to the default. False when it is no usable number.</summary>
+        public bool SetOutputLimit(string text)
+        {
+            if (_config is null) return false;
+            var model = _config.Llm.Model;
+            if (!OutputLimit.TryRead(text, _config.Llm.ContextWindow, out var tokens, out var error))
+            {
+                _rejectedOutput = text;
+                _outputError = error;
+                OutputLimitChanged();
+                return false;
+            }
+
+            // The default, typed or left as it was, is no number of its own: it goes on following the settings.
+            if (tokens is int own && own != DefaultOutputLimit)
+            {
+                if (!_settings.OutputLimits.TryGetValue(model, out var before) || before != own)
+                {
+                    _settings.OutputLimits[model] = own;
+                    _settings.Save(_settingsPath);
+                }
+            }
+            else if (_settings.OutputLimits.Remove(model))
+            {
+                _settings.Save(_settingsPath);
+            }
+
+            ApplyOutputLimit();
+            return true;
+        }
+
+        /// <summary>Puts the limit in use back in place of a number that was refused.</summary>
+        public void ForgetWrongOutputLimit()
+        {
+            if (_rejectedOutput is not null) ApplyOutputLimit();
+        }
+
+        void ApplyOutputLimit()
+        {
+            if (_config is null) return;
+            _config.Llm.GivenMaxOutputTokens = _settings.OutputLimits.TryGetValue(_config.Llm.Model, out var own) ? own : _configuredOutput;
+            _rejectedOutput = null;
+            _outputError = "";
+            OutputLimitChanged();
+        }
+
+        void OutputLimitChanged()
+        {
+            OnPropertyChanged(nameof(OutputLimitText));
+            OnPropertyChanged(nameof(OutputLimitError));
+            OnPropertyChanged(nameof(OutputLimitHint));
+            OnPropertyChanged(nameof(HasOwnOutputLimit));
+        }
+
+        /// <summary>/output: sets the limit, or without a number offers the usual ones.</summary>
+        void ChooseOutputLimit(string argument)
+        {
+            if (!Ready()) return;
+            if (argument.Length > 0)
+            {
+                if (SetOutputLimit(argument))
+                {
+                    Feed.AddNotice($"Longest reply: {OutputLimitText} tokens for {ModelName} ({OutputLimitHint}). It counts from the next reply.", NoticeLevel.Success);
+                    return;
+                }
+
+                // The box in the sidebar goes back to the limit in use: the wrong number was typed here, not there.
+                var error = _outputError;
+                ApplyOutputLimit();
+                Feed.AddNotice(error, NoticeLevel.Warning);
+                return;
+            }
+
+            int current = _config!.Llm.MaxOutputTokens;
+            var entries = new List<PickerEntry>
+            {
+                new(Glyphs.Refresh, $"Default: {OutputLimit.Format(DefaultOutputLimit)}", _configuredOutput is null ? "" : "from the settings file", HasOwnOutputLimit ? "" : "current", () => ChooseOutputLimit("default")),
+            };
+            for (int tokens = 2048; tokens <= Math.Min(ContextWindow, 131072); tokens *= 2)
+            {
+                var number = OutputLimit.Format(tokens);
+                entries.Add(new PickerEntry(Glyphs.Length, number, "", HasOwnOutputLimit && tokens == current ? "current" : "", () => ChooseOutputLimit(number)));
+            }
+
+            entries.Add(new PickerEntry(Glyphs.Edit, "Another number...", $"/output 6000 (up to {OutputLimit.Format(ContextWindow)})", "", () => SetPrompt("/output ")));
+            OpenPicker("Longest reply in tokens, thinking included", "Search numbers", entries);
         }
 
         void AddFooter(AppHost app, AgentRunResult result, TimeSpan elapsed, bool isPlan)
@@ -1460,6 +1584,9 @@ namespace NexaCoder.Desktop.ViewModels
                         await ShowModelsAsync();
                     }
 
+                    break;
+                case "/output":
+                    ChooseOutputLimit(argument.Trim());
                     break;
                 case "/editor":
                     await ChooseEditorAsync(argument);
@@ -1839,7 +1966,7 @@ namespace NexaCoder.Desktop.ViewModels
             Feed.AddNotice(
                 $"Session {session.Id}, {AgentName} agent, {session.History.Count} messages (~{estimated:N0} tokens), " +
                 $"{session.Summaries} summar{(session.Summaries == 1 ? "y" : "ies")}, {app.Agent.Undo.ChangedFiles().Count} changed file(s).\n" +
-                $"Model {app.Config.Llm.Model} at {app.Config.Llm.BaseUrl}, context {app.Config.Llm.ContextWindow:N0} tokens, " +
+                $"Model {app.Config.Llm.Model} at {app.Config.Llm.BaseUrl}, context {app.Config.Llm.ContextWindow:N0} tokens, replies up to {OutputLimitText}, " +
                 $"last prompt {session.LastUsage?.PromptTokens.ToString("N0") ?? "?"} tokens.\n" +
                 $"Automatic check: {app.Config.Build.Verify}. Compaction: {app.Config.Agent.Compaction}. Auto-approve: {(AutoApprove ? "on" : "off")}.\n" +
                 $"Instructions: {InstructionFiles(app)}\n" +
@@ -1903,21 +2030,21 @@ namespace NexaCoder.Desktop.ViewModels
                 Action run = command.Argument.StartsWith("<", StringComparison.Ordinal)
                     ? () => SetPrompt(name + " ")
                     : () => RunSafely(() => ExecuteCommandAsync(name));
-                entries.Add(new PickerEntry(command.Description, command.Usage, command.Shortcut, run));
+                entries.Add(new PickerEntry(command.Icon, command.Description, command.Usage, command.Shortcut, run));
             }
 
-            entries.Add(new PickerEntry("Show or hide the sidebar", "", "ctrl+b", ToggleSidebar));
-            entries.Add(new PickerEntry("Larger text", "", "ctrl+=", () => Zoom += 0.1));
-            entries.Add(new PickerEntry("Smaller text", "", "ctrl+-", () => Zoom -= 0.1));
-            entries.Add(new PickerEntry("Normal text size", "", "ctrl+0", () => Zoom = 1.0));
-            if (_settings.RecentFolders.Count > 0) entries.Add(new PickerEntry("Open a recent folder", "", "", ShowRecentFolders));
+            entries.Add(new PickerEntry(Glyphs.Sidebar, "Show or hide the sidebar", "", "ctrl+b", ToggleSidebar));
+            entries.Add(new PickerEntry(Glyphs.TextSize, "Larger text", "", "ctrl+=", () => Zoom += 0.1));
+            entries.Add(new PickerEntry(Glyphs.TextSize, "Smaller text", "", "ctrl+-", () => Zoom -= 0.1));
+            entries.Add(new PickerEntry(Glyphs.TextSize, "Normal text size", "", "ctrl+0", () => Zoom = 1.0));
+            if (_settings.RecentFolders.Count > 0) entries.Add(new PickerEntry(Glyphs.Folder, "Open a recent folder", "", "", ShowRecentFolders));
             OpenPicker("Commands", "Search commands", entries);
         }
 
         public void ShowRecentFolders()
         {
             var entries = _settings.RecentFolders
-                .Select(f => new PickerEntry(Path.GetFileName(f.TrimEnd('\\', '/')) is { Length: > 0 } name ? name : f, f, "", () => RunSafely(() => OpenFolderAsync(f))))
+                .Select(f => new PickerEntry(Glyphs.Folder, Path.GetFileName(f.TrimEnd('\\', '/')) is { Length: > 0 } name ? name : f, f, "", () => RunSafely(() => OpenFolderAsync(f))))
                 .ToList();
             OpenPicker("Recent folders", "Search folders", entries);
         }
@@ -1957,6 +2084,7 @@ namespace NexaCoder.Desktop.ViewModels
                 OnPropertyChanged(name);
             }
 
+            OutputLimitChanged();
             if (_app?.Agent.Session is { } session)
             {
                 if (session.LastUsage is { } usage && !_contextStale) SetContext(usage.PromptTokens, estimated: false);
@@ -2047,7 +2175,7 @@ namespace NexaCoder.Desktop.ViewModels
                 foreach (var s in sessions.Where(s => s.Id != current).Take(5))
                 {
                     var id = s.Id;
-                    RecentSessions.Add(new LinkEntry(s.Title.Length > 0 ? OneLine(s.Title, 70) : "(no request yet)", s.Updated.LocalDateTime.ToString("MM-dd HH:mm"), new RelayCommand(() => Resume(id))));
+                    RecentSessions.Add(new LinkEntry(Glyphs.Chat, s.Title.Length > 0 ? OneLine(s.Title, 70) : "(no request yet)", s.Updated.LocalDateTime.ToString("MM-dd HH:mm"), new RelayCommand(() => Resume(id))));
                 }
             });
         }
@@ -2071,7 +2199,7 @@ namespace NexaCoder.Desktop.ViewModels
             foreach (var folder in _settings.RecentFolders.Take(6))
             {
                 var path = folder;
-                RecentFolders.Add(new LinkEntry(Path.GetFileName(path.TrimEnd('\\', '/')) is { Length: > 0 } name ? name : path, path, new RelayCommand(() => RunSafely(() => OpenFolderAsync(path)))));
+                RecentFolders.Add(new LinkEntry(Glyphs.Folder, Path.GetFileName(path.TrimEnd('\\', '/')) is { Length: > 0 } name ? name : path, path, new RelayCommand(() => RunSafely(() => OpenFolderAsync(path)))));
             }
         }
 

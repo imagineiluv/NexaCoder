@@ -281,15 +281,5 @@ namespace NexaCoder.Tests
             Assert.Contains(tools.ForMode(AgentMode.Build), t => t.Name == "edit");
             Assert.Equal("outline", tools.Find("outline")!.Name);
         }
-
-        [Fact]
-        public void Models_that_think_get_more_room_unless_it_is_set_or_the_window_is_small()
-        {
-            Assert.Equal(4096, new LlmOptions { Model = "qwen3-coder" }.MaxOutputTokens);
-            Assert.Equal(8192, new LlmOptions { Model = "gpt-oss-20b" }.MaxOutputTokens);
-            Assert.Equal(8192, new LlmOptions { Model = "qwen3-8b" }.Clone().MaxOutputTokens);
-            Assert.Equal(4096, new LlmOptions { Model = "qwen3-8b", ContextWindow = 16384 }.MaxOutputTokens);
-            Assert.Equal(4096, new LlmOptions { Model = "gpt-oss-20b", MaxOutputTokens = 4096 }.MaxOutputTokens);
-        }
     }
 }

@@ -690,7 +690,7 @@ namespace NexaCoder.Tests
         {
             var chosen = new List<string>();
             var entries = new[] { "New session", "Open folder", "Show sessions" }
-                .Select(t => new PickerEntry(t, "", "", () => chosen.Add(t)))
+                .Select(t => new PickerEntry("", t, "", "", () => chosen.Add(t)))
                 .ToList();
             var picker = new PickerViewModel("Commands", "Search", entries, e => e.Run());
 

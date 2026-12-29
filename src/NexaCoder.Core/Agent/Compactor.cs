@@ -81,7 +81,7 @@ namespace NexaCoder.Core.Agent
             }
 
             var part = history.GetRange(0, split);
-            int window = config.Llm.ContextWindow - config.Llm.MaxOutputTokens - TokenEstimator.Estimate(SystemText + Instructions) - 200;
+            int window = config.Llm.ContextWindow - config.Llm.ReservedOutputTokens - TokenEstimator.Estimate(SystemText + Instructions) - 200;
             if (mode == CompactMode.Forced) window /= 2; // the server's real limit is evidently lower than configured
             var transcript = RenderTranscript(part, Math.Max(512, (int)(window / scale)));
 
@@ -94,7 +94,7 @@ namespace NexaCoder.Core.Agent
                     ChatMessage.User("Conversation so far:\n\n" + transcript + "\n\n---\n" + Instructions),
                 },
                 Tools = Array.Empty<ToolDefinition>(),
-                MaxTokens = config.Llm.MaxOutputTokens,
+                MaxTokens = config.Llm.ReservedOutputTokens,
             };
 
             ChatResponse response;

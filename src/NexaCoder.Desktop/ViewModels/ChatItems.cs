@@ -12,6 +12,7 @@ using NexaCoder.Core.Agent;
 using NexaCoder.Core.Files;
 using NexaCoder.Core.Permissions;
 using NexaCoder.Core.Tools;
+using NexaCoder.Desktop.Controls;
 using NexaCoder.Desktop.Text;
 
 namespace NexaCoder.Desktop.ViewModels
@@ -207,7 +208,7 @@ namespace NexaCoder.Desktop.ViewModels
             Id = id;
             Name = name;
             Summary = summary;
-            Icon = IconFor(name);
+            Icon = Glyphs.ForTool(name);
             _location = location;
             ToggleCommand = new RelayCommand(() => IsExpanded = !IsExpanded, () => HasOutput);
         }
@@ -215,7 +216,10 @@ namespace NexaCoder.Desktop.ViewModels
         public string Id { get; }
         public string Name { get; }
         public string Summary { get; }
+
+        /// <summary>A character of the icon font (<see cref="Glyphs"/>).</summary>
         public string Icon { get; }
+
         public ICommand ToggleCommand { get; }
 
         /// <summary>The file the call read or changed (an edit: where the change starts), for the open link; null for other tools.</summary>
@@ -326,16 +330,6 @@ namespace NexaCoder.Desktop.ViewModels
             OnPropertyChanged(nameof(ResultHint));
             OnPropertyChanged(nameof(HasHint));
         }
-
-        public static string IconFor(string name) => ToolRegistry.CanonicalName(name) switch
-        {
-            "read" or "outline" => "→",
-            "glob" or "grep" or "find_symbol" or "find_references" or "compare_projects" => "✱",
-            "edit" or "write" or "replace_symbol" or "rename_symbol" => "←",
-            "run_command" => "$",
-            "build" or "test" => "⚙",
-            _ => "◇",
-        };
     }
 
     /// <summary>
@@ -457,6 +451,15 @@ namespace NexaCoder.Desktop.ViewModels
 
         public string Text { get; }
         public NoticeLevel Level { get; }
+
+        public string Icon => Level switch
+        {
+            NoticeLevel.Warning => Glyphs.Warning,
+            NoticeLevel.Error => Glyphs.Error,
+            NoticeLevel.Success => Glyphs.Check,
+            _ => Glyphs.Info,
+        };
+
         public string? ActionText { get; }
         public ICommand? ActionCommand { get; }
     }
@@ -648,13 +651,15 @@ namespace NexaCoder.Desktop.ViewModels
 
     public sealed class LinkEntry
     {
-        public LinkEntry(string title, string detail, ICommand open)
+        public LinkEntry(string icon, string title, string detail, ICommand open)
         {
+            Icon = icon;
             Title = title;
             Detail = detail;
             OpenCommand = open;
         }
 
+        public string Icon { get; }
         public string Title { get; }
         public string Detail { get; }
         public ICommand OpenCommand { get; }
@@ -663,13 +668,17 @@ namespace NexaCoder.Desktop.ViewModels
     /// <summary>A row of the command palette or the session list.</summary>
     public sealed class PickerEntry
     {
-        public PickerEntry(string title, string detail, string hint, Action run)
+        public PickerEntry(string icon, string title, string detail, string hint, Action run)
         {
+            Icon = icon;
             Title = title;
             Detail = detail;
             Hint = hint;
             Run = run;
         }
+
+        /// <summary>A character of the icon font (<see cref="Glyphs"/>).</summary>
+        public string Icon { get; }
 
         public string Title { get; }
         public string Detail { get; }

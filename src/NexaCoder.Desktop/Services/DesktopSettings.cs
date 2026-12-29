@@ -36,6 +36,9 @@ namespace NexaCoder.Desktop.Services
         /// </summary>
         public string Editor { get; set; } = EditorLauncher.Automatic;
 
+        /// <summary>The longest reply typed for a model (/output, the sidebar), by model name; a model without one follows the settings files.</summary>
+        public Dictionary<string, int> OutputLimits { get; } = new(StringComparer.OrdinalIgnoreCase);
+
         public static DesktopSettings Load(string path)
         {
             var settings = new DesktopSettings();
@@ -65,6 +68,10 @@ namespace NexaCoder.Desktop.Services
                             break;
                         case "editor" when value.Length > 0:
                             settings.Editor = value;
+                            break;
+                        // "8192 qwen3-8b": the number first, a model's name can hold anything.
+                        case "output" when value.IndexOf(' ') is > 0 and var space && int.TryParse(value.Substring(0, space), NumberStyles.None, CultureInfo.InvariantCulture, out var tokens) && tokens > 0:
+                            settings.OutputLimits[value.Substring(space + 1).Trim()] = tokens;
                             break;
                         case "zoom" when double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var zoom):
                             settings.Zoom = ClampZoom(zoom);
@@ -97,6 +104,7 @@ namespace NexaCoder.Desktop.Services
                 sb.Append("maximized=").Append(Maximized ? "true" : "false").Append('\n');
                 sb.Append("zoom=").Append(Zoom.ToString("0.##", CultureInfo.InvariantCulture)).Append('\n');
                 sb.Append("editor=").Append(Editor.Replace("\r", "").Replace("\n", " ")).Append('\n');
+                foreach (var limit in OutputLimits) sb.Append("output=").Append(limit.Value.ToString(CultureInfo.InvariantCulture)).Append(' ').Append(limit.Key.Replace("\r", "").Replace("\n", " ")).Append('\n');
                 File.WriteAllText(path, sb.ToString(), new UTF8Encoding(false));
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

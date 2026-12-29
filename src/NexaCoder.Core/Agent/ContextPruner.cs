@@ -55,7 +55,7 @@ namespace NexaCoder.Core.Agent
         }
 
         public static int Budget(NexaConfig config, int fixedTokens) =>
-            Math.Max(1024, config.Llm.ContextWindow - config.Llm.MaxOutputTokens - fixedTokens);
+            Math.Max(1024, config.Llm.ContextWindow - config.Llm.ReservedOutputTokens - fixedTokens);
 
         /// <summary>Removes old tool output and shortens old assistant text when the history nears the budget.</summary>
         public static PruneResult Prune(AgentSession session, NexaConfig config, int fixedTokens, IAgentObserver observer, bool force = false)

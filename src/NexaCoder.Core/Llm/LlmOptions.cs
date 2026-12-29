@@ -2,6 +2,7 @@
 using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 
 namespace NexaCoder.Core.Llm
 {
@@ -18,17 +19,37 @@ namespace NexaCoder.Core.Llm
         /// <summary>The context size the server actually runs with (llama.cpp -c, Ollama OLLAMA_CONTEXT_LENGTH, vLLM --max-model-len, SGLang --context-length).</summary>
         public int ContextWindow { get; set; } = 32768;
 
+        /// <summary><see cref="MaxOutputTokens"/> when nothing else was set.</summary>
+        public const int DefaultMaxOutputTokens = 25_000;
+
         /// <summary>
-        /// The longest reply, thinking included. Not set: 4096, or 8192 for a model known to think before it answers when the
-        /// context window has room for it (32768 or more).
+        /// The longest reply, thinking included; as much of it is asked for as the context window has room for beside the prompt.
+        /// Not set: 25,000.
         /// </summary>
         public int MaxOutputTokens
         {
-            get => _maxOutputTokens ?? (ContextWindow >= 32768 && SamplingPresets.For(Model) is { Thinks: true } ? 8192 : 4096);
+            get => _maxOutputTokens ?? DefaultMaxOutputTokens;
             set => _maxOutputTokens = value;
         }
 
+        /// <summary>
+        /// What the conversation leaves free for the reply in any case, so that a long <see cref="MaxOutputTokens"/> does not push the
+        /// request and the files read out of a small context window: a quarter of the window, in one of 32768 or less 4096, or 8192
+        /// for a model known to think before it answers when the window has room for it. A reply is longer when the prompt is short.
+        /// </summary>
+        [JsonIgnore]
+        public int ReservedOutputTokens => Math.Min(MaxOutputTokens,
+            ContextWindow > 32768 ? ContextWindow / 4 : ContextWindow == 32768 && SamplingPresets.For(Model) is { Thinks: true } ? 8192 : 4096);
+
         int? _maxOutputTokens;
+
+        /// <summary><see cref="MaxOutputTokens"/> as it was set; null: not set, so it is the default.</summary>
+        [JsonIgnore]
+        public int? GivenMaxOutputTokens
+        {
+            get => _maxOutputTokens;
+            set => _maxOutputTokens = value;
+        }
 
         /// <summary>
         /// Sampling temperature. Not set: the value recommended for the model (<see cref="SamplingPresets"/>), else 0.2.

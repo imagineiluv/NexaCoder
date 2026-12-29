@@ -1,4 +1,5 @@
-﻿using NexaCoder.Desktop.Text;
+﻿using NexaCoder.Desktop.Controls;
+using NexaCoder.Desktop.Text;
 
 namespace NexaCoder.Desktop.Commands
 {
@@ -10,6 +11,9 @@ namespace NexaCoder.Desktop.Commands
 
         /// <summary>The right column, dimmed: what the command does, or the folder of the file.</summary>
         public abstract string Description { get; }
+
+        /// <summary>A character of the icon font (<see cref="Glyphs"/>).</summary>
+        public abstract string Icon { get; }
     }
 
     /// <summary>A file or folder of the repository, offered after '@'.</summary>
@@ -22,5 +26,7 @@ namespace NexaCoder.Desktop.Commands
         public override string Usage => Entry.IsDirectory ? Entry.Name + "/" : Entry.Name;
 
         public override string Description => Entry.Folder.Length == 0 ? (Entry.IsDirectory ? "folder" : "") : Entry.Folder + "/";
+
+        public override string Icon => Entry.IsDirectory ? Glyphs.Folder : Glyphs.Document;
     }
 }

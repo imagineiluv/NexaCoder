@@ -335,7 +335,7 @@ namespace NexaCoder.Core.Llm
                 ["stream"] = stream,
             };
             if (stream && _options.StreamUsage) body["stream_options"] = new JsonObject { ["include_usage"] = true };
-            int maxTokens = request.MaxTokens ?? _options.MaxOutputTokens;
+            int maxTokens = request.MaxTokens ?? _options.ReservedOutputTokens;
             if (maxTokens > 0) body["max_tokens"] = maxTokens;
             var sampling = _options.EffectiveSampling();
             if (sampling.Temperature is double t) body["temperature"] = request.Varied ? Math.Max(0.7, t) : t;

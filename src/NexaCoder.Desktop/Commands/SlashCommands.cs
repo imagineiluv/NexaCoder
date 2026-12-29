@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Linq;
+using NexaCoder.Desktop.Controls;
 
 namespace NexaCoder.Desktop.Commands
 {
@@ -26,6 +27,8 @@ namespace NexaCoder.Desktop.Commands
         public string Argument { get; }
 
         public override string Usage => Argument.Length == 0 ? Name : Name + " " + Argument;
+
+        public override string Icon => Glyphs.ForCommand(Name);
     }
 
     /// <summary>The commands typed after '/' in the prompt; the command palette (ctrl+p) lists the same ones.</summary>
@@ -48,6 +51,7 @@ namespace NexaCoder.Desktop.Commands
             new SlashCommand("/auto", "Auto-approve edits and commands: on or off", argument: "[on|off]"),
             new SlashCommand("/web", "Let the agent fetch web pages (and search, when web.search is set): on or off", argument: "[on|off]"),
             new SlashCommand("/model", "Choose the model, from those the server serves", argument: "[name]"),
+            new SlashCommand("/output", "The longest reply in tokens (thinking included), kept for this model; default: as the settings say, else 25,000", argument: "[tokens|default]"),
             new SlashCommand("/open", "Open another project folder", "ctrl+o", "[path]"),
             new SlashCommand("/add-dir", "Open another folder too, such as a second project to compare with; remove closes one", argument: "[path] | remove <path>"),
             new SlashCommand("/attach", "Attach files to the request (or drop them on the window)", "ctrl+u", "[file]"),
