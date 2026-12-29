@@ -151,7 +151,18 @@ namespace NexaCoder.Tests
                 public override async Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken token)
                 {
                     int at = _at++;
-                    if (at == _owner._before.Length) await Task.Delay(_owner._silence, _closed.Token);
+                    if (at == _owner._before.Length)
+                    {
+                        try
+                        {
+                            await Task.Delay(_owner._silence, _closed.Token);
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            return 0; // as .NET Framework does at times when a response is closed during a read
+                        }
+                    }
+
                     var line = at < _owner._before.Length ? _owner._before[at] : at - _owner._before.Length < _owner._after.Length ? _owner._after[at - _owner._before.Length] : "";
                     var bytes = Encoding.UTF8.GetBytes(line);
                     Array.Copy(bytes, 0, buffer, offset, bytes.Length);

@@ -379,6 +379,7 @@ namespace NexaCoder.Core.Llm
                 if (line is null)
                 {
                     if (acc.HasTerminal) return;
+                    idle.Token.ThrowIfCancellationRequested(); // the response was closed here: a read of it can end as if the reply were over
                     throw new LlmException("The LLM server ended the reply in the middle (no finish_reason, no [DONE]).", null, null,
                         partialResponse: acc.HasProgress);
                 }
