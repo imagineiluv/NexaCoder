@@ -48,6 +48,7 @@ namespace NexaCoder.Desktop
             }), DispatcherPriority.Input);
             _vm.PropertyChanged += OnViewModelChanged;
             _vm.Feed.PermissionAdded += OnPermissionAdded;
+            _vm.Feed.ChoiceAdded += OnChoiceAdded;
             _vm.RequestFinished += () =>
             {
                 if (!IsActive) NativeMethods.FlashTaskbar(this);
@@ -153,6 +154,11 @@ namespace NexaCoder.Desktop
                 case nameof(MainViewModel.IsHome):
                     if (_vm.IsHome) _stickToBottom = true;
                     break;
+                case nameof(MainViewModel.ShownFeed):
+                    // Another conversation: its end, as with a new one.
+                    _stickToBottom = true;
+                    FocusPrompt();
+                    break;
                 case nameof(MainViewModel.Zoom):
                     UpdateNarrow();
                     break;
@@ -161,7 +167,7 @@ namespace NexaCoder.Desktop
 
         void FocusPrompt()
         {
-            if (_vm.Feed.PendingPermission is not null || _vm.Picker is not null) return;
+            if (_vm.Feed.PendingPermission is not null || _vm.Feed.PendingChoice is not null || _vm.Picker is not null) return;
             Dispatcher.BeginInvoke(new Action(() => PromptBox.Focus()), DispatcherPriority.Input);
         }
 
@@ -176,17 +182,34 @@ namespace NexaCoder.Desktop
             };
         }
 
+        void OnChoiceAdded(WorkPlaceItem item)
+        {
+            _stickToBottom = true;
+            item.PropertyChanged += (_, e) =>
+            {
+                if (e.PropertyName == nameof(WorkPlaceItem.IsPending)) FocusPrompt();
+            };
+        }
+
+        /// <summary>The first button of the question where to work, in the same way as for an approval.</summary>
+        void ChoiceButton_Loaded(object sender, RoutedEventArgs e)
+        {
+            if (sender is Button { DataContext: WorkPlaceItem { IsPending: true } } button) FocusUnlessTyping(button);
+        }
+
         /// <summary>
         /// The Allow button of a new approval card takes the focus, so Enter answers it, but not while the user is typing:
         /// a card that appears mid-word would otherwise take the next space or enter as "allow".
         /// </summary>
         void PermissionButton_Loaded(object sender, RoutedEventArgs e)
         {
+            if (sender is Button { DataContext: PermissionItem { IsPending: true } } button) FocusUnlessTyping(button);
+        }
+
+        void FocusUnlessTyping(Button button)
+        {
             var typing = PromptBox.IsKeyboardFocused && (PromptBox.Text.Length > 0 || DateTime.UtcNow - _lastPromptKey < TypingPause);
-            if (sender is Button { DataContext: PermissionItem { IsPending: true } } button && _vm.Picker is null && !typing && !IsReasonBox(Keyboard.FocusedElement))
-            {
-                Dispatcher.BeginInvoke(new Action(() => Keyboard.Focus(button)), DispatcherPriority.Input);
-            }
+            if (_vm.Picker is null && !typing && !IsReasonBox(Keyboard.FocusedElement)) Dispatcher.BeginInvoke(new Action(() => Keyboard.Focus(button)), DispatcherPriority.Input);
         }
 
         static bool IsReasonBox(object? element) => element is TextBox { Tag: "reason" };
@@ -252,6 +275,24 @@ namespace NexaCoder.Desktop
             }
 
             if (_vm.Picker is not null) return;
+
+            // Before anything else esc could mean: a question that waits, then the way back from a subagent's conversation.
+            if (key == Key.Escape && Keyboard.Modifiers == ModifierKeys.None && _vm.Feed.PendingPermission is null && _vm.Suggestions.Count == 0)
+            {
+                if (_vm.Feed.PendingChoice is { } choice)
+                {
+                    choice.HereCommand.Execute(null);
+                    e.Handled = true;
+                    return;
+                }
+
+                if (_vm.ShownSubagent is not null)
+                {
+                    _vm.CloseSubagent();
+                    e.Handled = true;
+                    return;
+                }
+            }
 
             // Esc stops the agent wherever the focus is (the prompt handles it itself, to close suggestions first).
             if (key == Key.Escape && _vm.IsBusy && _vm.Feed.PendingPermission is null && !ReferenceEquals(Keyboard.FocusedElement, PromptBox))

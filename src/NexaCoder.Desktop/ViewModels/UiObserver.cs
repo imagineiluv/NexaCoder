@@ -6,6 +6,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using NexaCoder.Core.Agent;
+using NexaCoder.Core.Agent.Subagents;
 using NexaCoder.Core.Files;
 using NexaCoder.Core.Llm;
 using NexaCoder.Core.Permissions;
@@ -20,7 +21,7 @@ namespace NexaCoder.Desktop.ViewModels
     /// <c>post</c>. Streamed text is merged, so a fast model does not flood the UI with one update per token.
     /// Edits get a diff whether or not they needed approval: the file is read before and after the tool runs.
     /// </summary>
-    public sealed class UiObserver : IAgentObserver, IToolProgressObserver, IApprovalPrompt
+    public sealed class UiObserver : IAgentObserver, IToolProgressObserver, IApprovalPrompt, ISubagentChooser
     {
         readonly ChatFeed _feed;
         readonly Action<Action> _post;
@@ -99,21 +100,28 @@ namespace NexaCoder.Desktop.ViewModels
 
         public void OnAttachments(IReadOnlyList<AttachedFile> files) => Enqueue(new Action(() => _feed.SetAttachments(files)));
 
-        public Task<ApprovalDecision> AskAsync(PermissionRequest request, CancellationToken cancellationToken)
+        public Task<ApprovalDecision> AskAsync(PermissionRequest request, CancellationToken cancellationToken) =>
+            AskAsync<ApprovalDecision>(answer => _feed.AddPermission(request, answer).Expire, cancellationToken);
+
+        public Task<SubagentChoice> ChooseAsync(SubagentOffer offer, CancellationToken cancellationToken) =>
+            AskAsync<SubagentChoice>(answer => _feed.AddChoice(offer, answer).Expire, cancellationToken);
+
+        /// <param name="show">Shows the question, whose answer goes to the action it gets; returns what takes the question back.</param>
+        Task<T> AskAsync<T>(Func<Action<T>, Action> show, CancellationToken cancellationToken)
         {
-            var answer = new TaskCompletionSource<ApprovalDecision>(TaskCreationOptions.RunContinuationsAsynchronously);
-            PermissionItem? item = null;
+            var answer = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+            Action? expire = null;
             Enqueue(new Action(() =>
             {
                 if (answer.Task.IsCompleted) return; // stopped before it was shown
-                item = _feed.AddPermission(request, decision => answer.TrySetResult(decision));
+                expire = show(given => answer.TrySetResult(given));
             }));
 
             if (cancellationToken.CanBeCanceled)
             {
                 var registration = cancellationToken.Register(() =>
                 {
-                    if (answer.TrySetCanceled()) Enqueue(new Action(() => item?.Expire()));
+                    if (answer.TrySetCanceled()) Enqueue(new Action(() => expire?.Invoke()));
                 });
                 answer.Task.ContinueWith(_ => registration.Dispose(), TaskScheduler.Default);
             }

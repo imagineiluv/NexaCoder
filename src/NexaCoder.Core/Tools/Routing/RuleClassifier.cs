@@ -86,6 +86,28 @@ namespace NexaCoder.Core.Tools.Routing
             return route.Kind == Ask && Works.IsMatch(request);
         }
 
+        // The question is about code in several places: "전체 흐름", "어디서 쓰는지", "who calls Submit".
+        static readonly Regex Wide = new(
+            @"전체|전부|모든|모두|곳곳|여러|흐름|구조|영향|분석|파악|호출|어디(?:서|에서|에|인지|야|지)|쓰는\s*(?:곳|데)|쓰이는|사용(?:하는|되는)\s*(?:곳|데|부분|코드)|찾아" +
+            @"|\b(?:all|every(?:where|thing)?|whole|entire|across|throughout|where|usages?|call(?:s|ers?|ed)?|uses|flow|structure|architecture|overview|impact|affects?|depends?|dependencies|trace|analy[sz]e|analysis|find)\b", Options);
+
+        // About what was said before, which someone else has not heard: "그건 왜 그래?", "why did you change that".
+        static readonly Regex RefersBack = new(
+            @"(?:^|[\s,.(])(?:그럼|그러면|그거|그건|그게|그걸|그것|이거|이건|이게|이걸|이것|저거|저건|방금|아까|위에|위의|위에서|앞에서|앞의|네가|니가|너가)(?=[\s,.?은는이가을를도만]|$)" +
+            @"|(?:^|\s)[그이저]\s+(?:클래스|메서드|메소드|함수|코드|파일|부분|값|변수|로직|에러|오류|내용|결과)" +
+            @"|\b(?:those|this(?!\s+(?:project|solution|repo|repository|code\s?base|folder|program|app))|above|earlier|previous(?:ly)?|you|your)\b|\b(?:that|it)\s*[?.!]?\s*$|^\s*(?:and|so|but|then)\b", Options);
+
+        /// <summary>
+        /// Whether a request is a question about code that takes many files to answer and can be understood without the conversation
+        /// before it. In doubt it is not.
+        /// </summary>
+        public static bool TakesManyFiles(string request)
+        {
+            if (TellsToChange(request) || !Wide.IsMatch(request) || RefersBack.IsMatch(request)) return false;
+            var route = Classify(request);
+            return route.Found && route.Kind == Ask;
+        }
+
         /// <summary>Whether a request names a SQLite file, or says that it is about a database file.</summary>
         public static bool NamesDatabase(string request) => Databases.IsMatch(request);
 

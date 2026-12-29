@@ -481,6 +481,73 @@
             </DataTemplate.Triggers>
         </DataTemplate>
 
+        <!-- Where a piece of work is to be done; once answered it shrinks to one line. esc is "this conversation" (MainWindow.OnPreviewKeyDown). -->
+        <DataTemplate DataType="{x:Type vm:WorkPlaceItem}">
+            <Grid Margin="0,8">
+                <Border BorderThickness="3,0,0,0" BorderBrush="{StaticResource InfoBrush}" Background="{StaticResource PanelBrush}" Padding="14,10"
+                        Visibility="{Binding IsPending, Converter={StaticResource Vis}}">
+                    <StackPanel>
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="{x:Static c:Glyphs.Subagent}" Style="{StaticResource Icon}" FontSize="15" Foreground="{StaticResource InfoBrush}" Margin="0,0,8,0" />
+                            <TextBlock Text="Where should this be done?" FontWeight="Bold" />
+                        </StackPanel>
+                        <TextBlock Text="{Binding Reason}" Margin="0,6,0,0" TextWrapping="Wrap" />
+                        <Border Background="{StaticResource BgBrush}" Padding="10,6" Margin="0,8,0,0" MaxHeight="160" Visibility="{Binding Task, Converter={StaticResource Vis}}">
+                            <TextBox Style="{StaticResource PlainText}" Text="{Binding Task, Mode=OneWay}" VerticalScrollBarVisibility="Auto" />
+                        </Border>
+                        <WrapPanel Margin="0,10,0,0">
+                            <Button Style="{StaticResource Chip}" Command="{Binding SubagentCommand}" Loaded="ChoiceButton_Loaded" Margin="0,0,8,4"
+                                    ToolTip="It works in a conversation of its own, which you can watch, stop and ask more">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="{x:Static c:Glyphs.Subagent}" Style="{StaticResource Icon}" FontSize="13" Foreground="{StaticResource InfoBrush}" Margin="0,0,6,0" />
+                                    <TextBlock><Run Text="Subagent" /><Run Text="  enter" Foreground="{StaticResource MutedBrush}" /></TextBlock>
+                                </StackPanel>
+                            </Button>
+                            <Button Style="{StaticResource Chip}" Command="{Binding HereCommand}" Margin="0,0,20,4" ToolTip="The agent does it itself; what it reads stays in this conversation">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="{x:Static c:Glyphs.Chat}" Style="{StaticResource Icon}" FontSize="13" Foreground="{StaticResource PrimaryBrush}" Margin="0,0,6,0" />
+                                    <TextBlock><Run Text="This conversation" /><Run Text="  esc" Foreground="{StaticResource MutedBrush}" /></TextBlock>
+                                </StackPanel>
+                            </Button>
+                            <TextBlock Text="don't ask again:" Foreground="{StaticResource MutedBrush}" VerticalAlignment="Center" Margin="0,0,8,4" />
+                            <Button Style="{StaticResource Link}" Command="{Binding AlwaysSubagentCommand}" VerticalAlignment="Center" Margin="0,0,12,4"
+                                    ToolTip="Saved for this project; /permissions shows it and forgets it">
+                                <TextBlock Text="always subagent" Foreground="{StaticResource PrimaryBrush}" />
+                            </Button>
+                            <Button Style="{StaticResource Link}" Command="{Binding AlwaysHereCommand}" VerticalAlignment="Center" Margin="0,0,0,4"
+                                    ToolTip="Saved for this project; /permissions shows it and forgets it">
+                                <TextBlock Text="always here" Foreground="{StaticResource PrimaryBrush}" />
+                            </Button>
+                        </WrapPanel>
+                    </StackPanel>
+                </Border>
+                <TextBlock Text="{Binding ResultText}" Foreground="{StaticResource MutedBrush}" Margin="17,0,0,0" TextWrapping="Wrap"
+                           Visibility="{Binding IsPending, Converter={StaticResource Vis}, ConverterParameter=not}" />
+            </Grid>
+        </DataTemplate>
+
+        <!-- The state of a subagent as a dot. -->
+        <Style x:Key="SubagentDot" TargetType="Ellipse">
+            <Setter Property="Width" Value="8" />
+            <Setter Property="Height" Value="8" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Fill" Value="{StaticResource MutedBrush}" />
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding State}" Value="Running">
+                    <Setter Property="Fill" Value="{StaticResource PrimaryBrush}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding State}" Value="Done">
+                    <Setter Property="Fill" Value="{StaticResource SuccessBrush}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding State}" Value="Unfinished">
+                    <Setter Property="Fill" Value="{StaticResource WarningBrush}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding State}" Value="Failed">
+                    <Setter Property="Fill" Value="{StaticResource ErrorBrush}" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+
         <DataTemplate DataType="{x:Type vm:FooterItem}">
             <StackPanel Orientation="Horizontal" Margin="17,4,0,14">
                 <TextBlock Text="{x:Static c:Glyphs.Agent}" FontFamily="{StaticResource IconFont}" FontSize="14" VerticalAlignment="Center" Margin="0,0,8,0" Style="{StaticResource AgentText}" />
@@ -552,11 +619,42 @@
         <!-- Conversation and prompt -->
         <Grid>
             <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
                 <RowDefinition Height="*" />
                 <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
 
-            <ScrollViewer x:Name="FeedScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False"
+            <!-- Over the conversation of a subagent: which one it is, how it goes, and the way back. -->
+            <Border Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource InfoBrush}" BorderThickness="0,0,0,1" Padding="28,8,28,8"
+                    DataContext="{Binding ShownSubagent}" Visibility="{Binding Converter={StaticResource Vis}}">
+                <DockPanel>
+                    <Button DockPanel.Dock="Left" Style="{StaticResource Chip}" VerticalAlignment="Center" Margin="0,0,14,0" ToolTip="Back to the main conversation (esc)"
+                            Command="{Binding DataContext.CloseSubagentCommand, RelativeSource={RelativeSource AncestorType=Window}}">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="{x:Static c:Glyphs.Back}" Style="{StaticResource Icon}" FontSize="12" Foreground="{StaticResource PrimaryBrush}" Margin="0,0,8,0" />
+                            <TextBlock><Run Text="Back" /><Run Text="  esc" Foreground="{StaticResource MutedBrush}" /></TextBlock>
+                        </StackPanel>
+                    </Button>
+                    <Button DockPanel.Dock="Right" Style="{StaticResource Chip}" Command="{Binding StopCommand}" VerticalAlignment="Center" Margin="14,0,0,0"
+                            ToolTip="Stop only this subagent; the main conversation goes on" Visibility="{Binding IsRunning, Converter={StaticResource Vis}}">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="{x:Static c:Glyphs.Stop}" Style="{StaticResource Icon}" FontSize="12" Foreground="{StaticResource ErrorBrush}" Margin="0,0,8,0" />
+                            <TextBlock Text="Stop" />
+                        </StackPanel>
+                    </Button>
+                    <StackPanel VerticalAlignment="Center">
+                        <StackPanel Orientation="Horizontal">
+                            <Ellipse Style="{StaticResource SubagentDot}" Margin="0,0,8,0" />
+                            <TextBlock><Run Text="Subagent " FontWeight="Bold" /><Run Text="{Binding Name, Mode=OneWay}" FontWeight="Bold" /></TextBlock>
+                            <TextBlock Text="{Binding FullStatus}" Foreground="{StaticResource MutedBrush}" Margin="14,0,0,0" />
+                        </StackPanel>
+                        <TextBlock Text="{Binding Detail}" Foreground="{StaticResource MutedBrush}" TextTrimming="CharacterEllipsis" Margin="16,2,0,0"
+                                   Visibility="{Binding Detail, Converter={StaticResource Vis}}" />
+                    </StackPanel>
+                </DockPanel>
+            </Border>
+
+            <ScrollViewer x:Name="FeedScroll" Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False"
                           ScrollChanged="FeedScroll_ScrollChanged" PreviewMouseWheel="FeedScroll_PreviewMouseWheel">
                 <StackPanel Margin="28,8,28,12">
                     <!-- Home: shown until the first request of a session. -->
@@ -593,11 +691,11 @@
                         </TextBlock>
                     </StackPanel>
 
-                    <ItemsControl ItemsSource="{Binding Feed.Items}" Focusable="False" />
+                    <ItemsControl ItemsSource="{Binding ShownFeed.Items}" Focusable="False" />
                 </StackPanel>
             </ScrollViewer>
 
-            <StackPanel Grid.Row="1" Margin="28,0,28,6">
+            <StackPanel Grid.Row="2" Margin="28,0,28,6">
                 <!-- Commands matching what is typed after '/' -->
                 <Border Background="{StaticResource ElementBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" Margin="0,0,0,4" Padding="0,4"
                         Visibility="{Binding Suggestions.Count, Converter={StaticResource Vis}}">
@@ -690,6 +788,25 @@
                     </DockPanel>
                 </Border>
 
+                <!-- A subagent works: what it does, and the way to its conversation. The sidebar may be hidden. -->
+                <Border Background="{StaticResource ElementBrush}" Padding="12,6" Margin="0,0,0,4"
+                        Visibility="{Binding HasRunningSubagent, Converter={StaticResource Vis}}">
+                    <DockPanel>
+                        <Button DockPanel.Dock="Right" Style="{StaticResource Link}" Command="{Binding RunningSubagent.StopCommand}" Focusable="False" Margin="12,0,0,0"
+                                ToolTip="Stop only this subagent; the main conversation goes on">
+                            <TextBlock Text="stop" Foreground="{StaticResource PrimaryBrush}" />
+                        </Button>
+                        <Button DockPanel.Dock="Right" Style="{StaticResource Link}" Command="{Binding RunningSubagent.OpenCommand}" Focusable="False" Margin="12,0,0,0"
+                                ToolTip="See its conversation while it works">
+                            <TextBlock Text="watch" Foreground="{StaticResource PrimaryBrush}" />
+                        </Button>
+                        <TextBlock DockPanel.Dock="Left" Text="{x:Static c:Glyphs.Subagent}" Style="{StaticResource Icon}" Foreground="{StaticResource InfoBrush}" Margin="0,0,8,0" />
+                        <TextBlock TextTrimming="CharacterEllipsis" ToolTip="{Binding RunningSubagent.Task}">
+                            <Run Text="subagent " Foreground="{StaticResource InfoBrush}" /><Run Text="{Binding RunningSubagentText, Mode=OneWay}" />
+                        </TextBlock>
+                    </DockPanel>
+                </Border>
+
                 <!-- The running goal: its round and what its checks said last. -->
                 <Border Background="{StaticResource ElementBrush}" Padding="12,6" Margin="0,0,0,4"
                         Visibility="{Binding HasGoal, Converter={StaticResource Vis}}">
@@ -748,7 +865,7 @@
                         </Grid>
                         <DockPanel Grid.Row="1" Margin="0,8,0,0">
                             <TextBlock DockPanel.Dock="Right" Margin="16,0,0,0" Visibility="{Binding IsBusy, Converter={StaticResource Vis}}" VerticalAlignment="Center">
-                                <Run Text="{Binding BusyStatus, Mode=OneWay}" Foreground="{StaticResource PrimaryBrush}" /><Run Text="  esc stop" Foreground="{StaticResource MutedBrush}" />
+                                <Run Text="{Binding BusyStatus, Mode=OneWay}" Foreground="{StaticResource PrimaryBrush}" /><Run Text="{Binding EscapeText, Mode=OneWay}" Foreground="{StaticResource MutedBrush}" />
                             </TextBlock>
                             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="4,0,0,0">
                                 <Button Style="{StaticResource Link}" Command="{Binding AttachCommand}" Focusable="False" Padding="4,0" Margin="8,0,0,0" ToolTip="Attach files or pictures to the request (ctrl+u, drop them on the window, or paste a screenshot with ctrl+v)">
@@ -859,6 +976,51 @@
                                   ToolTip="On: the agent may fetch web pages (web_fetch) and search (web_search, when web.search is set). Each page asks first unless web.allowDomains or Always allows its host; after web content is read, commands ask again. Leave it off on PCs without internet." />
                         <TextBlock Text="{Binding WebText}" Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="0,2,0,0" TextWrapping="Wrap" />
                     </StackPanel>
+
+                    <!-- The subagents of the session. A click shows the conversation of one, also while it works. -->
+                    <StackPanel Orientation="Horizontal" Visibility="{Binding Subagents.Count, Converter={StaticResource Vis}}">
+                        <TextBlock Text="{x:Static c:Glyphs.Subagent}" Style="{StaticResource SectionIcon}" />
+                        <TextBlock Text="Subagents" Style="{StaticResource SectionTitle}" />
+                    </StackPanel>
+                    <ItemsControl ItemsSource="{Binding Subagents}" Focusable="False">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate DataType="{x:Type vm:SubagentEntry}">
+                                <Border x:Name="Row" Background="Transparent" Margin="-8,0,-8,2" Padding="8,3">
+                                    <DockPanel>
+                                        <Button x:Name="Stop" DockPanel.Dock="Right" Style="{StaticResource Link}" Command="{Binding StopCommand}" Focusable="False" Padding="6,2" VerticalAlignment="Top"
+                                                ToolTip="Stop only this subagent; the main conversation goes on" Visibility="{Binding IsRunning, Converter={StaticResource Vis}}">
+                                            <TextBlock Text="{x:Static c:Glyphs.Stop}" Style="{StaticResource Icon}" FontSize="12" Foreground="{StaticResource ErrorBrush}" />
+                                        </Button>
+                                        <Button Style="{StaticResource Link}" Command="{Binding OpenCommand}" Focusable="False" HorizontalContentAlignment="Stretch" ToolTip="{Binding Tooltip}">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="16" />
+                                                    <ColumnDefinition Width="*" />
+                                                </Grid.ColumnDefinitions>
+                                                <Ellipse Style="{StaticResource SubagentDot}" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="0,5,0,0" />
+                                                <StackPanel Grid.Column="1">
+                                                    <TextBlock x:Name="Title" Text="{Binding TaskLine}" TextTrimming="CharacterEllipsis" />
+                                                    <TextBlock Foreground="{StaticResource MutedBrush}" FontSize="12" TextTrimming="CharacterEllipsis">
+                                                        <Run Text="{Binding Name, Mode=OneWay}" /><Run Text=" · " /><Run Text="{Binding ShortStatus, Mode=OneWay}" />
+                                                    </TextBlock>
+                                                    <TextBlock Text="{Binding Detail}" Foreground="{StaticResource MutedBrush}" FontSize="12" TextTrimming="CharacterEllipsis"
+                                                               Visibility="{Binding Detail, Converter={StaticResource Vis}}" />
+                                                </StackPanel>
+                                            </Grid>
+                                        </Button>
+                                    </DockPanel>
+                                </Border>
+                                <DataTemplate.Triggers>
+                                    <Trigger SourceName="Row" Property="IsMouseOver" Value="True">
+                                        <Setter TargetName="Title" Property="Foreground" Value="{StaticResource PrimaryBrush}" />
+                                    </Trigger>
+                                    <DataTrigger Binding="{Binding IsShown}" Value="True">
+                                        <Setter TargetName="Row" Property="Background" Value="{StaticResource ElementBrush}" />
+                                    </DataTrigger>
+                                </DataTemplate.Triggers>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
 
                     <StackPanel Orientation="Horizontal" Visibility="{Binding McpServers.Count, Converter={StaticResource Vis}}">
                         <TextBlock Text="{x:Static c:Glyphs.Plug}" Style="{StaticResource SectionIcon}" />

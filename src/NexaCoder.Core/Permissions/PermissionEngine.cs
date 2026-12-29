@@ -411,6 +411,17 @@ namespace NexaCoder.Core.Permissions
             return Saved?.Contains(approval) == true;
         }
 
+        /// <summary>
+        /// Keeps the "always" answer to where a subagent's work is done (<see cref="Agent.Subagents.WorkPlaces"/>) with the others, so
+        /// it is shown and deleted in the same place. It allows nothing.
+        /// </summary>
+        internal void RememberWorkPlace(string place)
+        {
+            var old = Approvals.Where(a => a.Action == Approval.WorkPlaceAction).ToList();
+            if (old.Count > 0) Forget(old);
+            Remember(new Approval(Approval.WorkPlaceAction, place, ""), Saved is not null);
+        }
+
         void Remember(Approval approval, bool save)
         {
             // What cannot be saved still holds until the session ends.
