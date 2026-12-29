@@ -676,6 +676,85 @@ namespace NexaCoder.Tests
             Assert.Equal(expected, result.Insert(end, "|"));
         }
 
+        [Theory]
+        [InlineData("drop")]
+        [InlineData("pick")]
+        [InlineData("command")]
+        [InlineData("path")]
+        public async Task A_file_can_be_asked_about_before_a_project_is_open(string way)
+        {
+            using var home = new TempRepo();
+            using var other = new TempRepo();
+            using var server = new LocalServer("Done.");
+            home.Write("file-requests/nexacoder.json", "{ \"llm\": { \"baseUrl\": \"" + server.Url + "\", \"model\": \"m\" } }");
+            var book = ExcelTests.Book(other, "주문 내역.xlsx", "", ("Orders", "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData><row r=\"1\"><c r=\"A1\"><v>123</v></c></row></sheetData></worksheet>"));
+            var settings = new DesktopSettings();
+            using var model = new MainViewModel(a => a(), settings, home.Path_("desktop.txt")) { PickFiles = () => new[] { book } };
+            Assert.False(model.OpensFolder(new[] { book }));
+            Assert.True(model.AttachCommand.CanExecute(null));
+            model.Prompt = "요약해줘";
+            model.PromptCaret = 4;
+            if (way == "drop") await model.DropAsync(new[] { book });
+            else if (way == "pick") model.AttachCommand.Execute(null);
+            else if (way == "command")
+            {
+                model.Prompt = "/attach " + book;
+                await model.SubmitAsync();
+            }
+            else model.Prompt = book + " 요약해줘";
+
+            await McpClientTests.WaitUntil(() => model.Prompt.Contains("주문 내역.xlsx") && !model.IsBusy);
+            if (way is "drop" or "pick") Assert.Equal("요약해줘 @\"" + PathUtil.ToSlash(book) + "\" ", model.Prompt);
+            await model.SubmitAsync();
+            var file = Assert.Single(model.Feed.Items.OfType<UserItem>().Single().Attachments);
+            Assert.False(file.IsError, file.Detail);
+            Assert.DoesNotContain(model.Feed.Items, i => i is PermissionItem);
+
+            // In a folder of its own, which is no project to come back to; nothing is written next to the file.
+            Assert.Equal(home.Path_("file-requests"), model.Root);
+            Assert.Empty(settings.RecentFolders);
+            Assert.Equal(new[] { book }, Directory.GetFileSystemEntries(other.Root));
+        }
+
+        [Fact]
+        public async Task A_picture_can_be_pasted_before_a_project_is_open()
+        {
+            using var home = new TempRepo();
+            home.Write("file-requests/nexacoder.json", "{ \"llm\": { \"baseUrl\": \"http://127.0.0.1:9/v1\", \"model\": \"m\", \"vision\": true } }");
+            using var model = new MainViewModel(a => a(), new DesktopSettings(), home.Path_("desktop.txt"));
+            await model.AttachPictureAsync(ImageFile.WithText("42").Data);
+            Assert.StartsWith("@.nexacoder/pasted/", model.Prompt);
+
+            // What names no file is no reason to open anything.
+            using var fresh = new MainViewModel(a => a(), new DesktopSettings(), home.Path_("desktop.txt"));
+            fresh.Prompt = "hello";
+            await fresh.SubmitAsync();
+            await fresh.AttachFilesAsync(new[] { home.Path_("gone.xlsx") });
+            Assert.False(fresh.HasFolder);
+            Assert.Equal("hello", fresh.Prompt);
+            Assert.Contains("Open a project folder first", fresh.Feed.Items.OfType<NoticeItem>().Last().Text);
+        }
+
+        [Theory]
+        [InlineData("// 이 주석 다듬어 줘", false)]
+        [InlineData("/// <summary>설명</summary>", false)]
+        [InlineData("/* 여러 줄\n주석 */\nint x = 1;", false)]
+        [InlineData("hello", false)]
+        [InlineData("/help", true)]
+        [InlineData("/unknown", true)]
+        [InlineData("/diff src/A.cs", true)]
+        public void Code_that_begins_with_a_comment_is_no_command(string input, bool command)
+        {
+            Assert.Equal(command, NexaCoder.Core.Text.PromptInput.IsSlashCommand(input));
+        }
+
+        [Fact]
+        public void Empty_rows_of_a_table_are_left_out()
+        {
+            var table = MarkdownParser.ParseTable("| A | B |\n|---|---|\n| | |\n| 1 | |\n| | |");
+            Assert.Equal(new[] { "1", "" }, Assert.Single(table!.Rows));
+        }
+
         [Fact]
         public async Task Dropped_files_go_into_the_request_and_a_folder_is_opened()
         {
@@ -687,8 +766,8 @@ namespace NexaCoder.Tests
             var note = other.Write("my notes.txt", "remember the milk\n");
             var model = new MainViewModel(a => a(), new DesktopSettings(), repo.Path_("desktop.json"));
 
-            // Nothing is open yet: there is no request to put a file in, so its folder is the project.
-            await model.DropAsync(new[] { repo.Path_("nexacoder.json") });
+            // Nothing is open yet: a project file opens its folder.
+            await model.DropAsync(new[] { repo.Write("Shop.csproj", "<Project />") });
             Assert.Equal(repo.Root, model.Root);
 
             int caret = -1;
@@ -874,12 +953,10 @@ namespace NexaCoder.Tests
             repo.Write("nexacoder.json", Settings(""));
             var png = ImageFile.WithText("42").Data;
             var model = new MainViewModel(a => a(), new DesktopSettings(), repo.Path_("desktop.json"));
-            model.AttachPicture(png);
-            Assert.Equal("", model.Prompt);
             await model.OpenFolderAsync(repo.Root);
 
             // Tried at once, not only when the request is sent.
-            model.AttachPicture(png);
+            await model.AttachPictureAsync(png);
             await McpClientTests.WaitUntil(() => model.HasPictureProblem);
             Assert.StartsWith("Not sent: m does not see pictures: the number in a test picture was not in its answer (A number.)", model.PictureNote);
             Assert.True(model.CanTryPictures);
@@ -887,8 +964,8 @@ namespace NexaCoder.Tests
             repo.Write("nexacoder.json", Settings(", \"vision\": true"));
             await model.ReloadAsync();
             model.Prompt = "";
-            model.AttachPicture(png);
-            model.AttachPicture(png);
+            await model.AttachPictureAsync(png);
+            await model.AttachPictureAsync(png);
             Assert.Equal(3, Directory.GetFiles(repo.Path_(".nexacoder/pasted"), "*.png").Length);
             Assert.Matches(@"^@\.nexacoder/pasted/\d{8}-\d{6}(-\d)?\.png @\.nexacoder/pasted/\d{8}-\d{6}(-\d)?\.png $", model.Prompt);
 

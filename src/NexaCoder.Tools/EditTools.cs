@@ -69,7 +69,9 @@ namespace NexaCoder.Tools
                 if (match.Spans.Count == 0 && AlreadyMade(file.Text, newText, display) is { } made)
                 {
                     context.Stats.Count(AgentStats.EditAlreadyMade);
-                    return ToolResult.Error(made);
+                    return ToolResult.Error(await FileWriter.ErrorsNowAsync(context, full, _semantic, cancellationToken) is { } errors
+                        ? $"{made} Do not send it again. {display} does not compile yet:\n{errors}\nChange the code of these lines now."
+                        : made + " If it did not work, make another change: copy old_string from the file as it is now.");
                 }
 
                 if (match.Spans.Count == 0 && ChecksSyntax(context, full) && EditMatcher.DespiteBrackets(file.Text, oldText, newText, t => SyntaxChecker.NewErrors(file.Text, t).Count == 0) is { } near)
@@ -114,8 +116,7 @@ namespace NexaCoder.Tools
             if (EditMatcher.LongestLine(newText).Length < OtherFiles.MinLine) return null;
             var match = EditMatcher.Find(text, newText, newText, replaceAll: true);
             if (match.Error is not null || match.Spans.Count == 0) return null;
-            return $"This edit is made already: new_string is in {display} at line {EditMatcher.LineNumberAt(text, match.Spans[0].Start)}, and old_string is gone. " +
-                   "If it did not work, make another change: copy old_string from the file as it is now.";
+            return $"This edit is made already: new_string is in {display} at line {EditMatcher.LineNumberAt(text, match.Spans[0].Start)}, and old_string is gone.";
         }
     }
 

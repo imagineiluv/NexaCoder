@@ -316,7 +316,7 @@ Visual Studio에서는 **테스트 > 테스트 탐색기**에서 실행하고 �
 | 컨텍스트 비우기 / 새 세션 | `/compact` / `/new` | 같음 (`ctrl+n`) |
 | 저장소 설명 만들기 / 기억시키기 | `/init` / `/remember <메모>` | 같음 |
 | 모델 바꾸기 | `-m <이름>` | `/model` |
-| 답변의 최대 길이 | `llm.maxOutputTokens` | `/output` |
+| 답변의 최대 길이 | 설정 파일의 `llm.maxOutputTokens` | 같음 |
 
 **요청을 잘 쓰는 법**:
 - 클래스나 메서드 이름을 적으면 모델이 덜 헤맵니다: "`OrderService.Submit`에 null 체크 추가해줘".
@@ -366,6 +366,7 @@ Windows PowerShell 5.1은 파이프 출력 인코딩(`$OutputEncoding`)이 기�
 | `@docs/화면.png` | 그림 (그림을 보는 모델일 때) |
 | `@src/Services` | 폴더의 파일 목록 |
 | `@"My Docs/설계 메모.md"` | 공백이 있는 경로 |
+| `C:\Work\주문.xlsx 요약해 줘` | `@` 없이 붙여 넣은 전체 경로. 요청이 그 경로로 시작하거나 읽기, 비교, 분석 등을 부탁할 때 첨부합니다 |
 
 - 경로 뒤에 붙은 조사나 문장 부호는 빼고 찾습니다: `@OrderService.cs를`, `(@A.cs)`.
 - 코드 블록(\`\`\`)이나 \`백틱\` 안의 `@`, 메일 주소, 파일이 아닌 단어(`@Override`)는 무시합니다.
@@ -373,6 +374,8 @@ Windows PowerShell 5.1은 파이프 출력 인코딩(`$OutputEncoding`)이 기�
 - 첨부는 한 요청에 10개까지이고, 모두 합쳐 남은 컨텍스트의 절반까지만 보냅니다. 넘치는 부분은 잘라서 보내고, 나머지는 모델이 `offset`으로 읽을 수 있다고 알려줍니다.
 - 읽기 권한 규칙은 그대로 적용됩니다(`.env`와 키 파일 확인 등).
 - 데스크톱 앱에서는 파일을 창에 끌어다 놓거나, 탐색기에서 복사해 붙여 넣거나, `ctrl+u`로 골라도 됩니다. 커서 자리에 `@경로`가 들어갑니다. 이렇게 직접 고른 파일은 저장소 밖에 있어도 읽을 때 묻지 않습니다(수정할 때와 거부 규칙은 그대로).
+- 붙여 넣은 경로는 실제로 있는 파일이나 폴더일 때만 첨부합니다. 스택 추적이나 빌드 오류에 나온 경로, 코드 블록 안의 경로는 첨부하지 않습니다.
+- 데스크톱 앱에서는 프로젝트 폴더를 열지 않아도 파일을 첨부하고 물어볼 수 있습니다. 이때 대화와 설정은 `~/.nexacoder/file-requests`에 저장하므로 문서가 있는 폴더에는 아무것도 만들지 않습니다.
 - 컨텍스트가 차면 오래된 첨부부터 지웁니다. 도구 출력을 지울 때와 같은 방식입니다.
 
 **엑셀 파일** (`.xlsx`, `.xlsm`, `.xltx`, `.xltm`): 엑셀이 없어도 읽고, 엑셀에서 열어 둔 파일도 읽습니다(저장된 내용까지). `@`로 붙이거나 모델이 `read`로 읽습니다.
@@ -400,7 +403,7 @@ Windows PowerShell 5.1은 파이프 출력 인코딩(`$OutputEncoding`)이 기�
 ## 데스크톱 앱
 `nexacoder-desktop.exe`는 콘솔판과 같은 에이전트, 같은 설정 파일(`nexacoder.json`), 같은 세션 저장소를 씁니다. 화면 구성은 OpenCode를 참고했습니다. 실행 방법은 [실행하기](#데스크톱-앱-nexacoder-desktop)에 있습니다.
 
-폴더는 `ctrl+o`, 최근 폴더 목록(`ctrl+p` → "Open a recent folder")으로 바꾸거나, 폴더를 탐색기에서 창에 끌어다 놓아도 됩니다. 파일을 놓으면 요청에 붙습니다([파일 첨부](#파일-첨부-)). 아직 연 폴더가 없으면 그 파일이 있는 폴더를 엽니다.
+폴더는 `ctrl+o`, 최근 폴더 목록(`ctrl+p` → "Open a recent folder")으로 바꾸거나, 폴더를 탐색기에서 창에 끌어다 놓아도 됩니다. 파일을 놓으면 요청에 붙습니다([파일 첨부](#파일-첨부-)). 아직 연 폴더가 없을 때 솔루션이나 프로젝트 파일(`.sln`, `.csproj` 등)을 놓으면 그 폴더를 엽니다.
 
 **화면**:
 - 가운데: 대화. 요청 옆 막대는 에이전트 색입니다(Build 파랑, Plan 보라).
@@ -462,11 +465,11 @@ Windows PowerShell 5.1은 파이프 출력 인코딩(`$OutputEncoding`)이 기�
 ```
 Visual Studio는 vswhere와 기본 설치 폴더(2017~2026)에서 찾고, 떠 있는 Visual Studio는 COM(실행 중 개체 테이블)으로 찾아 그 창에서 파일을 열고 줄로 옮깁니다. Visual Studio에 대화 상자가 떠 있으면 응답하지 않으므로 그렇다고 알려줍니다. 고른 에디터는 사용자별 `~/.nexacoder/desktop.txt`(`editor=`)에 저장됩니다. 실행할 프로그램을 정하는 값이라 저장소의 `nexacoder.json`에는 두지 않습니다.
 
-**명령**: 콘솔판의 명령에 더해 `/auto [on|off]`(자동 승인), `/web [on|off]`(웹 조회), `/model [이름]`(모델 바꾸기), `/output [토큰 수|default]`(답변의 최대 길이), `/editor [이름]`(파일을 열 에디터), `/open [폴더]`, `/settings`(프로그램 옆 `nexacoder.json` 열기), `/reload`(설정 다시 읽기), `/help`가 있습니다. `/undo`를 하면 되돌린 요청이 프롬프트에 다시 들어가서, 고쳐서 다시 보낼 수 있습니다.
+**명령**: 콘솔판의 명령에 더해 `/auto [on|off]`(자동 승인), `/web [on|off]`(웹 조회), `/model [이름]`(모델 바꾸기), `/output [토큰 수|default]`(이번 실행에서 쓸 답변의 최대 길이), `/editor [이름]`(파일을 열 에디터), `/open [폴더]`, `/settings`(프로그램 옆 `nexacoder.json` 열기), `/reload`(설정 다시 읽기), `/help`가 있습니다. `/undo`를 하면 되돌린 요청이 프롬프트에 다시 들어가서, 고쳐서 다시 보낼 수 있습니다.
 
 에이전트가 일하는 중에 창을 닫으면 먼저 묻고, 에이전트를 멈춘 뒤(실행 중인 빌드와 명령도 끝냄) 마지막 단계를 저장하고 닫습니다.
 
-최근 폴더, 사이드바 표시 여부, 창 크기와 위치, 글자 크기, 에디터, 모델별 최대 출력 토큰, 그림을 본다고 확인한 모델은 `~/.nexacoder/desktop.txt`에 저장됩니다. 예상하지 못한 오류는 `~/.nexacoder/desktop-errors.log`에 기록됩니다.
+최근 폴더, 사이드바 표시 여부, 창 크기와 위치, 글자 크기, 에디터, 그림을 본다고 확인한 모델은 `~/.nexacoder/desktop.txt`에 저장됩니다. 예상하지 못한 오류는 `~/.nexacoder/desktop-errors.log`에 기록됩니다.
 
 ## 설정 파일
 아래 순서로 읽고, 뒤에 읽은 값이 앞의 값을 덮어씁니다.
@@ -535,7 +538,7 @@ tool calling을 학습한 코딩 모델(Qwen3-Coder, Qwen2.5-Coder, gpt-oss 등)
 - gpt-oss는 도구 호출 사이의 추론(`reasoning`)을 다음 요청에 돌려받아야 잘 이어갑니다. 모델 이름이 gpt-oss면 자동으로 보내고, `llm.sendReasoning`(`true`/`false`)으로 바꿀 수 있습니다.
 - 이 표와 아래 모델별 설정은 `model`에 적은 이름으로 정해집니다. 서버를 `--served-model-name my-model`처럼 띄우면 알아보지 못하니 `glm-5.3-flash`처럼 모델을 알 수 있는 이름을 쓰세요.
 
-**최대 출력 토큰**: 한 번에 받을 답변의 최대 길이입니다. `maxOutputTokens`를 적지 않으면 25,000입니다. 데스크톱 앱에서는 사이드바의 `Max output tokens` 칸에 직접 적거나 `/output 8192`, `/output 16k`로 바꾸고, 칸을 비우면 기본값으로 돌아갑니다. 앱에서 바꾼 값은 모델마다 따로 기억하며 설정 파일보다 우선합니다.
+**최대 출력 토큰**: 한 번에 받을 답변의 최대 길이입니다. 설정 파일(`nexacoder.yaml` 또는 `nexacoder.json`)의 `llm.maxOutputTokens`에 적고, 적지 않으면 25,000입니다. 파일을 고친 뒤 `/reload`를 하면 바뀝니다. `/output 8192`, `/output 16k`는 이번 실행에서만 바꾸며 저장하지 않습니다.
 - 실제로 요청하는 길이는 `contextWindow`에서 대화를 뺀 자리까지입니다. 대화를 위해 비워 두는 자리는 따로 있어서(`contextWindow`가 32,768 이하면 4,096, 32,768에서 생각하는 모델은 8,192, 그보다 크면 4분의 1까지) 25,000으로 두어도 대화 자리가 줄지 않습니다.
 - 서버가 자리가 없다고 거절하면 짧은 길이로 다시 요청합니다.
 
@@ -1086,7 +1089,8 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `edit.notFound`, `edit.ambiguous` | old_string을 못 찾음, 여러 곳에서 찾음 |
 | `edit.voted`, `edit.votedOther`, `edit.undecided` | 버그의 첫 수정 위치를 여러 번 물어 정함, 그중 첫 답이 아닌 다른 답을 택함, 답이 갈려 고치지 않고 코드를 더 읽게 함(`agent.editVotes`) |
 | `edit.unchanged`, `edit.onlyComments` | 파일이 그대로인 수정(거절), 주석이나 줄 맞춤만 바뀐 C# 수정. 둘 다 모델에 알려 줌 |
-| `edit.alreadyMade` | 이미 한 수정을 똑같이 다시 보내, 그렇다고 모델에 알려 줌 |
+| `edit.alreadyMade` | 이미 한 수정을 똑같이 다시 보내, 그렇다고 모델에 알려 줌. 그 파일에 컴파일 오류가 남아 있으면 남은 줄도 보여 줌 |
+| `edit.stillErrors` | 새 오류는 없지만 마지막 빌드가 알린 컴파일 오류가 그 파일에 아직 남아 있음. 남은 오류를 보여 줌 |
 | `edit.otherFile` | old_string이 다른 파일에 있어, 어느 파일 몇 번째 줄인지 모델에 알려 줌 |
 | `edit.elided`, `edit.wouldDelete` | 코드 대신 생략 주석을 써서 거절, 멤버나 많은 줄이 사라져서 확인을 요구함 |
 | `edit.brokenSyntax` | C# 문법 오류가 새로 생기는 수정이라 거절함(`agent.syntaxCheck`) |
@@ -1095,6 +1099,7 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `edit.addedToProject` | 새 `.cs` 파일을 예전 형식 `.csproj`에 자동으로 등록함(`agent.autoAddToProject`) |
 | `edit.usingAdded` | 빠진 `using`을 수정에 자동으로 더함(`agent.autoUsing`) |
 | `edit.reverted` | 빌드를 더 나쁘게 만든 수정을 되돌림 |
+| `tests.putBack` | 요청하지 않은 테스트가 컴파일되지 않아 다 된 기능까지 빌드되지 않게 해서, 요청이 끝날 때 그 테스트 파일을 되돌리고 답에 적어 줌 |
 | `calls.fromText` | 본문 글에서 살려 낸 도구 호출 |
 | `calls.badJson`, `calls.missingArgument`, `calls.unknownTool` | 잘못된 인자 JSON, 빠진 필수 인자, 없는 도구 이름 |
 | `calls.repeatBlocked` | 같은 호출 반복을 막음 |
@@ -1102,7 +1107,7 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `nudge.notMade` | 고치라고 한 요청인데 고칠 코드를 답에 적기만 해서, 실제로 고치라고 함 |
 | `nudge.testsNotRun` | 쓰거나 고친 테스트를 한 번도 돌리지 않고 끝내려고 해서 돌리라고 함 |
 | `nudge.testsFail` | 테스트가 실패한 채로 끝내려고 해서, 고치거나 전부터 실패하던 것인지 밝히라고 함 |
-| `nudge.unseen` | 요청에 나온 코드를 한 번도 보지 않고 답해서 먼저 읽으라고 함 |
+| `nudge.unseen` | 요청에 나온 코드를 한 번도 보지 않고 답하거나, 아무것도 열어 보지 않고 저장소의 클래스 이름을 들어 답해서 먼저 읽으라고 함 |
 | `nudge.steps` | 단계를 절반 넘게 쓰고도 고치지 않았거나 남은 단계가 적다고 알림 |
 | `calls.searchStopped` | 작은 모델이 단계의 4분의 3을 쓰고도 고친 것이 없어, 고칠 때까지 검색을 막음 |
 | `answer.empty`, `answer.cutOff` | 빈 답, 출력 한도에서 잘린 답 |
@@ -1138,6 +1143,7 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `answer.missingClaim` | 있는 것을 없다고 한 답을 모델에게 돌려보냄 (`agent.checkMissing`) |
 | `review.boundary` | 요청의 "5개 이상"을 코드에서 `> 5`로 쓴 것처럼, 경계값이 반대쪽에 들어간 비교를 짚어 줌 |
 | `review.noTests` | 테스트도 추가하라는 요청인데 바뀐 테스트 파일이 없다고 짚어 줌 |
+| `review.onlyTests` | 코드를 고치라는 요청인데 테스트 파일만 바뀌어서, 테스트가 요청대로 기대하게 하고 코드를 고치라고 함 |
 | `review.notMoved` | 옮기라는 요청인데 옮긴 형식이 원래 파일에도 남아 있다고 짚어 줌 |
 | `review.asked`, `review.continued` | 끝내기 전에 바꾼 내용을 다시 보게 함, 그 결과 모델이 작업을 더 함 |
 | `context.pruned`, `context.summarized`, `context.dropped` | 오래된 도구 결과 비우기, 대화 요약, 오래된 턴 버리기 |
@@ -1245,7 +1251,7 @@ powershell -ExecutionPolicy Bypass -File evals\compare-options.ps1 -Options rout
 - 출력 한도가 4,000토큰보다 작으면, 컨텍스트가 좁을 때의 분석 질문에는 답을 짧게 쓰라고 모델에게 알립니다. 그래도 잘렸는데 이어 쓸 자리가 없으면 그때까지의 답을 남깁니다. 한도를 올리거나 한 부분만 다시 물어보세요.
 - 모델이 답 없이 끝나면(생각만 하고 끝나거나 빈 답) NexaCoder가 답을 다시 요청합니다. 생각하다 출력 한도(`llm.maxOutputTokens`, 기본 25,000)를 다 쓴 경우에는 한도를 두 배, 그다음 네 배로 늘려 다시 묻고, 답이 한도에서 끊기면 이어서 쓰게 합니다. 도구를 부르지 않는 동안 두 번까지입니다.
 - 다시 물을 때는 생각을 끄거나 줄입니다: `chat_template_kwargs.enable_thinking=false`, gpt-oss와 Gemini, 생각을 끌 수 없는 GLM-5.3과 Muse Glimmer는 `reasoning_effort=low`. 서버가 거부하면 그 값 없이 다시 보냅니다.
-- 그래도 `The model ended without an answer` 경고가 나오면, 생각이 긴 모델(gpt-oss 등)은 `llm.maxOutputTokens`(데스크톱 앱은 `/output`)를 올리거나 `"reasoningEffort": "low"`로 생각을 줄이세요(`reasoning_effort`로 보냅니다). 이때 모델이 마지막으로 하던 생각의 끝부분을 답 대신 보여 주고, 서버가 보낸 원본은 `.nexacoder/sessions/<id>.empty-replies.log`에 남깁니다(요청 설정 포함, 대화 내용과 API 키는 제외). 대화에는 `contextWindow`에서 답변용으로 비워 두는 자리를 뺀 만큼만 쓰입니다([최대 출력 토큰](#llm-서버)).
+- 그래도 `The model ended without an answer` 경고가 나오면, 생각이 긴 모델(gpt-oss 등)은 `llm.maxOutputTokens`를 올리거나 `"reasoningEffort": "low"`로 생각을 줄이세요(`reasoning_effort`로 보냅니다). 이때 모델이 마지막으로 하던 생각의 끝부분을 답 대신 보여 주고, 서버가 보낸 원본은 `.nexacoder/sessions/<id>.empty-replies.log`에 남깁니다(요청 설정 포함, 대화 내용과 API 키는 제외). 대화에는 `contextWindow`에서 답변용으로 비워 두는 자리를 뺀 만큼만 쓰입니다([최대 출력 토큰](#llm-서버)).
 - 고쳐 달라는 요청에서 단계 한도(`agent.maxSteps`, 기본 40)의 절반을 쓰도록 바꾼 것이 없으면, 원인을 알면 이제 고치라고 도구 결과에 덧붙여 알립니다. 남은 단계가 적을 때도 알립니다.
 - 단계 한도(`agent.maxSteps`, 기본 40)에 닿거나 같은 호출을 반복해 멈추면, 도구 없이 한 번 더 물어 한 일과 남은 일을 정리하게 합니다. 이어서 시키려면 `-c`로 같은 세션을 엽니다.
 

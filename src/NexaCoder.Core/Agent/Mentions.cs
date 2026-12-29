@@ -144,6 +144,86 @@ namespace NexaCoder.Core.Agent
             return result;
         }
 
+        // A Windows path without @, as Explorer's "Copy as path" and people write it; not in "file:///C:/" or "http://".
+        static readonly Regex PathStart = new(@"(?<![\w/\\@])(?<!@"")(?<quote>""?)(?<path>[A-Za-z]:[\\/])", RegexOptions.CultureInvariant);
+
+
+        static readonly Regex AsksToRead = new(
+            @"읽|열어|보고|봐|보여|확인|분석|요약|체크|검토|참고|비교|정리|번역|설명|찾아|" +
+            @"\b(?:read|open|look|see|show|inspect|summari[sz]e|review|list|check|analy[sz]e|compare|explain|translate|find|use)\b", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+
+        const int MaxPathChars = 400;
+
+        /// <summary>
+        /// The mentions in a request, and the files and folders whose full path was pasted without @ ("C:\Work\orders.xlsx 요약해 줘"). A path
+        /// counts when it exists and the request begins with it or asks to read something; one in code or in a stack trace does not.
+        /// </summary>
+        public static IReadOnlyList<Mention> ForRequest(string? input)
+        {
+            var mentions = Find(input);
+            if (string.IsNullOrEmpty(input) || !Compat.IsWindows) return mentions;
+            var starts = PathStart.Matches(input).Cast<Match>().ToList();
+            if (starts.Count == 0 || (input!.Substring(0, starts[0].Index).Trim().Length > 0 && !AsksToRead.IsMatch(input))) return mentions;
+
+            var code = CodeRanges(input);
+            var result = mentions.ToList();
+            int done = 0;
+            foreach (var start in starts)
+            {
+                if (start.Index < done || code.Any(r => start.Index >= r.Start && start.Index < r.End)) continue;
+                int from = start.Groups["path"].Index, end = from + 3;
+                while (end < input.Length && end - from < MaxPathChars && "\r\n\t:\"<>|?*".IndexOf(input[end]) < 0) end++;
+                bool quoted = start.Groups["quote"].Length > 0 && end < input.Length && input[end] == '"';
+                var text = input.Substring(from, end - from);
+
+                // The next path in the same line: "C:\a.txt와 D:\b.txt 비교해 줘".
+                if (end + 1 < input.Length && input[end] == ':' && input[end + 1] is '\\' or '/') text = text.Substring(0, text.Length - 1);
+
+                if (Existing(text, quoted) is not { } path) continue;
+                done = from + path.Length;
+                var after = input.Substring(done, Math.Min(20, input.Length - done));
+                if (TraceLine.IsMatch(after)) continue;
+                if (LineRange.Match(after) is { Success: true } lines) path += lines.Value;
+                if (result.Any(m => m.Text == path)) continue;
+                result.Add(new Mention(start.Index, done - start.Index, path, true));
+            }
+
+            return result.OrderBy(m => m.Index).ToList();
+        }
+
+        static readonly Regex TraceLine = new(@"^:(?:line|줄)\b", RegexOptions.CultureInvariant);
+        static readonly Regex LineRange = new(@"^:\d{1,7}(?:-\d{1,7})?(?![\d,:])", RegexOptions.CultureInvariant);
+
+        /// <summary>The file or folder a text begins with; what follows it in the sentence is left out. null when there is none.</summary>
+        static string? Existing(string text, bool quoted)
+        {
+            if (!System.IO.Directory.Exists(text.Substring(0, 3))) return null; // a drive that is not there: each of the checks below would wait for it
+            for (var path = text.TrimEnd(); path.Length > 3;)
+            {
+                bool isFolder = System.IO.Directory.Exists(path);
+                if (isFolder || System.IO.File.Exists(path))
+                {
+                    // Of a file that is not there the folder is left: not what was named, and the model can say so.
+                    var rest = text.Substring(path.Length);
+                    if (isFolder && rest.Length > 0 && (rest.IndexOfAny(new[] { '\\', '/' }) >= 0 || (path.EndsWith("\\", StringComparison.Ordinal) && !char.IsWhiteSpace(rest[0])))) return null;
+                    return path.EndsWith(".", StringComparison.Ordinal) && !path.EndsWith("..", StringComparison.Ordinal) ? path.Substring(0, path.Length - 1) : path;
+                }
+
+                if (quoted) return null;
+                var shorter = TrimSentenceEnd(path);
+                if (shorter == path)
+                {
+                    int space = path.LastIndexOf(' ');
+                    if (space < 0) return null;
+                    shorter = path.Substring(0, space);
+                }
+
+                path = shorter.TrimEnd();
+            }
+
+            return null;
+        }
+
         /// <summary>True for "A.cs" or "nexacoder.json"; false for "Override" or "1.5".</summary>
         public static bool HasExtension(string path) => Extension.IsMatch(path);
 
