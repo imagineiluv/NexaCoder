@@ -949,6 +949,23 @@ namespace NexaCoder.Tests
             Assert.Contains("an answer made from names is a guess", llm.Requests[1].Messages.Last().Content);
         }
 
+        [Theory]
+        [InlineData("밴은 몇 km를 달리면 정비 대상이 되나요?", "MaintenancePlan의 GetInterval이 정하고, 10,000 km입니다.", true)]
+        [InlineData("What does StringBuilder do?", "StringBuilder builds a string piece by piece.", false)] // not of this repository
+        [InlineData("밴은 몇 km를 달리면 정비 대상이 되나요?", "MaintenancePlan을 볼까요?", false)] // it asks
+        [InlineData("안녕하세요", "안녕하세요. 무엇을 도와드릴까요", false)]
+        public async Task An_answer_that_names_a_class_nobody_opened_is_not_taken(string request, string answer, bool guess)
+        {
+            using var repo = new TempRepo();
+            repo.Write("src/MaintenancePlan.cs", "class MaintenancePlan { int Interval() => 15000; }\n");
+            var llm = new ScriptedLlm().ThenAnswer(answer);
+            if (guess) llm.ThenCall("read", new { path = "src/MaintenancePlan.cs" }).ThenAnswer("15,000 km.");
+            var agent = CreateAgent(repo, llm);
+
+            Assert.Equal(guess ? "15,000 km." : answer, (await agent.RunAsync(request, NullAgentObserver.Instance, CancellationToken.None)).FinalText);
+            Assert.Equal(guess ? 1 : 0, agent.Context.Stats[AgentStats.NudgeUnseen]);
+        }
+
         [Fact]
         public async Task An_answer_after_a_summary_counts_as_one_that_has_seen_the_code()
         {

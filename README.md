@@ -1073,7 +1073,8 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `edit.notFound`, `edit.ambiguous` | old_string을 못 찾음, 여러 곳에서 찾음 |
 | `edit.voted`, `edit.votedOther`, `edit.undecided` | 버그의 첫 수정 위치를 여러 번 물어 정함, 그중 첫 답이 아닌 다른 답을 택함, 답이 갈려 고치지 않고 코드를 더 읽게 함(`agent.editVotes`) |
 | `edit.unchanged`, `edit.onlyComments` | 파일이 그대로인 수정(거절), 주석이나 줄 맞춤만 바뀐 C# 수정. 둘 다 모델에 알려 줌 |
-| `edit.alreadyMade` | 이미 한 수정을 똑같이 다시 보내, 그렇다고 모델에 알려 줌 |
+| `edit.alreadyMade` | 이미 한 수정을 똑같이 다시 보내, 그렇다고 모델에 알려 줌. 그 파일에 컴파일 오류가 남아 있으면 남은 줄도 보여 줌 |
+| `edit.stillErrors` | 새 오류는 없지만 마지막 빌드가 알린 컴파일 오류가 그 파일에 아직 남아 있음. 남은 오류를 보여 줌 |
 | `edit.otherFile` | old_string이 다른 파일에 있어, 어느 파일 몇 번째 줄인지 모델에 알려 줌 |
 | `edit.elided`, `edit.wouldDelete` | 코드 대신 생략 주석을 써서 거절, 멤버나 많은 줄이 사라져서 확인을 요구함 |
 | `edit.brokenSyntax` | C# 문법 오류가 새로 생기는 수정이라 거절함(`agent.syntaxCheck`) |
@@ -1082,6 +1083,7 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `edit.addedToProject` | 새 `.cs` 파일을 예전 형식 `.csproj`에 자동으로 등록함(`agent.autoAddToProject`) |
 | `edit.usingAdded` | 빠진 `using`을 수정에 자동으로 더함(`agent.autoUsing`) |
 | `edit.reverted` | 빌드를 더 나쁘게 만든 수정을 되돌림 |
+| `tests.putBack` | 요청하지 않은 테스트가 컴파일되지 않아 다 된 기능까지 빌드되지 않게 해서, 요청이 끝날 때 그 테스트 파일을 되돌리고 답에 적어 줌 |
 | `calls.fromText` | 본문 글에서 살려 낸 도구 호출 |
 | `calls.badJson`, `calls.missingArgument`, `calls.unknownTool` | 잘못된 인자 JSON, 빠진 필수 인자, 없는 도구 이름 |
 | `calls.repeatBlocked` | 같은 호출 반복을 막음 |
@@ -1089,7 +1091,7 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `nudge.notMade` | 고치라고 한 요청인데 고칠 코드를 답에 적기만 해서, 실제로 고치라고 함 |
 | `nudge.testsNotRun` | 쓰거나 고친 테스트를 한 번도 돌리지 않고 끝내려고 해서 돌리라고 함 |
 | `nudge.testsFail` | 테스트가 실패한 채로 끝내려고 해서, 고치거나 전부터 실패하던 것인지 밝히라고 함 |
-| `nudge.unseen` | 요청에 나온 코드를 한 번도 보지 않고 답해서 먼저 읽으라고 함 |
+| `nudge.unseen` | 요청에 나온 코드를 한 번도 보지 않고 답하거나, 아무것도 열어 보지 않고 저장소의 클래스 이름을 들어 답해서 먼저 읽으라고 함 |
 | `nudge.steps` | 단계를 절반 넘게 쓰고도 고치지 않았거나 남은 단계가 적다고 알림 |
 | `calls.searchStopped` | 작은 모델이 단계의 4분의 3을 쓰고도 고친 것이 없어, 고칠 때까지 검색을 막음 |
 | `answer.empty`, `answer.cutOff` | 빈 답, 출력 한도에서 잘린 답 |
@@ -1124,6 +1126,7 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `answer.missingClaim` | 있는 것을 없다고 한 답을 모델에게 돌려보냄 (`agent.checkMissing`) |
 | `review.boundary` | 요청의 "5개 이상"을 코드에서 `> 5`로 쓴 것처럼, 경계값이 반대쪽에 들어간 비교를 짚어 줌 |
 | `review.noTests` | 테스트도 추가하라는 요청인데 바뀐 테스트 파일이 없다고 짚어 줌 |
+| `review.onlyTests` | 코드를 고치라는 요청인데 테스트 파일만 바뀌어서, 테스트가 요청대로 기대하게 하고 코드를 고치라고 함 |
 | `review.notMoved` | 옮기라는 요청인데 옮긴 형식이 원래 파일에도 남아 있다고 짚어 줌 |
 | `review.asked`, `review.continued` | 끝내기 전에 바꾼 내용을 다시 보게 함, 그 결과 모델이 작업을 더 함 |
 | `context.pruned`, `context.summarized`, `context.dropped` | 오래된 도구 결과 비우기, 대화 요약, 오래된 턴 버리기 |
