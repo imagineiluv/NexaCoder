@@ -78,6 +78,39 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public async Task Items_of_files_that_do_not_exist_are_left_out()
+        {
+            using var repo = new TempRepo();
+            string Project(string items) => "<Project ToolsVersion=\"15.0\" xmlns=\"http://schemas.microsoft.com/developer/msbuild/2003\">\n  <ItemGroup>\n" + items + "  </ItemGroup>\n</Project>\n";
+            const string Order = "    <Compile Include=\"Order.cs\" />\n";
+            repo.Write("Shop/Shop.csproj", Project(Order + "    <Compile Include=\"Lost.cs\" />\n"));
+            repo.Write("Shop/Order.cs", "class Order { }\n");
+            repo.Write("Shop/Main.cs", "class Main { }\n");
+            var context = repo.Context();
+            async Task<ToolResult> Edit(string old, string text)
+            {
+                await new ReadTool().Run(context, new { path = "Shop/Shop.csproj" });
+                return await new EditTool().Run(context, new { path = "Shop/Shop.csproj", old_string = old, new_string = text });
+            }
+
+            // Lost.cs was listed before: that is not for this edit to clean up.
+            var result = await Edit(Order, Order + "    <Compile Include=\"OrderLine.cs\" />\n    <Compile Include=\"Main.cs\" />\n    <Compile Include=\"Main.Designer.cs\">\n      <DependentUpon>Main.cs</DependentUpon>\n    </Compile>\n    <Compile Include=\"Gen\\*.cs\" />\n");
+            Assert.False(result.IsError, result.Output);
+            Assert.Contains("NexaCoder left out the items of files that do not exist: OrderLine.cs, Main.Designer.cs are not in the folder of the project. If you need such a file, create it with write", result.Output);
+            Assert.Equal(Project(Order + "    <Compile Include=\"Main.cs\" />\n    <Compile Include=\"Gen\\*.cs\" />\n    <Compile Include=\"Lost.cs\" />\n"), repo.Read("Shop/Shop.csproj"));
+
+            // Nothing else in the change but another indentation.
+            result = await Edit(Order, "  " + Order + "    <Compile Include=\"OrderStatus.cs\" />\n");
+            Assert.True(result.IsError);
+            Assert.StartsWith("ERROR: Shop/Shop.csproj was not changed: OrderStatus.cs is not in the folder of the project.", result.Output);
+            Assert.Equal(2, context.Stats[AgentStats.EditNoSuchFile]);
+
+            context.Config.Agent.AutoAddToProject = false;
+            result = await Edit(Order, Order + "    <Compile Include=\"OrderStatus.cs\" />\n");
+            Assert.Contains("OrderStatus.cs", repo.Read("Shop/Shop.csproj"));
+        }
+
+        [Fact]
         public async Task An_sdk_style_project_stays_as_it_is()
         {
             using var repo = new TempRepo();

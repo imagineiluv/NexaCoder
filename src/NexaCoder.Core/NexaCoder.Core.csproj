@@ -82,6 +82,7 @@
     <Compile Include="Agent\TodoList.cs" />
     <Compile Include="Agent\SystemPromptBuilder.cs" />
     <Compile Include="Agent\AskedCase.cs" />
+    <Compile Include="Agent\AskedLayout.cs" />
     <Compile Include="Agent\AskedLook.cs" />
     <Compile Include="Agent\AskedNames.cs" />
     <Compile Include="Agent\CompileState.cs" />

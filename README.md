@@ -556,6 +556,7 @@ vLLM에서 gpt-oss를 쓸 때 나는 오류는 [문제 해결](#문제-해결)�
 
 **컨텍스트가 찰 때** (`llm.contextWindow` 기준):
 1. 오래된 도구 출력(파일 내용, 검색 결과)을 지웁니다. 모델은 필요하면 도구를 다시 실행합니다.
+   - 작은 모델에는 지운 파일의 짧은 요지(멤버와 줄 번호, 무엇을 바꾸고 부르는지)를 그 자리에 남깁니다. 같은 파일을 처음부터 다시 읽는 일을 줄이려는 것입니다. `agent.readDigest`로 켜고 끕니다(`auto`, `on`, `off`).
 2. 그래도 부족하면 모델에게 이전 대화를 요약하게 하고, 그 부분을 요약으로 바꿉니다. 요약에는 요청, 바꾼 파일, 알아낸 사실, 남은 작업이 들어갑니다.
    - 진행 중인 요청은 요약과 별도로 원문 그대로 남깁니다.
    - 최근 단계는 요약하지 않고 그대로 둡니다.
@@ -977,6 +978,8 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `edit.addedToProject` | 새 `.cs`, `.xaml`, `.resx` 파일을 예전 형식 `.csproj`에 자동으로 등록함(`agent.autoAddToProject`) |
 | `edit.xamlSpaces` | XAML에서 빠진 `xmlns:` 선언(예: `<local:OrderButtons />`의 `xmlns:local`)을 넣거나 틀린 표준 주소를 바로잡음(`agent.autoUsing`) |
 | `edit.xamlChildren` | `Window`나 `Border`처럼 요소를 하나만 받는 곳에 둘 이상 넣어 빌드가 안 되는 것을 수정 결과에서 바로 알림 |
+| `review.numberRange` | `NumericUpDown`, `ProgressBar`, `TrackBar`의 `Value`에 범위 밖의 값을 넣어 실행하면 예외가 나는 곳을 검토 때 알려 줌(`Maximum`을 정하지 않으면 100 또는 10) |
+| `edit.noSuchFile` | `.csproj`에 없는 파일의 항목(`<Compile Include="..." />`)을 넣으려 해서 그 항목만 뺌(`agent.autoAddToProject`) |
 | `test.tookOut` | 이번 요청이 고치지 않은 테스트가 실패해, 그 테스트가 쓰는 코드에서 이번에 없어진 줄을 결과에 적음 |
 | `check.related` / `check.relatedFailed` | 자동 확인이 고친 코드를 쓰는 테스트를 실행함 / 그 테스트가 실패해 모델에게 돌려줌(`build.relatedTests`) |
 | `edit.usingAdded` | 빠진 `using`을 수정에 자동으로 더함(`agent.autoUsing`) |
@@ -1043,6 +1046,8 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `review.limits` | 경계값을 확인하는 테스트를 추가하라는 요청인데, 코드가 비교하는 값 중 새 테스트에 없는 것을 짚어 줌 |
 | `review.noIgnoreCase` | "대소문자 무시"라는 요청인데 새 코드의 `Contains`나 `Equals`가 대소문자를 구분한다고 짚어 줌 |
 | `review.noLook` | "MainWindow에 빨간 글씨로"처럼 보이는 모양을 정한 요청인데 창 파일도 글꼴도 색도 바뀌지 않았다고 짚어 줌 |
+| `review.layout` | 창과 함께 커져야 할 것을 `Top \| Left`로 붙이거나, 간격을 `Padding`으로, 같은 크기를 `MinWidth`로 넣은 것을 짚어 줌 |
+| `review.noControl` | 새 창에 넣으라고 요청에 적힌 컨트롤(`Label`, `NumericUpDown` 등)이 그 창에 하나도 없다고 짚어 줌 |
 | `review.noName` | "줄 배경을 LightYellow로"처럼 요청에 적힌 코드 이름이 어느 파일에도 없다고 짚어 줌(글로만 쓰고 고치지 않은 코드) |
 | `review.noOrder` | "이름순으로"처럼 순서를 정해 달라는 요청인데 바뀐 코드에 정렬이 없다고 짚어 줌 |
 | `review.rules` | 마지막 점검에, 프로젝트의 스킬에서 읽은 규칙 가운데 새 코드에 관한 줄을 다시 보여 줌 |
@@ -1063,6 +1068,8 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `review.commentedOut` | 지우지 않고 주석으로 바꿔 둔 코드가 있다고 짚어 줌 |
 | `review.weakened` | 요청하지 않았는데 테스트를 끄거나 지웠다고, 또는 경고를 숨겼다고 짚어 줌 |
 | `review.asked`, `review.continued` | 끝내기 전에 바꾼 내용을 다시 보게 함, 그 결과 모델이 작업을 더 함 |
+| `context.digest` | 읽은 파일의 내용을 비우면서, 그 파일에 무엇이 있는지(멤버와 줄 번호, 바꾸는 값, 부르는 메서드)를 짧게 남김(작은 모델, `agent.readDigest`) |
+| `context.noSummary` | 마지막 단계 전에 읽은 내용을 모두 비운 것으로 충분해 요약을 하지 않음(`agent.readDigest`) |
 | `context.pruned`, `context.summarized`, `context.dropped` | 오래된 도구 결과 비우기, 대화 요약, 오래된 턴 버리기 |
 | `summary.open` | 작업 도중의 요약에, 지금까지 바꾼 코드에서 아직 빠졌거나 틀린 것으로 보이는 점을 함께 적음 |
 | `summary.solved` | 작업 도중의 요약이 이미 고친 컴파일 오류를 남아 있다고 적어, 바꾼 파일에 그 오류가 없다고 함께 적음 |

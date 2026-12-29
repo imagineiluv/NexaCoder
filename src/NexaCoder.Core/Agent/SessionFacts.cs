@@ -22,7 +22,8 @@ namespace NexaCoder.Core.Agent
         /// <summary>The facts as short lines, or null when there are none.</summary>
         /// <param name="open">What the changes of the request in progress leave open, as far as it can be seen in them.</param>
         /// <param name="compiles">Whether the files that request changed compile.</param>
-        public static string? Build(AgentSession session, ToolContext context, UndoManager undo, string? open = null, string? compiles = null)
+        /// <param name="read">What the files that were read have, a line for each.</param>
+        public static string? Build(AgentSession session, ToolContext context, UndoManager undo, string? open = null, string? compiles = null, string? read = null)
         {
             var sb = new StringBuilder();
             var files = undo.ChangedFiles();
@@ -50,6 +51,7 @@ namespace NexaCoder.Core.Agent
                 if (!stale && NextStep.IsOn(context.Config) && new NextStep(context).Failure() is { } next) sb.Append(next).Append('\n');
             }
 
+            if (read is not null) sb.Append("Files read before, in short (read again only the lines you need):\n").Append(read).Append('\n');
             if (session.PlanInUse) sb.Append("Your todo list:\n").Append(session.Todos.Render()).Append('\n');
             return sb.Length == 0 ? null : sb.ToString().TrimEnd();
         }

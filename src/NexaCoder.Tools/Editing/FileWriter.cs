@@ -138,6 +138,14 @@ namespace NexaCoder.Tools.Editing
             given ??= Array.Empty<string>();
             var quotes = await QuotesAsync(context, fullPath, updated, original.Text, semantic, cancellationToken);
             if (quotes is { } written) updated = written.Text;
+            var missing = (IReadOnlyList<string>)Array.Empty<string>();
+            if (context.Config.Agent.AutoAddToProject && fullPath.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase))
+            {
+                (updated, missing) = ProjectItems.WithoutMissing(original.Text, updated, fullPath);
+                if (missing.Count > 0) context.Stats.Count(AgentStats.EditNoSuchFile);
+                if (missing.Count > 0 && SameLines(original.Text, updated)) return ToolResult.Error($"{display} was not changed: {NotThere(missing)} The rest is in it already.");
+            }
+
             var asSent = updated;
             var spaces = await SpacesAsync(context, fullPath, updated, original.Text, semantic, cancellationToken);
             if (spaces is { } declared) updated = declared.Text;
@@ -238,6 +246,7 @@ namespace NexaCoder.Tools.Editing
             var sb = new StringBuilder($"Edited {display} (+{diff.Added} -{diff.Removed} lines");
             if (detail is not null) sb.Append("; ").Append(detail);
             sb.Append(").");
+            if (missing.Count > 0) sb.Append("\nNexaCoder left out the items of files that do not exist: ").Append(NotThere(missing));
             AppendUsings(sb, context, usings);
             AppendBraces(sb, context, braces);
             AppendQuotes(sb, context, quotes?.What);
@@ -498,6 +507,12 @@ namespace NexaCoder.Tools.Editing
         static async Task<(string Text, string What)?> SpacesAsync(ToolContext context, string fullPath, string text, string? before, SemanticEditCheck? semantic, CancellationToken cancellationToken) =>
             !context.Config.Agent.AutoUsing || semantic is null || IsOff(context) || !XamlNames.IsXaml(fullPath) || !context.IsInsideRoot(fullPath) || !XamlSpaces.MayNeed(text) ? null
                 : await semantic.XamlSpacesAsync(context.Root, context.Walker, fullPath, before, text, cancellationToken);
+
+        static string NotThere(IReadOnlyList<string> files) =>
+            $"{string.Join(", ", files.Take(6))}{(files.Count > 6 ? ", ..." : "")} {(files.Count == 1 ? "is" : "are")} not in the folder of the project. If you need such a file, create it with write: it is added to the project then.";
+
+        /// <summary>Whether two texts differ at most in the space around their lines.</summary>
+        static bool SameLines(string a, string b) => TextFile.SplitLines(a).Select(l => l.Trim()).Where(l => l.Length > 0).SequenceEqual(TextFile.SplitLines(b).Select(l => l.Trim()).Where(l => l.Length > 0));
 
         static void AppendSpaces(StringBuilder sb, ToolContext context, string? spaces)
         {

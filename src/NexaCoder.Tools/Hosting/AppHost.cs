@@ -240,6 +240,7 @@ namespace NexaCoder.Tools.Hosting
             agent.CheckCode = (request, files, token) => Task.Run(() => WrittenRows.Wrong(request, files, context.Display), token);
             agent.HideValue = (path, line, before) => TestValue.Hide(TextFile.Read(path).Text, line, before);
             var workspace = new SemanticWorkspace();
+            agent.DescribeCode = CodeDigest.Of;
             agent.RelatedTests = token => CheckToolRunner.RelatedAsync(workspace, context, token);
             if (!string.Equals(config.Agent.SemanticCheck?.Trim(), "off", StringComparison.OrdinalIgnoreCase))
             {
@@ -250,6 +251,7 @@ namespace NexaCoder.Tools.Hosting
                 agent.CheckCode = async (request, files, token) =>
                 {
                     var found = await Task.Run(() => WrittenRows.Wrong(request, files, context.Display), token);
+                    if (await Task.Run(() => NumberRange.Describe(files, context.Display), token) is { } range) found.Add((AgentStats.ReviewNumberRange, range));
                     if (await xaml.HalfWayAsync(context, request, files, token) is { } halfWay) found.Add((AgentStats.ReviewHalfWay, halfWay));
                     if (await xaml.CastsBackAsync(context, files, token) is { } cast) found.Add((AgentStats.ReviewCastBack, cast));
                     if (await xaml.NotTakenOutAsync(context, request, files, token) is { } left) found.Add((AgentStats.ReviewNotTakenOut, left));

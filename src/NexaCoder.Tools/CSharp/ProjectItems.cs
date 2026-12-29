@@ -2,6 +2,7 @@
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
 using System.Xml;
 using System.Xml.Linq;
 using NexaCoder.Core;
@@ -37,6 +38,31 @@ namespace NexaCoder.Tools.CSharp
             {
                 return Array.Empty<string>();
             }
+        }
+
+        // An item for one file, in one line or with something inside, together with its line.
+        static readonly Regex ItemLines = new(@"^[ \t]*<(?<kind>Compile|Page|Resource|EmbeddedResource|Content|None)\s+Include\s*=\s*""(?<file>[^""*?$%@;<>|]+)""[^<>]*(?:/>|(?<!/)>.*?</\k<kind>\s*>)[ \t]*(?:\r?\n|$)",
+            RegexOptions.CultureInvariant | RegexOptions.Multiline | RegexOptions.Singleline);
+
+        /// <summary>
+        /// A changed project file without the new items for files that are not there, and their names. An 8B model that listed the files of a project from memory added
+        /// OrderLine.cs and two more; the build said that it cannot find them, and the model took that for a problem of the build and gave its answer.
+        /// </summary>
+        public static (string Text, IReadOnlyList<string> Files) WithoutMissing(string before, string text, string project)
+        {
+            var folder = Path.GetDirectoryName(PathUtil.Normalize(project))!;
+            var had = new HashSet<string>(ItemLines.Matches(before).Cast<Match>().Select(Of), StringComparer.OrdinalIgnoreCase);
+            var gone = new List<string>();
+            var kept = ItemLines.Replace(text, m =>
+            {
+                var file = Of(m);
+                if (had.Contains(file) || File.Exists(Path.Combine(folder, file))) return m.Value;
+                gone.Add(file);
+                return "";
+            });
+            return (kept, gone);
+
+            static string Of(Match m) => m.Groups["file"].Value.Trim().Replace('/', '\\');
         }
 
         static readonly string[] Extensions = { ".cs", ".xaml", ".resx" };

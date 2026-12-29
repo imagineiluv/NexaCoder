@@ -49,6 +49,7 @@ namespace NexaCoder.Core.Agent
             "Be concise and specific, with short bullet points. Do not invent anything. Reply with the summary only.";
 
         /// <summary>Returns the estimated number of tokens freed, or 0 when nothing was summarized (the user gets a notice why).</summary>
+        /// <param name="facts">What is known for sure, for the summary and the number of messages it takes the place of.</param>
         public static async Task<int> CompactAsync(
             AgentSession session,
             ILlmClient llm,
@@ -57,7 +58,7 @@ namespace NexaCoder.Core.Agent
             IAgentObserver observer,
             CompactMode mode,
             CancellationToken cancellationToken,
-            Func<string, Task<string?>>? facts = null)
+            Func<string, int, Task<string?>>? facts = null)
         {
             var history = session.History;
             double scale = Compat.Clamp(session.EstimateScale, 0.5, 3.0);
@@ -122,7 +123,7 @@ namespace NexaCoder.Core.Agent
             if (summary.Length > MaxSummaryChars) summary = summary.Substring(0, MaxSummaryChars) + "\n...[summary truncated]";
 
             var text = new StringBuilder(SummaryHeader).Append('\n').Append(summary);
-            if (facts is not null && await facts(summary) is { Length: > 0 } known) text.Append("\n\n").Append(FactsHeader).Append('\n').Append(known);
+            if (facts is not null && await facts(summary, split) is { Length: > 0 } known) text.Append("\n\n").Append(FactsHeader).Append('\n').Append(known);
             bool requestKept = history.Skip(split).Any(m => m.Role == Roles.User && m.Kind == MessageKind.Normal);
             if (mode != CompactMode.Manual && !requestKept && !string.IsNullOrWhiteSpace(session.CurrentRequest))
             {
@@ -242,7 +243,8 @@ namespace NexaCoder.Core.Agent
                         if (m.Pruned)
                         {
                             int said = m.Content?.IndexOf(ContextPruner.GistLabel, StringComparison.Ordinal) ?? -1;
-                            sb.Append("(removed earlier to save context").Append(said < 0 ? ")" : "; it said: " + m.Content!.Substring(said + ContextPruner.GistLabel.Length) + ")");
+                            var has = ContextPruner.DigestIn(m.Content);
+                            sb.Append("(removed earlier to save context").Append(said < 0 ? "" : "; it said: " + m.Content!.Substring(said + ContextPruner.GistLabel.Length)).Append(has is null ? ")" : "; " + has + ")");
                         }
                         else
                         {

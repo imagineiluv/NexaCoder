@@ -527,6 +527,12 @@ namespace NexaCoder.Core.Config
         public string SemanticCheck { get; set; } = "warn";
 
         /// <summary>
+        /// When the text of a file that was read has to leave the conversation, say in its place what the file has: its members with their lines, what they set and
+        /// call. And take all earlier reads out before a summary is written. "auto": with a small model. "on", "off".
+        /// </summary>
+        public string ReadDigest { get; set; } = "auto";
+
+        /// <summary>
         /// When C# code the model writes uses a type without its using directive, and only one namespace has a type of that name,
         /// add the directive to the edit. Needs <see cref="SemanticCheck"/>.
         /// </summary>

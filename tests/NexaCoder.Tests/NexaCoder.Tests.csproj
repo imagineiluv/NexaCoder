@@ -73,8 +73,11 @@
     <Compile Include="AutoCheckTests.cs" />
     <Compile Include="ProjectItemsTests.cs" />
     <Compile Include="AskedCaseTests.cs" />
+    <Compile Include="AskedLayoutTests.cs" />
     <Compile Include="AskedLookTests.cs" />
     <Compile Include="AskedNamesTests.cs" />
+    <Compile Include="CodeDigestTests.cs" />
+    <Compile Include="NumberRangeTests.cs" />
     <Compile Include="CompileStateTests.cs" />
     <Compile Include="AskedOrderTests.cs" />
     <Compile Include="MoveSymbolTests.cs" />

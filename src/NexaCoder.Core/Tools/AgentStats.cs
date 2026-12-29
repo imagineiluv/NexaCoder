@@ -192,6 +192,9 @@ namespace NexaCoder.Core.Tools
         /// <summary>A new .cs file was added to the classic project file it belongs to.</summary>
         public const string EditAddedToProject = "edit.addedToProject";
 
+        /// <summary>A change of a project file listed files that do not exist: their items were left out (agent.autoAddToProject).</summary>
+        public const string EditNoSuchFile = "edit.noSuchFile";
+
         /// <summary>Edits that made a failing build worse were taken back.</summary>
         public const string EditReverted = "edit.reverted";
         public const string CallsFromText = "calls.fromText";
@@ -373,6 +376,9 @@ namespace NexaCoder.Core.Tools
         public const string SubagentReportChars = "subagent.reportChars";
         public const string ReviewAsked = "review.asked";
 
+        /// <summary>A NumericUpDown, ProgressBar or TrackBar gets a value that is outside of its range: that throws.</summary>
+        public const string ReviewNumberRange = "review.numberRange";
+
         /// <summary>The review pointed at a comparison that puts a number of the request on the wrong side ("5 or more" and "> 5").</summary>
         public const string ReviewBoundary = "review.boundary";
 
@@ -388,8 +394,14 @@ namespace NexaCoder.Core.Tools
         /// <summary>The request says how something has to look in a window, and nothing about the look of anything was changed.</summary>
         public const string ReviewNoLook = "review.noLook";
 
+        /// <summary>The request asks for sizes or gaps in a window, and the change sets a property that does not make them.</summary>
+        public const string ReviewLayout = "review.layout";
+
         /// <summary>The request names something, and no file has it.</summary>
         public const string ReviewNoName = "review.noName";
+
+        /// <summary>The request names a kind of control for a new window, and the window has none.</summary>
+        public const string ReviewNoControl = "review.noControl";
 
         /// <summary>The request asks for an order, and no changed code sorts.</summary>
         public const string ReviewNoOrder = "review.noOrder";
@@ -466,6 +478,12 @@ namespace NexaCoder.Core.Tools
         /// <summary>The model went on working after the review instead of confirming.</summary>
         public const string ReviewContinued = "review.continued";
         public const string ContextPruned = "context.pruned";
+
+        /// <summary>Said what a file has, in short, because its text had to leave the conversation (agent.readDigest).</summary>
+        public const string ContextDigest = "context.digest";
+
+        /// <summary>Taking out all earlier reads made enough room, so no summary had to be written (agent.readDigest).</summary>
+        public const string ContextNoSummary = "context.noSummary";
         public const string ContextSummarized = "context.summarized";
 
         /// <summary>A summary in the middle of a request said what its changes leave open, because the results that said so went away.</summary>

@@ -40,15 +40,28 @@ namespace NexaCoder.Core.Agent
         /// </summary>
         const int FollowedTokens = 8000;
 
+        /// <summary>The first line in place of the text of a file, when what the file has is still said.</summary>
+        public const string DigestMarker = "[the text was removed to save context; read again only what you need of it]";
+
+        /// <summary>What a file has is said for this many files, those read last.</summary>
+        const int MaxDigests = 5;
+
+        // "src/A.cs (lines 1-40 of 90) has: class A: ...", under a marker or in the facts of a summary.
+        static readonly Regex DigestLine = new(@"^(?:- )?(?<path>[^\r\n]+?)(?: \(lines (?<from>\d{1,9})-(?<to>\d{0,9})\))? has: ", RegexOptions.CultureInvariant | RegexOptions.Multiline);
+
         /// <summary>The result of <see cref="Prune"/>: history tokens now in use, and the most that may stay.</summary>
         public readonly struct PruneResult
         {
-            public PruneResult(int freed, int used, int limit)
+            public PruneResult(int freed, int used, int limit, bool uptoNewest = false)
             {
                 Freed = freed;
                 Used = used;
                 Limit = limit;
+                UptoNewest = uptoNewest;
             }
+
+            /// <summary>Everything read before the newest step had to go, and that was enough: no summary is needed.</summary>
+            public bool UptoNewest { get; }
 
             public int Freed { get; }
             public int Used { get; }
@@ -62,7 +75,8 @@ namespace NexaCoder.Core.Agent
             Math.Max(1024, config.Llm.ContextWindow - config.Llm.MaxOutputTokens - fixedTokens);
 
         /// <summary>Removes old tool output and shortens old assistant text when the history nears the budget.</summary>
-        public static PruneResult Prune(AgentSession session, NexaConfig config, int fixedTokens, IAgentObserver observer, bool force = false)
+        /// <param name="digest">What the lines of a file (as shown to the model, first and last line) have, in short. Null: nothing stays of a read.</param>
+        public static PruneResult Prune(AgentSession session, NexaConfig config, int fixedTokens, IAgentObserver observer, bool force = false, Func<string, int, int, string?>? digest = null)
         {
             var history = session.History;
             double scale = Scale(session);
@@ -79,13 +93,14 @@ namespace NexaCoder.Core.Agent
 
             int before = used;
             int protectFrom = ProtectFrom(history, sizes, budget, force);
+            var last = digest is null ? new Dictionary<string, int>() : LastReads(history);
 
             // 0. Reads of files that were edited since.
             var outdated = OutdatedReads(history, protectFrom);
             if (!full && outdated.Sum(o => sizes[o.Index]) < budget * MinOutdatedShare) return new PruneResult(0, used, limit);
             foreach (var (index, path) in outdated)
             {
-                history[index].Content = OutdatedMarker(path);
+                history[index].Content = OutdatedMarker(path) + (Digest(index) is { } now ? "\n" + now : "");
                 history[index].Pruned = true;
                 used = Resize(history, sizes, index, used, scale);
             }
@@ -96,19 +111,16 @@ namespace NexaCoder.Core.Agent
                 return new PruneResult(before - used, used, limit);
             }
 
-            // 1. Replace old tool output and old attached files, oldest first.
-            for (int i = 0; i < protectFrom && used > target; i++)
+            // What a file has is said once, at its last read.
+            for (int i = 0; digest is not null && i < history.Count; i++)
             {
-                var m = history[i];
-                bool attached = m.Role == Roles.User && m.Kind == MessageKind.Attachment;
-                if ((m.Role != Roles.Tool && !attached) || m.Pruned) continue;
-                var marker = attached ? Mentions.PrunedMarker(m.Content) : PrunedMarker + (ToolGist.Of(history, i) is { } gist ? GistLabel + gist : "");
-                if ((m.Content?.Length ?? 0) <= marker.Length && m.Images is null) continue;
-                m.Content = marker;
-                m.Images = null;
-                m.Pruned = true;
+                if (!history[i].Pruned || history[i].Role != Roles.Tool || DigestLine.Match(history[i].Content ?? "") is not { Success: true } said || last.TryGetValue(said.Groups["path"].Value, out int at) && at == i) continue;
+                history[i].Content = PrunedMarker;
                 used = Resize(history, sizes, i, used, scale);
             }
+
+            // 1. Replace old tool output and old attached files, oldest first.
+            for (int i = 0; i < protectFrom && used > target; i++) Remove(i);
 
             // 2. Shorten long old assistant text.
             for (int i = 0; i < protectFrom && used > target; i++)
@@ -120,9 +132,83 @@ namespace NexaCoder.Core.Agent
                 used = Resize(history, sizes, i, used, scale);
             }
 
+            // 3. In a small window, what was read before the newest step as well. A summary would take it away too, costs a call of the model, and makes the same summary again:
+            // an 8B model read two files in turn, and after each read the conversation was summarized, seven times.
+            bool uptoNewest = digest is not null && !force && used > limit;
+            for (int i = protectFrom, newest = history.FindLastIndex(m => m.Role == Roles.Assistant); uptoNewest && i < newest && used > limit; i++) Remove(i);
+
             int freed = before - used;
             if (freed > 0) observer.OnNotice($"Context pruned: ~{freed:N0} tokens of old tool output freed (~{used:N0} of {budget:N0} in use).");
-            return new PruneResult(freed, used, limit);
+            return new PruneResult(freed, used, limit, uptoNewest && used <= limit);
+
+            void Remove(int i)
+            {
+                var m = history[i];
+                bool attached = m.Role == Roles.User && m.Kind == MessageKind.Attachment;
+                if ((m.Role != Roles.Tool && !attached) || m.Pruned) return;
+                var marker = attached ? Mentions.PrunedMarker(m.Content) : PrunedMarker + (ToolGist.Of(history, i) is { } gist ? GistLabel + gist : "");
+                if ((m.Content?.Length ?? 0) <= marker.Length && m.Images is null) return;
+                m.Content = Digest(i) is { } has ? DigestMarker + "\n" + has : marker;
+                m.Images = null;
+                m.Pruned = true;
+                used = Resize(history, sizes, i, used, scale);
+            }
+
+            // Only for the last read of a file, and when it is much shorter than the text.
+            string? Digest(int i)
+            {
+                if (digest is null || history[i].Content is not { } text || ReadHeader.Match(text) is not { Success: true } read || !last.TryGetValue(read.Groups["path"].Value, out int at) || at != i) return null;
+                return DigestOf(digest, read.Groups["path"].Value, Number(read, "from"), read.Groups["to"].Value == read.Groups["all"].Value ? int.MaxValue : Number(read, "to")) is { } has && 2 * has.Length < text.Length ? has : null;
+            }
+        }
+
+        /// <summary>"src/A.cs (lines 1-40) has: class A: ...", or null when there is nothing to say.</summary>
+        /// <param name="to">int.MaxValue: to its end.</param>
+        static string? DigestOf(Func<string, int, int, string?> digest, string path, int from, int to) =>
+            digest(path, from, to) is { Length: > 0 } has ? $"{path}{(from <= 1 && to == int.MaxValue ? "" : $" (lines {from}-{(to == int.MaxValue ? "" : to.ToString(CultureInfo.InvariantCulture))})")} has: {has}" : null;
+
+        static int Number(Match match, string group) => int.TryParse(match.Groups[group].Value, NumberStyles.None, CultureInfo.InvariantCulture, out int number) ? number : 1;
+
+        /// <summary>What a pruned read still says of its file, or null.</summary>
+        internal static string? DigestIn(string? content) => content is not null && DigestLine.Match(content) is { Success: true } has ? content.Substring(has.Index).TrimEnd() : null;
+
+        /// <summary>The files read last, with the place of their last read, whether its text is still there or not.</summary>
+        static Dictionary<string, int> LastReads(IReadOnlyList<ChatMessage> history)
+        {
+            var last = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            for (int i = history.Count - 1; i >= 0 && last.Count < MaxDigests; i--)
+            {
+                var m = history[i];
+                if (m.Role != Roles.Tool || m.Content is null || m.ToolName is null || ToolRegistry.CanonicalName(m.ToolName) != "read") continue;
+                var read = m.Pruned ? DigestLine.Match(m.Content) : ReadHeader.Match(m.Content);
+                if (read.Success && !last.ContainsKey(read.Groups["path"].Value)) last[read.Groups["path"].Value] = i;
+            }
+
+            return last;
+        }
+
+        /// <summary>For a summary of the first <paramref name="end"/> messages: what the files read in them have, the last ones first, but not those the rest still shows. Null when there are none.</summary>
+        internal static string? FilesRead(IReadOnlyList<ChatMessage> history, int end, Func<string, int, int, string?> digest)
+        {
+            const int MaxFiles = 4;
+            var shown = FilesShown(history.Skip(end).ToList());
+            var lines = new List<string>();
+            for (int i = end - 1; i >= 0 && lines.Count < MaxFiles; i--)
+            {
+                var m = history[i];
+                var reads = m.Content is null ? Enumerable.Empty<Match>()
+                    : m.Role == Roles.User && m.Kind == MessageKind.Summary ? DigestLine.Matches(m.Content).Cast<Match>()
+                    : m.Role != Roles.Tool || m.ToolName is null || ToolRegistry.CanonicalName(m.ToolName) != "read" ? Enumerable.Empty<Match>()
+                    : new[] { m.Pruned ? DigestLine.Match(m.Content) : ReadHeader.Match(m.Content) };
+                foreach (var read in reads.Where(r => r.Success))
+                {
+                    if (lines.Count == MaxFiles || !shown.Add(read.Groups["path"].Value)) continue;
+                    bool whole = read.Groups["to"].Value == read.Groups["all"].Value;
+                    if (DigestOf(digest, read.Groups["path"].Value, Number(read, "from"), whole ? int.MaxValue : Number(read, "to")) is { } has) lines.Add("- " + has);
+                }
+            }
+
+            return lines.Count == 0 ? null : string.Join("\n", lines);
         }
 
         /// <summary>The share of the budget from which on old tool output goes, and the share that may stay then.</summary>
@@ -136,7 +222,7 @@ namespace NexaCoder.Core.Agent
         public static string OutdatedMarker(string path) => $"[outdated: {path} was edited after this read; read it again if you need it]";
 
         // The first line of a read result, and of the result of a tool that changed a file.
-        static readonly Regex ReadHeader = new(@"^(?<path>.+?) \(lines (?<from>\d{1,9})-(?<to>\d{1,9}) of \d+\)", RegexOptions.CultureInvariant);
+        static readonly Regex ReadHeader = new(@"^(?<path>.+?) \(lines (?<from>\d{1,9})-(?<to>\d{1,9}) of (?<all>\d+)\)", RegexOptions.CultureInvariant);
         static readonly Regex ChangeHeader = new(@"^(?:Edited|Created) (?<path>.+?) \([+\d]", RegexOptions.CultureInvariant);
         static readonly HashSet<string> ChangeTools = new(StringComparer.Ordinal) { "edit", "write", "replace_symbol" };
 

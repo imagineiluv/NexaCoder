@@ -211,6 +211,9 @@ namespace NexaCoder.Core.Agent
         /// </summary>
         public Func<string, string, IReadOnlyCollection<string>, CancellationToken, Task<AnswerProblem?>>? CheckAnswer { get; set; }
 
+        /// <summary>What the lines of a file have, in short: its members, what they set and call (path, first and last line). It stays when the text of a read has to go. Null: nothing stays.</summary>
+        public Func<string, int, int, string?>? DescribeCode { get; set; }
+
         /// <summary>The test classes that use the code this session changed, for the automatic check (build.relatedTests). Null: it only builds.</summary>
         public Func<CancellationToken, Task<IReadOnlyList<string>>>? RelatedTests { get; set; }
 
@@ -1543,9 +1546,19 @@ namespace NexaCoder.Core.Agent
                 found.Add((AgentStats.ReviewNoName, name));
             }
 
+            if (AskedNames.MissingControls(input, files, _context) is { } controls)
+            {
+                found.Add((AgentStats.ReviewNoControl, controls));
+            }
+
             if (AskedLook.Missing(input, files, _context) is { } look)
             {
                 found.Add((AgentStats.ReviewNoLook, look));
+            }
+
+            if (AskedLayout.Missing(input, files, _context) is { } layout)
+            {
+                found.Add((AgentStats.ReviewLayout, layout));
             }
 
             if (AskedCharacters.Missing(input, files, _context.Display) is { } character)
@@ -1767,10 +1780,11 @@ namespace NexaCoder.Core.Agent
         /// </summary>
         async Task<int> FitContextAsync(int fixedTokens, IAgentObserver observer, bool force, CancellationToken cancellationToken)
         {
-            var pruned = ContextPruner.Prune(Session, Config, fixedTokens, observer, force);
+            var pruned = ContextPruner.Prune(Session, Config, fixedTokens, observer, force, Digests);
             if (pruned.Freed > 0)
             {
                 Stats.Count(AgentStats.ContextPruned);
+                if (pruned.UptoNewest) Stats.Count(AgentStats.ContextNoSummary);
                 KeepShown();
             }
 
@@ -1785,6 +1799,29 @@ namespace NexaCoder.Core.Agent
             }
 
             return pruned.Freed + freed;
+        }
+
+        /// <summary>What the lines of a file have, in short, for when their text has to go (agent.readDigest); null when that is off.</summary>
+        Func<string, int, int, string?>? Digests
+        {
+            get
+            {
+                bool on = (Config.Agent.ReadDigest ?? "").Trim().ToLowerInvariant() switch { "on" => true, "off" => false, _ => ModelProfile.For(Config) == ModelProfile.Small };
+                if (!on || DescribeCode is not { } describe) return null;
+                return (path, from, to) =>
+                {
+                    try
+                    {
+                        if (describe(_context.ResolvePath(path), from, to) is not { } has) return null;
+                        Stats.Count(AgentStats.ContextDigest);
+                        return has;
+                    }
+                    catch (Exception ex) when (ex is ArgumentException or NotSupportedException or IOException)
+                    {
+                        return null; // a path that is not one of the repository
+                    }
+                };
+            }
         }
 
         /// <summary>A short file whose text left the conversation is shown whole again at the next read, not only the lines asked for.</summary>
@@ -1802,7 +1839,8 @@ namespace NexaCoder.Core.Agent
         {
             int summaries = Session.Summaries;
             int freed = await Compactor.CompactAsync(Session, _llm, Config, fixedTokens, observer, mode, cancellationToken,
-                _childSteps is null ? async summary => mode == CompactMode.Manual ? SessionFacts.Build(Session, _context, Undo) : SessionFacts.Build(Session, _context, Undo, await OpenAsync(cancellationToken), await CompilesAsync(summary, cancellationToken)) : null);
+                _childSteps is null ? async (summary, end) => mode == CompactMode.Manual ? SessionFacts.Build(Session, _context, Undo)
+                    : SessionFacts.Build(Session, _context, Undo, await OpenAsync(cancellationToken), await CompilesAsync(summary, cancellationToken), Digests is { } digest ? ContextPruner.FilesRead(Session.History, end, digest) : null) : null);
 
             // Saved whenever the history was replaced, also when the summary came out no smaller (freed is then 0).
             if (Session.Summaries != summaries)
