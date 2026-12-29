@@ -46,6 +46,10 @@ namespace NexaCoder.Desktop.ViewModels
         int _sentIndex = -1;
         AppHost? _app;
         NexaConfig? _config;
+
+        /// <summary>The settings in use, for the tests.</summary>
+        internal NexaConfig? Settings => _config;
+
         CancellationTokenSource? _running;
         string? _root;
         string? _branch;
@@ -115,7 +119,6 @@ namespace NexaCoder.Desktop.ViewModels
             PermissionsCommand = new RelayCommand(() => RunPermissions(""));
             ModelCommand = new RelayCommand(() => RunSafely(ShowModelsAsync), () => HasFolder);
             AttachCommand = new RelayCommand(PickAndAttach);
-            ResetOutputLimitCommand = new RelayCommand(() => SetOutputLimit(""), () => HasOwnOutputLimit);
             ReloadCommand = new RelayCommand(() => RunSafely(ReloadAsync), () => HasFolder && !IsBusy);
             TryPicturesCommand = new RelayCommand(TryPicturesAgain, () => HasFolder);
             EditQueueCommand = new RelayCommand(RestoreQueue, () => _queued.Count > 0);
@@ -173,7 +176,6 @@ namespace NexaCoder.Desktop.ViewModels
         public ICommand ModelCommand { get; }
         public ICommand EditQueueCommand { get; }
         public ICommand AttachCommand { get; }
-        public ICommand ResetOutputLimitCommand { get; }
         public ICommand ReloadCommand { get; }
 
         public static string Version =>
@@ -808,7 +810,6 @@ namespace NexaCoder.Desktop.ViewModels
             foreach (var message in messages) Feed.AddNotice(message, message.StartsWith("Warning", StringComparison.Ordinal) ? NoticeLevel.Warning : NoticeLevel.Info);
             Feed.ExpandReasoning = _config.Agent.ShowReasoning;
             _configuredOutput = _config.Llm.GivenMaxOutputTokens;
-            ApplyOutputLimit();
             ApplySight();
             _autoApproveOverride = autoApprove;
             _webOverride = web;
@@ -1357,7 +1358,6 @@ namespace NexaCoder.Desktop.ViewModels
             if (_config.Llm.Model == id) return;
             _config.Llm.Model = id;
             OnPropertyChanged(nameof(ModelName));
-            ApplyOutputLimit();
             ApplySight();
             Server = _serverModels.Contains(id, StringComparer.Ordinal) ? ServerState.Connected : Server;
             OnPropertyChanged(nameof(ServerText));
@@ -1369,112 +1369,39 @@ namespace NexaCoder.Desktop.ViewModels
         /// <summary>llm.maxOutputTokens of the settings files; null when they do not say.</summary>
         int? _configuredOutput;
 
-        /// <summary>What was typed and is no usable number: it stays in the box, with <see cref="OutputLimitError"/> under it.</summary>
-        string? _rejectedOutput;
-
-        string _outputError = "";
-
-        /// <summary>The longest reply in tokens, as shown and typed in the sidebar. It counts from the next reply, also while the agent works.</summary>
-        public string OutputLimitText
-        {
-            get => _rejectedOutput ?? (_config is null ? "" : OutputLimit.Format(_config.Llm.MaxOutputTokens));
-            set => SetOutputLimit(value);
-        }
-
-        public string OutputLimitError => _outputError;
-
-        /// <summary>A number typed here for this model is in use, instead of what the settings say.</summary>
-        public bool HasOwnOutputLimit => _config is not null && _settings.OutputLimits.ContainsKey(_config.Llm.Model);
-
-        public string OutputLimitHint => _config is null || _outputError.Length > 0 ? ""
-            : HasOwnOutputLimit ? $"kept for this model · empty: {OutputLimit.Format(DefaultOutputLimit)}"
-            : _configuredOutput is not null ? "from the settings file" : "default";
-
-        /// <summary>The limit without a typed one: that of the settings files, else 25,000.</summary>
-        int DefaultOutputLimit => _configuredOutput ?? LlmOptions.DefaultMaxOutputTokens;
-
-        /// <summary>Takes "8192" or "8k" and remembers it for the model in use; nothing or "default" goes back to the default. False when it is no usable number.</summary>
-        public bool SetOutputLimit(string text)
-        {
-            if (_config is null) return false;
-            var model = _config.Llm.Model;
-            if (!OutputLimit.TryRead(text, _config.Llm.ContextWindow, out var tokens, out var error))
-            {
-                _rejectedOutput = text;
-                _outputError = error;
-                OutputLimitChanged();
-                return false;
-            }
-
-            // The default, typed or left as it was, is no number of its own: it goes on following the settings.
-            if (tokens is int own && own != DefaultOutputLimit)
-            {
-                if (!_settings.OutputLimits.TryGetValue(model, out var before) || before != own)
-                {
-                    _settings.OutputLimits[model] = own;
-                    _settings.Save(_settingsPath);
-                }
-            }
-            else if (_settings.OutputLimits.Remove(model))
-            {
-                _settings.Save(_settingsPath);
-            }
-
-            ApplyOutputLimit();
-            return true;
-        }
-
-        /// <summary>Puts the limit in use back in place of a number that was refused.</summary>
-        public void ForgetWrongOutputLimit()
-        {
-            if (_rejectedOutput is not null) ApplyOutputLimit();
-        }
-
-        void ApplyOutputLimit()
-        {
-            if (_config is null) return;
-            _config.Llm.GivenMaxOutputTokens = _settings.OutputLimits.TryGetValue(_config.Llm.Model, out var own) ? own : _configuredOutput;
-            _rejectedOutput = null;
-            _outputError = "";
-            OutputLimitChanged();
-        }
-
-        void OutputLimitChanged()
-        {
-            OnPropertyChanged(nameof(OutputLimitText));
-            OnPropertyChanged(nameof(OutputLimitError));
-            OnPropertyChanged(nameof(OutputLimitHint));
-            OnPropertyChanged(nameof(HasOwnOutputLimit));
-        }
-
-        /// <summary>/output: sets the limit, or without a number offers the usual ones.</summary>
+        /// <summary>
+        /// /output: another longest reply until the settings are read again, or without a number the usual ones to choose from.
+        /// It is not saved: what stays is llm.maxOutputTokens in the settings. It counts from the next reply, also while the agent works.
+        /// </summary>
         void ChooseOutputLimit(string argument)
         {
             if (!Ready()) return;
+            var llm = _config!.Llm;
+            int standard = _configuredOutput ?? LlmOptions.DefaultMaxOutputTokens;
             if (argument.Length > 0)
             {
-                if (SetOutputLimit(argument))
+                if (!OutputLimit.TryRead(argument, llm.ContextWindow, out var typed, out var error))
                 {
-                    Feed.AddNotice($"Longest reply: {OutputLimitText} tokens for {ModelName} ({OutputLimitHint}). It counts from the next reply.", NoticeLevel.Success);
+                    Feed.AddNotice(error, NoticeLevel.Warning);
                     return;
                 }
 
-                // The box in the sidebar goes back to the limit in use: the wrong number was typed here, not there.
-                var error = _outputError;
-                ApplyOutputLimit();
-                Feed.AddNotice(error, NoticeLevel.Warning);
+                llm.GivenMaxOutputTokens = typed ?? _configuredOutput;
+                Feed.AddNotice($"Longest reply: {OutputLimit.Format(llm.MaxOutputTokens)} tokens" +
+                    (llm.MaxOutputTokens != standard ? " for this run (to keep it, set llm.maxOutputTokens in the settings)." : _configuredOutput is null ? " (the default)." : " (from the settings file).") +
+                    " It counts from the next reply.", NoticeLevel.Success);
                 return;
             }
 
-            int current = _config!.Llm.MaxOutputTokens;
+            int current = llm.MaxOutputTokens;
             var entries = new List<PickerEntry>
             {
-                new(Glyphs.Refresh, $"Default: {OutputLimit.Format(DefaultOutputLimit)}", _configuredOutput is null ? "" : "from the settings file", HasOwnOutputLimit ? "" : "current", () => ChooseOutputLimit("default")),
+                new(Glyphs.Refresh, $"Default: {OutputLimit.Format(standard)}", _configuredOutput is null ? "" : "from the settings file", current == standard ? "current" : "", () => ChooseOutputLimit("default")),
             };
             for (int tokens = 2048; tokens <= Math.Min(ContextWindow, 131072); tokens *= 2)
             {
                 var number = OutputLimit.Format(tokens);
-                entries.Add(new PickerEntry(Glyphs.Length, number, "", HasOwnOutputLimit && tokens == current ? "current" : "", () => ChooseOutputLimit(number)));
+                entries.Add(new PickerEntry(Glyphs.Length, number, "", tokens == current && current != standard ? "current" : "", () => ChooseOutputLimit(number)));
             }
 
             entries.Add(new PickerEntry(Glyphs.Edit, "Another number...", $"/output 6000 (up to {OutputLimit.Format(ContextWindow)})", "", () => SetPrompt("/output ")));
@@ -2145,7 +2072,7 @@ namespace NexaCoder.Desktop.ViewModels
             Feed.AddNotice(
                 $"Session {session.Id}, {AgentName} agent, {session.History.Count} messages (~{estimated:N0} tokens), " +
                 $"{session.Summaries} summar{(session.Summaries == 1 ? "y" : "ies")}, {app.Agent.Undo.ChangedFiles().Count} changed file(s).\n" +
-                $"Model {app.Config.Llm.Model} at {app.Config.Llm.BaseUrl}, context {app.Config.Llm.ContextWindow:N0} tokens, replies up to {OutputLimitText}, " +
+                $"Model {app.Config.Llm.Model} at {app.Config.Llm.BaseUrl}, context {app.Config.Llm.ContextWindow:N0} tokens, replies up to {OutputLimit.Format(app.Config.Llm.MaxOutputTokens)}, " +
                 $"last prompt {session.LastUsage?.PromptTokens.ToString("N0") ?? "?"} tokens.\n" +
                 $"Automatic check: {app.Config.Build.Verify}. Compaction: {app.Config.Agent.Compaction}. Auto-approve: {(AutoApprove ? "on" : "off")}.\n" +
                 $"Instructions: {InstructionFiles(app)}\n" +
@@ -2238,7 +2165,6 @@ namespace NexaCoder.Desktop.ViewModels
                 OnPropertyChanged(name);
             }
 
-            OutputLimitChanged();
             if (_app?.Agent.Session is { } session)
             {
                 if (session.LastUsage is { } usage && !_contextStale) SetContext(usage.PromptTokens, estimated: false);

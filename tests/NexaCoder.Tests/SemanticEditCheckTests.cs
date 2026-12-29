@@ -2,6 +2,7 @@
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
+using NexaCoder.Core.Build;
 using NexaCoder.Core.Agent;
 using NexaCoder.Core.Config;
 using NexaCoder.Core.Text;
@@ -32,6 +33,41 @@ namespace NexaCoder.Tests
 
         static Task<ToolResult> EditAsync(ToolContext context, string oldText, string newText, SemanticEditCheck? check = null) =>
             new EditTool(check ?? new SemanticEditCheck(new SemanticWorkspace())).Run(context, new { path = "Shop/User.cs", old_string = oldText, new_string = newText });
+
+        /// <summary>
+        /// Remove had become TryRemove, and the build named the first of two places in a file. An 8B model corrected that one, was not told of the other,
+        /// and sent the same edit six times until it was stopped.
+        /// </summary>
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task What_the_last_build_named_in_a_file_is_said_until_it_is_gone(bool built)
+        {
+            using var repo = new TempRepo();
+            repo.Write("Shop/Shop.csproj", Project);
+            repo.Write("Shop/Stock.cs", "class Stock\n{\n    public bool TryRemove(string name) => name.Length > 0;\n}\n");
+            var file = repo.Write("Shop/A.cs", "class A\n{\n    void One(Stock stock) => stock.Remove(\"Pen\");\n    void Two(Stock stock) => stock.Remove(\"Ink\");\n}\n");
+            var context = repo.Context();
+            await new ReadTool().Run(context, new { path = "Shop/A.cs" });
+            if (built)
+            {
+                var report = new CheckReport(CheckOutcome.Failed, "Build FAILED") { Diagnostics = new[] { new BuildDiagnostic("error", "CS1061", "no Remove", file, 3, 36, null, null) } };
+                context.Verification.Record(new CheckJob { Display = "fake", IsDefaultTarget = true }, report, context.Backups.Version);
+            }
+
+            object one = new { path = "Shop/A.cs", old_string = "stock.Remove(\"Pen\")", new_string = "stock.TryRemove(\"Pen\")" };
+            var edited = await new EditTool(new SemanticEditCheck(new SemanticWorkspace())).Run(context, one);
+            Assert.False(edited.IsError);
+            Assert.Equal(built, edited.Output.Contains("\nWARNING: this file still does not compile:\n  line 4: CS1061"));
+
+            var again = await new EditTool(new SemanticEditCheck(new SemanticWorkspace())).Run(context, one);
+            Assert.True(again.IsError);
+            Assert.Contains("This edit is made already", again.Output);
+            Assert.Contains("Shop/A.cs does not compile yet:\n  line 4: CS1061", again.Output);
+
+            var other = await new EditTool(new SemanticEditCheck(new SemanticWorkspace())).Run(context, new { path = "Shop/A.cs", old_string = "stock.Remove(\"Ink\")", new_string = "stock.TryRemove(\"Ink\")" });
+            Assert.DoesNotContain("WARNING", other.Output);
+        }
 
         [Fact]
         public async Task A_member_that_does_not_exist_is_reported_with_the_real_name()
