@@ -2,6 +2,7 @@
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
+using System.Windows.Input;
 using NexaCoder.Core.Agent;
 using NexaCoder.Core.Llm;
 using NexaCoder.Core.Permissions;
@@ -195,10 +196,10 @@ namespace NexaCoder.Desktop.ViewModels
             Add(new FooterItem(isPlan, text, problem));
         }
 
-        public void AddDiff(string path, string stats, string diffText)
+        public void AddDiff(string path, string stats, string diffText, ICommand? revert = null)
         {
             EndStreaming();
-            Add(new DiffItem(path, stats, diffText));
+            Add(new DiffItem(path, stats, diffText, revert));
         }
 
         /// <summary>

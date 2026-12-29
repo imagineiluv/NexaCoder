@@ -534,6 +534,65 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public async Task A_modified_file_is_reverted_from_the_list_and_put_back()
+        {
+            using var repo = new TempRepo();
+            string Write(string path) => ("<tool_call>\n{\"name\": \"write\", \"arguments\": {\"path\": \"" + path + "\", \"content\": \"new\\n\"}}\n</tool_call>")
+                .Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\n", "\\n");
+            using var server = new LocalServer(Write("src/A.txt"), Write("src/B.txt"), "Done.");
+            repo.Write("nexacoder.json", "{ \"llm\": { \"baseUrl\": \"" + server.Url + "\", \"model\": \"m\", \"toolMode\": \"text\" }, \"agent\": { \"typeMapChars\": 0 }, \"build\": { \"verify\": \"off\" } }");
+            var asked = new List<string>();
+            var answer = true;
+            var model = new MainViewModel(a => a(), new DesktopSettings(), repo.Path_("desktop.json"))
+            {
+                Confirm = (_, text) =>
+                {
+                    asked.Add(text);
+                    return answer;
+                },
+            };
+            await model.OpenFolderAsync(repo.Root);
+            await model.ExecuteCommandAsync("/revert src/A.txt");
+            NoticeItem Notice() => model.Feed.Items.OfType<NoticeItem>().Last();
+            Assert.Equal("No files changed in this session yet.", Notice().Text);
+
+            model.AutoApprove = true;
+            model.Prompt = "Write two files";
+            await model.SubmitAsync();
+            async Task<string> List(int count)
+            {
+                for (int i = 0; i < 100 && model.ChangedFiles.Count != count; i++) await Task.Delay(20);
+                return string.Join(" ", model.ChangedFiles.Select(f => f.Status + f.Path.Replace('\\', '/')));
+            }
+            Assert.Equal("Asrc/A.txt Asrc/B.txt", await List(2));
+            Assert.Contains("delete this file", model.ChangedFiles[0].RevertTip);
+
+            model.ChangedFiles[0].RevertCommand.Execute(null);
+            Assert.False(System.IO.File.Exists(repo.Path_("src/A.txt")));
+            Assert.True(System.IO.File.Exists(repo.Path_("src/B.txt")));
+            Assert.Equal("Asrc/B.txt", await List(1));
+            Assert.Empty(asked);
+            Assert.StartsWith("Took back the changes to src", Notice().Text);
+
+            var back = Notice().ActionCommand!;
+            back.Execute(null);
+            Assert.True(System.IO.File.Exists(repo.Path_("src/A.txt")));
+            Assert.Equal("Asrc/A.txt Asrc/B.txt", await List(2));
+            Assert.False(back.CanExecute(null));
+
+            await model.ExecuteCommandAsync("/revert .txt");
+            Assert.StartsWith("'.txt' matches 2 files. Which one?", Notice().Text);
+            answer = false;
+            model.RevertAllCommand.Execute(null);
+            Assert.Contains("Undo all of these?", Assert.Single(asked));
+            Assert.Equal("Nothing changed.", Notice().Text);
+            answer = true;
+            await model.ExecuteCommandAsync("/revert all");
+            Assert.False(System.IO.File.Exists(repo.Path_("src/A.txt")) || System.IO.File.Exists(repo.Path_("src/B.txt")));
+            Assert.Equal("", await List(0));
+        }
+
+        [Fact]
         public async Task Another_folder_is_opened_and_stays_for_a_new_session()
         {
             using var repo = new TempRepo();

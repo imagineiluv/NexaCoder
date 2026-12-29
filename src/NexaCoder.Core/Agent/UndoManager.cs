@@ -45,6 +45,12 @@ namespace NexaCoder.Core.Agent
 
         public bool IsRedo { get; }
 
+        /// <summary>It is about files that the user chose, with the changes of every request, and not about one request.</summary>
+        public bool IsRevert { get; internal init; }
+
+        /// <summary>Of a redo: what is put back.</summary>
+        internal object? Undone { get; init; }
+
         /// <summary>The request (turn) concerned; 0 for changes from a session saved before turns were numbered.</summary>
         public int Turn { get; }
 
@@ -75,6 +81,9 @@ namespace NexaCoder.Core.Agent
 
         /// <summary>"path: reason" for files that could not be put back; they stay undoable.</summary>
         public IReadOnlyList<string> Failed { get; }
+
+        /// <summary>For <see cref="UndoManager.PlanRedo"/>, to put back just this; null when nothing was undone.</summary>
+        public object? Undone { get; internal init; }
     }
 
     /// <summary>A file changed in this session, compared with before NexaCoder first changed it.</summary>
@@ -121,13 +130,15 @@ namespace NexaCoder.Core.Agent
     /// <summary>
     /// Takes back a whole request at a time: the files it changed (from the copies <see cref="BackupStore"/> made)
     /// and, when it was not summarized away, its messages, so the model does not remember changes that are gone.
-    /// /redo puts both back. Effects of run_command are not tracked and are only reported.
+    /// Or single files, with the changes of every request, while the conversation stays. /redo puts either back. Effects of
+    /// run_command are not tracked and are only reported.
     /// </summary>
     public sealed class UndoManager
     {
         sealed class UndoneTurn
         {
             public int Turn;
+            public bool IsRevert;
             public string? Request;
             public IReadOnlyList<string> Commands = Array.Empty<string>();
             public IReadOnlyList<FileChange> Changes = Array.Empty<FileChange>();
@@ -144,7 +155,7 @@ namespace NexaCoder.Core.Agent
         readonly AgentSession _session;
         readonly ToolContext _context;
         readonly Action<ChatMessage> _append;
-        readonly Stack<UndoneTurn> _redo = new();
+        readonly List<UndoneTurn> _redo = new();
         readonly Dictionary<int, string?> _undoneRequests = new();
 
         public UndoManager(AgentSession session, ToolContext context, Action<ChatMessage>? append = null)
@@ -175,27 +186,49 @@ namespace NexaCoder.Core.Agent
 
             if (turn < 0) return null;
 
-            var files = new List<FileRestore>();
-            foreach (var group in _context.Backups.Changes.Where(c => c.Turn == turn).GroupBy(c => c.Target, PathUtil.Comparer))
-            {
-                var first = group.First();
-                var last = group.Last();
-                bool changed = last.AfterHash is not null && BackupStore.Differs(first.Target, last.AfterHash);
-                files.Add(new FileRestore(first.Target, first.Backup, changed));
-            }
-
+            var files = Before(_context.Backups.Changes.Where(c => c.Turn == turn));
             bool rewinds = CanRewind(turn);
             if (files.Count == 0 && !rewinds) return null;
 
             return new UndoPlan(false, turn, RequestOf(turn), files, rewinds, Commands(turn));
         }
 
+        /// <summary>Each file as it was before the first of these changes to it.</summary>
+        static List<FileRestore> Before(IEnumerable<FileChange> changes) =>
+            changes.GroupBy(c => c.Target, PathUtil.Comparer).Select(group =>
+            {
+                var first = group.First();
+                var last = group.Last();
+                return new FileRestore(first.Target, first.Backup, last.AfterHash is not null && BackupStore.Differs(first.Target, last.AfterHash));
+            }).ToList();
+
+        /// <summary>
+        /// Single files back to before NexaCoder first changed them, whichever requests did; the conversation and the other files
+        /// stay. Null when none of these has a change to take back.
+        /// </summary>
+        public UndoPlan? PlanRevert(IEnumerable<string> targets)
+        {
+            var chosen = new HashSet<string>(targets, PathUtil.Comparer);
+            var files = Before(_context.Backups.Changes.Where(c => chosen.Contains(c.Target)));
+            return files.Count == 0 ? null : new UndoPlan(false, 0, null, files, false, Array.Empty<string>()) { IsRevert = true };
+        }
+
+        /// <summary>The changed files whose path contains <paramref name="name"/>; only the one with exactly this path when there is one.</summary>
+        public IReadOnlyList<ChangedFile> Matching(string name)
+        {
+            var wanted = PathUtil.ToSlash(name.Trim());
+            var files = ChangedFiles().Select(f => (File: f, Path: PathUtil.ToSlash(_context.Display(f.Target)))).ToList();
+            var exact = files.Where(f => f.Path.Equals(wanted, StringComparison.OrdinalIgnoreCase)).ToList();
+            return (exact.Count > 0 ? exact : files.Where(f => f.Path.IndexOf(wanted, StringComparison.OrdinalIgnoreCase) >= 0)).Select(f => f.File).ToList();
+        }
+
+        /// <summary>Does what a plan of <see cref="PlanUndo"/> or <see cref="PlanRevert"/> says.</summary>
         public UndoOutcome Undo(UndoPlan plan)
         {
             if (plan.IsRedo) throw new ArgumentException("This is a redo plan.", nameof(plan));
             var backups = _context.Backups;
-            var record = new UndoneTurn { Turn = plan.Turn, Request = plan.Request, Commands = plan.Commands };
-            _undoneRequests[plan.Turn] = plan.Request;
+            var record = new UndoneTurn { Turn = plan.Turn, IsRevert = plan.IsRevert, Request = plan.Request, Commands = plan.Commands };
+            if (!plan.IsRevert) _undoneRequests[plan.Turn] = plan.Request;
             var changed = new List<string>();
             var failed = new List<string>();
             var failedTargets = new HashSet<string>(PathUtil.Comparer);
@@ -220,7 +253,7 @@ namespace NexaCoder.Core.Agent
             }
 
             // Files that could not be put back stay undoable.
-            var removed = backups.RemoveTurn(plan.Turn);
+            var removed = plan.IsRevert ? backups.RemoveFiles(new HashSet<string>(plan.Files.Select(f => f.Target), PathUtil.Comparer)) : backups.RemoveTurn(plan.Turn);
             backups.Restore(removed.Where(c => failedTargets.Contains(c.Target)));
             record.Changes = removed.Where(c => !failedTargets.Contains(c.Target)).ToList();
 
@@ -247,30 +280,47 @@ namespace NexaCoder.Core.Agent
             }
             else if (changed.Count > 0)
             {
-                record.Note = Note("The user undid the file changes of an earlier request: " + Describe(plan.Files.Where(f => changed.Contains(f.Target))) +
-                                   ". Read files again before editing them.");
+                var what = Describe(plan.Files.Where(f => changed.Contains(f.Target)));
+                record.Note = Note(plan.IsRevert
+                    ? $"The user took back your changes to single files: {what}. Your other changes are still there. Read these files again before editing them, and do not make the same changes again unless the user asks for them."
+                    : $"The user undid the file changes of an earlier request: {what}. Read files again before editing them.");
             }
 
             record.HistoryCountAfter = history.Count;
-            _redo.Push(record);
-            Moved?.Invoke(plan.Turn, false);
-            return new UndoOutcome(changed, failed);
+            bool keep = !plan.IsRevert || changed.Count > 0;
+            if (keep) _redo.Add(record);
+            if (!plan.IsRevert) Moved?.Invoke(plan.Turn, false);
+            return new UndoOutcome(changed, failed) { Undone = keep ? record : null };
         }
 
-        /// <summary>The request undone most recently, or null when there is nothing to redo.</summary>
-        public UndoPlan? PlanRedo()
+        /// <summary>
+        /// What was undone most recently, or null when there is nothing to redo. With <paramref name="undone"/> (see
+        /// <see cref="UndoOutcome.Undone"/>) just that: null when it was put back already, a new request came, or it must wait
+        /// for something newer.
+        /// </summary>
+        public UndoPlan? PlanRedo(object? undone = null)
         {
             if (_redo.Count == 0) return null;
-            var r = _redo.Peek();
+            int at = undone is null ? _redo.Count - 1 : _redo.FindIndex(u => ReferenceEquals(u, undone));
+            if (at < 0) return null;
+            var r = _redo[at];
+            if (at < _redo.Count - 1)
+            {
+                // Single files do not wait for what was undone after them, unless that is about the same files.
+                var targets = new HashSet<string>(r.Files.Select(f => f.Target), PathUtil.Comparer);
+                if (!r.IsRevert || _redo.Skip(at + 1).Any(u => u.Files.Any(f => targets.Contains(f.Target)))) return null;
+            }
+
             var files = r.Files.Select(f => new FileRestore(f.Target, f.Copy, BackupStore.Differs(f.Target, f.HashAfterUndo))).ToList();
             bool rewinds = r.Messages is not null && _session.History.Count == r.HistoryCountAfter;
-            return new UndoPlan(true, r.Turn, r.Request, files, rewinds, r.Commands);
+            return new UndoPlan(true, r.Turn, r.Request, files, rewinds, r.Commands) { IsRevert = r.IsRevert, Undone = r };
         }
 
         public UndoOutcome Redo(UndoPlan plan)
         {
             if (!plan.IsRedo) throw new ArgumentException("This is an undo plan.", nameof(plan));
-            var r = _redo.Pop();
+            var r = plan.Undone as UndoneTurn;
+            if (r is null || !_redo.Remove(r)) throw new ArgumentException("This was put back already.", nameof(plan));
             var changed = new List<string>();
             var failed = new List<string>();
             foreach (var (target, copy, _) in r.Files)
@@ -290,7 +340,7 @@ namespace NexaCoder.Core.Agent
             }
 
             _context.Backups.Restore(r.Changes);
-            Moved?.Invoke(r.Turn, true);
+            if (!r.IsRevert) Moved?.Invoke(r.Turn, true);
 
             var history = _session.History;
             bool untouched = history.Count == r.HistoryCountAfter;
