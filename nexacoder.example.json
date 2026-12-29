@@ -20,8 +20,8 @@
     // "maxOutputTokens": 25000,
     // Sampling. Left out: the values the model's makers recommend, by model name (Qwen3-Coder: temperature 0.7, top_p 0.8,
     // top_k 20, repetition_penalty 1.05; Qwen3: 0.6 / 0.95 / 20; gpt-oss: 1.0 / 1.0; Gemma: 1.0 / 0.95 / 64; Devstral: 0.15;
-    // DeepSeek-V4.1-Flash-1214: 1.0 / 1.0; GLM-5.3-Flash: 1.0 / 0.95; Gemini: the server's), otherwise temperature 0.2. Set one
-    // to override it, null to leave it out of requests.
+    // DeepSeek-V4.1-Flash-1214: 1.0 / 1.0; GLM-5.3-Flash: 1.0 / 0.95; Muse Glimmer: 1.0 / 0.95 / 64; Llama 3 and 4: 0.6 / 0.9;
+    // Gemini: the server's), otherwise temperature 0.2. Set one to override it, null to leave it out of requests.
     // 'nexacoder ping' shows what is sent. top_k and repetition_penalty are not OpenAI fields (vLLM, SGLang; llama.cpp
     // takes top_k, and its repeat_penalty through extraBody).
     // "temperature": 0.2,
@@ -42,11 +42,12 @@
     "proxy": "none",                // "none", "system" or a proxy URL such as "http://proxy.local:3128"
     "idleTimeoutSeconds": 300,      // give up when the server sends nothing for this long
     "sendReasoning": null,          // send the model's reasoning back with its tool calls, within one request. null = for
-                                    // gpt-oss, which needs it between tool calls, and that of every reply for DeepSeek V4 and
-                                    // GLM-5.3; false = never
+                                    // gpt-oss, which needs it between tool calls, and Muse Glimmer, and that of every reply for
+                                    // DeepSeek V4 and GLM-5.3; false = never
     "reasoningEffort": null,        // "low", "medium" or "high", sent as reasoning_effort (gpt-oss on vLLM or SGLang). Lower thinks
                                     // less and leaves more of maxOutputTokens for the answer; null leaves it out, but for
-                                    // DeepSeek V4.1 (75; "low", "high", "max" or 1 to 100) and GLM-5.3 ("high"; "low", "high" or "max")
+                                    // DeepSeek V4.1 (75; "low", "high", "max" or 1 to 100), GLM-5.3 ("high"; "low", "high" or "max") and
+                                    // Muse Glimmer ("high"; "low", "medium", "high" or "xhigh")
     "escalation": null,             // a stronger model that takes over a request the main one is stuck in: what differs from this section,
                                     // e.g. { "model": "qwen3-coder-480b" } (another server needs its own apiKey). Ignored in a repository's file
     "harmonyStopTokens": null,      // gpt-oss: send its end tokens as stop_token_ids (vLLM, SGLang). null = when the model name

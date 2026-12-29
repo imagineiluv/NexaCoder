@@ -57,6 +57,8 @@ namespace NexaCoder.Tests
         [InlineData("glm-4.5-flash")]
         [InlineData("glm-5.1")]
         [InlineData("qwen3-coder")]
+        [InlineData("muse-spark-open")]
+        [InlineData("codellama-34b")]
         public void Other_models_stay_as_they_were(string model)
         {
             var options = new LlmOptions { Model = model };
@@ -231,6 +233,152 @@ namespace NexaCoder.Tests
 
             Assert.Null(RepeatedText.FirstCopyEnd(new System.Text.StringBuilder(new string('-', 1000))));
             Assert.Null(RepeatedText.FirstCopyEnd(new System.Text.StringBuilder(new string(' ', 5000))));
+        }
+
+        // ---- Meta: Muse Glimmer and Llama ---------------------------------------------------------
+
+        [Theory]
+        [InlineData("meta-models/Muse-Glimmer-1.5-30B", "Muse Glimmer", 1.0, 0.95, 64)]
+        [InlineData("Muse-Glimmer-30B-6bit", "Muse Glimmer", 1.0, 0.95, 64)]
+        [InlineData("muse_glimmer", "Muse Glimmer", 1.0, 0.95, 64)]
+        [InlineData("meta-llama/Llama-3.3-70B-Instruct", "Llama", 0.6, 0.9, null)]
+        [InlineData("llama3.1:8b", "Llama", 0.6, 0.9, null)]
+        [InlineData("Llama-4-Scout-17B-16E-Instruct", "Llama", 0.6, 0.9, null)]
+        public void Metas_models_get_what_Meta_recommends(string model, string family, double temperature, double topP, int? topK)
+        {
+            var options = new LlmOptions { Model = model };
+            Assert.Equal(new Sampling(temperature, topP, topK, null, family), options.EffectiveSampling());
+            Assert.Equal(family == "Muse Glimmer", options.SendsReasoning); // between the steps of a request
+            Assert.False(options.SendsAllReasoning);
+            Assert.Equal(family == "Muse Glimmer" ? 8192 : 4096, options.ReservedOutputTokens);
+        }
+
+        [Theory]
+        [InlineData(null, "high")]
+        [InlineData("low", "low")]
+        [InlineData("Medium", "medium")]
+        [InlineData("max", "xhigh")]   // 1.5 answers any other word with an error
+        [InlineData("none", "low")]    // it always thinks
+        [InlineData("75", "high")]
+        public void Muse_Glimmer_gets_an_effort_it_knows_under_the_names_of_both_versions(string? set, string sent)
+        {
+            var options = new LlmOptions { Model = "Muse-Glimmer-1.5-30B", ReasoningEffort = set };
+            var body = Body(options);
+            Assert.Equal($"{{\"reasoning_effort\":\"{sent}\",\"reasoning_strength\":\"{sent}\"}}", body["chat_template_kwargs"]!.ToJsonString());
+            Assert.Null(body["reasoning_effort"]);
+
+            var less = Body(options, new ChatRequest { ThinkLess = true });
+            Assert.Equal("{\"reasoning_effort\":\"low\",\"reasoning_strength\":\"low\"}", less["chat_template_kwargs"]!.ToJsonString());
+        }
+
+        [Fact]
+        public void An_effort_in_the_extra_body_of_Muse_Glimmer_stays()
+        {
+            var options = new LlmOptions { Model = "Muse-Glimmer-30B", ExtraBody = new JsonObject { ["chat_template_kwargs"] = new JsonObject { ["reasoning_strength"] = "medium" } } };
+            Assert.Equal("{\"reasoning_strength\":\"medium\",\"reasoning_effort\":\"medium\"}", Body(options)["chat_template_kwargs"]!.ToJsonString());
+            using var client = new OpenAiChatClient(options);
+            Assert.StartsWith("effort medium, reasoning is sent back with tool calls", client.DescribeThinking());
+        }
+
+        const string MuseCall =
+            "<atem:function_calls>\n<atem:invoke name=\"read.read\">\n<atem:parameter name=\"path\">src/A.cs</atem:parameter>\n<atem:parameter name=\"limit\">40</atem:parameter>\n</atem:invoke>\n</atem:function_calls>";
+
+        [Fact]
+        public void Muse_Glimmers_calls_in_the_text_are_found()
+        {
+            var text = "I look.\n" + MuseCall + "\n<atem:function_calls>\n<atem:invoke name=\"functions.write\">\n<atem:parameter name=\"content\">if (a < b && c == \"x\")\n  <tool_call>\n</atem:parameter>\n</atem:invoke>\n</atem:function_calls>";
+            var (rest, calls) = TextToolCallParser.Parse(text, new[] { "read", "write" });
+            Assert.Equal("I look.", rest);
+            Assert.Equal(new[] { "read", "write" }, calls.Select(c => c.Name));
+            Assert.Equal("{\"path\":\"src/A.cs\",\"limit\":\"40\"}", calls[0].Arguments);
+            Assert.Equal("if (a < b && c == \"x\")\n  <tool_call>\n", (string?)JsonNode.Parse(calls[1].Arguments)!["content"]);
+
+            Assert.Empty(TextToolCallParser.Parse(text, new[] { "grep" }).Calls);
+            Assert.Single(ReasoningRecovery.Calls("I look.\n" + MuseCall, new[] { "read" }).Calls);
+            Assert.True(LenientJson.IsUnfinished(TextToolCallParser.Parse(MuseCall.Substring(0, MuseCall.IndexOf("A.cs", StringComparison.Ordinal)), new[] { "read" }).Calls.Single().Arguments));
+        }
+
+        [Theory]
+        [InlineData("<|python_tag|>{\"name\": \"read\", \"parameters\": {\"path\": \"a.cs\"}}<|eom_id|>", 1)]
+        [InlineData("<|python_tag|>{\"name\": \"read\", \"parameters\": {\"path\": \"a.cs\"}}; {\"name\": \"read\", \"parameters\": {\"path\": \"b.cs\"}}", 2)]
+        [InlineData("{\"name\": \"read\", \"parameters\": {\"path\": \"a.cs\"}}", 1)]
+        public void Llamas_calls_in_the_text_are_found(string text, int count)
+        {
+            var (rest, calls) = TextToolCallParser.Parse(text, new[] { "read" });
+            Assert.Equal("", rest);
+            Assert.Equal(count, calls.Count);
+            Assert.Equal("a.cs", (string?)JsonNode.Parse(calls[0].Arguments)!["path"]);
+            Assert.Equal(text, TextToolCallParser.Parse(text, new[] { "grep" }).Content);
+        }
+
+        [Theory]
+        [InlineData("read.read", "read")]
+        [InlineData("functions.read", "read")]
+        [InlineData("read.", "read")]
+        [InlineData("read.file", "read.file")]
+        [InlineData("read.reads", "read.reads")]
+        public void A_name_written_twice_is_the_name(string written, string name) => Assert.Equal(name, NexaCoder.Core.Tools.ToolRegistry.CanonicalName(written));
+
+        sealed class Shown : IStreamObserver
+        {
+            public System.Text.StringBuilder Text { get; } = new();
+            public System.Text.StringBuilder Thoughts { get; } = new();
+            public void OnTextDelta(string text) => Text.Append(text);
+            public void OnReasoningDelta(string text) => Thoughts.Append(text);
+        }
+
+        /// <summary>The reply in pieces of some characters, as a server sends it that does not split it.</summary>
+        static async Task<(ChatResponse Response, Shown Shown)> Stream(string text, int size, string model = "Muse-Glimmer-1.5-30B")
+        {
+            var chunks = Enumerable.Range(0, (text.Length + size - 1) / size).Select(i => text.Substring(i * size, Math.Min(size, text.Length - i * size)));
+            var events = string.Concat(chunks.Select(c => "data: " + new JsonObject { ["choices"] = new JsonArray(new JsonObject { ["delta"] = new JsonObject { ["content"] = c } }) }.ToJsonString() + "\n\n"));
+            using var client = new OpenAiChatClient(new LlmOptions { Model = model }, new SequenceHttpHandler(events + "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"));
+            var shown = new Shown();
+            return (await client.CompleteAsync(new ChatRequest { Messages = new[] { ChatMessage.User("hi") }, Tools = new[] { Read } }, shown, CancellationToken.None), shown);
+        }
+
+        public static IEnumerable<object[]> Sizes() => new[] { 1, 7, 1000 }.SelectMany(size => new[] { new object[] { size, true }, new object[] { size, false } });
+
+        [Theory]
+        [MemberData(nameof(Sizes))]
+        public async Task The_channels_of_Muse_Glimmer_are_told_apart_when_the_server_does_not(int size, bool tokens)
+        {
+            // Most servers leave the special tokens out of the text.
+            string Sent(string text) => tokens ? text : System.Text.RegularExpressions.Regex.Replace(text, @"<\|\w+\|>", "");
+            var thought = string.Concat(Enumerable.Repeat("The assistant reads the file first. ", 10)).Trim();
+            var self = " to=self<|message|>" + thought + "<|eom|>";
+
+            var (answer, shown) = await Stream(Sent(self + "<|start|>assistant to=user<|message|>It is **done**: a < b.<|eot|>"), size);
+            Assert.Equal("It is **done**: a < b.", answer.Content);
+            Assert.Equal(thought, answer.Reasoning);
+            Assert.Empty(answer.ToolCalls);
+            Assert.Equal(answer.Content, shown.Text.ToString());
+            Assert.Equal(thought, shown.Thoughts.ToString());
+
+            var (call, seen) = await Stream(Sent(self + "<|start|>assistant to=user<|message|>I look.<|eom|><|start|>assistant to=read.read<|message|>" + MuseCall + "<|eot|>"), size);
+            Assert.Equal("read", Assert.Single(call.ToolCalls).Name);
+            Assert.Equal("I look.", call.Content);
+            Assert.Equal(thought, call.Reasoning);
+            Assert.Equal("I look.", seen.Text.ToString());
+        }
+
+        [Theory]
+        [InlineData("Done. The assistant to=user part is a quote.")]
+        [InlineData("to")]
+        [InlineData("assistant")]
+        [InlineData("to=selves is no channel? It starts like one.")]
+        [InlineData("<|start|> is a token.")]
+        public async Task An_answer_that_only_looks_like_a_channel_stays(string text)
+        {
+            foreach (var size in new[] { 1, 1000 })
+            {
+                var (response, shown) = await Stream(text, size);
+                if (!text.StartsWith("to=", StringComparison.Ordinal)) Assert.Equal(text, response.Content);
+                Assert.Equal(response.Content, shown.Text.ToString());
+            }
+
+            var other = " to=self<|message|>x<|eom|>";
+            Assert.Equal(other.Trim(), (await Stream(other, 5, "qwen3-coder")).Response.Content);
         }
 
         // ---- keeping the reasoning costs room ----------------------------------------------------
