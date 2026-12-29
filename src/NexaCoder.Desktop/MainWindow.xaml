@@ -97,11 +97,12 @@
                                         <MouseBinding Gesture="LeftClick" Command="{x:Static c:EditorCommands.Open}" CommandParameter="{Binding Location}" />
                                     </Border.InputBindings>
                                     <StackPanel>
-                                        <StackPanel Orientation="Horizontal">
-                                            <TextBlock Text="{x:Static c:Glyphs.Attach}" Style="{StaticResource Icon}" Foreground="{StaticResource AccentBrush}" Margin="0,0,6,0" />
+                                        <!-- Why a file was not attached can be long: it wraps. -->
+                                        <DockPanel>
+                                            <TextBlock Text="{x:Static c:Glyphs.Attach}" Style="{StaticResource Icon}" Foreground="{StaticResource AccentBrush}" Margin="0,2,6,0" VerticalAlignment="Top" />
                                             <TextBlock x:Name="Name" Text="{Binding Path}" />
-                                            <TextBlock x:Name="Detail" Text="{Binding Detail}" Margin="8,0,0,0" Foreground="{StaticResource MutedBrush}" />
-                                        </StackPanel>
+                                            <TextBlock x:Name="Detail" Text="{Binding Detail}" Margin="8,0,0,0" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" />
+                                        </DockPanel>
                                         <!-- A picture shows itself, read in the background. -->
                                         <Image Source="{Binding Preview, IsAsync=True}" MaxHeight="180" MaxWidth="420" HorizontalAlignment="Left" Margin="0,4,0,4"
                                                StretchDirection="DownOnly" Visibility="{Binding IsPicture, Converter={StaticResource Vis}}" />
@@ -254,6 +255,117 @@
                     <Setter TargetName="Icon" Property="Foreground" Value="{StaticResource SuccessBrush}" />
                 </DataTrigger>
             </DataTemplate.Triggers>
+        </DataTemplate>
+
+        <!-- /mcp: every server with its state; it changes while it is shown. -->
+        <DataTemplate DataType="{x:Type vm:McpStatusItem}">
+            <Border BorderThickness="3,0,0,0" BorderBrush="{StaticResource PrimaryBrush}" Background="{StaticResource PanelBrush}" Padding="14,10,14,12" Margin="0,6">
+                <StackPanel>
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="{x:Static c:Glyphs.Plug}" Style="{StaticResource Icon}" FontSize="15" Foreground="{StaticResource PrimaryBrush}" Margin="0,0,10,0" />
+                        <TextBlock Text="MCP servers" FontWeight="Bold" />
+                        <TextBlock Text="{Binding Summary}" Foreground="{StaticResource MutedBrush}" Margin="12,0,0,0" />
+                    </StackPanel>
+                    <ItemsControl ItemsSource="{Binding Servers}" Focusable="False" Margin="0,4,0,0">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate DataType="{x:Type vm:McpEntry}">
+                                <Border BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,0,0,1" Padding="0,8,0,10">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="25" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <Ellipse x:Name="Dot" Width="8" Height="8" Fill="{StaticResource MutedBrush}" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="3,5,0,0" />
+                                        <StackPanel Grid.Column="1" Margin="0,0,16,0">
+                                            <WrapPanel>
+                                                <TextBlock Text="{Binding Name}" FontWeight="Bold" Margin="0,0,10,0" />
+                                                <TextBlock x:Name="State" Text="{Binding State}" Foreground="{StaticResource MutedBrush}" Margin="0,0,10,0" />
+                                                <TextBlock Text="{Binding Title}" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" />
+                                            </WrapPanel>
+                                            <TextBox x:Name="Detail" Style="{StaticResource PlainText}" Text="{Binding Detail, Mode=OneWay}" Foreground="{StaticResource MutedBrush}" Margin="0,3,0,0"
+                                                     Visibility="{Binding Detail, Converter={StaticResource Vis}}" />
+                                            <TextBox x:Name="Command" Style="{StaticResource PlainText}" Text="{Binding Command, Mode=OneWay}" Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="0,3,0,0"
+                                                     Visibility="{Binding Command, Converter={StaticResource Vis}}" />
+                                            <Button x:Name="Toggle" Style="{StaticResource Link}" Command="{Binding ToggleToolsCommand}" HorizontalAlignment="Left" Margin="0,4,0,0" ToolTip="The tools of this server"
+                                                    Visibility="{Binding ToolsText, Converter={StaticResource Vis}}">
+                                                <StackPanel Orientation="Horizontal">
+                                                    <TextBlock Text="{x:Static c:Glyphs.Tools}" Style="{StaticResource Icon}" FontSize="12" Foreground="{StaticResource PrimaryBrush}" Margin="0,0,6,0" />
+                                                    <TextBlock Text="{Binding ToolsText}" Foreground="{StaticResource PrimaryBrush}" />
+                                                </StackPanel>
+                                            </Button>
+                                            <ItemsControl ItemsSource="{Binding Tools}" Focusable="False" Margin="0,4,0,0" Visibility="{Binding ShowTools, Converter={StaticResource Vis}}">
+                                                <ItemsControl.ItemTemplate>
+                                                    <DataTemplate DataType="{x:Type vm:McpToolEntry}">
+                                                        <Grid Margin="0,1" ToolTip="{Binding Description}">
+                                                            <Grid.ColumnDefinitions>
+                                                                <ColumnDefinition Width="150" />
+                                                                <ColumnDefinition Width="78" />
+                                                                <ColumnDefinition Width="*" />
+                                                            </Grid.ColumnDefinitions>
+                                                            <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" />
+                                                            <TextBlock Grid.Column="1" Text="read-only" Foreground="{StaticResource SuccessBrush}" FontSize="11" VerticalAlignment="Center"
+                                                                       Visibility="{Binding IsReadOnly, Converter={StaticResource Vis}}" />
+                                                            <TextBlock Grid.Column="2" Text="{Binding Description}" Foreground="{StaticResource MutedBrush}" TextTrimming="CharacterEllipsis" />
+                                                        </Grid>
+                                                    </DataTemplate>
+                                                </ItemsControl.ItemTemplate>
+                                            </ItemsControl>
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Top">
+                                            <Button Style="{StaticResource Chip}" Command="{Binding StartCommand}" Focusable="False" Visibility="{Binding CanStart, Converter={StaticResource Vis}}">
+                                                <TextBlock Text="Start" />
+                                            </Button>
+                                            <Button Style="{StaticResource Chip}" Command="{Binding RestartCommand}" Focusable="False" Visibility="{Binding CanStop, Converter={StaticResource Vis}}">
+                                                <TextBlock Text="Restart" />
+                                            </Button>
+                                            <Button Style="{StaticResource Chip}" Command="{Binding StopCommand}" Focusable="False" Margin="6,0,0,0" Visibility="{Binding CanStop, Converter={StaticResource Vis}}">
+                                                <TextBlock Text="Stop" />
+                                            </Button>
+                                        </StackPanel>
+                                    </Grid>
+                                </Border>
+                                <DataTemplate.Triggers>
+                                    <!-- The link says how many tools there are. -->
+                                    <DataTrigger Binding="{Binding IsConnected}" Value="True">
+                                        <Setter TargetName="Dot" Property="Fill" Value="{StaticResource SuccessBrush}" />
+                                        <Setter TargetName="State" Property="Foreground" Value="{StaticResource SuccessBrush}" />
+                                        <Setter TargetName="Detail" Property="Visibility" Value="Collapsed" />
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding IsStarting}" Value="True">
+                                        <Setter TargetName="Dot" Property="Fill" Value="{StaticResource WarningBrush}" />
+                                        <Setter TargetName="State" Property="Foreground" Value="{StaticResource WarningBrush}" />
+                                    </DataTrigger>
+                                    <!-- The reason names the program already. -->
+                                    <DataTrigger Binding="{Binding IsMissing}" Value="True">
+                                        <Setter TargetName="Command" Property="Visibility" Value="Collapsed" />
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding IsProblem}" Value="True">
+                                        <Setter TargetName="Dot" Property="Fill" Value="{StaticResource ErrorBrush}" />
+                                        <Setter TargetName="State" Property="Foreground" Value="{StaticResource ErrorBrush}" />
+                                        <Setter TargetName="Detail" Property="Foreground" Value="{StaticResource ErrorBrush}" />
+                                    </DataTrigger>
+                                </DataTemplate.Triggers>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                    <TextBlock Text="{Binding Hint}" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" FontSize="12" Margin="0,10,0,0" />
+                    <WrapPanel Margin="0,8,0,0">
+                        <Button Style="{StaticResource Chip}" Command="{Binding SettingsCommand}" Focusable="False" Margin="0,0,8,0" ToolTip="Open nexacoder.json next to the program (/settings)">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="{x:Static c:Glyphs.Settings}" Style="{StaticResource Icon}" FontSize="13" Margin="0,0,6,0" />
+                                <TextBlock Text="Open settings" />
+                            </StackPanel>
+                        </Button>
+                        <Button Style="{StaticResource Chip}" Command="{Binding ReloadCommand}" Focusable="False" ToolTip="Read the settings again and reconnect (/reload)">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="{x:Static c:Glyphs.Refresh}" Style="{StaticResource Icon}" FontSize="13" Margin="0,0,6,0" />
+                                <TextBlock Text="Reload" />
+                            </StackPanel>
+                        </Button>
+                    </WrapPanel>
+                </StackPanel>
+            </Border>
         </DataTemplate>
 
         <!-- An approval request; once answered it shrinks to one line. Keys are handled in MainWindow.OnPreviewKeyDown. -->
@@ -445,6 +557,60 @@
                     </ListBox>
                 </Border>
 
+                <TextBlock Text="{Binding FilesNote}" Foreground="{StaticResource MutedBrush}" FontSize="12" Margin="12,0,0,6"
+                           Visibility="{Binding FilesNote, Converter={StaticResource Vis}}" />
+
+                <!-- The pictures the request names, and what happens with them when the model may not see any. -->
+                <Border Background="{StaticResource ElementBrush}" Padding="10,8,10,2" Margin="0,0,0,4"
+                        Visibility="{Binding PromptPictures.Count, Converter={StaticResource Vis}}">
+                    <StackPanel>
+                        <ItemsControl ItemsSource="{Binding PromptPictures}" Focusable="False">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <WrapPanel />
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate DataType="{x:Type vm:PromptPicture}">
+                                    <Border Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" Padding="6" Margin="0,0,8,6" ToolTip="{Binding Display}">
+                                        <StackPanel>
+                                            <Grid Height="72" MinWidth="72">
+                                                <TextBlock Text="{x:Static c:Glyphs.Picture}" Style="{StaticResource Icon}" FontSize="22" HorizontalAlignment="Center" />
+                                                <Image Source="{Binding Preview, IsAsync=True}" MaxHeight="72" MaxWidth="160" StretchDirection="DownOnly" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                            </Grid>
+                                            <DockPanel Margin="0,5,0,0">
+                                                <Button DockPanel.Dock="Right" Style="{StaticResource Link}" Command="{Binding RemoveCommand}" Focusable="False" Padding="4,1" Margin="6,0,0,0"
+                                                        ToolTip="Take the picture out of the request" AutomationProperties.Name="Remove picture">
+                                                    <TextBlock Text="{x:Static c:Glyphs.Cancel}" Style="{StaticResource Icon}" FontSize="11" />
+                                                </Button>
+                                                <TextBlock Text="{Binding Name}" FontSize="12" MaxWidth="160" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                            </DockPanel>
+                                        </StackPanel>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                        <DockPanel Margin="0,0,0,6" Visibility="{Binding PictureNote, Converter={StaticResource Vis}}">
+                            <Button DockPanel.Dock="Right" Style="{StaticResource Link}" Command="{Binding TryPicturesCommand}" Focusable="False" VerticalAlignment="Top" Margin="12,0,0,0"
+                                    ToolTip="Send the model a test picture again" Visibility="{Binding CanTryPictures, Converter={StaticResource Vis}}">
+                                <TextBlock Text="try again" FontSize="12" Foreground="{StaticResource PrimaryBrush}" />
+                            </Button>
+                            <TextBlock Text="{Binding PictureNote}" FontSize="12" TextWrapping="Wrap">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="Foreground" Value="{StaticResource MutedBrush}" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding HasPictureProblem}" Value="True">
+                                                <Setter Property="Foreground" Value="{StaticResource WarningBrush}" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                        </DockPanel>
+                    </StackPanel>
+                </Border>
+
                 <!-- Requests typed while the agent works: sent one by one when it finishes. -->
                 <Border Background="{StaticResource ElementBrush}" Padding="12,6" Margin="0,0,0,4"
                         Visibility="{Binding HasQueue, Converter={StaticResource Vis}}">
@@ -521,7 +687,7 @@
                                 <Run Text="{Binding BusyStatus, Mode=OneWay}" Foreground="{StaticResource PrimaryBrush}" /><Run Text="  esc stop" Foreground="{StaticResource MutedBrush}" />
                             </TextBlock>
                             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="4,0,0,0">
-                                <Button Style="{StaticResource Link}" Command="{Binding AttachCommand}" Focusable="False" Padding="4,0" Margin="8,0,0,0" ToolTip="Attach files to the request (ctrl+u, or drop them on the window)">
+                                <Button Style="{StaticResource Link}" Command="{Binding AttachCommand}" Focusable="False" Padding="4,0" Margin="8,0,0,0" ToolTip="Attach files or pictures to the request (ctrl+u, drop them on the window, or paste a screenshot with ctrl+v)">
                                     <StackPanel Orientation="Horizontal">
                                         <TextBlock Text="{x:Static c:Glyphs.Attach}" Style="{StaticResource Icon}" Margin="0,0,6,0" />
                                         <TextBlock Text="attach" />
@@ -672,11 +838,15 @@
                                         <TextBlock Text="{Binding Name}" />
                                         <TextBlock Text="{Binding State}" Foreground="{StaticResource MutedBrush}" Margin="8,0,0,0" />
                                     </StackPanel>
-                                    <TextBlock Text="{Binding Detail}" Foreground="{StaticResource MutedBrush}" Margin="15,0,0,0" TextWrapping="Wrap" />
+                                    <TextBlock Text="{Binding Detail}" Foreground="{StaticResource MutedBrush}" Margin="15,0,0,0" TextWrapping="Wrap"
+                                               Visibility="{Binding Detail, Converter={StaticResource Vis}}" />
                                 </StackPanel>
                                 <DataTemplate.Triggers>
                                     <DataTrigger Binding="{Binding IsConnected}" Value="True">
                                         <Setter TargetName="Dot" Property="Fill" Value="{StaticResource SuccessBrush}" />
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding IsStarting}" Value="True">
+                                        <Setter TargetName="Dot" Property="Fill" Value="{StaticResource WarningBrush}" />
                                     </DataTrigger>
                                     <DataTrigger Binding="{Binding IsProblem}" Value="True">
                                         <Setter TargetName="Dot" Property="Fill" Value="{StaticResource ErrorBrush}" />

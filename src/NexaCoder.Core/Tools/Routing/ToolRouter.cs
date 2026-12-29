@@ -172,7 +172,7 @@ namespace NexaCoder.Core.Tools.Routing
         /// <summary>The MCP servers a request names, itself or by one of their tools.</summary>
         IEnumerable<string> NamedServers(string request) =>
             _tools.All.OfType<McpTool>()
-                .Where(t => Names(request, t.ServerName) || Names(request, t.ToolName) || Names(request, t.Name))
+                .Where(t => Names(request, t.ServerName) || Names(request, t.ToolName) || Names(request, t.Name) || t.IsWantedFor(request))
                 .Select(ToolGroups.Of);
 
         static bool Names(string request, string name)

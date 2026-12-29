@@ -12,7 +12,7 @@ namespace NexaCoder.Core.Files
     /// <summary>Reads picture files for the model: scaled down when they are large, as PNG or JPEG.</summary>
     public static class ImageFile
     {
-        static readonly string[] Extensions = { ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tif", ".tiff", ".webp" };
+        static readonly string[] Extensions = { ".png", ".jpg", ".jpeg", ".jfif", ".gif", ".bmp", ".tif", ".tiff", ".webp" };
 
         public const long MaxBytes = 50_000_000;
 

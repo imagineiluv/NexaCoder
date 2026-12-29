@@ -50,6 +50,13 @@ namespace NexaCoder.Core.Tools
         IReadOnlyList<ITool> Tools { get; }
     }
 
+    /// <summary>A provider with tools that only come when a request needs them, such as those of a server that is not started before.</summary>
+    public interface IOnDemandToolProvider : IToolProvider
+    {
+        /// <param name="tell">Shown to the user: what is started, or why it could not be.</param>
+        Task PrepareAsync(string request, Action<string> tell, CancellationToken cancellationToken);
+    }
+
     public sealed record ToolResult(string Output, bool IsError = false)
     {
         public static ToolResult Ok(string output) => new(output);
@@ -262,9 +269,23 @@ namespace NexaCoder.Core.Tools
 
         public bool IsInsideRoot(string fullPath) => PathUtil.IsUnder(Root, fullPath);
 
-        /// <summary>Repository-relative path with '/' separators, or the full path for files outside the repository.</summary>
-        public string Display(string fullPath) =>
-            IsInsideRoot(fullPath) ? PathUtil.Relative(Root, fullPath) : PathUtil.ToSlash(fullPath);
+        /// <summary>
+        /// Repository-relative path with '/' separators, or the full path for files outside the repository. Only the text of a
+        /// path, for showing it and for permission rules, asked for every file of a search: it does not look at the disk. Whether
+        /// a file may be used is up to <see cref="AuthorizeAsync"/> and <see cref="IsInsideRoot"/>, which do.
+        /// </summary>
+        public string Display(string fullPath)
+        {
+            try
+            {
+                var full = PathUtil.Normalize(fullPath);
+                return PathUtil.IsBelow(Root, full) ? PathUtil.Below(Root, full) : full.Equals(Root, PathUtil.Comparison) ? "." : PathUtil.ToSlash(fullPath);
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or IOException or System.Security.SecurityException)
+            {
+                return PathUtil.ToSlash(fullPath); // not a path
+            }
+        }
 
         /// <summary>Checks external-directory and action permissions. Returns an error message, or null when allowed.</summary>
         public async Task<string?> AuthorizeAsync(string action, string fullPath, string title, string? preview, CancellationToken cancellationToken)
@@ -349,6 +370,12 @@ namespace NexaCoder.Core.Tools
         {
             _providers.Add(provider);
             return this;
+        }
+
+        /// <summary>Lets the providers bring the tools this request needs, before its tools are chosen.</summary>
+        public async Task PrepareAsync(string request, Action<string> tell, CancellationToken cancellationToken)
+        {
+            foreach (var provider in _providers.OfType<IOnDemandToolProvider>()) await provider.PrepareAsync(request, tell, cancellationToken);
         }
 
         public ITool? Find(string name)

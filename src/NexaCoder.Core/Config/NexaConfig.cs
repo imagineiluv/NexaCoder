@@ -72,6 +72,9 @@ namespace NexaCoder.Core.Config
         [JsonIgnore]
         public HashSet<string> RepositoryMcpServers { get; } = new(StringComparer.OrdinalIgnoreCase);
 
+        /// <summary>The MCP servers of the simulators, which are there without being configured.</summary>
+        public SimulatorOptions Simulators { get; set; } = new();
+
         public static string UserConfigPath => Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".nexacoder", "config.json");
 
@@ -186,6 +189,13 @@ namespace NexaCoder.Core.Config
                 {
                     notices.Add($"{path}: web is ignored in a repository's file: the web tools and the hosts they may reach are your choice; {Where}.");
                     config.Remove(property.Key);
+                }
+                else if (property.Key.Equals("simulators", StringComparison.OrdinalIgnoreCase) && property.Value is JsonObject simulators)
+                {
+                    var folder = simulators.FirstOrDefault(p => p.Key.Equals("folder", StringComparison.OrdinalIgnoreCase));
+                    if (folder.Key is null) continue;
+                    simulators.Remove(folder.Key);
+                    if (folder.Value is not null) notices.Add($"{path}: simulators.folder is ignored in a repository's file, as programs are started from there; {Where}.");
                 }
                 else if (property.Key.Equals("autoApprove", StringComparison.OrdinalIgnoreCase))
                 {
@@ -865,11 +875,33 @@ namespace NexaCoder.Core.Config
     }
 
     /// <summary>
+    /// The simulators whose MCP servers are there by default (see <see cref="Mcp.SimulatorServers"/>): "plc" (NexaEmulator) and
+    /// "secs" (NexaSimulator). A server of the same name in mcpServers takes the place of one.
+    /// </summary>
+    public sealed class SimulatorOptions
+    {
+        public bool Enabled { get; set; } = true;
+
+        /// <summary>Where NexaEmulator.Console.exe and NexaSimulator.Console.exe are. Default: looked for beside NexaCoder's folder.</summary>
+        public string? Folder { get; set; }
+
+        /// <summary>The PLC emulator's settings file, relative to the repository or absolute. Default: found in the repository, else the one its window had open last.</summary>
+        public string? PlcSettings { get; set; }
+
+        /// <summary>The SECS simulator's settings file, likewise. Default: found in the repository, else simulator.yaml, which the agent can write.</summary>
+        public string? SecsSettings { get; set; }
+    }
+
+    /// <summary>
     /// One MCP server: a program started with stdio (command, args, env, cwd) or a Streamable HTTP endpoint (url, headers).
     /// ${NAME} in any of these is replaced with the environment variable NAME, so tokens can stay out of the file.
     /// </summary>
     public sealed class McpServerOptions
     {
+        /// <summary>Set for a server that NexaCoder adds itself.</summary>
+        [JsonIgnore]
+        public Mcp.BuiltInServer? BuiltIn { get; set; }
+
         /// <summary>stdio: the program to start, e.g. "npx", "uvx" or "C:\\tools\\server.exe".</summary>
         public string? Command { get; set; }
 

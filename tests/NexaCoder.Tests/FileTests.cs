@@ -61,6 +61,66 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public void Every_kind_of_ignore_line_means_what_it_does_to_git()
+        {
+            using var repo = new TempRepo();
+            repo.Write(".gitignore", "obj2\n*.LOG\nTemp*\n~$*\n*.tmp.*\n/only-here.txt\ndocs/*.pdf\n**/cache/\na**z\nlogs[0-9]\n!keep.log\n");
+            foreach (var file in new[]
+            {
+                "OBJ2/a.cs", "src/obj2", "x.log", "src/y.Log", "src/keep.log", "src/temporary.cs", "src/a.temp", "~$book.xlsx", "src/b.tmp.cs", "only-here.txt",
+                "src/only-here.txt", "docs/a.pdf", "docs/deep/b.pdf", "src/deep/cache/c.cs", "src/cache", "abcz", "logs1/d.cs", "logsx/e.cs",
+            }) repo.Write(file, "x");
+
+            var files = new FileWalker(repo.Root).EnumerateFiles(repo.Root).Select(f => PathUtil.Relative(repo.Root, f)).OrderBy(f => f, StringComparer.Ordinal);
+            Assert.Equal(new[] { ".gitignore", "docs/deep/b.pdf", "logsx/e.cs", "src/a.temp", "src/cache", "src/keep.log", "src/only-here.txt" }, files);
+        }
+
+        [Fact]
+        public void Links_are_not_followed_and_files_come_with_their_time()
+        {
+            using var repo = new TempRepo();
+            using var other = new TempRepo();
+            var file = repo.Write("src/a.cs", "x");
+            var time = new DateTime(2026, 3, 4, 5, 6, 8, DateTimeKind.Utc);
+            File.SetLastWriteTimeUtc(file, time);
+            other.Write("secret.cs", "x");
+            var link = repo.Path_("src/linked");
+            using (var made = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", $"/c mklink /J \"{link}\" \"{other.Root}\"") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true })!)
+            {
+                made.StandardOutput.ReadToEnd();
+                made.WaitForExit();
+            }
+
+            Assert.True(File.Exists(Path.Combine(link, "secret.cs")));
+            var walker = new FileWalker(repo.Root);
+            var found = Assert.Single(walker.Files(repo.Root));
+            Assert.Equal(file, found.Path);
+            Assert.Equal(time, found.ModifiedUtc);
+            Assert.Empty(walker.EnumerateFiles(link));
+            Assert.Empty(walker.EnumerateSkipped(repo.Root));
+
+            // Shown as what it is called here; using it is refused.
+            var context = repo.Context();
+            Assert.Equal("src/linked/secret.cs", context.Display(Path.Combine(link, "secret.cs")));
+            Assert.False(context.IsInsideRoot(Path.Combine(link, "secret.cs")));
+            Directory.Delete(link); // the link alone
+            Assert.True(File.Exists(other.Path_("secret.cs")));
+        }
+
+        [Theory]
+        [InlineData(@"C:\repo", @"C:\repo\src\A.cs", "src/A.cs")]
+        [InlineData(@"C:\repo", @"c:\REPO\src\A.cs", "src/A.cs")]
+        [InlineData(@"C:\", @"C:\src\A.cs", "src/A.cs")]
+        [InlineData(@"C:\repo", @"C:\repository\A.cs", null)]
+        [InlineData(@"C:\repo", @"C:\repo", null)]
+        public void What_lies_below_a_folder_goes_by_the_text(string folder, string path, string? below)
+        {
+            Assert.Equal(below is not null, PathUtil.IsBelow(folder, path));
+            if (below is not null) Assert.Equal(below, PathUtil.Below(folder, path));
+            if (folder.Length > 3) Assert.Equal(PathUtil.Relative(folder, path), PathUtil.Below(folder, path));
+        }
+
+        [Fact]
         public void IsIgnored_checks_single_paths()
         {
             using var repo = new TempRepo();

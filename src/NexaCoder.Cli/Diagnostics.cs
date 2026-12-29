@@ -122,27 +122,26 @@ namespace NexaCoder.Cli
             var llm = describes ?? config.Llm.Clone();
             llm.Vision = true;
             Console.WriteLine($"Server: {llm.BaseUrl}  model: {llm.Model}{(describes is null ? "" : " (llm.visionModel)")}");
-            var number = new Random().Next(1000, 10000).ToString(System.Globalization.CultureInfo.InvariantCulture);
-            var question = ChatMessage.User("Which number is in the picture? Answer with the number only.");
-            question.Images = new[] { ImageFile.WithText(number) };
+            var number = PictureCheck.NewNumber();
             Console.Write($"Sending a picture of the number {number}... ");
-            ChatResponse answer;
-            try
+            var answer = await PictureCheck.RunAsync(llm, number, CancellationToken.None);
+            if (answer.Problem is { } problem)
             {
-                using var client = new OpenAiChatClient(llm);
-                answer = await client.CompleteAsync(new ChatRequest { Messages = new[] { question } }, null, CancellationToken.None);
-            }
-            catch (LlmException ex)
-            {
-                Console.WriteLine($"failed: {(ex.InnerException as LlmException ?? ex).Message}");
-                Console.WriteLine("Result: the server did not take the picture. " + (ex.StatusCode is null
+                Console.WriteLine($"failed: {problem}");
+                Console.WriteLine("Result: the server did not take the picture. " + (answer.StatusCode is null
                     ? "Check the server first (nexacoder ping)."
                     : "The model sees no pictures, or the server was started without them (vLLM: --limit-mm-per-prompt)."));
                 return 1;
             }
 
-            Console.WriteLine($"\"{Shorten(answer.Content, 80)}\"");
-            if (answer.Content.IndexOf(number, StringComparison.Ordinal) < 0)
+            Console.WriteLine($"\"{Shorten(answer.Answer, 80)}\"");
+            if (answer.Sees is null)
+            {
+                Console.WriteLine("Result: not known: the answer is empty (a model that thinks may have run out of llm.maxOutputTokens).");
+                return 1;
+            }
+
+            if (answer.Sees == false)
             {
                 Console.WriteLine("Result: the number is not in the answer. The server probably drops pictures without saying so; " + (describes is null ? "leave llm.vision off." : "name another model in llm.visionModel."));
                 return 1;

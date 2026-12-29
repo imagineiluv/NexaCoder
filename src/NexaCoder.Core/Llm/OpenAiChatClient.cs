@@ -109,11 +109,11 @@ namespace NexaCoder.Core.Llm
                 throw new LlmException(
                     ex.Message + $" (the conversation has a picture in it. If {_options.Model} cannot see pictures, set llm.vision to false: they are then left out. " +
                     "'nexacoder imagecheck' tries it. A server may also limit how many pictures a request holds; vLLM: --limit-mm-per-prompt)",
-                    ex.StatusCode, ex);
+                    ex.StatusCode, ex) { RefusedPictures = true };
             }
         }
 
-        static readonly Regex ImageError = new(@"image|multi-?\s?modal|vision", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        internal static readonly Regex ImageError = new(@"image|multi-?\s?modal|vision", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
         /// <summary>The server refused the request, and its message is about the pictures in it.</summary>
         bool RefusesImages(ChatRequest request, LlmException ex) =>

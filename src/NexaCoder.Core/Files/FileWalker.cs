@@ -10,7 +10,7 @@ namespace NexaCoder.Core.Files
     /// <summary>Rules of one .gitignore file, matched against paths relative to its directory.</summary>
     public sealed class IgnoreRules
     {
-        readonly List<(Regex Regex, bool Negate, bool DirectoryOnly)> _rules = new();
+        readonly List<Rule> _rules = new();
 
         IgnoreRules(string baseDirectory) => BaseDirectory = baseDirectory;
 
@@ -36,9 +36,7 @@ namespace NexaCoder.Core.Files
 
                 bool anchored = line.Contains('/');
                 line = line.TrimStart('/');
-                var body = Glob.Translate(line);
-                var pattern = anchored ? "^" + body + "$" : "^(?:.*/)?" + body + "$";
-                rules._rules.Add((new Regex(pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant), negate, directoryOnly));
+                rules._rules.Add(new Rule(line, anchored, negate, directoryOnly));
             }
 
             return rules;
@@ -47,15 +45,63 @@ namespace NexaCoder.Core.Files
         /// <summary>null: no rule matched. true: ignored. false: explicitly re-included.</summary>
         public bool? Match(string relativePath, bool isDirectory)
         {
+            var name = relativePath.Substring(relativePath.LastIndexOf('/') + 1);
             bool? result = null;
-            foreach (var (regex, negate, directoryOnly) in _rules)
+            foreach (var rule in _rules)
             {
-                if (directoryOnly && !isDirectory) continue;
-                if (regex.IsMatch(relativePath)) result = !negate;
+                if (rule.DirectoryOnly && !isDirectory) continue;
+                if (rule.IsMatch(relativePath, name)) result = !rule.Negate;
             }
 
             return result;
         }
+
+        /// <summary>
+        /// One line of a .gitignore. Every file of a repository is compared with every line, so the usual ones ("obj", "*.log")
+        /// are compared as text, with the name alone; a regular expression is for the others.
+        /// </summary>
+        sealed class Rule
+        {
+            static readonly char[] Special = { '*', '?', '[', ']', '{', '}', '\\' };
+
+            readonly string? _name;
+            readonly string? _ending;
+            readonly bool _nameOnly;
+            readonly Regex? _regex;
+
+            public Rule(string line, bool anchored, bool negate, bool directoryOnly)
+            {
+                Negate = negate;
+                DirectoryOnly = directoryOnly;
+                _nameOnly = !anchored && !line.Contains("**");
+                if (_nameOnly && line.IndexOfAny(Special) < 0) _name = line;
+                else if (_nameOnly && line[0] == '*' && line.IndexOfAny(Special, 1) < 0) _ending = line.Substring(1);
+                else _regex = new Regex((anchored || _nameOnly ? "^" : "^(?:.*/)?") + Glob.Translate(line) + "$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            }
+
+            public bool Negate { get; }
+
+            public bool DirectoryOnly { get; }
+
+            public bool IsMatch(string relativePath, string name) =>
+                _name is not null ? name.Equals(_name, StringComparison.OrdinalIgnoreCase)
+                : _ending is not null ? name.EndsWith(_ending, StringComparison.OrdinalIgnoreCase)
+                : _regex!.IsMatch(_nameOnly ? name : relativePath);
+        }
+    }
+
+    /// <summary>A file met on a walk, with what the listing of its folder said about it: reading that again costs a look at the disk for each file.</summary>
+    public readonly struct WalkedFile
+    {
+        public WalkedFile(string path, DateTime modifiedUtc)
+        {
+            Path = path;
+            ModifiedUtc = modifiedUtc;
+        }
+
+        public string Path { get; }
+
+        public DateTime ModifiedUtc { get; }
     }
 
     /// <summary>Enumerates repository files, honoring nested .gitignore files and skipping build/VCS folders.</summary>
@@ -72,17 +118,25 @@ namespace NexaCoder.Core.Files
 
         public FileWalker(string root) => _root = PathUtil.Normalize(root);
 
-        public IEnumerable<string> EnumerateFiles(string startDirectory) => Walk(startDirectory, skipped: false);
+        public IEnumerable<string> EnumerateFiles(string startDirectory) => Walk(startDirectory, skipped: false).Select(f => f.Path);
+
+        /// <summary>The files of <see cref="EnumerateFiles"/> and when each was last written.</summary>
+        public IEnumerable<WalkedFile> Files(string startDirectory) => Walk(startDirectory, skipped: false);
 
         /// <summary>
         /// The files <see cref="EnumerateFiles"/> leaves out: those in bin and obj, and those .gitignore excludes. The insides of
         /// tools (.git, .vs, node_modules and so on) are in neither.
         /// </summary>
-        public IEnumerable<string> EnumerateSkipped(string startDirectory) => Walk(startDirectory, skipped: true);
+        public IEnumerable<string> EnumerateSkipped(string startDirectory) => Walk(startDirectory, skipped: true).Select(f => f.Path);
 
         static bool IsBuildOutput(string name) => name.Equals("bin", StringComparison.OrdinalIgnoreCase) || name.Equals("obj", StringComparison.OrdinalIgnoreCase);
 
-        IEnumerable<string> Walk(string startDirectory, bool skipped)
+        /// <summary>
+        /// Links are not followed: the start and every folder above it are checked, then each folder right before it is listed,
+        /// and each file by its entry in the listing. Asking the disk about every folder above every file made a walk of 2,000
+        /// files take over ten seconds on PCs whose security software looks at each question.
+        /// </summary>
+        IEnumerable<WalkedFile> Walk(string startDirectory, bool skipped)
         {
             var start = PathUtil.Normalize(startDirectory);
             if (!PathUtil.IsSafePath(start)) yield break;
@@ -92,16 +146,25 @@ namespace NexaCoder.Core.Files
             while (stack.Count > 0)
             {
                 var (dir, inherited, inSkipped) = stack.Pop();
-                if (!PathUtil.IsSafePath(dir)) continue;
-                var own = LoadRules(dir);
-                var rules = own is null ? inherited : inherited.Append(own).ToArray();
+                if (IsReparsePoint(dir)) continue;
 
-                string[] subdirectories;
-                string[] files;
+                var subdirectories = new List<string>();
+                var files = new List<WalkedFile>();
+                bool hasRules = false;
                 try
                 {
-                    subdirectories = Directory.GetDirectories(dir);
-                    files = Directory.GetFiles(dir);
+                    foreach (var entry in new DirectoryInfo(dir).GetFileSystemInfos())
+                    {
+                        // The listing said these: no look at the disk.
+                        var attributes = entry.Attributes;
+                        if ((attributes & FileAttributes.ReparsePoint) != 0 || PathUtil.IsUnsafeName(entry.Name)) continue;
+                        if ((attributes & FileAttributes.Directory) != 0) subdirectories.Add(entry.FullName);
+                        else
+                        {
+                            files.Add(new WalkedFile(entry.FullName, entry.LastWriteTimeUtc));
+                            hasRules |= entry.Name.Equals(".gitignore", StringComparison.OrdinalIgnoreCase);
+                        }
+                    }
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
@@ -111,21 +174,22 @@ namespace NexaCoder.Core.Files
                 }
 
                 if (!skipped) _unreadable.TryRemove(dir, out _);
-                Array.Sort(subdirectories, StringComparer.Ordinal);
-                Array.Sort(files, StringComparer.Ordinal);
+                var own = hasRules ? LoadRules(dir) : null;
+                var rules = own is null ? inherited : inherited.Append(own).ToArray();
+                subdirectories.Sort(StringComparer.Ordinal);
+                files.Sort((a, b) => string.CompareOrdinal(a.Path, b.Path));
 
                 foreach (var file in files)
                 {
-                    if (PathUtil.IsSafePath(file) && (inSkipped || IsIgnored(rules, file, isDirectory: false)) == skipped) yield return file;
+                    if ((inSkipped || IsIgnored(rules, file.Path, isDirectory: false)) == skipped) yield return file;
                 }
 
-                for (int i = subdirectories.Length - 1; i >= 0; i--)
+                for (int i = subdirectories.Count - 1; i >= 0; i--)
                 {
                     var sub = subdirectories[i];
                     var name = Path.GetFileName(sub);
                     bool leftOut = AlwaysSkippedDirectories.Contains(name);
                     if (leftOut && !(skipped && IsBuildOutput(name))) continue;
-                    if (IsReparsePoint(sub)) continue;
                     leftOut = leftOut || inSkipped || IsIgnored(rules, sub, isDirectory: true);
                     if (leftOut && !skipped) continue;
                     stack.Push((sub, rules, leftOut));
@@ -186,7 +250,7 @@ namespace NexaCoder.Core.Files
             bool ignored = false;
             foreach (var r in rules)
             {
-                var relative = PathUtil.Relative(r.BaseDirectory, fullPath);
+                var relative = PathUtil.Below(r.BaseDirectory, fullPath);
                 if (r.Match(relative, isDirectory) is bool m) ignored = m;
             }
 
@@ -199,7 +263,7 @@ namespace NexaCoder.Core.Files
             {
                 return new DirectoryInfo(directory).Attributes.HasFlag(FileAttributes.ReparsePoint);
             }
-            catch (IOException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 return true;
             }

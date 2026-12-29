@@ -221,6 +221,7 @@ namespace NexaCoder.Tools.Hosting
             if (escalationLlm is not null) agent.EscalateTo(escalationLlm, escalationLlm.Options);
             var visionLlm = config.Llm.ForPictures() is { } sees ? new OpenAiChatClient(sees) : null;
             if (visionLlm is not null) agent.Pictures = new PictureReader(visionLlm, visionLlm.Options.Model);
+            agent.TryPictures = ct => PictureCheck.RunAsync(config.Llm, PictureCheck.NewNumber(), ct);
             var architect = Architect.Mode(config);
             if (architect is null) subagentNotices.Add($"agent.architect: '{config.Agent.Architect}' is not off, escalation or same; it is off.");
             else if (architect == "escalation" && escalationLlm is null) subagentNotices.Add("agent.architect is \"escalation\", but llm.escalation names no model; it is off.");

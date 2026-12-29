@@ -27,6 +27,15 @@ namespace NexaCoder.Core.Agent
         /// <summary>Describes attached pictures when the model cannot see them (llm.visionModel); null: they are not sent then.</summary>
         public PictureReader? Pictures { get; set; }
 
+        /// <summary>
+        /// Finds out whether the model sees pictures, once one is to be sent and neither the settings nor the model's name say;
+        /// null: such a model gets none.
+        /// </summary>
+        public Func<CancellationToken, Task<PictureCheckResult>>? TryPictures { get; set; }
+
+        /// <summary>What <see cref="TryPictures"/> found last, for the model and the request it was tried for.</summary>
+        (string Model, int Turn, PictureCheckResult Result)? _tried;
+
         /// <summary>Tries a goal several times in copies of the repository, when agent.goal.attempts says so. Null: it cannot.</summary>
         public Goals.GoalAttempts? GoalAttempts { get; set; }
 
@@ -318,6 +327,7 @@ namespace NexaCoder.Core.Agent
             }
             else
             {
+                if (_childSteps is null) await _tools.PrepareAsync(input, observer.OnNotice, cancellationToken);
                 _route = _router.Start(input, Session);
             }
 
@@ -559,6 +569,8 @@ namespace NexaCoder.Core.Agent
                 }
                 catch (LlmException ex)
                 {
+                    // What a test picture showed holds no longer: the server may run another model under this name now.
+                    if (ex.RefusedPictures) Config.Llm.FoundSight(null);
                     observer.OnNotice("LLM error: " + ex.Message);
                     return new AgentRunResult(ex.Message, step, AgentStopReason.Error) { Refused = ex.IsRefusal };
                 }
@@ -1792,7 +1804,7 @@ namespace NexaCoder.Core.Agent
 
                 if (ImageFile.IsImage(full) && File.Exists(full))
                 {
-                    var (image, size, error) = await ReadImageAsync(full, display, cancellationToken);
+                    var (image, size, error) = await ReadImageAsync(full, display, observer, cancellationToken);
                     if (image is not null && !Config.Llm.SeesImages)
                     {
                         // In words, from a model that sees it.
@@ -1897,14 +1909,30 @@ namespace NexaCoder.Core.Agent
             }
         }
 
-        /// <summary>A picture named with @, or why it is not sent.</summary>
-        async Task<(ChatImage? Image, string Size, string? Error)> ReadImageAsync(string full, string display, CancellationToken cancellationToken)
+        /// <summary>null when the model sees pictures; it is tried out when nothing says so yet.</summary>
+        async Task<string?> WhyNoPicturesAsync(IAgentObserver observer, CancellationToken cancellationToken)
         {
-            if (!Config.Llm.SeesImages && Pictures is null)
+            var llm = Config.Llm;
+            if (!llm.KnowsSight && TryPictures is { } attempt && !(_tried is { } last && last.Model == llm.Model && last.Turn == Session.Turns))
             {
-                return (null, "", $"{Config.Llm.Model} is not known to see pictures; if it does, set llm.vision to true ('nexacoder imagecheck' tries it), or name a model that describes them in llm.visionModel");
+                observer.OnNotice($"Trying whether {llm.Model} sees pictures...");
+                var result = await attempt(cancellationToken);
+                if (result.Sees is bool sees) llm.FoundSight(sees);
+                _tried = (llm.Model, Session.Turns, result);
             }
 
+            if (llm.SeesImages) return null;
+            var why = llm.Vision == false ? $"{llm.Model} gets no pictures (llm.vision is false)"
+                : _tried is { } tried && tried.Model == llm.Model ? tried.Result.Describe(llm.Model)
+                : llm.KnowsSight ? $"{llm.Model} does not see pictures: it could not read a test picture"
+                : $"{llm.Model} is not known to see pictures; if it does, set llm.vision to true ('nexacoder imagecheck' tries it)";
+            return why + ". A model that describes pictures for it can be named in llm.visionModel";
+        }
+
+        /// <summary>A picture named with @, or why it is not sent.</summary>
+        async Task<(ChatImage? Image, string Size, string? Error)> ReadImageAsync(string full, string display, IAgentObserver observer, CancellationToken cancellationToken)
+        {
+            if (Pictures is null && await WhyNoPicturesAsync(observer, cancellationToken) is { } why) return (null, "", why);
             if (await _context.AuthorizeAsync("read", full, $"Read {display}", null, cancellationToken) is { } denied) return (null, "", denied);
             try
             {

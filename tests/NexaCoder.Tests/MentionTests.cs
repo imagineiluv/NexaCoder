@@ -242,7 +242,7 @@ namespace NexaCoder.Tests
         public void Matches_rank_names_first_then_paths_then_letters_in_order()
         {
             var entries = Entries();
-            string[] Rank(string query) => FileMentions.Rank(entries, query).Select(e => e.Path).ToArray();
+            string[] Rank(string query) => new FileSearch(entries).Find(query).Select(e => e.Path).ToArray();
 
             Assert.Equal(
                 new[] { "src/Orders/Order.cs", "docs/order-notes.md", "src/Services/OrderService.cs", "tests/OrderServiceTests.cs", "src/Orders", "src/Models/PurchaseOrder.cs" },
@@ -253,6 +253,30 @@ namespace NexaCoder.Tests
 
             // Nothing typed yet: the files changed last.
             Assert.Equal(new[] { "src/Orders/Order.cs", "README.md", "src/Models/PurchaseOrder.cs" }, Rank("").Take(3));
+        }
+
+        [Fact]
+        public void A_search_that_goes_on_from_the_last_one_finds_what_a_new_one_finds()
+        {
+            var words = new[] { "Order", "Service", "View", "Model", "Main", "Repository", "주문", "Test", "Data" };
+            var random = new Random(7);
+            string Word() => words[random.Next(words.Length)];
+            var entries = Enumerable.Range(0, 1200)
+                .Select(i => new FileEntry($"src/{Word()}s/{Word()}{Word()}{i % 40}.cs", isDirectory: i % 9 == 0, Old.AddMinutes(random.Next(5000)))).ToList();
+            var search = new FileSearch(entries);
+            foreach (var typed in new[] { "", "o", "or", "ord", "ORDs", "ord", "or", "", "s", "sr", "src/", "src/o", "src\\orders/m", "src/", "주", "주문s", "zzz", "zzzz", "./src/v", "m" })
+            {
+                var expected = new FileSearch(entries).Find(typed);
+                Assert.Equal(expected, search.Find(typed));
+                Assert.Equal(0, search.Work(typed)); // known now
+            }
+
+            // Each letter more looks only at what matched before.
+            search.Find("ord");
+            int left = search.Work("orde");
+            Assert.InRange(left, 1, entries.Count / 2);
+            Assert.Equal(entries.Count, search.Work("x"));
+            Assert.Throws<OperationCanceledException>(() => search.Find("view", new System.Threading.CancellationToken(canceled: true)));
         }
 
         [Fact]

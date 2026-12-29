@@ -14,6 +14,9 @@ namespace NexaCoder.Desktop.Commands
 
         /// <summary>A character of the icon font (<see cref="Glyphs"/>).</summary>
         public abstract string Icon { get; }
+
+        /// <summary>Whether the line shows the same thing: then it need not be drawn again.</summary>
+        public virtual bool IsSame(PromptSuggestion other) => ReferenceEquals(this, other);
     }
 
     /// <summary>A file or folder of the repository, offered after '@'.</summary>
@@ -28,5 +31,7 @@ namespace NexaCoder.Desktop.Commands
         public override string Description => Entry.Folder.Length == 0 ? (Entry.IsDirectory ? "folder" : "") : Entry.Folder + "/";
 
         public override string Icon => Entry.IsDirectory ? Glyphs.Folder : Glyphs.Document;
+
+        public override bool IsSame(PromptSuggestion other) => other is FileSuggestion file && file.Entry.IsDirectory == Entry.IsDirectory && file.Entry.Path == Entry.Path;
     }
 }
