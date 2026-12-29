@@ -123,6 +123,7 @@
     <Compile Include="ToolCallFixerTests.cs" />
     <Compile Include="UnescapedQuotesTests.cs" />
     <Compile Include="SqliteTests.cs" />
+    <Compile Include="SubagentPanelTests.cs" />
     <Compile Include="SubagentTests.cs" />
     <Compile Include="FixPipelineTests.cs" />
     <Compile Include="GoalAttemptsTests.cs" />
@@ -137,6 +138,7 @@
     <Compile Include="WordTests.cs" />
     <Compile Include="OtherFoldersTests.cs" />
     <Compile Include="PlanningTests.cs" />
+    <Compile Include="TestsPutBackTests.cs" />
   </ItemGroup>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
 </Project>

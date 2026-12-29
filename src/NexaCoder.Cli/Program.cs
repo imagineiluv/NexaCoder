@@ -8,10 +8,12 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using NexaCoder.Core.Agent;
+using NexaCoder.Core.Agent.Subagents;
 using NexaCoder.Core.Agent.Goals;
 using NexaCoder.Core.Config;
 using NexaCoder.Core.Llm;
 using NexaCoder.Core.Permissions;
+using NexaCoder.Core.Text;
 using NexaCoder.Core.Tools;
 using NexaCoder.Tools;
 using NexaCoder.Tools.Hosting;
@@ -146,6 +148,7 @@ namespace NexaCoder.Cli
             var ui = new ConsoleUi(config.Agent.ShowReasoning);
             using var mcp = await McpCommands.StartAsync(config, root, ui, CancellationToken.None);
             using var app = AppHost.Create(root, config, ui, options.Plan ? AgentMode.Plan : (AgentMode?)null, resumeId, mcp);
+            app.Subagents.Places.MayAsk = false; // often started by a script
             foreach (var notice in app.Notices) ui.WriteLine("Warning: " + notice, ConsoleColor.Yellow);
             if (app.Resumed is not null) PrintResumed(ui, app, brief: true);
             AddFolders(app, options, ui);
@@ -227,7 +230,7 @@ namespace NexaCoder.Cli
                     current = cts;
                     try
                     {
-                        if (input.StartsWith('/'))
+                        if (PromptInput.IsSlashCommand(input))
                         {
                             var outcome = await HandleCommandAsync(input, app, ui, cts.Token);
                             if (outcome.Next is not null)
@@ -241,9 +244,10 @@ namespace NexaCoder.Cli
                             input = outcome.Request;
                         }
 
-                        var result = await app.Agent.RunAsync(input, ui, cts.Token);
+                        var done = await app.Subagents.RunAsync(input, ui, cts.Token);
                         ui.EnsureNewLine();
-                        PrintTurnFooter(ui, app, result);
+                        if (done.Run is { } run) PrintSubagent(ui, run);
+                        else PrintTurnFooter(ui, app, done.Result);
                     }
                     finally
                     {
@@ -326,6 +330,73 @@ namespace NexaCoder.Cli
                 if (!ok) throw new ArgumentException("--add-dir: " + text);
                 ui.WriteLine(text, ConsoleColor.DarkGray);
             }
+        }
+
+        /// <summary>"/agent what to find out" starts a subagent; alone it lists them, and with a number it shows one or asks it more.</summary>
+        static async Task RunAgentAsync(AppHost app, ConsoleUi ui, string argument, CancellationToken cancellationToken)
+        {
+            var runs = app.Subagents.Runs;
+            var command = AgentCommand.Read(argument, runs);
+            var asked = command.Number is { } number ? runs.Find(number) : null;
+            if (command.Action == AgentAction.Show && command.Number is not null)
+            {
+                if (asked is null) ui.WriteLine($"There is no subagent {command.Number} in this session. /agent lists them.", ConsoleColor.Yellow);
+                else
+                {
+                    ui.WriteLine(asked.Question, ConsoleColor.White); // what the report below answers
+                    if (asked.Report.Length > 0) ui.WriteLine(asked.Report, null);
+                    PrintSubagent(ui, asked);
+                }
+
+                return;
+            }
+
+            if (command.Action == AgentAction.Show || command.LacksTask)
+            {
+                foreach (var one in runs.All) PrintSubagent(ui, one, OneLine(one.Task, 80));
+                ui.WriteLine(AgentCommand.Usage, ConsoleColor.DarkGray);
+                return;
+            }
+
+            if (command.Action == AgentAction.AskMore && !asked!.CanAsk)
+            {
+                ui.WriteLine($"Subagent {asked.Number} cannot be asked anything more.", ConsoleColor.Yellow);
+                return;
+            }
+
+            try
+            {
+                var done = command.Action == AgentAction.AskMore
+                    ? await app.Subagents.AskAsync(asked!, command.Text, ui, cancellationToken)
+                    : await app.Subagents.StartAsync(command.Kind, command.Text, ui, cancellationToken);
+                ui.EnsureNewLine();
+                PrintSubagent(ui, done.Run!);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                ui.EnsureNewLine();
+                ui.WriteLine("Cancelled.", ConsoleColor.Yellow);
+            }
+            catch (InvalidOperationException ex)
+            {
+                ui.WriteLine(ex.Message, ConsoleColor.Yellow); // plan mode
+            }
+        }
+
+        /// <summary>"[subagent 2, explore: done, 6 steps, 72s; /agent 2 <question> asks it more]".</summary>
+        static void PrintSubagent(ConsoleUi ui, SubagentRun run, string? task = null)
+        {
+            var state = run.State switch
+            {
+                SubagentState.Running => "working",
+                SubagentState.Done => "done",
+                SubagentState.Unfinished => "not finished",
+                SubagentState.Stopped => "stopped",
+                _ => "failed",
+            };
+            ui.WriteLine($"[subagent {run.Number}, {run.Kind.Name}: {state}, {Count(run.Steps, "step")}, {(int)run.Elapsed.TotalSeconds}s{(run.Problem is { } problem ? ", " + problem : "")}" +
+                         (task is not null ? "] " + task : run.CanAsk ? $"; /agent {run.Number} <question> asks it more]" : "]"),
+                run.State is SubagentState.Done or SubagentState.Running ? ConsoleColor.DarkGray : ConsoleColor.Yellow);
         }
 
         static void PrintSavedHint(ConsoleUi ui, AppHost app)
@@ -498,6 +569,9 @@ namespace NexaCoder.Cli
                 case "/goal":
                     await RunGoalAsync(app, ui, argument, cancellationToken);
                     break;
+                case "/agent" or "/agents":
+                    await RunAgentAsync(app, ui, argument, cancellationToken);
+                    break;
                 case "/web":
                     app.Config.Web.Enabled = argument.Trim().ToLowerInvariant() switch
                     {
@@ -568,6 +642,8 @@ namespace NexaCoder.Cli
                         "/goal <what> --check <check> ...  go on until every check passes (build; test [filter]; run <command>; file <path> has <regex>)\n" +
                         "/goal          how far it came; /goal resume goes on, /goal undo takes back all its rounds, /goal clear forgets it\n" +
                         "/permissions   what runs without asking; /permissions <action> <allow|ask|deny> changes it\n" +
+                        "/agent <task>  a subagent looks something up, and only its report comes into this conversation; review: it checks the changes\n" +
+                        "/agent [n] ... the subagents of this session; with a number: show one, or ask it more\n" +
                         "/web [on|off]  let the agent fetch web pages and search (web.search); off by default\n" +
                         "/output [n]    the longest reply in tokens, for this run: 8192, 8k, or default (25,000)\n" +
                         "/exit          quit (the session stays saved: nexacoder -c continues it)",

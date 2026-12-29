@@ -12,6 +12,7 @@ namespace NexaCoder.Desktop.Controls
         public const string Add = "\uE710";
         public const string Agent = "\uE99A";
         public const string Attach = "\uE723";
+        public const string Back = "\uE72B";
         public const string Build = "\uE90F";
         public const string Cancel = "\uE711";
         public const string Chat = "\uE8BD";
@@ -48,6 +49,7 @@ namespace NexaCoder.Desktop.Controls
         public const string Sidebar = "\uE90C";
         public const string Skill = "\uE7BE";
         public const string Stop = "\uE71A";
+        public const string Subagent = "\uE716";
         public const string Terminal = "\uE756";
         public const string TextSize = "\uE8D2";
         public const string Tools = "\uEC7A";
@@ -70,6 +72,7 @@ namespace NexaCoder.Desktop.Controls
             "web_fetch" or "web_search" => Web,
             "wiki_read" or "wiki_search" => Library,
             "remember" => Pin,
+            "subagent" => Subagent,
             _ => Plug,
         };
 
@@ -101,6 +104,7 @@ namespace NexaCoder.Desktop.Controls
             "/mcp" => Plug,
             "/tools" => Tools,
             "/goal" => Flag,
+            "/agent" => Subagent,
             "/help" => Help,
             "/exit" => Power,
             _ => Commands,

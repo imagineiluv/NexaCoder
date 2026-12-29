@@ -6,6 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using NexaCoder.Core.Agent;
 using NexaCoder.Core.Config;
+using NexaCoder.Core.Files;
 using NexaCoder.Core.Llm;
 using NexaCoder.Core.Permissions;
 using NexaCoder.Core.Tools;
@@ -49,6 +50,57 @@ namespace NexaCoder.Tests
             var denied = repo.Context(autoApprove: false, rules: new[] { new PermissionRule("external_directory", "**", PermissionEffect.Deny) });
             denied.HandOver(file);
             Assert.Contains("blocked", await denied.AuthorizeAsync("read", file, "Read", null, CancellationToken.None));
+        }
+
+        [Theory]
+        [InlineData("{0}\\주문 내역.txt를 요약해 줘", "주문 내역.txt")]
+        [InlineData("\"{0}\\주문 내역.txt\" 요약해 줘", "주문 내역.txt")]
+        [InlineData("이 파일 읽고 정리해 줘: {0}\\주문 내역.txt.", "주문 내역.txt")]
+        [InlineData("compare {0}\\a.txt with {0}\\sub\\b.txt, please", "a.txt|sub\\b.txt")]
+        [InlineData("{0}/a.txt와 {0}/sub/b.txt 비교해 줘", "a.txt|sub/b.txt")]
+        [InlineData("{0}\\a.txt:2-3 설명해 줘", "a.txt:2-3")]
+        [InlineData("{0}\\a.txt: 요약해 줘", "a.txt")]
+        [InlineData("{0}\\sub 폴더에 뭐가 있는지 봐 줘", "sub")]
+        [InlineData("{0}\\a.txt", "a.txt")]
+        [InlineData("@\"{0}\\a.txt\" 읽어 줘", "a.txt")]
+        [InlineData("{0}\\없는 파일.txt 읽어 줘", "")]
+        [InlineData("{0}\\sub\\gone.txt 읽어 줘", "")]
+        [InlineData("{0}\\sub folder\\b.txt 읽어 줘", "")]
+        [InlineData("이 파일 지워 줘: {0}\\a.txt", "")]
+        [InlineData("분석해 줘\n   at A.B() in {0}\\a.txt:line 5", "")]
+        [InlineData("분석해 줘\n{0}\\a.txt(12,5): error CS1002", "")]
+        [InlineData("```\n{0}\\a.txt\n``` 설명해 줘", "")]
+        [InlineData("file:///{0}/a.txt 열어 줘", "")]
+        [InlineData("http://example.com/a.txt 읽어 줘", "")]
+        public void A_pasted_path_counts_as_an_attached_file(string request, string expected)
+        {
+            using var other = new TempRepo();
+            other.Write("a.txt", "a");
+            other.Write("sub/b.txt", "b");
+            other.Write("주문 내역.txt", "c");
+            var found = Mentions.ForRequest(request.Replace("{0}", other.Root)).Select(m => m.Text.Substring(other.Root.Length + 1));
+            Assert.Equal(expected, string.Join("|", found));
+        }
+
+        [Fact]
+        public async Task A_file_whose_path_was_pasted_is_sent_with_the_request()
+        {
+            using var repo = new TempRepo();
+            using var other = new TempRepo();
+            var path = other.Write("자료 폴더/문서.txt", "remember the milk");
+            var observer = new Recorder();
+            var llm = new ScriptedLlm().ThenAnswer("done").ThenAnswer("done");
+            await CreateAgent(repo, llm).RunAsync(path + " 읽어 줘", observer, CancellationToken.None);
+            Assert.Equal(PathUtil.ToSlash(path), Assert.Single(observer.Files).Path);
+            Assert.Contains(llm.Requests[0].Messages, m => m.Kind == MessageKind.Attachment && m.Content!.Contains("remember the milk"));
+
+            // A rule that closes the place holds for it too.
+            var config = new NexaConfig();
+            config.Permissions.Add(new PermissionRule("external_directory", "**", PermissionEffect.Deny));
+            observer = new Recorder();
+            await CreateAgent(repo, llm, config).RunAsync($"read \"{path}\"", observer, CancellationToken.None);
+            Assert.Contains("blocked", Assert.Single(observer.Files).Error);
+            Assert.DoesNotContain(llm.Requests[1].Messages, m => m.Content?.Contains("remember the milk") == true);
         }
 
         static CodingAgent CreateAgent(TempRepo repo, ILlmClient llm, NexaConfig? config = null)

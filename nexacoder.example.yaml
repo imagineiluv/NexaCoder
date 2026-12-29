@@ -5,6 +5,8 @@ llm:
   baseUrl: http://127.0.0.1:8080/v1
   model: openai/gpt-oss-20b
   contextWindow: 32768
+  # The longest reply in tokens; a reasoning model's thinking counts too. Left out: 25000.
+  maxOutputTokens: 25000
   # No reasoning_effort or server-specific options are forced by model profiles.
 agent:
   profile: auto

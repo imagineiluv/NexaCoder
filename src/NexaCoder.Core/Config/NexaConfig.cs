@@ -689,8 +689,17 @@ namespace NexaCoder.Core.Config
         /// <summary>The length of a report; the rest is cut off.</summary>
         public int MaxResultChars { get; set; } = 6000;
 
-        /// <summary>Time for one subagent; 0: no limit.</summary>
-        public int TimeoutSeconds { get; set; } = 300;
+        /// <summary>
+        /// Seconds for one subagent; 0: no limit. null: by the speed of the model, so that it can take all its steps, but 5 minutes
+        /// at least and 30 at most.
+        /// </summary>
+        public int? TimeoutSeconds { get; set; }
+
+        /// <summary>
+        /// Where work is done that a subagent could do: "ask" the user, "here" in the conversation or in a "subagent". It is about
+        /// a wide question once the conversation is a quarter full, and about what the model wants to hand over.
+        /// </summary>
+        public string Offer { get; set; } = "ask";
 
         /// <summary>
         /// Another model for subagents: what differs from "llm", e.g. { "model": "qwen3-8b" }, also on another server (see

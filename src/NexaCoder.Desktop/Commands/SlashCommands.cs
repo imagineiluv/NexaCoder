@@ -54,7 +54,7 @@ namespace NexaCoder.Desktop.Commands
             new SlashCommand("/permissions", "What runs without asking, and what your \"Always\" answers allow here; forget deletes one", argument: "[forget <number|all>]"),
             new SlashCommand("/web", "Let the agent fetch web pages (and search, when web.search is set): on or off", argument: "[on|off]"),
             new SlashCommand("/model", "Choose the model, from those the server serves", argument: "[name]"),
-            new SlashCommand("/output", "The longest reply in tokens (thinking included), kept for this model; default: as the settings say, else 25,000", argument: "[tokens|default]"),
+            new SlashCommand("/output", "The longest reply in tokens (thinking included), for this run; llm.maxOutputTokens in the settings keeps it", argument: "[tokens|default]"),
             new SlashCommand("/open", "Open another project folder", "ctrl+o", "[path]"),
             new SlashCommand("/add-dir", "Open another folder too, such as a second project to compare with; remove closes one", argument: "[path] | remove <path>"),
             new SlashCommand("/attach", "Attach files to the request (or drop them on the window)", "ctrl+u", "[file]"),
@@ -65,6 +65,7 @@ namespace NexaCoder.Desktop.Commands
             new SlashCommand("/mcp", "MCP servers: their state and tools; start, stop or restart one", argument: "[restart <name>]"),
             new SlashCommand("/tools", "Which tools the last request got; all, ask, change, run or research chooses for the next one", argument: "[kind]"),
             new SlashCommand("/goal", "Go on until every check passes; alone: how far it came", argument: "<what> --check <check> | resume | undo | clear"),
+            new SlashCommand("/agent", "Have a subagent look something up or review the changes; only its report comes back. A number shows one", argument: "[review] <task> | <number> [question]"),
             new SlashCommand("/help", "Keys and commands"),
             new SlashCommand("/exit", "Quit (the session stays saved)"),
         };
@@ -72,6 +73,7 @@ namespace NexaCoder.Desktop.Commands
         static readonly Dictionary<string, string> Aliases = new(StringComparer.OrdinalIgnoreCase)
         {
             ["/clear"] = "/new",
+            ["/agents"] = "/agent",
             ["/resume"] = "/sessions",
             ["/quit"] = "/exit",
             ["/q"] = "/exit",
