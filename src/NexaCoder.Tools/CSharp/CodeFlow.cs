@@ -1,0 +1,467 @@
+﻿using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+using NexaCoder.Core.Agent;
+using NexaCoder.Core.Files;
+using NexaCoder.Core.Permissions;
+using NexaCoder.Core.Tools;
+using NexaCoder.Core.Tools.Routing;
+
+namespace NexaCoder.Tools.CSharp
+{
+    /// <summary>
+    /// For a request to explain code: NexaCoder itself follows the code the request names, through calls, interfaces and events and
+    /// back to its callers, and gives the model this with the code of the most important places (agent.codeFlow). A model left to itself
+    /// reads the file that is named, and tells the rest from the names it saw there.
+    /// </summary>
+    public sealed class CodeFlow
+    {
+        public const string Header = "How the code this request names is connected, followed by NexaCoder through calls, interfaces, events and methods found by name (tests left out)";
+
+        const string Steps =
+            "Steps that work well for explaining code:\n" +
+            "1. Read the code the request is about whole, not only the lines a search shows.\n" +
+            "2. Read on where it leads: what it calls and what calls it (find_references), the classes behind its interfaces, the methods that take its events, " +
+            "and the settings it uses, until each part of the question is answered.\n" +
+            "3. Tell for each statement the file and line it comes from. Say what you did not read instead of guessing.";
+
+        const int MaxSources = 5000;
+        const int MaxStarts = 8;
+        const int MaxBlockLines = 90;   // longer ones are shown by their branches
+        const int MaxSkeletonLines = 45;
+        const int MaxKeys = 8;
+        const int MaxPicked = 4;
+        const int MaxConfigBytes = 200_000;
+
+        const string PickRules = "You pick the code a question is about from a list of the classes of a C# project. Answer with names from the list only, one per line, the most important first, at most four. " +
+            "Answer \"none\" when the question is not about what this code does, or is about the project as a whole.";
+
+        const string NoteRules = "You read a part of a C# code base for someone who has to explain how it works. Write notes from the code you are given, not from what names sound like. No introduction, no summary.";
+
+        static readonly Regex Mention = new(@"(?<![\w.])@(?:""(?<path>[^""\r\n]+)""|(?<path>[^\s""]+\.cs))", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+        // Nobody asked for the line of a password: where it is says enough.
+        static readonly Regex Secret = new(@"passw|pwd|secret|token|api_?-?key|credential|connection_?string", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+        static readonly HashSet<string> ConfigFiles = new(StringComparer.OrdinalIgnoreCase) { ".config", ".json", ".ini", ".xml", ".yaml", ".yml", ".settings", ".properties" };
+
+        readonly ToolContext _context;
+        readonly SymbolIndex _index;
+        readonly List<(string File, int First, int Last)> _shown = new();
+        string? _last;
+
+        public CodeFlow(ToolContext context, SymbolIndex index)
+        {
+            _context = context;
+            _index = index;
+        }
+
+        /// <summary>Longer than this and only the steps go with the request (the index is then partly filled for the next one).</summary>
+        public TimeSpan TimeLimit { get; set; } = TimeSpan.FromSeconds(30);
+
+        /// <summary>After this the user is told what takes so long: the first question about a repository of thousands of files.</summary>
+        internal TimeSpan NoticeAfter { get; set; } = TimeSpan.FromSeconds(2);
+
+        /// <summary>Whether code of the file went with a request, or was read for its notes; with a line, whether this line did.</summary>
+        internal bool WasShown(string file, int? line = null) => _shown.Any(s => PathUtil.Comparer.Equals(s.File, file) && (line is null || (s.First <= line && s.Last >= line)));
+
+        /// <summary>Asks the model a short question outside of the conversation: rules, question. Null: it is not asked, so long code is not read in parts.</summary>
+        public Func<string, string, CancellationToken, Task<string?>>? Ask { get; set; }
+
+        /// <summary>The note for the model, or null when the request is not one to explain code.</summary>
+        /// <param name="notice">Tells the user what takes time.</param>
+        public async Task<FollowedCode?> FollowAsync(string request, Action<string> notice, CancellationToken cancellationToken)
+        {
+            if (!RuleClassifier.AsksToExplain(request) || RuleClassifier.IsComparison(request) || _context.Permissions.Evaluate("read", ".") != PermissionEffect.Allow) return null;
+            bool clearly = RuleClassifier.SaysToExplain(request);
+            var work = await LimitedAsync(ct => Prepare(request, ct), notice, cancellationToken).ConfigureAwait(false);
+            if (work is null) return clearly && _index.FileCount > 0 ? new FollowedCode(Steps, false) : null;
+            if (work.Starts.Count == 0 && Ask is not null && (clearly || request.Length >= 20)) await PickAsync(request, work, cancellationToken).ConfigureAwait(false);
+            if (work.Starts.Count == 0) return clearly ? new FollowedCode(Steps, false) : null;
+
+            var written = await LimitedAsync(ct => Write(work, ct), null, cancellationToken).ConfigureAwait(false);
+            if (written is null) return new FollowedCode(Steps, false);
+            var (list, code, settings, parts) = written.Value;
+            var text = new StringBuilder(Header).Append(":\n").Append(list);
+            foreach (var line in settings) text.Append('\n').Append(line);
+            if (code.Length > 0) text.Append("\n\nThe code of these places, as it is in the files now:\n").Append(code);
+            var key = text.ToString();
+            if (key == _last) return null; // it is in the conversation already
+            _last = key;
+
+            var notes = await ReadPartsAsync(request, list, parts, notice, cancellationToken).ConfigureAwait(false);
+            if (notes.Length > 0) text.Append("\n\nNotes from the code that had no room here, which you read before for this request:\n").Append(notes);
+            text.Append("\n\nWhat has no code and no notes here is only named: read it before you say what it does.\n\n").Append(Steps);
+            _context.Stats.Count(AgentStats.RequestFlow);
+            return new FollowedCode(text.ToString(), code.Length > 0);
+        }
+
+        async Task<T?> LimitedAsync<T>(Func<CancellationToken, T?> work, Action<string>? notice, CancellationToken cancellationToken)
+        {
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            limit.CancelAfter(TimeLimit);
+            try
+            {
+                var running = Task.Run(() => work(limit.Token), limit.Token);
+                if (notice is not null && await Task.WhenAny(running, Task.Delay(NoticeAfter, limit.Token)).ConfigureAwait(false) != running && !limit.IsCancellationRequested)
+                    notice("Reading the C# files to follow the code of this question; the next question is faster (agent.codeFlow).");
+                return await running.ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                notice?.Invoke($"Following the code took longer than {TimeLimit.TotalSeconds:0} s, so the model reads it by itself.");
+                return default;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or AggregateException)
+            {
+                return default; // a help only
+            }
+        }
+
+        /// <summary>The code of a repository for one request.</summary>
+        sealed class Work
+        {
+            public Work(List<string> all, List<string> sources, CallGraph graph)
+            {
+                All = all;
+                Sources = sources;
+                Graph = graph;
+            }
+
+            public List<string> All { get; }
+            public List<string> Sources { get; }
+            public CallGraph Graph { get; set; }
+            public List<CallGraph.Member> Starts { get; set; } = new();
+
+            /// <summary>The types that are asked about as a whole.</summary>
+            public List<string> Types { get; set; } = new();
+        }
+
+        Work? Prepare(string request, CancellationToken cancellationToken)
+        {
+            var all = _context.Walker.EnumerateFiles(_context.Root).Take(50_000).ToList();
+            var sources = all.Where(f => SyntaxChecker.IsCSharp(f) && !ProjectScanner.IsGenerated(f) && MayRead(f)).ToList();
+            if (sources.Count is 0 or > MaxSources) return null;
+            _index.Refresh(sources, _context.Limits.MaxFileBytes, cancellationToken);
+            var work = new Work(all, sources, new CallGraph(_index, sources.Where(f => !RequestMap.IsAside(_context.Display(f))).ToList(), cancellationToken));
+            FindStarts(request, work);
+            if (work.Starts.Count > 0 || !sources.Any(f => RequestMap.IsAside(_context.Display(f)))) return work;
+
+            // A request about a test gets the tests too.
+            var graph = work.Graph;
+            work.Graph = new CallGraph(_index, sources, cancellationToken);
+            FindStarts(request, work);
+            if (work.Starts.Count == 0) work.Graph = graph;
+            return work;
+        }
+
+        /// <summary>A request in words only ("주문 처리 흐름 분석해 줘"): the model says which classes of the list it means.</summary>
+        async Task PickAsync(string request, Work work, CancellationToken cancellationToken)
+        {
+            var graph = work.Graph;
+            var types = work.Sources.SelectMany(f => _index.Entries(f)).Where(e => e.Kind is "class" or "struct" && !RequestMap.IsAside(e.Name)).Select(e => e.Name).Distinct(StringComparer.Ordinal)
+                .Select(t => (Name: t, Methods: graph.MembersOf(t).Where(m => m.Parts[0].Entry.Kind == "method" && Visible(m)).Select(m => m.Name).ToList())).Where(t => t.Methods.Count > 0)
+                .OrderByDescending(t => t.Methods.Count).ToList();
+            if (types.Count == 0) return;
+            int room = Math.Max(1000, Math.Min(12_000, _context.Config.Llm.ContextWindow / 3));
+            var lines = types.Select(t => $"{t.Name}: {string.Join(", ", t.Methods.Take(6))}").ToList();
+            if (lines.Sum(TokenEstimator.Estimate) > room) lines = types.Select(t => t.Name).ToList();
+            var list = new StringBuilder();
+            foreach (var line in lines)
+            {
+                if ((room -= TokenEstimator.Estimate(line) + 1) < 0) break;
+                list.Append(line).Append('\n');
+            }
+
+            var answer = await Ask!(PickRules, $"The classes, with their main methods:\n{list}\nThe question: {request}\n\nThe names of the classes it is about, one per line:", cancellationToken).ConfigureAwait(false);
+            if (answer is null) return;
+            var picked = answer.Split('\n').Take(12).SelectMany(l => Regex.Matches(l, @"[A-Za-z_]\w*").Cast<Match>().Select(m => m.Value).Where(n => graph.Types(n).Count > 0).Take(1)).Distinct().Take(MaxPicked).ToList();
+            SetTypes(picked, work);
+        }
+
+        (string List, string Code, List<string> Settings, List<string> Parts)? Write(Work work, CancellationToken cancellationToken)
+        {
+            int window = _context.Config.Llm.ContextWindow, budget = Budget(window);
+            var tree = new FlowTree(work.Graph, work.Starts, _context.Display, InXaml, budget / 2, cancellationToken);
+            if (tree.Count == 0) return null;
+            var list = tree.Render();
+            var order = work.Starts.Concat(tree.Order).Distinct().Where(m => work.Starts.Contains(m) || work.Graph.HasBody(m)).ToList();
+            var shown = new List<(string File, int First, int Last)>();
+            var code = Code(work, order, budget - TokenEstimator.Estimate(list), shown, cancellationToken);
+            var settings = Settings(shown, work.All, work.Sources, cancellationToken).ToList();
+            var parts = Ask is null ? new List<string>() : Parts(work.Graph, order, shown, PartTokens(window), cancellationToken);
+            _shown.AddRange(shown);
+            return (list, code, settings, parts);
+        }
+
+        static int PartTokens(int window) => Math.Max(1200, Math.Min(10_000, window * 3 / 10));
+
+        /// <summary>The code that had no room, nearest to the request first, in pieces the model can read one at a time.</summary>
+        List<string> Parts(CallGraph graph, List<CallGraph.Member> order, List<(string File, int First, int Last)> shown, int maxTokens, CancellationToken cancellationToken)
+        {
+            int max = Math.Max(0, Math.Min(12, _context.Config.Agent.CodeFlowParts));
+            var parts = new List<string>();
+            var part = new StringBuilder();
+            int used = 0;
+            foreach (var member in order.Where(m => !graph.IsUsual(m, cancellationToken)))
+            {
+                foreach (var (file, entry) in member.Parts)
+                {
+                    if (parts.Count >= max) return parts;
+                    if (shown.Any(s => PathUtil.Comparer.Equals(s.File, file) && s.First <= entry.Line && s.Last >= entry.EndLine) || _context.Tracker.IsShown(file)) continue;
+                    var lines = Lines(file);
+                    int first = entry.Line, last = Math.Min(entry.EndLine, lines.Length);
+                    if (last - first < 3) continue; // its line in the list says as much
+                    while (first <= last && parts.Count < max)
+                    {
+                        var block = new StringBuilder($"{_context.Display(file)}, {member}{(first == entry.Line ? "" : " (goes on)")}\n");
+                        int cost = TokenEstimator.Estimate(block.ToString()), next = first;
+                        while (next <= last)
+                        {
+                            var line = $"{next,5}| {Short(lines[next - 1])}\n";
+                            int more = TokenEstimator.Estimate(line);
+                            if (used + cost + more > maxTokens && next > first) break;
+                            block.Append(line);
+                            cost += more;
+                            next++;
+                        }
+
+                        // A method that fits into a part of its own is not torn apart to fill the last one.
+                        if (next <= last && used > 0 && first == entry.Line)
+                        {
+                            Close();
+                            continue;
+                        }
+
+                        part.Append(block);
+                        used += cost;
+                        first = next;
+                        shown.Add((file, entry.Line, next - 1));
+                        if (next <= last) Close();
+                    }
+                }
+            }
+
+            Close();
+            return parts;
+
+            void Close()
+            {
+                if (used > 0 && parts.Count < max) parts.Add(part.ToString());
+                part.Clear();
+                used = 0;
+            }
+        }
+
+        async Task<string> ReadPartsAsync(string request, string list, List<string> parts, Action<string> notice, CancellationToken cancellationToken)
+        {
+            if (parts.Count == 0 || Ask is null) return "";
+            notice($"The code for this question does not fit into the context at once; reading {parts.Count} more part{(parts.Count == 1 ? "" : "s")} of it first (agent.codeFlowParts).");
+            int window = _context.Config.Llm.ContextWindow, maxTokens = Math.Max(200, Math.Min(800, window / 40));
+            var outline = Cut(list, window / 8);
+            var notes = new StringBuilder();
+            for (int i = 0; i < parts.Count; i++)
+            {
+                var answer = await Ask(NoteRules,
+                    $"The question to be answered later: {request}\n\nHow the code is connected:\n{outline}\n\nPart {i + 1} of {parts.Count} of the code:\n{parts[i]}\n" +
+                    "Write for each method in this part one to three short lines: \"Type.Method (File.cs:line): \" and then what it does as far as the question needs it - the conditions, the order of the steps, " +
+                    "the values and names as they are in the code, what it changes, sends or calls next. Leave out what has nothing to do with the question. At most 12 lines.", cancellationToken).ConfigureAwait(false);
+                if (string.IsNullOrWhiteSpace(answer)) continue;
+                _context.Stats.Count(AgentStats.RequestFlowParts);
+                if (notes.Length > 0) notes.Append('\n');
+                notes.Append(Cut(answer!.Trim(), maxTokens));
+            }
+
+            return notes.ToString();
+        }
+
+        /// <summary>The first lines of a text that have no more than so many tokens.</summary>
+        static string Cut(string text, int maxTokens)
+        {
+            var sb = new StringBuilder();
+            foreach (var line in text.Split('\n'))
+            {
+                if ((maxTokens -= TokenEstimator.Estimate(line) + 1) < 0) break;
+                if (sb.Length > 0) sb.Append('\n');
+                sb.Append(line.TrimEnd('\r'));
+            }
+
+            return sb.ToString();
+        }
+
+        /// <summary>About a fifth of the window: the answer needs room, and so do the files the model reads itself.</summary>
+        internal static int Budget(int contextWindow) => Math.Max(1000, Math.Min(10_000, contextWindow / 5));
+
+        bool MayRead(string file) => _context.Permissions.Evaluate("read", _context.Display(file)) == PermissionEffect.Allow;
+
+        /// <summary>The members the request names; of a type or file it names, the ones other code can call.</summary>
+        void FindStarts(string request, Work work)
+        {
+            var graph = work.Graph;
+            var starts = new List<CallGraph.Member>();
+            var types = new List<string>();
+            var (files, names) = RequestLocator.Extract(request);
+            files.AddRange(Mention.Matches(request).Cast<Match>().Select(m => m.Groups["path"].Value).Where(SyntaxChecker.IsCSharp));
+            foreach (var (name, sure) in names)
+            {
+                var parts = name.Split('.');
+                var last = parts[parts.Length - 1];
+                if (parts.Length > 1 && graph.Find(parts[parts.Length - 2], last) is { } exact) starts.Add(exact);
+                else if (graph.Types(last).Count > 0) types.Add(last);
+                else if (parts.Length == 1 && sure && graph.Named(last).ToList() is { Count: > 0 and <= 2 } named) starts.AddRange(named);
+            }
+
+            // "What does Place of OrderService do", "OrderService의 Place 메서드": the two belong together.
+            foreach (var type in types.ToList())
+            {
+                var members = names.Where(n => !n.Name.Contains(".") && n.Name != type).Select(n => graph.Find(type, n.Name)).Where(m => m is not null).Select(m => m!).ToList();
+                if (members.Count == 0) continue;
+                starts.AddRange(members);
+                types.Remove(type);
+            }
+
+            foreach (var file in files.Take(4))
+            {
+                var wanted = "/" + PathUtil.ToSlash(file).TrimStart('.', '/');
+                var found = work.Sources.Where(f => ("/" + PathUtil.ToSlash(_context.Display(f))).EndsWith(wanted, StringComparison.OrdinalIgnoreCase)).Take(2).ToList();
+                if (found.Count == 1) types.AddRange(_index.Entries(found[0]).Where(e => e.IsType && e.Kind is not ("enum" or "delegate" or "extension")).Select(e => e.Name).Take(3));
+            }
+
+            work.Starts = starts;
+            SetTypes(types, work);
+        }
+
+        static void SetTypes(IEnumerable<string> types, Work work)
+        {
+            var graph = work.Graph;
+            work.Types = types.Distinct().Take(MaxPicked).ToList();
+            int each = Math.Max(2, MaxStarts / Math.Max(1, work.Types.Count));
+            foreach (var type in work.Types)
+            {
+                work.Starts.AddRange(graph.MembersOf(type).Where(m => m.Name != ".ctor" && (m.Parts[0].Entry.Kind == "method" || graph.StepsOf(m).Count > 0))
+                    .OrderByDescending(Visible).ThenByDescending(m => Math.Min(3, graph.StepsOf(m).Count)).ThenBy(m => m.File, StringComparer.OrdinalIgnoreCase).ThenBy(m => m.Line).Take(each));
+            }
+
+            work.Starts = work.Starts.Distinct().Take(MaxStarts).ToList();
+        }
+
+        static bool Visible(CallGraph.Member member) => !member.Parts[0].Entry.Signature.Contains("private ") && Regex.IsMatch(member.Parts[0].Entry.Signature, @"\b(?:public|internal|protected)\b");
+
+        string At(string file, int line) => $"{_context.Display(file)}:{line}";
+
+        /// <summary>The elements of the view of a code-behind file that name the method as their handler.</summary>
+        string? InXaml(CallGraph.Member member)
+        {
+            if (!member.File.EndsWith(".xaml.cs", StringComparison.OrdinalIgnoreCase)) return null;
+            var view = member.File.Substring(0, member.File.Length - 3);
+            if (!File.Exists(view) || !MayRead(view)) return null;
+            var lines = TextFile.Read(view).Text.Split('\n');
+            var handler = new Regex(@"(?<event>[\w.]+)\s*=\s*""" + Regex.Escape(member.Name) + "\"", RegexOptions.CultureInvariant);
+            var found = Enumerable.Range(0, lines.Length).Select(i => (Line: i + 1, Match: handler.Match(lines[i]))).Where(l => l.Match.Success).Take(3).ToList();
+            return found.Count == 0 ? null : string.Join(", ", found.Select(f => $"{f.Match.Groups["event"].Value} in {At(view, f.Line)}"));
+        }
+
+        /// <summary>The code of the starts, then of what they lead to, nearest first, as long as there is room; of a long method its branches.</summary>
+        string Code(Work work, List<CallGraph.Member> order, int maxTokens, List<(string File, int First, int Last)> shown, CancellationToken cancellationToken)
+        {
+            var graph = work.Graph;
+            var sb = new StringBuilder();
+            int left = maxTokens, skeletons = 0;
+
+            // A class that is asked about is shown whole when it is not long: its fields say what it works with.
+            foreach (var type in work.Types)
+            {
+                foreach (var (file, entry) in graph.Types(type).Take(2)) if (entry.EndLine - entry.Line < MaxBlockLines) Show(file, entry.Line, entry.EndLine);
+            }
+
+            foreach (var member in order.OrderBy(m => graph.IsUsual(m, cancellationToken) && !work.Starts.Contains(m)))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                foreach (var (file, entry) in member.Parts.Take(3))
+                {
+                    if (entry.EndLine - entry.Line < MaxBlockLines) Show(file, entry.Line, entry.EndLine);
+                    // The long part is often a private method that the one asked about calls.
+                    else if (work.Starts.Any(s => s.Type == member.Type) && skeletons++ < 2) ShowBranches(member, file, entry);
+                }
+            }
+
+            return sb.ToString().TrimEnd();
+
+            void Show(string file, int first, int last)
+            {
+                if (shown.Any(s => PathUtil.Comparer.Equals(s.File, file) && s.First <= first && s.Last >= last) || _context.Tracker.IsShown(file)) return;
+                var lines = Lines(file);
+                last = Math.Min(last, lines.Length);
+                var block = new StringBuilder($"{_context.Display(file)} (lines {first}-{last})\n");
+                for (int i = first; i <= last; i++) block.Append($"{i,5}| ").Append(Short(lines[i - 1])).Append('\n');
+                if (Take(block)) shown.Add((file, first, last));
+            }
+
+            // Not counted as shown: what is between the branches was not seen.
+            void ShowBranches(CallGraph.Member member, string file, SymbolIndex.Entry entry)
+            {
+                var calls = graph.StepsOf(member).Select(s => s.Line).ToList();
+                var lines = CodeSkeleton.Of(string.Join("\n", Lines(file)), entry.Line, entry.EndLine, calls, MaxSkeletonLines, Math.Min(140, _context.Limits.LineMaxChars));
+                Take(new StringBuilder($"{_context.Display(file)} (lines {entry.Line}-{entry.EndLine}, {entry.EndLine - entry.Line + 1} lines: only its branches and calls; read the lines you need with offset and limit)\n").Append(lines));
+            }
+
+            bool Take(StringBuilder block)
+            {
+                int cost = TokenEstimator.Estimate(block.ToString());
+                if (cost > left) return false; // a shorter one may still fit
+                left -= cost;
+                sb.Append(block);
+                return true;
+            }
+        }
+
+        static string[] Lines(string file) => TextFile.Read(file).Text.Replace("\r\n", "\n").Split('\n');
+
+        string Short(string line) => line.Length > _context.Limits.LineMaxChars ? line.Substring(0, _context.Limits.LineMaxChars) + " ..." : line;
+
+        /// <summary>Where the setting keys of the shown code get their values: other C# files that have them, and configuration files.</summary>
+        IEnumerable<string> Settings(List<(string File, int First, int Last)> shown, List<string> all, List<string> sources, CancellationToken cancellationToken)
+        {
+            var keys = shown.SelectMany(s => _index.Calls(s.File).Keys.Where(k => k.Line >= s.First && k.Line <= s.Last).Select(k => k.Key)).Distinct(StringComparer.Ordinal).Take(MaxKeys).ToList();
+            if (keys.Count == 0) yield break;
+            var configs = all.Where(f => ConfigFiles.Contains(Path.GetExtension(f)) && MayRead(f)).Take(200).ToList();
+            foreach (var key in keys)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                bool part = !char.IsLetterOrDigit(key[key.Length - 1]);
+                var places = sources.Where(f => !RequestMap.IsAside(_context.Display(f)))
+                    .SelectMany(f => _index.Calls(f).Keys.Where(k => (part ? k.Key.StartsWith(key, StringComparison.OrdinalIgnoreCase) && k.Key.Length > key.Length : k.Key.Equals(key, StringComparison.OrdinalIgnoreCase)) &&
+                        !shown.Any(s => PathUtil.Comparer.Equals(s.File, f) && k.Line >= s.First && k.Line <= s.Last)).Select(k => (File: f, k.Line)))
+                    .Concat(configs.SelectMany(f => InConfig(f, key)))
+                    .Take(6).Select(p => $"{At(p.File, p.Line)} `{Line(p.File, p.Line)}`").ToList();
+                if (places.Count > 0) yield return $"- the setting \"{key}\"{(part ? " + a value" : "")} is also in {string.Join(", ", places)}";
+            }
+        }
+
+        static IEnumerable<(string File, int Line)> InConfig(string file, string key)
+        {
+            var info = new FileInfo(file);
+            if (!info.Exists || info.Length > MaxConfigBytes) yield break;
+            var lines = TextFile.Read(file).Text.Split('\n');
+
+            // "Mail:Host" is "Host" below "Mail" in JSON.
+            var names = key.TrimEnd('.', ':').Split('.', ':').Select(n => new Regex("\"" + Regex.Escape(n) + "\"\\s*:", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)).ToList();
+            int below = 0;
+            for (int i = 0; i < lines.Length; i++)
+            {
+                if (below < names.Count - 1 && names[below].IsMatch(lines[i])) below++;
+                if (lines[i].IndexOf(key, StringComparison.OrdinalIgnoreCase) >= 0 || (below > 0 && below == names.Count - 1 && names[below].IsMatch(lines[i]))) yield return (file, i + 1);
+            }
+        }
+
+        static string Line(string file, int line)
+        {
+            var text = TextFile.Read(file).Text.Split('\n')[line - 1].Trim();
+            if (Secret.IsMatch(text)) return "(its value is not shown here)";
+            return text.Length > 120 ? text.Substring(0, 120) + "..." : text;
+        }
+    }
+}

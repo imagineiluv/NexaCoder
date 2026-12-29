@@ -450,6 +450,7 @@ namespace NexaCoder.Cli
                 ["recipes"] = Recipes.IsOn(config),
                 ["shortTools"] = ShortTools.IsOn(config),
                 ["connectedCode"] = NexaCoder.Tools.CSharp.ConnectedCode.IsOn(config),
+                ["codeFlow"] = config.Agent.CodeFlow,
                 ["editVotes"] = EditVote.Answers(config),
                 ["requestMapChars"] = config.Agent.LocateNames ? config.Agent.RequestMapChars ?? ModelProfile.For(config).RequestMapChars : 0,
                 ["router"] = RouterOptions.IsOn(config),

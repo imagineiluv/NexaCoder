@@ -53,7 +53,13 @@
     <Compile Include="CSharp\CSharpStructure.cs" />
     <Compile Include="CSharp\CodeLinks.cs" />
     <Compile Include="CSharp\CodeMap.cs" />
+    <Compile Include="CSharp\CallGraph.cs" />
+    <Compile Include="CSharp\CodeCalls.cs" />
+    <Compile Include="CSharp\CodeFlow.cs" />
+    <Compile Include="CSharp\CodeSkeleton.cs" />
+    <Compile Include="CSharp\FlowTree.cs" />
     <Compile Include="CSharp\ConnectedCode.cs" />
+    <Compile Include="CSharp\UnreadCode.cs" />
     <Compile Include="CSharp\ProjectDiff.cs" />
     <Compile Include="CSharp\ProjectFile.cs" />
     <Compile Include="CSharp\ProjectPlaces.cs" />

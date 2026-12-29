@@ -121,6 +121,7 @@ cd NexaCoder
   - `find_symbol`, `outline`, `read`의 `symbol` 옵션, `replace_symbol`
   - `rename_symbol`: 컴파일러가 찾은 모든 사용처(재정의, 인터페이스 구현, 생성자, `nameof`, `cref`)의 이름을 한 번에 바꿉니다. 바꾼 뒤 컴파일되지 않거나 다른 이름과 겹치면 아무것도 바꾸지 않습니다. 문자열, 주석, XAML은 바꾸지 않고 위치만 알려 줍니다
   - `find_references`: 컴파일러의 의미 분석으로 참조를 찾습니다. 오버로드와 이름만 같은 다른 멤버를 구분하고, 재정의와 인터페이스 구현도 함께 보여줍니다.
+  - 코드를 설명하거나 분석해 달라는 요청에는 NexaCoder가 호출 흐름(인터페이스 뒤의 클래스, 이벤트, 리플렉션 포함)을 먼저 따라가서 그 코드와 함께 모델에게 줍니다([코드 분석](#코드-분석-호출-흐름)).
   - `changes`: 이번 요청(또는 세션 전체)에서 바꾼 파일과 diff를 모델이 스스로 확인합니다. git이 없어도 됩니다.
   - 수정할 때마다 문법을 검사하고, 새로 생긴 오류만 보고합니다.
   - 200줄 이하인 파일은 모델이 일부만 달라고 해도 처음에는 통째로 보여 줍니다. 나눠 읽느라 단계를 쓰지 않게 합니다. 두 번째부터는 달라는 줄만 보여 줍니다.
@@ -264,6 +265,7 @@ nexacoder-desktop C:\src\MyApp -c    # 가장 최근 세션 이어하기
 | 저장소 테스트가 도는지 | `nexacoder check --test --filter OrderTests` | 없어도 됨 |
 | 참조 찾기가 프로젝트를 제대로 읽는지 | `nexacoder projects` | 없어도 됨 |
 | 참조 찾기 결과 | `nexacoder refs OrderService.Submit` (`src/Order.cs:42`도 가능) | 없어도 됨 |
+| 분석 요청에 어떤 코드가 같이 가는지 | `nexacoder flow OrderService.Submit` (질문 문장도 가능) | 없어도 됨 |
 | MCP 서버 연결과 도구 목록 | `nexacoder mcp` | 없어도 됨 |
 | eval 작업 자체가 맞는지 | `nexacoder eval --check-tasks` | 없어도 됨 |
 
@@ -797,6 +799,30 @@ vLLM에서 gpt-oss를 쓸 때 나는 오류는 [문제 해결](#문제-해결)�
 "wiki": { "enabled": true, "path": ".team-wiki/wiki", "indexChars": 3000 }
 ```
 
+## 코드 분석 (호출 흐름)
+"OrderService.Place가 어떻게 동작하는지 분석해 줘"처럼 코드를 설명하거나 분석해 달라고 하면, 모델에게 맡기기 전에 NexaCoder가 요청에 나온 코드에서 출발해 연결된 코드를 따라갑니다. 결과는 요청 앞에 메모로 붙습니다. 모델이 이름이 나온 파일 하나만 읽고 나머지를 짐작해서 답하는 일을 줄이려는 기능입니다. `nexacoder flow <이름>`으로 같은 내용을 직접 볼 수 있습니다(모델은 부르지 않습니다).
+
+**따라가는 것**
+
+| 연결 | 예 |
+|---|---|
+| 호출과 호출한 곳 | `_stock.Reserve(id)`, `Selector.For(kind).Charge()`, `foreach (var g in _gateways) g.Charge()` |
+| 인터페이스와 상위 클래스 뒤의 실제 클래스 | `IStock.Reserve` → `SqlStock.Reserve`. `AddSingleton<IStock, SqlStock>()`처럼 등록한 곳이 있으면 어느 클래스인지도 알려 줍니다 |
+| 이벤트와 메시지 | `Changed += OnChanged`, `Subscribe<OrderPlaced>(Take)`와 `Publish(new OrderPlaced(id))` |
+| 이름으로 찾아서 부르는 메서드(리플렉션) | `GetMethod("OnStart")`, `GetMethod(nameof(X.Run))`, `InvokeMember(...)`, `CreateDelegate(...)`, `GetMethod("On" + name)`(앞뒤가 맞는 메서드 모두) |
+| 특성으로 찾는 메서드 | `GetCustomAttribute<CommandAttribute>()`와 `[Command("LOAD")]`가 붙은 메서드 |
+| 스레드, 타이머, 대리자 | `new Thread(Loop)`, `new Timer(Tick, ...)`, `Task.Run(() => Work())` |
+| 화면 | XAML의 `Click="OnSave"`와 코드 비하인드의 `OnSave` |
+| 상태 변경과 설정값 | `Status = OrderStatus.Paid`, `config["Mail:Host"]`의 값이 있는 곳(비밀번호나 키의 값은 보여 주지 않습니다) |
+
+- 가까운 코드부터 컨텍스트의 1/5까지(최대 10,000토큰) 코드를 그대로 붙입니다. 90줄이 넘는 메서드는 분기와 호출만 추려서 보여 줍니다.
+- 그래도 자리가 없는 코드는 나눠 읽습니다. 부분마다 모델에게 짧게 물어 메모를 받고, 그 메모를 요청에 붙입니다. 최대 `agent.codeFlowParts`번(기본 4, 0이면 끔)이고, 그만큼 답이 늦어집니다.
+- 요청에 코드 이름이 없으면("주문 처리 흐름을 분석해 줘") 클래스 목록에서 관련된 것을 모델이 먼저 고르게 합니다.
+- 답이 읽지 않은 클래스의 동작을 이야기하면, 그 파일의 위치를 알려 주고 한 번 다시 답하게 합니다.
+- 컴파일하지 않고 코드 모양만 봅니다. 실행할 때 정해지는 이름(설정 파일이나 DB에서 읽은 메서드 이름)은 찾지 못합니다. 형식을 알 수 없어 이름만으로 이은 호출에는 `by its name only`라고 적습니다. 정확한 참조가 필요하면 `find_references`를 쓰세요.
+- 큰 저장소의 첫 질문에서는 파일을 읽느라 몇 초 걸립니다(C# 파일 3,200개에서 약 7초). 30초를 넘거나 C# 파일이 5,000개를 넘으면 건너뜁니다.
+- 끄려면 `"agent": { "codeFlow": false }`로 둡니다.
+
 ## 참조 찾기 (find_references)
 에이전트는 멤버 이름을 바꾸거나 시그니처를 고치기 전에 `find_references`로 쓰는 곳을 모두 찾습니다. grep과 달리 컴파일러가 이름을 해석하므로 다음을 구분합니다.
 - 오버로드: 선언한 줄로 찾으면 그 오버로드의 호출만, 형식 이름과 함께 찾으면 그 형식의 오버로드 전체
@@ -1039,6 +1065,8 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `goal.attempts`, `goal.attemptsPassed` | 목표를 사본에서 푼 횟수, 그중 통과한 횟수(`agent.goal.attempts`). 다른 카운터는 모든 시도의 합 |
 | `goal.reproduced` | 버그 목표에서 고치기 전에 실패하는 테스트가 나와 그 테스트를 조건에 더함(`agent.goal.reproduceFirst`) |
 | `request.map` | 요청과 가까운 파일 목록을 앞에 붙임(`agent.requestMapChars`) |
+| `request.flow`, `request.flowParts` | 설명·분석 요청에 연결된 코드를 따라가서 붙임, 자리가 없어 나눠 읽은 부분의 수(`agent.codeFlow`, `agent.codeFlowParts`) |
+| `answer.unread` | 읽지 않은 클래스의 동작을 이야기한 답을 모델에게 돌려보냄(`agent.codeFlow`) |
 | `read.again` | 그 사이 바뀐 것이 없는데 같은 부분을 세 번 넘게 읽음. 아직 안 읽은 관련 파일을 알려 줌 |
 | `search.again` | 그 사이 바뀐 것이 없는데 같은 검색을 세 번 넘게 부름. 다시 하지 않고, 확인하지 않은 수정이 있으면 테스트를 하게 함 |
 | `calls.changeForced` | 알려 준 뒤에도 같은 곳만 돌아가며 읽어 수정 도구만 남겼는데 다른 도구를 부름. 거절하고 수정을 하게 함 |

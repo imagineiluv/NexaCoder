@@ -14,8 +14,8 @@ using NexaCoder.Tools.CSharp;
 namespace NexaCoder.Cli
 {
     /// <summary>
-    /// "nexacoder projects" and "nexacoder refs": show how NexaCoder compiles the repository for find_references, and
-    /// run it directly. No LLM is needed; use them to see why a reference is missing on a new machine.
+    /// "nexacoder projects", "nexacoder refs" and "nexacoder flow": show how NexaCoder compiles the repository for find_references, run
+    /// it directly, and show how code is connected. No LLM is needed; use them to see why something is missing on a new machine.
     /// </summary>
     internal static class CodeCommands
     {
@@ -101,15 +101,7 @@ namespace NexaCoder.Cli
             }
 
             using var cts = CancelOnCtrlC();
-            var context = new ToolContext
-            {
-                Root = root,
-                Config = config,
-                Permissions = new PermissionEngine(config.Permissions, ui, config.AutoApprove, config.DefaultPermissions),
-                Tracker = new FileTracker(),
-                Backups = new BackupStore(System.IO.Path.Combine(System.IO.Path.GetTempPath(), "nexacoder-refs")),
-                Walker = new FileWalker(root),
-            };
+            var context = ContextFor(root, config, ui);
             var watch = Stopwatch.StartNew();
             try
             {
@@ -124,6 +116,47 @@ namespace NexaCoder.Cli
                 return 1;
             }
         }
+
+        /// <summary>"nexacoder flow": what goes with a request to explain this code. The model is not asked, so nothing is read in parts.</summary>
+        public static async Task<int> FlowAsync(CliOptions options)
+        {
+            var root = CliHost.ResolveRoot(options);
+            var config = CliHost.LoadConfig(options, root);
+            var ui = new ConsoleUi(showReasoning: false);
+            var request = string.Join(" ", options.Arguments).Trim();
+            if (request.Length == 0)
+            {
+                ui.WriteLine("Usage: nexacoder flow <Type.Method>   or   nexacoder flow \"<question about the code>\"", ConsoleColor.Yellow);
+                return 2;
+            }
+
+            using var cts = CancelOnCtrlC();
+            var watch = Stopwatch.StartNew();
+            try
+            {
+                var flow = new CodeFlow(ContextFor(root, config, ui), new SymbolIndex()) { TimeLimit = TimeSpan.FromMinutes(5) };
+                var found = await flow.FollowAsync("explain " + request, text => ui.WriteLine(text, ConsoleColor.DarkGray), cts.Token);
+                bool any = found is { HasCode: true };
+                ui.WriteLine(any ? found!.Note : "No code of this repository is named in it.", any ? null : ConsoleColor.Yellow);
+                ui.WriteLine($"({watch.Elapsed.TotalSeconds:0.0} s{(any ? $", about {NexaCoder.Core.Agent.TokenEstimator.Estimate(found!.Note):N0} tokens" : "")})", ConsoleColor.DarkGray);
+                return any ? 0 : 1;
+            }
+            catch (OperationCanceledException)
+            {
+                ui.WriteLine("Cancelled.", ConsoleColor.Yellow);
+                return 1;
+            }
+        }
+
+        static ToolContext ContextFor(string root, NexaCoder.Core.Config.NexaConfig config, ConsoleUi ui) => new()
+        {
+            Root = root,
+            Config = config,
+            Permissions = new PermissionEngine(config.Permissions, ui, config.AutoApprove, config.DefaultPermissions),
+            Tracker = new FileTracker(),
+            Backups = new BackupStore(System.IO.Path.Combine(System.IO.Path.GetTempPath(), "nexacoder-refs")),
+            Walker = new FileWalker(root),
+        };
 
         static CancellationTokenSource CancelOnCtrlC()
         {

@@ -76,6 +76,7 @@
     <Compile Include="BoundariesTests.cs" />
     <Compile Include="MovedTypesTests.cs" />
     <Compile Include="CodeInReachTests.cs" />
+    <Compile Include="CodeFlowTests.cs" />
     <Compile Include="FailingLineTests.cs" />
     <Compile Include="BuildTests.cs" />
     <Compile Include="CodeHighlightTests.cs" />

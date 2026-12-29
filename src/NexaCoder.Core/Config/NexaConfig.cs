@@ -545,6 +545,19 @@ namespace NexaCoder.Core.Config
         public bool CheckMissing { get; set; } = true;
 
         /// <summary>
+        /// For a request to explain or analyze C# code: NexaCoder follows the code it names (calls, interfaces, events, methods found by
+        /// reflection, callers, settings) and gives the model this with the code itself, in up to a fifth of the context window; and an
+        /// answer about classes the model has not read goes back to it once.
+        /// </summary>
+        public bool CodeFlow { get; set; } = true;
+
+        /// <summary>
+        /// Code that <see cref="CodeFlow"/> found and that does not fit into the context at once is read in up to so many parts first,
+        /// each with a short question to the model, and the notes go with the request. 0: not read.
+        /// </summary>
+        public int CodeFlowParts { get; set; } = 4;
+
+        /// <summary>
         /// Before a request, list the C# files closest to what it names, ranked by what uses what, in at most this many characters
         /// (0: off). Not set: 1500 with the small profile, else off. Needs <see cref="LocateNames"/>.
         /// </summary>

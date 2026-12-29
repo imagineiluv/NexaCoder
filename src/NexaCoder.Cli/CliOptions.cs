@@ -8,7 +8,7 @@ namespace NexaCoder.Cli
     {
         static readonly HashSet<string> Commands = new(StringComparer.OrdinalIgnoreCase)
         {
-            "chat", "run", "ping", "toolcheck", "imagecheck", "eval", "check", "sessions", "projects", "refs", "mcp", "export-trajectories", "init", "help", "version",
+            "chat", "run", "ping", "toolcheck", "imagecheck", "eval", "check", "sessions", "projects", "refs", "flow", "mcp", "export-trajectories", "init", "help", "version",
         };
 
         public string Command { get; private set; } = "chat";
@@ -138,6 +138,7 @@ Usage:
   nexacoder sessions                    list the saved sessions of this repository
   nexacoder projects                    show how the C# projects compile in memory (for find_references)
   nexacoder refs <name>|<file>:<line>   find the references of a C# symbol, as the find_references tool does
+  nexacoder flow <Type.Method>          show what the code calls, what calls it, and its events, handlers and reflection
   nexacoder mcp                         start the configured MCP servers and list their tools
   nexacoder export-trajectories [dirs]  write finished requests of the saved sessions and of passed eval runs as training data (JSONL)
   nexacoder init                        write a nexacoder.json template in the repository
