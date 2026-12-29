@@ -63,6 +63,8 @@ namespace NexaCoder.Tools.CSharp
             if (names.Count == 0) return null;
             var sources = _context.Walker.EnumerateFiles(_context.Root).Take(50_000)
                 .Where(f => SyntaxChecker.IsCSharp(f) && !ProjectScanner.IsGenerated(f) && !RequestMap.IsAside(_context.Display(f)) && _context.Permissions.Evaluate("read", _context.Display(f)) == PermissionEffect.Allow).ToList();
+            var compiled = CompiledFiles.Of(_context);
+            sources.RemoveAll(compiled.IsLeftOut);
             _index.Refresh(sources, _context.Limits.MaxFileBytes, cancellationToken);
 
             // Only what has code of its own to be wrong about: a class with a method. An interface, a record of data or an enum is told by its name.
@@ -72,7 +74,7 @@ namespace NexaCoder.Tools.CSharp
                 cancellationToken.ThrowIfCancellationRequested();
                 var places = group.ToList();
                 var (times, members) = names[group.Key];
-                if (places.Count > 2 || places.Any(p => _context.Tracker.HasRead(p.File))) continue;
+                if ((places.Count > 2 && !places.All(p => p.Entry.Signature.Contains("partial "))) || places.Any(p => _context.Tracker.HasRead(p.File))) continue;
 
                 // Of a class that was shown in part, the methods the answer names have to be in this part; one of a few lines is told by its call.
                 var named = places.SelectMany(p => _index.Entries(p.File).Where(e => e.Kind == "method" && members.Contains(e.Name) && e.Line >= p.Entry.Line && e.EndLine <= p.Entry.EndLine && e.EndLine - e.Line > 2).Select(e => (p.File, e.Line))).ToList();

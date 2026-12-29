@@ -354,7 +354,7 @@ class Panel
             var note = await NoteAsync(repo.Context(), "Screen.Open 분석해 줘");
             Assert.Contains("20 methods connected to Changed: Screen.OnBit0 (Screen.cs:29), Screen.OnBit1 (Screen.cs:30)", note);
             Assert.Contains("Screen.OnBit11 (Screen.cs:40) and 8 more\n", note);
-            Assert.Contains("calls Screen.Refresh (Screen.cs:28)", note);
+            Assert.Contains("also uses Screen.Refresh (Screen.cs:28), as much other code does", note);
         }
 
         [Fact]

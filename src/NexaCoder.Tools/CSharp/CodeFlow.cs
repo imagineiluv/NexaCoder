@@ -87,6 +87,7 @@ namespace NexaCoder.Tools.CSharp
             var (list, code, settings, parts) = written.Value;
             var text = new StringBuilder(Header).Append(":\n").Append(list);
             foreach (var line in settings) text.Append('\n').Append(line);
+            if (work.Note is not null) text.Append('\n').Append(work.Note);
             if (code.Length > 0) text.Append("\n\nThe code of these places, as it is in the files now:\n").Append(code);
             var key = text.ToString();
             if (key == _last) return null; // it is in the conversation already
@@ -137,6 +138,9 @@ namespace NexaCoder.Tools.CSharp
             public CallGraph Graph { get; set; }
             public List<CallGraph.Member> Starts { get; set; } = new();
 
+            /// <summary>What has to be known about the files: those that are no part of the program.</summary>
+            public string? Note { get; set; }
+
             /// <summary>The types that are asked about as a whole.</summary>
             public List<string> Types { get; set; } = new();
         }
@@ -146,17 +150,37 @@ namespace NexaCoder.Tools.CSharp
             var all = _context.Walker.EnumerateFiles(_context.Root).Take(50_000).ToList();
             var sources = all.Where(f => SyntaxChecker.IsCSharp(f) && !ProjectScanner.IsGenerated(f) && MayRead(f)).ToList();
             if (sources.Count is 0 or > MaxSources) return null;
-            _index.Refresh(sources, _context.Limits.MaxFileBytes, cancellationToken);
-            var work = new Work(all, sources, new CallGraph(_index, sources.Where(f => !RequestMap.IsAside(_context.Display(f))).ToList(), cancellationToken));
-            FindStarts(request, work);
-            if (work.Starts.Count > 0 || !sources.Any(f => RequestMap.IsAside(_context.Display(f)))) return work;
 
-            // A request about a test gets the tests too.
-            var graph = work.Graph;
-            work.Graph = new CallGraph(_index, sources, cancellationToken);
-            FindStarts(request, work);
-            if (work.Starts.Count == 0) work.Graph = graph;
+            // An old copy of a class that no project compiles any more would be followed instead of the one that runs.
+            var compiled = CompiledFiles.Of(_context.Root, all);
+            var leftOut = sources.Where(compiled.IsLeftOut).ToList();
+            var built = leftOut.Count == 0 ? sources : sources.Except(leftOut, PathUtil.Comparer).ToList();
+            var work = Among(built.Where(f => !RequestMap.IsAside(_context.Display(f))).ToList(), built);
+            if (leftOut.Count > 0) work.Note = $"(Not followed, as no project compiles them, so they are no part of the program: {compiled.Describe(leftOut, _context.Display)})";
+            if (work.Starts.Count > 0) return work;
+
+            // A request about a test gets the tests too, and one about a file that is not compiled gets that.
+            if (built.Any(f => RequestMap.IsAside(_context.Display(f))) && Among(built, built) is { Starts: { Count: > 0 } } tests)
+            {
+                tests.Note = work.Note;
+                return tests;
+            }
+
+            if (leftOut.Count > 0 && Among(sources, sources) is { Starts: { Count: > 0 } } old)
+            {
+                old.Note = $"(No project compiles these files, so changes there have no effect: {compiled.Describe(leftOut, _context.Display)})";
+                return old;
+            }
+
             return work;
+
+            Work Among(List<string> followed, List<string> known)
+            {
+                _index.Refresh(followed, _context.Limits.MaxFileBytes, cancellationToken);
+                var made = new Work(all, known, new CallGraph(_index, followed, cancellationToken));
+                FindStarts(request, made);
+                return made;
+            }
         }
 
         /// <summary>A request in words only ("주문 처리 흐름 분석해 줘"): the model says which classes of the list it means.</summary>
@@ -304,6 +328,7 @@ namespace NexaCoder.Tools.CSharp
             var graph = work.Graph;
             var starts = new List<CallGraph.Member>();
             var types = new List<string>();
+            var words = new List<string>();
             var (files, names) = RequestLocator.Extract(request);
             files.AddRange(Mention.Matches(request).Cast<Match>().Select(m => m.Groups["path"].Value).Where(SyntaxChecker.IsCSharp));
             foreach (var (name, sure) in names)
@@ -313,6 +338,7 @@ namespace NexaCoder.Tools.CSharp
                 if (parts.Length > 1 && graph.Find(parts[parts.Length - 2], last) is { } exact) starts.Add(exact);
                 else if (graph.Types(last).Count > 0) types.Add(last);
                 else if (parts.Length == 1 && sure && graph.Named(last).ToList() is { Count: > 0 and <= 2 } named) starts.AddRange(named);
+                else if (parts.Length == 1 && sure) words.Add(last);
             }
 
             // "What does Place of OrderService do", "OrderService의 Place 메서드": the two belong together.
@@ -331,8 +357,42 @@ namespace NexaCoder.Tools.CSharp
                 if (found.Count == 1) types.AddRange(_index.Entries(found[0]).Where(e => e.IsType && e.Kind is not ("enum" or "delegate" or "extension")).Select(e => e.Name).Take(3));
             }
 
-            work.Starts = starts;
+            var said = new HashSet<string>(Regex.Matches(request, "[A-Za-z][A-Za-z0-9]+").Cast<Match>().Select(m => m.Value), StringComparer.OrdinalIgnoreCase); // "PLC" tells PLC_READY from OPC_READY
+            foreach (var word in words.Where(w => !starts.Any(s => s.Name == w)).Take(3)) starts.AddRange(About(word, said, types, work));
+            work.Starts = starts.Distinct().Take(MaxStarts).ToList();
             SetTypes(types, work);
+        }
+
+        /// <summary>
+        /// The methods for a name that is none of a type or a method: a tag, a message, a command, a column. "ORDER_READY" is taken by a
+        /// method On_ORDER_READY, or is a constant or a text that some methods use.
+        /// </summary>
+        IEnumerable<CallGraph.Member> About(string word, HashSet<string> said, List<string> types, Work work)
+        {
+            const int Max = 3;
+            var graph = work.Graph;
+            var part = new Regex("(?:^|_)" + Regex.Escape(word) + "(?<end>$|_)", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            var named = graph.Methods.Select(m => (Member: m, Match: part.Match(m.Name))).Where(m => m.Match.Success).ToList();
+            if (named.Any(m => m.Match.Groups["end"].Length == 0)) named.RemoveAll(m => m.Match.Groups["end"].Length > 0); // the one for this name, not for longer ones
+
+            // Of a method and those that override it, the first one tells about all.
+            var first = named.GroupBy(m => m.Member.Name).Select(g => g.OrderByDescending(m => types.Contains(m.Member.Type)).ThenByDescending(m => graph.Derived(m.Member.Type).Count).First().Member)
+                .OrderByDescending(m => types.Contains(m.Type)).ThenByDescending(m => m.Name.Split('_').Count(p => p.Length > 1 && said.Contains(p))).ThenBy(m => m.Name.Length).ThenBy(m => m.File, StringComparer.OrdinalIgnoreCase).Take(Max).ToList();
+            if (first.Count > 0) return first;
+
+            var used = new List<CallGraph.Member>();
+            var whole = new Regex(@"(?<!\w)" + Regex.Escape(word) + @"(?!\w)", RegexOptions.CultureInvariant);
+            foreach (var file in graph.Sources)
+            {
+                if (used.Count > 20) break;
+                var lines = Lines(file);
+                for (int i = 0; i < lines.Length; i++)
+                {
+                    if (lines[i].IndexOf(word, StringComparison.Ordinal) >= 0 && whole.IsMatch(lines[i]) && graph.Around(file, i + 1) is { } around && around.Parts[0].Entry.Kind == "method") used.Add(around);
+                }
+            }
+
+            return used.GroupBy(m => m).OrderByDescending(g => types.Contains(g.Key.Type)).ThenByDescending(g => g.Count()).Select(g => g.Key).Take(Max);
         }
 
         static void SetTypes(IEnumerable<string> types, Work work)
@@ -342,8 +402,12 @@ namespace NexaCoder.Tools.CSharp
             int each = Math.Max(2, MaxStarts / Math.Max(1, work.Types.Count));
             foreach (var type in work.Types)
             {
-                work.Starts.AddRange(graph.MembersOf(type).Where(m => m.Name != ".ctor" && (m.Parts[0].Entry.Kind == "method" || graph.StepsOf(m).Count > 0))
-                    .OrderByDescending(Visible).ThenByDescending(m => Math.Min(3, graph.StepsOf(m).Count)).ThenBy(m => m.File, StringComparer.OrdinalIgnoreCase).ThenBy(m => m.Line).Take(each));
+                var members = graph.MembersOf(type).Where(m => m.Name != ".ctor" && (m.Parts[0].Entry.Kind == "method" || graph.StepsOf(m).Count > 0)).ToList();
+
+                // Of a class with a hundred methods, those that events, timers and other classes start are where things begin.
+                int Begins(CallGraph.Member m) => members.Count <= each ? 0 : graph.CallersOf(m, CancellationToken.None).Any(p => p.How is not null) ? 2 : graph.CallersOf(m, CancellationToken.None).Any(p => p.In?.Type != type) ? 1 : 0;
+                work.Starts.AddRange(members.OrderByDescending(m => Begins(m) == 2 && graph.StepsOf(m).Count > 0).ThenByDescending(Visible).ThenByDescending(Begins).ThenByDescending(m => Math.Min(3, graph.StepsOf(m).Count))
+                    .ThenBy(m => m.File, StringComparer.OrdinalIgnoreCase).ThenBy(m => m.Line).Take(each));
             }
 
             work.Starts = work.Starts.Distinct().Take(MaxStarts).ToList();

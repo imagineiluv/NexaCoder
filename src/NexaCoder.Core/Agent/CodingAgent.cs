@@ -510,7 +510,7 @@ namespace NexaCoder.Core.Agent
             int blockedRepeats = 0;
             int nudges = 0;
             int fixRounds = 0;
-            bool overflowRetried = false;
+            int overflows = 0; // in a row
             int answerRetries = 0;
             // A tool may have produced effects even when its result is an error. A blank
             // answer after any tool must be recovered without replaying a tool.
@@ -622,10 +622,20 @@ namespace NexaCoder.Core.Agent
                     step--;
                     continue;
                 }
-                catch (LlmException ex) when (ex.IsContextOverflow && !overflowRetried)
+                catch (LlmException ex) when (ex.IsContextOverflow && overflows < MaxOverflows)
                 {
-                    overflowRetried = true;
+                    overflows++;
                     observer.OnNotice("The server says the prompt is too long; pruning and retrying.");
+
+                    // The estimate was too low: ids and numbers take more tokens than words. With what the server counted, the next one fits.
+                    int estimated = Math.Max(1, fixedTokens + TokenEstimator.Estimate(Session.History));
+                    Session.EstimateScale = Compat.Clamp(ex.PromptTokens is { } sent ? Math.Max((double)sent / estimated, Session.EstimateScale) : Session.EstimateScale * 1.3, 0.5, 3.0);
+                    if (ex.ContextWindow is { } window && window >= 2048 && window < Config.Llm.ContextWindow)
+                    {
+                        observer.OnNotice($"The server has a context window of {window:N0} tokens, llm.contextWindow says {Config.Llm.ContextWindow:N0}: going on with {window:N0}.");
+                        Config.Llm.ContextWindow = window;
+                    }
+
                     int freed;
                     try
                     {
@@ -653,6 +663,7 @@ namespace NexaCoder.Core.Agent
                     return new AgentRunResult(ex.Message, step, AgentStopReason.Error) { Refused = ex.IsRefusal };
                 }
 
+                overflows = 0;
                 var reply = ChatMessage.Assistant(response.Content, response.ToolCalls, response.Reasoning, response.ToolCallsFromText, response.RawContent);
                 if (response.FromReasoning) Stats.Count(AgentStats.AnswerFromReasoning);
                 if (response.ToolCalls.Count == 0)
@@ -1257,6 +1268,7 @@ namespace NexaCoder.Core.Agent
 
         /// <summary>How many times one request asks again for an answer that came back empty or cut off.</summary>
         const int MaxAnswerRetries = 2;
+        const int MaxOverflows = 3;
 
         /// <summary>How many times one request asks the model to take the step it announced.</summary>
         const int MaxNudges = 2;

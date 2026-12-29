@@ -23,6 +23,11 @@ namespace NexaCoder.Core.Agent
     {
         public const string PrunedMarker = "[old tool output removed to save context; run the tool again if you need it]";
 
+        /// <summary>Before a new result of which only the beginning fits; the file of a read then does not count as shown.</summary>
+        public const string CutMarker = "[only the beginning: all of it does not fit into the context] ";
+        const string CutNote = "\n[cut here; ask for the part you need: read with offset and limit, or a narrower search]";
+        const int MinCutChars = 1200;
+
         /// <summary>Outdated reads go once the history passes this share of the budget (or agent.pruneThreshold, if lower).</summary>
         const double OutdatedThreshold = 0.5;
 
@@ -119,6 +124,19 @@ namespace NexaCoder.Core.Agent
                 if (used <= target || m.Role != Roles.Assistant || m.Content is null || m.Content.Length <= 1200) continue;
                 m.Content = m.Content.Substring(0, 600) + "\n...[truncated to save context]";
                 m.Reasoning = null;
+                used = Resize(history, sizes, i, used, scale);
+            }
+
+            // 3. The newest results alone do not fit: the beginning of the longest ones stays.
+            int most = force ? target : budget;
+            foreach (int i in Enumerable.Range(protectFrom, history.Count - protectFrom).Where(i => history[i].Role == Roles.Tool && !history[i].Pruned).OrderByDescending(i => sizes[i]).ToList())
+            {
+                var content = history[i].Content;
+                if (used <= most || content is null || content.Length < MinCutChars) break;
+                int chars = Math.Max(MinCutChars / 2, (int)(content.Length * (double)Math.Max(0, sizes[i] - (used - most)) / sizes[i]) - CutMarker.Length - CutNote.Length);
+                if (chars >= content.Length) continue;
+                int line = content.LastIndexOf('\n', chars);
+                history[i].Content = (content.StartsWith(CutMarker, StringComparison.Ordinal) ? "" : CutMarker) + content.Substring(0, line > chars / 2 ? line : chars) + CutNote;
                 used = Resize(history, sizes, i, used, scale);
             }
 

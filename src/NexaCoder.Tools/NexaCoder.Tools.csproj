@@ -57,6 +57,7 @@
     <Compile Include="CSharp\CodeCalls.cs" />
     <Compile Include="CSharp\CodeFlow.cs" />
     <Compile Include="CSharp\CodeSkeleton.cs" />
+    <Compile Include="CSharp\CompiledFiles.cs" />
     <Compile Include="CSharp\FlowTree.cs" />
     <Compile Include="CSharp\ConnectedCode.cs" />
     <Compile Include="CSharp\UnreadCode.cs" />

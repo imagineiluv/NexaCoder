@@ -668,6 +668,7 @@ vLLM에서 gpt-oss를 쓸 때 나는 오류는 [문제 해결](#문제-해결)�
    - 진행 중인 요청은 요약과 별도로 원문 그대로 남깁니다.
    - 최근 단계는 요약하지 않고 그대로 둡니다.
 3. 요약에 실패하거나 `agent.compaction`이 `"drop"`이면 오래된 턴을 지웁니다.
+4. 서버가 프롬프트가 길다고 거절하면, 오류에 적힌 토큰 수로 어림값을 바로잡고 줄여서 최대 세 번 다시 보냅니다. 방금 읽은 결과만으로도 넘치면 앞부분만 남기고, 필요한 부분을 나눠 읽으라고 모델에게 알려 줍니다.
 
 `/compact`로 언제든 직접 요약할 수 있습니다. 긴 작업을 끝내고 다음 작업으로 넘어가기 전에 쓰면 좋습니다.
 
@@ -845,13 +846,17 @@ vLLM에서 gpt-oss를 쓸 때 나는 오류는 [문제 해결](#문제-해결)�
 |---|---|
 | 호출과 호출한 곳 | `_stock.Reserve(id)`, `Selector.For(kind).Charge()`, `foreach (var g in _gateways) g.Charge()` |
 | 인터페이스와 상위 클래스 뒤의 실제 클래스 | `IStock.Reserve` → `SqlStock.Reserve`. `AddSingleton<IStock, SqlStock>()`처럼 등록한 곳이 있으면 어느 클래스인지도 알려 줍니다 |
-| 이벤트와 메시지 | `Changed += OnChanged`, `Subscribe<OrderPlaced>(Take)`와 `Publish(new OrderPlaced(id))` |
+| 이벤트와 메시지 | `Changed += OnChanged`, `Changed += (s, e) => { Take(e); }`, `Subscribe<OrderPlaced>(Take)`와 `Publish(new OrderPlaced(id))` |
 | 이름으로 찾아서 부르는 메서드(리플렉션) | `GetMethod("OnStart")`, `GetMethod(nameof(X.Run))`, `InvokeMember(...)`, `CreateDelegate(...)`, `GetMethod("On" + name)`(앞뒤가 맞는 메서드 모두) |
+| 조각으로 만든 이름으로 부르는 메서드 | `Run("NET", Tags.DOOR_OPEN)`이 안에서 `GetMethod(kind + "_" + name)`을 하면 `NET_DOOR_OPEN` |
 | 특성으로 찾는 메서드 | `GetCustomAttribute<CommandAttribute>()`와 `[Command("LOAD")]`가 붙은 메서드 |
 | 스레드, 타이머, 대리자 | `new Thread(Loop)`, `new Timer(Tick, ...)`, `Task.Run(() => Work())` |
 | 화면 | XAML의 `Click="OnSave"`와 코드 비하인드의 `OnSave` |
 | 상태 변경과 설정값 | `Status = OrderStatus.Paid`, `config["Mail:Host"]`의 값이 있는 곳(비밀번호나 키의 값은 보여 주지 않습니다) |
 
+- 어디서 시작된 호출인지도 거꾸로 따라가서 한 줄로 적습니다(`which is reached from ...`). 이벤트를 거치면 그 이벤트를 일으키는 코드까지 이어집니다.
+- 요청에 메서드 이름이 없고 태그나 메시지 이름(`DOOR_OPEN`)만 있어도 그 이름을 처리하는 메서드에서 출발합니다.
+- 어느 프로젝트도 컴파일하지 않는 파일(옛 복사본, 백업 폴더)은 따라가지 않고, 뺀 폴더를 알려 줍니다. `find_symbol`, `grep`, `read`의 결과에도 `not compiled: in no project`라고 표시합니다.
 - 가까운 코드부터 컨텍스트의 1/5까지(최대 10,000토큰) 코드를 그대로 붙입니다. 90줄이 넘는 메서드는 분기와 호출만 추려서 보여 줍니다.
 - 그래도 자리가 없는 코드는 나눠 읽습니다. 부분마다 모델에게 짧게 물어 메모를 받고, 그 메모를 요청에 붙입니다. 최대 `agent.codeFlowParts`번(기본 4, 0이면 끔)이고, 그만큼 답이 늦어집니다.
 - 요청에 코드 이름이 없으면("주문 처리 흐름을 분석해 줘") 클래스 목록에서 관련된 것을 모델이 먼저 고르게 합니다.
@@ -870,7 +875,9 @@ vLLM에서 gpt-oss를 쓸 때 나는 오류는 [문제 해결](#문제-해결)�
 
 **동작 방식**: MSBuild를 실행하지 않고 NexaCoder가 `.csproj`를 직접 읽어 메모리에서 컴파일합니다.
 - SDK 형식과 예전 형식 프로젝트를 모두 읽습니다. `Directory.Build.props`, 조건(`Condition`), `Compile Include/Remove`, `ProjectReference`, `DefineConstants`, `LangVersion`, `ImplicitUsings`를 반영합니다.
-- 패키지 참조는 복원 결과(`obj/project.assets.json`)에서, 예전 형식의 DLL 참조는 `HintPath`에서 찾습니다.
+- 패키지 참조는 복원 결과(`obj/project.assets.json`)에서, 예전 형식의 DLL 참조는 `HintPath`에서 찾습니다. `HintPath`의 DLL이 같은 저장소의 프로젝트가 만드는 것이면 프로젝트 참조로 봅니다. 그래서 빌드하지 않은 저장소에서도 프로젝트 사이의 호출이 나옵니다.
+- 공유 프로젝트(`.projitems`)의 파일은 가져다 쓰는 프로젝트의 파일로 읽습니다.
+- 실행할 때 만들어지는 이름으로 부르는 곳(`GetMethod(kind + "_" + name)`)은 컴파일러의 참조에 없습니다. 이런 곳은 결과 끝에 `Called by a name that is put together when the program runs`로 따로 보여 줍니다.
 - .NET Framework 참조 어셈블리는 `Reference Assemblies` 폴더, `Microsoft.NETFramework.ReferenceAssemblies` 패키지, Windows의 .NET Framework 폴더 순으로 찾습니다. .NET Core와 .NET 5 이상은 dotnet 설치 폴더의 `packs`에서 찾습니다.
 - 파일이 바뀌면 바뀐 파일만 다시 파싱합니다. 첫 실행은 프로젝트 크기에 따라 몇 초 걸립니다.
 

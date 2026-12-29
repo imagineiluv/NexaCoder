@@ -462,25 +462,8 @@ namespace NexaCoder.Tests
 
             public LocalServer(params string[] answers)
             {
-                // Another program or test may take the free port before the listener does: then the next one.
-                for (int attempt = 0; ; attempt++)
-                {
-                    var probe = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
-                    probe.Start();
-                    int port = ((System.Net.IPEndPoint)probe.LocalEndpoint).Port;
-                    probe.Stop();
-                    Url = $"http://localhost:{port}/v1";
-                    _listener = new System.Net.HttpListener();
-                    _listener.Prefixes.Add($"http://localhost:{port}/");
-                    try
-                    {
-                        _listener.Start();
-                        break;
-                    }
-                    catch (System.Net.HttpListenerException) when (attempt < 20)
-                    {
-                    }
-                }
+                _listener = LocalPort.Listen(out var url);
+                Url = url + "v1";
 
                 _ = Task.Run(async () =>
                 {

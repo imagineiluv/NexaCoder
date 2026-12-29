@@ -126,6 +126,31 @@ namespace NexaCoder.Tests
         }
     }
 
+    internal static class LocalPort
+    {
+        /// <summary>A server on a free local port. Another program or test may take the port before the listener does: then the next one.</summary>
+        public static System.Net.HttpListener Listen(out string url)
+        {
+            for (int attempt = 0; ; attempt++)
+            {
+                var probe = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+                probe.Start();
+                url = $"http://localhost:{((System.Net.IPEndPoint)probe.LocalEndpoint).Port}/";
+                probe.Stop();
+                var listener = new System.Net.HttpListener();
+                listener.Prefixes.Add(url);
+                try
+                {
+                    listener.Start();
+                    return listener;
+                }
+                catch (System.Net.HttpListenerException) when (attempt < 20)
+                {
+                }
+            }
+        }
+    }
+
     /// <summary>Serves a fixed HTTP response (SSE or JSON) and captures the request body.</summary>
     internal sealed class FakeHttpHandler : HttpMessageHandler
     {

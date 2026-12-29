@@ -207,6 +207,24 @@ namespace NexaCoder.Core.Llm
         public bool IsRefusal => StatusCode is 401 or 402 or 403;
 
         public bool IsContextOverflow => StatusCode is 400 or 413 && OverflowPattern.IsMatch(Message);
+
+        // "Prompt is too long: 8800 tokens > 8192 maximum context length" (oMLX), "you requested 9216 tokens (8192 in the messages, ...", "your request has 9000 input
+        // tokens" (vLLM), "8192 tokens from the input messages" (SGLang), "request (8800 tokens) exceeds the available context size (8192 tokens)" (llama.cpp).
+        static readonly Regex SentTokens = new(
+            @"too long:\s*(?<n>[\d,]+)\s*tokens|(?<n>[\d,]+)\s*(?:tokens\s*)?(?:in the messages|input tokens|prompt tokens|(?:tokens )?from the input)|resulted in\s*(?<n>[\d,]+)\s*tokens|""n_prompt_tokens""\s*:\s*(?<n>\d+)|(?:request|input|prompt)\s*\((?<n>[\d,]+)\s*tokens\)",
+            RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+
+        static readonly Regex ServerWindow = new(
+            @"(?:maximum context length|context length|context size|context window)\s*(?:is|of|:)?\s*\(?(?<n>[\d,]+)|>\s*(?<n>[\d,]+)\s*maximum context|""n_ctx""\s*:\s*(?<n>\d+)",
+            RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+
+        /// <summary>How many tokens the prompt had that was too long, as the server counted them; null when it does not say.</summary>
+        public int? PromptTokens => NumberIn(SentTokens);
+
+        /// <summary>The context window of the server; null when it does not say.</summary>
+        public int? ContextWindow => NumberIn(ServerWindow);
+
+        int? NumberIn(Regex pattern) => IsContextOverflow && pattern.Match(Message) is { Success: true } m && int.TryParse(m.Groups["n"].Value.Replace(",", ""), out var n) && n > 0 ? n : null;
     }
 
     public static class ToolCallIds

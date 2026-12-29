@@ -19,6 +19,8 @@ namespace NexaCoder.Tools.CSharp
         const int MaxBehind = 4; // classes behind an interface that are followed; the others are named on one line
         const int MaxTogether = 5; // methods connected to one event; with more they are named on one line, and not followed
         const int MaxNamed = 12;
+        const int MaxHelpers = 6;
+        const int MaxUp = 7; // callers of callers
         const int MaxCalls = 3;  // so many calls away from the request, or from an event that leads on from it
         const int MaxDepth = 16;
 
@@ -34,6 +36,7 @@ namespace NexaCoder.Tools.CSharp
         readonly CancellationToken _cancellationToken;
         readonly HashSet<CallGraph.Member> _seen;
         readonly List<Node> _roots = new();
+        readonly HashSet<CallGraph.Member> _told = new(); // callers whose own way back is in the list
         readonly List<(CallGraph.Member Member, double Cost)> _order = new();
 
         /// <param name="inXaml">Which elements of a view name the method, null when none do.</param>
@@ -120,10 +123,13 @@ namespace NexaCoder.Tools.CSharp
             var steps = _graph.StepsOf(node.Member!);
 
             // A screen connects dozens of methods to one event of its signals: following each would leave no room for anything else.
-            var together = steps.Where(s => s.Hands).GroupBy(s => s.How!).ToDictionary(g => g.Key, g => g.SelectMany(s => s.To).Distinct().ToList());
+            var together = steps.Where(s => s.Hands || s.ByCallers).GroupBy(s => s.How!).ToDictionary(g => g.Key, g => g.SelectMany(s => s.To).Distinct().ToList());
+            var helpers = new List<CallGraph.Member>();
             foreach (var step in steps)
             {
-                if (step.Hands && together[step.How!] is { Count: > MaxTogether } many)
+                // Which of them is called is told where the name is given.
+                if (step.ByCallers && node.Cost > 0 && together[step.How!].Count > 1) continue;
+                if ((step.Hands || step.ByCallers) && together[step.How!] is { Count: > MaxTogether } many)
                 {
                     if (!told.Add(step.How!)) continue;
                     Flush();
@@ -135,6 +141,7 @@ namespace NexaCoder.Tools.CSharp
                 var targets = step.To.Where(t => told.Add((step.Event ?? "") + "/" + t)).ToList();
                 foreach (var target in targets)
                 {
+                    if (step.Event is null && step.How is null && _graph.IsSingleton(target)) continue; // "Shop.GetInstance()" only says where Shop comes from
                     bool usual = _graph.IsUsual(target, _cancellationToken), first = !_seen.Contains(target);
                     if (step.Event is { } name)
                     {
@@ -148,6 +155,12 @@ namespace NexaCoder.Tools.CSharp
 
                     // What every class uses is told once, next to the request, and not followed.
                     if (usual && step.How is null && node.Cost > 0) continue;
+                    if (usual && step.How is null)
+                    {
+                        helpers.Add(target);
+                        continue;
+                    }
+
                     bool leads = first && !usual && (step.How is not null || step.To.Count > 1 || _graph.StepsOf(target).Count > 0) && node.Calls < MaxCalls && targets.IndexOf(target) <= MaxBehind;
                     double cost = target.Type == node.Member!.Type ? OwnCost : CallCost;
                     if (first) _order.Add((target, node.Cost + cost + (usual ? 100 : 0)));
@@ -164,6 +177,7 @@ namespace NexaCoder.Tools.CSharp
             }
 
             Flush();
+            if (helpers.Count > 0) node.Children.Add(new Node($"also uses {string.Join(", ", helpers.Take(MaxHelpers).Select(h => helpers.Count > 3 ? h.ToString() : Named(h)))}{(helpers.Count > MaxHelpers ? $" and {helpers.Count - MaxHelpers} more" : "")}, as much other code does", plainCost, null));
 
             void Add(string text, double cost, CallGraph.Member? member, int calls) => node.Children.Add(new Node(text, node.Cost + cost, member) { Calls = calls, Depth = node.Depth + 1 });
 
@@ -184,7 +198,7 @@ namespace NexaCoder.Tools.CSharp
 
         IEnumerable<string> Callers(CallGraph.Member member, IReadOnlyList<CallGraph.Member> starts)
         {
-            var places = _graph.CallersOf(member, _cancellationToken).GroupBy(p => (p.File, p.In)).Select(g => g.First()).ToList();
+            var places = _graph.CallersOf(member, _cancellationToken).GroupBy(p => (p.File, p.In)).Select(g => g.OrderByDescending(p => p.How is not null).First()).ToList();
             foreach (var place in places.Take(2)) if (place.In is { } caller && !starts.Contains(caller)) _order.Add((caller, 1.5));
             if (places.Count > 0)
             {
@@ -192,7 +206,44 @@ namespace NexaCoder.Tools.CSharp
                     (places.Count > MaxCallers ? $" and {places.Count - MaxCallers} more" : "");
             }
 
+            if (Up(member, places) is { Count: > 0 } up) yield return "which is reached from " + string.Join(" <- ", up.Select(p => $"{p.In} ({At(p.File, p.Line)}{(p.How is null ? "" : ", " + p.How)})"));
             if (_inXaml(member) is { } view) yield return "called by " + view;
+        }
+
+        /// <summary>
+        /// How the program gets to the caller of a member, back to where it begins: an event, a thread, a screen. Where there are several
+        /// ways the first is told; none where so many lead there that one says nothing.
+        /// </summary>
+        List<CallGraph.Place> Up(CallGraph.Member member, List<CallGraph.Place> places)
+        {
+            var up = new List<CallGraph.Place>();
+            var seen = new HashSet<CallGraph.Member> { member };
+            var from = places.FirstOrDefault(p => p.In is not null)?.In;
+            if (places.Select(p => p.In).Distinct().Count() > MaxTogether || from is null || !_told.Add(from)) return up;
+            while (from is not null && seen.Add(from) && up.Count < MaxUp)
+            {
+                // An event that is raised because of another one: on to that one.
+                var next = up.Count > 0 && up[up.Count - 1] is { Event: not null } relay ? new List<CallGraph.Place> { relay }
+                    : _graph.CallersOf(from, _cancellationToken).Where(p => p.In is not null && !seen.Contains(p.In)).GroupBy(p => p.In).Select(g => g.OrderByDescending(p => p.How is not null).First()).ToList();
+                if (next.Count is 0 or > MaxTogether) break;
+                var place = next.OrderByDescending(p => p.Event is not null).ThenByDescending(p => p.In!.Type == from.Type).First();
+
+                // Who raises the event comes before the method, not who connected the two when the program began.
+                if (place.Event is { } connected && _graph.RaisersOf(connected).Where(r => !seen.Contains(r.In!)).GroupBy(r => r.In).Select(g => g.First()).ToList() is { Count: > 0 and <= MaxTogether } raisers)
+                {
+                    place = raisers[0] with { How = $"raises {connected.Name}, connected in {place.In} ({At(place.File, place.Line)})" };
+                }
+                else if (up.Count > 0 && up[up.Count - 1] == place)
+                {
+                    break; // nobody in this repository raises it
+                }
+
+                up.Add(place);
+                _order.Add((place.In!, 1.6 + up.Count * 0.2));
+                from = place.In;
+            }
+
+            return up;
         }
 
         string States(CallGraph.Member member)

@@ -8,6 +8,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
+using NexaCoder.Core.Agent;
 using NexaCoder.Core.Files;
 using NexaCoder.Core.Tools;
 using NexaCoder.Tools.CSharp;
@@ -18,8 +19,13 @@ namespace NexaCoder.Tools
     public sealed class FindReferencesTool : ITool
     {
         readonly SemanticWorkspace _workspace;
+        readonly SymbolIndex _index;
 
-        public FindReferencesTool(SemanticWorkspace workspace) => _workspace = workspace;
+        public FindReferencesTool(SemanticWorkspace workspace, SymbolIndex? index = null)
+        {
+            _workspace = workspace;
+            _index = index ?? new SymbolIndex();
+        }
 
         public string Name => "find_references";
 
@@ -77,7 +83,7 @@ namespace NexaCoder.Tools
             return isError ? ToolResult.Error(text) : ToolResult.Ok(text);
         }
 
-        static (string Text, bool IsError) Run(SemanticWorkspace.Snapshot snapshot, ToolContext context, string? name, string? file, int? line, int? column, int max)
+        (string Text, bool IsError) Run(SemanticWorkspace.Snapshot snapshot, ToolContext context, string? name, string? file, int? line, int? column, int max)
         {
             var (targets, problem, isError) = Resolve(snapshot, context, name, file, line, column);
             if (targets is null) return (problem, isError);
@@ -87,7 +93,30 @@ namespace NexaCoder.Tools
             int hidden = search.References.RemoveAll(h => !ToolHelpers.MayShow(context, h.File)) + search.Implementations.RemoveAll(h => !ToolHelpers.MayShow(context, h.File));
             search.Definitions.RemoveAll(h => !ToolHelpers.MayShow(context, h.File));
             var note = hidden == 0 ? "" : $"\n\n{hidden} more place{(hidden == 1 ? "" : "s")} in files that may not be read (permissions): say so when you count the uses.";
-            return (Format(search, context, max) + ByName(snapshot, targets, context) + note, false);
+            return (Format(search, context, max) + ByName(snapshot, targets, context) + ByPutTogetherName(targets, context, search.References.Count, snapshot.CancellationToken) + note, false);
+        }
+
+        /// <summary>
+        /// Calls with a name that is put together when the program runs: Run("PLC", Tags.LOAD), where Run does GetMethod(kind + "_" + name).
+        /// Neither the compiler nor a search for the name finds them, and a method that is used looks as if it could be deleted.
+        /// </summary>
+        string ByPutTogetherName(IReadOnlyList<ISymbol> targets, ToolContext context, int references, CancellationToken cancellationToken)
+        {
+            const int Max = 12, MaxSources = 5000;
+            if (targets.FirstOrDefault(t => t is IMethodSymbol { MethodKind: MethodKind.Ordinary }) is not { ContainingType: { Name: var type }, Name: var name }) return "";
+            if (references > 0 && _index.FileCount == 0) return ""; // reading all files is worth it only for a method that looks unused
+            var all = context.Walker.EnumerateFiles(context.Root).ToList();
+            var compiled = CompiledFiles.Of(context.Root, all);
+            var sources = all.Where(f => SyntaxChecker.IsCSharp(f) && !ProjectScanner.IsGenerated(f) && !compiled.IsLeftOut(f) && ToolHelpers.MayShow(context, f)).ToList();
+            if (sources.Count > MaxSources) return "";
+            _index.Refresh(sources, context.Limits.MaxFileBytes, cancellationToken);
+            var graph = new CallGraph(_index, sources, cancellationToken);
+            if (graph.Find(type, name) is not { } member) return "";
+            var places = graph.CallersOf(member, cancellationToken).Where(p => p.PutTogether).GroupBy(p => (p.File, p.Line)).Select(g => g.First()).ToList();
+            if (places.Count == 0) return "";
+            return $"\n\nCalled by a name that is put together when the program runs ({places.Count}): the compiler sees no use there, but the method is used.\n" +
+                string.Join("\n", places.Take(Max).Select(p => $"  {context.Display(p.File)}:{p.Line}  {Clip(TextFile.Read(p.File).Text.Split('\n')[p.Line - 1].Trim(), 140)}   ({p.How})")) +
+                (places.Count > Max ? $"\n  ... and {places.Count - Max} more" : "");
         }
 
         /// <summary>The user's rules keep every file that declares it from the agent.</summary>

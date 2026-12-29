@@ -33,6 +33,7 @@ namespace NexaCoder.Tools.CSharp
         static readonly Regex ByName = new(@"^(?:GetMethod|GetRuntimeMethod|GetDeclaredMethod|InvokeMember|CreateDelegate|GetMember)$|(?:Invoke|Call|Execute|Dispatch|Run)\w*(?:Method|Function|Action|Command|ByName|Async)?$|Method", RegexOptions.CultureInvariant);
         static readonly Regex Identifier = new(@"^[A-Za-z_]\w{2,}$", RegexOptions.CultureInvariant);
         static readonly HashSet<string> AttributeReads = new(StringComparer.Ordinal) { "GetCustomAttribute", "GetCustomAttributes", "IsDefined" };
+        static readonly HashSet<string> Reflection = new(StringComparer.Ordinal) { "GetMethod", "GetRuntimeMethod", "GetDeclaredMethod", "InvokeMember", "CreateDelegate", "GetMember" };
         static readonly Regex Registers = new(@"^(?:Try)?(?:Add|Register|Bind|Map|For|Use)", RegexOptions.CultureInvariant);
         static readonly Regex Resolves = new(@"^(?:Get|Resolve|Create)\w*$", RegexOptions.CultureInvariant); // GetRequiredService<IStock>()
 
@@ -52,11 +53,24 @@ namespace NexaCoder.Tools.CSharp
         readonly List<(string Attribute, int Line)> _scans = new();
         readonly List<Handler> _handlers = new();
         readonly List<(string Event, string Type, int Line)> _raises = new();
+        readonly List<(string Event, string From, string? Owner, int Line)> _relays = new();
         readonly List<(string Type, string With, int Line)> _sends = new();
         readonly List<(string Service, string Class, int Line)> _registered = new();
         readonly List<(string Name, string Type, string Value, int Line)> _states = new();
         readonly List<(string Type, string Base)> _bases = new();
         readonly List<(string Key, int Line)> _keys = new();
+        readonly List<(string Type, string Name, string Of)> _fields = new();
+        readonly List<(string Type, string Name, string Value)> _texts = new();
+        readonly List<Given> _given = new();
+
+        /// <summary>
+        /// Begins a type that this file alone does not say: "?Shop.Stock" is what the member Stock of Shop is, which another part of the
+        /// partial class or a base class declares; without one, the static class Stock.
+        /// </summary>
+        public const char Elsewhere = '?';
+
+        /// <summary>Begins the name of a method that is called on base.</summary>
+        public const string OfBase = "base.";
 
         /// <param name="Type">
         /// The type the call is made on, by its simple name; null when the file does not say it. "Selector.For" is the type of what For
@@ -75,7 +89,20 @@ namespace NexaCoder.Tools.CSharp
         /// <param name="Start">The name, or how it begins when it is put together ("On" + name).</param>
         /// <param name="End">How a name that is put together ends.</param>
         /// <param name="With">The method that is given the name: GetMethod, InvokeMember, a helper.</param>
-        public sealed record Lookup(string? Type, string Start, string End, bool Whole, string With, int Line);
+        public sealed record Lookup(string? Type, string Start, string End, bool Whole, string With, int Line)
+        {
+            /// <summary>
+            /// The parts of a name that is put together with parameters of the method around it, which its callers know:
+            /// kind + "_" + name is "#0", "_", "#1". Null when no parameter is in it.
+            /// </summary>
+            public IReadOnlyList<string>? Parts { get; init; }
+        }
+
+        /// <summary>
+        /// The arguments of a call that are a text or name one: "=LOAD" for "LOAD", "Tags.LOAD" for a constant, "?Shop.kind" for a field
+        /// of the type around it, null for anything else.
+        /// </summary>
+        public sealed record Given(string Name, IReadOnlyList<string?> Arguments, int Line);
 
         public IReadOnlyList<Call> Calls => _calls;
 
@@ -94,6 +121,9 @@ namespace NexaCoder.Tools.CSharp
         /// <summary>Where a type calls its own event or delegate: Changed?.Invoke(this, e), _done(result).</summary>
         public IReadOnlyList<(string Event, string Type, int Line)> Raises => _raises;
 
+        /// <summary>Events that are raised because another one was: _port.Changed += (s, e) => { Changed?.Invoke(s, e); }.</summary>
+        public IReadOnlyList<(string Event, string From, string? Owner, int Line)> Relays => _relays;
+
         /// <summary>Objects that are made only to hand them on, and what they are handed to: bus.Publish(new OrderPlaced(id)).</summary>
         public IReadOnlyList<(string Type, string With, int Line)> Sends => _sends;
 
@@ -105,6 +135,15 @@ namespace NexaCoder.Tools.CSharp
 
         /// <summary>The classes and interfaces the types of the file name after the colon.</summary>
         public IReadOnlyList<(string Type, string Base)> Bases => _bases;
+
+        /// <summary>The fields and properties of the types, with the type each has; "" for one that is none of the repository (string, int[]).</summary>
+        public IReadOnlyList<(string Type, string Name, string Of)> Fields => _fields;
+
+        /// <summary>Constants and fields that are given a text where they are declared: const string Load = "LOAD".</summary>
+        public IReadOnlyList<(string Type, string Name, string Value)> Texts => _texts;
+
+        /// <summary>Calls with a name in their arguments, for methods that look up what they are given.</summary>
+        public IReadOnlyList<Given> GivenNames => _given;
 
         /// <summary>Texts that look like the key of a setting.</summary>
         public IReadOnlyList<(string Key, int Line)> Keys => _keys;
@@ -119,7 +158,7 @@ namespace NexaCoder.Tools.CSharp
                 if (text.Length is > 3 and < 100 && Key.IsMatch(text)) found._keys.Add((text, Line(literal)));
             }
 
-            return found._calls.Count + found._handlers.Count + found._bases.Count + found._keys.Count + found._marked.Count == 0 ? None : found;
+            return found._calls.Count + found._handlers.Count + found._bases.Count + found._keys.Count + found._marked.Count + found._fields.Count == 0 ? None : found;
         }
 
         void AddType(BaseTypeDeclarationSyntax type)
@@ -134,12 +173,21 @@ namespace NexaCoder.Tools.CSharp
             foreach (var member in members)
             {
                 if (member is PropertyDeclarationSyntax property) Know(property.Identifier, property.Type);
-                else if (member is BaseFieldDeclarationSyntax field) foreach (var variable in field.Declaration.Variables) Know(variable.Identifier, field.Declaration.Type);
+                else if (member is BaseFieldDeclarationSyntax field)
+                {
+                    foreach (var variable in field.Declaration.Variables)
+                    {
+                        Know(variable.Identifier, field.Declaration.Type);
+                        if (variable.Initializer?.Value is LiteralExpressionSyntax text && text.IsKind(SyntaxKind.StringLiteralExpression) && Identifier.IsMatch(text.Token.ValueText))
+                            _texts.Add((name, variable.Identifier.ValueText, text.Token.ValueText));
+                    }
+                }
             }
 
             void Know(SyntaxToken identifier, TypeSyntax? of)
             {
                 if (of is null) return;
+                _fields.Add((name, identifier.ValueText, NameOf(of) ?? ""));
                 if (NameOf(of) is { } plain) known[identifier.ValueText] = plain;
                 if (ElementOf(of) is { } element) elements[identifier.ValueText] = element;
             }
@@ -235,6 +283,7 @@ namespace NexaCoder.Tools.CSharp
                             AddHandler(given.Right is ObjectCreationExpressionSyntax { ArgumentList: { Arguments: { Count: 1 } one } } ? one[0].Expression : given.Right,
                                 given.Left is MemberAccessExpressionSyntax m ? m.Name.Identifier.ValueText : given.Left.ToString(), given.Left is MemberAccessExpressionSyntax { Expression: var owner } ? owner is ThisExpressionSyntax ? _type : TypeOf(owner) : _type, null);
                             AddState(given.Left, given.Right);
+                            if (given.Right is AnonymousFunctionExpressionSyntax inline && given.IsKind(SyntaxKind.AddAssignmentExpression)) AddInline(inline, given.Left);
                             break;
                     }
                 }
@@ -317,9 +366,94 @@ namespace NexaCoder.Tools.CSharp
                 foreach (var value in call.ArgumentList.Arguments.Select(a => a.Expression))
                 {
                     if (NameIn(value) is not { } name) continue;
-                    _found._lookups.Add(new Lookup(name.Type ?? on, name.Start, name.End, name.Whole, with, Line(call)));
+                    _found._lookups.Add(new Lookup(name.Type ?? on, name.Start, name.End, name.Whole, with, Line(call)) { Parts = name.Whole ? null : ByCallers(value) });
                     return;
                 }
+
+                if (!Reflection.Contains(with)) return;
+                foreach (var value in call.ArgumentList.Arguments.Select(a => a.Expression))
+                {
+                    if (ByCallers(value) is not { } parts) continue;
+                    _found._lookups.Add(new Lookup(on, "", "", false, with, Line(call)) { Parts = parts });
+                    return;
+                }
+            }
+
+            /// <summary>The pieces of a name that a text parameter of the method around it is a part of; null for any other value.</summary>
+            List<string>? ByCallers(ExpressionSyntax value)
+            {
+                if (value is IdentifierNameSyntax { Identifier: { ValueText: var name } } && Parameters.IndexOf(name) is >= 0 and var at &&
+                    ((BaseMethodDeclarationSyntax)_member).ParameterList.Parameters[at].Type?.ToString().TrimEnd('?') is not ("string" or "String")) return null; // the object, not the name
+                return PartsOf(value) is { } parts && parts.Any(p => p[0] == '#') ? parts : null;
+            }
+
+            /// <summary>
+            /// The pieces a name is put together from: a text as it is, "#0" for the first parameter of the method around it, "?Shop.kind"
+            /// or "Tags.LOAD" for a field or constant, "*" for what nobody knows. Null when the value is no such name.
+            /// </summary>
+            List<string>? PartsOf(ExpressionSyntax value, int depth = 0)
+            {
+                switch (value)
+                {
+                    case LiteralExpressionSyntax text when text.IsKind(SyntaxKind.StringLiteralExpression):
+                        return text.Token.ValueText.Length == 0 ? new List<string>() : text.Token.ValueText.All(c => char.IsLetterOrDigit(c) || c == '_') ? new List<string> { "=" + text.Token.ValueText } : null;
+                    case ParenthesizedExpressionSyntax inside:
+                        return PartsOf(inside.Expression, depth);
+                    case BinaryExpressionSyntax add when add.IsKind(SyntaxKind.AddExpression):
+                        return PartsOf(add.Left, depth) is { } left && PartsOf(add.Right, depth) is { } right ? left.Concat(right).ToList() : null;
+                    case InterpolatedStringExpressionSyntax text:
+                        var pieces = new List<string>();
+                        foreach (var content in text.Contents)
+                        {
+                            var piece = content is InterpolationSyntax { Expression: var filled } ? PartsOf(filled, depth)
+                                : content is InterpolatedStringTextSyntax plain && plain.TextToken.ValueText.All(c => char.IsLetterOrDigit(c) || c == '_') ? new List<string> { "=" + plain.TextToken.ValueText } : null;
+                            if (piece is null) return null;
+                            pieces.AddRange(piece);
+                        }
+
+                        return pieces;
+                    case InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax { Name: { Identifier: { ValueText: "ToString" or "Trim" } } } of }:
+                        return PartsOf(of.Expression, depth);
+                    case IdentifierNameSyntax name:
+                        int at = Parameters.IndexOf(name.Identifier.ValueText);
+                        if (at >= 0) return new List<string> { "#" + at };
+                        if (depth < 3 && _values.TryGetValue(name.Identifier.ValueText, out var given)) return PartsOf(given, depth + 1);
+                        return new List<string> { TextOf(name) ?? "*" };
+                    default:
+                        return new List<string> { TextOf(value) ?? "*" };
+                }
+            }
+
+            List<string> Parameters => _parameters ??= _member is BaseMethodDeclarationSyntax { ParameterList: { Parameters: var declared } } ? declared.Select(p => p.Identifier.ValueText).ToList() : new List<string>();
+
+            List<string>? _parameters;
+
+            /// <summary>A value that names a text: "=LOAD", a constant "Tags.LOAD", a field "?Shop.kind".</summary>
+            string? TextOf(ExpressionSyntax value) => value switch
+            {
+                LiteralExpressionSyntax text when text.IsKind(SyntaxKind.StringLiteralExpression) && Identifier.IsMatch(text.Token.ValueText) => "=" + text.Token.ValueText,
+                InvocationExpressionSyntax { Expression: IdentifierNameSyntax { Identifier: { ValueText: "nameof" } }, ArgumentList: { Arguments: { Count: 1 } one } } =>
+                    one[0].Expression is MemberAccessExpressionSyntax m ? "=" + m.Name.Identifier.ValueText : one[0].Expression is IdentifierNameSyntax n ? "=" + n.Identifier.ValueText : null,
+                IdentifierNameSyntax name when !_locals.ContainsKey(name.Identifier.ValueText) && !_hidden.Contains(name.Identifier.ValueText) && !Parameters.Contains(name.Identifier.ValueText) => Elsewhere + _type + "." + name.Identifier.ValueText,
+                MemberAccessExpressionSyntax { Expression: ThisExpressionSyntax } own => Elsewhere + _type + "." + own.Name.Identifier.ValueText,
+                MemberAccessExpressionSyntax { Expression: SimpleNameSyntax or MemberAccessExpressionSyntax } constant when TypeNamed(constant.Expression) is { } type => type + "." + constant.Name.Identifier.ValueText,
+                _ => null,
+            };
+
+            /// <summary>"Tags" and "Shop.Tags", as a constant is named with; not the name of a local.</summary>
+            string? TypeNamed(ExpressionSyntax value)
+            {
+                var name = value is MemberAccessExpressionSyntax nested ? nested.Name.Identifier.ValueText : ((SimpleNameSyntax)value).Identifier.ValueText;
+                return char.IsUpper(name[0]) && !_locals.ContainsKey(name) && !_hidden.Contains(name) ? name : null;
+            }
+
+            /// <summary>Kept for the calls of methods that look up what they are given; which ones do is known only with the index.</summary>
+            void AddGiven(InvocationExpressionSyntax call)
+            {
+                var arguments = call.ArgumentList.Arguments;
+                if (arguments.Count is 0 or > 12 || (call.Expression is MemberAccessExpressionSyntax a ? a.Name : call.Expression) is not SimpleNameSyntax called) return;
+                var given = arguments.Select(x => TextOf(x.Expression)).ToList();
+                if (given.Any(g => g is not null && g[0] != Elsewhere)) _found._given.Add(new Given(called.Identifier.ValueText, given, Line(call)));
             }
 
             /// <summary>"Name", nameof(X.Name), "On" + x, $"On{x}Async"; null for anything else.</summary>
@@ -373,6 +507,7 @@ namespace NexaCoder.Tools.CSharp
             {
                 AddLookup(call);
                 AddRegistered(call);
+                AddGiven(call);
                 switch (call.Expression)
                 {
                     case SimpleNameSyntax name:
@@ -390,11 +525,15 @@ namespace NexaCoder.Tools.CSharp
 
                 void Add(ExpressionSyntax on, string name)
                 {
-                    if (name == "Invoke" && on is IdentifierNameSyntax raised && _members.ContainsKey(raised.Identifier.ValueText)) _found._raises.Add((raised.Identifier.ValueText, _type, Line(call)));
+                    if (RaisedBy(call) is { } raised) _found._raises.Add((raised, _type, Line(call)));
                     bool own = on is ThisExpressionSyntax or BaseExpressionSyntax;
                     var type = own ? _type : TypeOf(on);
-                    if (type is not null || !Usual.Contains(name)) _found._calls.Add(new Call(type, own, name, Line(call)));
+                    if (on is BaseExpressionSyntax) name = OfBase + name;
+                    if ((type is not null && !IsVague(type)) || !Usual.Contains(name)) _found._calls.Add(new Call(type, own, name, Line(call)));
                 }
+
+                // "text.Trim()", where nothing in this file says what text is: not worth keeping for the few classes with a Trim of their own.
+                static bool IsVague(string type) => type[0] == Elsewhere && char.IsLower(type[type.IndexOf('.') + 1]);
 
                 bool Known(string name) => _functions.Contains(name) || _locals.ContainsKey(name) || _hidden.Contains(name);
             }
@@ -413,6 +552,30 @@ namespace NexaCoder.Tools.CSharp
                     bool own = access.Expression is ThisExpressionSyntax or BaseExpressionSyntax;
                     if (!own && TypeOf(access.Expression) is null) return; // a value of something, more likely than a method
                     _found._handlers.Add(new Handler(own ? _type : TypeOf(access.Expression), own, access.Name.Identifier.ValueText, on, owner, to, Line(value)));
+                }
+            }
+
+            /// <summary>The event or delegate of this class, in whichever part it is declared, that a call raises: Changed?.Invoke(this, e), this.Changed.Invoke(e).</summary>
+            string? RaisedBy(InvocationExpressionSyntax call)
+            {
+                var on = call.Expression is MemberAccessExpressionSyntax { Name: { Identifier: { ValueText: "Invoke" } } } access ? access.Expression
+                    : call.Expression is MemberBindingExpressionSyntax { Name: { Identifier: { ValueText: "Invoke" } } } && call.Parent is ConditionalAccessExpressionSyntax maybe ? maybe.Expression : null;
+                var name = on is IdentifierNameSyntax plain ? plain.Identifier.ValueText : on is MemberAccessExpressionSyntax { Expression: ThisExpressionSyntax } own ? own.Name.Identifier.ValueText : null;
+                return name is null || (on is IdentifierNameSyntax && (_locals.ContainsKey(name) || _hidden.Contains(name))) ? null : name;
+            }
+
+            /// <summary>"x.Changed += (s, e) => { Take(e.Data); }" connects Take as "x.Changed += Take" does.</summary>
+            void AddInline(AnonymousFunctionExpressionSyntax inline, ExpressionSyntax left)
+            {
+                var calls = (inline.Body is BlockSyntax block ? block.Statements.OfType<ExpressionStatementSyntax>().Select(s => s.Expression) : new[] { inline.Body as ExpressionSyntax }).OfType<InvocationExpressionSyntax>().ToList();
+                if (calls.Count > 3) return; // more of a method of its own
+                var (name, owner) = left is MemberAccessExpressionSyntax m ? (m.Name.Identifier.ValueText, m.Expression is ThisExpressionSyntax ? _type : TypeOf(m.Expression)) : (left.ToString(), _type);
+                foreach (var raise in inline.DescendantNodes().OfType<InvocationExpressionSyntax>()) if (RaisedBy(raise) is { } raised) _found._relays.Add((raised, name, owner, Line(raise)));
+                foreach (var call in calls)
+                {
+                    if (call.Expression is IdentifierNameSyntax own && !_functions.Contains(own.Identifier.ValueText)) _found._handlers.Add(new Handler(_type, true, own.Identifier.ValueText, name, owner, null, Line(call)));
+                    else if (call.Expression is MemberAccessExpressionSyntax on && on.Expression is ThisExpressionSyntax) _found._handlers.Add(new Handler(_type, true, on.Name.Identifier.ValueText, name, owner, null, Line(call)));
+                    else if (call.Expression is MemberAccessExpressionSyntax other && TypeOf(other.Expression) is { } type) _found._handlers.Add(new Handler(type, false, other.Name.Identifier.ValueText, name, owner, null, Line(call)));
                 }
             }
 
@@ -455,9 +618,9 @@ namespace NexaCoder.Tools.CSharp
                         if (_hidden.Contains(text)) return null;
                         if (_locals.TryGetValue(text, out var local)) return local;
                         if (_members.TryGetValue(text, out var member)) return member;
-                        return char.IsUpper(text[0]) && !_declared.Members.OfType<PropertyDeclarationSyntax>().Any(p => p.Identifier.ValueText == text) ? text : null; // a static class
-                    case MemberAccessExpressionSyntax { Expression: ThisExpressionSyntax } own:
-                        return _members.TryGetValue(own.Name.Identifier.ValueText, out var field) ? field : null;
+                        return IsOwn(text) ? null : Elsewhere + _type + "." + text; // of another part of the class, or a static class
+                    case MemberAccessExpressionSyntax { Expression: ThisExpressionSyntax or BaseExpressionSyntax } own:
+                        return _members.TryGetValue(own.Name.Identifier.ValueText, out var field) ? field : IsOwn(own.Name.Identifier.ValueText) ? null : Elsewhere + _type + "." + own.Name.Identifier.ValueText;
                     case MemberAccessExpressionSyntax { Name: { Identifier: { ValueText: "Value" } } } held when Element(held.Expression) is { } element:
                         return element;
                     case MemberAccessExpressionSyntax property:
@@ -483,6 +646,16 @@ namespace NexaCoder.Tools.CSharp
                         return Made(value);
                 }
             }
+
+            /// <summary>Declared in this part of the class, with a type that is none of the repository.</summary>
+            bool IsOwn(string name) => (_own ??= new HashSet<string>(_declared.Members.SelectMany(m => m switch
+            {
+                PropertyDeclarationSyntax p => new[] { p.Identifier.ValueText },
+                BaseFieldDeclarationSyntax f => f.Declaration.Variables.Select(v => v.Identifier.ValueText),
+                _ => Enumerable.Empty<string>(),
+            }), StringComparer.Ordinal)).Contains(name);
+
+            HashSet<string>? _own;
 
             /// <summary>What the collection holds that a value is; null when it is none, or the file does not say it.</summary>
             string? Element(ExpressionSyntax value) => value switch

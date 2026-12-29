@@ -27,6 +27,8 @@ namespace NexaCoder.Tools.CSharp
         readonly Dictionary<string, List<Member>> _byName = new(StringComparer.Ordinal);
         readonly Dictionary<string, HashSet<string>> _bases = new(StringComparer.Ordinal);
         readonly Dictionary<string, HashSet<string>> _derived = new(StringComparer.Ordinal);
+        readonly Dictionary<(string Type, string Name), string?> _fields = new(); // null: two classes of this name do not agree
+        readonly Dictionary<(string Type, string Name), string> _texts = new();
 
         // Asked again and again for the callers of a whole repository.
         readonly Dictionary<string, List<Member>> _byType = new(StringComparer.Ordinal);
@@ -38,6 +40,8 @@ namespace NexaCoder.Tools.CSharp
         Dictionary<string, List<(Member Taker, Place At, string? Owner)>>? _takers;
         Dictionary<(string Service, string Class), Place>? _registered;
         Dictionary<string, List<Member>>? _marked;
+        Dictionary<string, List<(int Line, Member To, Member Through)>>? _given;
+        Dictionary<Member, List<Member>>? _through;
 
         /// <param name="index">Refreshed for <paramref name="sources"/>.</param>
         /// <param name="sources">The files to look in: those that may be read, without generated ones and tests.</param>
@@ -70,11 +74,15 @@ namespace NexaCoder.Tools.CSharp
                     List(_around, file).Add((entry.Line, entry.EndLine, member));
                 }
 
-                foreach (var (type, @base) in index.Calls(file).Bases)
+                var calls = index.Calls(file);
+                foreach (var (type, @base) in calls.Bases)
                 {
                     Set(_bases, type).Add(@base);
                     Set(_derived, @base).Add(type);
                 }
+
+                foreach (var (type, name, of) in calls.Fields) _fields[(type, name)] = _fields.TryGetValue((type, name), out var before) && before != of ? null : of;
+                foreach (var (type, name, value) in calls.Texts) _texts[(type, name)] = value;
             }
         }
 
@@ -97,7 +105,14 @@ namespace NexaCoder.Tools.CSharp
 
         /// <param name="In">The member around it, null outside of one (a field with a value).</param>
         /// <param name="How">How the call is made when it is no plain one: "with GetMethod, by its name".</param>
-        public sealed record Place(string File, int Line, Member? In, string? How = null);
+        public sealed record Place(string File, int Line, Member? In, string? How = null)
+        {
+            /// <summary>By a name that is written nowhere as a whole.</summary>
+            public bool PutTogether { get; set; }
+
+            /// <summary>The event it is connected to here, and the type that has the event when that is known.</summary>
+            public (string Name, string? Owner)? Event { get; set; }
+        }
 
         /// <param name="Event">The event or message that joins the two, null for a call.</param>
         /// <param name="At">Where the handler is connected, for an event.</param>
@@ -106,6 +121,9 @@ namespace NexaCoder.Tools.CSharp
         {
             /// <summary>The member is not called here: it is handed on or connected, and called by others.</summary>
             public bool Hands { get; set; }
+
+            /// <summary>One of these is called, and which one only the callers know: each of them shows its own.</summary>
+            public bool ByCallers { get; set; }
         }
 
         /// <summary>Where a class is registered for an interface, as with dependency injection; null when nowhere.</summary>
@@ -126,6 +144,10 @@ namespace NexaCoder.Tools.CSharp
             .Where(s => Types(s.Type).Any(t => t.Entry.Kind == "enum")).Select(s => $"{s.Name} = {s.Type}.{s.Value}").Distinct();
 
         public IReadOnlyList<(string File, SymbolIndex.Entry Entry)> Types(string name) => _types.TryGetValue(name, out var found) ? found : Array.Empty<(string, SymbolIndex.Entry)>();
+
+        public IReadOnlyList<string> Sources => _sources;
+
+        public IEnumerable<Member> Methods => _members.Values.Where(m => m.Parts[0].Entry.Kind == "method");
 
         public Member? Find(string type, string name) => _members.TryGetValue((type, name), out var member) ? member : null;
 
@@ -165,6 +187,12 @@ namespace NexaCoder.Tools.CSharp
                 {
                     var to = Found(lookup, member);
                     if (to.Count > 0) steps.Add(new Step(lookup.Line, to, null, null, How(lookup)));
+                    else if (lookup.Parts is not null && Through(member) is { Count: > 0 } any) steps.Add(new Step(lookup.Line, any, null, null, $"found by the name its callers give, with {lookup.With}") { ByCallers = true });
+                }
+
+                foreach (var group in GivenIn(file).Where(g => g.Line >= entry.Line && g.Line <= entry.EndLine && g.To != member).GroupBy(g => (g.Line, g.Through)))
+                {
+                    steps.Add(new Step(group.Key.Line, group.Select(g => g.To).Distinct().ToList(), null, null, $"found by its name through {group.Key.Through}"));
                 }
 
                 foreach (var (attribute, line) in _index.Calls(file).Scans.Where(s => s.Line >= entry.Line && s.Line <= entry.EndLine))
@@ -175,7 +203,7 @@ namespace NexaCoder.Tools.CSharp
 
                 foreach (var handler in _index.Calls(file).Handlers.Where(h => h.Line >= entry.Line && h.Line <= entry.EndLine))
                 {
-                    var to = Targets(handler.Type, handler.Own, handler.Name).To.Where(m => m != member && m.Parts[0].Entry.Kind == "method").ToList();
+                    var to = Handles(handler).Where(m => m != member).ToList();
                     if (to.Count > 0) steps.Add(new Step(handler.Line, to, null, null, handler.To is { } taken ? "handed to " + taken : "connected to " + handler.Event) { Hands = true });
                 }
 
@@ -191,6 +219,8 @@ namespace NexaCoder.Tools.CSharp
             }
 
             // "bus.Publish(new OrderPlaced(id))": who takes it says more than that Publish is called.
+            // What a lambda does that is connected to an event is not done here.
+            steps.RemoveAll(s => s.Event is null && s.How is null && steps.Any(h => h.Hands && h.Line == s.Line && s.To.All(h.To.Contains)));
             var sent = new HashSet<int>(steps.Where(s => s.Event is not null).Select(s => s.Line));
             return steps.Where(s => s.Event is not null || s.How is not null || !sent.Contains(s.Line) || !s.To.All(t => StepsInside(t) == 0)).OrderBy(s => s.Line).ToList();
         }
@@ -206,24 +236,38 @@ namespace NexaCoder.Tools.CSharp
                     cancellationToken.ThrowIfCancellationRequested();
                     var calls = _index.Calls(file);
                     foreach (var call in calls.Calls) AddTo(Targets(call.Type, call.Own, call.Name).To, file, call.Line);
-                    foreach (var handler in calls.Handlers) AddTo(Targets(handler.Type, handler.Own, handler.Name).To, file, handler.Line, handler.To is { } taken ? "handed to " + taken : "connected to " + handler.Event);
-                    foreach (var lookup in calls.Lookups) AddTo(Found(lookup, Around(file, lookup.Line)), file, lookup.Line, How(lookup));
+                    foreach (var handler in calls.Handlers) AddTo(Handles(handler), file, handler.Line, handler.To is { } taken ? "handed to " + taken : "connected to " + handler.Event, false,
+                        handler.To is null && handler.Event is { } name ? (name, OwnerOf(handler.Owner)) : null);
+                    foreach (var lookup in calls.Lookups) AddTo(Found(lookup, Around(file, lookup.Line)), file, lookup.Line, How(lookup), !lookup.Whole);
                     foreach (var (attribute, line) in calls.Scans) AddTo(Marked(attribute), file, line, $"by its attribute [{attribute}]");
+                    foreach (var (line, to, through) in GivenIn(file)) AddTo(new[] { to }, file, line, $"by its name through {through}", true);
                 }
 
                 _callers = all;
 
-                void AddTo(IEnumerable<Member> members, string file, int line, string? how = null)
+                void AddTo(IEnumerable<Member> members, string file, int line, string? how = null, bool putTogether = false, (string, string?)? connected = null)
                 {
-                    foreach (var called in members) List(all, called).Add(new Place(file, line, Around(file, line), how));
+                    foreach (var called in members) List(all, called).Add(new Place(file, line, Around(file, line), how) { PutTogether = putTogether, Event = connected });
                 }
             }
 
             return _callers.TryGetValue(member, out var places) ? places.Where(p => p.In != member).ToList() : Array.Empty<Place>();
         }
 
+        /// <summary>Where the event is raised that a method is connected to: what comes before the method when the program runs.</summary>
+        public IEnumerable<Place> RaisersOf((string Name, string? Owner) connected) => _sources
+            .SelectMany(f => _index.Calls(f).Raises.Where(r => r.Event == connected.Name && (connected.Owner is null || r.Type == connected.Owner || Derived(connected.Owner).Contains(r.Type) || Derived(r.Type).Contains(connected.Owner)))
+                .Select(r => new Place(f, r.Line, Around(f, r.Line))
+                {
+                    Event = _index.Calls(f).Relays.Where(x => x.Line == r.Line && x.Event == r.Event).Select(x => ((string, string?)?)(x.From, OwnerOf(x.Owner))).FirstOrDefault(),
+                })).Where(p => p.In is not null);
+
         /// <summary>Whether so many members call it that it says nothing about one of them: a log, a repository's Get.</summary>
         public bool IsUsual(Member member, CancellationToken cancellationToken) => CallersOf(member, cancellationToken).Select(p => p.In).Distinct().Skip(UsualCallers - 1).Any();
+
+        /// <summary>Gives the one object of its own class: Shop.Instance, Shop.GetInstance().</summary>
+        public bool IsSingleton(Member member) => member.Parts[0].Entry.Kind is "method" or "property" && member.Parts[0].Entry.Signature.Contains("static ") && ResultOf(member) == member.Type &&
+            Regex.IsMatch(member.Name, "Instance|^(?:Current|Default|Me|This|Self)$", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
 
         /// <summary>The member a line is in.</summary>
         public Member? Around(string file, int line)
@@ -249,9 +293,9 @@ namespace NexaCoder.Tools.CSharp
                 {
                     foreach (var handler in _index.Calls(file).Handlers.Where(h => h.Event is not null))
                     {
-                        foreach (var taker in Targets(handler.Type, handler.Own, handler.Name).To.Where(m => m.Parts[0].Entry.Kind == "method"))
+                        foreach (var taker in Handles(handler))
                         {
-                            List(_takers, handler.Event!).Add((taker, new Place(file, handler.Line, Around(file, handler.Line)), handler.Owner));
+                            List(_takers, handler.Event!).Add((taker, new Place(file, handler.Line, Around(file, handler.Line)), OwnerOf(handler.Owner)));
                         }
                     }
                 }
@@ -285,6 +329,7 @@ namespace NexaCoder.Tools.CSharp
             bool Fits(Member m) => m != around && m.Parts[0].Entry.Kind == "method" && (lookup.Whole ? m.Name == lookup.Start
                 : m.Name.Length > lookup.Start.Length + lookup.End.Length && m.Name.StartsWith(lookup.Start, StringComparison.Ordinal) && m.Name.EndsWith(lookup.End, StringComparison.Ordinal));
 
+            if (lookup.Start.Length + lookup.End.Length < 2) return new List<Member>(); // only the callers know the name
             var type = Resolve(lookup.Type, out _);
             var inside = type is null ? new List<string>() : new[] { type }.Concat(Derived(type)).ToList();
             var found = inside.SelectMany(MembersOf).Where(Fits).ToList();
@@ -292,6 +337,109 @@ namespace NexaCoder.Tools.CSharp
             if (found.Count == 0 && lookup.Whole) found = Named(lookup.Start).Where(Fits).ToList();
             return found.Count > MaxFound ? new List<Member>() : found;
         }
+
+        /// <summary>
+        /// Calls of a method that looks up the name it is given, by file: Run("PLC", Tags.LOAD) where Run does GetMethod(kind + "_" + name)
+        /// calls PLC_LOAD. The compiler sees neither end of it, and a search for the method's name finds nothing.
+        /// </summary>
+        IReadOnlyList<(int Line, Member To, Member Through)> GivenIn(string file)
+        {
+            if (_given is null)
+            {
+                _given = new Dictionary<string, List<(int, Member, Member)>>(StringComparer.Ordinal);
+                _through = new Dictionary<Member, List<Member>>();
+                var lookups = new Dictionary<Member, List<CodeCalls.Lookup>>();
+                foreach (var source in _sources)
+                {
+                    foreach (var lookup in _index.Calls(source).Lookups.Where(l => l.Parts is not null)) if (Around(source, lookup.Line) is { } around) List(lookups, around).Add(lookup);
+                }
+
+                var names = new HashSet<string>(lookups.Keys.Select(m => m.Name), StringComparer.Ordinal);
+                if (names.Count > 0)
+                {
+                    foreach (var source in _sources)
+                    {
+                        var calls = _index.Calls(source);
+                        foreach (var given in calls.GivenNames.Where(g => names.Contains(g.Name)))
+                        {
+                            var called = calls.Calls.Where(c => c.Line == given.Line && c.Name == given.Name).SelectMany(c => Targets(c.Type, c.Own, c.Name).To).FirstOrDefault(lookups.ContainsKey);
+                            if (called is null) continue;
+                            foreach (var lookup in lookups[called])
+                            {
+                                foreach (var to in Found(Filled(lookup, given.Arguments), called))
+                                {
+                                    List(_given, source).Add((given.Line, to, called));
+                                    if (!List(_through, called).Contains(to)) List(_through, called).Add(to);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            return _given.TryGetValue(file, out var found) ? found : Array.Empty<(int, Member, Member)>();
+        }
+
+        /// <summary>The methods that a method which looks up a name is given by its callers.</summary>
+        IReadOnlyList<Member> Through(Member member)
+        {
+            GivenIn("");
+            return _through!.TryGetValue(member, out var found) ? found : Array.Empty<Member>();
+        }
+
+        /// <summary>The lookup with what one caller gives for its parameters.</summary>
+        CodeCalls.Lookup Filled(CodeCalls.Lookup lookup, IReadOnlyList<string?> arguments)
+        {
+            var start = new System.Text.StringBuilder();
+            var end = new System.Text.StringBuilder();
+            bool open = false;
+            foreach (var part in lookup.Parts!)
+            {
+                var text = part[0] == '#' ? int.TryParse(part.Substring(1), out var at) && at < arguments.Count ? TextOf(arguments[at]) : null : TextOf(part);
+                if (text is null)
+                {
+                    open = true;
+                    end.Clear();
+                }
+                else
+                {
+                    (open ? end : start).Append(text);
+                }
+            }
+
+            // Of "PLC_" and an unknown rest any method could be meant.
+            bool whole = !open;
+            return start.Length + end.Length < 3 ? lookup with { Start = "\0", End = "", Whole = true } : lookup with { Start = start.ToString(), End = end.ToString(), Whole = whole };
+        }
+
+        /// <summary>The text of a constant, of a field with a text, or of an enum value; null when it is not known.</summary>
+        string? TextOf(string? value)
+        {
+            if (value is null || value == "*") return null;
+            if (value[0] == '=') return value.Substring(1);
+            int dot = value.IndexOf('.');
+            string type = value.Substring(0, dot).TrimStart(CodeCalls.Elsewhere), name = value.Substring(dot + 1);
+            if (value[0] != CodeCalls.Elsewhere && Types(type).Any(t => t.Entry.Kind == "enum")) return name;
+            return UpFrom(type).Select(t => _texts.TryGetValue((t, name), out var text) ? text : null).FirstOrDefault(t => t is not null);
+        }
+
+        /// <summary>A type and what it derives from, nearest first.</summary>
+        IEnumerable<string> UpFrom(string type)
+        {
+            var level = new List<string> { type };
+            for (int i = 0; i < level.Count && i < MaxBases; i++)
+            {
+                yield return level[i];
+                if (_bases.TryGetValue(level[i], out var up)) level.AddRange(up.Where(b => !level.Contains(b)));
+            }
+        }
+
+        /// <summary>The methods that are handed on. Where the type of what they are taken from is not known, it is more likely a value than a method.</summary>
+        IEnumerable<Member> Handles(CodeCalls.Handler handler) => handler.Type is { Length: > 0 } type && type[0] == CodeCalls.Elsewhere && Resolve(type, out _) is null
+            ? Enumerable.Empty<Member>() : Targets(handler.Type, handler.Own, handler.Name).To.Where(m => m.Parts[0].Entry.Kind == "method");
+
+        /// <summary>The type an event belongs to; null when it is not known, "" for one of a library.</summary>
+        string? OwnerOf(string? type) => type is not { Length: > 0 } || type[0] != CodeCalls.Elsewhere ? type : Resolve(type, out var foreign) ?? (foreign ? "" : null);
 
         List<Member> Marked(string attribute)
         {
@@ -315,6 +463,14 @@ namespace NexaCoder.Tools.CSharp
             var found = new List<Member>();
             type = Resolve(type, out var foreign);
             if (foreign) return (found, false);
+            if (type is not null && name.StartsWith(CodeCalls.OfBase, StringComparison.Ordinal))
+            {
+                // base.Load(): the one above, never the class itself or one that derives from it.
+                var above = UpFrom(type).Skip(1).Select(t => Find(t, name.Substring(CodeCalls.OfBase.Length))).FirstOrDefault(m => m is not null);
+                if (above is not null) found.Add(above);
+                return (found, false);
+            }
+
             if (type is null)
             {
                 // Only one type has it, so it is most likely this one; said so in what is shown. Not "Where" or "Any": they are of a library.
@@ -346,22 +502,63 @@ namespace NexaCoder.Tools.CSharp
             if (type is null) return null;
             var parts = type.Split('.');
             var current = parts[0];
-            foreign = !_types.ContainsKey(current);
-            for (int i = 1; i < parts.Length && !foreign; i++)
+            int next = 1;
+            if (current.Length > 0 && current[0] == CodeCalls.Elsewhere)
             {
-                var level = new List<string> { current };
-                Member? member = null;
-                for (int l = 0; l < level.Count && level.Count < MaxBases && member is null; l++)
+                // A member that another part of the class or a base class declares; else a static class, perhaps with its namespace.
+                var name = parts[1];
+                next = 2;
+                if (IsField(current.Substring(1), name, out var of))
                 {
-                    member = Find(level[l], parts[i]);
-                    if (member is null && _bases.TryGetValue(level[l], out var up)) level.AddRange(up.Where(b => !level.Contains(b)));
+                    if (of is null) return null;
+                    current = of;
+                }
+                else if (Find(current.Substring(1), name) is not null || !char.IsUpper(name[0]))
+                {
+                    return null;
+                }
+                else
+                {
+                    current = name;
+                    for (int i = next; i < parts.Length && !_types.ContainsKey(current); i++)
+                    {
+                        if (Types(parts[i]).Any(t => InNamespace(t.Entry.Container, parts, i))) (current, next) = (parts[i], i + 1);
+                    }
+                }
+            }
+
+            foreign = !_types.ContainsKey(current);
+            for (int i = next; i < parts.Length && !foreign; i++)
+            {
+                if (IsField(current, parts[i], out var of))
+                {
+                    if (of is null) return null;
+                    current = of;
+                    foreign = !_types.ContainsKey(current);
+                    continue;
                 }
 
+                var member = UpFrom(current).Select(t => Find(t, parts[i])).FirstOrDefault(m => m is not null);
                 if (member is null || ResultOf(member) is not { } result || !_types.ContainsKey(result)) return null;
                 current = result;
             }
 
             return foreign ? null : current;
+
+            // parts[1..at] is the end of the namespace.
+            static bool InNamespace(string container, string[] parts, int at)
+            {
+                var written = string.Join(".", parts, 1, at - 1);
+                return container == written || container.EndsWith("." + written, StringComparison.Ordinal);
+            }
+        }
+
+        /// <summary>Whether a type or one of its bases has a field or property of this name, in any of its files; <paramref name="of"/> is its type, null when not known.</summary>
+        bool IsField(string type, string name, out string? of)
+        {
+            foreach (var t in UpFrom(type)) if (_fields.TryGetValue((t, name), out of)) return true;
+            of = null;
+            return false;
         }
 
         static readonly Regex Wrapped = new(@"^(?:[\w.]+\.)?(?:Task|ValueTask|Lazy)<(?<of>.+)>$", RegexOptions.CultureInvariant);
