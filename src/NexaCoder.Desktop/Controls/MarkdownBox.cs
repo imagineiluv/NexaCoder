@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Windows;
 using System.Windows.Threading;
@@ -49,6 +50,10 @@ namespace NexaCoder.Desktop.Controls
             VerticalScrollBarVisibility = ScrollBarVisibility.Disabled;
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
             Document = new FlowDocument { PagePadding = new Thickness(0) };
+            SizeChanged += (_, e) =>
+            {
+                if (e.WidthChanged) FitTables();
+            };
         }
 
         public string Markdown
@@ -137,7 +142,7 @@ namespace NexaCoder.Desktop.Controls
                         doc.Blocks.Add(CodeBlock(block, element, muted, colors, highlights));
                         break;
                     case MdBlockKind.Table when MarkdownParser.ParseTable(block.Text) is { } rows:
-                        doc.Blocks.Add(TableBlock(rows, border, element, code));
+                        if (TableBlock(rows, border, element, code) is { } made) doc.Blocks.Add(made);
                         break;
                     case MdBlockKind.Table:
                         var table = new Paragraph
@@ -182,29 +187,31 @@ namespace NexaCoder.Desktop.Controls
             // No space under the last block, so the answer lines up with what follows.
             if (doc.Blocks.LastBlock is Block last) last.Margin = new Thickness(last.Margin.Left, last.Margin.Top, last.Margin.Right, 0);
             Document = doc;
+            FitTables();
             _highlights = highlights;
         }
 
         /// <summary>
-        /// A table with lines between its cells and the header on the code background. Each column's share of the width
-        /// follows its longest cell, so a column of names does not take as much room as one of sentences.
+        /// A table with lines between its cells and the header on the code background, as wide as its text needs (see FitTables).
+        /// Columns without any text are left out; null when none is left.
         /// </summary>
-        static Block TableBlock(MdTable rows, Brush border, Brush headerBackground, Brush code)
+        Block? TableBlock(MdTable rows, Brush border, Brush headerBackground, Brush code)
         {
+            var columns = Enumerable.Range(0, rows.Header.Count).Where(c => rows.Header[c].Length > 0 || rows.Rows.Any(r => r[c].Length > 0)).ToList();
+            if (columns.Count == 0) return null;
             var table = new Table { CellSpacing = 0, Margin = new Thickness(0, 2, 0, 10), BorderBrush = border, BorderThickness = new Thickness(1, 1, 0, 0) };
-            for (int c = 0; c < rows.Header.Count; c++)
-            {
-                int longest = rows.Rows.Select(r => r[c]).Prepend(rows.Header[c]).Max(t => t.Split('\n').Max(l => l.Length));
-                table.Columns.Add(new TableColumn { Width = new GridLength(Math.Max(4, Math.Min(longest, 60)), GridUnitType.Star) });
-            }
+            foreach (int c in columns) table.Columns.Add(new TableColumn());
+            var widths = new double[columns.Count];
+            table.Tag = widths;
 
             var group = new TableRowGroup();
             TableRow Row(IReadOnlyList<string> cells, bool header)
             {
                 var row = new TableRow();
                 if (header) row.Background = headerBackground;
-                for (int c = 0; c < cells.Count; c++)
+                for (int i = 0; i < columns.Count; i++)
                 {
+                    int c = columns[i];
                     var p = new Paragraph
                     {
                         Margin = new Thickness(0),
@@ -212,7 +219,8 @@ namespace NexaCoder.Desktop.Controls
                     };
                     if (header) p.FontWeight = FontWeights.Bold;
                     AddInlines(p, cells[c], headerBackground, code);
-                    row.Cells.Add(new TableCell(p) { Padding = new Thickness(8, 3, 8, 3), BorderBrush = border, BorderThickness = new Thickness(0, 0, 1, 1) });
+                    widths[i] = Math.Max(widths[i], WidthOf(p, (cells[c], header)));
+                    row.Cells.Add(new TableCell(p) { Padding = new Thickness(CellPadding, 2, CellPadding, 2), BorderBrush = border, BorderThickness = new Thickness(0, 0, 1, 1) });
                 }
 
                 return row;
@@ -222,6 +230,76 @@ namespace NexaCoder.Desktop.Controls
             foreach (var r in rows.Rows) group.Rows.Add(Row(r, header: false));
             table.RowGroups.Add(group);
             return table;
+        }
+
+        const double CellPadding = 8;
+
+        readonly Dictionary<(string Text, bool Header), double> _widths = new(); // an answer is drawn again with every piece that arrives
+
+        /// <summary>How wide a cell is when nothing in it wraps.</summary>
+        double WidthOf(Paragraph cell, (string Text, bool Header) key)
+        {
+            if (_widths.TryGetValue(key, out var known)) return known;
+            double widest = 0, line = 0;
+            var dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
+            var mode = TextOptions.GetTextFormattingMode(this); // "Display" gives every letter whole pixels
+            Walk(cell.Inlines, key.Header ? FontWeights.Bold : FontWeight);
+            return _widths[key] = Math.Ceiling(Math.Max(widest, line)) + 2 * CellPadding + 3;
+
+            void Walk(InlineCollection inlines, FontWeight outer)
+            {
+                foreach (var inline in inlines)
+                {
+                    var weight = inline is Bold ? FontWeights.Bold : outer;
+                    if (inline is Span span)
+                    {
+                        Walk(span.Inlines, weight);
+                    }
+                    else if (inline is LineBreak)
+                    {
+                        widest = Math.Max(widest, line);
+                        line = 0;
+                    }
+                    else if (inline is Run run)
+                    {
+                        var face = new Typeface(FontFamily, FontStyle, weight, FontStretch);
+                        line += new FormattedText(run.Text, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, face, FontSize, Brushes.Black, null, mode, dpi).WidthIncludingTrailingWhitespace;
+                    }
+                }
+            }
+        }
+
+        /// <summary>
+        /// A table takes the width its text needs, not all there is: three short columns across a wide window are hard to read. When it does
+        /// not fit, the short columns keep their width and the long ones share the rest.
+        /// </summary>
+        void FitTables()
+        {
+            if (ActualWidth <= 0) return;
+            foreach (var table in Document.Blocks.OfType<Table>())
+            {
+                if (table.Tag is not double[] widths) continue;
+                double room = ActualWidth - 2, whole = widths.Sum();
+                bool fits = whole <= room;
+                table.Margin = new Thickness(0, 2, fits ? Math.Floor(room - whole) : 0, 10);
+                var isLong = widths.Select(_ => !fits).ToArray();
+                for (bool changed = !fits; changed;)
+                {
+                    changed = false;
+                    double share = (room - widths.Where((_, i) => !isLong[i]).Sum()) / Math.Max(1, isLong.Count(l => l));
+                    for (int i = 0; i < widths.Length; i++)
+                    {
+                        if (!isLong[i] || widths[i] > share) continue;
+                        isLong[i] = false;
+                        changed = true;
+                    }
+                }
+
+                for (int i = 0; i < widths.Length; i++)
+                {
+                    table.Columns[i].Width = isLong[i] ? new GridLength(Math.Min(widths[i], room), GridUnitType.Star) : new GridLength(widths[i]);
+                }
+            }
         }
 
         // ---- code blocks -----------------------------------------------------------------

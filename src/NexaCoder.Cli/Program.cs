@@ -12,6 +12,7 @@ using NexaCoder.Core.Agent.Goals;
 using NexaCoder.Core.Config;
 using NexaCoder.Core.Llm;
 using NexaCoder.Core.Permissions;
+using NexaCoder.Core.Text;
 using NexaCoder.Core.Tools;
 using NexaCoder.Tools;
 using NexaCoder.Tools.Hosting;
@@ -216,7 +217,7 @@ namespace NexaCoder.Cli
                     current = cts;
                     try
                     {
-                        if (input.StartsWith('/'))
+                        if (PromptInput.IsSlashCommand(input))
                         {
                             var outcome = await HandleCommandAsync(input, app, ui, cts.Token);
                             if (outcome.Next is not null)
