@@ -2,7 +2,7 @@
 
 `nexacoder eval`로 로컬 모델(`qwen3-vl-8b`)에게 코딩 과제를 맡기고, 빌드와 숨은 테스트로 채점한 결과입니다. 채점 방법은 [README의 모델 평가](../../README.md#모델-평가-eval)에 있습니다.
 
-마지막 갱신: 2026-12-29 12:15
+마지막 갱신: 2026-12-29 12:57
 
 ## 라운드별 결과
 
@@ -14,10 +14,11 @@
 | r16 | 12-26 | PR 205까지 쌓은 것 | 11/28 (39%) | - | 11/28 (39%) | 끝남 |
 | r17 | 12-26 | PR 231까지 쌓은 것 | 38/69 (55%) | 17/24 (71%) | 21/45 (47%) | 끝남, 5번 제외 |
 | r18 | 12-27 | PR 249에 main을 합치기 전 | 35/57 (61%) | 21/29 (72%) | 14/28 (50%) | 끝남 |
-| r20 | 12-29 | [PR 249](https://github.com/imagineiluv/NexaCoder/pull/249) `0739f75` | 15/23 (65%) | 6/9 (67%) | 9/14 (64%) | 진행 중 (24/57, 1번 제외) |
+| r20 | 12-29 | [PR 249](https://github.com/imagineiluv/NexaCoder/pull/249) `0739f75` | 16/25 (64%) | 6/9 (67%) | 10/16 (62%) | 57번 중 28번에서 멈춤, 3번 제외 |
 
 - 라운드마다 돌린 과제와 횟수가 달라서 '통과' 칸끼리 바로 비교하면 안 됩니다. 같은 과제끼리는 아래 표로 비교하세요.
 - 모델 서버가 두 번 모두 응답하지 않아 끊긴 실행은 '제외'로 세고 통과율에 넣지 않습니다.
+- r20은 r18과 차이가 없어서 28번에서 멈추고, 개선이 들어간 r21을 먼저 재기로 했습니다. r21은 과제마다 한 번씩만 돌리며, 앞에서 실패했던 과제부터 돌립니다. 그래서 진행 중에는 통과율이 낮게 보일 수 있습니다.
 - 모델의 답은 돌릴 때마다 달라집니다. 과제 하나의 1/1과 0/1은 우연일 수 있습니다.
 
 ## r20과 앞 라운드 비교
@@ -26,7 +27,7 @@
 
 | 비교 | 견준 실행 | 앞 라운드라면 | r20 |
 |---|---|---|---|
-| r18 → r20 | 23번 | 15.4번 통과 | 15번 통과 |
+| r18 → r20 | 25번 | 16.4번 통과 | 16번 통과 |
 
 ## 과제별 통과 수
 
@@ -58,10 +59,10 @@
 | [tests-order-service](../../evals/tasks/tests-order-service) | tests | 0/1 | 1/1 | 0/1 |
 | [winforms-delete-button](../../evals/tasks/winforms-delete-button) | winforms | 0/1 | 0/1 | 1/1 |
 | [winforms-grid-look](../../evals/tasks/winforms-grid-look) | winforms | 0/1 | 0/1 | - |
-| [winforms-new-form](../../evals/tasks/winforms-new-form) | winforms | 0/1 | 0/1 | - |
+| [winforms-new-form](../../evals/tasks/winforms-new-form) | winforms | 0/1 | 0/1 | 0/1 |
 | [winforms-refresh-thread](../../evals/tasks/winforms-refresh-thread) | winforms | 0/1 | 1/1 | - |
 | [winforms-resize](../../evals/tasks/winforms-resize) | winforms | - | 0/1 | - |
-| [wpf-bugfix-resource](../../evals/tasks/wpf-bugfix-resource) | wpf | - | 1/1 | - |
+| [wpf-bugfix-resource](../../evals/tasks/wpf-bugfix-resource) | wpf | - | 1/1 | 1/1 |
 | [wpf-bugfix-total](../../evals/tasks/wpf-bugfix-total) | wpf | - | 1/1 | - |
 | [wpf-button-style](../../evals/tasks/wpf-button-style) | wpf | - | 0/1 | - |
 | [wpf-delete-order](../../evals/tasks/wpf-delete-order) | wpf | - | 1/1 | - |
@@ -87,6 +88,9 @@
 | refactor-order-total | the agent stopped: MaxSteps<br>test: 1 failed: OrderServiceTests.Total_adds_price_times_quantity | `Total`을 `Order`로 옮긴 뒤 테스트를 엉뚱하게 고침 | `order.Total`로 쓰라고 알려 줌 (PR 251) |
 | tests-order-service | build: Build FAILED: MSBuild Shop.sln (3.8s). 1 error, 0 warnings. \| tests/Shop.Tests/OrderServiceTests.cs(74,38): error CS1061: 'OrderService'에는 'Inventory'에 대한 정의가 포함되어 있지 않고, 'OrderService' 형식의 첫 번째 인수를 허... | 비공개라 읽을 수 없는 `service.Inventory`를 테스트에 쓰고 못 고침 | 어떤 변수를 만들어 어디에 쓸지 코드로 알려 줌 (PR 251) |
 | winforms-grid-look | 제외: 모델 서버가 응답하지 않음 | - | - |
+| winforms-new-form | the agent did not finish within 15 minutes (and 7.4 more for the time the server did not answer)<br>src/Desk.WinForms/OrderForm.Designer.cs is missing | `OrderForm.cs`에 빈 `InitializeComponent()`를 두고 디자이너 파일에 또 만들어, 겹친 자리를 못 찾고 시간이 다 됨 | 겹친 다른 하나의 위치를 알려 주는 수정 준비 중 (r21 빌드에는 없음) |
+| winforms-refresh-thread | 제외: 모델 서버가 응답하지 않음 | - | - |
+| winforms-resize | 제외: 모델 서버가 응답하지 않음 | - | - |
 
 ## 단위 테스트
 

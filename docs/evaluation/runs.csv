@@ -258,3 +258,7 @@ r20,2026-12-29,refactor-order-total,refactor,FAIL,40,777,248.3k,38,8,MaxSteps,16
 r20,2026-12-29,tests-order-service,tests,FAIL,19,496,90k,11,3,Completed,136,"build: Build FAILED: MSBuild Shop.sln (3.8s). 1 error, 0 warnings. | tests/Shop.Tests/OrderServiceTests.cs(74,38): error CS1061: 'OrderService'에는 'Inventory'에 대한 정의가 포함되어 있지 않고, 'OrderService' 형식의 첫 번째 인수를 허... / test: not run, the build fails / testFails mutants/cancelled-is-paid: not run, the build fails / testFails mutants/customer-first: not run, the build fails / testFails mutants/status-first: not run, the build fails"
 r20,2026-12-29,winforms-delete-button,winforms,PASS,16,580,83.6k,14,1,Completed,212,
 r20,2026-12-29,winforms-grid-look,winforms,LEFT OUT,,,,,,,,"the model server did not answer, also not in a second try"
+r20,2026-12-29,winforms-new-form,winforms,FAIL,23,1346,137.6k,22,4,Cancelled,446,"the agent did not finish within 15 minutes (and 7.4 more for the time the server did not answer) / src/Desk.WinForms/OrderForm.Designer.cs is missing / test: Tests did not run because the build failed. | Build FAILED: MSBuild Desk.sln + vstest.console (3.9s). 6 errors, 0 warnings."
+r20,2026-12-29,winforms-refresh-thread,winforms,LEFT OUT,,,,,,,,"the model server did not answer, also not in a second try"
+r20,2026-12-29,winforms-resize,winforms,LEFT OUT,,,,,,,,"the model server did not answer, also not in a second try"
+r20,2026-12-29,wpf-bugfix-resource,wpf,PASS,8,177,41.6k,7,0,Completed,58,
