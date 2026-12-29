@@ -102,11 +102,12 @@ namespace NexaCoder.Tools.CSharp
         async Task<T?> LimitedAsync<T>(Func<CancellationToken, T?> work, Action<string>? notice, CancellationToken cancellationToken)
         {
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            limit.CancelAfter(TimeLimit);
+            if (TimeLimit > TimeSpan.Zero) limit.CancelAfter(TimeLimit);
+            else limit.Cancel();
             try
             {
                 var running = Task.Run(() => work(limit.Token), limit.Token);
-                if (notice is not null && await Task.WhenAny(running, Task.Delay(NoticeAfter, limit.Token)).ConfigureAwait(false) != running && !limit.IsCancellationRequested)
+                if (notice is not null && (NoticeAfter <= TimeSpan.Zero || await Task.WhenAny(running, Task.Delay(NoticeAfter, limit.Token)).ConfigureAwait(false) != running) && !limit.IsCancellationRequested)
                     notice("Reading the C# files to follow the code of this question; the next question is faster (agent.codeFlow).");
                 return await running.ConfigureAwait(false);
             }
