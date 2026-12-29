@@ -308,6 +308,7 @@ namespace NexaCoder.Core.Agent
                     result = result with { FinalText = (result.FinalText + "\n\n" + nothing).Trim(), Reason = AgentStopReason.CheckFailed };
                 }
 
+                if (await PutBackTestsAsync(input, result.Reason, observer, cancellationToken) is { } put) result = result with { FinalText = (result.FinalText + "\n\n" + put).Trim() };
                 bool changedCode = _context.Backups.Changes.Any(c => c.Turn == Session.Turns && VerificationState.IsBuildInput(c.Target));
                 _log?.WriteOutcome(Session.Turns, result.Reason, changedCode ? _context.Verification.Verified(_context.Backups) : null);
                 return result;
@@ -502,6 +503,7 @@ namespace NexaCoder.Core.Agent
                 }
             }
             var vote = _childSteps is null ? EditVote.For(ChangeRequest(input), Config, _tools, _context) : null;
+            bool guessSaid = false; // told that an answer without a look at the code is a guess
             bool hasLooked = false; // a tool showed something; a summary may have taken its result out of the conversation since
             bool ranTests = false; // in this loop: agent.pipeline says itself what still fails
             bool notRunSaid = false, failSaid = false, notMadeSaid = false, acted = false; // acted: a command or another tool ran that may have changed files itself
@@ -769,12 +771,12 @@ namespace NexaCoder.Core.Agent
                         // The request is about code that is there, and nothing was read: the answer is a guess.
                         nudges++;
                         mustLook = false;
+                        guessSaid = true;
                         Stats.Count(AgentStats.NudgeUnseen);
                         requireTool = true;
                         Append(reply);
                         observer.OnNotice("The model answered without looking at the code the request names; asking it to look first.");
-                        Append(ChatMessage.User("[note] You answered without looking at the code. You were given places and names only, and an answer made from names is a guess: " +
-                            "read the code that fits the request with the tools now, then give the whole answer again, corrected where the code says otherwise.", MessageKind.Note));
+                        Append(ChatMessage.User("[note] " + GuessNote, MessageKind.Note));
                         continue;
                     }
 
@@ -882,6 +884,18 @@ namespace NexaCoder.Core.Agent
                         Stats.Count(problem.Statistic);
                         observer.OnNotice(problem.Notice);
                         Append(ChatMessage.User("[note] " + problem.Note, MessageKind.Note));
+                        continue;
+                    }
+
+                    if (failure is null && !answerOnlyRecovery && !guessSaid && !answerChecked && !hasLooked && !empty && !cutOff && step < maxSteps && attachments is null &&
+                        !text.TrimEnd().EndsWith("?", StringComparison.Ordinal) && !Session.History.Any(m => m.Role == Roles.Tool || m.Kind == MessageKind.Summary) && NamesCodeUnasked(input, text))
+                    {
+                        guessSaid = true;
+                        answer.Clear();
+                        Stats.Count(AgentStats.NudgeUnseen);
+                        requireTool = true;
+                        observer.OnNotice("The model answered from the names of classes without opening one; asking it to look first.");
+                        Append(ChatMessage.User("[note] " + GuessNote, MessageKind.Note));
                         continue;
                     }
 
@@ -1273,6 +1287,30 @@ namespace NexaCoder.Core.Agent
         /// <summary>How many times one request asks the model to take the step it announced.</summary>
         const int MaxNudges = 2;
 
+        const string GuessNote =
+            "You answered without looking at the code. You were given places and names only, and an answer made from names is a guess: " +
+            "read the code that fits the request with the tools now, then give the whole answer again, corrected where the code says otherwise.";
+
+        static readonly Regex TypeName = new(@"(?<![A-Za-z0-9_])[A-Z][a-z0-9]+(?:[A-Z][a-z0-9]*)+(?![A-Za-z0-9_])", RegexOptions.CultureInvariant);
+
+        /// <summary>
+        /// Whether an answer speaks of a class of this repository that the request does not name. Asked in Korean after how many km a van is due for maintenance, words that
+        /// no file has, an 8B model saw MaintenancePlan in the list of types, and made up a method of it, a number and a field, without opening anything.
+        /// </summary>
+        bool NamesCodeUnasked(string request, string answer)
+        {
+            var names = new HashSet<string>(TypeName.Matches(answer).Cast<Match>().Select(m => m.Value).Where(n => request.IndexOf(n, StringComparison.OrdinalIgnoreCase) < 0), StringComparer.Ordinal);
+            if (names.Count == 0) return false;
+            try
+            {
+                return _context.Walker.EnumerateFiles(_context.Root).Any(f => VerificationState.IsBuildInput(f) && names.Contains(Path.GetFileNameWithoutExtension(f)));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return false;
+            }
+        }
+
         // A smaller change is not worth another model call.
         const int MinReviewedLines = 10;
         const int MinReviewedFiles = 3;
@@ -1356,6 +1394,21 @@ namespace NexaCoder.Core.Agent
         /// <summary>"테스트도 추가해 주세요", "add a unit test for it"; not "테스트는 추가하지 마세요" or "the tests fail".</summary>
         internal static bool AsksForTests(string request) => TestsAsked.IsMatch(request);
 
+        static readonly Regex SpeaksOfTests = new(@"테스트|\b[Tt]ests?\b|[a-z\d]Tests?\b", RegexOptions.CultureInvariant); // not "latest"
+
+        /// <summary>
+        /// A bug is to be fixed, and nothing but tests was changed. An 8B model wrote a test that fails because of the bug, changed what the test expects
+        /// until it passed, and wrote that it had fixed the code. Null when the request speaks of tests: the mistake may be in them.
+        /// </summary>
+        string? OnlyTestsChanged(string input, IReadOnlyList<ChangedFile> files)
+        {
+            if (Recipes.KindOf(input) != Recipes.Bug || SpeaksOfTests.IsMatch(input)) return null;
+            var code = files.Where(f => VerificationState.IsBuildInput(f.Target)).Select(f => _context.Display(f.Target)).ToList();
+            if (code.Count == 0 || !code.All(Goals.BugReproduction.IsTestFile)) return null;
+            return $"The request asks to fix the code, and only {string.Join(", ", code.Take(3))} {(code.Count == 1 ? "was" : "were")} changed: the code still does what the request says is wrong. " +
+                   "A new test has to expect what the request asks for, also when it fails now. Then change the code that it calls until it passes.";
+        }
+
         static readonly Regex ReviewPassed = new(@"^\W*(?:ok|okay|all good|no problems?|이상 없음|문제 없음)\W*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
         /// <summary>
@@ -1395,6 +1448,12 @@ namespace NexaCoder.Core.Agent
             {
                 Stats.Count(AgentStats.ReviewNoTests);
                 found.Add("The request asks for tests, and no test file was changed. Add the tests to the file that tests this code already, or next to it, and run them.");
+            }
+
+            if (OnlyTestsChanged(input, files) is { } onlyTests)
+            {
+                Stats.Count(AgentStats.ReviewOnlyTests);
+                found.Add(onlyTests);
             }
 
             if (MovedTypes.StillThere(input, files, _context) is { } left)
@@ -1863,6 +1922,62 @@ namespace NexaCoder.Core.Agent
             return failures.Count == 0 ? null : string.Join("\n\n", failures) + "\n\n" + FixRequest;
         }
 
+        /// <summary>
+        /// The request is done but for tests that nobody asked for, and those do not compile: with them the whole solution does not build.
+        /// Puts the test files back as they were before the request, when it builds then. Returns what to tell the user, or null.
+        /// A test that compiles and fails stays: it may have found something.
+        /// </summary>
+        async Task<string?> PutBackTestsAsync(string input, AgentStopReason reason, IAgentObserver observer, CancellationToken cancellationToken)
+        {
+            if (reason is AgentStopReason.Cancelled or AgentStopReason.Error || Session.Mode != AgentMode.Build || _autoCheckOff || _buildCheckOff || AsksForTests(input)) return null;
+            if ((Config.Build.Verify ?? "").Trim().ToLowerInvariant() is not ("build" or "test")) return null;
+            var changes = Undo.ChangedFiles(Session.Turns).Where(f => VerificationState.IsBuildInput(f.Target)).ToList();
+            var tests = changes.Where(f => (f.Target.EndsWith(".cs", StringComparison.OrdinalIgnoreCase) || VerificationState.IsProjectFile(f.Target)) && Goals.BugReproduction.IsTestFile(_context.Display(f.Target))).ToList();
+            if (tests.Count == 0 || tests.Count == changes.Count) return null;
+
+            // Someone else's change since then is not ours to take back.
+            if (Undo.ConflictsSince(Session.Turns).Any(c => tests.Any(t => PathUtil.Comparer.Equals(t.Target, c)))) return null;
+            try
+            {
+                if (FailedNow() is null) await BuildCheckAsync(test: false, observer, cancellationToken);
+                if (FailedNow() is not { } report) return null;
+                var broken = report.Diagnostics.Where(d => d.IsError && d.File is not null).Select(d => PathUtil.Normalize(d.File!)).Distinct(PathUtil.Comparer).ToList();
+                if (broken.Count == 0 || !broken.All(b => tests.Any(t => PathUtil.Comparer.Equals(t.Target, b)))) return null;
+
+                var written = tests.Select(t => (t.Target, Original: t.Original, Now: File.Exists(t.Target) ? File.ReadAllBytes(t.Target) : null)).ToList();
+                foreach (var (target, original, _) in written) Write(target, original is null ? null : File.ReadAllBytes(original));
+                await BuildCheckAsync(test: false, observer, cancellationToken);
+                if (FailedNow() is not null || _context.Verification.Verified(_context.Backups) is null)
+                {
+                    foreach (var (target, _, now) in written) Write(target, now);
+                    return null;
+                }
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                return null;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return null;
+            }
+
+            Stats.Count(AgentStats.TestsPutBack);
+            var names = string.Join(", ", tests.Select(t => _context.Display(t.Target)));
+            observer.OnNotice($"The new tests did not compile and the request did not ask for any, so NexaCoder put back {names}. The solution builds now.");
+            return $"[note] The tests added in {names} did not compile. The request did not ask for them, so NexaCoder put the file{(tests.Count == 1 ? "" : "s")} back; the rest of the change is there and builds, without new tests.";
+
+            CheckReport? FailedNow() => _context.Verification.LastReport is { Outcome: CheckOutcome.Failed, OnlySetupErrors: false } last && _context.Verification.LastReportIsCurrent(_context.Backups) ? last : null;
+
+            void Write(string target, byte[]? content)
+            {
+                _context.Backups.Save(target);
+                if (content is null) File.Delete(target);
+                else File.WriteAllBytes(target, content);
+                _context.Backups.Written(target);
+            }
+        }
+
         /// <summary>Runs each of build.checks that covers a file changed since it last ran; returns its failure for the model.</summary>
         async Task<List<string>> FileChecksAsync(IAgentObserver observer, CancellationToken cancellationToken)
         {
@@ -2075,7 +2190,7 @@ namespace NexaCoder.Core.Agent
 
         async Task<string?> ReadMentionsAsync(string input, List<ChatImage> images, IAgentObserver observer, CancellationToken cancellationToken)
         {
-            var mentions = Mentions.Find(input);
+            var mentions = Mentions.ForRequest(input);
             var read = mentions.Count > 0 ? _tools.Find("read") : null;
             if (read is null) return null;
 

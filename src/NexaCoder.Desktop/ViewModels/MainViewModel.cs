@@ -16,6 +16,7 @@ using NexaCoder.Core.Config;
 using NexaCoder.Core.Files;
 using NexaCoder.Core.Llm;
 using NexaCoder.Core.Mcp;
+using NexaCoder.Core.Text;
 using NexaCoder.Core.Tools;
 using NexaCoder.Desktop.Commands;
 using NexaCoder.Desktop.Controls;
@@ -45,6 +46,10 @@ namespace NexaCoder.Desktop.ViewModels
         int _sentIndex = -1;
         AppHost? _app;
         NexaConfig? _config;
+
+        /// <summary>The settings in use, for the tests.</summary>
+        internal NexaConfig? Settings => _config;
+
         CancellationTokenSource? _running;
         string? _root;
         string? _branch;
@@ -113,8 +118,7 @@ namespace NexaCoder.Desktop.ViewModels
             SettingsCommand = new RelayCommand(OpenSettingsFile);
             PermissionsCommand = new RelayCommand(() => RunPermissions(""));
             ModelCommand = new RelayCommand(() => RunSafely(ShowModelsAsync), () => HasFolder);
-            AttachCommand = new RelayCommand(PickAndAttach, () => HasFolder);
-            ResetOutputLimitCommand = new RelayCommand(() => SetOutputLimit(""), () => HasOwnOutputLimit);
+            AttachCommand = new RelayCommand(PickAndAttach);
             ReloadCommand = new RelayCommand(() => RunSafely(ReloadAsync), () => HasFolder && !IsBusy);
             TryPicturesCommand = new RelayCommand(TryPicturesAgain, () => HasFolder);
             EditQueueCommand = new RelayCommand(RestoreQueue, () => _queued.Count > 0);
@@ -172,7 +176,6 @@ namespace NexaCoder.Desktop.ViewModels
         public ICommand ModelCommand { get; }
         public ICommand EditQueueCommand { get; }
         public ICommand AttachCommand { get; }
-        public ICommand ResetOutputLimitCommand { get; }
         public ICommand ReloadCommand { get; }
 
         public static string Version =>
@@ -191,7 +194,7 @@ namespace NexaCoder.Desktop.ViewModels
         public string WindowTitle => _root is null ? "NexaCoder" : $"{FolderName} - NexaCoder";
 
         public string PromptPlaceholder => _root is null
-            ? "Open a project folder first: ctrl+o"
+            ? "Open a project folder (ctrl+o), or attach files to ask about (ctrl+u)"
             : IsPlan ? "Ask about the code or plan a change...  (the plan agent does not edit files)" : "Ask anything...  \"Add null checks to OrderService\"";
 
         public bool IsBusy
@@ -623,35 +626,58 @@ namespace NexaCoder.Desktop.ViewModels
 
         /// <summary>
         /// What was dropped on the window: a folder is opened as the project, files go into the request with @. With no project
-        /// open yet there is no request to put a file in: then its folder is opened.
+        /// open yet, a solution or a project file opens its folder too.
         /// </summary>
         public async Task DropAsync(IReadOnlyList<string> paths)
         {
-            if (paths.Count == 1 && (Directory.Exists(paths[0]) || (!HasFolder && File.Exists(paths[0]))))
-            {
-                await OpenFolderAsync(Directory.Exists(paths[0]) ? paths[0] : Path.GetDirectoryName(paths[0])!);
-                return;
-            }
-
-            Attach(paths);
+            if (OpensFolder(paths)) await OpenFolderAsync(Directory.Exists(paths[0]) ? paths[0] : Path.GetDirectoryName(paths[0])!);
+            else await AttachFilesAsync(paths);
         }
+
+        static readonly string[] ProjectFiles = { ".sln", ".slnx", ".csproj", ".vbproj", ".fsproj" };
+
+        /// <summary>Whether dropping these opens a project rather than attaching files.</summary>
+        public bool OpensFolder(IReadOnlyList<string> paths) => paths.Count == 1 &&
+            (Directory.Exists(paths[0]) || (!HasFolder && File.Exists(paths[0]) && ProjectFiles.Contains(Path.GetExtension(paths[0]), StringComparer.OrdinalIgnoreCase)));
 
         public void PickAndAttach()
         {
-            if (_app is null) Attach(Array.Empty<string>());
-            else if (PickFiles?.Invoke() is { Count: > 0 } paths) Attach(paths);
+            if (HasFolder && !Ready()) return;
+            if (PickFiles?.Invoke() is { Count: > 0 } paths) RunSafely(() => AttachFilesAsync(paths));
+        }
+
+        /// <summary>
+        /// The folder for questions about files alone, with no project open. The settings and sessions of a folder that is open are kept
+        /// in it: nothing of that has to land next to the user's documents.
+        /// </summary>
+        string FilesFolder => Path.Combine(Path.GetDirectoryName(Path.GetFullPath(_settingsPath))!, "file-requests");
+
+        bool IsFilesFolder(string root) => PathUtil.Comparer.Equals(root, PathUtil.Normalize(FilesFolder));
+
+        /// <summary>Opens the folder for files when no project is open; what is written in the prompt stays.</summary>
+        async Task OpenFilesFolderAsync()
+        {
+            if (HasFolder || IsBusy) return;
+            Directory.CreateDirectory(FilesFolder);
+            var (draft, caret) = (_prompt, _caret);
+            await OpenFolderAsync(FilesFolder);
+            Prompt = draft;
+            _caret = caret;
+        }
+
+        /// <summary>Attaches files to the request, also before a project is open.</summary>
+        public async Task AttachFilesAsync(IReadOnlyList<string> paths)
+        {
+            if (paths.Any(p => File.Exists(p) || Directory.Exists(p))) await OpenFilesFolderAsync();
+            Attach(paths);
         }
 
         /// <summary>A picture pasted from the clipboard: saved in .nexacoder/pasted, then attached like any other file.</summary>
-        public void AttachPicture(byte[] png)
+        public async Task AttachPictureAsync(byte[] png)
         {
-            if (_app is null)
-            {
-                Attach(Array.Empty<string>());
-                return;
-            }
-
-            if (SavePicture(_app, png, DateTime.Now.ToString("yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture)) is { } path) Attach(new[] { path });
+            await OpenFilesFolderAsync();
+            if (!Ready()) return;
+            if (SavePicture(_app!, png, DateTime.Now.ToString("yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture)) is { } path) Attach(new[] { path });
         }
 
         string? SavePicture(AppHost app, byte[] png, string name)
@@ -678,20 +704,20 @@ namespace NexaCoder.Desktop.ViewModels
         /// </summary>
         public void Attach(IReadOnlyList<string> paths)
         {
-            if (_app is null)
-            {
-                Feed.AddNotice("Open a project folder first (ctrl+o); then files can be attached.", NoticeLevel.Warning);
-                return;
-            }
-
-            var context = _app.Context;
+            if (!Ready()) return;
+            var context = _app!.Context;
             var added = new List<string>();
             var named = Mentions.Find(_prompt);
             int room = Mentions.MaxPerRequest - named.Count;
             int left = 0;
             foreach (var path in paths)
             {
-                if (!File.Exists(path) && !Directory.Exists(path)) continue;
+                if (!File.Exists(path) && !Directory.Exists(path))
+                {
+                    Feed.AddNotice($"{path} was not found, so it is not attached.", NoticeLevel.Warning);
+                    continue;
+                }
+
                 var full = PathUtil.Normalize(path);
                 if (Converted.Contains(Path.GetExtension(full), StringComparer.OrdinalIgnoreCase) && File.Exists(full))
                 {
@@ -701,7 +727,7 @@ namespace NexaCoder.Desktop.ViewModels
                         continue;
                     }
 
-                    if (SavePicture(_app, png, Path.GetFileNameWithoutExtension(full)) is not { } saved) continue;
+                    if (SavePicture(_app!, png, Path.GetFileNameWithoutExtension(full)) is not { } saved) continue;
                     full = saved;
                 }
 
@@ -757,8 +783,12 @@ namespace NexaCoder.Desktop.ViewModels
             _root = root;
             Feed.Root = root;
             _branch = GitInfo.Branch(root);
-            _settings.Remember(root);
-            _settings.Save(_settingsPath);
+            if (!IsFilesFolder(root))
+            {
+                _settings.Remember(root);
+                _settings.Save(_settingsPath);
+            }
+
             RefreshRecentFolders();
 
             var sources = new List<string>();
@@ -780,7 +810,6 @@ namespace NexaCoder.Desktop.ViewModels
             foreach (var message in messages) Feed.AddNotice(message, message.StartsWith("Warning", StringComparison.Ordinal) ? NoticeLevel.Warning : NoticeLevel.Info);
             Feed.ExpandReasoning = _config.Agent.ShowReasoning;
             _configuredOutput = _config.Llm.GivenMaxOutputTokens;
-            ApplyOutputLimit();
             ApplySight();
             _autoApproveOverride = autoApprove;
             _webOverride = web;
@@ -1043,7 +1072,7 @@ namespace NexaCoder.Desktop.ViewModels
             }
 
             // Once per project and run: a project without AGENTS.md starts every session knowing nothing about it.
-            if (!next.Instructions.HasRepositoryFile && !string.Equals(_initSuggestedFor, root, StringComparison.OrdinalIgnoreCase))
+            if (!next.Instructions.HasRepositoryFile && !string.Equals(_initSuggestedFor, root, StringComparison.OrdinalIgnoreCase) && !IsFilesFolder(root))
             {
                 _initSuggestedFor = root;
                 Feed.AddNotice(
@@ -1121,7 +1150,7 @@ namespace NexaCoder.Desktop.ViewModels
         {
             var input = Prompt.Trim();
             if (input.Length == 0) return;
-            if (input.StartsWith('/'))
+            if (PromptInput.IsSlashCommand(input))
             {
                 SetPrompt("");
                 Remember(input);
@@ -1129,6 +1158,8 @@ namespace NexaCoder.Desktop.ViewModels
                 return;
             }
 
+            // "C:\Work\orders.xlsx 요약해 줘" needs no project.
+            if (!HasFolder && Mentions.ForRequest(input).Any(m => Path.IsPathRooted(m.Text))) await OpenFilesFolderAsync();
             if (!Ready()) return;
             if (IsBusy && !_requestRunning)
             {
@@ -1327,7 +1358,6 @@ namespace NexaCoder.Desktop.ViewModels
             if (_config.Llm.Model == id) return;
             _config.Llm.Model = id;
             OnPropertyChanged(nameof(ModelName));
-            ApplyOutputLimit();
             ApplySight();
             Server = _serverModels.Contains(id, StringComparer.Ordinal) ? ServerState.Connected : Server;
             OnPropertyChanged(nameof(ServerText));
@@ -1339,112 +1369,39 @@ namespace NexaCoder.Desktop.ViewModels
         /// <summary>llm.maxOutputTokens of the settings files; null when they do not say.</summary>
         int? _configuredOutput;
 
-        /// <summary>What was typed and is no usable number: it stays in the box, with <see cref="OutputLimitError"/> under it.</summary>
-        string? _rejectedOutput;
-
-        string _outputError = "";
-
-        /// <summary>The longest reply in tokens, as shown and typed in the sidebar. It counts from the next reply, also while the agent works.</summary>
-        public string OutputLimitText
-        {
-            get => _rejectedOutput ?? (_config is null ? "" : OutputLimit.Format(_config.Llm.MaxOutputTokens));
-            set => SetOutputLimit(value);
-        }
-
-        public string OutputLimitError => _outputError;
-
-        /// <summary>A number typed here for this model is in use, instead of what the settings say.</summary>
-        public bool HasOwnOutputLimit => _config is not null && _settings.OutputLimits.ContainsKey(_config.Llm.Model);
-
-        public string OutputLimitHint => _config is null || _outputError.Length > 0 ? ""
-            : HasOwnOutputLimit ? $"kept for this model · empty: {OutputLimit.Format(DefaultOutputLimit)}"
-            : _configuredOutput is not null ? "from the settings file" : "default";
-
-        /// <summary>The limit without a typed one: that of the settings files, else 25,000.</summary>
-        int DefaultOutputLimit => _configuredOutput ?? LlmOptions.DefaultMaxOutputTokens;
-
-        /// <summary>Takes "8192" or "8k" and remembers it for the model in use; nothing or "default" goes back to the default. False when it is no usable number.</summary>
-        public bool SetOutputLimit(string text)
-        {
-            if (_config is null) return false;
-            var model = _config.Llm.Model;
-            if (!OutputLimit.TryRead(text, _config.Llm.ContextWindow, out var tokens, out var error))
-            {
-                _rejectedOutput = text;
-                _outputError = error;
-                OutputLimitChanged();
-                return false;
-            }
-
-            // The default, typed or left as it was, is no number of its own: it goes on following the settings.
-            if (tokens is int own && own != DefaultOutputLimit)
-            {
-                if (!_settings.OutputLimits.TryGetValue(model, out var before) || before != own)
-                {
-                    _settings.OutputLimits[model] = own;
-                    _settings.Save(_settingsPath);
-                }
-            }
-            else if (_settings.OutputLimits.Remove(model))
-            {
-                _settings.Save(_settingsPath);
-            }
-
-            ApplyOutputLimit();
-            return true;
-        }
-
-        /// <summary>Puts the limit in use back in place of a number that was refused.</summary>
-        public void ForgetWrongOutputLimit()
-        {
-            if (_rejectedOutput is not null) ApplyOutputLimit();
-        }
-
-        void ApplyOutputLimit()
-        {
-            if (_config is null) return;
-            _config.Llm.GivenMaxOutputTokens = _settings.OutputLimits.TryGetValue(_config.Llm.Model, out var own) ? own : _configuredOutput;
-            _rejectedOutput = null;
-            _outputError = "";
-            OutputLimitChanged();
-        }
-
-        void OutputLimitChanged()
-        {
-            OnPropertyChanged(nameof(OutputLimitText));
-            OnPropertyChanged(nameof(OutputLimitError));
-            OnPropertyChanged(nameof(OutputLimitHint));
-            OnPropertyChanged(nameof(HasOwnOutputLimit));
-        }
-
-        /// <summary>/output: sets the limit, or without a number offers the usual ones.</summary>
+        /// <summary>
+        /// /output: another longest reply until the settings are read again, or without a number the usual ones to choose from.
+        /// It is not saved: what stays is llm.maxOutputTokens in the settings. It counts from the next reply, also while the agent works.
+        /// </summary>
         void ChooseOutputLimit(string argument)
         {
             if (!Ready()) return;
+            var llm = _config!.Llm;
+            int standard = _configuredOutput ?? LlmOptions.DefaultMaxOutputTokens;
             if (argument.Length > 0)
             {
-                if (SetOutputLimit(argument))
+                if (!OutputLimit.TryRead(argument, llm.ContextWindow, out var typed, out var error))
                 {
-                    Feed.AddNotice($"Longest reply: {OutputLimitText} tokens for {ModelName} ({OutputLimitHint}). It counts from the next reply.", NoticeLevel.Success);
+                    Feed.AddNotice(error, NoticeLevel.Warning);
                     return;
                 }
 
-                // The box in the sidebar goes back to the limit in use: the wrong number was typed here, not there.
-                var error = _outputError;
-                ApplyOutputLimit();
-                Feed.AddNotice(error, NoticeLevel.Warning);
+                llm.GivenMaxOutputTokens = typed ?? _configuredOutput;
+                Feed.AddNotice($"Longest reply: {OutputLimit.Format(llm.MaxOutputTokens)} tokens" +
+                    (llm.MaxOutputTokens != standard ? " for this run (to keep it, set llm.maxOutputTokens in the settings)." : _configuredOutput is null ? " (the default)." : " (from the settings file).") +
+                    " It counts from the next reply.", NoticeLevel.Success);
                 return;
             }
 
-            int current = _config!.Llm.MaxOutputTokens;
+            int current = llm.MaxOutputTokens;
             var entries = new List<PickerEntry>
             {
-                new(Glyphs.Refresh, $"Default: {OutputLimit.Format(DefaultOutputLimit)}", _configuredOutput is null ? "" : "from the settings file", HasOwnOutputLimit ? "" : "current", () => ChooseOutputLimit("default")),
+                new(Glyphs.Refresh, $"Default: {OutputLimit.Format(standard)}", _configuredOutput is null ? "" : "from the settings file", current == standard ? "current" : "", () => ChooseOutputLimit("default")),
             };
             for (int tokens = 2048; tokens <= Math.Min(ContextWindow, 131072); tokens *= 2)
             {
                 var number = OutputLimit.Format(tokens);
-                entries.Add(new PickerEntry(Glyphs.Length, number, "", HasOwnOutputLimit && tokens == current ? "current" : "", () => ChooseOutputLimit(number)));
+                entries.Add(new PickerEntry(Glyphs.Length, number, "", tokens == current && current != standard ? "current" : "", () => ChooseOutputLimit(number)));
             }
 
             entries.Add(new PickerEntry(Glyphs.Edit, "Another number...", $"/output 6000 (up to {OutputLimit.Format(ContextWindow)})", "", () => SetPrompt("/output ")));
@@ -1620,8 +1577,8 @@ namespace NexaCoder.Desktop.ViewModels
                     AddDir(argument);
                     break;
                 case "/attach":
-                    if (argument.Length > 0 && _app is not null) Attach(new[] { _app.Context.ResolvePath(argument) });
-                    else PickAndAttach();
+                    if (argument.Length == 0) PickAndAttach();
+                    else await AttachFilesAsync(new[] { _app is null ? argument.Trim('"') : _app.Context.ResolvePath(argument) });
                     break;
                 case "/settings":
                     OpenSettingsFile();
@@ -2115,7 +2072,7 @@ namespace NexaCoder.Desktop.ViewModels
             Feed.AddNotice(
                 $"Session {session.Id}, {AgentName} agent, {session.History.Count} messages (~{estimated:N0} tokens), " +
                 $"{session.Summaries} summar{(session.Summaries == 1 ? "y" : "ies")}, {app.Agent.Undo.ChangedFiles().Count} changed file(s).\n" +
-                $"Model {app.Config.Llm.Model} at {app.Config.Llm.BaseUrl}, context {app.Config.Llm.ContextWindow:N0} tokens, replies up to {OutputLimitText}, " +
+                $"Model {app.Config.Llm.Model} at {app.Config.Llm.BaseUrl}, context {app.Config.Llm.ContextWindow:N0} tokens, replies up to {OutputLimit.Format(app.Config.Llm.MaxOutputTokens)}, " +
                 $"last prompt {session.LastUsage?.PromptTokens.ToString("N0") ?? "?"} tokens.\n" +
                 $"Automatic check: {app.Config.Build.Verify}. Compaction: {app.Config.Agent.Compaction}. Auto-approve: {(AutoApprove ? "on" : "off")}.\n" +
                 $"Instructions: {InstructionFiles(app)}\n" +
@@ -2208,7 +2165,6 @@ namespace NexaCoder.Desktop.ViewModels
                 OnPropertyChanged(name);
             }
 
-            OutputLimitChanged();
             if (_app?.Agent.Session is { } session)
             {
                 if (session.LastUsage is { } usage && !_contextStale) SetContext(usage.PromptTokens, estimated: false);

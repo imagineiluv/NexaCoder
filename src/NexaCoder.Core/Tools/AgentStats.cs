@@ -41,6 +41,9 @@ namespace NexaCoder.Core.Tools
         /// <summary>The same edit as before: old_string is gone, new_string is in the file.</summary>
         public const string EditAlreadyMade = "edit.alreadyMade";
 
+        /// <summary>An edit made no new error, and errors that the last build named in that file are still there.</summary>
+        public const string EditStillErrors = "edit.stillErrors";
+
         /// <summary>old_string was in another file than the one the edit named, and the model was told which.</summary>
         public const string EditOtherFile = "edit.otherFile";
 
@@ -78,6 +81,8 @@ namespace NexaCoder.Core.Tools
 
         /// <summary>Edits that made a failing build worse were taken back.</summary>
         public const string EditReverted = "edit.reverted";
+        /// <summary>Tests nobody asked for did not compile at the end of a request: their files were put back.</summary>
+        public const string TestsPutBack = "tests.putBack";
         public const string CallsFromText = "calls.fromText";
         public const string CallsBadJson = "calls.badJson";
 
@@ -202,6 +207,9 @@ namespace NexaCoder.Core.Tools
 
         /// <summary>The review pointed out that the request asks for tests and no test file was changed.</summary>
         public const string ReviewNoTests = "review.noTests";
+
+        /// <summary>The request asks to fix the code, and only tests were changed.</summary>
+        public const string ReviewOnlyTests = "review.onlyTests";
 
         /// <summary>A type that was to be moved is still in the old file too.</summary>
         public const string ReviewNotMoved = "review.notMoved";
