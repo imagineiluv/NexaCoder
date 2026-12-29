@@ -272,6 +272,9 @@ namespace NexaCoder.Tests
                 pin.Password = "4711";
                 panel.Children.Add(pin);
                 panel.Children.Add(new Wpf.Button { Content = "Refresh", IsEnabled = false });
+                panel.Children.Add(new Wpf.CheckBox { Content = "Auto", IsChecked = true });
+                panel.Children.Add(new Wpf.CheckBox { Content = "Buzzer" });
+                panel.Children.Add(new Wpf.ComboBox { Name = "Recipe", ItemsSource = new[] { "RCP-A", "RCP-B" }, SelectedIndex = 1 });
                 panel.Children.Add(new Wpf.DataGrid { Name = "LotGrid", Height = 120, ItemsSource = Enumerable.Range(0, 300).Select(i => new { Id = "LOT" + i, Slot = i % 25 }).ToList() });
                 return panel;
             });
@@ -287,6 +290,9 @@ namespace NexaCoder.Tests
             Assert.Contains("password field #Pin: its content is never read", read.Output);
             Assert.DoesNotContain("4711", read.Output);
             Assert.Contains("button \"Refresh\" (disabled)", read.Output);
+            Assert.Contains("\"Auto\" on", read.Output);
+            Assert.Contains("\"Buzzer\" off", read.Output);
+            Assert.Contains("#Recipe = RCP-B", read.Output);
             var table = System.Text.RegularExpressions.Regex.Match(read.Output, @"\[(\d+)\] table #LotGrid: 300 rows, 2 columns");
             Assert.True(table.Success, read.Output);
             var rows = await Tool(tools, "screen_table").Run(context, new { window = title, table = int.Parse(table.Groups[1].Value), offset = 299 });

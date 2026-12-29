@@ -5,6 +5,7 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
+using System.Threading;
 using FlaUI.Core;
 using FlaUI.Core.AutomationElements;
 using FlaUI.Core.Conditions;
@@ -124,7 +125,9 @@ namespace NexaCoder.Screen
         {
             try
             {
-                return element.FrameworkAutomationElement.TryGetPropertyValue(property, out var value) && value is T known ? known : otherwise;
+                if (!element.FrameworkAutomationElement.TryGetPropertyValue(property, out var value)) return otherwise;
+                if (value is T known) return known;
+                return value is int number && typeof(T).IsEnum ? (T)Enum.ToObject(typeof(T), number) : otherwise; // states come as numbers
             }
             catch (Exception ex) when (IsGone(ex))
             {
@@ -232,6 +235,12 @@ namespace NexaCoder.Screen
             {
                 var value = Get(element, known.Value.Value, "");
                 if (value.Length > 0 && !value.Equals(name, StringComparison.Ordinal)) node["value"] = Cut(Clean(value), MaxValue);
+                else if (kind == ControlType.ComboBox && (value.Length > 0 ? value : Chosen(element)) is { Length: > 0 } chosen)
+                {
+                    // Without a label, a combo box of Windows Forms has what is chosen as its name too.
+                    if (value.Length > 0) node.Remove("name");
+                    node["value"] = Cut(Clean(chosen), MaxValue);
+                }
                 else if (kind == ControlType.Document) node["value"] = Cut(Clean(WholeText(element)), MaxValue);
                 else if (kind is ControlType.Slider or ControlType.ProgressBar or ControlType.Spinner && Get(element, known.RangeValue.Value, double.NaN) is var number && !double.IsNaN(number)) node["value"] = number.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
             }
@@ -245,6 +254,20 @@ namespace NexaCoder.Screen
             }
 
             return node;
+        }
+
+        /// <summary>A combo box of WPF does not say its value, but which item is chosen.</summary>
+        string Chosen(AutomationElement box)
+        {
+            try
+            {
+                using (CacheRequest.ForceNoCache())
+                    return box.Patterns.Selection.PatternOrDefault?.Selection.ValueOrDefault is { Length: > 0 } items && Get(items[0], _automation.PropertyLibrary.Element.Name, "") is var name && !TypeName.IsMatch(name) ? name : "";
+            }
+            catch (Exception ex) when (IsGone(ex))
+            {
+                return "";
+            }
         }
 
         bool IsLarge(AutomationElement element)
@@ -489,6 +512,7 @@ namespace NexaCoder.Screen
                     {
                         away.Realize();
                         scrolled = true;
+                        for (int i = 0; i < 20 && ChildrenOf(item).Length == 0; i++) Thread.Sleep(25); // WPF fills the row a moment later
                     }
                     catch (Exception ex) when (IsGone(ex))
                     {
@@ -501,7 +525,7 @@ namespace NexaCoder.Screen
                     foreach (var cell in ChildrenOf(item).Where(c => KindOf(c) is not (ControlType.Header or ControlType.HeaderItem)).Take(MaxColumns)) cells.Add(CellText(cell));
                 }
 
-                if (cells.Count == 0) cells.Add(Clean(Get(item, _automation.PropertyLibrary.Element.Name, "")));
+                if (cells.Count == 0) cells.Add(TypeName.IsMatch(name) ? "" : name);
                 rows.Add(cells);
             }
 
