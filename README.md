@@ -148,7 +148,7 @@ cd NexaCoder
 - **모델 평가**: `nexacoder eval`이 모델에게 예제 작업을 맡기고 빌드와 숨은 테스트로 0~100점을 매깁니다.
 - **작은 모델 대응**:
   - 같은 호출을 반복하거나 두 호출을 번갈아 되풀이하면 막습니다. 같은 도구가 세 번 연달아 실패하거나 한 파일 수정이 두 번 실패하면 다시 읽고 다른 방법을 쓰라고 알려줍니다.
-  - 모델 이름을 보고 권장 샘플링 값을 보냅니다(Qwen3-Coder: temperature 0.7, top_p 0.8, top_k 20, repetition_penalty 1.05, gpt-oss: 1.0 등). 설정에 적은 값이 우선합니다. gpt-oss는 도구 호출 사이의 추론을 다시 보내 줍니다.
+  - 모델 이름을 보고 권장 샘플링 값을 보냅니다(Qwen3-Coder: temperature 0.7, top_p 0.8, top_k 20, repetition_penalty 1.05, gpt-oss: 1.0, DeepSeek-V4.1-Flash, GLM-5.3-Flash 등). 설정에 적은 값이 우선합니다. gpt-oss는 도구 호출 사이의 추론을, DeepSeek V4.1과 GLM-5.3은 모든 답변의 추론을 다시 보내 줍니다.
   - "이제 파일을 읽겠습니다"처럼 할 일을 말만 하고 도구를 부르지 않고 멈추면 이어서 하라고 두 번까지 요청합니다.
   - 단계가 셋 이상인 작업은 `todo_write`로 할 일 목록을 먼저 쓰게 합니다. 끝나지 않은 항목이 있으면 목록을 매번 최신 도구 결과 뒤에 다시 보여주고(요청에만 붙이고 기록에는 남기지 않음), 열린 항목을 두고 끝내려 하면 이어서 하거나 목록을 정리하라고 요청합니다.
   - 시스템 프롬프트에 폴더별 C# 타입 지도(`# Types by folder`)를 넣어 어디를 볼지 먼저 압니다. 생성 코드와 private 타입은 빼고, 크기는 `agent.typeMapChars`(기본 3,000자, 0이면 끔)입니다. 테스트와 예제 폴더는 뒤로 밀립니다.
@@ -309,6 +309,7 @@ Visual Studio에서는 **테스트 > 테스트 탐색기**에서 실행하고 �
 | 컨텍스트 비우기 / 새 세션 | `/compact` / `/new` | 같음 (`ctrl+n`) |
 | 저장소 설명 만들기 / 기억시키기 | `/init` / `/remember <메모>` | 같음 |
 | 모델 바꾸기 | `-m <이름>` | `/model` |
+| 답변의 최대 길이 | `llm.maxOutputTokens` | `/output` |
 
 **요청을 잘 쓰는 법**:
 - 클래스나 메서드 이름을 적으면 모델이 덜 헤맵니다: "`OrderService.Submit`에 null 체크 추가해줘".
@@ -340,7 +341,7 @@ Visual Studio에서는 **테스트 > 테스트 탐색기**에서 실행하고 �
 | `/goal <목표> --check <조건>` | 조건이 모두 맞을 때까지 요청을 이어 감 ([목표 모드](#목표-모드-goal)) |
 | `/exit` | 종료 |
 
-데스크톱 앱에는 `/auto`, `/model`, `/editor`, `/open`, `/attach`, `/settings`, `/reload`가 더 있습니다([데스크톱 앱](#데스크톱-앱)).
+데스크톱 앱에는 `/auto`, `/model`, `/output`, `/editor`, `/open`, `/attach`, `/settings`, `/reload`가 더 있습니다([데스크톱 앱](#데스크톱-앱)).
 
 Windows PowerShell 5.1은 파이프 출력 인코딩(`$OutputEncoding`)이 기본값 ASCII라서, 파이프로 프롬프트를 넘기면(`"..." | nexacoder run`) 한글이 `?`로 바뀝니다. 프롬프트는 인자로 넘기거나, 먼저 `$OutputEncoding = [Text.UTF8Encoding]::new($false)`를 실행하세요.
 
@@ -447,11 +448,11 @@ Windows PowerShell 5.1은 파이프 출력 인코딩(`$OutputEncoding`)이 기�
 ```
 Visual Studio는 vswhere와 기본 설치 폴더(2017~2026)에서 찾고, 떠 있는 Visual Studio는 COM(실행 중 개체 테이블)으로 찾아 그 창에서 파일을 열고 줄로 옮깁니다. Visual Studio에 대화 상자가 떠 있으면 응답하지 않으므로 그렇다고 알려줍니다. 고른 에디터는 사용자별 `~/.nexacoder/desktop.txt`(`editor=`)에 저장됩니다. 실행할 프로그램을 정하는 값이라 저장소의 `nexacoder.json`에는 두지 않습니다.
 
-**명령**: 콘솔판의 명령에 더해 `/auto [on|off]`(자동 승인), `/web [on|off]`(웹 조회), `/model [이름]`(모델 바꾸기), `/editor [이름]`(파일을 열 에디터), `/open [폴더]`, `/settings`(프로그램 옆 `nexacoder.json` 열기), `/reload`(설정 다시 읽기), `/help`가 있습니다. `/undo`를 하면 되돌린 요청이 프롬프트에 다시 들어가서, 고쳐서 다시 보낼 수 있습니다.
+**명령**: 콘솔판의 명령에 더해 `/auto [on|off]`(자동 승인), `/web [on|off]`(웹 조회), `/model [이름]`(모델 바꾸기), `/output [토큰 수|default]`(답변의 최대 길이), `/editor [이름]`(파일을 열 에디터), `/open [폴더]`, `/settings`(프로그램 옆 `nexacoder.json` 열기), `/reload`(설정 다시 읽기), `/help`가 있습니다. `/undo`를 하면 되돌린 요청이 프롬프트에 다시 들어가서, 고쳐서 다시 보낼 수 있습니다.
 
 에이전트가 일하는 중에 창을 닫으면 먼저 묻고, 에이전트를 멈춘 뒤(실행 중인 빌드와 명령도 끝냄) 마지막 단계를 저장하고 닫습니다.
 
-최근 폴더, 사이드바 표시 여부, 창 크기와 위치, 글자 크기, 에디터는 `~/.nexacoder/desktop.txt`에 저장됩니다. 예상하지 못한 오류는 `~/.nexacoder/desktop-errors.log`에 기록됩니다.
+최근 폴더, 사이드바 표시 여부, 창 크기와 위치, 글자 크기, 에디터, 모델별 최대 출력 토큰은 `~/.nexacoder/desktop.txt`에 저장됩니다. 예상하지 못한 오류는 `~/.nexacoder/desktop-errors.log`에 기록됩니다.
 
 ## 설정 파일
 아래 순서로 읽고, 뒤에 읽은 값이 앞의 값을 덮어씁니다.
@@ -495,6 +496,9 @@ tool calling을 학습한 코딩 모델(Qwen3-Coder, Qwen2.5-Coder, gpt-oss 등)
 | Qwen3 (instruct) | 0.7 | 0.8 | 20 | |
 | Qwen3 (thinking), QwQ | 0.6 | 0.95 | 20 | |
 | gpt-oss | 1.0 | 1.0 | | |
+| DeepSeek-V4.1-Flash-1214 | 1.0 | 1.0 | | |
+| DeepSeek-V4.1 (날짜 없는 이름) | 1.0 | 0.95 | | |
+| GLM-5.3-Flash | 1.0 | 0.95 | | |
 | Devstral | 0.15 | | | |
 | Gemma | 1.0 | 0.95 | 64 | |
 | Gemini | 보내지 않음 | | | |
@@ -503,9 +507,33 @@ tool calling을 학습한 코딩 모델(Qwen3-Coder, Qwen2.5-Coder, gpt-oss 등)
 - 적은 값이 우선하고, `null`로 적으면 그 값을 보내지 않습니다(서버 기본값). 지금 쓰는 값은 `nexacoder ping`의 `Sampling:` 줄로 확인합니다.
 - `top_k`, `repetition_penalty`를 모르는 서버가 400으로 거절하면 그 둘을 빼고 다시 보냅니다.
 - gpt-oss는 도구 호출 사이의 추론(`reasoning`)을 다음 요청에 돌려받아야 잘 이어갑니다. 모델 이름이 gpt-oss면 자동으로 보내고, `llm.sendReasoning`(`true`/`false`)으로 바꿀 수 있습니다.
+- 이 표와 아래 모델별 설정은 `model`에 적은 이름으로 정해집니다. 서버를 `--served-model-name my-model`처럼 띄우면 알아보지 못하니 `glm-5.3-flash`처럼 모델을 알 수 있는 이름을 쓰세요.
+
+**최대 출력 토큰**: 한 번에 받을 답변의 최대 길이입니다. `maxOutputTokens`를 적지 않으면 25,000입니다. 데스크톱 앱에서는 사이드바의 `Max output tokens` 칸에 직접 적거나 `/output 8192`, `/output 16k`로 바꾸고, 칸을 비우면 기본값으로 돌아갑니다. 앱에서 바꾼 값은 모델마다 따로 기억하며 설정 파일보다 우선합니다.
+- 실제로 요청하는 길이는 `contextWindow`에서 대화를 뺀 자리까지입니다. 대화를 위해 비워 두는 자리는 따로 있어서(`contextWindow`가 32,768 이하면 4,096, 32,768에서 생각하는 모델은 8,192, 그보다 크면 4분의 1까지) 25,000으로 두어도 대화 자리가 줄지 않습니다.
+- 서버가 자리가 없다고 거절하면 짧은 길이로 다시 요청합니다.
+
+**Seed**: 모든 요청에 `seed` 42를 보냅니다. 같은 질문에 되도록 같은 답이 나오게 하는 값입니다(서버가 여러 요청을 함께 처리하면 조금 다를 수 있습니다). 같은 요청을 다시 보낼 때는 43, 44로 올려 같은 실패가 되풀이되지 않게 합니다. `"seed": null`이면 보내지 않습니다. Google, DeepSeek, Z.ai의 공식 서버는 이 값을 안내하지 않아서 보내지 않습니다.
+
+**DeepSeek V4.1 Flash**: 이름에 `deepseek-v4.1`, `deepseek-4.1` 또는 `deepseek-flash`가 있으면 자동으로 맞춥니다.
+- 이전 답변의 생각 내용(`reasoning_content`)을 모두 돌려보냅니다. 공식 서버는 이것이 빠지면 400 오류를 냅니다. 대화 자리가 모자라면 오래된 생각부터 지웁니다.
+- 생각하는 정도는 DeepSeek 공식 서버의 기본값과 같은 75로 보냅니다. vLLM은 같은 `high`를 50으로 읽어서 숫자로 보냅니다. `reasoningEffort`에 `low`, `high`, `max`나 1~100을 적어 바꿉니다.
+- vLLM은 0.31.0 이상에서 `--tokenizer-mode deepseek_v41 --tool-call-parser deepseek_v41 --enable-auto-tool-choice --reasoning-parser deepseek_v41`로 띄웁니다. 도구 호출이 본문에 `<｜DSML｜ ...>`로 섞여 와도 읽습니다.
+- 공식 서버를 쓸 때는 `"baseUrl": "https://api.deepseek.com"`, `"model": "deepseek-flash"`이고 `contextWindow`는 1048576까지 됩니다. 코드와 대화가 DeepSeek으로 갑니다.
+
+**GLM-5.3-Flash (SGLang)**: 이름에 `glm-5.3`이나 `glm-5-3`이 있으면 자동으로 맞춥니다.
+```bash
+python -m sglang.launch_server --model-path zai-org/GLM-5.3-Flash --served-model-name glm-5.3-flash \
+  --tool-call-parser glm47 --reasoning-parser glm45 --host 0.0.0.0
+```
+- 이 모델은 생각을 끌 수 없습니다. 도구와 함께 `enable_thinking: false`를 받으면 SGLang이 답을 끝내지 못하고 최대 길이까지 씁니다([SGLang 이슈 48336](https://github.com/sgl-project/sglang/issues/48336)). 그래서 NexaCoder는 이 값을 보내지 않고, `extraBody`에 적혀 있어도 뺍니다.
+- 생각하는 정도는 `high`로 보냅니다. 모델의 기본값 `max`는 제작사가 답변 길이 65,536으로 측정한 설정이라, 25,000에서는 생각하다 끊길 수 있습니다. `reasoningEffort`를 `low`나 `max`로 적어 바꿉니다.
+- 코딩에 권장되는 대로 이전 답변의 생각 내용을 모두 돌려보냅니다(`clear_thinking: false`).
+- 이름만으로 그림을 보는 모델로 알고 첨부한 그림을 보냅니다. 끄려면 `"vision": false`입니다.
+- 답이 `!!!!`로만 나오면 서버 쪽 문제입니다. SGLang 0.5.23에서 알려진 오류([이슈 48964](https://github.com/sgl-project/sglang/issues/48964))이거나 받은 모델 파일이 깨진 경우입니다. NexaCoder는 이런 답을 받으면 바로 멈춥니다.
 
 **SGLang**:
-- `--tool-call-parser`는 모델에 맞춰 고릅니다. Qwen3-Coder는 `qwen3_coder`, Qwen2.5-Coder와 Qwen3는 `qwen25`, gpt-oss는 `gpt-oss`입니다. 이름은 SGLang 버전마다 다를 수 있으니 `--help`로 확인하세요.
+- `--tool-call-parser`는 모델에 맞춰 고릅니다. Qwen3-Coder는 `qwen3_coder`, Qwen2.5-Coder와 Qwen3는 `qwen25`, gpt-oss는 `gpt-oss`, GLM-5.3-Flash는 `glm47`입니다. 이름은 SGLang 버전마다 다를 수 있으니 `--help`로 확인하세요.
   - 이 옵션이 없으면 도구 호출이 본문 텍스트로 옵니다. NexaCoder가 그 텍스트도 읽지만, 옵션을 켜는 편이 정확합니다. `nexacoder toolcheck`가 어느 쪽이 맞는지 알려줍니다.
 - 생각(thinking) 모델은 `--reasoning-parser qwen3`(또는 `deepseek-r1`)을 붙이면 생각 내용이 답변과 분리돼서 옵니다.
 - `model`은 `--served-model-name`으로 정한 이름(없으면 `--model-path` 값)입니다. `nexacoder ping`이 서버의 모델 목록을 보여줍니다.
@@ -1050,9 +1078,9 @@ powershell -ExecutionPolicy Bypass -File evals\compare-options.ps1 -Options rout
 **컨텍스트 길이 오류가 나거나, 모델이 규칙과 요청을 잊은 듯이 답합니다**: `llm.contextWindow`를 서버 값과 같게 맞추세요(llama-server `-c`, Ollama `OLLAMA_CONTEXT_LENGTH`, vLLM `--max-model-len`, SGLang `--context-length`). 서버의 실제 값은 `nexacoder ping`의 `Context:` 줄에 나옵니다. Ollama는 기본값이 작고(4,096일 수 있음), 넘치는 요청의 앞부분을 오류 없이 잘라 낼 수 있습니다.
 
 **답이 안 나오거나 중간에 끊깁니다**
-- 모델이 답 없이 끝나면(생각만 하고 끝나거나 빈 답) NexaCoder가 답을 다시 요청합니다. 생각하다 출력 한도(`llm.maxOutputTokens`, 기본 4096, 생각하는 모델은 8192)를 다 쓴 경우에는 한도를 두 배, 그다음 네 배로 늘려 다시 묻고, 답이 한도에서 끊기면 이어서 쓰게 합니다. 도구를 부르지 않는 동안 두 번까지입니다.
-- 다시 물을 때는 생각을 끄거나 줄입니다: `chat_template_kwargs.enable_thinking=false`, gpt-oss와 Gemini는 `reasoning_effort=low`. 서버가 거부하면 그 값 없이 다시 보냅니다.
-- 그래도 `The model ended without an answer` 경고가 나오면, 생각이 긴 모델(gpt-oss 등)은 `llm.maxOutputTokens`를 8192~16384로 올리거나 `"reasoningEffort": "low"`로 생각을 줄이세요(`reasoning_effort`로 보냅니다). 이때 모델이 마지막으로 하던 생각의 끝부분을 답 대신 보여 주고, 서버가 보낸 원본은 `.nexacoder/sessions/<id>.empty-replies.log`에 남깁니다(요청 설정 포함, 대화 내용과 API 키는 제외). 대화에는 `contextWindow`에서 출력 한도를 뺀 만큼만 쓰입니다.
+- 모델이 답 없이 끝나면(생각만 하고 끝나거나 빈 답) NexaCoder가 답을 다시 요청합니다. 생각하다 출력 한도(`llm.maxOutputTokens`, 기본 25,000)를 다 쓴 경우에는 한도를 두 배, 그다음 네 배로 늘려 다시 묻고, 답이 한도에서 끊기면 이어서 쓰게 합니다. 도구를 부르지 않는 동안 두 번까지입니다.
+- 다시 물을 때는 생각을 끄거나 줄입니다: `chat_template_kwargs.enable_thinking=false`, gpt-oss와 Gemini, 생각을 끌 수 없는 GLM-5.3은 `reasoning_effort=low`. 서버가 거부하면 그 값 없이 다시 보냅니다.
+- 그래도 `The model ended without an answer` 경고가 나오면, 생각이 긴 모델(gpt-oss 등)은 `llm.maxOutputTokens`(데스크톱 앱은 `/output`)를 올리거나 `"reasoningEffort": "low"`로 생각을 줄이세요(`reasoning_effort`로 보냅니다). 이때 모델이 마지막으로 하던 생각의 끝부분을 답 대신 보여 주고, 서버가 보낸 원본은 `.nexacoder/sessions/<id>.empty-replies.log`에 남깁니다(요청 설정 포함, 대화 내용과 API 키는 제외). 대화에는 `contextWindow`에서 답변용으로 비워 두는 자리를 뺀 만큼만 쓰입니다([최대 출력 토큰](#llm-서버)).
 - 고쳐 달라는 요청에서 단계 한도(`agent.maxSteps`, 기본 40)의 절반을 쓰도록 바꾼 것이 없으면, 원인을 알면 이제 고치라고 도구 결과에 덧붙여 알립니다. 남은 단계가 적을 때도 알립니다.
 - 단계 한도(`agent.maxSteps`, 기본 40)에 닿거나 같은 호출을 반복해 멈추면, 도구 없이 한 번 더 물어 한 일과 남은 일을 정리하게 합니다. 이어서 시키려면 `-c`로 같은 세션을 엽니다.
 

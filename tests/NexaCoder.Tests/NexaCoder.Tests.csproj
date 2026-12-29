@@ -100,6 +100,7 @@
     <Compile Include="ProjectFileTests.cs" />
     <Compile Include="PruneTests.cs" />
     <Compile Include="MissingClaimsTests.cs" />
+    <Compile Include="ModelFamilyTests.cs" />
     <Compile Include="ModelProfileTests.cs" />
     <Compile Include="ReasoningRecoveryTests.cs" />
     <Compile Include="ReferencedProjectsTests.cs" />

@@ -110,7 +110,13 @@ namespace NexaCoder.Core.Agent
             for (int i = 0; i < protectFrom && used > target; i++)
             {
                 var m = history[i];
-                if (m.Role != Roles.Assistant || m.Content is null || m.Content.Length <= 1200) continue;
+                if (m.ReasoningStays && m.Reasoning is not null)
+                {
+                    m.Reasoning = null; // it goes to the server with every request (DeepSeek V4, GLM-5.3), and nobody reads it again
+                    used = Resize(history, sizes, i, used, scale);
+                }
+
+                if (used <= target || m.Role != Roles.Assistant || m.Content is null || m.Content.Length <= 1200) continue;
                 m.Content = m.Content.Substring(0, 600) + "\n...[truncated to save context]";
                 m.Reasoning = null;
                 used = Resize(history, sizes, i, used, scale);

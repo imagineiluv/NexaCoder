@@ -98,6 +98,12 @@ namespace NexaCoder.Core.Llm
             }
         }
 
+        /// <summary>
+        /// Sent as seed: the same question then gets (nearly) the same answer again. The same request sent once more within a
+        /// session gets the next number, or asking again would be no use. null: not sent, so every answer is a new draw.
+        /// </summary>
+        public long? Seed { get; set; } = 42;
+
         double? _temperature = 0.2;
         double? _topP;
         int? _topK;
@@ -152,12 +158,21 @@ namespace NexaCoder.Core.Llm
         /// <summary>
         /// Send the model's reasoning back with its tool calls (as reasoning and reasoning_content), for the steps of the
         /// current request; earlier requests go without it. null (default): for gpt-oss, which OpenAI says needs it between
-        /// tool calls. Other servers may refuse the field (DeepSeek), so false for them.
+        /// tool calls, and for DeepSeek V4 and GLM-5.3 (see <see cref="SendsAllReasoning"/>). Other servers may refuse the field.
         /// </summary>
         public bool? SendReasoning { get; set; }
 
         /// <summary>Whether reasoning goes back to the server (see <see cref="SendReasoning"/>).</summary>
-        public bool SendsReasoning => SendReasoning ?? SamplingPresets.IsGptOss(Model);
+        public bool SendsReasoning => SendReasoning ?? (SamplingPresets.IsGptOss(Model) || KeepsReasoning);
+
+        bool KeepsReasoning => SamplingPresets.IsDeepSeek4(Model) || SamplingPresets.IsGlm53(Model);
+
+        /// <summary>
+        /// The reasoning of every reply goes back, not only of the current request's. DeepSeek V4: "in all subsequent requests",
+        /// or its own server answers 400; its chat template keeps all of it once tools are offered. GLM-5.3: Z.ai recommends it
+        /// for coding agents ("preserved thinking").
+        /// </summary>
+        public bool SendsAllReasoning => SendsReasoning && KeepsReasoning;
 
         /// <summary>A copy, with what was set in the settings and what was left to the model's recommended values.</summary>
         public LlmOptions Clone()
@@ -183,6 +198,7 @@ namespace NexaCoder.Core.Llm
                     BaseUrl = BaseUrl,
                     ApiKey = ApiKey,
                     ContextWindow = ContextWindow,
+                    Seed = Seed,
                     ToolMode = ToolMode,
                     StreamUsage = StreamUsage,
                     ParallelToolCalls = ParallelToolCalls,
@@ -199,7 +215,9 @@ namespace NexaCoder.Core.Llm
 
         /// <summary>
         /// Sent as reasoning_effort when set: "low", "medium" or "high", for gpt-oss on vLLM or SGLang and other reasoning
-        /// models. Lower thinks less and leaves more of llm.maxOutputTokens for the answer. null leaves it out.
+        /// models. Lower thinks less and leaves more of llm.maxOutputTokens for the answer. null leaves it out, but for DeepSeek
+        /// V4.1, which gets what its makers have as the default ("high"; "low", "max" and a number from 1 to 100 work too), and
+        /// GLM-5.3, which gets "high" ("low" and "max" work too): left alone it thinks at "max", made for replies of 65,536 tokens.
         /// </summary>
         public string? ReasoningEffort { get; set; }
 

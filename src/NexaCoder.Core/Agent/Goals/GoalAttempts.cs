@@ -269,6 +269,7 @@ namespace NexaCoder.Core.Agent.Goals
             var llm = main.Clone();
             if (number <= 1) return llm;
             if (llm.EffectiveSampling().Temperature is double t && t < 1) llm.Temperature = Math.Min(1, Math.Round(t + 0.15 * (number - 1), 2));
+            llm.Seed += number - 1;
             if (long.TryParse(llm.ExtraBody?["seed"]?.ToJsonString(), out var value)) llm.ExtraBody["seed"] = value + number - 1;
             return llm;
         }

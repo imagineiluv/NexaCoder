@@ -59,6 +59,9 @@ namespace NexaCoder.Core.Llm
         public string? RawContent { get; init; }
 
         public string? Reasoning { get; set; }
+
+        /// <summary>The reasoning goes to the server with every request, so it takes room (LlmOptions.SendsAllReasoning).</summary>
+        public bool ReasoningStays { get; set; }
         public IReadOnlyList<ToolCall>? ToolCalls { get; init; }
         public string? ToolCallId { get; init; }
         public string? ToolName { get; init; }

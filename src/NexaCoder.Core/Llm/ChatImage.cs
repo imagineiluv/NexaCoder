@@ -37,7 +37,7 @@ namespace NexaCoder.Core.Llm
         public string DataUrl => "data:" + MediaType + ";base64," + Convert.ToBase64String(Data);
 
         static readonly Regex VisionName = new(
-            @"(^|[^a-z])(vl|vlm|vision|omni|llava|pixtral|gemini)([^a-z]|$)|internvl|qwen[\d.]*vl",
+            @"(^|[^a-z])(vl|vlm|vision|omni|llava|pixtral|gemini)([^a-z]|$)|internvl|qwen[\d.]*vl|glm[-_ ]*5[._-]?3[-_ ]*flash",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
         /// <summary>True for a model whose name says that it sees pictures ("Qwen3-VL-32B", "pixtral-12b"). Others may too: llm.vision tells.</summary>

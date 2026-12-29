@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -49,6 +50,19 @@ namespace NexaCoder.Core.Llm
         /// <summary>Set once the server refused top_k or repetition_penalty: they are left out from then on.</summary>
         bool _openAiFieldsOnly;
 
+        static readonly Regex SeedError = new(@"\bseed\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+        /// <summary>Set once the server refused seed: it is left out from then on.</summary>
+        bool _noSeed;
+
+        // How often a request was sent already, by the hash of its text.
+        readonly Dictionary<int, int> _sent = new();
+
+        static readonly Regex EffortError = new(@"reasoning_effort", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+        /// <summary>Set once the server refused DeepSeek's effort as a number: llm.reasoningEffort goes out as it is set from then on.</summary>
+        bool _plainEffort;
+
         /// <summary>Set once the server failed on tool_choice "required": it is left out from then on.</summary>
         bool _noRequiredTool;
 
@@ -63,6 +77,12 @@ namespace NexaCoder.Core.Llm
 
         /// <summary>Google AI's OpenAI-compatible endpoint (Gemini): its model names and the fields it takes differ a little.</summary>
         bool IsGoogle => Endpoint("models").Host.EndsWith("googleapis.com", StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>Z.ai's own server (GLM), whose API has no chat_template_kwargs.</summary>
+        bool IsZaiServer => Endpoint("models").Host is var host && (host.EndsWith("z.ai", StringComparison.OrdinalIgnoreCase) || host.EndsWith("bigmodel.cn", StringComparison.OrdinalIgnoreCase));
+
+        /// <summary>DeepSeek's own server. Its API has other fields for thinking than vLLM, and no seed, json_schema or, while thinking, tool_choice.</summary>
+        bool IsDeepSeekServer => Endpoint("models").Host.EndsWith("deepseek.com", StringComparison.OrdinalIgnoreCase);
 
         public async Task<ChatResponse> CompleteAsync(ChatRequest request, IStreamObserver? observer, CancellationToken cancellationToken)
         {
@@ -106,6 +126,8 @@ namespace NexaCoder.Core.Llm
 
             // The model's recommended top_k and repetition_penalty are not part of the OpenAI API.
             if (!_openAiFieldsOnly && invalid && SamplingFieldError.IsMatch(ex.Message)) return _openAiFieldsOnly = true;
+            if (!_noSeed && invalid && _options.Seed is not null && SeedError.IsMatch(ex.Message)) return _noSeed = true;
+            if (!_plainEffort && invalid && NumberedEffort() is not null && EffortError.IsMatch(ex.Message)) return _plainEffort = true;
             if (request.ThinkLess && !_noThinkLess && invalid && !ex.IsContextOverflow) return _noThinkLess = true;
 
             if (request.JsonSchema is not null && !_noJsonSchema && RefusesField(ex)) return _noJsonSchema = true;
@@ -115,7 +137,7 @@ namespace NexaCoder.Core.Llm
             return false;
         }
 
-        bool SendsRequiredTool(ChatRequest request) => request.RequireTool && !_noRequiredTool && request.Tools.Count > 0 && !_options.IsTextToolMode;
+        bool SendsRequiredTool(ChatRequest request) => request.RequireTool && !_noRequiredTool && request.Tools.Count > 0 && !_options.IsTextToolMode && !IsDeepSeekServer;
 
         /// <summary>An error that a field of the request may have caused; the same request without it is worth a try.</summary>
         static bool RefusesField(LlmException ex) => ex.StatusCode is 400 or 422 or 500 or 501 && !ex.IsContextOverflow && !HarmonyErrorPattern.IsMatch(ex.Message);
@@ -212,6 +234,7 @@ namespace NexaCoder.Core.Llm
         {
             observer ??= NullStreamObserver.Instance;
             var body = BuildRequestBody(request, stream: true);
+            NextSeed(body);
             using var req = new HttpRequestMessage(HttpMethod.Post, Endpoint("chat/completions"))
             {
                 Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json"),
@@ -255,6 +278,7 @@ namespace NexaCoder.Core.Llm
                         if (acc.Stopped) idle.Cancel();
                     }
 
+                    if (acc.ServerGaveUp is { } gaveUp) throw new LlmException($"The LLM server broke off the reply (finish_reason {gaveUp}).");
                     bool thinkingOff = body["chat_template_kwargs"]?["enable_thinking"] is JsonValue on && on.TryGetValue<bool>(out var thinks) && !thinks;
                     return acc.Build(request.Tools.Count == 0 ? Array.Empty<string>() : request.KnownToolNames ?? request.Tools.Select(t => t.Name).ToList(), thinkingOff);
                 }
@@ -331,7 +355,7 @@ namespace NexaCoder.Core.Llm
             var body = new JsonObject
             {
                 ["model"] = _options.Model,
-                ["messages"] = SerializeMessages(request.Messages, textMode, _options.SendsReasoning, _options.SeesImages),
+                ["messages"] = SerializeMessages(request.Messages, textMode, _options.SendsReasoning, _options.SeesImages, _options.SendsAllReasoning, onlyReasoningContent: IsDeepSeekServer),
                 ["stream"] = stream,
             };
             if (stream && _options.StreamUsage) body["stream_options"] = new JsonObject { ["include_usage"] = true };
@@ -348,7 +372,9 @@ namespace NexaCoder.Core.Llm
                 if (sampling.RepetitionPenalty is double penalty) body["repetition_penalty"] = penalty;
             }
 
-            if (!string.IsNullOrWhiteSpace(_options.ReasoningEffort)) body["reasoning_effort"] = _options.ReasoningEffort!.Trim().ToLowerInvariant();
+            if (SentSeed is long seed) body["seed"] = seed;
+            if (NumberedEffort() is int number && !_plainEffort) body["reasoning_effort"] = number;
+            else if (!string.IsNullOrWhiteSpace(_options.ReasoningEffort)) body["reasoning_effort"] = _options.ReasoningEffort!.Trim().ToLowerInvariant();
 
             // vLLM can drop gpt-oss's stop tokens: the model then writes past a tool call, and the server cannot parse the reply.
             if (SendsHarmonyStopTokens) body["stop_token_ids"] = new JsonArray(HarmonyStopTokenIds.Select(id => (JsonNode?)JsonValue.Create(id)).ToArray());
@@ -365,7 +391,7 @@ namespace NexaCoder.Core.Llm
                 }
             }
 
-            if (request.JsonSchema is not null && !_noJsonSchema)
+            if (request.JsonSchema is not null && !_noJsonSchema && !IsDeepSeekServer)
             {
                 body["response_format"] = new JsonObject
                 {
@@ -379,20 +405,114 @@ namespace NexaCoder.Core.Llm
                 foreach (var (key, value) in _options.ExtraBody) body[key] = value?.DeepClone();
             }
 
+            if (SamplingPresets.IsGlm53(_options.Model) && !IsZaiServer) SetGlmThinking(body);
             if (request.ThinkLess && !_noThinkLess) ThinkLess(body);
 
             return body;
         }
 
+        /// <summary>
+        /// The seed of the first request, or null when none is sent: Google's, DeepSeek's and Z.ai's servers do not list the field.
+        /// </summary>
+        public long? SentSeed => IsGoogle || IsDeepSeekServer || IsZaiServer || _noSeed ? null : _options.Seed;
+
+        /// <summary>What is sent about thinking without being set, for 'nexacoder ping'; null when nothing is.</summary>
+        public string? DescribeThinking()
+        {
+            var body = BuildRequestBody(new ChatRequest { Messages = Array.Empty<ChatMessage>() }, stream: true);
+            var effort = body["reasoning_effort"] ?? body["chat_template_kwargs"]?["reasoning_effort"];
+            var parts = new List<string>();
+            if (effort is not null) parts.Add("effort " + effort);
+            if (_options.SendsReasoning) parts.Add(_options.SendsAllReasoning ? "the reasoning of every reply is sent back" : "reasoning is sent back with tool calls");
+            return parts.Count == 0 ? null : string.Join(", ", parts) + " (llm.reasoningEffort, llm.sendReasoning)";
+        }
+
+        /// <summary>
+        /// The same request once more (a vote, or a reply that was of no use) gets the next seed: with the same one it would get
+        /// the same reply.
+        /// </summary>
+        void NextSeed(JsonObject body)
+        {
+            if (body["seed"] is not JsonValue value || !long.TryParse(value.ToJsonString(), out var seed)) return;
+            int hash = body.ToJsonString().GetHashCode();
+            _sent.TryGetValue(hash, out int before);
+            _sent[hash] = before + 1;
+            if (before > 0) body["seed"] = seed + before;
+        }
+
+        /// <summary>
+        /// DeepSeek V4.1's effort as the number it means to its makers, for other servers than theirs: vLLM reads "high" as 50
+        /// and is at 50 when nothing is sent, DeepSeek at 75. null for other models and when it is set to something else.
+        /// </summary>
+        int? NumberedEffort()
+        {
+            if (!SamplingPresets.IsDeepSeek41(_options.Model) || IsDeepSeekServer) return null;
+            var set = (_options.ReasoningEffort ?? "").Trim().ToLowerInvariant();
+            return set switch
+            {
+                "" or "medium" or "high" or "xhigh" => 75,
+                "minimal" or "low" => 50,
+                "max" or "ultra" => 100,
+                _ => int.TryParse(set, NumberStyles.None, CultureInfo.InvariantCulture, out int n) && n is >= 1 and <= 100 ? n : null,
+            };
+        }
+
+        /// <summary>
+        /// What GLM-5.3's chat template takes: an effort it knows (any other word means "max" to it) and the reasoning of every
+        /// reply kept. Values of llm.extraBody stay, but not enable_thinking false: the model thinks all the same, and SGLang
+        /// then never lets it stop.
+        /// </summary>
+        void SetGlmThinking(JsonObject body)
+        {
+            var template = TemplateValues(body);
+            if (template["enable_thinking"]?.ToJsonString() == "false") template.Remove("enable_thinking");
+            body.Remove("reasoning_effort");
+            template["reasoning_effort"] ??= (_options.ReasoningEffort ?? "").Trim().ToLowerInvariant() switch
+            {
+                "minimal" or "low" => "low",
+                "xhigh" or "max" => "max",
+                _ => "high",
+            };
+            template["clear_thinking"] ??= !_options.SendsAllReasoning;
+        }
+
+        static JsonObject TemplateValues(JsonObject body)
+        {
+            if (body["chat_template_kwargs"] is not JsonObject template) body["chat_template_kwargs"] = template = new JsonObject();
+            return template;
+        }
+
         void ThinkLess(JsonObject body)
         {
+            if (SamplingPresets.IsGlm53(_options.Model))
+            {
+                if (IsZaiServer) body["reasoning_effort"] = "low";
+                else TemplateValues(body)["reasoning_effort"] = "low"; // it cannot be turned off
+                return;
+            }
+
+            if (SamplingPresets.IsDeepSeek4(_options.Model))
+            {
+                // Off altogether, so without an effort: vLLM's template switch, or the field of DeepSeek's own server.
+                body.Remove("reasoning_effort");
+                if (IsDeepSeekServer)
+                {
+                    body["thinking"] = new JsonObject { ["type"] = "disabled" };
+                    return;
+                }
+
+                if (body["chat_template_kwargs"] is JsonObject template)
+                {
+                    foreach (var name in new[] { "thinking", "reasoning_effort" }) template.Remove(name); // the first has to agree with enable_thinking
+                }
+            }
+
             // gpt-oss and Gemini cannot turn thinking off, only down. For other models an effort is lowered when one was set;
             // on its own the field could turn thinking on, or be refused.
             bool effortOnly = IsGoogle || SamplingPresets.IsGptOss(_options.Model);
             if (body["reasoning_effort"] is { } set ? set.ToString() is "medium" or "high" or "xhigh" : effortOnly) body["reasoning_effort"] = "low";
             if (effortOnly) return;
-            if (body["chat_template_kwargs"] is not JsonObject template) body["chat_template_kwargs"] = template = new JsonObject();
-            template["enable_thinking"] = false;
+            TemplateValues(body)["enable_thinking"] = false;
         }
 
         /// <summary>
@@ -448,7 +568,9 @@ namespace NexaCoder.Core.Llm
             }
         }
 
-        internal static JsonArray SerializeMessages(IReadOnlyList<ChatMessage> messages, bool textMode, bool sendReasoning, bool sendImages = true)
+        /// <param name="everyReply">The reasoning of all replies, not only of those since the last user message (DeepSeek V4).</param>
+        /// <param name="onlyReasoningContent">Without the field "reasoning", which only vLLM and SGLang know.</param>
+        internal static JsonArray SerializeMessages(IReadOnlyList<ChatMessage> messages, bool textMode, bool sendReasoning, bool sendImages = true, bool everyReply = false, bool onlyReasoningContent = false)
         {
             var list = new List<JsonObject>(messages.Count);
             int lastUser = -1;
@@ -496,11 +618,15 @@ namespace NexaCoder.Core.Llm
                             a["tool_calls"] = calls;
                         }
 
-                        if (sendReasoning && i > lastUser && !string.IsNullOrEmpty(m.Reasoning))
+                        if (sendReasoning && (everyReply || i > lastUser) && !string.IsNullOrEmpty(m.Reasoning))
                         {
                             // vLLM and SGLang read "reasoning" (newer) or "reasoning_content"; llama.cpp reads reasoning_content.
-                            a["reasoning"] = m.Reasoning;
+                            if (!onlyReasoningContent) a["reasoning"] = m.Reasoning;
                             a["reasoning_content"] = m.Reasoning;
+                        }
+                        else if (sendReasoning && everyReply)
+                        {
+                            a["reasoning_content"] = ""; // from another model, or dropped to save room: the field has to be there
                         }
 
                         list.Add(a);
@@ -694,6 +820,9 @@ namespace NexaCoder.Core.Llm
             const int CheckEvery = 100;
             int _checked;
 
+            /// <summary>The finish_reason of a reply that DeepSeek's server broke off because it was too busy; the request is worth another try.</summary>
+            public string? ServerGaveUp => _finishReason is "insufficient_system_resource" or "aborted" ? _finishReason : null;
+
             /// <summary>The reply was ended here, not by the server.</summary>
             public bool Stopped { get; private set; }
 
@@ -809,7 +938,7 @@ namespace NexaCoder.Core.Llm
             }
 
             // Tool calls written as text are parsed when the response ends; the user should not watch the markup stream by.
-            static readonly string[] ToolMarkers = new string[] { "<tool_call>", "<function=" };
+            static readonly string[] ToolMarkers = new string[] { "<tool_call>", "<function=", "<｜DSML｜", "<|DSML|" };
             bool _muted;
             string _held = "";
 

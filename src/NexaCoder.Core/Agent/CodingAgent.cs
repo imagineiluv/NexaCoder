@@ -475,6 +475,7 @@ namespace NexaCoder.Core.Agent
                 var system = _prompt.Build(Session.Mode, tools);
                 if (_childSteps is null) _log?.WritePrompt(system, tools, Config.Llm);
                 int fixedTokens = TokenEstimator.Estimate(system) + (Config.Llm.IsTextToolMode ? 0 : TokenEstimator.Estimate(tools));
+                foreach (var m in Session.History) m.ReasoningStays = Config.Llm.SendsAllReasoning;
 
                 ChatResponse response;
                 try
