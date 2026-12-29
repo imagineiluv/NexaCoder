@@ -12,6 +12,7 @@ namespace NexaCoder.Desktop.Controls
         public const string Add = "\uE710";
         public const string Agent = "\uE99A";
         public const string Attach = "\uE723";
+        public const string Back = "\uE72B";
         public const string Build = "\uE90F";
         public const string Cancel = "\uE711";
         public const string Chat = "\uE8BD";
@@ -48,12 +49,14 @@ namespace NexaCoder.Desktop.Controls
         public const string Sidebar = "\uE90C";
         public const string Skill = "\uE7BE";
         public const string Stop = "\uE71A";
+        public const string Subagent = "\uE716";
         public const string Terminal = "\uE756";
         public const string TextSize = "\uE8D2";
         public const string Tools = "\uEC7A";
         public const string Undo = "\uE7A7";
         public const string Warning = "\uE7BA";
         public const string Web = "\uE774";
+        public const string Screen = "\uE7F4";
 
         /// <summary>A tool call in the conversation.</summary>
         public static string ForTool(string name) => ToolRegistry.CanonicalName(name) switch
@@ -68,8 +71,10 @@ namespace NexaCoder.Desktop.Controls
             "test" => Checklist,
             "todo_write" => Commands,
             "web_fetch" or "web_search" => Web,
+            "screen_windows" or "screen_read" or "screen_table" or "screen_look" or "screen_act" => Screen,
             "wiki_read" or "wiki_search" => Library,
             "remember" => Pin,
+            "subagent" => Subagent,
             _ => Plug,
         };
 
@@ -89,6 +94,7 @@ namespace NexaCoder.Desktop.Controls
             "/diff" => Compare,
             "/auto" or "/permissions" => Shield,
             "/web" => Web,
+            "/computer" => Screen,
             "/model" => Model,
             "/output" => Length,
             "/open" => Folder,
@@ -101,6 +107,7 @@ namespace NexaCoder.Desktop.Controls
             "/mcp" => Plug,
             "/tools" => Tools,
             "/goal" => Flag,
+            "/agent" => Subagent,
             "/help" => Help,
             "/exit" => Power,
             _ => Commands,

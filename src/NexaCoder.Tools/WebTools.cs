@@ -95,6 +95,7 @@ namespace NexaCoder.Tools
             var web = context.Config.Web;
             var url = _access.Normalize(parsed);
             var host = url.Host;
+            if (CompanyPolicy.Current.RefuseWeb(url) is { } refused) return ToolResult.Error(refused);
             if (WebAccess.MatchesHost(web.DenyDomains, host) || context.Permissions.Evaluate(PermissionEngine.WebAction, host) == PermissionEffect.Deny)
             {
                 return ToolResult.Error($"{host} is blocked by your settings (web.denyDomains or a permission rule).");
@@ -200,6 +201,7 @@ namespace NexaCoder.Tools
                 }
                 else if (provider == "google")
                 {
+                    if (CompanyPolicy.Current.RefuseWeb(new Uri("https://www.google.com")) is { } refused) throw new InvalidOperationException(refused);
                     var browser = WebTools.Browser ?? throw new InvalidOperationException("Google search needs the desktop app (nexacoder-desktop): it searches in Edge.");
                     var found = await browser.GoogleAsync(query, search.Language, cancellationToken);
                     summary = found.Answer;

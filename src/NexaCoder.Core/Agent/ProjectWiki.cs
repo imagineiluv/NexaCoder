@@ -79,6 +79,12 @@ namespace NexaCoder.Core.Agent
             {
                 var configured = Environment.ExpandEnvironmentVariables(options.Path!.Trim());
                 var full = PathUtil.Normalize(Path.IsPathRooted(configured) ? configured : Path.Combine(root, configured));
+                if (CompanyPolicy.Current.RefusePath(full, write: false) is { } refused)
+                {
+                    notices?.Add($"wiki.path: {refused} The wiki tools are off.");
+                    return null;
+                }
+
                 if (Directory.Exists(full)) return new ProjectWiki(full, root);
                 notices?.Add($"wiki.path {options.Path} is not a folder; the wiki tools are off.");
                 return null;

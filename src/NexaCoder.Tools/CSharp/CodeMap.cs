@@ -39,6 +39,7 @@ namespace NexaCoder.Tools.CSharp
             var all = _context.Walker.EnumerateFiles(_context.Root).Take(50_000).ToList();
             _sources = all.Where(f => SyntaxChecker.IsCSharp(f) && !ProjectScanner.IsGenerated(f) && _context.Permissions.Evaluate("read", _context.Display(f)) == PermissionEffect.Allow).ToList();
             _index.Refresh(_sources, _context.Limits.MaxFileBytes, cancellationToken);
+            var compiled = CompiledFiles.Of(_context.Root, all);
 
             var named = new HashSet<string>(Named(request.Replace('@', ' '), cancellationToken), PathUtil.Comparer);
             var start = new HashSet<string>(sure, PathUtil.Comparer);
@@ -49,7 +50,7 @@ namespace NexaCoder.Tools.CSharp
             return Enumerable.Range(0, _sources.Count)
                 .Where(i => _index.Entries(_sources[i]).Count > 0)
                 .Select(i => (File: _sources[i], Path: _context.Display(_sources[i]), Rank: rank?[i] ?? 0))
-                .Select(f => (f.File, f.Path, Rank: f.Rank * (RequestMap.IsAside(f.Path) && !start.Contains(f.File) ? 0.3 : 1), Aside: RequestMap.IsAside(f.Path)))
+                .Select(f => (f.File, f.Path, Rank: f.Rank * (start.Contains(f.File) ? 1 : compiled.IsLeftOut(f.File) ? 0.1 : RequestMap.IsAside(f.Path) ? 0.3 : 1), Aside: RequestMap.IsAside(f.Path) || compiled.IsLeftOut(f.File)))
                 .OrderByDescending(f => named.Contains(f.File)).ThenByDescending(f => f.Rank).ThenBy(f => f.Aside).ThenBy(f => f.Path, StringComparer.OrdinalIgnoreCase)
                 .Select(f => new CodeFile(f.Path, RequestMap.Describe(_index.Entries(f.File), MaxTypes), _index.Entries(f.File).Where(e => e.IsType).Select(e => e.Name).ToList(), named.Contains(f.File)))
                 .ToList();

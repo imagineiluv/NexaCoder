@@ -26,6 +26,7 @@ namespace NexaCoder.Desktop.ViewModels
             PermissionEngine.CommandAction => Glyphs.Terminal,
             PermissionEngine.McpAction => Glyphs.Plug,
             PermissionEngine.WebAction => Glyphs.Web,
+            PermissionEngine.ScreenAction or PermissionEngine.ScreenActAction => Glyphs.Screen,
             "edit" => Glyphs.Edit,
             "build" => Glyphs.Build,
             "test" => Glyphs.Checklist,

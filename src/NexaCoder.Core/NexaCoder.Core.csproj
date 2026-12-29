@@ -47,6 +47,7 @@
     <Compile Include="Agent\CodingAgent.cs" />
     <Compile Include="Agent\Compactor.cs" />
     <Compile Include="Agent\ContextPruner.cs" />
+    <Compile Include="Agent\WindowPictures.cs" />
     <Compile Include="Agent\Mentions.cs" />
     <Compile Include="Agent\PictureReader.cs" />
     <Compile Include="Agent\ProjectInstructions.cs" />
@@ -56,10 +57,14 @@
     <Compile Include="Agent\ModelProfile.cs" />
     <Compile Include="Agent\NextStep.cs" />
     <Compile Include="Agent\SessionFacts.cs" />
+    <Compile Include="Agent\Subagents\AgentCommand.cs" />
     <Compile Include="Agent\Subagents\Architect.cs" />
     <Compile Include="Agent\Subagents\SubagentKind.cs" />
+    <Compile Include="Agent\Subagents\SubagentRun.cs" />
     <Compile Include="Agent\Subagents\SubagentRunner.cs" />
+    <Compile Include="Agent\Subagents\SubagentHost.cs" />
     <Compile Include="Agent\Subagents\SubagentTool.cs" />
+    <Compile Include="Agent\Subagents\WorkPlaces.cs" />
     <Compile Include="Agent\EditVote.cs" />
     <Compile Include="Agent\FixPipeline.cs" />
     <Compile Include="Agent\FixPipeline.Reproduction.cs" />
@@ -94,6 +99,7 @@
     <Compile Include="Build\TrxReader.cs" />
     <Compile Include="Build\VerificationState.cs" />
     <Compile Include="Compat.cs" />
+    <Compile Include="Config\CompanyPolicy.cs" />
     <Compile Include="Config\NexaConfig.cs" />
     <Compile Include="Config\YamlConfig.cs" />
     <Compile Include="Files\FileState.cs" />

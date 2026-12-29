@@ -43,6 +43,9 @@ namespace NexaCoder.Core.Config
         /// <summary>The optional web tools (off by default).</summary>
         public WebOptions Web { get; set; } = new();
 
+        /// <summary>Reading the windows of other programs (off by default).</summary>
+        public ComputerOptions Computer { get; set; } = new();
+
         /// <summary>The project wiki (markdown pages with an index.md) the agent reads before the code.</summary>
         public WikiOptions Wiki { get; set; } = new();
 
@@ -50,7 +53,13 @@ namespace NexaCoder.Core.Config
         public List<PermissionRule> Permissions { get; set; } = new();
 
         /// <summary>Skip ordinary read/edit/build/test approval; sensitive actions and repository restrictions still ask.</summary>
-        public bool AutoApprove { get; set; }
+        public bool AutoApprove
+        {
+            get => _autoApprove && CompanyPolicy.Current.AllowsAutoApprove;
+            set => _autoApprove = value;
+        }
+
+        bool _autoApprove;
 
         /// <summary>
         /// The default effect per action (read, edit, command, mcp, external_directory, external_read, build, test), e.g. {"edit": "allow"}.
@@ -93,6 +102,8 @@ namespace NexaCoder.Core.Config
         /// </summary>
         public static NexaConfig Load(string root, string? explicitPath = null, List<string>? sources = null, string? appConfigPath = null, string? baseUrl = null)
         {
+            var policy = CompanyPolicy.Current;
+            if (policy.RefuseRoot(root) is { } refused) throw new InvalidDataException(refused);
             var merged = new JsonObject();
             var loaded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var notices = new List<string>();
@@ -163,6 +174,7 @@ namespace NexaCoder.Core.Config
             }
 
             config.DefaultPermissions = defaults;
+            if (config._autoApprove && !policy.AllowsAutoApprove) notices.Add("autoApprove is off: " + policy.AutoApproveRefused);
             NexaCoder.Core.Agent.ModelProfile.ValidateRules(config.Agent.ModelProfiles);
             config.Permissions.AddRange(repositoryRestrictions);
             config.Notices.AddRange(notices);
@@ -204,6 +216,11 @@ namespace NexaCoder.Core.Config
                 else if (property.Key.Equals("web", StringComparison.OrdinalIgnoreCase))
                 {
                     notices.Add($"{path}: web is ignored in a repository's file: the web tools and the hosts they may reach are your choice; {Where}.");
+                    config.Remove(property.Key);
+                }
+                else if (property.Key.Equals("computer", StringComparison.OrdinalIgnoreCase))
+                {
+                    notices.Add($"{path}: computer is ignored in a repository's file: whether the agent reads the windows of other programs is your choice; {Where}.");
                     config.Remove(property.Key);
                 }
                 else if (property.Key.Equals("simulators", StringComparison.OrdinalIgnoreCase) && property.Value is JsonObject simulators)
@@ -680,8 +697,17 @@ namespace NexaCoder.Core.Config
         /// <summary>The length of a report; the rest is cut off.</summary>
         public int MaxResultChars { get; set; } = 6000;
 
-        /// <summary>Time for one subagent; 0: no limit.</summary>
-        public int TimeoutSeconds { get; set; } = 300;
+        /// <summary>
+        /// Seconds for one subagent; 0: no limit. null: by the speed of the model, so that it can take all its steps, but 5 minutes
+        /// at least and 30 at most.
+        /// </summary>
+        public int? TimeoutSeconds { get; set; }
+
+        /// <summary>
+        /// Where work is done that a subagent could do: "ask" the user, "here" in the conversation or in a "subagent". It is about
+        /// a wide question once the conversation is a quarter full, and about what the model wants to hand over.
+        /// </summary>
+        public string Offer { get; set; } = "ask";
 
         /// <summary>
         /// Another model for subagents: what differs from "llm", e.g. { "model": "qwen3-8b" }, also on another server (see
@@ -810,10 +836,28 @@ namespace NexaCoder.Core.Config
     /// The web_fetch and web_search tools. Off by default: most PCs NexaCoder runs on have no internet, and web pages can carry
     /// instructions meant for the model. Only the user's own settings can turn them on or allow hosts, never a repository's file.
     /// </summary>
+    public sealed class ComputerOptions
+    {
+        /// <summary>Offer screen_windows, screen_read, screen_table, screen_look and screen_act. /computer changes it for this run.</summary>
+        public bool Enabled { get; set; }
+
+        /// <summary>How long one window may take to be read; what was found by then is given.</summary>
+        public int TimeoutSeconds { get; set; } = 20;
+    }
+
     public sealed class WebOptions
     {
-        /// <summary>Offer web_fetch (and web_search when a search service is set). The desktop's Web switch changes it.</summary>
-        public bool Enabled { get; set; }
+        /// <summary>
+        /// Offer web_fetch (and web_search when a search service is set). The desktop's Web switch changes it. Stays off where the
+        /// company policy allows no address on the web.
+        /// </summary>
+        public bool Enabled
+        {
+            get => _enabled && CompanyPolicy.Current.AllowsWeb;
+            set => _enabled = value;
+        }
+
+        bool _enabled;
 
         public WebSearchOptions Search { get; set; } = new();
 

@@ -81,6 +81,7 @@ cd NexaCoder
 |---|---|
 | [`src/NexaCoder.Core`](src/NexaCoder.Core) | 에이전트 루프, LLM과 MCP 통신, 권한, 세션, 빌드 출력 읽기 |
 | [`src/NexaCoder.Tools`](src/NexaCoder.Tools) | 파일 읽기와 편집, Roslyn으로 하는 C# 분석, 설정 읽기 |
+| [`src/NexaCoder.Screen`](src/NexaCoder.Screen) | 다른 프로그램의 창을 글로 읽고 조작하는 도우미 프로그램 |
 | [`src/NexaCoder.Cli`](src/NexaCoder.Cli) | 콘솔 프로그램과 모델 평가 |
 | [`src/NexaCoder.Desktop`](src/NexaCoder.Desktop) | WPF 창 |
 | [`tests/NexaCoder.Tests`](tests/NexaCoder.Tests) | LLM 서버 없이 도는 xUnit 시험 |
@@ -107,6 +108,7 @@ cd NexaCoder
 | 설치, 연결, 실행 옵션 | [빠른 시작](#빠른-시작), [실행하기](#실행하기), [설정 파일](#설정-파일), [LLM 서버](#llm-서버) |
 | 대화 명령과 창 사용법 | [사용법](#사용법), [데스크톱 앱](#데스크톱-앱), [되돌리기](#되돌리기), [세션과 컨텍스트](#세션과-컨텍스트) |
 | 저장소별 메모와 빌드 확인 | [프로젝트 메모](#프로젝트-메모-agentsmd), [자동 빌드와 테스트](#자동-빌드와-테스트), [권한](#권한) |
+| 회사에서 쓸 서버와 폴더 정하기 | [회사 정책 파일](#회사-정책-파일-선택) |
 | 외부 도구와 자료 | [웹 조회](#웹-조회-선택), [프로젝트 위키](#프로젝트-위키-선택), [MCP 서버](#mcp-서버-외부-도구) |
 | 긴 작업 맡기기 | [목표 모드](#목표-모드-goal), [서브에이전트](#서브에이전트-선택) |
 | 모델 비교 | [모델 평가](#모델-평가-eval) |
@@ -144,6 +146,7 @@ cd NexaCoder
   - 컨텍스트가 차면 오래된 도구 출력을 먼저 지우고, 그래도 부족하면 모델이 이전 대화를 요약합니다. 원래 요청은 그대로 남깁니다.
 - **프로젝트 메모**: `/init`이 저장소를 살펴보고 `AGENTS.md`(빌드 방법, 구조, 규칙)를 씁니다. `/remember`로 한 줄씩 더할 수 있고, 모델은 요청마다 이 파일을 읽습니다. `~/.nexacoder/AGENTS.md`는 모든 저장소에 적용됩니다. `AGENTS.md`가 없으면 `/init`을 권합니다. 모델도 `remember` 도구로 다음 세션에 필요한 사실을 `.nexacoder/memory.md`에 직접 적습니다.
 - **웹 조회 (선택)**: 켜면 `web_fetch`, `web_search`로 문서를 찾아봅니다. 기본은 꺼져 있고, 페이지마다 승인을 받습니다([웹 조회](#웹-조회-선택)).
+- **창 읽기와 조작 (선택)**: 켜면 열려 있는 다른 프로그램의 창을 글로 읽고, 버튼을 누르거나 값을 입력합니다. 그림을 못 보는 모델도 쓸 수 있고, 프로그램마다 승인을 받습니다([창 읽기와 조작](#다른-프로그램의-창-읽기와-조작-선택)).
 - **프로젝트 위키 (선택)**: 팀이 코드 설명을 마크다운 위키(Obsidian 등)로 쓰고 있다면, 에이전트가 `index.md`를 먼저 보고 `wiki_search`, `wiki_read`로 페이지를 찾아 읽은 다음 코드를 봅니다([프로젝트 위키](#프로젝트-위키-선택)).
 - **MCP 서버 연결**: stdio와 Streamable HTTP 방식의 MCP 서버 도구(이슈 트래커, 사내 문서 검색 등)를 에이전트가 쓸 수 있습니다. 호출마다 승인을 받습니다. NexaEmulator와 NexaSimulator는 이 PC에 있으면 설정 없이 붙습니다.
 - **권한 규칙**: 경로마다 allow/ask/deny를 지정합니다. `.env`와 키 파일 읽기는 확인을 받고, `.git` 수정은 차단합니다.
@@ -158,7 +161,7 @@ cd NexaCoder
   - 인자 JSON이 조금 깨져 있어도 받아들이고, 도구 이름 별칭을 지원합니다. 정규식(`\s`, `\b`)이나 Windows 경로(`src\Services`)의 `\`를 JSON 규칙대로 두 번 쓰지 않아도 쓴 그대로 읽습니다.
   - 컨텍스트가 넘치면 오래된 내용을 정리하고 재시도합니다.
   - 답 없이 끝나거나 출력 한도에서 끊기면 답을 다시 요청하거나 이어 쓰게 합니다. 단계 한도나 반복 호출로 멈출 때는 한 일과 남은 일을 정리해 달라고 합니다.
-- **의존성**: `Microsoft.CodeAnalysis.CSharp`, `System.Text.Json`, 그리고 데스크톱 앱의 Google 검색용 `Microsoft.Web.WebView2`뿐입니다(테스트 제외).
+- **의존성**: `Microsoft.CodeAnalysis.CSharp`, `System.Text.Json`, `YamlDotNet`, 창 읽기용 `FlaUI.UIA3`, 그리고 데스크톱 앱의 Google 검색용 `Microsoft.Web.WebView2`뿐입니다(테스트 제외).
 
 ## 빠른 시작
 처음 쓰는 경우 이 네 단계만 따라 하면 됩니다. 이미 빌드된 `dist` 폴더를 받았다면 1단계는 건너뜁니다.
@@ -267,6 +270,7 @@ nexacoder-desktop C:\src\MyApp -c    # 가장 최근 세션 이어하기
 | 참조 찾기 결과 | `nexacoder refs OrderService.Submit` (`src/Order.cs:42`도 가능) | 없어도 됨 |
 | 분석 요청에 어떤 코드가 같이 가는지 | `nexacoder flow OrderService.Submit` (질문 문장도 가능) | 없어도 됨 |
 | MCP 서버 연결과 도구 목록 | `nexacoder mcp` | 없어도 됨 |
+| 회사 정책 파일 | `nexacoder policy`, 배포 전 검사는 `nexacoder policy <파일>` | 없어도 됨 |
 | eval 작업 자체가 맞는지 | `nexacoder eval --check-tasks` | 없어도 됨 |
 
 - `ping`은 서버의 모델 목록, 짧은 요청의 응답 시간과 속도(tok/s), 실제로 읽은 설정 파일(`Config:` 줄)을 보여줍니다. 서버가 실제로 쓰는 컨텍스트 크기도 물어보고, `llm.contextWindow`보다 작으면 경고합니다(`Context:` 줄. vLLM, SGLang, Ollama, LM Studio, llama-server).
@@ -342,9 +346,11 @@ Visual Studio에서는 **테스트 > 테스트 탐색기**에서 실행하고 �
 | `/sessions`, `/resume <id>` | 저장된 세션 목록, 다른 세션으로 전환 |
 | `/permissions` | 권한 기본값과 "always"로 허용한 것 보기, `forget <번호>`로 지우기 ([권한](#권한)) |
 | `/web on`, `/web off` | 웹 조회(`web_fetch`, `web_search`) 켜기/끄기 ([웹 조회](#웹-조회-선택)) |
+| `/computer on`, `/computer off` | 다른 프로그램의 창 읽기와 조작 켜기/끄기 ([창 읽기와 조작](#다른-프로그램의-창-읽기와-조작-선택)) |
 | `/status` | 세션, 모드, 컨텍스트 사용량, 저장 파일 위치 |
 | `/mcp` | MCP 서버 상태와 도구 목록. `/mcp start\|stop\|restart <이름>`은 서버 하나를 켜기, 끄기, 다시 켜기 ([MCP 서버](#mcp-서버-외부-도구)) |
 | `/tools` | 마지막 요청에 보낸 도구와 보내지 않은 도구. `/tools all`이나 `/tools ask`(`change`, `run`, `research`, 묶음 이름)는 다음 요청 하나의 도구를 직접 고르고, `/tools auto`는 되돌림 |
+| `/agent <찾을 내용>` | 서브에이전트에게 맡기고 보고만 받음. `review`, `edit`, 번호도 됨 ([서브에이전트](#서브에이전트-선택)) |
 | `/goal <목표> --check <조건>` | 조건이 모두 맞을 때까지 요청을 이어 감 ([목표 모드](#목표-모드-goal)) |
 | `/exit` | 종료 |
 
@@ -465,7 +471,7 @@ Windows PowerShell 5.1은 파이프 출력 인코딩(`$OutputEncoding`)이 기�
 ```
 Visual Studio는 vswhere와 기본 설치 폴더(2017~2026)에서 찾고, 떠 있는 Visual Studio는 COM(실행 중 개체 테이블)으로 찾아 그 창에서 파일을 열고 줄로 옮깁니다. Visual Studio에 대화 상자가 떠 있으면 응답하지 않으므로 그렇다고 알려줍니다. 고른 에디터는 사용자별 `~/.nexacoder/desktop.txt`(`editor=`)에 저장됩니다. 실행할 프로그램을 정하는 값이라 저장소의 `nexacoder.json`에는 두지 않습니다.
 
-**명령**: 콘솔판의 명령에 더해 `/auto [on|off]`(자동 승인), `/web [on|off]`(웹 조회), `/model [이름]`(모델 바꾸기), `/output [토큰 수|default]`(이번 실행에서 쓸 답변의 최대 길이), `/editor [이름]`(파일을 열 에디터), `/open [폴더]`, `/settings`(프로그램 옆 `nexacoder.json` 열기), `/reload`(설정 다시 읽기), `/help`가 있습니다. `/undo`를 하면 되돌린 요청이 프롬프트에 다시 들어가서, 고쳐서 다시 보낼 수 있습니다.
+**명령**: 콘솔판의 명령에 더해 `/auto [on|off]`(자동 승인), `/web [on|off]`(웹 조회), `/computer [on|off]`(다른 프로그램의 창 읽기와 조작), `/model [이름]`(모델 바꾸기), `/output [토큰 수|default]`(이번 실행에서 쓸 답변의 최대 길이), `/editor [이름]`(파일을 열 에디터), `/open [폴더]`, `/settings`(프로그램 옆 `nexacoder.json` 열기), `/reload`(설정 다시 읽기), `/help`가 있습니다. `/undo`를 하면 되돌린 요청이 프롬프트에 다시 들어가서, 고쳐서 다시 보낼 수 있습니다.
 
 에이전트가 일하는 중에 창을 닫으면 먼저 묻고, 에이전트를 멈춘 뒤(실행 중인 빌드와 명령도 끝냄) 마지막 단계를 저장하고 닫습니다.
 
@@ -671,6 +677,7 @@ vLLM에서 gpt-oss를 쓸 때 나는 오류는 [문제 해결](#문제-해결)�
    - 진행 중인 요청은 요약과 별도로 원문 그대로 남깁니다.
    - 최근 단계는 요약하지 않고 그대로 둡니다.
 3. 요약에 실패하거나 `agent.compaction`이 `"drop"`이면 오래된 턴을 지웁니다.
+4. 서버가 프롬프트가 길다고 거절하면, 오류에 적힌 토큰 수로 어림값을 바로잡고 줄여서 최대 세 번 다시 보냅니다. 방금 읽은 결과만으로도 넘치면 앞부분만 남기고, 필요한 부분을 나눠 읽으라고 모델에게 알려 줍니다.
 
 `/compact`로 언제든 직접 요약할 수 있습니다. 긴 작업을 끝내고 다음 작업으로 넘어가기 전에 쓰면 좋습니다.
 
@@ -770,7 +777,7 @@ vLLM에서 gpt-oss를 쓸 때 나는 오류는 [문제 해결](#문제-해결)�
 **프로그램 실행**: "만들고 실행해줘"라고 하면 에이전트가 빌드한 뒤 `run_command`로 실행하고 출력을 보여줍니다. NexaCoder는 이 PC에 무엇으로 빌드할 수 있는지(.NET SDK, Visual Studio의 MSBuild)를 모델에게 알려줍니다. .NET SDK 없이 Visual Studio만 있으면 `dotnet new`/`dotnet run` 대신 옛 형식 csproj(.NET Framework)를 만들어 MSBuild로 빌드하고 `bin\*.exe`를 실행하게 합니다. 입력을 받는 프로그램은 입력 파일로 실행하고(`app.exe < input.txt`), 창을 띄우는 프로그램은 실행하지 않고 이유를 알려줍니다.
 
 ## 권한
-- 기본값: 일반 읽기는 허용하고, 수정(`edit`), 빌드(`build`), 테스트(`test`), 명령(`command`), MCP 도구(`mcp`), 웹 조회(`web`, [웹 조회](#웹-조회-선택)), 저장소 밖 폴더의 파일 수정과 명령 실행(`external_directory`)은 확인합니다. 처음 실행할 때 `autoApprove`는 `false`입니다.
+- 기본값: 일반 읽기는 허용하고, 수정(`edit`), 빌드(`build`), 테스트(`test`), 명령(`command`), MCP 도구(`mcp`), 웹 조회(`web`, [웹 조회](#웹-조회-선택)), 다른 프로그램의 창 읽기(`screen`)와 조작(`screen_act`), 저장소 밖 폴더의 파일 수정과 명령 실행(`external_directory`)은 확인합니다. 처음 실행할 때 `autoApprove`는 `false`입니다.
 - 저장소 밖 폴더의 파일은 묻지 않고 읽습니다(`external_read`). 다른 프로젝트를 읽고, 찾고, 비교할 때 승인이 필요 없습니다. 수정은 그대로 묻습니다.
   - 비밀번호나 로그인 정보가 있는 곳은 읽을 때도 묻습니다. `.ssh`, `.aws`, `.azure`, `.config`, `.nexacoder` 같은 폴더, `AppData`의 프로그램 데이터, `nexacoder.json`(API 키), `id_rsa`, `.git-credentials` 등입니다. 검색에서는 빼고, 뺐다고 알려 줍니다.
   - 밖의 파일을 읽을 때마다 확인하려면 `"external_read": "ask"`, 아예 막으려면 `"external_directory": "deny"`로 두세요. `external_directory`에 폴더별 규칙을 적었다면 읽기에도 그 규칙이 적용됩니다.
@@ -791,6 +798,43 @@ vLLM에서 gpt-oss를 쓸 때 나는 오류는 [문제 해결](#문제-해결)�
 - 규칙으로 허용할 수 있습니다: `{ "action": "command", "path": "git status*", "effect": "allow" }`. `*`는 아무 글자와 맞습니다.
 - `&`, `|`, `>`, `<`, `^`, `%` 등이 들어간 명령(연결, 파이프, 리디렉션, 변수)은 허용 규칙이 있어도 승인을 받습니다.
 - `-y`(`autoApprove`)는 일반 읽기·수정·빌드·테스트만 자동 승인합니다. 명령·MCP·웹·외부 폴더 수정·민감 파일은 별도 승인 정책을 적용합니다. 승인된 프로세스 자체는 현재 OS 사용자 권한으로 실행됩니다. 이 정책은 OS 샌드박스가 아니며 빌드·테스트도 저장소 코드를 실행할 수 있으므로 신뢰한 저장소에서만 자동 승인하세요. 감사 기록은 메모리 내 제한된 기록이며 영구 보안 로그나 모든 세션 출력의 비밀정보 삭제를 보장하지 않습니다.
+
+## 회사 정책 파일 (선택)
+관리자가 이 PC에서 쓸 수 있는 서버와 폴더를 정하는 파일입니다. 사용자 설정, 저장소 설정, 환경 변수, `-y`, "always" 답으로는 이 제한을 풀 수 없습니다. 파일이 없으면 아무것도 제한하지 않습니다.
+
+```json
+{
+  "name": "3라인",
+  "llmServers": [ "10.20.0.5:8000", "*.llm.corp" ],
+  "mcpServers": [ "http://10.20.0.9:3000", "C:/Tools/NexaEmulator/NexaEmulator.Console.exe *" ],
+  "webHosts": [],
+  "folders": [ "D:/Work", "C:/Users/*/source" ],
+  "readOnlyFolders": [ "//fileserver/specs" ],
+  "permissions": [
+    { "action": "command", "effect": "ask" },
+    { "action": "command", "path": "git push*", "effect": "deny" }
+  ],
+  "allowAutoApprove": false
+}
+```
+
+| 항목 | 뜻 |
+|---|---|
+| `llmServers` | 코드를 보내도 되는 모델 서버. 두 번째 모델(`llm.escalation`, `llm.visionModel`, 서브에이전트)과 `llm.proxy`에 적은 프록시도 여기에 있어야 합니다 |
+| `mcpServers` | MCP 서버의 주소(`http://...`), 또는 프로그램의 전체 경로와 인수. 끝에 ` *`를 붙이면 인수는 아무것이나 됩니다 |
+| `webHosts` | `web_fetch`와 웹 검색이 연결해도 되는 주소. `[]`이면 웹 도구를 끕니다 |
+| `folders` | 열 수 있는 폴더이자, 파일을 읽고 고칠 수 있는 폴더(그 아래 모두 포함). `*`는 폴더 이름 하나입니다 |
+| `readOnlyFolders` | 읽기만 하는 폴더. `folders` 안의 폴더도 적을 수 있습니다 |
+| `permissions` | 사용자 설정보다 엄격한 권한. `ask`는 매번 묻고(always 버튼 없음), `deny`는 막습니다. `allow`는 쓸 수 없습니다 |
+| `allowAutoApprove` | `false`이면 `-y`와 자동 승인을 쓸 수 없습니다 |
+
+- 적지 않은 항목은 제한하지 않습니다. 빈 목록(`[]`)은 하나도 허용하지 않는다는 뜻입니다.
+- **서버를 적는 법**: `10.20.0.5`(모든 포트), `10.20.0.5:8000`, `10.20.*`, `*.corp`, `https://llm.corp`. `/v1` 같은 경로는 적지 않습니다.
+- **두는 곳**: `C:\ProgramData\NexaCoder\policy.json`. 관리자만 쓸 수 있는 폴더로 만드세요. `nexacoder.exe` 옆의 `nexacoder.policy.json`도 읽습니다. 다만 사용자가 그 폴더를 고칠 수 있으면 지울 수도 있습니다. 둘 다 있으면 둘 다 지켜야 합니다. `.yaml`과 `.yml`도 됩니다.
+- **확인하기**: `nexacoder policy`가 지금 적용 중인 정책을 보여 줍니다. `nexacoder policy 새파일.json`은 배포하기 전에 파일이 맞는지 검사합니다. `/status`에도 정책 파일이 나옵니다.
+- 파일에 틀린 곳이 있으면(모르는 항목 이름 포함) NexaCoder는 이유를 알려 주고 시작하지 않습니다. 오타 때문에 제한이 빠지는 일을 막기 위해서입니다.
+- 정책은 프로그램을 켤 때 한 번 읽습니다. 고친 정책은 다시 켜면 적용됩니다.
+- **막지 못하는 것**: 승인된 명령, 빌드, 테스트, MCP 프로그램은 사용자의 Windows 권한으로 실행되므로, 그 안에서 다른 폴더를 읽거나 다른 서버에 연결하는 것은 이 파일로 막지 못합니다. 필요하면 `permissions`에서 `command`를 `deny`로 두고, 방화벽과 폴더 권한을 함께 쓰세요.
 
 ## 웹 조회 (선택)
 인터넷이 되는 PC에서 에이전트가 문서, API 레퍼런스, 오류 메시지를 찾아보게 할 수 있습니다. 기본은 꺼져 있고, 폐쇄망에서는 그대로 두면 됩니다.
@@ -826,6 +870,52 @@ vLLM에서 gpt-oss를 쓸 때 나는 오류는 [문제 해결](#문제-해결)�
   - 프록시는 기본으로 Windows 설정을 로그인한 계정으로 씁니다(`web.proxy`: `"system"`, `"none"`, `"http://proxy:8080"`).
   - 저장소의 `nexacoder.json`에 있는 `web` 설정과 `web` 허용 규칙은 무시합니다.
 
+## 다른 프로그램의 창 읽기와 조작 (선택)
+켜면 에이전트가 PC에 열려 있는 창을 글로 읽고, 버튼을 누르거나 값을 입력합니다. 만들고 있는 프로그램을 띄워 두고 "Main 탭에서 온도를 302로 바꾸고 저장되는지 봐줘"처럼 부탁할 수 있습니다. Windows의 UI Automation으로 하므로 **그림을 못 보는 텍스트 모델도 쓸 수 있고**, 그림을 보는 모델은 창 그림도 받습니다. 기본은 꺼져 있습니다.
+
+- 켜기: `/computer on`(콘솔과 데스크톱 앱 모두). 이번 실행에만 적용되고, 계속 쓰려면 설정 파일에 `"computer": { "enabled": true }`를 넣습니다.
+- 도구:
+  - `screen_windows`: 열린 창의 번호, 프로그램, 제목
+  - `screen_read`: 창 하나의 입력 칸과 값, 버튼, 탭, 목록, 표. 모델이 받는 글은 이렇습니다.
+    ```
+    tabs: [1] "Main" (open) | [2] "Alarm"
+    [4] edit "Temp 1" #txtTemp1 = 301
+    [5] button "Start" #btnStart (disabled)
+    [14] table #gridLot: 201 rows, 5 columns, screen_table reads them
+    ```
+    `#` 뒤는 코드에 있는 컨트롤 이름이라, 화면에서 본 것을 코드에서 바로 찾습니다. 창이 크면 컨텍스트에 맞게 줄이고, 묶음 번호로 나눠 읽습니다.
+  - `screen_table`: 표, 목록, 트리의 행. 스크롤해야 보이는 행도 읽습니다.
+  - `screen_look`: 프로그램이 직접 그린 화면(챔버 그림, 차트)까지 봅니다. 모델에 따라 받는 것이 다릅니다.
+    | 모델 | 받는 것 |
+    |---|---|
+    | 텍스트 모델 | 그린 영역의 글자. Windows에 들어 있는 글자 인식으로 읽어서 인터넷이 필요 없습니다 |
+    | 그림을 보는 모델(`llm.vision`) | 위의 글자와 창 그림. 컨트롤마다 번호가 그려져 있습니다 |
+    | 텍스트 모델 + `llm.visionModel` | 위의 글자와, 그 모델이 그림을 보고 쓴 설명 |
+
+    글자 인식은 작은 글자에서 자주 틀립니다. 크기를 바꿔 두 번 읽어 다르게 나온 글에는 `(unsure)`를 붙입니다. 값이 중요하면 입력 칸이나 표처럼 `screen_read`로 읽히는 곳에서 확인하세요.
+  - `screen_act`: 누르기, 입력, 고르기. 한 줄에 한 동작씩 최대 8개를 차례로 하고, 하나가 안 되면 거기서 멈춥니다. 결과로는 창에서 달라진 줄만 돌려줍니다.
+    ```
+    type 4 = 302
+    choose 9 = RCP-B
+    press "Save"
+    ```
+    누르기 직전에 번호의 컨트롤이 아직 같은 것인지 다시 확인합니다. 이름으로 적은 컨트롤은 나타날 때까지 5초 기다립니다. 직접 그린 글자도 번호로 누르고, 그림을 본 모델은 번호가 없는 곳을 `press 42%, 61%`처럼 그림 안의 위치로 누릅니다.
+- 마우스 포인터를 움직이지 않아서, 그동안 다른 창에서 계속 일할 수 있습니다. 다만 WPF의 입력 칸은 키보드 포커스가 필요해서 그 창이 1초쯤 앞에 나왔다가 돌아갑니다. 사용자가 키를 치고 있으면 멈출 때까지 기다립니다.
+- 안전장치:
+  - 프로그램마다 승인을 받습니다("Always"는 그 프로그램에만 적용). 읽기(`screen`)와 조작(`screen_act`)은 따로 묻습니다. 자동 승인(`-y`, `/auto on`)도 건너뛰지 않습니다. 규칙으로도 정합니다: `{ "action": "screen", "path": "EqpControl.exe", "effect": "allow" }`. `screen`이 `deny`인 프로그램은 창 목록에도 나오지 않습니다.
+  - 조작을 승인할 때는 할 동작이 한 줄씩 보입니다. 다음은 규칙이나 "Always"가 있어도 **매번** 묻습니다.
+    - 되돌릴 수 없거나 장비를 움직일 수 있는 버튼: Start, Stop, Reset, Delete, Send, Home, Vent, Yes, 시작, 정지, 삭제, 원점, 확인 등
+    - 연 폴더 밖의 프로그램에서 하는 모든 동작
+    - 직접 그린 글자나 그림 안의 위치를 누르는 것(무엇이 눌리는지 미리 알 수 없습니다)
+  - 사용자가 그 창에서 마우스나 키보드를 쓰면 남은 동작을 하지 않습니다. 요청을 취소해도 바로 멈춥니다.
+  - 명령 창, 레지스트리 편집기, Windows 설정, 비밀번호 관리 프로그램, 다른 AI 에이전트의 창은 조작하지 않습니다.
+  - 비밀번호 칸은 읽거나 채우지 않고, 그림에서도 가립니다. NexaCoder 자신의 창도 목록에서 뺍니다.
+  - 창 그림은 대화에 가장 새것만 남기고, 저장된 세션 파일에는 넣지 않습니다. `llm.visionModel`이 다른 서버면 그림을 보낼 때마다 묻습니다.
+  - 연 폴더 밖의 프로그램에서 읽은 글은 `<untrusted_window_content>`로 감싸고, 그 뒤에는 명령과 MCP 도구가 다시 승인을 받습니다. 메일이나 웹 페이지처럼 남이 쓴 글일 수 있기 때문입니다.
+  - 창은 별도 프로그램(`nexacoder-screen.exe`)이 읽습니다. 응답하지 않는 창이 있으면 그 프로그램만 끝내고 다시 시작합니다. 한 창을 읽는 시간은 `computer.timeoutSeconds`(기본 20초)까지입니다.
+  - 저장소의 `nexacoder.json`에 있는 `computer` 설정은 무시합니다.
+- 못 하는 것: WPF 프로그램이 직접 그린 곳은 읽기만 되고 누르지 못합니다(진짜 마우스만 받습니다). 최소화한 창은 그림을 찍을 수 없습니다. 관리자 권한으로 실행한 프로그램은 NexaCoder도 관리자로 실행해야 읽힙니다. 끌어서 옮기기, 단축키, 표의 셀 고치기도 아직 못 합니다.
+
 ## 프로젝트 위키 (선택)
 팀이 코드 구조, 흐름, 디버깅 방법을 마크다운 위키로 정리해 두었다면 작은 모델도 코드를 뒤지기 전에 위키부터 읽게 할 수 있습니다. 읽기만 하고 위키를 고치지는 않습니다.
 
@@ -848,17 +938,28 @@ vLLM에서 gpt-oss를 쓸 때 나는 오류는 [문제 해결](#문제-해결)�
 |---|---|
 | 호출과 호출한 곳 | `_stock.Reserve(id)`, `Selector.For(kind).Charge()`, `foreach (var g in _gateways) g.Charge()` |
 | 인터페이스와 상위 클래스 뒤의 실제 클래스 | `IStock.Reserve` → `SqlStock.Reserve`. `AddSingleton<IStock, SqlStock>()`처럼 등록한 곳이 있으면 어느 클래스인지도 알려 줍니다 |
-| 이벤트와 메시지 | `Changed += OnChanged`, `Subscribe<OrderPlaced>(Take)`와 `Publish(new OrderPlaced(id))` |
+| 이벤트와 메시지 | `Changed += OnChanged`, `Changed += (s, e) => { Take(e); }`, `Subscribe<OrderPlaced>(Take)`와 `Publish(new OrderPlaced(id))` |
 | 이름으로 찾아서 부르는 메서드(리플렉션) | `GetMethod("OnStart")`, `GetMethod(nameof(X.Run))`, `InvokeMember(...)`, `CreateDelegate(...)`, `GetMethod("On" + name)`(앞뒤가 맞는 메서드 모두) |
+| 조각으로 만든 이름으로 부르는 메서드 | `Run("NET", Tags.DOOR_OPEN)`이 안에서 `GetMethod(kind + "_" + name)`을 하면 `NET_DOOR_OPEN` |
 | 특성으로 찾는 메서드 | `GetCustomAttribute<CommandAttribute>()`와 `[Command("LOAD")]`가 붙은 메서드 |
 | 스레드, 타이머, 대리자 | `new Thread(Loop)`, `new Timer(Tick, ...)`, `Task.Run(() => Work())` |
-| 화면 | XAML의 `Click="OnSave"`와 코드 비하인드의 `OnSave` |
+| 화면 | XAML의 `Click="OnSave"`, WinForms `Designer.cs`의 `Click += ...`와 그 메서드. `new MainForm()`에서는 열릴 때 실행되는 `OnLoad`, `Load` 처리기까지 |
 | 상태 변경과 설정값 | `Status = OrderStatus.Paid`, `config["Mail:Host"]`의 값이 있는 곳(비밀번호나 키의 값은 보여 주지 않습니다) |
 
-- 가까운 코드부터 컨텍스트의 1/5까지(최대 10,000토큰) 코드를 그대로 붙입니다. 90줄이 넘는 메서드는 분기와 호출만 추려서 보여 줍니다.
+- 어디서 시작된 호출인지도 거꾸로 따라가서 한 줄로 적습니다(`which is reached from ...`). 이벤트를 거치면 그 이벤트를 일으키는 코드까지 이어집니다.
+- 어디까지인지 말한 질문("호스트(MES)로 보고가 나갈 때까지", "`OrderService`에서 `Mailer`까지")에는 거기까지 가는 가장 짧은 호출 길을 맨 위에 적습니다. 보내는 메서드(`Send...`, `Report...`)가 그 뒤에 있으면 거기까지 이어집니다.
+- 요청에 메서드 이름이 없고 태그나 메시지 이름(`DOOR_OPEN`)만 있어도 그 이름을 처리하는 메서드에서 출발합니다.
+- 어느 프로젝트도 컴파일하지 않는 파일(옛 복사본, 백업 폴더)은 따라가지 않고, 뺀 폴더를 알려 줍니다. `find_symbol`, `grep`, `read`의 결과에도 `not compiled: in no project`라고 표시합니다.
+- 가까운 코드부터 컨텍스트의 1/5까지(최대 10,000토큰) 코드를 그대로 붙입니다. 컨텍스트가 작으면(예: 8K) 최대 두 배까지 붙입니다. 90줄이 넘는 메서드는 분기와 호출만 추려서 보여 줍니다.
 - 그래도 자리가 없는 코드는 나눠 읽습니다. 부분마다 모델에게 짧게 물어 메모를 받고, 그 메모를 요청에 붙입니다. 최대 `agent.codeFlowParts`번(기본 4, 0이면 끔)이고, 그만큼 답이 늦어집니다.
+- 미리 읽는 데 6분이 넘게 걸릴 것 같으면 읽은 부분까지만 가지고 답합니다. 부분마다 걸린 시간을 알려 줍니다.
+- 컨텍스트가 작아(예: 8K) 이 자료를 붙인 뒤 파일을 더 읽을 자리가 없으면, 모델은 도구 없이 이 자료만으로 바로 답합니다. 파일을 더 읽으면 붙인 자료가 밀려나고, 같은 곳을 다시 읽다가 답 없이 끝나기 때문입니다. 모자란 부분은 답에 적고, 다음에 물어볼 메서드를 알려 줍니다.
+- 전체를 묻는 질문("전체 구조를 분석해 줘", "프로그램이 어디서 시작해?")에는 프로젝트 목록(프로그램과 라이브러리, 줄 수, 큰 클래스, 참조 관계)과 `Main`이나 `App.xaml`에서 시작하는 흐름을 붙입니다. 모델이 `.sln`과 `.csproj`를 읽느라 컨텍스트를 쓰지 않아도 됩니다.
+- 동시성이나 성능을 묻는 질문("느린 이유가 뭐야?", "동시성 문제가 될 곳을 찾아 줘")에는 코드에서 찾은 사실을 함께 붙입니다. 락과 그 안에서 부르는 코드(다른 락, `Thread.Sleep`, DB 접근까지 이어지는 경로 포함), 아무도 기다리지 않는 `Task.Run`과 `BeginInvoke`, `.Result`와 `.Wait()`, `async void`, 쉬지 않는 `while (true)`, 락 없이 바꾸는 공유 필드가 대상입니다. 문제인지는 모델이 판단합니다.
+- 응답이 없을 때를 묻는 질문("설비가 응답하지 않으면 어떻게 돼?", "타임아웃 처리를 설명해 줘")에는 그 코드에서 이어지는 시간 제한을 붙입니다. 타이머와 `WaitOne(...)`이 어디 있는지, 몇 초인지(상수는 계산해서), 시간이 지나면 어느 메서드가 실행되고 무엇을 부르는지 적고 그 메서드의 코드도 보여 줍니다.
 - 요청에 코드 이름이 없으면("주문 처리 흐름을 분석해 줘") 클래스 목록에서 관련된 것을 모델이 먼저 고르게 합니다.
-- 답이 읽지 않은 클래스의 동작을 이야기하면, 그 파일의 위치를 알려 주고 한 번 다시 답하게 합니다.
+- 답이 읽지 않은 클래스의 동작을 이야기하면, 답에 나온 메서드의 코드를 함께 보내 한 번 다시 답하게 합니다. 긴 메서드는 앞부분과 답이 말한 줄 근처를 보냅니다. 새 답이 나오지 않으면 먼저 나온 답을 그대로 씁니다. 컨텍스트가 작으면 답 전체를 다시 쓰지 않고 고칠 것과 더할 것만 이어서 답합니다. `Log.Write`처럼 곳곳에서 부르는 도우미는 읽지 않아도 됩니다.
+- 답에 나온 이름이 코드 어디에도 없으면 비슷한 이름을, 답에 나온 메서드를 아무도 부르지 않으면 그 사실을 답 아래에 알려 줍니다. 모델에게 다시 묻지 않으므로 답이 늦어지지 않습니다.
 - 컴파일하지 않고 코드 모양만 봅니다. 실행할 때 정해지는 이름(설정 파일이나 DB에서 읽은 메서드 이름)은 찾지 못합니다. 형식을 알 수 없어 이름만으로 이은 호출에는 `by its name only`라고 적습니다. 정확한 참조가 필요하면 `find_references`를 쓰세요.
 - 큰 저장소의 첫 질문에서는 파일을 읽느라 몇 초 걸립니다(C# 파일 3,200개에서 약 7초). 30초를 넘거나 C# 파일이 5,000개를 넘으면 건너뜁니다.
 - 끄려면 `"agent": { "codeFlow": false }`로 둡니다.
@@ -873,7 +974,9 @@ vLLM에서 gpt-oss를 쓸 때 나는 오류는 [문제 해결](#문제-해결)�
 
 **동작 방식**: MSBuild를 실행하지 않고 NexaCoder가 `.csproj`를 직접 읽어 메모리에서 컴파일합니다.
 - SDK 형식과 예전 형식 프로젝트를 모두 읽습니다. `Directory.Build.props`, 조건(`Condition`), `Compile Include/Remove`, `ProjectReference`, `DefineConstants`, `LangVersion`, `ImplicitUsings`를 반영합니다.
-- 패키지 참조는 복원 결과(`obj/project.assets.json`)에서, 예전 형식의 DLL 참조는 `HintPath`에서 찾습니다.
+- 패키지 참조는 복원 결과(`obj/project.assets.json`)에서, 예전 형식의 DLL 참조는 `HintPath`에서 찾습니다. `HintPath`의 DLL이 같은 저장소의 프로젝트가 만드는 것이면 프로젝트 참조로 봅니다. 그래서 빌드하지 않은 저장소에서도 프로젝트 사이의 호출이 나옵니다.
+- 공유 프로젝트(`.projitems`)의 파일은 가져다 쓰는 프로젝트의 파일로 읽습니다.
+- 실행할 때 만들어지는 이름으로 부르는 곳(`GetMethod(kind + "_" + name)`)은 컴파일러의 참조에 없습니다. 이런 곳은 결과 끝에 `Called by a name that is put together when the program runs`로 따로 보여 줍니다.
 - .NET Framework 참조 어셈블리는 `Reference Assemblies` 폴더, `Microsoft.NETFramework.ReferenceAssemblies` 패키지, Windows의 .NET Framework 폴더 순으로 찾습니다. .NET Core와 .NET 5 이상은 dotnet 설치 폴더의 `packs`에서 찾습니다.
 - 파일이 바뀌면 바뀐 파일만 다시 파싱합니다. 첫 실행은 프로젝트 크기에 따라 몇 초 걸립니다.
 
@@ -1021,7 +1124,24 @@ nexacoder run --goal --attempts 3 --check build --check test "Total 테스트가
 - 켠 것과 끈 것을 `eval --filter bugfix`로 견줘 보고 정하세요. `pipeline.finished / pipeline.started`가 이 방식만으로 끝난 비율이고, `pipeline.reproduced`는 버그를 테스트로 재현한 횟수입니다. `--attempts`와 함께 쓰면 여러 번 풀어 테스트로 고릅니다.
 
 ## 서브에이전트 (선택)
-파일을 여러 개 뒤지는 조사나 바꾼 내용의 검토를 모델이 `subagent` 도구로 다른 에이전트에게 맡깁니다. 서브에이전트는 자기 대화에서 일하고 짧은 보고(`path:line` 포함)만 돌려주므로, 읽은 파일이 원래 대화의 컨텍스트를 채우지 않습니다. 기본은 꺼짐입니다.
+파일을 여러 개 뒤지는 조사나 바꾼 내용의 검토를 다른 에이전트에게 맡깁니다. 서브에이전트는 자기 대화에서 일하고 짧은 보고(`path:line` 포함)만 돌려주므로, 읽은 파일이 원래 대화의 컨텍스트를 채우지 않습니다.
+
+**직접 맡기기**: 설정 없이 바로 됩니다. 데스크톱 앱과 콘솔 대화에서 같습니다.
+
+| 명령 | 하는 일 |
+|---|---|
+| `/agent <찾을 내용>` | 조사를 맡깁니다. 고치지 않습니다. |
+| `/agent review [볼 내용]` | 지금까지 바꾼 내용을 빌드와 테스트까지 해서 검토합니다. |
+| `/agent edit <고칠 내용>` | 내용이 분명한 수정 하나를 맡깁니다. |
+| `/agent` | 이 세션의 서브에이전트를 봅니다. |
+| `/agent 2` | 2번의 대화(콘솔에서는 보고)를 봅니다. |
+| `/agent 2 <질문>` | 2번에게 더 묻습니다. 읽은 내용을 기억하고 있어서 처음부터 다시 찾지 않습니다. |
+
+**어디서 할지 고르기**: 서브에이전트가 맡을 만한 일이면 먼저 묻습니다. 대화가 컨텍스트의 1/4을 넘게 차 있는데 여러 파일을 뒤져야 하는 질문이 왔을 때와, 모델이 `subagent` 도구를 부를 때입니다. "서브에이전트"(enter)와 "이 대화"(esc) 중에서 고르고, 한 요청에서는 한 번만 묻습니다. "항상"을 고르면 그 프로젝트에 저장되어 더 묻지 않고, `/permissions`에서 지울 수 있습니다. `"offer": "subagent"`나 `"here"`로 미리 정해 두어도 됩니다. 목표 모드, `nexacoder run`, 파이프로 넣은 입력에서는 묻지 않습니다. 자동 승인일 때는 모델이 맡기는 일을 묻지 않고 실행합니다.
+
+**일하는 모습 보기**: 데스크톱 앱의 사이드바에 서브에이전트마다 상태, 시간, 단계 수, 지금 하는 일이 나오고, 일하는 동안 입력창 위에도 한 줄로 보입니다. 누르면 그 서브에이전트의 대화가 열립니다. 거기서 멈추거나, 끝난 뒤 더 물을 수 있습니다(esc: 돌아가기). 하나를 멈춰도 원래 대화는 이어지고, 그때까지 찾은 내용은 넘어갑니다.
+
+**모델이 스스로 맡기기**: 기본은 꺼짐입니다.
 ```jsonc
 { "agent": { "subagent": { "enabled": true } } }
 ```
@@ -1031,7 +1151,8 @@ nexacoder run --goal --attempts 3 --check build --check test "Total 테스트가
 - 권한 규칙과 "항상 허용"은 함께 쓰고, 물을 때는 제목 앞에 `[subagent explore]`가 붙습니다.
 - 서브에이전트가 읽은 파일을 고치려면 원래 에이전트가 다시 읽어야 합니다.
 - 대화는 `.nexacoder/sessions/<id>.sub-<번호>.jsonl`에 기록만 하고, 토큰은 세션 합계에 더합니다.
-- 한도는 `nexacoder.example.json`의 `agent.subagent`에 있습니다.
+- 시간 한도는 모델 속도에 맞춰 5~30분 사이에서 정해집니다. `timeoutSeconds`로 고정할 수 있습니다(`0`: 없음).
+- 다른 한도는 `nexacoder.example.json`의 `agent.subagent`에 있습니다.
 
 ## 모델 평가 (eval)
 `nexacoder eval`은 설정된 모델에게 `evals/tasks`의 작업을 맡기고, 결과를 빌드와 테스트로 채점해 0~100점을 보여줍니다. 사내 서버의 모델, 양자화, 설정(`toolMode`, `contextWindow` 등)을 비교할 때 쓰세요. 배포 폴더(`dist`)에도 작업이 들어 있어서, 서버만 설정하면 어느 폴더에서든 `nexacoder eval`만 실행하면 됩니다.
@@ -1116,6 +1237,7 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `request.map` | 요청과 가까운 파일 목록을 앞에 붙임(`agent.requestMapChars`) |
 | `request.flow`, `request.flowParts` | 설명·분석 요청에 연결된 코드를 따라가서 붙임, 자리가 없어 나눠 읽은 부분의 수(`agent.codeFlow`, `agent.codeFlowParts`) |
 | `answer.unread` | 읽지 않은 클래스의 동작을 이야기한 답을 모델에게 돌려보냄(`agent.codeFlow`) |
+| `answer.names` | 답에 나온 이름이 코드에 없거나, 답에 나온 메서드를 아무도 부르지 않아 답 아래에 알림(`agent.codeFlow`) |
 | `read.again` | 그 사이 바뀐 것이 없는데 같은 부분을 세 번 넘게 읽음. 아직 안 읽은 관련 파일을 알려 줌 |
 | `search.again` | 그 사이 바뀐 것이 없는데 같은 검색을 세 번 넘게 부름. 다시 하지 않고, 확인하지 않은 수정이 있으면 테스트를 하게 함 |
 | `calls.changeForced` | 알려 준 뒤에도 같은 곳만 돌아가며 읽어 수정 도구만 남겼는데 다른 도구를 부름. 거절하고 수정을 하게 함 |
@@ -1229,7 +1351,12 @@ powershell -ExecutionPolicy Bypass -File evals\compare-options.ps1 -Options rout
 
 **컨텍스트 길이 오류가 나거나, 모델이 규칙과 요청을 잊은 듯이 답합니다**: `llm.contextWindow`를 서버 값과 같게 맞추세요(llama-server `-c`, Ollama `OLLAMA_CONTEXT_LENGTH`, vLLM `--max-model-len`, SGLang `--context-length`). 서버의 실제 값은 `nexacoder ping`의 `Context:` 줄에 나옵니다. Ollama는 기본값이 작고(4,096일 수 있음), 넘치는 요청의 앞부분을 오류 없이 잘라 낼 수 있습니다.
 
+**`The model server has no memory free` 메시지가 나옵니다**
+- 모델 서버의 메모리가 모자라 요청을 거절한 것입니다(oMLX의 `prefill memory guard`, `CUDA out of memory` 등). 프롬프트가 컨텍스트보다 짧아도 납니다.
+- NexaCoder는 5초, 20초, 60초를 기다리며 다시 보냅니다. 그래도 안 되면 대화를 지우지 않고 멈춥니다. 서버에서 모델을 다시 불러오거나 메모리 한도를 올린 뒤 다시 보내세요.
+
 **답이 안 나오거나 중간에 끊깁니다**
+- 출력 한도가 4,000토큰보다 작으면, 컨텍스트가 좁을 때의 분석 질문에는 답을 짧게 쓰라고 모델에게 알립니다. 그래도 잘렸는데 이어 쓸 자리가 없으면 그때까지의 답을 남깁니다. 한도를 올리거나 한 부분만 다시 물어보세요.
 - 모델이 답 없이 끝나면(생각만 하고 끝나거나 빈 답) NexaCoder가 답을 다시 요청합니다. 생각하다 출력 한도(`llm.maxOutputTokens`, 기본 25,000)를 다 쓴 경우에는 한도를 두 배, 그다음 네 배로 늘려 다시 묻고, 답이 한도에서 끊기면 이어서 쓰게 합니다. 도구를 부르지 않는 동안 두 번까지입니다.
 - 다시 물을 때는 생각을 끄거나 줄입니다: `chat_template_kwargs.enable_thinking=false`, gpt-oss와 Gemini, 생각을 끌 수 없는 GLM-5.3과 Muse Glimmer는 `reasoning_effort=low`. 서버가 거부하면 그 값 없이 다시 보냅니다.
 - 그래도 `The model ended without an answer` 경고가 나오면, 생각이 긴 모델(gpt-oss 등)은 `llm.maxOutputTokens`를 올리거나 `"reasoningEffort": "low"`로 생각을 줄이세요(`reasoning_effort`로 보냅니다). 이때 모델이 마지막으로 하던 생각의 끝부분을 답 대신 보여 주고, 서버가 보낸 원본은 `.nexacoder/sessions/<id>.empty-replies.log`에 남깁니다(요청 설정 포함, 대화 내용과 API 키는 제외). 대화에는 `contextWindow`에서 답변용으로 비워 두는 자리를 뺀 만큼만 쓰입니다([최대 출력 토큰](#llm-서버)).
@@ -1287,6 +1414,7 @@ NexaCoder 자체를 고칠 때 보는 내용입니다. **.NET Framework 4.8 + C#
   - `YamlDotNet` 18.1.2 (YAML 설정 파일)
   - `Microsoft.CodeAnalysis.CSharp` 5.0.0과 의존성(`Microsoft.CodeAnalysis.Common`, `System.Collections.Immutable`, `System.Reflection.Metadata`, `System.Memory` 등)
   - `Microsoft.Web.WebView2` 1.0.3179.45 (데스크톱 앱. Edge WebView2 런타임은 Windows 10/11에 들어 있음)
+  - `FlaUI.UIA3` 5.0.0과 의존성(`FlaUI.Core` 5.0.0, `Interop.UIAutomationClient` 10.19041.0, `System.Management` 8.0.0, `System.CodeDom` 8.0.0) (다른 프로그램의 창 읽기)
 - 테스트: `Microsoft.NET.Test.Sdk` 16.11.0, `xunit` 2.4.2, `xunit.runner.visualstudio` 2.4.5
 - 선택
   - `Microsoft.Net.Compilers.Toolset` 3.11.0: `-Vs2019Check`용
@@ -1299,6 +1427,7 @@ NexaCoder 자체를 고칠 때 보는 내용입니다. **.NET Framework 4.8 + C#
 - `src/NexaCoder.Tools`: read/glob/grep/outline/find_symbol/find_references/edit/replace_symbol/write/rename_symbol/build/test/changes/run_command/sqlite_query/sqlite_execute/remember, Roslyn
   - `CSharp/`: 구문 분석, `.csproj` 읽기와 참조 어셈블리 찾기, 메모리 컴파일과 참조 찾기
   - `Hosting/`: 설정 읽기와 에이전트·세션 준비 (콘솔과 데스크톱 앱이 함께 씀)
+- `src/NexaCoder.Screen`: 다른 프로그램의 창을 UI Automation으로 읽고 조작하는 도우미 (실행 파일 `nexacoder-screen`). 표준 입출력으로 JSON을 한 줄씩 주고받습니다.
 - `src/NexaCoder.Cli`: 콘솔 UI와 명령 (실행 파일 `nexacoder`)
 - `src/NexaCoder.Desktop`: WPF 데스크톱 앱 (실행 파일 `nexacoder-desktop`)
   - `ViewModels/`: 화면 상태(MVVM). 에이전트 이벤트는 백그라운드 스레드에서 오므로 `UiObserver`가 UI 스레드로 모아서 넘깁니다.

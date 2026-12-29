@@ -31,10 +31,12 @@
     <Reference Include="PresentationFramework" />
     <Reference Include="System" />
     <Reference Include="System.Core" />
+    <Reference Include="System.Data" />
     <Reference Include="System.Drawing" />
     <Reference Include="System.IO.Compression" />
     <Reference Include="System.IO.Compression.FileSystem" />
     <Reference Include="System.Net.Http" />
+    <Reference Include="System.Windows.Forms" />
     <Reference Include="System.Xaml" />
     <Reference Include="System.Xml" />
     <Reference Include="System.Xml.Linq" />
@@ -48,6 +50,10 @@
     <ProjectReference Include="..\..\src\NexaCoder.Tools\NexaCoder.Tools.csproj">
       <Project>{64D977A8-D361-446B-99D8-AE88DF17C6DA}</Project>
       <Name>NexaCoder.Tools</Name>
+    </ProjectReference>
+    <ProjectReference Include="..\..\src\NexaCoder.Screen\NexaCoder.Screen.csproj">
+      <Project>{8E5B7C31-6A0D-4C52-9B1F-2D7A3E90C4F6}</Project>
+      <Name>NexaCoder.Screen</Name>
     </ProjectReference>
     <ProjectReference Include="..\..\src\NexaCoder.Cli\NexaCoder.Cli.csproj">
       <Project>{40A99FFD-B737-416E-9AC2-D904341EBC53}</Project>
@@ -68,6 +74,7 @@
     <Compile Include="..\..\src\SharedAssemblyInfo.cs">
       <Link>Properties\SharedAssemblyInfo.cs</Link>
     </Compile>
+    <Compile Include="AnswerNamesTests.cs" />
     <Compile Include="AddDirTests.cs" />
     <Compile Include="AgentTests.cs" />
     <Compile Include="AutoCheckTests.cs" />
@@ -80,6 +87,7 @@
     <Compile Include="FailingLineTests.cs" />
     <Compile Include="BuildTests.cs" />
     <Compile Include="CodeHighlightTests.cs" />
+    <Compile Include="CompanyPolicyTests.cs" />
     <Compile Include="CompareProjectsTests.cs" />
     <Compile Include="CSharpToolTests.cs" />
     <Compile Include="DesktopTests.cs" />
@@ -94,6 +102,7 @@
     <Compile Include="FileTests.cs" />
     <Compile Include="InstructionTests.cs" />
     <Compile Include="MemoryTests.cs" />
+    <Compile Include="LargeCodeTests.cs" />
     <Compile Include="LlmClientTests.cs" />
     <Compile Include="McpTests.cs" />
     <Compile Include="ExcelTests.cs" />
@@ -115,6 +124,9 @@
     <Compile Include="SearchScopeTests.cs" />
     <Compile Include="SemanticEditCheckTests.cs" />
     <Compile Include="SemanticTests.cs" />
+    <Compile Include="ScreenActTests.cs" />
+    <Compile Include="ScreenLookTests.cs" />
+    <Compile Include="ScreenToolsTests.cs" />
     <Compile Include="SessionTests.cs" />
     <Compile Include="SimulatorServersTests.cs" />
     <Compile Include="TestSupport.cs" />
@@ -122,6 +134,7 @@
     <Compile Include="ToolCallFixerTests.cs" />
     <Compile Include="UnescapedQuotesTests.cs" />
     <Compile Include="SqliteTests.cs" />
+    <Compile Include="SubagentPanelTests.cs" />
     <Compile Include="SubagentTests.cs" />
     <Compile Include="FixPipelineTests.cs" />
     <Compile Include="GoalAttemptsTests.cs" />

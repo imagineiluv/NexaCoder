@@ -34,6 +34,9 @@ namespace NexaCoder.Tools.CSharp
         /// <summary>Full paths of referenced .csproj files.</summary>
         public IReadOnlyList<string> ProjectReferences { get; init; } = Array.Empty<string>();
 
+        /// <summary>Assemblies that are referenced by their file (HintPath), also those that do not exist: "..\bin\Shop.Data.dll".</summary>
+        public IReadOnlyList<string> AssemblyFiles { get; init; } = Array.Empty<string>();
+
         public IReadOnlyList<string> PreprocessorSymbols { get; init; } = Array.Empty<string>();
 
         /// <summary>Lines of C# such as "global using global::System;" from implicit usings and Using items.</summary>
@@ -57,6 +60,27 @@ namespace NexaCoder.Tools.CSharp
         public IReadOnlyList<string> InputFiles { get; init; } = Array.Empty<string>();
 
         public bool IsNetFramework => TargetFramework.StartsWith("net4", StringComparison.OrdinalIgnoreCase) || TargetFramework.Length == 0;
+
+        /// <summary>The same project with other references.</summary>
+        internal ProjectInfo With(IReadOnlyList<string> references, IReadOnlyList<string> projectReferences, IReadOnlyList<string> problems) => new()
+        {
+            Path = Path,
+            AssemblyName = AssemblyName,
+            SdkStyle = SdkStyle,
+            TargetFramework = TargetFramework,
+            SourceFiles = SourceFiles,
+            References = references,
+            ProjectReferences = projectReferences,
+            AssemblyFiles = AssemblyFiles,
+            PreprocessorSymbols = PreprocessorSymbols,
+            GlobalUsings = GlobalUsings,
+            NullableEnabled = NullableEnabled,
+            LangVersion = LangVersion,
+            OutputType = OutputType,
+            Problems = problems,
+            MultipleTargets = MultipleTargets,
+            InputFiles = InputFiles,
+        };
     }
 
     /// <summary>
@@ -117,6 +141,22 @@ namespace NexaCoder.Tools.CSharp
                 catch (Exception ex) when (ex is XmlException or IOException or UnauthorizedAccessException)
                 {
                     problems.Add("could not read " + buildProps + ": " + ex.Message);
+                }
+            }
+
+            // A shared project: its files belong to the projects that import it.
+            foreach (var import in root.Elements().Where(e => e.Name.LocalName == "Import").Select(e => (string?)e.Attribute("Project")).Where(p => p is not null && p.EndsWith(".projitems", StringComparison.OrdinalIgnoreCase) && p.IndexOf('$') < 0))
+            {
+                var shared = PathUtil.Normalize(System.IO.Path.Combine(dir, NativeBuildPath(import!)));
+                if (!File.Exists(shared)) continue;
+                inputs.Add(shared);
+                try
+                {
+                    if (XDocument.Load(shared).Root is { } sharedRoot) documents.Add((sharedRoot, shared));
+                }
+                catch (Exception ex) when (ex is XmlException or IOException or UnauthorizedAccessException)
+                {
+                    problems.Add("could not read " + shared + ": " + ex.Message);
                 }
             }
 
@@ -186,6 +226,7 @@ namespace NexaCoder.Tools.CSharp
             var sources = CollectSources(dir, sdkStyle, props, ev.Items, objDir);
             var references = new List<string>();
             var projectReferences = new List<string>();
+            var assemblyFiles = new List<string>();
             foreach (var (kind, value, itemDir, _) in ev.Items.Where(i => i.Kind == "ProjectReference"))
             {
                 foreach (var part in SplitList(value))
@@ -195,7 +236,7 @@ namespace NexaCoder.Tools.CSharp
                 }
             }
 
-            ResolveReferences(dir, tf, sdk, sdkStyle, props, ev.Items, objDir, references, problems, inputs);
+            ResolveReferences(dir, tf, sdk, sdkStyle, props, ev.Items, objDir, references, assemblyFiles, problems, inputs);
 
             var symbols = new List<string>();
             if (props.TryGetValue("DefineConstants", out var defines)) symbols.AddRange(defines.Split(';', ',').Select(s => s.Trim()).Where(s => s.Length > 0 && !s.StartsWith("$(", StringComparison.Ordinal)));
@@ -213,6 +254,7 @@ namespace NexaCoder.Tools.CSharp
                 SourceFiles = sources,
                 References = references.Distinct(PathUtil.Comparer).ToList(),
                 ProjectReferences = projectReferences,
+                AssemblyFiles = assemblyFiles,
                 PreprocessorSymbols = symbols.Distinct(StringComparer.Ordinal).ToList(),
                 GlobalUsings = usings,
                 NullableEnabled = props.TryGetValue("Nullable", out var nullable) && nullable.Trim().Equals("enable", StringComparison.OrdinalIgnoreCase),
@@ -383,7 +425,7 @@ namespace NexaCoder.Tools.CSharp
 
         static void ResolveReferences(
             string dir, string tf, string? sdk, bool sdkStyle, Dictionary<string, string> props, List<(string Kind, string Value, string Dir, XElement Element)> items,
-            string objDir, List<string> references, List<string> problems, List<string> inputs)
+            string objDir, List<string> references, List<string> assemblyFiles, List<string> problems, List<string> inputs)
         {
             var assetsPath = System.IO.Path.Combine(objDir, "project.assets.json");
             var assets = File.Exists(assetsPath) ? AssetsFile.TryRead(assetsPath, tf, problems) : null;
@@ -399,13 +441,14 @@ namespace NexaCoder.Tools.CSharp
                 if (!string.IsNullOrEmpty(hint))
                 {
                     var full = PathUtil.Normalize(System.IO.Path.Combine(itemDir, Expand(hint!, props)));
+                    assemblyFiles.Add(full);
                     if (File.Exists(full))
                     {
                         references.Add(full);
                         continue;
                     }
 
-                    problems.Add($"reference {value.Split(',')[0]}: {hint} not found (packages folder not restored?)");
+                    problems.Add(NotFound(full, value, hint!));
                     continue;
                 }
 
@@ -418,6 +461,9 @@ namespace NexaCoder.Tools.CSharp
             {
                 var wanted = new List<string> { "mscorlib" };
                 if (sdkStyle) wanted.AddRange(SdkNetFrameworkReferences);
+
+                // MSBuild adds it to classic projects by itself (AdditionalExplicitAssemblyReferences), so many do not name it.
+                else if (!tf.StartsWith("net2", StringComparison.OrdinalIgnoreCase) && !tf.StartsWith("net30", StringComparison.OrdinalIgnoreCase)) wanted.Add("System.Core");
                 if (IsTrue(props, "UseWPF")) wanted.AddRange(new[] { "PresentationCore", "PresentationFramework", "WindowsBase", "System.Xaml" });
                 if (IsTrue(props, "UseWindowsForms")) wanted.AddRange(new[] { "System.Windows.Forms" });
                 wanted.AddRange(named);
@@ -441,6 +487,31 @@ namespace NexaCoder.Tools.CSharp
             if (IsTrue(props, "UseWPF") || IsTrue(props, "UseWindowsForms")) frameworks.Add("Microsoft.WindowsDesktop.App");
             references.AddRange(FrameworkReferences.NetCore(tf, frameworks.Distinct(StringComparer.OrdinalIgnoreCase), problems));
             if (named.Count > 0) problems.Add("references without a path are ignored for " + tf + ": " + string.Join(", ", named.Take(5)));
+        }
+
+        static string NotFound(string file, string value, string hint) => $"reference {value.Split(',')[0]}: {hint} not found ({(IsPackage(file) ? "packages folder not restored?" : "not built yet?")})";
+
+        static bool IsPackage(string file) => PathUtil.ToSlash(file).IndexOf("/packages/", StringComparison.OrdinalIgnoreCase) >= 0;
+
+        /// <summary>
+        /// Solutions from before project references share a folder of DLLs: "..\bin\Shop.Data.dll" is what the project Shop.Data of the
+        /// same repository builds. Taken as a reference to that project, its code is found whether it was built or not.
+        /// </summary>
+        public static List<ProjectInfo> LinkByAssembly(IReadOnlyList<ProjectInfo> projects)
+        {
+            var built = projects.Where(p => p.AssemblyName.Length > 0).GroupBy(p => p.AssemblyName, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() == 1).ToDictionary(g => g.Key, g => g.Single(), StringComparer.OrdinalIgnoreCase);
+            return projects.Select(p =>
+            {
+                var linked = p.AssemblyFiles.Where(f => !IsPackage(f))
+                    .Select(f => (File: f, Project: built.TryGetValue(System.IO.Path.GetFileNameWithoutExtension(f), out var of) && of != p ? of : null)).Where(l => l.Project is not null).ToList();
+                if (linked.Count == 0) return p;
+                var files = new HashSet<string>(linked.Select(l => l.File), PathUtil.Comparer);
+                var solved = new HashSet<string>(linked.Select(l => "reference " + System.IO.Path.GetFileNameWithoutExtension(l.File) + ":"), StringComparer.OrdinalIgnoreCase);
+                return p.With(
+                    p.References.Where(r => !files.Contains(r)).ToList(),
+                    p.ProjectReferences.Concat(linked.Select(l => l.Project!.Path)).Distinct(PathUtil.Comparer).ToList(),
+                    p.Problems.Where(t => !solved.Any(s => t.StartsWith(s, StringComparison.OrdinalIgnoreCase))).ToList());
+            }).ToList();
         }
 
         static IReadOnlyList<string> GlobalUsings(string? sdk, Dictionary<string, string> props, List<(string Kind, string Value, string Dir, XElement Element)> items)
