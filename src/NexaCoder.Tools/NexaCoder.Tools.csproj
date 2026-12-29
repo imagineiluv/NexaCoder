@@ -54,6 +54,7 @@
     <Compile Include="CSharp\CastBack.cs" />
     <Compile Include="CSharp\CodeDigest.cs" />
     <Compile Include="CSharp\NumberRange.cs" />
+    <Compile Include="CSharp\TimeOfDay.cs" />
     <Compile Include="CSharp\QuoteRuns.cs" />
     <Compile Include="CSharp\RaisedName.cs" />
     <Compile Include="CSharp\ClosingBraces.cs" />
@@ -74,6 +75,8 @@
     <Compile Include="CSharp\MissingUsings.cs" />
     <Compile Include="CSharp\EmptyBody.cs" />
     <Compile Include="CSharp\FilterRefresh.cs" />
+    <Compile Include="CSharp\SilentProperty.cs" />
+    <Compile Include="CSharp\FormattedNumber.cs" />
     <Compile Include="CSharp\NeverCalled.cs" />
     <Compile Include="CSharp\UnaskedDigits.cs" />
     <Compile Include="CSharp\UnboundRow.cs" />

@@ -1046,6 +1046,7 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `review.limits` | 경계값을 확인하는 테스트를 추가하라는 요청인데, 코드가 비교하는 값 중 새 테스트에 없는 것을 짚어 줌 |
 | `review.noIgnoreCase` | "대소문자 무시"라는 요청인데 새 코드의 `Contains`나 `Equals`가 대소문자를 구분한다고 짚어 줌 |
 | `review.noLook` | "MainWindow에 빨간 글씨로"처럼 보이는 모양을 정한 요청인데 창 파일도 글꼴도 색도 바뀌지 않았다고 짚어 줌 |
+| `review.timeOfDay` | "시각은 무시한다"는 요청인데 받은 날짜의 시각을 그대로 돌려주는 메서드를 짚어 줌 |
 | `review.early` | 단계의 절반을 쓰거나 같은 호출을 되풀이할 때, 요청에 있는데 아직 없는 것을 작은 모델에 미리 알려 줌. 그래도 막히면 처음부터 다시 시작 |
 | `review.layout` | 창과 함께 커져야 할 것을 `Top \| Left`로 붙이거나, 간격을 `Padding`으로, 같은 크기를 `MinWidth`로 넣은 것을 짚어 줌 |
 | `review.noControl` | 새 창에 넣으라고 요청에 적힌 컨트롤(`Label`, `NumericUpDown` 등)이 그 창에 하나도 없다고 짚어 줌 |
@@ -1060,10 +1061,13 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `review.halfWay` | 실패하면 아무것도 바뀌지 않아야 한다는 요청인데, 값을 먼저 바꾸고 그 뒤에 예외가 날 수 있는 코드(확인과 변경을 같은 반복문에서 함), 같은 항목이 여러 번 나올 때 합계가 아니라 하나씩만 확인하는 코드 |
 | `review.notTakenOut` | 요청이 어떤 클래스에서 지우라고 했는데(`OrderBook에서 지우고`) 바뀐 코드가 그 클래스의 `Remove` 같은 메서드를 부르지 않음 |
 | `review.neverCalled` | 이번 요청으로 추가한 메서드를 아무도 부르지 않음(요청에 이름이 있는 메서드는 빼고): 필요한 곳에서 부르거나 지우라고 알려 줌 |
+| `review.leftOut` | "수량과 금액은 오른쪽 맞춤"처럼 함께 부탁한 화면 요소 중 하나만 바꾼 것을, 남은 것의 이름과 함께 짚어 줌 |
+| `review.formattedNumber` | 화면에 `N0`으로 넣은 글자(`45,000`)를 `Convert.ToInt32`나 `int.Parse`로 다시 읽는 것을 짚어 줌: 실행하면 예외가 남 |
+| `review.silentProperty` | 창이 보여 주는 계산 속성(`IsChanged => _quantity != ...`)의 값이 바뀌는데 창에 알리지 않는 곳을, 넣을 줄과 함께 짚어 줌 |
 | `review.noRefresh` | WPF 목록에 건 `Filter`가 속성(`SearchText`)을 보는데 `Refresh()`를 부르는 곳이 없음: 값을 바꿔도 목록이 그대로임 |
 | `review.otherComparer` | 새 코드는 키의 대소문자를 구분하는데(`GroupBy(l => l.Product)`), 그 키로 찾는 쪽은 구분하지 않음(`StringComparer.OrdinalIgnoreCase`) |
 | `review.columns` | CSV처럼 칸을 나눠 쓰는 코드에서 데이터 줄의 칸 수가 머리글과 다름 |
-| `review.quotes` | 값 안의 따옴표를 두 번 쓰라는 요청인데 그렇게 하는 코드가 없음 |
+| `review.quotes` | 값 안의 따옴표를 두 번 쓰라는 요청인데 그렇게 하는 코드가 없음. 쉼표·따옴표를 값 하나에서만 찾거나, 값 안의 줄바꿈을 `\r\n`으로만 찾는 것도 짚어 줌 |
 | `review.textParts` | 줄을 나눠 읽는 코드의 실수를 짚어 줌: 공백을 떼기 전에 `StartsWith`나 빈 줄을 검사함, `RemoveEmptyEntries`로 빈 칸을 버린 뒤 칸 수를 셈, 공백을 무시하라는데 칸을 그대로 씀 |
 | `review.rounding` | 파일로 내보내는 수를 `F2`처럼 정해진 자릿수로 적었는데 요청에는 자릿수가 없다고 짚어 줌 |
 | `review.commentedOut` | 지우지 않고 주석으로 바꿔 둔 코드가 있다고 짚어 줌 |

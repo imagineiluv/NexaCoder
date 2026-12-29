@@ -382,6 +382,18 @@ namespace NexaCoder.Core.Tools
         /// <summary>A NumericUpDown, ProgressBar or TrackBar gets a value that is outside of its range: that throws.</summary>
         public const string ReviewNumberRange = "review.numberRange";
 
+        /// <summary>A window shows a computed property now, and code changes what it reads without telling the window.</summary>
+        public const string ReviewSilentProperty = "review.silentProperty";
+
+        /// <summary>The request names two things on the screen together, and the change is about one of them.</summary>
+        public const string ReviewLeftOut = "review.leftOut";
+
+        /// <summary>A text with commas ("45,000") is read with Convert.ToInt32 or int.Parse, which throws.</summary>
+        public const string ReviewFormattedNumber = "review.formattedNumber";
+
+        /// <summary>The request says that the time of day does not count, and a changed method gives a date back with it.</summary>
+        public const string ReviewTimeOfDay = "review.timeOfDay";
+
         /// <summary>The review pointed at a comparison that puts a number of the request on the wrong side ("5 or more" and "> 5").</summary>
         public const string ReviewBoundary = "review.boundary";
 

@@ -41,7 +41,7 @@ namespace NexaCoder.Tools.CSharp
             return found.Count == 0 ? null : string.Join("\n", found.Take(3));
         }
 
-        static string Window(string path)
+        internal static string Window(string path)
         {
             var name = path.Substring(0, path.Length - 3);
             return name.EndsWith(".Designer", StringComparison.OrdinalIgnoreCase) ? name.Substring(0, name.Length - 9) : name;

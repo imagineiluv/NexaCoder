@@ -1576,6 +1576,11 @@ namespace NexaCoder.Core.Agent
                 found.Add((AgentStats.ReviewNoLook, look));
             }
 
+            if (AskedTogether.Missing(input, files, _context) is { } other)
+            {
+                found.Add((AgentStats.ReviewLeftOut, other));
+            }
+
             if (AskedLayout.Missing(input, files, _context) is { } layout)
             {
                 found.Add((AgentStats.ReviewLayout, layout));

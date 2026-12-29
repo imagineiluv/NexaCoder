@@ -54,7 +54,7 @@ namespace NexaCoder.Tools.CSharp
         }
 
         /// <summary>Longer than this and the request goes without the note (the index is then partly filled for the next one).</summary>
-        public TimeSpan TimeLimit { get; set; } = TimeSpan.FromSeconds(10);
+        public TimeSpan TimeLimit { get; set; } = HintTime.Seconds(10);
 
         /// <summary>The note for the model, or null when the request names nothing that exists here.</summary>
         public async Task<string?> LocateAsync(string request, CancellationToken cancellationToken)

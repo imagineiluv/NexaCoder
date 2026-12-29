@@ -18,7 +18,7 @@ namespace NexaCoder.Tools.CSharp
         const int MaxShown = 5;
 
         /// <summary>As with the connected code under a read: a large repository is indexed the first time.</summary>
-        static readonly TimeSpan TimeLimit = TimeSpan.FromSeconds(5);
+        static readonly TimeSpan TimeLimit = HintTime.Seconds(5);
 
         /// <summary>The declarations of exactly this name in other files of the repository, those of a type that the file has a part of first. Never throws, but when it is cancelled.</summary>
         /// <param name="own">The declarations of the file itself.</param>

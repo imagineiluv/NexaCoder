@@ -34,7 +34,7 @@ namespace NexaCoder.Tools.CSharp
         public SemanticEditCheck(SemanticWorkspace workspace) => _workspace = workspace;
 
         /// <summary>A check that takes longer is given up; after two of them the check stays off for the session.</summary>
-        public TimeSpan TimeLimit { get; set; } = TimeSpan.FromSeconds(15);
+        public TimeSpan TimeLimit { get; set; } = HintTime.Seconds(15);
 
         /// <summary>
         /// The new errors of a file just written, as text for the model, or null when there are none or the check could
@@ -289,6 +289,50 @@ namespace NexaCoder.Tools.CSharp
         /// <summary>For the review: a filter of a list that is not asked again when what it looks for changes (see FilterRefresh). Never throws.</summary>
         public Task<string?> FilterRefreshAsync(ToolContext context, IReadOnlyList<ChangedFile> files, CancellationToken cancellationToken) =>
             InAsync(context, files, (file, before) => AskAsync(context.Root, context.Walker, file, (model, token) => FilterRefresh.Find(model, before, token), cancellationToken));
+
+        /// <summary>For the review: properties that a window shows now, and that change without telling it (see SilentProperty). Never throws.</summary>
+        public async Task<string?> SilentPropertiesAsync(ToolContext context, IReadOnlyList<ChangedFile> files, CancellationToken cancellationToken)
+        {
+            var names = new HashSet<string>(StringComparer.Ordinal);
+            var asked = new List<string>();
+            try
+            {
+                var now = files.Where(f => f.Exists && context.IsInsideRoot(f.Target) && !CodingAgent.IsTestFile(context.Display(f.Target))).ToList();
+                foreach (var file in now.Where(f => XamlNames.IsXaml(f.Target)))
+                {
+                    var shown = SilentProperty.Bound(TextFile.Read(file.Target).Text);
+                    shown.ExceptWith(SilentProperty.Bound(Before(file)));
+                    names.UnionWith(shown);
+                    if (File.Exists(file.Target + ".cs")) asked.Add(file.Target + ".cs");
+                }
+
+                var computed = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var file in now.Where(f => SyntaxChecker.IsCSharp(f.Target)))
+                {
+                    var added = SilentProperty.Computed(TextFile.Read(file.Target).Text);
+                    added.ExceptWith(SilentProperty.Computed(Before(file)));
+                    computed.UnionWith(added);
+                    asked.Add(file.Target);
+                }
+
+                if (computed.Count > 0) names.UnionWith(context.Walker.EnumerateFiles(context.Root).Where(XamlNames.IsXaml).SelectMany(p => SilentProperty.Bound(TextFile.Read(p).Text)).Where(computed.Contains).ToList());
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return null; // only a hint
+            }
+
+            if (names.Count == 0) return null;
+            var found = new List<string>();
+            foreach (var file in asked.Distinct(PathUtil.Comparer))
+            {
+                if (await AskAsync(context.Root, context.Walker, file, (model, token) => SilentProperty.Find(model, names, context.Display, token), cancellationToken).ConfigureAwait(false) is { } text) found.AddRange(text.Split('\n'));
+            }
+
+            return found.Count == 0 ? null : string.Join("\n", found.Distinct());
+
+            static string Before(ChangedFile file) => file.Original is null || !File.Exists(file.Original) ? "" : TextFile.Read(file.Original).Text;
+        }
 
         /// <summary>For the review: keys that changed code tells apart, and that are one where they are looked up (see KeyComparer). Never throws.</summary>
         public Task<string?> OtherComparerAsync(ToolContext context, IReadOnlyList<ChangedFile> files, CancellationToken cancellationToken) =>

@@ -78,6 +78,7 @@
     <Compile Include="AskedNamesTests.cs" />
     <Compile Include="CodeDigestTests.cs" />
     <Compile Include="NumberRangeTests.cs" />
+    <Compile Include="TimeOfDayTests.cs" />
     <Compile Include="CompileStateTests.cs" />
     <Compile Include="AskedOrderTests.cs" />
     <Compile Include="MoveSymbolTests.cs" />
@@ -147,6 +148,10 @@
     <Compile Include="KeyComparerTests.cs" />
     <Compile Include="EmptyBodyTests.cs" />
     <Compile Include="FilterRefreshTests.cs" />
+    <Compile Include="SilentPropertyTests.cs" />
+    <Compile Include="FormattedNumberTests.cs" />
+    <Compile Include="AskedTogetherTests.cs" />
+    <Compile Include="MoreTimeForHints.cs" />
     <Compile Include="InReachTests.cs" />
     <Compile Include="UnaskedDigitsTests.cs" />
     <Compile Include="UnboundRowTests.cs" />

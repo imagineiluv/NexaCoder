@@ -16,7 +16,7 @@ namespace NexaCoder.Core.Agent
     public static class AskedNames
     {
         const int MaxShown = 5, MaxFiles = 20000, MaxBytes = 1_000_000;
-        static readonly TimeSpan TimeLimit = TimeSpan.FromSeconds(3);
+        static readonly TimeSpan TimeLimit = HintTime.Seconds(3);
 
         // Two words in one: LightYellow, OrderCsv, SearchText. One word alone ("Total") is in every text.
         static readonly Regex Name = new(@"(?<![A-Za-z0-9_])[A-Z][a-z0-9]+(?:[A-Z][a-z0-9]*)+(?![A-Za-z0-9_])", RegexOptions.CultureInvariant);

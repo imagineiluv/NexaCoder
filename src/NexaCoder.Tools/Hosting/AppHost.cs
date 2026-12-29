@@ -252,6 +252,8 @@ namespace NexaCoder.Tools.Hosting
                 {
                     var found = await Task.Run(() => WrittenRows.Wrong(request, files, context.Display), token);
                     if (await Task.Run(() => NumberRange.Describe(files, context.Display), token) is { } range) found.Add((AgentStats.ReviewNumberRange, range));
+                    if (await Task.Run(() => FormattedNumber.Describe(files, context.Display), token) is { } text) found.Add((AgentStats.ReviewFormattedNumber, text));
+                    if (await Task.Run(() => TimeOfDay.Kept(request, files, context.Display), token) is { } time) found.Add((AgentStats.ReviewTimeOfDay, time));
                     if (await xaml.HalfWayAsync(context, request, files, token) is { } halfWay) found.Add((AgentStats.ReviewHalfWay, halfWay));
                     if (await xaml.CastsBackAsync(context, files, token) is { } cast) found.Add((AgentStats.ReviewCastBack, cast));
                     if (await xaml.NotTakenOutAsync(context, request, files, token) is { } left) found.Add((AgentStats.ReviewNotTakenOut, left));
@@ -261,6 +263,7 @@ namespace NexaCoder.Tools.Hosting
                     if (await xaml.EmptyBodiesAsync(context, files, token) is { } empty) found.Add((AgentStats.ReviewEmptyBody, empty));
                     if (await xaml.FilterRefreshAsync(context, files, token) is { } filter) found.Add((AgentStats.ReviewNoRefresh, filter));
                     if (await xaml.RaisedNamesAsync(context, files, token) is { } raised) found.Add((AgentStats.ReviewRaisedName, raised));
+                    if (await xaml.SilentPropertiesAsync(context, files, token) is { } silent) found.Add((AgentStats.ReviewSilentProperty, silent));
                     if (await xaml.OtherComparerAsync(context, files, token) is { } comparer) found.Add((AgentStats.ReviewOtherComparer, comparer));
                     if (await xaml.ObjectsAsTextAsync(context, files, token) is { } objects) found.Add((AgentStats.ReviewObjectAsText, objects));
                     return found;
