@@ -181,6 +181,13 @@ namespace NexaCoder.Desktop.ViewModels
             Add(item);
         }
 
+        public void AddPermissions(PermissionsItem item)
+        {
+            EndStreaming();
+            Items.Remove(item);
+            Add(item);
+        }
+
         public PermissionItem AddPermission(PermissionRequest request, Action<ApprovalDecision> answer)
         {
             EndStreaming();

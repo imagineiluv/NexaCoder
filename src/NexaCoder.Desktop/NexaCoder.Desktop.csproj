@@ -111,7 +111,9 @@
     <Compile Include="ViewModels\MainViewModel.cs" />
     <Compile Include="ViewModels\MainViewModel.Mcp.cs" />
     <Compile Include="ViewModels\MainViewModel.Pictures.cs" />
+    <Compile Include="ViewModels\MainViewModel.Permissions.cs" />
     <Compile Include="ViewModels\McpItems.cs" />
+    <Compile Include="ViewModels\PermissionsItem.cs" />
     <Compile Include="Services\Thumbnail.cs" />
     <Compile Include="ViewModels\ObservableObject.cs" />
     <Compile Include="ViewModels\PickerViewModel.cs" />

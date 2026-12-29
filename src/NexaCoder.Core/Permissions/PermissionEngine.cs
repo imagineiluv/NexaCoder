@@ -45,6 +45,12 @@ namespace NexaCoder.Core.Permissions
     {
         /// <summary>Optional exact context, e.g. the command working directory.</summary>
         public string? Scope { get; init; }
+
+        /// <summary>How long "Always" holds for it; the engine fills it in before it asks.</summary>
+        public RememberApproval Remember { get; init; }
+
+        /// <summary>It is about something that is gone afterwards, such as a copy of the project: "Always" is for the session.</summary>
+        public bool Passing { get; init; }
     }
 
     /// <summary>Bounded redacted evidence: command text, preview, paths and tool output are not retained here.</summary>
@@ -71,8 +77,8 @@ namespace NexaCoder.Core.Permissions
     }
 
     /// <summary>
-    /// Evaluates rules in order (deny first, then owner rules and repository restrictions, default ask). "Always" answers allow the action for the rest
-    /// of the session (for commands: that exact command line) but never override a deny rule.
+    /// Evaluates rules in order (deny first, then owner rules and repository restrictions, default ask). "Always" answers allow the action (for commands:
+    /// that exact command line) from then on, with <see cref="Saved"/> also in later sessions, but never override a deny rule.
     /// </summary>
     public sealed class PermissionEngine
     {
@@ -142,7 +148,7 @@ namespace NexaCoder.Core.Permissions
         readonly List<PermissionRule> _customRules;
         readonly Dictionary<string, PermissionEffect> _defaults = new(StringComparer.OrdinalIgnoreCase);
         List<PermissionRule> _rules;
-        readonly HashSet<string> _alwaysAllowed = new(StringComparer.Ordinal);
+        readonly List<Approval> _sessionApprovals = new();
         readonly IApprovalPrompt? _prompt;
         readonly Queue<PermissionAudit> _audit = new();
         const int MaxAuditEntries = 2048;
@@ -194,6 +200,36 @@ namespace NexaCoder.Core.Permissions
         }
 
         public bool AutoApprove { get; set; }
+
+        /// <summary>The project's "Always" answers, kept on this PC. Null: they hold for this session.</summary>
+        public SavedApprovals? Saved { get; init; }
+
+        /// <summary>Raised, on any thread, when an "Always" was added or deleted here.</summary>
+        public event Action? ApprovalsChanged;
+
+        /// <summary>What "Always" allows now: the saved ones, the oldest first, then those of this session only.</summary>
+        public IReadOnlyList<Approval> Approvals
+        {
+            get
+            {
+                var saved = Saved?.All ?? Array.Empty<Approval>();
+                lock (_sessionApprovals) return saved.Concat(_sessionApprovals).ToList();
+            }
+        }
+
+        /// <summary>Asks about these again from now on. False when the file could not be changed (<see cref="SavedApprovals.Problem"/>).</summary>
+        public bool Forget(IEnumerable<Approval> approvals)
+        {
+            bool done = true;
+            foreach (var approval in approvals.ToList())
+            {
+                lock (_sessionApprovals) _sessionApprovals.RemoveAll(approval.Covers);
+                if (Saved?.Contains(approval) == true) done &= Saved.Remove(approval);
+            }
+
+            ApprovalsChanged?.Invoke();
+            return done;
+        }
 
         readonly AsyncLocal<string?> _asker = new();
 
@@ -314,14 +350,14 @@ namespace NexaCoder.Core.Permissions
         {
             var effect = Evaluate(request.Action, request.Resource);
             if (effect == PermissionEffect.Deny) return PermissionResult.Refused($"{request.Action} of {request.Resource} is blocked by a permission rule.");
-            var alwaysKey = AlwaysKey(request);
+            var approval = Approval.For(request, Saved?.Root);
             bool explicitApproval = RequiresExplicitApproval(request.Action, request.Resource);
             if (UntrustedInput && IsOutbound(request.Action, request.Resource))
             {
                 request = request with { Title = "After reading web content: " + request.Title };
                 if (_prompt is null) return PermissionResult.Refused($"{request.Action} of {request.Resource} needs approval because this request read web content, but nobody can be asked.");
             }
-            else if (!explicitApproval && (CanProceedWithoutPrompt(request.Action, request.Resource) || IsAlwaysAllowed(alwaysKey)))
+            else if (!explicitApproval && (CanProceedWithoutPrompt(request.Action, request.Resource) || IsAlwaysAllowed(approval)))
             {
                 return PermissionResult.Granted;
             }
@@ -335,12 +371,11 @@ namespace NexaCoder.Core.Permissions
             {
                 // "Always" may have been the answer to the question before this one.
                 if (Evaluate(request.Action, request.Resource) == PermissionEffect.Deny) return PermissionResult.Refused("Blocked by a permission rule.");
-                if (IsAlwaysAllowed(alwaysKey) && !RequiresExplicitApproval(request.Action, request.Resource)) return PermissionResult.Granted;
-                decision = await _prompt.AskAsync(request, cancellationToken);
-                if (decision.Answer == ApprovalAnswer.Always && !RequiresExplicitApproval(request.Action, request.Resource))
-                {
-                    lock (_alwaysAllowed) _alwaysAllowed.Add(alwaysKey);
-                }
+                if (IsAlwaysAllowed(approval) && !RequiresExplicitApproval(request.Action, request.Resource)) return PermissionResult.Granted;
+                var remember = RequiresExplicitApproval(request.Action, request.Resource) ? RememberApproval.Never
+                    : Saved is null || request.Passing || approval.MayHoldSecret ? RememberApproval.Session : RememberApproval.Project;
+                decision = await _prompt.AskAsync(request with { Remember = remember }, cancellationToken);
+                if (decision.Answer == ApprovalAnswer.Always && !RequiresExplicitApproval(request.Action, request.Resource)) Remember(approval, remember == RememberApproval.Project);
             }
             finally
             {
@@ -361,19 +396,29 @@ namespace NexaCoder.Core.Permissions
             }
         }
 
-        bool IsAlwaysAllowed(string key)
+        bool IsAlwaysAllowed(Approval approval)
         {
-            lock (_alwaysAllowed) return _alwaysAllowed.Contains(key);
+            lock (_sessionApprovals)
+            {
+                if (_sessionApprovals.Any(approval.Covers)) return true;
+            }
+
+            return Saved?.Contains(approval) == true;
         }
 
-        /// <summary>"Always" covers an action, except for commands, MCP tools and the web, where it covers that command line, tool or host.</summary>
-        static string AlwaysKey(PermissionRequest request) =>
-            request.Action.Equals(CommandAction, StringComparison.OrdinalIgnoreCase) || request.Action.Equals(McpAction, StringComparison.OrdinalIgnoreCase) ||
-            request.Action.Equals(WebAction, StringComparison.OrdinalIgnoreCase) || request.Action.Equals("external_directory", StringComparison.OrdinalIgnoreCase) ||
-            request.Action.Equals(ExternalReadAction, StringComparison.OrdinalIgnoreCase) ||
-            request.Action.Equals("build", StringComparison.OrdinalIgnoreCase) || request.Action.Equals("test", StringComparison.OrdinalIgnoreCase)
-                ? request.Action.ToLowerInvariant() + "\u0000" + request.Resource.Trim() + "\u0000" + request.Scope
-                : request.Action.ToLowerInvariant();
+        void Remember(Approval approval, bool save)
+        {
+            // What cannot be saved still holds until the session ends.
+            if (!save || !Saved!.Add(approval))
+            {
+                lock (_sessionApprovals)
+                {
+                    if (!_sessionApprovals.Any(approval.Covers)) _sessionApprovals.Add(approval);
+                }
+            }
+
+            ApprovalsChanged?.Invoke();
+        }
 
         /// <summary>
         /// Actions that can send data out of the PC: asked about again after web content was read. Opening \\server\share is one, as

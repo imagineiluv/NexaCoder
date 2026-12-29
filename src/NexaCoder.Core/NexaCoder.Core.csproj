@@ -121,6 +121,7 @@
     <Compile Include="Mcp\McpTransports.cs" />
     <Compile Include="Mcp\SimulatorServers.cs" />
     <Compile Include="Permissions\PermissionEngine.cs" />
+    <Compile Include="Permissions\SavedApprovals.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
     <Compile Include="Text\LineDiff.cs" />
     <Compile Include="Text\NameSimilarity.cs" />

@@ -87,7 +87,7 @@ namespace NexaCoder.Desktop.Controls
             "/remember" or "/memory" => Pin,
             "/skills" => Skill,
             "/diff" => Compare,
-            "/auto" => Shield,
+            "/auto" or "/permissions" => Shield,
             "/web" => Web,
             "/model" => Model,
             "/output" => Length,

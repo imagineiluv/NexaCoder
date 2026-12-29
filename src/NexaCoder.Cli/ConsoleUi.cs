@@ -103,16 +103,15 @@ namespace NexaCoder.Cli
                 EnsureNewLine();
                 WriteLine("? " + request.Title, ConsoleColor.Yellow);
                 if (request.Preview is not null) PrintDiff(request.Preview);
-                var always = request.Action switch
+                var always = request.Action == PermissionEngine.McpStartAction ? " / [a]lways (remember for this repository)" : request.Remember switch
                 {
-                    PermissionEngine.CommandAction => "[a]lways this command",
-                    PermissionEngine.McpAction => "[a]lways this tool",
-                    PermissionEngine.McpStartAction => "[a]lways (remember for this repository)",
-                    _ => $"[a]lways {request.Action} this session",
+                    RememberApproval.Project => $" / [a]lways {Approval.Subject(request)} (saved for this project)",
+                    RememberApproval.Session => $" / [a]lways {Approval.Subject(request)} (this session)",
+                    _ => "",
                 };
                 while (true)
                 {
-                    Write($"  Allow? [y]es / {always} / [n]o: ", ConsoleColor.Yellow);
+                    Write($"  Allow? [y]es{always} / [n]o: ", ConsoleColor.Yellow);
                     var answer = ReadLine();
                     _atLineStart = true;
                     if (answer is null) return Task.FromResult(new ApprovalDecision(ApprovalAnswer.No));
@@ -120,7 +119,7 @@ namespace NexaCoder.Cli
                     {
                         case "y" or "yes":
                             return Task.FromResult(new ApprovalDecision(ApprovalAnswer.Yes));
-                        case "a" or "always":
+                        case "a" or "always" when always.Length > 0:
                             return Task.FromResult(new ApprovalDecision(ApprovalAnswer.Always));
                         case "n" or "no" when request.Action == PermissionEngine.McpStartAction:
                             return Task.FromResult(new ApprovalDecision(ApprovalAnswer.No));

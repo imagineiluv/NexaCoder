@@ -368,6 +368,58 @@
             </Border>
         </DataTemplate>
 
+        <!-- /permissions -->
+        <DataTemplate DataType="{x:Type vm:PermissionsItem}">
+            <Border BorderThickness="3,0,0,0" BorderBrush="{StaticResource PrimaryBrush}" Background="{StaticResource PanelBrush}" Padding="14,10,14,12" Margin="0,6">
+                <StackPanel>
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="{x:Static c:Glyphs.Shield}" Style="{StaticResource Icon}" FontSize="15" Foreground="{StaticResource PrimaryBrush}" Margin="0,0,10,0" />
+                        <TextBlock Text="Permissions" FontWeight="Bold" />
+                        <TextBlock Text="{Binding Summary}" Foreground="{StaticResource MutedBrush}" Margin="12,0,0,0" />
+                    </StackPanel>
+                    <TextBlock Text="{Binding Problem}" Foreground="{StaticResource ErrorBrush}" TextWrapping="Wrap" Margin="0,8,0,0" Visibility="{Binding Problem, Converter={StaticResource Vis}}" />
+                    <ItemsControl ItemsSource="{Binding Approvals}" Focusable="False" Margin="0,4,0,0">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate DataType="{x:Type vm:ApprovalEntry}">
+                                <Border BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,0,0,1" Padding="0,8">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="25" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Text="{Binding Icon}" Style="{StaticResource Icon}" FontSize="13" Foreground="{StaticResource MutedBrush}" VerticalAlignment="Top" Margin="0,2,0,0" />
+                                        <StackPanel Grid.Column="1" Margin="0,0,16,0">
+                                            <TextBox Style="{StaticResource PlainText}" Text="{Binding Text, Mode=OneWay}" />
+                                            <TextBlock Text="{Binding Detail}" Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="2,2,0,0" TextWrapping="Wrap" />
+                                        </StackPanel>
+                                        <Button Grid.Column="2" Style="{StaticResource Chip}" Command="{Binding ForgetCommand}" Focusable="False" VerticalAlignment="Center" ToolTip="Ask about it again from now on">
+                                            <TextBlock Text="Delete" />
+                                        </Button>
+                                    </Grid>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                    <TextBlock Text="An &quot;Always&quot; answer to a question is saved here, for this project on this PC. Files with passwords or keys and commands that chain or redirect are asked about each time."
+                               Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" FontSize="12" Margin="0,10,0,0" />
+                    <TextBlock Text="{Binding Defaults}" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" FontSize="12" Margin="0,8,0,0" />
+                    <WrapPanel Margin="0,10,0,0">
+                        <Button Style="{StaticResource Chip}" Command="{Binding ForgetAllCommand}" Focusable="False" Margin="0,0,8,0" ToolTip="Ask about all of them again (/permissions forget all)"
+                                Visibility="{Binding HasSeveral, Converter={StaticResource Vis}}">
+                            <TextBlock Text="Delete all" />
+                        </Button>
+                        <Button Style="{StaticResource Chip}" Command="{Binding SettingsCommand}" Focusable="False" ToolTip="defaultPermissions and permissions in nexacoder.json next to the program (/settings)">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="{x:Static c:Glyphs.Settings}" Style="{StaticResource Icon}" FontSize="13" Margin="0,0,6,0" />
+                                <TextBlock Text="Change the defaults" />
+                            </StackPanel>
+                        </Button>
+                    </WrapPanel>
+                </StackPanel>
+            </Border>
+        </DataTemplate>
+
         <!-- An approval request; once answered it shrinks to one line. Keys are handled in MainWindow.OnPreviewKeyDown. -->
         <DataTemplate DataType="{x:Type vm:PermissionItem}">
             <Grid Margin="0,8">
@@ -392,7 +444,8 @@
                                     <TextBlock><Run Text="Allow once" /><Run Text="  enter" Foreground="{StaticResource MutedBrush}" /></TextBlock>
                                 </StackPanel>
                             </Button>
-                            <Button Style="{StaticResource Chip}" Command="{Binding AlwaysCommand}" Margin="0,0,8,4">
+                            <Button Style="{StaticResource Chip}" Command="{Binding AlwaysCommand}" Margin="0,0,8,4" ToolTip="{Binding AlwaysHint}"
+                                    Visibility="{Binding CanAlways, Converter={StaticResource Vis}}">
                                 <StackPanel Orientation="Horizontal">
                                     <TextBlock Text="{x:Static c:Glyphs.Pin}" Style="{StaticResource Icon}" FontSize="13" Foreground="{StaticResource InfoBrush}" Margin="0,0,6,0" />
                                     <TextBlock><Run Text="{Binding AlwaysLabel, Mode=OneWay}" /><Run Text="  a" Foreground="{StaticResource MutedBrush}" /></TextBlock>
@@ -404,6 +457,9 @@
                                     <TextBlock><Run Text="Reject" /><Run Text="  esc" Foreground="{StaticResource MutedBrush}" /></TextBlock>
                                 </StackPanel>
                             </Button>
+                            <TextBlock Text="asked each time" Foreground="{StaticResource MutedBrush}" VerticalAlignment="Center" Margin="0,0,12,4"
+                                       ToolTip="It holds passwords or keys, the command chains or redirects, the project's own file asks for it, or web content was read before"
+                                       Visibility="{Binding CanAlways, Converter={StaticResource Vis}, ConverterParameter=not}" />
                             <Border Background="{StaticResource ElementBrush}" Padding="8,4" Width="320" Margin="0,0,0,4"
                                     Visibility="{Binding CanExplain, Converter={StaticResource Vis}}">
                                 <Grid>
@@ -827,7 +883,14 @@
                             </StackPanel>
                         </DockPanel>
                         <CheckBox Style="{StaticResource Toggle}" IsChecked="{Binding AutoApprove}" Margin="0,10,0,0" Content="Auto-approve"
-                                  ToolTip="On: edits and commands run without asking (deny rules still apply). Off: each one asks first." />
+                                  ToolTip="On: edits, builds and tests run without asking (deny rules still apply). Off: each one asks first." />
+                        <Button Style="{StaticResource Link}" Command="{Binding PermissionsCommand}" Focusable="False" HorizontalAlignment="Left" Margin="0,4,0,0" ToolTip="What your &quot;Always&quot; answers allow in this project (/permissions)"
+                                Visibility="{Binding ApprovalsText, Converter={StaticResource Vis}}">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="{x:Static c:Glyphs.Pin}" Style="{StaticResource Icon}" FontSize="12" Foreground="{StaticResource PrimaryBrush}" Margin="0,0,6,0" />
+                                <TextBlock Text="{Binding ApprovalsText}" Foreground="{StaticResource PrimaryBrush}" FontSize="12" />
+                            </StackPanel>
+                        </Button>
                         <CheckBox Style="{StaticResource Toggle}" IsChecked="{Binding WebEnabled}" Margin="0,8,0,0" Content="Web lookups"
                                   ToolTip="On: the agent may fetch web pages (web_fetch) and search (web_search, when web.search is set). Each page asks first unless web.allowDomains or Always allows its host; after web content is read, commands ask again. Leave it off on PCs without internet." />
                         <TextBlock Text="{Binding WebText}" Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="0,2,0,0" TextWrapping="Wrap" />
