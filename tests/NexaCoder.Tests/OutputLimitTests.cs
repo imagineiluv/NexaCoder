@@ -140,70 +140,51 @@ namespace NexaCoder.Tests
         static void Configure(TempRepo repo, string more = "") =>
             repo.Write("nexacoder.json", "{ \"llm\": { \"baseUrl\": \"http://127.0.0.1:9/v1\", \"model\": \"qwen3-8b\"" + more + " }, \"agent\": { \"typeMapChars\": 0 } }");
 
+        static int Limit(MainViewModel model) => model.Settings!.Llm.MaxOutputTokens;
+
+        static string Said(MainViewModel model) => model.Feed.Items.OfType<NoticeItem>().Last().Text;
+
         [Fact]
-        public async Task A_limit_typed_in_the_app_is_kept_for_its_model()
+        public async Task The_app_takes_the_limit_from_the_yaml_settings()
         {
             using var repo = new TempRepo();
-            Configure(repo);
+            repo.Write("nexacoder.yaml", "llm:\n  baseUrl: http://127.0.0.1:9/v1\n  model: qwen3-8b\n  maxOutputTokens: 6000\nagent:\n  typeMapChars: 0\n");
+            // What an older version of the app remembered for this model no longer counts, and goes with the next save.
+            repo.Write("desktop.txt", "output=12288 qwen3-8b\nzoom=1.2\n");
             var saved = repo.Path_("desktop.txt");
-            var model = new MainViewModel(a => a(), new DesktopSettings(), saved);
-            Assert.Equal("", model.OutputLimitText);
-            Assert.False(model.SetOutputLimit("8192"));
+            var model = new MainViewModel(a => a(), DesktopSettings.Load(saved), saved);
             await model.OpenFolderAsync(repo.Root);
-            Assert.Equal("25,000", model.OutputLimitText);
-            Assert.Equal("default", model.OutputLimitHint);
-            Assert.False(model.HasOwnOutputLimit);
+            Assert.Equal(6000, Limit(model));
+            Assert.DoesNotContain("output=", File.ReadAllText(saved));
 
-            // Leaving the box as it is keeps no number.
-            model.OutputLimitText = "25,000";
-            Assert.False(model.HasOwnOutputLimit);
-
-            model.OutputLimitText = "12k";
-            Assert.Equal("12,288", model.OutputLimitText);
-            Assert.True(model.HasOwnOutputLimit);
-            Assert.Contains("25,000", model.OutputLimitHint);
-
-            // Another model has its own; /reload and the next start keep them.
-            model.UseModel("qwen3-coder");
-            Assert.Equal("25,000", model.OutputLimitText);
-            await model.ExecuteCommandAsync("/output 4096");
-            Assert.Equal("4,096", model.OutputLimitText);
-            Assert.StartsWith("Longest reply: 4,096 tokens for qwen3-coder", model.Feed.Items.OfType<NoticeItem>().Last().Text);
+            repo.Write("nexacoder.yaml", "llm:\n  baseUrl: http://127.0.0.1:9/v1\n  model: qwen3-8b\n  maxOutputTokens: 9000\nagent:\n  typeMapChars: 0\n");
             await model.ReloadAsync();
-            Assert.Equal("12,288", model.OutputLimitText);
-            var next = DesktopSettings.Load(saved);
-            Assert.Equal(12288, next.OutputLimits["QWEN3-8B"]);
-            Assert.Equal(4096, next.OutputLimits["qwen3-coder"]);
-
-            // Emptied: the default again.
-            model.OutputLimitText = "";
-            Assert.Equal("25,000", model.OutputLimitText);
-            Assert.False(DesktopSettings.Load(saved).OutputLimits.ContainsKey("qwen3-8b"));
+            Assert.Equal(9000, Limit(model));
         }
 
         [Fact]
-        public async Task A_wrong_number_stays_in_the_box_and_changes_nothing()
+        public async Task The_output_command_counts_for_this_run_only()
         {
             using var repo = new TempRepo();
             Configure(repo, ", \"maxOutputTokens\": 6000");
-            var model = new MainViewModel(a => a(), new DesktopSettings(), repo.Path_("desktop.txt"));
+            var saved = repo.Path_("desktop.txt");
+            var model = new MainViewModel(a => a(), new DesktopSettings(), saved);
             await model.OpenFolderAsync(repo.Root);
-            Assert.Equal("6,000", model.OutputLimitText);
-            Assert.Equal("from the settings file", model.OutputLimitHint);
 
-            model.OutputLimitText = "40000";
-            Assert.Equal("40000", model.OutputLimitText);
-            Assert.Contains("At most 32,768", model.OutputLimitError);
-            Assert.Equal("", model.OutputLimitHint);
-            Assert.False(model.HasOwnOutputLimit);
-            model.ForgetWrongOutputLimit();
-            Assert.Equal("6,000", model.OutputLimitText);
-            Assert.Equal("", model.OutputLimitError);
+            await model.ExecuteCommandAsync("/output 12k");
+            Assert.Equal(12288, Limit(model));
+            Assert.StartsWith("Longest reply: 12,288 tokens for this run", Said(model));
+            Assert.Contains("llm.maxOutputTokens", Said(model));
+            await model.ExecuteCommandAsync("/output default");
+            Assert.Equal(6000, Limit(model));
+            Assert.Contains("from the settings file", Said(model));
 
-            // Typed as a command it is said in the conversation, and the box keeps the limit in use.
+            // A wrong number changes nothing.
             await model.ExecuteCommandAsync("/output lots");
-            Assert.Contains("not a number", model.Feed.Items.OfType<NoticeItem>().Last().Text);
-            Assert.Equal("6,000", model.OutputLimitText);
+            Assert.Contains("not a number", Said(model));
+            await model.ExecuteCommandAsync("/output 40000");
+            Assert.Contains("At most 32,768", Said(model));
+            Assert.Equal(6000, Limit(model));
 
             // The list: the default, the usual numbers up to the window, and one's own.
             await model.ExecuteCommandAsync("/output");
@@ -211,9 +192,27 @@ namespace NexaCoder.Tests
             Assert.Equal(new[] { "Default: 6,000", "2,048", "4,096", "8,192", "16,384", "32,768", "Another number..." }, rows.Select(r => r.Title));
             Assert.Equal("current", rows[0].Hint);
             rows[3].Run();
-            Assert.Equal("8,192", model.OutputLimitText);
-            await model.ExecuteCommandAsync("/output default");
-            Assert.Equal("6,000", model.OutputLimitText);
+            Assert.Equal(8192, Limit(model));
+
+            // The settings count again once they are read again, and nothing was saved.
+            await model.ReloadAsync();
+            Assert.Equal(6000, Limit(model));
+            Assert.DoesNotContain("8192", File.ReadAllText(saved));
+        }
+
+        [Fact]
+        public void The_yaml_example_shows_the_limit()
+        {
+            using var empty = new TempRepo();
+            var config = NexaConfig.Load(empty.Root, Path.Combine(RepoRoot(), "nexacoder.example.yaml"));
+            Assert.Equal(LlmOptions.DefaultMaxOutputTokens, config.Llm.GivenMaxOutputTokens);
+        }
+
+        static string RepoRoot()
+        {
+            var folder = AppDomain.CurrentDomain.BaseDirectory;
+            while (!File.Exists(Path.Combine(folder, "NexaCoder.sln"))) folder = Path.GetDirectoryName(folder)!;
+            return folder;
         }
     }
 }
