@@ -116,6 +116,7 @@
     <Compile Include="Llm\SamplingPresets.cs" />
     <Compile Include="Llm\ServerContext.cs" />
     <Compile Include="Llm\TextToolCallParser.cs" />
+    <Compile Include="Llm\ChannelFilter.cs" />
     <Compile Include="Llm\ThinkFilter.cs" />
     <Compile Include="Mcp\McpClient.cs" />
     <Compile Include="Mcp\McpTools.cs" />

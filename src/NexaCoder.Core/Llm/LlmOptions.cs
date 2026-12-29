@@ -168,12 +168,13 @@ namespace NexaCoder.Core.Llm
         /// <summary>
         /// Send the model's reasoning back with its tool calls (as reasoning and reasoning_content), for the steps of the
         /// current request; earlier requests go without it. null (default): for gpt-oss, which OpenAI says needs it between
-        /// tool calls, and for DeepSeek V4 and GLM-5.3 (see <see cref="SendsAllReasoning"/>). Other servers may refuse the field.
+        /// tool calls, for Muse Glimmer, whose chat template takes it, and for DeepSeek V4 and GLM-5.3 (see
+        /// <see cref="SendsAllReasoning"/>). Other servers may refuse the field.
         /// </summary>
         public bool? SendReasoning { get; set; }
 
         /// <summary>Whether reasoning goes back to the server (see <see cref="SendReasoning"/>).</summary>
-        public bool SendsReasoning => SendReasoning ?? (SamplingPresets.IsGptOss(Model) || KeepsReasoning);
+        public bool SendsReasoning => SendReasoning ?? (SamplingPresets.IsGptOss(Model) || SamplingPresets.IsMuseGlimmer(Model) || KeepsReasoning);
 
         bool KeepsReasoning => SamplingPresets.IsDeepSeek4(Model) || SamplingPresets.IsGlm53(Model);
 

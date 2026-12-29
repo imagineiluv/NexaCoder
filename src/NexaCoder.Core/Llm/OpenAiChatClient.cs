@@ -406,6 +406,7 @@ namespace NexaCoder.Core.Llm
             }
 
             if (SamplingPresets.IsGlm53(_options.Model) && !IsZaiServer) SetGlmThinking(body);
+            if (SamplingPresets.IsMuseGlimmer(_options.Model)) SetMuseThinking(body);
             if (request.ThinkLess && !_noThinkLess) ThinkLess(body);
 
             return body;
@@ -476,6 +477,28 @@ namespace NexaCoder.Core.Llm
             template["clear_thinking"] ??= !_options.SendsAllReasoning;
         }
 
+        /// <summary>
+        /// The effort under the names of both versions of Muse Glimmer; a chat template does not see the one it does not know. Only
+        /// words 1.5 knows, or it answers with an error. "high" is what Meta advises for coding; 1.5 is at "xhigh" on its own, which
+        /// leaves little of a small context for the answer.
+        /// </summary>
+        void SetMuseThinking(JsonObject body)
+        {
+            var set = (body["reasoning_effort"]?.ToString() ?? "").Trim().ToLowerInvariant();
+            body.Remove("reasoning_effort");
+            var effort = set switch
+            {
+                "none" or "off" or "minimal" or "low" => "low",
+                "medium" => "medium",
+                "xhigh" or "max" or "ultra" => "xhigh",
+                _ => "high",
+            };
+            var template = TemplateValues(body);
+            effort = (template["reasoning_effort"] ?? template["reasoning_strength"])?.ToString() ?? effort;
+            template["reasoning_effort"] ??= effort;
+            template["reasoning_strength"] ??= effort;
+        }
+
         static JsonObject TemplateValues(JsonObject body)
         {
             if (body["chat_template_kwargs"] is not JsonObject template) body["chat_template_kwargs"] = template = new JsonObject();
@@ -488,6 +511,13 @@ namespace NexaCoder.Core.Llm
             {
                 if (IsZaiServer) body["reasoning_effort"] = "low";
                 else TemplateValues(body)["reasoning_effort"] = "low"; // it cannot be turned off
+                return;
+            }
+
+            if (SamplingPresets.IsMuseGlimmer(_options.Model))
+            {
+                var template = TemplateValues(body);
+                foreach (var name in new[] { "reasoning_effort", "reasoning_strength" }) template[name] = "low"; // it cannot be turned off
                 return;
             }
 
@@ -781,6 +811,7 @@ namespace NexaCoder.Core.Llm
             {
                 _observer = observer;
                 _request = request;
+                if (SamplingPresets.IsMuseGlimmer(request["model"]?.ToString())) _channels = new ChannelFilter();
             }
 
             public void AddRaw(string line)
@@ -810,6 +841,7 @@ namespace NexaCoder.Core.Llm
             }
 
             readonly ThinkFilter _think = new();
+            readonly ChannelFilter? _channels;
             readonly StringBuilder _content = new();
             readonly StringBuilder _reasoning = new();
             bool _tagged; // the model itself wrote <think>
@@ -861,7 +893,17 @@ namespace NexaCoder.Core.Llm
                 }
 
                 var content = Str(delta["content"]);
-                if (content is { Length: > 0 }) Emit(_think.Push(content));
+                if (content is { Length: > 0 })
+                {
+                    if (_channels is not null)
+                    {
+                        var (visible, own) = _channels.Push(content);
+                        Emit(("", own));
+                        content = visible;
+                    }
+
+                    Emit(_think.Push(content));
+                }
 
                 if (delta["tool_calls"] is JsonArray toolCalls)
                 {
@@ -938,7 +980,7 @@ namespace NexaCoder.Core.Llm
             }
 
             // Tool calls written as text are parsed when the response ends; the user should not watch the markup stream by.
-            static readonly string[] ToolMarkers = new string[] { "<tool_call>", "<function=", "<｜DSML｜", "<|DSML|" };
+            static readonly string[] ToolMarkers = new string[] { "<tool_call>", "<function=", "<｜DSML｜", "<|DSML|", "<atem:function_calls>", "<atem:invoke", "<|python_tag|>" };
             bool _muted;
             string _held = "";
 
@@ -983,6 +1025,13 @@ namespace NexaCoder.Core.Llm
             /// <param name="thinkingOff">The request told the model not to think (chat_template_kwargs.enable_thinking false).</param>
             public ChatResponse Build(IReadOnlyCollection<string> toolNames, bool thinkingOff)
             {
+                if (_channels is not null)
+                {
+                    var (last, own) = _channels.Flush();
+                    Emit(("", own));
+                    Emit(_think.Push(last));
+                }
+
                 Emit(_think.Flush());
                 if (!_muted && _held.Length > 0) _observer.OnTextDelta(_held);
                 _held = "";

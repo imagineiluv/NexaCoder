@@ -39,6 +39,9 @@ namespace NexaCoder.Core.Llm
         // "zai-org/GLM-5.3-Flash", "glm-5-3-flash".
         static readonly Regex Glm53 = new(@"glm[-_ ]*5[._-]?3(?!\d)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
+        // "meta-models/Muse-Glimmer-1.5-30B", "Muse-Glimmer-30B-6bit".
+        static readonly Regex MuseGlimmer = new(@"muse[-_ ]*glimmer", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
         // First match wins, so the more specific names come first.
         static readonly (Regex Name, Preset Preset)[] Presets =
         {
@@ -61,6 +64,12 @@ namespace NexaCoder.Core.Llm
 
             // GLM-5.3-Flash's generation_config.json and Z.ai's guide.
             (Name(@"glm[-_ ]*5[._-]?3[-_ ]*flash"), new Preset("GLM-5.3-Flash", 1.0, 0.95, null, null, Thinks: true)),
+
+            // Meta's Muse Glimmer 1.0 and 1.5: model cards and generation_config.json. "Do not run greedy."
+            (MuseGlimmer, new Preset("Muse Glimmer", 1.0, 0.95, 64, null, Thinks: true)),
+
+            // Llama 3.1, 3.3 and 4: generation_config.json.
+            (Name(@"llama[-_ ]*[34](?!\d)"), new Preset("Llama", 0.6, 0.9, null, null)),
 
             // Mistral's Devstral model card: temperature 0.15.
             (Name(@"devstral"), new Preset("Devstral", 0.15, null, null, null)),
@@ -96,6 +105,12 @@ namespace NexaCoder.Core.Llm
         /// lets a request with tools and enable_thinking false run on to its output limit (sgl-project/sglang issue 48336).
         /// </summary>
         public static bool IsGlm53(string? model) => model is not null && Glm53.IsMatch(model);
+
+        /// <summary>
+        /// Meta's Muse Glimmer, which always thinks. The chat template of 1.5 has reasoning_effort (low, medium, high or xhigh, and an
+        /// error for anything else), that of 1.0 has reasoning_strength.
+        /// </summary>
+        public static bool IsMuseGlimmer(string? model) => model is not null && MuseGlimmer.IsMatch(model);
 
         /// <summary>DeepSeek V4.1, whose thinking effort is a number from 1 to 100.</summary>
         public static bool IsDeepSeek41(string? model) => model is not null && DeepSeek41.IsMatch(model);

@@ -398,10 +398,15 @@ namespace NexaCoder.Core.Tools
             return Aliases.TryGetValue(n, out var alias) ? alias : n.ToLowerInvariant();
         }
 
-        static string Strip(string name)
+        /// <summary>"read" for "functions.read", and for "read.read" or "read.", as Muse Glimmer 1.5 may write a name.</summary>
+        internal static string Strip(string name)
         {
             var n = name.Trim();
-            return n.StartsWith("functions.", StringComparison.OrdinalIgnoreCase) ? n.Substring("functions.".Length) : n;
+            if (n.StartsWith("functions.", StringComparison.OrdinalIgnoreCase)) n = n.Substring("functions.".Length);
+            int dot = n.IndexOf('.');
+            if (dot <= 0) return n;
+            var (first, rest) = (n.Substring(0, dot), n.Substring(dot + 1));
+            return rest.Length == 0 || rest.Equals(first, StringComparison.OrdinalIgnoreCase) ? first : n;
         }
 
         public IReadOnlyList<ITool> ForMode(AgentMode mode) =>

@@ -151,7 +151,7 @@ cd NexaCoder
 - **모델 평가**: `nexacoder eval`이 모델에게 예제 작업을 맡기고 빌드와 숨은 테스트로 0~100점을 매깁니다.
 - **작은 모델 대응**:
   - 같은 호출을 반복하거나 두 호출을 번갈아 되풀이하면 막습니다. 같은 도구가 세 번 연달아 실패하거나 한 파일 수정이 두 번 실패하면 다시 읽고 다른 방법을 쓰라고 알려줍니다.
-  - 모델 이름을 보고 권장 샘플링 값을 보냅니다(Qwen3-Coder: temperature 0.7, top_p 0.8, top_k 20, repetition_penalty 1.05, gpt-oss: 1.0, DeepSeek-V4.1-Flash, GLM-5.3-Flash 등). 설정에 적은 값이 우선합니다. gpt-oss는 도구 호출 사이의 추론을, DeepSeek V4.1과 GLM-5.3은 모든 답변의 추론을 다시 보내 줍니다.
+  - 모델 이름을 보고 권장 샘플링 값을 보냅니다(Qwen3-Coder: temperature 0.7, top_p 0.8, top_k 20, repetition_penalty 1.05, gpt-oss: 1.0, DeepSeek-V4.1-Flash, GLM-5.3-Flash, Muse Glimmer 등). 설정에 적은 값이 우선합니다. gpt-oss와 Muse Glimmer는 도구 호출 사이의 추론을, DeepSeek V4.1과 GLM-5.3은 모든 답변의 추론을 다시 보내 줍니다.
   - "이제 파일을 읽겠습니다"처럼 할 일을 말만 하고 도구를 부르지 않고 멈추면 이어서 하라고 두 번까지 요청합니다.
   - 단계가 셋 이상인 작업은 `todo_write`로 할 일 목록을 먼저 쓰게 합니다. 끝나지 않은 항목이 있으면 목록을 매번 최신 도구 결과 뒤에 다시 보여주고(요청에만 붙이고 기록에는 남기지 않음), 열린 항목을 두고 끝내려 하면 이어서 하거나 목록을 정리하라고 요청합니다.
   - 시스템 프롬프트에 폴더별 C# 타입 지도(`# Types by folder`)를 넣어 어디를 볼지 먼저 압니다. 생성 코드와 private 타입은 빼고, 크기는 `agent.typeMapChars`(기본 3,000자, 0이면 끔)입니다. 테스트와 예제 폴더는 뒤로 밀립니다.
@@ -497,6 +497,7 @@ Visual Studio는 vswhere와 기본 설치 폴더(2017~2026)에서 찾고, 떠 �
 | Ollama | `OLLAMA_CONTEXT_LENGTH=32768 ollama serve` | `http://127.0.0.1:11434/v1` |
 | vLLM | `vllm serve <model> --enable-auto-tool-choice --tool-call-parser hermes` | `http://127.0.0.1:8000/v1` |
 | SGLang | `python -m sglang.launch_server --model-path <model> --context-length 32768 --tool-call-parser qwen3_coder` | `http://127.0.0.1:30000/v1` |
+| oMLX (Mac) | `omlx serve --model-dir ~/models` | `http://127.0.0.1:8000/v1` |
 
 tool calling을 학습한 코딩 모델(Qwen3-Coder, Qwen2.5-Coder, gpt-oss 등)을 권장합니다. `contextWindow`는 서버에 설정한 값과 반드시 같아야 합니다.
 
@@ -511,6 +512,8 @@ tool calling을 학습한 코딩 모델(Qwen3-Coder, Qwen2.5-Coder, gpt-oss 등)
 | DeepSeek-V4.1-Flash-1214 | 1.0 | 1.0 | | |
 | DeepSeek-V4.1 (날짜 없는 이름) | 1.0 | 0.95 | | |
 | GLM-5.3-Flash | 1.0 | 0.95 | | |
+| Muse Glimmer (1.0, 1.5) | 1.0 | 0.95 | 64 | |
+| Llama 3, Llama 4 | 0.6 | 0.9 | | |
 | Devstral | 0.15 | | | |
 | Gemma | 1.0 | 0.95 | 64 | |
 | Gemini | 보내지 않음 | | | |
@@ -543,6 +546,17 @@ python -m sglang.launch_server --model-path zai-org/GLM-5.3-Flash --served-model
 - 코딩에 권장되는 대로 이전 답변의 생각 내용을 모두 돌려보냅니다(`clear_thinking: false`).
 - 이름만으로 그림을 보는 모델로 알고 첨부한 그림을 보냅니다. 끄려면 `"vision": false`입니다.
 - 답이 `!!!!`로만 나오면 서버 쪽 문제입니다. SGLang 0.5.23에서 알려진 오류([이슈 48964](https://github.com/sgl-project/sglang/issues/48964))이거나 받은 모델 파일이 깨진 경우입니다. NexaCoder는 이런 답을 받으면 바로 멈춥니다.
+
+**Muse Glimmer (Meta)**: 이름에 `muse-glimmer`가 있으면 1.0과 1.5 모두 자동으로 맞춥니다.
+- 이 모델은 생각을 끌 수 없습니다. 생각하는 정도는 Meta가 코딩에 권하는 `high`로 보냅니다. 1.5의 기본값 `xhigh`는 더 오래 생각해서 작은 컨텍스트에서는 답을 쓸 자리가 모자랄 수 있습니다. 느리면 `reasoningEffort`를 `medium`이나 `low`로 적으세요. 1.5가 모르는 값(`none`, `max` 등)은 오류가 나므로 가장 가까운 값으로 바꿔 보냅니다.
+- 한 요청 안에서는 이전 단계의 생각 내용을 돌려보냅니다. 끝난 요청의 생각은 자리만 차지하므로 보내지 않습니다.
+- vLLM은 1.5를 `--tool-call-parser muse --reasoning-parser muse --enable-auto-tool-choice`로 띄웁니다. 1.0은 두 이름이 `muse_glimmer`입니다. SGLang은 둘 다 `muse`입니다.
+- 이 옵션이 없으면 생각, 답, 도구 호출이 `to=self...assistant to=user...`처럼 한 덩어리로 옵니다. NexaCoder가 나눠서 읽지만, 옵션을 켜는 편이 정확합니다.
+- 그림을 보는지는 서버와 변환한 모델 파일에 따라 다릅니다. 첫 그림을 붙일 때 시험해서 알아내며, `nexacoder imagecheck`로 미리 확인할 수 있습니다.
+
+**oMLX**: Mac에서 MLX 형식 모델을 실행하는 서버입니다.
+- `model`에는 모델 폴더 이름이나 관리 화면에서 정한 별칭을 적습니다. 별칭을 쓸 때는 `muse-glimmer`처럼 모델을 알 수 있는 이름이어야 위의 설정이 자동으로 맞춰집니다.
+- 다른 PC에서 접속하려면 `omlx serve --model-dir ~/models --host 0.0.0.0 --api-key <키>`로 띄웁니다. 키가 없으면 oMLX가 시작하지 않습니다. 키는 NexaCoder를 쓰는 PC의 환경 변수에 넣고, 설정에는 `"apiKey": "${OMLX_API_KEY}"`처럼 변수 이름만 적으세요.
 
 **SGLang**:
 - `--tool-call-parser`는 모델에 맞춰 고릅니다. Qwen3-Coder는 `qwen3_coder`, Qwen2.5-Coder와 Qwen3는 `qwen25`, gpt-oss는 `gpt-oss`, GLM-5.3-Flash는 `glm47`입니다. 이름은 SGLang 버전마다 다를 수 있으니 `--help`로 확인하세요.
@@ -1182,7 +1196,7 @@ powershell -ExecutionPolicy Bypass -File evals\compare-options.ps1 -Options rout
 
 **답이 안 나오거나 중간에 끊깁니다**
 - 모델이 답 없이 끝나면(생각만 하고 끝나거나 빈 답) NexaCoder가 답을 다시 요청합니다. 생각하다 출력 한도(`llm.maxOutputTokens`, 기본 25,000)를 다 쓴 경우에는 한도를 두 배, 그다음 네 배로 늘려 다시 묻고, 답이 한도에서 끊기면 이어서 쓰게 합니다. 도구를 부르지 않는 동안 두 번까지입니다.
-- 다시 물을 때는 생각을 끄거나 줄입니다: `chat_template_kwargs.enable_thinking=false`, gpt-oss와 Gemini, 생각을 끌 수 없는 GLM-5.3은 `reasoning_effort=low`. 서버가 거부하면 그 값 없이 다시 보냅니다.
+- 다시 물을 때는 생각을 끄거나 줄입니다: `chat_template_kwargs.enable_thinking=false`, gpt-oss와 Gemini, 생각을 끌 수 없는 GLM-5.3과 Muse Glimmer는 `reasoning_effort=low`. 서버가 거부하면 그 값 없이 다시 보냅니다.
 - 그래도 `The model ended without an answer` 경고가 나오면, 생각이 긴 모델(gpt-oss 등)은 `llm.maxOutputTokens`(데스크톱 앱은 `/output`)를 올리거나 `"reasoningEffort": "low"`로 생각을 줄이세요(`reasoning_effort`로 보냅니다). 이때 모델이 마지막으로 하던 생각의 끝부분을 답 대신 보여 주고, 서버가 보낸 원본은 `.nexacoder/sessions/<id>.empty-replies.log`에 남깁니다(요청 설정 포함, 대화 내용과 API 키는 제외). 대화에는 `contextWindow`에서 답변용으로 비워 두는 자리를 뺀 만큼만 쓰입니다([최대 출력 토큰](#llm-서버)).
 - 고쳐 달라는 요청에서 단계 한도(`agent.maxSteps`, 기본 40)의 절반을 쓰도록 바꾼 것이 없으면, 원인을 알면 이제 고치라고 도구 결과에 덧붙여 알립니다. 남은 단계가 적을 때도 알립니다.
 - 단계 한도(`agent.maxSteps`, 기본 40)에 닿거나 같은 호출을 반복해 멈추면, 도구 없이 한 번 더 물어 한 일과 남은 일을 정리하게 합니다. 이어서 시키려면 `-c`로 같은 세션을 엽니다.

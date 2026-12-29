@@ -4,6 +4,7 @@ using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
+using NexaCoder.Core.Tools;
 
 namespace NexaCoder.Core.Llm
 {
@@ -11,8 +12,9 @@ namespace NexaCoder.Core.Llm
     /// Recovers tool calls that a model wrote as text instead of using the native tool_calls field:
     /// Hermes/Qwen &lt;tool_call&gt;{json}&lt;/tool_call&gt;, Qwen3-Coder &lt;function=name&gt;&lt;parameter=x&gt;,
     /// GLM's &lt;tool_call&gt;name&lt;arg_key&gt;x&lt;/arg_key&gt;&lt;arg_value&gt;,
-    /// DeepSeek V4's &lt;｜DSML｜ invoke name="x"&gt; (a server without its tool call parser), and a bare or fenced
-    /// {"name":..,"arguments":..} object. Only names of known tools are accepted.
+    /// DeepSeek V4's &lt;｜DSML｜ invoke name="x"&gt; (a server without its tool call parser), Muse Glimmer's &lt;atem:invoke name="x"&gt;,
+    /// and a bare or fenced {"name":..,"arguments":..} object, also after Llama's &lt;|python_tag|&gt;. Only names of known tools
+    /// are accepted.
     /// </summary>
     public static class TextToolCallParser
     {
@@ -31,6 +33,18 @@ namespace NexaCoder.Core.Llm
         static readonly Regex DsmlInvoke = new("<" + Dsml + @"invoke\s+name=""(?<name>[^""]+)""\s*>(?<body>.*?)(?:(?<end></" + Dsml + @"invoke>)|$)", Options);
         static readonly Regex DsmlParameter = new("<" + Dsml + @"parameter\s+name=""(?<name>[^""]+)""(?:\s+string=""(?<string>true|false)"")?\s*>(?<value>.*?)(?:(?<end></" + Dsml + "parameter>)|$)", Options);
 
+        // Muse Glimmer writes a value as it is, but objects and lists as JSON.
+        static readonly Regex AtemWrapper = new("</?atem:function_calls>", Options);
+        static readonly Regex AtemInvoke = new(@"<atem:invoke\s+name=""(?<name>[^""]+)""\s*>(?<body>.*?)(?:(?<end></atem:invoke>)|$)", Options);
+        static readonly Regex AtemParameter = new(@"<atem:parameter\s+name=""(?<name>[^""]+)""\s*>(?<value>.*?)(?:(?<end></atem:parameter>)|$)", Options);
+
+        /// <summary>A whole block of Muse Glimmer's calls, for a regular expression with <see cref="Options"/>.</summary>
+        internal const string AtemBlock = "<atem:function_calls>(?:(?!<atem:function_calls>).)*?</atem:function_calls>";
+
+        // {"name": "read", "parameters": {"path": "a.cs"}}, more than one separated by semicolons.
+        static readonly Regex LlamaTokens = new(@"<\|(?:python_tag|eom_id|eot_id)\|>", Options);
+        static readonly Regex LlamaSeparator = new(@"\}\s*;\s*\{(?=\s*""name"")", Options);
+
         /// <summary>A whole block of DeepSeek's calls, for a regular expression with <see cref="Options"/>.</summary>
         internal const string DsmlBlock = "<" + DsmlCalls + "(?:(?!<" + DsmlCalls + ").)*?</" + DsmlCalls;
 
@@ -46,8 +60,21 @@ namespace NexaCoder.Core.Llm
             // First: a value stands there as it is, so it may hold what looks like one of the other formats.
             if (content.IndexOf("DSML", StringComparison.Ordinal) >= 0)
             {
-                var without = DsmlInvoke.Replace(content, m => TryParseDsml(m, names, calls) ? "" : m.Value);
+                var without = DsmlInvoke.Replace(content, m => TryParseInvoke(m, DsmlParameter, names, calls) ? "" : m.Value);
                 if (calls.Count > 0) return (DsmlWrapper.Replace(without, "").Replace("<｜end▁of▁sentence｜>", "").Trim(), calls);
+            }
+
+            if (content.IndexOf("<atem:invoke", StringComparison.Ordinal) >= 0)
+            {
+                var without = AtemInvoke.Replace(content, m => TryParseInvoke(m, AtemParameter, names, calls) ? "" : m.Value);
+                if (calls.Count > 0) return (AtemWrapper.Replace(without, "").Trim(), calls);
+            }
+
+            if (content.IndexOf("<|python_tag|>", StringComparison.Ordinal) is int tag and >= 0)
+            {
+                var given = LlamaTokens.Replace(content.Substring(tag), "").Trim();
+                if (LlamaSeparator.IsMatch(given)) given = "[" + LlamaSeparator.Replace(given, "},{") + "]";
+                if (TryParseJson(given, names, calls)) return (content.Substring(0, tag).Trim(), calls);
             }
 
             string rest = ToolCallBlock.Replace(content, m =>
@@ -124,13 +151,13 @@ namespace NexaCoder.Core.Llm
             return true;
         }
 
-        static bool TryParseDsml(Match m, HashSet<string> names, List<ToolCall> calls)
+        static bool TryParseInvoke(Match m, Regex parameter, HashSet<string> names, List<ToolCall> calls)
         {
-            var name = m.Groups["name"].Value.Trim();
+            var name = ToolRegistry.Strip(m.Groups["name"].Value);
             if (!names.Contains(name)) return false;
             var args = new JsonObject();
             bool cutOff = false;
-            foreach (Match p in DsmlParameter.Matches(m.Groups["body"].Value))
+            foreach (Match p in parameter.Matches(m.Groups["body"].Value))
             {
                 var value = p.Groups["value"].Value;
                 cutOff |= !p.Groups["end"].Success;
