@@ -329,6 +329,8 @@ namespace NexaCoder.Core.Tools
             ["run_shell_command"] = "run_command", ["run_terminal_cmd"] = "run_command", ["exec"] = "run_command",
             ["save_memory"] = "remember", ["memorize"] = "remember", ["memory"] = "remember", ["add_memory"] = "remember",
             ["task"] = "subagent", ["delegate"] = "subagent", ["agent"] = "subagent", ["dispatch_agent"] = "subagent", ["spawn_agent"] = "subagent",
+            ["sqlite"] = "sqlite_query", ["sqlite3"] = "sqlite_query", ["sql"] = "sqlite_query", ["sql_query"] = "sqlite_query", ["run_sql"] = "sqlite_query",
+            ["query_database"] = "sqlite_query", ["sqlite_select"] = "sqlite_query", ["execute_sql"] = "sqlite_execute", ["sqlite_exec"] = "sqlite_execute", ["sqlite_update"] = "sqlite_execute",
         };
 
         readonly List<ITool> _tools = new();

@@ -19,6 +19,9 @@ namespace NexaCoder.Core.Tools.Routing
         public const string Knowledge = "knowledge";
         public const string Web = "web";
 
+        /// <summary>SQL on database files: only with a request that names one, or once one was read. Most requests need none.</summary>
+        public const string Data = "data";
+
         /// <summary>The subagent tool: there only when it is turned on, and then offered with every request.</summary>
         public const string Delegate = "delegate";
         public const string McpPrefix = "mcp:";
@@ -26,7 +29,7 @@ namespace NexaCoder.Core.Tools.Routing
         /// <summary>Tools of a provider that is not known here.</summary>
         public const string Other = "other";
 
-        static readonly string[] Order = { Core, Refs, Edit, Verify, Shell, Knowledge, Web, Delegate };
+        static readonly string[] Order = { Core, Refs, Edit, Verify, Shell, Knowledge, Web, Data, Delegate };
 
         static readonly Dictionary<string, string> Groups = new(StringComparer.OrdinalIgnoreCase)
         {
@@ -37,6 +40,7 @@ namespace NexaCoder.Core.Tools.Routing
             ["run_command"] = Shell,
             ["wiki_search"] = Knowledge, ["wiki_read"] = Knowledge, ["remember"] = Knowledge,
             ["web_fetch"] = Web, ["web_search"] = Web,
+            ["sqlite_query"] = Data, ["sqlite_execute"] = Data,
             ["subagent"] = Delegate,
         };
 

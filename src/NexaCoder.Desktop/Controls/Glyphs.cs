@@ -42,6 +42,7 @@ namespace NexaCoder.Desktop.Controls
         public const string Refresh = "\uE72C";
         public const string Search = "\uE721";
         public const string Send = "\uE724";
+        public const string Database = "\uEDA2";
         public const string Settings = "\uE713";
         public const string Shield = "\uEA18";
         public const string Sidebar = "\uE90C";
@@ -62,6 +63,7 @@ namespace NexaCoder.Desktop.Controls
             "compare_projects" or "changes" => Compare,
             "edit" or "write" or "replace_symbol" or "rename_symbol" or "move_symbol" => Edit,
             "run_command" => Terminal,
+            "sqlite_query" or "sqlite_execute" => Database,
             "build" => Build,
             "test" => Checklist,
             "todo_write" => Commands,

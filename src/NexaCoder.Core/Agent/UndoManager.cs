@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 using NexaCoder.Core.Files;
+using NexaCoder.Core.Files.Sqlite;
 using NexaCoder.Core.Llm;
 using NexaCoder.Core.Text;
 using NexaCoder.Core.Tools;
@@ -107,8 +108,10 @@ namespace NexaCoder.Core.Agent
                 .Select(g => new ChangedFile(g.First().Target, g.First().Backup, g.Select(c => c.Turn).Distinct().ToList()))
                 .ToList();
 
+        /// <summary>The lines that changed; of a SQLite database the rows and tables.</summary>
         public DiffResult Diff(string display, int maxLines = 400)
         {
+            if (SqliteFile.IsDatabase(Target) || (Original is not null && SqliteFile.IsDatabase(Original))) return SqliteDiff.Files(Original, Target, display, maxLines).Diff;
             var before = Original is null ? "" : TextFile.Read(Original).Text;
             var now = Exists ? TextFile.Read(Target).Text : "";
             return LineDiff.Unified(before, now, display, context: 3, maxLines: maxLines);
@@ -202,7 +205,7 @@ namespace NexaCoder.Core.Agent
                 try
                 {
                     var copy = File.Exists(file.Target) ? backups.Copy(file.Target, "redo_" + Path.GetFileName(file.Target)) : null;
-                    Apply(file.Target, file.Source);
+                    BackupStore.PutBack(file.Target, file.Source);
                     record.Files.Add((file.Target, copy, BackupStore.Hash(file.Target)));
                     changed.Add(file.Target);
                 }
@@ -274,7 +277,7 @@ namespace NexaCoder.Core.Agent
             {
                 try
                 {
-                    Apply(target, copy);
+                    BackupStore.PutBack(target, copy);
                     changed.Add(target);
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -396,17 +399,5 @@ namespace NexaCoder.Core.Agent
             string.Join(", ", files.Select(f => f.Source is null
                 ? $"deleted {_context.Display(f.Target)} (you had created it)"
                 : $"restored {_context.Display(f.Target)}"));
-
-        static void Apply(string target, string? source)
-        {
-            if (source is null)
-            {
-                if (File.Exists(target)) File.Delete(target);
-                return;
-            }
-
-            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-            File.Copy(source, target, overwrite: true);
-        }
     }
 }

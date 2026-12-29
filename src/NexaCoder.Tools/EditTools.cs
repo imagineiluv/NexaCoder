@@ -7,10 +7,12 @@ using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using NexaCoder.Core.Files;
+using NexaCoder.Core.Files.Sqlite;
 using NexaCoder.Core.Tools;
 using NexaCoder.Tools.CSharp;
 using NexaCoder.Tools.Editing;
 using NexaCoder.Tools.Excel;
+using NexaCoder.Tools.Sqlite;
 
 namespace NexaCoder.Tools
 {
@@ -43,6 +45,7 @@ namespace NexaCoder.Tools
             var display = context.Display(full);
             if (!PathUtil.IsSafePath(full)) return ToolResult.Error("Unsafe path: links/reparse points and unverifiable paths are blocked.");
             if (Workbook.IsWorkbook(full)) return ToolResult.Error(WorkbookText.CannotWrite(display));
+            if (SqliteFile.IsDatabase(full)) return ToolResult.Error(DatabaseText.CannotWrite(display));
             var oldText = FileWriter.Normalize(args.GetString("old_string") ?? "");
             var newText = FileWriter.Normalize(args.GetString("new_string") ?? throw new ToolArgException("Missing required parameter 'new_string'."));
 
@@ -143,6 +146,7 @@ namespace NexaCoder.Tools
             var display = context.Display(full);
             if (!PathUtil.IsSafePath(full)) return ToolResult.Error("Unsafe path: links/reparse points and unverifiable paths are blocked.");
             if (Workbook.IsWorkbook(full)) return ToolResult.Error(WorkbookText.CannotWrite(display));
+            if (SqliteFile.CanOpen(full) || (!File.Exists(full) && SqliteFile.HasName(full))) return ToolResult.Error(DatabaseText.CannotWrite(display));
             var content = FileWriter.Normalize(args.GetString("content") ?? throw new ToolArgException("Missing required parameter 'content'."));
             if (Directory.Exists(full)) return ToolResult.Error($"{display} is a directory.");
             if (!File.Exists(full)) return await FileWriter.CreateAsync(context, full, content, cancellationToken, _semantic);
@@ -319,7 +323,9 @@ namespace NexaCoder.Tools
                 .Add(new BuildTool())
                 .Add(new TestTool(workspace))
                 .Add(new ChangesTool())
-                .Add(new RunCommandTool());
+                .Add(new RunCommandTool())
+                .Add(new SqliteQueryTool())
+                .Add(new SqliteExecuteTool());
         }
     }
 }

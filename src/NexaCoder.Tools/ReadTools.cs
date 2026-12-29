@@ -11,11 +11,13 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.CodeAnalysis.CSharp;
 using NexaCoder.Core.Files;
+using NexaCoder.Core.Files.Sqlite;
 using NexaCoder.Core.Permissions;
 using NexaCoder.Core.Text;
 using NexaCoder.Core.Tools;
 using NexaCoder.Tools.CSharp;
 using NexaCoder.Tools.Excel;
+using NexaCoder.Tools.Sqlite;
 
 namespace NexaCoder.Tools
 {
@@ -36,7 +38,7 @@ namespace NexaCoder.Tools
 
         public string Description =>
             "Read a text file with line numbers, or list a directory. For large files use offset/limit, " +
-            "or symbol to read one C# type or member (\"Type.Member\"). An Excel workbook (.xlsx) is shown as a table.";
+            "or symbol to read one C# type or member (\"Type.Member\"). An Excel workbook (.xlsx) or SQLite database (.db) is shown as tables.";
 
         public bool IsReadOnly => true;
 
@@ -45,7 +47,7 @@ namespace NexaCoder.Tools
             ("offset", Schema.Integer("First line to read (1-based)."), false),
             ("limit", Schema.Integer("Maximum number of lines to read."), false),
             ("symbol", Schema.String("C# type or member to read instead of a line range."), false),
-            ("sheet", Schema.String("Excel only: sheet or range, e.g. \"Sheet1\" or \"Sheet1!C5:H40\". Default: the first sheet."), false));
+            ("sheet", Schema.String("Excel: sheet or range, e.g. \"Sheet1\" or \"Sheet1!C5:H40\" (default: the first sheet). SQLite: table (default: list the tables)."), false));
 
         public string Summarize(ToolArgs args)
         {
@@ -78,6 +80,11 @@ namespace NexaCoder.Tools
             }
 
             if (ImageFile.IsImage(full)) return ToolResult.Error($"{display} is a picture, and this tool reads text. The user can attach it to a request with @{display}.");
+            if (SqliteFile.CanOpen(full))
+            {
+                var table = args.GetString("sheet") is { Length: > 0 } sheet ? sheet : args.GetString("table") ?? args.GetString("symbol");
+                return await Task.Run(() => DatabaseText.Read(full, display, table, args.GetInt("offset"), args.GetInt("limit"), context.Limits, MaxChars(context), cancellationToken), cancellationToken);
+            }
 
             var info = new FileInfo(full);
             if (info.Length > context.Limits.MaxFileBytes)

@@ -88,6 +88,8 @@
     <Compile Include="RenameTool.cs" />
     <Compile Include="MoveSymbolTool.cs" />
     <Compile Include="SemanticTools.cs" />
+    <Compile Include="Sqlite\DatabaseText.cs" />
+    <Compile Include="Sqlite\SqliteTools.cs" />
     <Compile Include="Web\HtmlText.cs" />
     <Compile Include="Web\BrowserSearch.cs" />
     <Compile Include="Web\WebAccess.cs" />

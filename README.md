@@ -136,6 +136,7 @@ cd NexaCoder
   - 에이전트가 코드를 고치고 빌드하지 않은 채 끝내면 자동으로 빌드하고, 실패하면 오류를 돌려줘 같은 턴에서 고치게 합니다.
   - 워크플로우·YAML처럼 빌드가 읽지 않는 파일은 `build.checks`에 적은 검사 명령으로 같은 방식으로 확인합니다([자동 빌드와 테스트](#자동-빌드와-테스트)).
   - `run_command`로 git 같은 명령을 실행합니다. 명령마다 승인을 받습니다.
+- **SQLite 파일**: 표 구조와 행을 읽고(`read`, `sqlite_query`), SQL로 고칩니다(`sqlite_execute`). 바뀔 행을 먼저 보여 주고 승인을 받으며, `/undo`로 되돌립니다([SQLite 파일](#sqlite-파일)).
 - **세션 저장과 이어하기**:
   - 대화는 단계마다 저장되고, `nexacoder -c`로 이어서 작업할 수 있습니다. `/undo` 목록도 함께 복원됩니다.
   - 컨텍스트가 차면 오래된 도구 출력을 먼저 지우고, 그래도 부족하면 모델이 이전 대화를 요약합니다. 원래 요청은 그대로 남깁니다.
@@ -288,6 +289,7 @@ Visual Studio에서는 **테스트 > 테스트 탐색기**에서 실행하고 �
 | `LlmClientTests` | 서버 응답(스트림, 도구 호출, 추론) 해석 |
 | `MentionTests`, `SessionTests`, `McpTests` | `@` 첨부, 세션 저장, MCP |
 | `ExcelTests` | 엑셀 파일 읽기 |
+| `SqliteTests` | SQLite 파일 읽기와 쓰기, 되돌리기 |
 | `DesktopTests`, `EditorTests` | 데스크톱 화면 상태, 에디터로 열기 |
 | `EvalTaskTests` | eval 작업과 채점 |
 | `ProjectFileTests` | `.csproj`에 빠진 `.cs` 파일 |
@@ -354,6 +356,7 @@ Windows PowerShell 5.1은 파이프 출력 인코딩(`$OutputEncoding`)이 기�
 | `@OrderService.cs` | 저장소에 그 이름의 파일이 하나뿐이면 그 파일 |
 | `@src/OrderService.cs:40-80`, `@src/OrderService.cs:40` | 그 줄부터 (끝 줄까지) |
 | `@docs/주문.xlsx`, `@docs/주문.xlsx:5-40` | 엑셀 파일의 첫 시트를 표로 (그 행부터 끝 행까지) |
+| `@data/shop.db` | SQLite 파일의 표 구조, 행 수, 첫 행 몇 개 |
 | `@docs/화면.png` | 그림 (그림을 보는 모델일 때) |
 | `@src/Services` | 폴더의 파일 목록 |
 | `@"My Docs/설계 메모.md"` | 공백이 있는 경로 |
@@ -561,6 +564,29 @@ vLLM에서 gpt-oss를 쓸 때 나는 오류는 [문제 해결](#문제-해결)�
 - Gemini 3 이후 모델은 도구 호출마다 서명(thought signature)을 붙여 보내고, 다음 요청에 그대로 돌려받아야 합니다. NexaCoder는 도구 호출에 붙어 온 필드를 그대로 돌려보내고 세션에도 저장합니다.
 - `temperature`는 Gemini 3 이후 모델이 기본값(1.0)을 권하므로 보내지 않습니다(모델 이름이 gemini면 적지 않아도 같음). 생각(thinking)도 출력 토큰을 쓰므로 `maxOutputTokens`를 넉넉히 둡니다.
 - 회사망처럼 프록시를 거쳐야 하면 `proxy`를 `"system"`이나 프록시 주소로 둡니다.
+
+### SQLite 파일
+
+`.db`, `.db3`, `.sqlite`, `.sqlite3` 같은 SQLite 파일을 읽고 고칩니다. 이름이 달라도 내용이 SQLite면 알아봅니다. Windows 10과 Windows Server 2016부터 들어 있는 엔진(`winsqlite3.dll`)을 쓰므로 따로 설치할 것이 없고, 인터넷이 없는 PC에서도 됩니다.
+
+| 도구 | 하는 일 |
+|---|---|
+| `read` | 표, 뷰, 인덱스를 만든 SQL과 행 수, 첫 행 몇 개를 보여 줍니다. `sheet`에 표 이름을 주면 그 표의 행을 `offset`, `limit`으로 나눠 보여 줍니다. |
+| `sqlite_query` | SELECT를 실행합니다. 파일을 읽기 전용으로 열어서 아무것도 바꾸지 못합니다. 계획 모드에서도 쓸 수 있습니다. |
+| `sqlite_execute` | INSERT, UPDATE, DELETE, CREATE TABLE 등을 실행합니다. 없는 경로를 주면 새 파일을 만듭니다. |
+
+"shop.db에서 납기가 지난 주문을 늦음으로 표시해 줘"처럼 말하면 됩니다. SQL 도구 두 개는 요청에 SQLite 파일이 나오거나 모델이 그런 파일을 읽은 뒤에만 모델에게 보냅니다. 다른 요청의 컨텍스트를 쓰지 않게 하려는 것입니다.
+
+고칠 때는 다음 순서로 합니다.
+1. SQL을 메모리에 만든 사본에서 먼저 실행합니다. SQL이 틀렸거나 고유 키, 외래 키에 어긋나면 파일을 건드리지 않고 이유를 모델에게 돌려줍니다.
+2. 승인 창에 SQL과 함께 실제로 바뀌는 행을 표마다 전후로 보여 줍니다.
+3. 승인하면 파일을 복사해 두고 트랜잭션 하나로 실행합니다. 중간에 실패하면 전부 취소됩니다. 승인을 기다리는 사이 다른 프로그램이 파일을 바꿔 결과가 달라져도 취소하고 알려 줍니다.
+
+- `/undo`, `/redo`, `/diff`와 데스크톱의 변경 파일 목록은 다른 파일과 똑같이 동작하고, 바뀐 내용을 행으로 보여 줍니다.
+- 다른 프로그램이 열어 둔 파일(WAL 방식 포함)도 읽고 고칩니다. 그 프로그램이 쓰는 중이면 5초까지 기다립니다.
+- 64MB보다 큰 파일은 미리 실행해 보지 않고 SQL만 보여 줍니다. 200MB보다 큰 파일은 사본을 남기지 않아 `/undo`로 되돌릴 수 없고, 승인 창에 그렇게 적습니다.
+- SQL 하나는 30초까지 실행합니다. 다른 파일을 여는 `ATTACH`와 `VACUUM INTO`는 막습니다.
+- 암호화된 SQLite 파일(SQLCipher 등)은 열지 못합니다.
 
 ## 되돌리기
 `/undo`는 요청 단위로 되돌립니다. 한 요청에서 파일 여러 개를 고쳤다면 모두 요청 전 상태로 돌아가고, 새로 만든 파일은 지워집니다.
@@ -1157,7 +1183,7 @@ NexaCoder 자체를 고칠 때 보는 내용입니다. **.NET Framework 4.8 + C#
 - `src/NexaCoder.Core`: LLM 클라이언트, 에이전트 루프, 권한, 파일 처리, 설정
   - `Build/`: 프로세스 실행, dotnet/MSBuild/vstest 찾기, 빌드 출력과 TRX 결과 해석
   - `Mcp/`: MCP 클라이언트(JSON-RPC, stdio·HTTP 전송), MCP 도구와 서버 관리
-- `src/NexaCoder.Tools`: read/glob/grep/outline/find_symbol/find_references/edit/replace_symbol/write/rename_symbol/build/test/changes/run_command/remember, Roslyn
+- `src/NexaCoder.Tools`: read/glob/grep/outline/find_symbol/find_references/edit/replace_symbol/write/rename_symbol/build/test/changes/run_command/sqlite_query/sqlite_execute/remember, Roslyn
   - `CSharp/`: 구문 분석, `.csproj` 읽기와 참조 어셈블리 찾기, 메모리 컴파일과 참조 찾기
   - `Hosting/`: 설정 읽기와 에이전트·세션 준비 (콘솔과 데스크톱 앱이 함께 씀)
 - `src/NexaCoder.Cli`: 콘솔 UI와 명령 (실행 파일 `nexacoder`)
