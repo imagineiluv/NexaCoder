@@ -64,6 +64,9 @@ namespace NexaCoder.Core.Tools
     {
         public IReadOnlyList<WorkbookPicture>? WorkbookPictures { get; init; }
 
+        /// <summary>What a window looks like: it goes to the model after the results of the round, when the model sees pictures.</summary>
+        public ChatImage? Picture { get; init; }
+
         public static ToolResult Ok(string output) => new(output);
         public static ToolResult Error(string message) => new("ERROR: " + message, true);
     }

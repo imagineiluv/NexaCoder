@@ -53,6 +53,7 @@ namespace NexaCoder.Cli
                     "refs" => await CodeCommands.RefsAsync(options),
                     "flow" => await CodeCommands.FlowAsync(options),
                     "mcp" => await McpCommands.RunAsync(options),
+                    "policy" => Policy(options),
                     "export-trajectories" => ExportCommand.Run(options),
                     "run" => await RunOnceAsync(options),
                     _ => await ChatAsync(options),
@@ -75,6 +76,16 @@ namespace NexaCoder.Cli
         {
             var version = typeof(Program).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "?";
             Console.WriteLine($"nexacoder {version.Split('+')[0]} ({System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription.Trim()})");
+            return 0;
+        }
+
+        static int Policy(CliOptions options)
+        {
+            bool check = options.Prompt.Length > 0;
+            var policy = check ? CompanyPolicy.LoadFile(Path.GetFullPath(options.Prompt)) : CompanyPolicy.Current;
+            if (policy.Exists) Console.WriteLine(policy.Describe());
+            else Console.WriteLine("There is no company policy on this PC: the settings decide.");
+            if (check || !policy.Exists) Console.WriteLine("NexaCoder reads it from (.yaml and .yml too):\n  " + string.Join("\n  ", CompanyPolicy.Places));
             return 0;
         }
 
@@ -574,6 +585,15 @@ namespace NexaCoder.Cli
                           ". Each page asks first; after web content is read, commands ask again."
                         : "Web off: the agent has no web tools.", ConsoleColor.DarkGray);
                     break;
+                case "/computer":
+                    app.Config.Computer.Enabled = argument.Trim().ToLowerInvariant() switch
+                    {
+                        "on" => true,
+                        "off" => false,
+                        _ => !app.Config.Computer.Enabled,
+                    };
+                    ui.WriteLine(ScreenTools.StateText(app.Config), ConsoleColor.DarkGray);
+                    break;
                 case "/output":
                     var llm = app.Config.Llm;
                     if (argument.Trim().Length > 0)
@@ -603,6 +623,7 @@ namespace NexaCoder.Cli
                         $"Instructions: {(app.Instructions.ExistingFiles.Count == 0 ? "none (/init writes AGENTS.md)" : string.Join(", ", app.Instructions.ExistingFiles))}\n" +
                         $"Memory: {app.Memory.Describe(app.Config.Agent.Memory)}\n" +
                         $"Wiki: {app.WikiStatus}\n" +
+                        (CompanyPolicy.Current.Exists ? $"Company policy: {CompanyPolicy.Current.Summary}\n" : "") +
                         (session.Folders.Added.Count == 0 ? "" : $"Also open: {string.Join(", ", session.Folders.Added)}\n") +
                         $"Saved: {app.Store.PathFor(session.Id)}\nLog:   {app.Log.FilePath}",
                         ConsoleColor.DarkGray);
@@ -633,6 +654,7 @@ namespace NexaCoder.Cli
                         "/agent <task>  a subagent looks something up, and only its report comes into this conversation; review: it checks the changes\n" +
                         "/agent [n] ... the subagents of this session; with a number: show one, or ask it more\n" +
                         "/web [on|off]  let the agent fetch web pages and search (web.search); off by default\n" +
+                        "/computer [on|off]  let the agent read the windows of other programs as text; off by default\n" +
                         "/output [n]    the longest reply in tokens, for this run: 8192, 8k, or default (25,000)\n" +
                         "/exit          quit (the session stays saved: nexacoder -c continues it)",
                         ConsoleColor.DarkGray);
@@ -715,7 +737,8 @@ namespace NexaCoder.Cli
             {
                 // The config is shared with sessions that /new and /resume start, so they keep the change.
                 engine.AutoApprove = app.Config.AutoApprove = words[1].Equals("on", StringComparison.OrdinalIgnoreCase);
-                ui.WriteLine(engine.AutoApprove ? "Auto-approve on: ordinary edits/builds/tests can proceed; sensitive resources and commands still require approval or an explicit owner rule." : "Auto-approve off.", ConsoleColor.Yellow);
+                ui.WriteLine(engine.AutoApprove ? "Auto-approve on: ordinary edits/builds/tests can proceed; sensitive resources and commands still require approval or an explicit owner rule."
+                    : CompanyPolicy.Current.AllowsAutoApprove ? "Auto-approve off." : "Auto-approve stays off. " + CompanyPolicy.Current.AutoApproveRefused, ConsoleColor.Yellow);
                 return;
             }
 
@@ -736,7 +759,7 @@ namespace NexaCoder.Cli
             sb.Append("Always: reading .env and key files asks, and so do the folders outside this one where programs keep sign-ins (.ssh, AppData, ...); editing .git is denied, and a command that chains or redirects (&&, |, >) is asked about even when commands are allowed.\n");
             if (engine.CustomRules.Count > 0)
             {
-                sb.Append("Rules from nexacoder.json (applied after the defaults; the last match wins):\n");
+                sb.Append(CompanyPolicy.Current.Rules.Count > 0 ? "Rules from nexacoder.json and the company policy:\n" : "Rules from nexacoder.json (applied after the defaults; the last match wins):\n");
                 foreach (var rule in engine.CustomRules) sb.Append("  ").Append(rule.Action).Append(' ').Append(rule.Path).Append(' ').Append(Name(rule.Effect)).Append('\n');
             }
 

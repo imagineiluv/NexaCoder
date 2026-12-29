@@ -56,6 +56,7 @@ namespace NexaCoder.Desktop.Controls
         public const string Undo = "\uE7A7";
         public const string Warning = "\uE7BA";
         public const string Web = "\uE774";
+        public const string Screen = "\uE7F4";
 
         /// <summary>A tool call in the conversation.</summary>
         public static string ForTool(string name) => ToolRegistry.CanonicalName(name) switch
@@ -70,6 +71,7 @@ namespace NexaCoder.Desktop.Controls
             "test" => Checklist,
             "todo_write" => Commands,
             "web_fetch" or "web_search" => Web,
+            "screen_windows" or "screen_read" or "screen_table" or "screen_look" or "screen_act" => Screen,
             "wiki_read" or "wiki_search" => Library,
             "remember" => Pin,
             "subagent" => Subagent,
@@ -92,6 +94,7 @@ namespace NexaCoder.Desktop.Controls
             "/diff" => Compare,
             "/auto" or "/permissions" => Shield,
             "/web" => Web,
+            "/computer" => Screen,
             "/model" => Model,
             "/output" => Length,
             "/open" => Folder,

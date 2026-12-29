@@ -81,6 +81,7 @@ namespace NexaCoder.Desktop.ViewModels
 
         bool? _autoApproveOverride;
         bool? _webOverride;
+        bool? _computerOverride;
         string? _wikiShownFor;
 
         // The server's last token count no longer matches the conversation (after /compact or an /undo that rewound it):
@@ -785,6 +786,7 @@ namespace NexaCoder.Desktop.ViewModels
             bool sameFolder = _root is not null && string.Equals(_root, root, StringComparison.OrdinalIgnoreCase);
             bool? autoApprove = sameFolder ? _autoApproveOverride : null;
             bool? web = sameFolder ? _webOverride : null;
+            bool? computer = sameFolder ? _computerOverride : null;
             CloseFolder();
             Feed.Clear();
             _root = root;
@@ -808,7 +810,9 @@ namespace NexaCoder.Desktop.ViewModels
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
                 _config = null;
-                Feed.AddNotice($"The settings could not be read: {ex.Message}\nFix the file (/settings opens the one next to the program), then /reload.", NoticeLevel.Error);
+                // The company policy is no file the user would fix: its message says what it allows.
+                Feed.AddNotice(ex.Message.StartsWith("The company policy", StringComparison.Ordinal) ? ex.Message
+                    : $"The settings could not be read: {ex.Message}\nFix the file (/settings opens the one next to the program), then /reload.", NoticeLevel.Error);
                 RefreshAll();
                 return;
             }
@@ -821,6 +825,8 @@ namespace NexaCoder.Desktop.ViewModels
             _autoApproveOverride = autoApprove;
             _webOverride = web;
             if (web is bool webOn) _config.Web.Enabled = webOn;
+            _computerOverride = computer;
+            if (computer is bool computerOn) _config.Computer.Enabled = computerOn;
             if (autoApprove is bool auto) _config.AutoApprove = auto;
             if (_config.AutoApprove)
             {
@@ -1656,6 +1662,9 @@ namespace NexaCoder.Desktop.ViewModels
                 case "/web":
                     SetWeb(argument);
                     break;
+                case "/computer":
+                    SetComputer(argument);
+                    break;
                 case "/auto":
                     SetAutoApprove(argument);
                     break;
@@ -1916,6 +1925,24 @@ namespace NexaCoder.Desktop.ViewModels
                 : "Web off: the agent has no web tools.");
         }
 
+        void SetComputer(string argument)
+        {
+            if (_config is null)
+            {
+                Ready();
+                return;
+            }
+
+            _config.Computer.Enabled = argument.ToLowerInvariant() switch
+            {
+                "on" => true,
+                "off" => false,
+                _ => !_config.Computer.Enabled,
+            };
+            _computerOverride = _config.Computer.Enabled;
+            Feed.AddNotice(ScreenTools.StateText(_config));
+        }
+
         void SetAutoApprove(string argument)
         {
             if (_config is null)
@@ -1932,7 +1959,8 @@ namespace NexaCoder.Desktop.ViewModels
             };
             Feed.AddNotice(AutoApprove
                 ? "Auto-approve on: ordinary edits/builds/tests can proceed; sensitive resources and commands still require approval or an explicit owner rule."
-                : "Auto-approve off: each edit and command asks first, unless defaultPermissions allows it.");
+                : CompanyPolicy.Current.AllowsAutoApprove ? "Auto-approve off: each edit and command asks first, unless defaultPermissions allows it."
+                : "Auto-approve stays off. " + CompanyPolicy.Current.AutoApproveRefused);
         }
 
         public void UndoRedo(bool redo)
@@ -2107,6 +2135,7 @@ namespace NexaCoder.Desktop.ViewModels
                 $"Instructions: {InstructionFiles(app)}\n" +
                 $"Memory: {app.Memory.Describe(app.Config.Agent.Memory)}\n" +
                 $"Wiki: {app.WikiStatus}\n" +
+                (CompanyPolicy.Current.Exists ? $"Company policy: {CompanyPolicy.Current.Summary}\n" : "") +
                 (session.Folders.Added.Count == 0 ? "" : $"Also open: {string.Join(", ", session.Folders.Added)}\n") +
                 $"Settings: {_configSources.Replace("\n", ", ")}\nSaved: {app.Store.PathFor(session.Id)}\nLog:   {app.Log.FilePath}");
         }
