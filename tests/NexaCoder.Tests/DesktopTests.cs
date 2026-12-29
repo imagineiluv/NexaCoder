@@ -456,7 +456,7 @@ namespace NexaCoder.Tests
         }
 
         /// <summary>A server on this machine that answers every chat request with the next of the given texts.</summary>
-        sealed class LocalServer : IDisposable
+        internal sealed class LocalServer : IDisposable
         {
             readonly System.Net.HttpListener _listener;
 

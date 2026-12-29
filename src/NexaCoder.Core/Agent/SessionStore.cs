@@ -380,7 +380,7 @@ namespace NexaCoder.Core.Agent
         static DateTimeOffset? ParseTime(string? text) =>
             DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var time) ? time : null;
 
-        static void ReplaceFile(string temp, string path)
+        internal static void ReplaceFile(string temp, string path)
         {
             if (!File.Exists(path))
             {

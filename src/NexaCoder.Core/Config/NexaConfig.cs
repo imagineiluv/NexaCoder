@@ -72,6 +72,10 @@ namespace NexaCoder.Core.Config
         [JsonIgnore]
         public HashSet<string> RepositoryMcpServers { get; } = new(StringComparer.OrdinalIgnoreCase);
 
+        /// <summary>Where "Always" answers are saved; no setting, so no file of a repository can point it elsewhere.</summary>
+        [JsonIgnore]
+        public string ApprovalsFile { get; set; } = SavedApprovals.DefaultPath;
+
         /// <summary>The MCP servers of the simulators, which are there without being configured.</summary>
         public SimulatorOptions Simulators { get; set; } = new();
 

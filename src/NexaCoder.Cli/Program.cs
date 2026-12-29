@@ -174,6 +174,7 @@ namespace NexaCoder.Cli
                 ui.WriteLine($"Repository: {root}", ConsoleColor.DarkGray);
                 if (sources.Count > 0) ui.WriteLine("Config: " + string.Join(", ", sources), ConsoleColor.DarkGray);
                 if (app.Wiki is not null) ui.WriteLine("Wiki: " + app.WikiStatus, ConsoleColor.DarkGray);
+                if (app.Context.Permissions.Approvals.Count is > 0 and var allowed) ui.WriteLine($"Always allowed here: {allowed} (/permissions shows them)", ConsoleColor.DarkGray);
                 foreach (var notice in app.Notices) ui.WriteLine("Warning: " + notice, ConsoleColor.Yellow);
                 ui.WriteLine("Type /help for commands. Ctrl+C stops the current task. End a line with \\ to continue it.", ConsoleColor.DarkGray);
                 if (!app.Instructions.HasRepositoryFile)
@@ -628,7 +629,7 @@ namespace NexaCoder.Cli
             ui.WriteLine("Edit the file to change it, or /memory clear to delete it. A new session reads it.", ConsoleColor.DarkGray);
         }
 
-        /// <summary>/permissions shows the defaults; "/permissions edit allow" or "/permissions auto on" changes them for this run.</summary>
+        /// <summary>/permissions shows the defaults and what "always" allowed; "/permissions edit allow", "auto on" and "forget 1" change them.</summary>
         static void RunPermissions(AppHost app, ConsoleUi ui, string argument)
         {
             var engine = app.Context.Permissions;
@@ -641,31 +642,9 @@ namespace NexaCoder.Cli
                 return;
             }
 
-            if (words.Length == 2)
-            {
-                var action = PermissionEngine.NormalizeAction(words[0]);
-                var effect = words[1].ToLowerInvariant() switch
-                {
-                    "allow" => PermissionEffect.Allow,
-                    "ask" => PermissionEffect.Ask,
-                    "deny" => PermissionEffect.Deny,
-                    _ => (PermissionEffect?)null,
-                };
-                if (action is null || effect is not PermissionEffect value)
-                {
-                    ui.WriteLine(action is null ? PermissionEngine.UnknownActionMessage(words[0]) : "Use allow, ask or deny.", ConsoleColor.Yellow);
-                    return;
-                }
-
-                engine.SetDefault(action, value);
-                app.Config.DefaultPermissions[action] = value;
-                ui.WriteLine($"{action}: {Name(value)} until you quit. To keep it, put \"defaultPermissions\": {{ \"{action}\": \"{Name(value)}\" }} in nexacoder.json next to nexacoder.exe.", ConsoleColor.Yellow);
-                return;
-            }
-
             if (words.Length > 0)
             {
-                ui.WriteLine("Usage: /permissions, /permissions <action> <allow|ask|deny>, /permissions auto <on|off>", ConsoleColor.Yellow);
+                ui.WriteLine(app.ChangePermissions(argument).Text, ConsoleColor.Yellow);
                 return;
             }
 
@@ -684,6 +663,15 @@ namespace NexaCoder.Cli
                 foreach (var rule in engine.CustomRules) sb.Append("  ").Append(rule.Action).Append(' ').Append(rule.Path).Append(' ').Append(Name(rule.Effect)).Append('\n');
             }
 
+            var approvals = engine.Approvals;
+            if (approvals.Count > 0)
+            {
+                sb.Append("Always allowed in this project, by your answers:\n");
+                for (int i = 0; i < approvals.Count; i++) sb.Append($"  {i + 1}. {approvals[i].Text}   ({approvals[i].Detail})\n");
+                sb.Append("  Ask again: /permissions forget <number>, /permissions forget all.\n");
+            }
+
+            if (engine.Saved?.Problem is { } problem) sb.Append(problem).Append('\n');
             sb.Append("Auto-approve: ").Append(engine.AutoApprove ? "on: ordinary edits/builds/tests" : "off").Append('\n');
             sb.Append("Change for this run: /permissions <action> <allow|ask|deny>, /permissions auto <on|off>.\n");
             sb.Append("Keep a change: \"defaultPermissions\" in nexacoder.json next to nexacoder.exe or in ~/.nexacoder/config.json.");

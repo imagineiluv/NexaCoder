@@ -380,7 +380,7 @@ namespace NexaCoder.Core.Agent.Goals
                     && !_main.RequiresExplicitApproval(request.Action, request.Resource)) return new ApprovalDecision(ApprovalAnswer.Yes);
                 if (Child is { UntrustedInput: true }) _main.UntrustedInput = true;
                 _main.Asker = _name;
-                var answer = await _main.RequestAsync(request, cancellationToken);
+                var answer = await _main.RequestAsync(request with { Passing = true }, cancellationToken);
                 return new ApprovalDecision(answer.Allowed ? ApprovalAnswer.Yes : ApprovalAnswer.No, answer.Reason);
             }
         }

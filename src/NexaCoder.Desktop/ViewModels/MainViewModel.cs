@@ -111,6 +111,7 @@ namespace NexaCoder.Desktop.ViewModels
             ToggleSidebarCommand = new RelayCommand(ToggleSidebar);
             ToggleModeCommand = new RelayCommand(ToggleMode, () => HasFolder && !IsBusy);
             SettingsCommand = new RelayCommand(OpenSettingsFile);
+            PermissionsCommand = new RelayCommand(() => RunPermissions(""));
             ModelCommand = new RelayCommand(() => RunSafely(ShowModelsAsync), () => HasFolder);
             AttachCommand = new RelayCommand(PickAndAttach, () => HasFolder);
             ResetOutputLimitCommand = new RelayCommand(() => SetOutputLimit(""), () => HasOwnOutputLimit);
@@ -765,6 +766,7 @@ namespace NexaCoder.Desktop.ViewModels
             try
             {
                 _config = AppHost.LoadConfig(root, null, baseUrl: null, sources, messages);
+                if (ApprovalsFile is { } approvals) _config.ApprovalsFile = approvals;
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
@@ -1015,6 +1017,7 @@ namespace NexaCoder.Desktop.ViewModels
             _app?.Dispose();
             _app = next;
             next.Agent.TryPictures = TryPicturesAsync;
+            next.Context.Permissions.ApprovalsChanged += () => _post(RefreshApprovals);
             if (clearFeed) Feed.Clear();
             if (next.Resumed is { } saved)
             {
@@ -1673,6 +1676,9 @@ namespace NexaCoder.Desktop.ViewModels
                 case "/auto":
                     SetAutoApprove(argument);
                     break;
+                case "/permissions":
+                    RunPermissions(argument);
+                    break;
                 case "/model":
                     if (argument.Length > 0)
                     {
@@ -2213,6 +2219,7 @@ namespace NexaCoder.Desktop.ViewModels
 
             RefreshChangedFiles();
             RefreshRecentSessions();
+            RefreshApprovals();
             RefreshMcp();
             CommandManager.InvalidateRequerySuggested();
         }

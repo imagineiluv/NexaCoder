@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -184,7 +185,7 @@ namespace NexaCoder.Tools.Hosting
                 Others = session.Folders,
                 Root = root,
                 Config = config,
-                Permissions = new PermissionEngine(config.Permissions, prompt, config.AutoApprove, config.DefaultPermissions),
+                Permissions = new PermissionEngine(config.Permissions, prompt, config.AutoApprove, config.DefaultPermissions) { Saved = new SavedApprovals(root, config.ApprovalsFile) },
                 Tracker = new FileTracker(),
                 Backups = backups,
                 Walker = walker,
@@ -257,6 +258,7 @@ namespace NexaCoder.Tools.Hosting
             }
 
             var host = new AppHost(root, config, llm, context, agent, log, store, resumed, mcp, instructions, memory, web) { Wiki = wiki, SubagentLlm = subagentLlm, EscalationLlm = escalationLlm, VisionLlm = visionLlm };
+            if (context.Permissions.Saved is { } saved && saved.All.Count == 0 && saved.Problem is { } unread) host.Notices.Add(unread + ". What you allowed always is asked about again.");
             host.Notices.AddRange(wikiNotices);
             host.Notices.AddRange(subagentNotices);
             return host;
@@ -307,6 +309,47 @@ namespace NexaCoder.Tools.Hosting
             }
 
             return store.Latest() ?? throw new ArgumentException($"There is no saved session to continue in {root}.");
+        }
+
+        /// <summary>
+        /// "/permissions forget 1" (or "forget all") asks again about what an "Always" allowed; "/permissions edit allow" changes a
+        /// default until the program ends. Returns what to tell the user, and whether it worked.
+        /// </summary>
+        public (string Text, bool Ok) ChangePermissions(string argument)
+        {
+            const string usage = "Usage: /permissions, /permissions forget <number|all>, /permissions <action> <allow|ask|deny>, /permissions auto <on|off>";
+            var engine = Context.Permissions;
+            var words = argument.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            if (words.Length != 2) return (usage, false);
+            if (words[0].Equals("forget", StringComparison.OrdinalIgnoreCase))
+            {
+                var approvals = engine.Approvals;
+                if (approvals.Count == 0) return ("Nothing is always allowed in this project.", false);
+                bool all = words[1].Equals("all", StringComparison.OrdinalIgnoreCase);
+                if (!all && (!int.TryParse(words[1], out var number) || number < 1 || number > approvals.Count))
+                {
+                    return ($"Which one? /permissions numbers them 1 to {approvals.Count}; /permissions forget all takes every one.", false);
+                }
+
+                IReadOnlyList<Approval> gone = all ? approvals : new[] { approvals[int.Parse(words[1], CultureInfo.InvariantCulture) - 1] };
+                if (!engine.Forget(gone)) return (engine.Saved?.Problem ?? "The file could not be changed.", false);
+                return (all ? $"All {gone.Count} are asked about again." : $"Asked about again: {gone[0].Text}", true);
+            }
+
+            var action = PermissionEngine.NormalizeAction(words[0]);
+            var effect = words[1].ToLowerInvariant() switch
+            {
+                "allow" => PermissionEffect.Allow,
+                "ask" => PermissionEffect.Ask,
+                "deny" => PermissionEffect.Deny,
+                _ => (PermissionEffect?)null,
+            };
+            if (action is null) return (PermissionEngine.UnknownActionMessage(words[0]), false);
+            if (effect is not PermissionEffect value) return ("Use allow, ask or deny.", false);
+            engine.SetDefault(action, value);
+            Config.DefaultPermissions[action] = value;
+            var name = value.ToString().ToLowerInvariant();
+            return ($"{action}: {name} until you quit. To keep it, put \"defaultPermissions\": {{ \"{action}\": \"{name}\" }} in nexacoder.json next to nexacoder.exe.", true);
         }
 
         /// <summary>

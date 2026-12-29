@@ -466,15 +466,14 @@ namespace NexaCoder.Desktop.ViewModels
             Request = request;
             // An edit's resource is the file, as the view shows it; its line numbers are those after the edit.
             Diff = UnifiedDiff.Parse(request.Preview, request.Action == EditAction ? request.Resource : null);
-            AlwaysLabel = request.Action switch
-            {
-                PermissionEngine.CommandAction => "Always this command",
-                PermissionEngine.McpAction => "Always this tool",
-                PermissionEngine.McpStartAction => "Always (remember)",
-                _ => $"Always {request.Action} this session",
-            };
+            CanAlways = request.Remember != RememberApproval.Never;
+            AlwaysLabel = request.Action == PermissionEngine.McpStartAction ? "Always (remember)"
+                : "Always " + Approval.Subject(request) + (request.Remember == RememberApproval.Session ? " (this session)" : "");
+            AlwaysHint = request.Action == PermissionEngine.McpStartAction || request.Remember == RememberApproval.Project
+                ? "Saved for this project: it is not asked again, also after a restart." + (request.Action == PermissionEngine.McpStartAction ? "" : " /permissions shows what is saved and deletes it.")
+                : "Not asked again until this session ends.";
             AllowCommand = new RelayCommand(() => Answer(ApprovalAnswer.Yes), () => IsPending);
-            AlwaysCommand = new RelayCommand(() => Answer(ApprovalAnswer.Always), () => IsPending);
+            AlwaysCommand = new RelayCommand(() => Answer(ApprovalAnswer.Always), () => IsPending && CanAlways);
             RejectCommand = new RelayCommand(() => Answer(ApprovalAnswer.No), () => IsPending);
         }
 
@@ -483,6 +482,10 @@ namespace NexaCoder.Desktop.ViewModels
         public IReadOnlyList<DiffLine> Diff { get; }
         public bool HasDiff => Diff.Count > 0;
         public string AlwaysLabel { get; }
+        public string AlwaysHint { get; }
+
+        /// <summary>False for what is asked about each time, such as a file with a key.</summary>
+        public bool CanAlways { get; }
 
         /// <summary>A rejected edit or command can come with a reason for the model; starting an MCP server cannot.</summary>
         public bool CanExplain => Request.Action != PermissionEngine.McpStartAction;
@@ -524,7 +527,7 @@ namespace NexaCoder.Desktop.ViewModels
 
         public void Answer(ApprovalAnswer answer)
         {
-            if (!IsPending) return;
+            if (!IsPending || (answer == ApprovalAnswer.Always && !CanAlways)) return;
             var feedback = answer == ApprovalAnswer.No && CanExplain && _feedback.Trim().Length > 0 ? _feedback.Trim() : null;
             State = answer switch
             {

@@ -51,6 +51,7 @@ namespace NexaCoder.Desktop.Commands
             new SlashCommand("/changes", "Show the diffs of the files changed in this session"),
             new SlashCommand("/diff", "Show the diff of one changed file", argument: "<file>"),
             new SlashCommand("/auto", "Auto-approve edits and commands: on or off", argument: "[on|off]"),
+            new SlashCommand("/permissions", "What runs without asking, and what your \"Always\" answers allow here; forget deletes one", argument: "[forget <number|all>]"),
             new SlashCommand("/web", "Let the agent fetch web pages (and search, when web.search is set): on or off", argument: "[on|off]"),
             new SlashCommand("/model", "Choose the model, from those the server serves", argument: "[name]"),
             new SlashCommand("/output", "The longest reply in tokens (thinking included), kept for this model; default: as the settings say, else 25,000", argument: "[tokens|default]"),
@@ -74,7 +75,6 @@ namespace NexaCoder.Desktop.Commands
             ["/resume"] = "/sessions",
             ["/quit"] = "/exit",
             ["/q"] = "/exit",
-            ["/permissions"] = "/auto",
         };
 
         /// <summary>The commands that start with what was typed, while only the name is typed ("/ne"); none once there is a space.</summary>
