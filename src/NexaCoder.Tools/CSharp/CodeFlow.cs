@@ -76,6 +76,9 @@ namespace NexaCoder.Tools.CSharp
         /// <summary>Asks the model a short question outside of the conversation: rules, question. Null: it is not asked, so long code is not read in parts.</summary>
         public Func<string, string, CancellationToken, Task<string?>>? Ask { get; set; }
 
+        /// <summary>The tokens a small window has for the code of a question, or 0; more than its usual share then goes with the question (CodingAgent.RoomForAnswer).</summary>
+        public Func<int>? RoomForAnswer { get; set; }
+
         /// <summary>The note for the model, or null when the request is not one to explain code.</summary>
         /// <param name="notice">Tells the user what takes time.</param>
         public async Task<FollowedCode?> FollowAsync(string request, Action<string> notice, CancellationToken cancellationToken)
@@ -238,7 +241,7 @@ namespace NexaCoder.Tools.CSharp
 
         (string List, string Code, List<string> Settings, List<string> Parts)? Write(Work work, CancellationToken cancellationToken)
         {
-            int window = _context.Config.Llm.ContextWindow, budget = Budget(window);
+            int window = _context.Config.Llm.ContextWindow, budget = Math.Max(Budget(window), Math.Min(2 * Budget(window), RoomForAnswer?.Invoke() * 36 / 100 ?? 0));
             var tree = new FlowTree(work.Graph, work.Starts, _context.Display, InXaml, work.Overview is null ? budget / 2 : budget * 3 / 4, cancellationToken, startUp: work.Overview is not null, words: work.Words);
             if (tree.Count == 0) return work.Overview is null ? null : ("", "", new List<string>(), new List<string>());
             var list = tree.Render();
@@ -325,6 +328,10 @@ namespace NexaCoder.Tools.CSharp
             notice($"The code for this question does not fit into the context at once; reading {parts.Count} more part{(parts.Count == 1 ? "" : "s")} of it first (agent.codeFlowParts).");
             int window = _context.Config.Llm.ContextWindow, maxTokens = Math.Max(200, Math.Min(800, window / 40));
             var outline = Cut(list, window / 8);
+
+            // No more than is kept of it: a slow model wrote for a minute, and half of that was cut off.
+            int most = Math.Min(12, maxTokens / 40);
+            var length = $"At most {most} lines" + (most < 12 ? $", in all no more than {maxTokens * 6 / 10} words. Think only briefly." : ".");
             var clock = System.Diagnostics.Stopwatch.StartNew();
             var notes = new StringBuilder();
             for (int i = 0, end = parts.Count; i < end; i++)
@@ -339,7 +346,7 @@ namespace NexaCoder.Tools.CSharp
                     answer = await Ask(NoteRules,
                         $"The question to be answered later: {request}\n\nHow the code is connected:\n{outline}\n\nPart {i + 1} of {parts.Count} of the code:\n{parts[i]}\n" +
                         "Write for each method in this part one to three short lines: \"Type.Method (File.cs:line): \" and then what it does as far as the question needs it - the conditions, the order of the steps, " +
-                        "the values and names as they are in the code, what it changes, sends or calls next. Leave out what has nothing to do with the question. At most 12 lines.", limit.Token).ConfigureAwait(false);
+                        "the values and names as they are in the code, what it changes, sends or calls next. Leave out what has nothing to do with the question. " + length, limit.Token).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
                 {

@@ -21,6 +21,7 @@ namespace NexaCoder.Tools.CSharp
     {
         const int MaxShown = 4;
         const int MaxMethods = 3; // of a class
+        const int UsualCalls = 20;
         static readonly Regex Name = new(@"(?<![A-Za-z0-9_.@/\\])(?<n>[A-Z][A-Za-z0-9_]*)(?:\.(?<m>[A-Z][A-Za-z0-9_]*))?(?![A-Za-z0-9_])", RegexOptions.CultureInvariant);
 
         readonly ToolContext _context;
@@ -81,7 +82,16 @@ namespace NexaCoder.Tools.CSharp
                 var named = places.SelectMany(p => _index.Entries(p.File).Where(e => e.Kind == "method" && members.Contains(e.Name) && e.Line >= p.Entry.Line && e.EndLine <= p.Entry.EndLine && e.EndLine - e.Line > 2).Select(e => (p.File, Entry: e))).ToList();
                 if (places.Any(p => _flow.WasShown(p.File)) && (named.Count == 0 || named.Any(m => _flow.WasShown(m.File, m.Entry.Line)))) continue;
                 if (!places.Any(p => _index.Entries(p.File).Any(e => e.Kind == "method" && e.Line >= p.Entry.Line && e.EndLine <= p.Entry.EndLine))) continue;
-                if (times > 1 || members.Count > 0) unread.Add((group.Key, places[0].File, places[0].Entry.Line, times, named));
+                if ((times > 1 || members.Count > 0) && !IsKnownByName(group.Key, members)) unread.Add((group.Key, places[0].File, places[0].Entry.Line, times, named));
+            }
+
+            // "Log.Write" says all there is to know: a method that is called all over the program is a helper, and its code answers no question.
+            bool IsKnownByName(string type, List<string> members)
+            {
+                if (members.Count == 0) return false;
+                var left = members.ToDictionary(m => m, _ => UsualCalls, StringComparer.Ordinal);
+                foreach (var call in sources.SelectMany(f => _index.Calls(f).Calls).Where(c => left.ContainsKey(c.Name) && (c.Type == type || (c.Type?[0] == CodeCalls.Elsewhere && c.Type.EndsWith("." + type, StringComparison.Ordinal))))) left[call.Name]--;
+                return left.Values.All(n => n <= 0);
             }
 
             if (unread.Count == 0) return null;

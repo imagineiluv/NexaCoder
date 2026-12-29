@@ -555,7 +555,7 @@ namespace NexaCoder.Core.Agent
             bool thinkLess = false;
             string? lastThoughts = null;
             bool rawLogged = false;
-            bool roomForAnswer = false;
+            bool roomForAnswer = false, answersFromNote = false;
             bool requireTool = false;
             string? forceTool = null;
             bool adaptive = string.Equals((Config.Agent.Thinking ?? "").Trim(), "adaptive", StringComparison.OrdinalIgnoreCase);
@@ -594,7 +594,7 @@ namespace NexaCoder.Core.Agent
                 {
                     if (_lostReads >= MaxLostReads || TimeIsUp())
                     {
-                        mustAnswer = noRoomSaid = true;
+                        mustAnswer = noRoomSaid = roomForAnswer = true;
                         Stats.Count(AgentStats.AnswerReadEnough);
                         observer.OnNotice("The context window (llm.contextWindow) is too small to read on: what was read falls out again. Asking the model to answer with what it found.");
                         Append(ChatMessage.User("[note] " + ReadEnough + HowLong(Config.Llm.MaxOutputTokens), MessageKind.Note));
@@ -606,7 +606,9 @@ namespace NexaCoder.Core.Agent
                     }
                 }
 
-                bool fromNote = mustAnswer || (mayAnswerFromNote && !toolAttempted && !HasRoomToRead());
+                // Once begun it goes on so: with the tools back for the rest of a reply that was cut off, it would begin again.
+                bool fromNote = mustAnswer || (mayAnswerFromNote && !toolAttempted && (answersFromNote || !HasRoomToRead()));
+                if (fromNote && !mustAnswer && !answersFromNote) answersFromNote = roomForAnswer = true;
                 if (fromNote && !noRoomSaid)
                 {
                     noRoomSaid = true;
@@ -619,7 +621,7 @@ namespace NexaCoder.Core.Agent
                 if (changeNow) tools = tools.Where(t => !StepBudget.Searches(t.Name)).ToList();
                 bool onlyChange = again.ChangeNow && tools.Any(t => EditVote.EditTools.Contains(t.Name));
                 if (onlyChange) tools = tools.Where(t => EditVote.EditTools.Contains(t.Name)).ToList();
-                var system = _prompt.Build(Session.Mode, tools);
+                var system = fromNote && ContextPruner.IsTight(RoomForHistory()) ? _prompt.BuildForAnswer() : _prompt.Build(Session.Mode, tools);
                 if (_childSteps is null) _log?.WritePrompt(system, tools, Config.Llm);
                 int fixedTokens = TokenEstimator.Estimate(system) + (Config.Llm.IsTextToolMode ? 0 : TokenEstimator.Estimate(tools));
                 foreach (var m in Session.History) m.ReasoningStays = Config.Llm.SendsAllReasoning;
@@ -957,8 +959,11 @@ namespace NexaCoder.Core.Agent
                         observer.OnNotice(noRoomToGoOn ? CutWithoutRoom() : "The reply hit the output limit (llm.maxOutputTokens) and may be incomplete.");
                     }
 
-                    Append(reply);
                     var text = answer.Append(final).ToString();
+
+                    // The answer that was sent back is whole, and the new one breaks off before it has said as much.
+                    if (cutOff && sentBack is not null && filesThen == _context.Backups.Version && text.Length < sentBack.Length) return Failed(text, step);
+                    Append(reply);
 
                     string? failure;
                     AnswerProblem? problem = null;
@@ -1623,6 +1628,16 @@ namespace NexaCoder.Core.Agent
             // The size of the prompt is an estimate until the server has counted one of this session.
             double scale = ContextPruner.Scale(Session) * (Session.LastUsage is null ? 1.3 : 1.05);
             return (TokenEstimator.Estimate(Session.History) + TokenEstimator.Estimate(reply) + Note) * scale <= ContextPruner.Budget(Config, fixedTokens);
+        }
+
+        /// <summary>
+        /// In a small window: the tokens left for the code of a question that is answered from it, without tools and with the short
+        /// prompt. 0 in a larger window, where the model can read by itself.
+        /// </summary>
+        public int RoomForAnswer()
+        {
+            if (!ContextPruner.IsTight(RoomForHistory())) return 0;
+            return Math.Max(0, ContextPruner.Budget(Config, TokenEstimator.Estimate(_prompt.BuildForAnswer())) - (int)(TokenEstimator.Estimate(Session.History) * ContextPruner.Scale(Session)));
         }
 
         /// <summary>Whether one more file would fit beside what is there, about 150 lines of code.</summary>

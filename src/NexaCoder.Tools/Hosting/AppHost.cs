@@ -245,7 +245,7 @@ namespace NexaCoder.Tools.Hosting
             if (config.Agent.CheckMissing) checks.Add(new MissingClaims(context, index).CheckAsync);
             if (config.Agent.CodeFlow)
             {
-                var flow = new CodeFlow(context, index) { Ask = agent.AskAsideAsync };
+                var flow = new CodeFlow(context, index) { Ask = agent.AskAsideAsync, RoomForAnswer = agent.RoomForAnswer };
                 agent.Follow = flow.FollowAsync;
                 checks.Add(new UnreadCode(context, index, flow).CheckAsync);
                 agent.LookAtAnswer = new AnswerNames(context, index).LookAsync;

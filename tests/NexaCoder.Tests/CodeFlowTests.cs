@@ -321,6 +321,35 @@ class Panel
             Assert.Empty(asked);
         }
 
+        [Theory]
+        [InlineData(8192, "At most 5 lines, in all no more than 122 words.")]
+        [InlineData(40000, "At most 12 lines.")]
+        public async Task The_notes_of_a_part_are_as_long_as_what_is_kept_of_them(int window, string length)
+        {
+            using var repo = Repo(("Big.cs", LongMethod()), ("Bigger.cs", string.Concat(Enumerable.Repeat(LongMethod(), 12).Select((c, i) => c.Replace("class Big", "class Bigger" + i)))));
+            var asked = new System.Collections.Generic.List<string>();
+            var config = new NexaConfig();
+            config.Llm.ContextWindow = window;
+            var flow = new CodeFlow(repo.Context(config: config), new SymbolIndex()) { Ask = (_, question, _) => { asked.Add(question); return Task.FromResult<string?>("note"); } };
+            await flow.FollowAsync("Bigger1.Run, Bigger2.Run, Bigger3.Run, Bigger4.Run, Bigger5.Run, Bigger6.Run, Bigger7.Run 분석해 줘", _ => { }, CancellationToken.None);
+            Assert.NotEmpty(asked);
+            Assert.All(asked, q => Assert.Contains(length, q));
+        }
+
+        [Fact]
+        public async Task With_room_in_a_small_window_more_code_goes_with_a_question()
+        {
+            using var repo = Repo(("Line.cs", "class Line\n{\n" + string.Concat(Enumerable.Range(0, 12).Select(m => $"    public void Step{m}()\n    {{\n" + string.Concat(Enumerable.Range(0, 14).Select(n => $"        Log.Write(\"step {m} has reached part {n}\");\n")) + $"        {(m == 0 ? string.Concat(Enumerable.Range(1, 11).Select(s => $"Step{s}(); ")) : "")}\n    }}\n\n")) + "}\n"));
+            var config = new NexaConfig();
+            config.Llm.ContextWindow = 8192;
+            int Shown(string note) => System.Text.RegularExpressions.Regex.Matches(note, @"public void Step\d+\(\)").Count;
+            async Task<string> Note(int room) => (await new CodeFlow(repo.Context(config: config), new SymbolIndex()) { RoomForAnswer = () => room }.FollowAsync("Line.Step0 분석해 줘", _ => { }, CancellationToken.None))!.Note;
+            int usual = Shown(await Note(0)), more = Shown(await Note(6800));
+            Assert.InRange(usual, 1, 11);
+            Assert.True(more > usual, $"{usual} methods, {more} with room");
+            Assert.InRange(TokenEstimator.Estimate(await Note(100_000)), 0, 2 * CodeFlow.Budget(8192) + 600); // no more than twice as much
+        }
+
         [Fact]
         public async Task A_slow_model_does_not_read_all_parts_first()
         {
@@ -521,6 +550,23 @@ class Panel
             Assert.Contains("Oven.cs (lines 206-210)\n", problem.Note);
             Assert.InRange(NexaCoder.Core.Agent.TokenEstimator.Estimate(problem.Note), 600, 1300);
             Assert.StartsWith("The answer tells about classes that were not read; giving their code to the model", problem.Notice);
+        }
+
+        /// <summary>An answer that named Log.Write went back to the model for the code of the log.</summary>
+        [Theory]
+        [InlineData(25, false)]
+        [InlineData(3, true)]
+        public async Task A_helper_that_is_called_everywhere_need_not_be_read(int calls, bool asked)
+        {
+            using var repo = Repo(("Log.cs", "public static class Log\n{\n    public static void Write(string text)\n    {\n        var line = text.Trim();\n        System.Console.WriteLine(line);\n    }\n}\n"),
+                ("Oven.cs", "public class Oven\n{\n    public void Heat()\n    {\n        Log.Write(\"on\");\n    }\n}\n"));
+            for (int i = 1; i < calls; i++) repo.Write($"Part{i}.cs", $"public class Part{i}\n{{\n    public void Run()\n    {{\n        Log.Write(\"{i}\");\n    }}\n}}\n");
+            var context = repo.Context();
+            var index = new SymbolIndex();
+            var flow = new CodeFlow(context, index);
+            var problem = await new UnreadCode(context, index, flow).CheckAsync("Oven.Heat 분석해 줘", "Oven.Heat는 Log.Write로 기록합니다.", Array.Empty<string>(), CancellationToken.None);
+            Assert.Contains("- Oven: ", problem!.Notice);
+            Assert.Equal(asked, problem.Notice.Contains("- Log: "));
         }
 
         [Fact]

@@ -424,6 +424,7 @@ namespace Bakery
             foreach (var sent in llm.Requests)
             {
                 Assert.Equal(fromNote, sent.Tools.Count == 0);
+                Assert.Equal(fromNote, sent.Messages[0].Content!.StartsWith("You are NexaCoder. You answer a question", StringComparison.Ordinal)); // the rules for tools take no room then
                 Assert.Contains(sent.Messages, m => m.Content?.Contains("oven.Heat(step259)") == true);
                 Assert.Equal(fromNote ? 1 : 0, sent.Messages.Count(m => m.Content?.Contains("has no room to read files") == true));
             }
@@ -611,6 +612,27 @@ namespace Bakery
             Assert.DoesNotContain(agent.Session.History, m => m.Content?.Contains("No answer") == true);
         }
 
+        /// <summary>The check brought "The order is as" and the end of the output; that took the place of the whole answer.</summary>
+        [Theory]
+        [InlineData("Oven. ", "Oven.Heat heats, then the fan runs, and at the end the door opens.")]
+        [InlineData("Oven.Heat heats, then the fan runs. ", "Oven.Heat heats, then the fan runs. Oven.Heat heats, then the fan runs.")]
+        public async Task An_answer_that_was_sent_back_stands_when_the_new_one_breaks_off_before_it(string then, string kept)
+        {
+            using var repo = new TempRepo();
+            repo.Write("Oven.cs", "class Oven { public void Heat() { } }\n");
+            var context = repo.Context();
+            var llm = new ScriptedLlm().ThenAnswer("Oven.Heat heats, then the fan runs, and at the end the door opens.");
+            for (int i = 0; i < 4; i++) llm.Then(new ChatResponse { Content = then, FinishReason = "length" });
+            var agent = new CodingAgent(llm, StandardTools.Create(), context, new SystemPromptBuilder(repo.Root, context.Config, ""))
+            {
+                CheckAnswer = (r, answer, changed, ct) => Task.FromResult<AnswerProblem?>(new AnswerProblem("The fan was not read.", "not read")),
+            };
+            var result = await agent.RunAsync("What does Heat do?", new Notices(), CancellationToken.None);
+            Assert.Equal(AgentStopReason.Completed, result.Reason);
+            Assert.StartsWith(kept, result.FinalText);
+            Assert.Equal(Roles.Assistant, agent.Session.History.Last().Role);
+        }
+
         [Theory]
         [InlineData(false)] // the numbers say that the rest has no room
         [InlineData(true)] // the server says it
@@ -625,7 +647,7 @@ namespace Bakery
             var llm = new ScriptedLlm().Then(new ChatResponse { Content = first, FinishReason = "length" });
             if (serverSays) llm.ThenFail(new LlmException("This model's maximum context length is 8192 tokens. However, your messages resulted in 9000 tokens.", 400));
             var code = new System.Text.StringBuilder();
-            for (int i = 0; TokenEstimator.Estimate(code.ToString()) < (serverSays ? 3600 : 4400); i++) code.Append($"{i}| oven.Heat(step{i});\n"); // no room for a file more, but for a short reply
+            for (int i = 0; TokenEstimator.Estimate(code.ToString()) < (serverSays ? 3600 : 5400); i++) code.Append($"{i}| oven.Heat(step{i});\n"); // no room for a file more, but for a short reply
             var note = code.ToString();
             var notices = new Notices();
             var agent = new CodingAgent(llm, StandardTools.Create(), repo.Context(autoApprove: true, config: config), new SystemPromptBuilder(repo.Root, config, ""))

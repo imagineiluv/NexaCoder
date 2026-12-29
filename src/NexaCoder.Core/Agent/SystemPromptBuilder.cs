@@ -121,6 +121,14 @@ Do not paste whole files, and do not describe how you searched.
 # Your part
 ";
 
+        // For the answer to a question that gets no tools: what is said about tools and changes takes the room of code then.
+        const string AnswerCore = @"You are NexaCoder. You answer a question about the code of the user's repository from the code, the facts and the notes in this conversation. There are no tools for this answer.
+
+# Rules
+- Begin with what was asked. Name types and methods as they are written in the code, with file and line.
+- Only what is shown there is certain. Say what it does not show instead of guessing.
+- Reply in the language of the user.";
+
         const string PlanSection = @"
 # Mode: PLAN
 You can read, search, build and run tests; tools that modify files or run commands are disabled.
@@ -215,6 +223,14 @@ When the request is a question or asks to explain or analyze something, it needs
             }
 
             return _cache[key] = sb.ToString();
+        }
+
+        /// <summary>The prompt for a question that is answered without tools in a small window: a fifth of <see cref="Build"/>, so more code fits beside it.</summary>
+        public string BuildForAnswer()
+        {
+            if (_subagentRules is not null) return Build(AgentMode.Plan, Array.Empty<ToolDefinition>());
+            var instructions = (_instructions?.WithMemory(_selectedMemory) ?? "").Trim();
+            return instructions.Length == 0 ? AnswerCore : AnswerCore + "\n\n" + instructions;
         }
 
         /// <summary>The build.checks, so the model knows what runs on the files it writes and can run it itself.</summary>
