@@ -552,6 +552,39 @@ class Panel
             Assert.StartsWith("The answer tells about classes that were not read; giving their code to the model", problem.Notice);
         }
 
+        [Theory]
+        [InlineData("LOT_READY가 바뀌면 호스트(MES)로 보고가 나갈 때까지 설명해 줘", "Host,MES")]
+        [InlineData("OrderService에서 Mailer까지 어떻게 가는지 설명해 줘", "Mailer")]
+        [InlineData("Explain what happens until the report goes to the host (MES)", "host,MES")]
+        [InlineData("Explain the calls of Press until the lot reaches Mailer", "Mailer")]
+        [InlineData("호스트로 가는 길을 분석해 줘", "Host")]
+        [InlineData("OrderService의 TC 로그를 분석해 줘", "")]
+        [InlineData("호스트가 START를 보내면 어떻게 되는지 설명해 줘", "")]
+        public void Knows_where_a_question_ends(string request, string ends) => Assert.Equal(ends, string.Join(",", WayTo.Ends(request)));
+
+        /// <summary>The answer stopped before the class that reports, which the list of calls did not reach.</summary>
+        [Fact]
+        public async Task Tells_the_way_to_where_the_question_ends()
+        {
+            var many = string.Concat(Enumerable.Range(0, 12).Select(i => $"        Part{i}(lot);\n"));
+            var parts = string.Concat(Enumerable.Range(0, 12).Select(i => $"    void Part{i}(string lot)\n    {{\n        Log.Write(lot);\n        Deep{i}(lot);\n    }}\n    void Deep{i}(string lot) {{ Log.Write(lot); }}\n"));
+            using var repo = Repo(("Press.cs", "public class Press\n{\n    readonly MesReport _report = new MesReport();\n    public void On_LOT_READY(string lot)\n    {\n        Log.Write(lot);\n" + many + "        Carry(lot);\n    }\n" + parts +
+                    "    void Carry(string lot)\n    {\n        if (lot.Length > 3) _report.LotArrived(lot);\n        else _report.LotRefused(lot);\n        Leave(lot);\n    }\n    void Leave(string lot) { _report.LotGone(lot); }\n}\n"),
+                ("MesReport.cs", "public class MesReport\n{\n    public void LotArrived(string lot)\n    {\n        Log.Write(lot);\n        Queue(lot);\n    }\n    public void LotRefused(string lot) { }\n    public void LotGone(string lot) { }\n    void Queue(string lot) { SendEvent(lot); }\n    void SendEvent(string lot) { }\n}\n"),
+                ("Log.cs", "public static class Log\n{\n    public static void Write(string text) { SendToFile(text); }\n    static void SendToFile(string text) { }\n}\n"));
+            var config = new NexaConfig();
+            config.Llm.ContextWindow = 8192;
+            async Task<string> Note(string request) => (await new CodeFlow(repo.Context(config: config), new SymbolIndex()).FollowAsync(request, _ => { }, CancellationToken.None))!.Note;
+
+            var note = await Note("Press.On_LOT_READY에서 호스트(MES)로 보고가 나갈 때까지 설명해 줘");
+            Assert.Contains("- the shortest way to where the question ends: Press.On_LOT_READY (Press.cs:4) -> Press.Carry (Press.cs:93) -> MesReport.LotArrived (MesReport.cs:3) -> MesReport.Queue (MesReport.cs:10) -> MesReport.SendEvent (MesReport.cs:11)\n" +
+                "- the shortest way to where the question ends: Press.On_LOT_READY -> Press.Carry -> Press.Leave (Press.cs:99) -> MesReport.LotGone (MesReport.cs:9)\n" +
+                "- the shortest way to where the question ends: Press.On_LOT_READY -> Press.Carry -> MesReport.LotRefused (MesReport.cs:8)\n", note);
+            Assert.Contains("    4|     public void On_LOT_READY(string lot)", note); // its code still fits
+            Assert.DoesNotContain("the question ends", await Note("Press.On_LOT_READY를 설명해 줘"));
+            Assert.DoesNotContain("the question ends", await Note("Press.On_LOT_READY에서 ERP로 보고가 나갈 때까지 설명해 줘")); // there is none
+        }
+
         /// <summary>An answer that named Log.Write went back to the model for the code of the log.</summary>
         [Theory]
         [InlineData(25, false)]

@@ -102,14 +102,17 @@ namespace NexaCoder.Tools.CSharp
             // step of a slow one takes minutes.
             var code = _flow.CodeOf(told.SelectMany(u => u.Named.Take(MaxMethods)).ToList(), Math.Max(500, Math.Min(4000, _context.Config.Llm.ContextWindow / 8)));
             bool whole = code.Length > 0 && told.All(u => u.Named.Any(n => _flow.WasShown(n.File, n.Entry.Line)));
+            var found = "NexaCoder checked your answer. It tells about these classes, but you have not read their code, only their names:\n" + shown;
             return new AnswerProblem(
-                "NexaCoder checked your answer. It tells about these classes, but you have not read their code, only their names:\n" + shown +
+                found +
                 (code.Length == 0 ? "\nRead them now, as far as the question needs them. Then give" : "\n\nThe code of the methods you name:\n" + code +
                     (whole ? "\n\nRead more only where the question cannot be answered without it. Give" : "\n\nRead the others now, as far as the question needs them. Then give")) +
                 " the whole answer again, corrected and completed from the code. Do not write about this check.",
                 $"The answer tells about classes that were not read; {(code.Length == 0 ? "asking the model to read them first" : "giving their code to the model and asking again")} (agent.codeFlow):\n" + shown)
             {
                 Statistic = AgentStats.AnswerUnread,
+                NoteForMore = code.Length == 0 ? null : found + "\n\nThe code of the methods you name:\n" + code +
+                    "\n\nThe user has your answer. Do not write it again: write only what this code corrects in it or adds to it for the question, in at most 8 lines, in the language of the answer. When there is nothing, say so in one sentence. Do not write about this check.",
             };
         }
     }

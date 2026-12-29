@@ -570,6 +570,7 @@ namespace NexaCoder.Core.Agent
 
             // The answer that a check sent back, for when the model does not get to another one.
             string? sentBack = null;
+            bool adds = false; // to that answer, which stands
             int filesThen = 0;
 
             // With a slow model and a small window each round takes minutes: from here on the shortest way to an answer.
@@ -582,7 +583,7 @@ namespace NexaCoder.Core.Agent
                 var history = Session.History;
                 while (history.Count > 0 && history[history.Count - 1] is { Role: Roles.User, Kind: MessageKind.Note }) history.RemoveAt(history.Count - 1);
                 if (history.Count > 0 && history[history.Count - 1].Role != Roles.Assistant) Append(ChatMessage.Assistant("I could not check it further: the answer above stands."));
-                return new AgentRunResult(sentBack, at, AgentStopReason.Completed);
+                return new AgentRunResult(adds && answer.Length > 0 ? sentBack + "\n\n" + answer : sentBack, at, AgentStopReason.Completed);
             }
 
             for (int step = 1 + (pipeline?.Steps ?? 0); step <= maxSteps; step++)
@@ -962,8 +963,10 @@ namespace NexaCoder.Core.Agent
                     var text = answer.Append(final).ToString();
 
                     // The answer that was sent back is whole, and the new one breaks off before it has said as much.
-                    if (cutOff && sentBack is not null && filesThen == _context.Backups.Version && text.Length < sentBack.Length) return Failed(text, step);
+                    bool stands = sentBack is not null && filesThen == _context.Backups.Version;
+                    if (cutOff && stands && !adds && text.Length < sentBack!.Length) return Failed(text, step);
                     Append(reply);
+                    if (stands && adds) text = NothingToAdd.IsMatch(text) ? sentBack! : sentBack + "\n\n" + text;
 
                     string? failure;
                     AnswerProblem? problem = null;
@@ -992,7 +995,9 @@ namespace NexaCoder.Core.Agent
                         answer.Clear();
                         Stats.Count(problem.Statistic);
                         observer.OnNotice(problem.Notice);
-                        Append(ChatMessage.User("[note] " + problem.Note + (fromNote ? " You cannot read files now: correct the answer with what is above, and say what you could not check." : ""), MessageKind.Note));
+                        adds = problem.NoteForMore is not null && ContextPruner.IsTight(RoomForHistory());
+                        Append(ChatMessage.User("[note] " + (adds ? problem.NoteForMore + (fromNote ? " You cannot read files now." : "")
+                            : problem.Note + (fromNote ? " You cannot read files now: correct the answer with what is above, and say what you could not check." : "")), MessageKind.Note));
                         continue;
                     }
 
@@ -1396,6 +1401,7 @@ namespace NexaCoder.Core.Agent
 
         /// <summary>How many times one request asks again for an answer that came back empty or cut off.</summary>
         const int MaxAnswerRetries = 2;
+        static readonly Regex NothingToAdd = new(@"\A\W*(?:(?:There is )?nothing (?:to|that|is)\b[^\n]{0,80}|(?:고칠|바로잡을|더할|보탤|추가할|수정할)[^\n]{0,30}없[^\n]{0,20})\W*\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         const int MaxOverflows = 3;
 
         /// <summary>How many times one request asks the model to take the step it announced.</summary>

@@ -160,6 +160,9 @@ namespace NexaCoder.Tools.CSharp
             /// <summary>What the request says in the letters of code, without the names it starts from.</summary>
             public List<string> Words { get; set; } = new();
 
+            /// <summary>The words for where the question ends (WayTo).</summary>
+            public List<string> Ends { get; set; } = new();
+
             /// <summary>The question is about threads or speed.</summary>
             public bool Threads { get; set; }
         }
@@ -242,10 +245,12 @@ namespace NexaCoder.Tools.CSharp
         (string List, string Code, List<string> Settings, List<string> Parts)? Write(Work work, CancellationToken cancellationToken)
         {
             int window = _context.Config.Llm.ContextWindow, budget = Math.Max(Budget(window), Math.Min(2 * Budget(window), RoomForAnswer?.Invoke() * 36 / 100 ?? 0));
-            var tree = new FlowTree(work.Graph, work.Starts, _context.Display, InXaml, work.Overview is null ? budget / 2 : budget * 3 / 4, cancellationToken, startUp: work.Overview is not null, words: work.Words);
+            var ways = WayTo.Find(work.Graph, work.Starts, work.Ends, cancellationToken);
+            var way = WayTo.Render(ways, _context.Display);
+            var tree = new FlowTree(work.Graph, work.Starts, _context.Display, InXaml, (work.Overview is null ? budget / 2 : budget * 3 / 4) - TokenEstimator.Estimate(way), cancellationToken, startUp: work.Overview is not null, words: work.Words);
             if (tree.Count == 0) return work.Overview is null ? null : ("", "", new List<string>(), new List<string>());
-            var list = tree.Render();
-            var order = work.Starts.Concat(tree.Order).Distinct().Where(m => work.Starts.Contains(m) || work.Graph.HasBody(m)).ToList();
+            var list = way + tree.Render();
+            var order = work.Starts.Concat(ways.SelectMany(w => w)).Concat(tree.Order).Distinct().Where(m => work.Starts.Contains(m) || work.Graph.HasBody(m)).ToList();
             var shown = new List<(string File, int First, int Last)>();
             var code = Code(work, order, budget - TokenEstimator.Estimate(list), shown, cancellationToken);
             var settings = Settings(shown, work.All, work.Sources, cancellationToken).ToList();
@@ -423,6 +428,7 @@ namespace NexaCoder.Tools.CSharp
             var said = new HashSet<string>(Regex.Matches(request, "[A-Za-z][A-Za-z0-9]+").Cast<Match>().Select(m => m.Value), StringComparer.OrdinalIgnoreCase); // "PLC" tells PLC_READY from OPC_READY
             foreach (var word in words.Where(w => !starts.Any(s => s.Name == w)).Take(3)) starts.AddRange(About(word, said, types, work));
             work.Starts = starts.Distinct().Take(MaxStarts).ToList();
+            work.Ends = WayTo.Ends(request).Where(e => !names.Any(n => n.Name.Split('.').Contains(e, StringComparer.OrdinalIgnoreCase) && n.Sure)).ToList();
             SetTypes(types, work);
             work.Words = said.Where(w => w.Length >= 4 && !types.Contains(w, StringComparer.OrdinalIgnoreCase) && !work.Starts.Any(s => s.Type.IndexOf(w, StringComparison.OrdinalIgnoreCase) >= 0)).ToList();
         }

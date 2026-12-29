@@ -612,6 +612,32 @@ namespace Bakery
             Assert.DoesNotContain(agent.Session.History, m => m.Content?.Contains("No answer") == true);
         }
 
+        /// <summary>A slow model wrote the whole answer again after the check, as long as the first and with half of it left out.</summary>
+        [Theory]
+        [InlineData(8192, "Heat calls Wait for 3 seconds.", "stop", "The oven heats.\n\nHeat calls Wait for 3 seconds.")]
+        [InlineData(8192, "Heat calls Wait", "length", "The oven heats.\n\nHeat calls Wait")] // what was added before the end counts
+        [InlineData(8192, "고칠 내용이 없습니다.", "stop", "The oven heats.")]
+        [InlineData(8192, "Nothing to correct.", "stop", "The oven heats.")]
+        [InlineData(65536, "The oven heats and waits.", "stop", "The oven heats and waits.")] // with room for it, the whole answer
+        public async Task In_a_small_context_the_check_brings_only_what_is_wrong_or_missing(int window, string then, string reason, string kept)
+        {
+            using var repo = new TempRepo();
+            repo.Write("Oven.cs", "class Oven { public void Heat() { } }\n");
+            var config = new NexaConfig();
+            config.Llm.ContextWindow = window;
+            var context = repo.Context(config: config);
+            var llm = new ScriptedLlm().ThenAnswer("The oven heats.");
+            for (int i = 0; i < (reason == "length" ? 4 : 1); i++) llm.Then(new ChatResponse { Content = i == 0 ? then : "", FinishReason = i == 0 ? reason : "stop" });
+            var agent = new CodingAgent(llm, StandardTools.Create(), context, new SystemPromptBuilder(repo.Root, context.Config, ""))
+            {
+                CheckAnswer = (r, answer, changed, ct) => Task.FromResult<AnswerProblem?>(new AnswerProblem("Give the whole answer again.", "not read") { NoteForMore = "Write only what is missing." }),
+            };
+            var result = await agent.RunAsync("What does Heat do?", new Notices(), CancellationToken.None);
+            Assert.Equal(AgentStopReason.Completed, result.Reason);
+            Assert.Equal(kept, result.FinalText);
+            Assert.Contains(window < 10_000 ? "Write only what is missing." : "Give the whole answer again.", llm.Requests[1].Messages.Last(m => m.Role == Roles.User).Content);
+        }
+
         /// <summary>The check brought "The order is as" and the end of the output; that took the place of the whole answer.</summary>
         [Theory]
         [InlineData("Oven. ", "Oven.Heat heats, then the fan runs, and at the end the door opens.")]
