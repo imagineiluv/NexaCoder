@@ -442,7 +442,7 @@ namespace NexaCoder.Tools
                 .Add(new GrepTool())
                 .Add(new OutlineTool())
                 .Add(new FindSymbolTool(index))
-                .Add(new FindReferencesTool(workspace))
+                .Add(new FindReferencesTool(workspace, index))
                 .Add(new CompareProjectsTool())
                 .Add(new EditTool(check, index))
                 .Add(new ReplaceSymbolTool(check, index))

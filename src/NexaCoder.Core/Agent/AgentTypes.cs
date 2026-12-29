@@ -279,18 +279,19 @@ namespace NexaCoder.Core.Agent
 
     public static class TokenEstimator
     {
-        /// <summary>Rough count: ~4 ASCII characters per token, one token per other character (e.g. Hangul).</summary>
+        /// <summary>Rough count: ~4 ASCII characters per token, of digits (ids, line numbers) two, one token per other character (e.g. Hangul).</summary>
         public static int Estimate(string? text)
         {
             if (text is null || text.Length == 0) return 0;
-            int ascii = 0, other = 0;
+            int ascii = 0, digits = 0, other = 0;
             foreach (var c in text)
             {
-                if (c < 128) ascii++;
-                else other++;
+                if (c >= 128) other++;
+                else if (c is >= '0' and <= '9') digits++;
+                else ascii++;
             }
 
-            return ascii / 4 + other + 1;
+            return ascii / 4 + digits / 2 + other + 1;
         }
 
         public static int Estimate(ChatMessage m)

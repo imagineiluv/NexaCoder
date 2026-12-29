@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
 using System.Threading;
+using NexaCoder.Core.Config;
 using NexaCoder.Core.Files;
 using NexaCoder.Core.Permissions;
 using NexaCoder.Core.Tools;
@@ -78,7 +79,7 @@ namespace NexaCoder.Tools.CSharp
         public static List<(string Folder, bool ByName)> Remember(string request, ToolContext context, Func<IReadOnlyList<string>> files, CancellationToken cancellationToken)
         {
             var found = Find(request, context.Root, files, cancellationToken)
-                .Where(f => context.Permissions.Evaluate("external_directory", PathUtil.ToSlash(f.Folder)) != PermissionEffect.Deny).ToList();
+                .Where(f => context.Permissions.Evaluate(PermissionEngine.ExternalReadAction, PathUtil.ToSlash(f.Folder)) != PermissionEffect.Deny).ToList();
             context.Others.Set(found.Select(f => f.Folder));
             return found;
         }

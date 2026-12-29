@@ -52,6 +52,10 @@
       <Project>{64D977A8-D361-446B-99D8-AE88DF17C6DA}</Project>
       <Name>NexaCoder.Tools</Name>
     </ProjectReference>
+    <ProjectReference Include="..\NexaCoder.Screen\NexaCoder.Screen.csproj">
+      <Project>{8E5B7C31-6A0D-4C52-9B1F-2D7A3E90C4F6}</Project>
+      <Name>NexaCoder.Screen</Name>
+    </ProjectReference>
   </ItemGroup>
   <ItemGroup>
     <ApplicationDefinition Include="App.xaml">
@@ -112,11 +116,13 @@
     <Compile Include="ViewModels\MainViewModel.Mcp.cs" />
     <Compile Include="ViewModels\MainViewModel.Pictures.cs" />
     <Compile Include="ViewModels\MainViewModel.Permissions.cs" />
+    <Compile Include="ViewModels\MainViewModel.Subagents.cs" />
     <Compile Include="ViewModels\McpItems.cs" />
     <Compile Include="ViewModels\PermissionsItem.cs" />
     <Compile Include="Services\Thumbnail.cs" />
     <Compile Include="ViewModels\ObservableObject.cs" />
     <Compile Include="ViewModels\PickerViewModel.cs" />
+    <Compile Include="ViewModels\SubagentItems.cs" />
     <Compile Include="ViewModels\UiObserver.cs" />
   </ItemGroup>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />

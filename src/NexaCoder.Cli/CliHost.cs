@@ -20,7 +20,12 @@ namespace NexaCoder.Cli
 
             if (options.Model is not null) config.Llm.Model = options.Model;
             if (options.MaxSteps is int steps) config.Agent.MaxSteps = steps;
-            if (options.Yes) config.AutoApprove = true;
+            if (options.Yes)
+            {
+                config.AutoApprove = true;
+                if (!config.AutoApprove) Console.Error.WriteLine("Warning: -y does nothing here. " + CompanyPolicy.Current.AutoApproveRefused);
+            }
+
             return config;
         }
 

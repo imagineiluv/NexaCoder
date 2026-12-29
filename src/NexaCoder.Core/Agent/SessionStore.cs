@@ -387,8 +387,8 @@ namespace NexaCoder.Core.Agent
 
         JsonObject ToJson(ChatMessage m)
         {
-            var o = new JsonObject { ["role"] = m.Role, ["content"] = m.Content };
-            if (m.Images is { Count: > 0 }) o["images"] = new JsonArray(m.Images.Select(i => (JsonNode)ToJson(i)).ToArray());
+            var o = new JsonObject { ["role"] = m.Role, ["content"] = m.Images?.Any(i => !i.Kept) == true ? WindowPictures.Gone : m.Content };
+            if (m.Images?.Where(i => i.Kept).ToList() is { Count: > 0 } images) o["images"] = new JsonArray(images.Select(i => (JsonNode)ToJson(i)).ToArray());
             if (m.Kind != MessageKind.Normal) o["kind"] = m.Kind.ToString().ToLowerInvariant();
             if (m.Turn != 0) o["turn"] = m.Turn;
             if (m.RawContent is not null) o["raw"] = m.RawContent;

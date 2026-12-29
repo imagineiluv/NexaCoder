@@ -50,7 +50,7 @@ namespace NexaCoder.Tools.Web
             Options = options;
             var proxy = options.Proxy?.Trim() ?? "system";
             _proxied = !proxy.Equals("none", StringComparison.OrdinalIgnoreCase);
-            _http = new HttpClient(handler ?? CreateHandler(proxy), disposeHandler: true) { Timeout = Timeout.InfiniteTimeSpan };
+            _http = new HttpClient(new PolicyHandler(handler ?? CreateHandler(proxy), CompanyPolicy.Current.RefuseWeb, reason => new InvalidOperationException(reason)), disposeHandler: true) { Timeout = Timeout.InfiniteTimeSpan };
             _http.DefaultRequestHeaders.UserAgent.ParseAdd("NexaCoder/1.0 (coding agent)");
             _resolve = resolve ?? ((host, _) => Dns.GetHostAddressesAsync(host));
         }

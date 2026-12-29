@@ -63,10 +63,16 @@
     <Compile Include="CSharp\CodeCalls.cs" />
     <Compile Include="CSharp\CodeFlow.cs" />
     <Compile Include="CSharp\CodeSkeleton.cs" />
+    <Compile Include="CSharp\CompiledFiles.cs" />
     <Compile Include="CSharp\FlowTree.cs" />
     <Compile Include="CSharp\ConnectedCode.cs" />
+    <Compile Include="CSharp\AnswerNames.cs" />
     <Compile Include="CSharp\UnreadCode.cs" />
+    <Compile Include="CSharp\WayTo.cs" />
+    <Compile Include="CSharp\TimeLimits.cs" />
     <Compile Include="CSharp\ProjectDiff.cs" />
+    <Compile Include="CSharp\ProgramFacts.cs" />
+    <Compile Include="CSharp\ProgramOverview.cs" />
     <Compile Include="CSharp\ProjectFile.cs" />
     <Compile Include="CSharp\ProjectPlaces.cs" />
     <Compile Include="CSharp\ReferenceFinder.cs" />
@@ -116,6 +122,7 @@
     <Compile Include="CSharp\TestPlaces.cs" />
     <Compile Include="CSharp\TestValue.cs" />
     <Compile Include="CSharp\TestWriter.cs" />
+    <Compile Include="CSharp\ThreadFacts.cs" />
     <Compile Include="CompareTools.cs" />
     <Compile Include="EditTools.cs" />
     <Compile Include="Editing\EditMatcher.cs" />
@@ -146,6 +153,12 @@
     <Compile Include="Web\HtmlText.cs" />
     <Compile Include="Web\BrowserSearch.cs" />
     <Compile Include="Web\WebAccess.cs" />
+    <Compile Include="Screen\ScreenProcess.cs" />
+    <Compile Include="Screen\ScreenSteps.cs" />
+    <Compile Include="Screen\ScreenText.cs" />
+    <Compile Include="ScreenActTool.cs" />
+    <Compile Include="ScreenLookTool.cs" />
+    <Compile Include="ScreenTools.cs" />
     <Compile Include="WebTools.cs" />
     <Compile Include="PlanningTools.cs" />
     <Compile Include="SkillTool.cs" />
