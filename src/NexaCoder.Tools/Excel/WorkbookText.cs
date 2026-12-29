@@ -48,15 +48,19 @@ namespace NexaCoder.Tools.Excel
             if (new FileInfo(full).Length > MaxFileBytes) return ToolResult.Error($"{display} is too large. Ask the user to save the sheet you need as .csv.");
             try
             {
+                if (Path.GetFileName(full).StartsWith("~$", StringComparison.Ordinal)) return ToolResult.Error($"{display} is not a workbook but the file Excel keeps next to an open one. Read the workbook without \"~$\" in its name.");
+
                 // It may be open in Excel, which keeps the file for writing.
                 using var stream = new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
                 if (!Workbook.IsReadable(full) || IsCompound(stream)) return ToolResult.Error($"{display} is in an Excel format that cannot be read, or has a password. {Advice}");
+                if (stream.Length == 0) return ToolResult.Error($"{display} is empty (0 bytes). Ask the user whether it was saved, or is still being copied or synced.");
+                if (!IsZip(stream)) return ToolResult.Error($"{display} is no Excel workbook, whatever its name says: such a file is a ZIP package, and this one does not begin like one. It may be text (.csv) or a web page saved as .xlsx. {Advice}");
                 using var book = Workbook.Open(stream);
                 return Read(book, display, where, offset, limit, limits, cancellationToken, view, includeImages, room);
             }
             catch (Exception ex) when (ex is InvalidDataException or XmlException)
             {
-                return ToolResult.Error($"{display} cannot be read as an Excel workbook: {ex.Message} {Advice}");
+                return ToolResult.Error($"{display} cannot be read as an Excel workbook; it is damaged or not whole (still being copied or synced?): {ex.Message} {Advice}");
             }
         }
 
@@ -222,6 +226,13 @@ namespace NexaCoder.Tools.Excel
         }
 
         /// <summary>The container of the old formats, and of a workbook with a password.</summary>
+        static bool IsZip(Stream stream)
+        {
+            bool found = stream.ReadByte() == 'P' && stream.ReadByte() == 'K';
+            stream.Position = 0;
+            return found;
+        }
+
         static bool IsCompound(Stream stream)
         {
             bool found = stream.ReadByte() == 0xD0 && stream.ReadByte() == 0xCF;

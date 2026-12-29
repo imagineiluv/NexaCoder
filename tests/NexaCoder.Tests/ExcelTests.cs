@@ -30,7 +30,7 @@ namespace NexaCoder.Tests
         static string Text(string at, string text) => $"<c r=\"{at}\" t=\"inlineStr\"><is><t>{text}</t></is></c>";
 
         /// <param name="sheets">Name (with "*" when hidden) and XML of each.</param>
-        static string Book(TempRepo repo, string name, string strings, params (string Name, string Xml)[] sheets)
+        internal static string Book(TempRepo repo, string name, string strings, params (string Name, string Xml)[] sheets)
         {
             var path = repo.Path_(name);
             using var zip = ZipFile.Open(path, ZipArchiveMode.Create);
@@ -156,8 +156,17 @@ namespace NexaCoder.Tests
 
             Assert.Contains("has a password. Ask the user to save it as .xlsx", (await Read(repo, new { path = "old.xls" })).Output);
             Assert.Contains("has a password", (await Read(repo, new { path = "secret.xlsx" })).Output);
-            Assert.True((await Read(repo, new { path = "broken.xlsx" })).IsError);
+            Assert.Contains("broken.xlsx is no Excel workbook, whatever its name says", (await Read(repo, new { path = "broken.xlsx" })).Output);
             Assert.Contains("cannot be read as an Excel workbook", (await Read(repo, new { path = "bad.xlsx" })).Output);
+
+            // Half of a workbook that is being copied, nothing yet, and the file Excel keeps next to an open one.
+            var whole = File.ReadAllBytes(repo.Path_("empty.xlsx"));
+            File.WriteAllBytes(repo.Path_("half.xlsx"), whole.Take(whole.Length / 2).ToArray());
+            repo.Write("zero.xlsx", "");
+            repo.Write("~$empty.xlsx", "someone");
+            Assert.Contains("is damaged or not whole", (await Read(repo, new { path = "half.xlsx" })).Output);
+            Assert.Contains("zero.xlsx is empty (0 bytes)", (await Read(repo, new { path = "zero.xlsx" })).Output);
+            Assert.Contains("is not a workbook but the file Excel keeps next to an open one", (await Read(repo, new { path = "~$empty.xlsx" })).Output);
             Assert.Equal("empty.xlsx is empty.\nThat is its sheet \"S\".", (await Read(repo, new { path = "empty.xlsx" })).Output);
 
             var before = File.ReadAllBytes(repo.Path_("empty.xlsx"));
