@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using NexaCoder.Core.Agent;
+using NexaCoder.Core.Agent.Subagents;
 using NexaCoder.Core.Llm;
 using NexaCoder.Core.Permissions;
 using NexaCoder.Core.Tools;
@@ -10,7 +11,7 @@ using NexaCoder.Core.Tools;
 namespace NexaCoder.Cli
 {
     /// <summary>Streams model output to the console, shows tool activity and asks for approvals.</summary>
-    internal sealed class ConsoleUi : IAgentObserver, IApprovalPrompt
+    internal sealed class ConsoleUi : IAgentObserver, IApprovalPrompt, ISubagentChooser
     {
         readonly bool _showReasoning;
         readonly bool _color = !Console.IsOutputRedirected;
@@ -132,6 +133,36 @@ namespace NexaCoder.Cli
                 }
             }
         }
+
+        /// <summary>Asks where a piece of work is to be done. Requests that come from a pipe are not asked about: the next line is the next request.</summary>
+        public Task<SubagentChoice> ChooseAsync(SubagentOffer offer, CancellationToken cancellationToken)
+        {
+            if (Console.IsInputRedirected) return Task.FromResult(new SubagentChoice(offer.ByModel));
+            lock (_gate)
+            {
+                EnsureNewLine();
+                WriteLine("? " + offer.Reason, ConsoleColor.Yellow);
+                if (offer.ByModel) WriteLine($"  {offer.Kind.Name}: {offer.Task}", ConsoleColor.Gray);
+                while (true)
+                {
+                    Write("  Where? [s]ubagent / [h]ere / always: [as] subagent, [ah] here: ", ConsoleColor.Yellow);
+                    var answer = ReadLine();
+                    _atLineStart = true;
+                    if (answer is null) return Task.FromResult(new SubagentChoice(false));
+                    if (ReadChoice(answer) is { } choice) return Task.FromResult(choice);
+                }
+            }
+        }
+
+        /// <summary>Null for an answer that is none of them.</summary>
+        internal static SubagentChoice? ReadChoice(string answer) => answer.Trim().ToLowerInvariant() switch
+        {
+            "s" or "subagent" => new SubagentChoice(true),
+            "h" or "here" => new SubagentChoice(false),
+            "as" or "always subagent" => new SubagentChoice(true, true),
+            "ah" or "always here" => new SubagentChoice(false, true),
+            _ => null,
+        };
 
         /// <summary>
         /// Console.ReadLine without a byte order mark: piped input can start with one (PowerShell writes it on a UTF-8
