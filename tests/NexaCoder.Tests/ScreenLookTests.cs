@@ -108,6 +108,40 @@ namespace NexaCoder.Tests
             Assert.Equal(2, Regex.Matches(saved, "the picture of a window is no longer here").Count);
         }
 
+        /// <summary>The texts of a window are few, but its picture takes up to a sixth of the context window.</summary>
+        [Theory]
+        [InlineData(8192, false)]
+        [InlineData(65536, true)]
+        public async Task A_picture_counts_for_the_room_that_the_results_of_a_round_take(int window, bool all)
+        {
+            using var repo = new TempRepo();
+            var config = On(vision: true);
+            config.Llm.ContextWindow = window;
+            config.Llm.MaxOutputTokens = 1024;
+            var context = repo.Context(config: config);
+            var looks = Enumerable.Range(1, 6).Select(i => new ToolCall("look" + i, "picture_of", "{\"window\":" + i + "}")).ToArray();
+            var llm = new ScriptedLlm().Then(new ChatResponse { Content = "", ToolCalls = looks, FinishReason = "tool_calls" }).ThenAnswer("done");
+            var agent = new CodingAgent(llm, StandardTools.Create().Add(new PictureOf()), context, new SystemPromptBuilder(repo.Root, config, ""));
+
+            await agent.RunAsync("What do the chambers show?", new NullAgentObserver(), CancellationToken.None);
+
+            var pictures = llm.Requests[1].Messages.Single(m => m.Images is not null).Images!;
+            Assert.Equal(all, pictures.Count == looks.Length);
+            Assert.InRange(pictures.Sum(p => p.Tokens), 1000, window * 3 / 4);
+            Assert.Equal(looks.Length - pictures.Count, context.Stats[AgentStats.ResultNotShown]);
+        }
+
+        sealed class PictureOf : ITool
+        {
+            public string Name => "picture_of";
+            public string Description => "The picture of a window.";
+            public JsonObject Parameters => new() { ["type"] = "object", ["properties"] = new JsonObject { ["window"] = new JsonObject { ["type"] = "integer" } } };
+            public bool IsReadOnly => true;
+            public string Summarize(ToolArgs args) => "picture";
+            public Task<ToolResult> ExecuteAsync(ToolArgs args, ToolContext context, CancellationToken cancellationToken) =>
+                Task.FromResult(ToolResult.Ok("Window " + args.GetInt("window")) with { Picture = new ChatImage("window", "image/png", 1300, 800, new byte[8]) { Kept = false } });
+        }
+
         [Theory]
         [InlineData(ApprovalAnswer.Yes)]
         [InlineData(ApprovalAnswer.No)]
