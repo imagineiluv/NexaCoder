@@ -244,7 +244,6 @@ namespace NexaCoder.Tools.Hosting
             agent.CheckLimits = (request, files, token) => CodeLimits.MissingAsync(context, index, request, files, token);
             agent.CheckCode = (request, files, token) => Task.Run(() => WrittenRows.Wrong(request, files, context.Display), token);
             agent.HideValue = (path, line, before) => TestValue.Hide(TextFile.Read(path).Text, line, before);
-            var workspace = new SemanticWorkspace();
             agent.DescribeCode = CodeDigest.Of;
             agent.RelatedTests = token => CheckToolRunner.RelatedAsync(workspace, context, token);
             if (!string.Equals(config.Agent.SemanticCheck?.Trim(), "off", StringComparison.OrdinalIgnoreCase))

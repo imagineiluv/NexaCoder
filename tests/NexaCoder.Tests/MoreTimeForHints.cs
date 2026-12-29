@@ -10,12 +10,3 @@ namespace NexaCoder.Tests
         internal static void Set() => HintTime.Factor = 6;
     }
 }
-
-namespace System.Runtime.CompilerServices
-{
-    /// <summary>The compiler looks for it by its name; .NET Framework has none.</summary>
-    [AttributeUsage(AttributeTargets.Method)]
-    sealed class ModuleInitializerAttribute : Attribute
-    {
-    }
-}
