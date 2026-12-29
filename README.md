@@ -242,7 +242,7 @@ nexacoder help            # 전체 도움말
 | `--goal`, `--check <조건>` | `run`에서 조건이 모두 맞을 때까지 이어 감. 맞으면 종료 코드 0 ([목표 모드](#목표-모드-goal)) |
 | `--max-steps <n>` | 한 요청에서 모델을 부르는 최대 횟수 |
 
-서버 주소와 모델은 환경 변수 `NEXACODER_BASE_URL`, `NEXACODER_MODEL`, `NEXACODER_API_KEY`, `NEXACODER_CONTEXT_WINDOW`로도 줄 수 있습니다.
+서버 주소와 모델은 환경 변수 `NEXACODER_BASE_URL`, `NEXACODER_MODEL`, `NEXACODER_API_KEY`, `NEXACODER_CONTEXT_WINDOW`로도 줄 수 있습니다. 사용자 설정 폴더(`~/.nexacoder`)는 `NEXACODER_USER_DIR`로 바꿉니다.
 
 ### 데스크톱 앱 (`nexacoder-desktop`)
 ```powershell
@@ -378,7 +378,9 @@ Windows PowerShell 5.1은 파이프 출력 인코딩(`$OutputEncoding`)이 기�
 **엑셀 파일** (`.xlsx`, `.xlsm`, `.xltx`, `.xltm`): 엑셀이 없어도 읽고, 엑셀에서 열어 둔 파일도 읽습니다(저장된 내용까지). `@`로 붙이거나 모델이 `read`로 읽습니다.
 - 행 번호와 열 이름은 엑셀과 같습니다. 날짜와 백분율은 보이는 대로, 수식은 저장된 값으로 보여 주고 수식 자체는 표 아래에 한 번씩 적습니다. 병합한 셀과 다른 시트(숨긴 시트 포함)도 알려 줍니다.
 - 다른 시트나 범위는 모델이 `sheet` 인자로 읽습니다(`"주문!C5:H40"`). 요청에 시트 이름을 적어 주면 됩니다.
-- 읽기만 합니다. 차트, 그림, 메모는 보이지 않고, `grep`은 엑셀 파일 안을 찾지 않습니다. 옛 형식(`.xls`, `.xlsb`)과 암호가 걸린 파일은 `.xlsx`나 `.csv`로 저장해야 합니다.
+- 시트에 그린 도형과 연결선도 글로 보여 줍니다(어느 도형에서 어느 도형으로 이어지는지). 연결선이 도형에 붙어 있으면 `verified`, 위치만 보고 짐작한 것이면 `candidate`로 나눕니다. 모델이 `view: "diagram"`으로 읽으면 표 없이 도형만 더 자세히 봅니다.
+- 시트 안의 그림(PNG, JPEG, 4장까지)은 그림을 보는 모델이 있을 때 설명으로 바꿔 줍니다. `@`로 붙인 파일이거나 대화 중인 서버로 보내는 그림이면 묻지 않습니다. 모델이 스스로 고른 파일의 그림을 다른 서버(`llm.visionModel`)로 보낼 때만 먼저 물어봅니다. 그림 자체는 세션에 저장하지 않습니다.
+- 읽기만 합니다. 차트와 메모는 보이지 않고, `grep`은 엑셀 파일 안을 찾지 않습니다. 옛 형식(`.xls`, `.xlsb`)과 암호가 걸린 파일은 `.xlsx`나 `.csv`로 저장해야 합니다.
 
 **그림** (`.png`, `.jpg`, `.gif`, `.bmp`, `.tif`): 그림을 보는 모델이면 `@`로 붙인 그림을 요청과 함께 보냅니다. 화면 캡처나 오류 창, 설계 그림을 보여 줄 때 씁니다.
 - 모델이 그림을 보는지 따로 설정하지 않아도 됩니다. 이름에 `VL`이나 `vision` 같은 말이 있으면 바로 보내고, 아니면 처음 그림을 붙일 때 숫자를 그린 그림을 한 번 보내서 맞게 읽는지 봅니다. `llm.vision`을 `true`나 `false`로 적으면 시험하지 않고 그대로 따릅니다. `nexacoder imagecheck`는 같은 시험을 직접 해 봅니다.
@@ -470,13 +472,20 @@ Visual Studio는 vswhere와 기본 설치 폴더(2017~2026)에서 찾고, 떠 �
 아래 순서로 읽고, 뒤에 읽은 값이 앞의 값을 덮어씁니다.
 
 1. `nexacoder.exe`가 있는 폴더의 `nexacoder.json`: 이 PC의 모든 저장소에 쓰는 기본값. 서버 주소와 모델 이름은 여기에 두면 편합니다.
-2. `%USERPROFILE%\.nexacoder\config.json`: 사용자별 설정.
+2. `%USERPROFILE%\.nexacoder\config.json`: 사용자별 설정. 환경 변수 `NEXACODER_USER_DIR`로 폴더를 바꿀 수 있습니다(사용자 지침 파일도 그 폴더에서 읽습니다).
 3. 저장소의 `nexacoder.json`(`nexacoder init`으로 생성): 저장소별 설정.
 4. `--config <파일>`, 그다음 환경 변수 `NEXACODER_BASE_URL`, `NEXACODER_MODEL`, `NEXACODER_API_KEY`, `NEXACODER_CONTEXT_WINDOW`.
 
 설정이 어디에도 없으면 처음 실행할 때 `nexacoder.exe` 옆에 `nexacoder.json`을 만들어 줍니다. `baseUrl`과 `model`만 고치면 됩니다(서버가 키를 요구하면 `apiKey`도). 이 파일은 `"autoApprove": false`로 만들어집니다. 신뢰하는 저장소에서 일반 읽기·수정·빌드·테스트를 자동 승인하려면 직접 `true`를 선택할 수 있습니다. 명령·MCP·웹·외부 폴더와 민감 파일은 별도 권한이 필요합니다. 폴더에 쓸 권한이 없으면 만들지 않고 위치만 알려줍니다. 실제로 읽은 파일은 `nexacoder ping`과 대화 모드 시작 화면의 `Config:` 줄에 나옵니다. 전체 옵션과 기본값은 `nexacoder.example.json`에 있습니다.
 
-**모델별 클라이언트 최적화**: [nexacoder.example.yaml](nexacoder.example.yaml)은 JSON 설정의 선택적 대안입니다. 같은 계층에 두 형식이 있으면 기존 JSON이 우선이며, `--config file.yaml`로 명시적으로 덮어쓸 수 있습니다. `agent.profile: auto`와 `agent.modelProfiles`에 정확한 모델 ID 또는 따옴표로 감싼 `*` 패턴을 지정합니다. 프로필 값은 `auto`, `small`, `full`, `gpt-oss`입니다. 수동 프로필이 모델 규칙보다 우선하며, 정확한 ID는 와일드카드보다 우선합니다. `gpt-oss-20b` 기본 프로필은 전체 도구와 규칙을 유지하면서 제한된 코드 위치·실패 추적 힌트를 클라이언트에서 활성화합니다. 서버 설정이나 모델 재학습은 필요하지 않습니다. 실제 정확도 효과는 동일한 모델의 비교 평가가 필요합니다. YAML은 JSON 호환 구조만 허용하며 앵커, 별칭, 태그, 병합 키, 중복 키를 거부합니다.
+**YAML로 쓰기**: 같은 자리에 `nexacoder.yaml`(또는 `.yml`)을 두어도 됩니다. 예는 [nexacoder.example.yaml](nexacoder.example.yaml)에 있습니다.
+- 같은 폴더에 `.json`도 있으면 `.json`만 읽고, 읽지 않은 파일을 알려 줍니다. `--config 파일.yaml`로도 줄 수 있습니다.
+- 틀린 곳은 파일과 줄 번호로 알려 줍니다. 앵커(`&`), 별칭(`*`), 태그(`!`), 같은 키를 두 번 쓰는 것은 받지 않습니다.
+
+**모델별 프로필** (`agent.modelProfiles`): 모델 이름마다 프로필을 정합니다. 값은 `auto`, `small`, `full`, `gpt-oss`입니다.
+- 이름을 그대로 쓰거나 `"*qwen3-8b*"`처럼 `*`를 씁니다. 그대로 쓴 이름이 `*`보다 먼저이고, `agent.profile`에 `auto`가 아닌 값을 쓰면 그 값이 가장 먼저입니다.
+- `gpt-oss`(gpt-oss-20b의 기본)는 도구와 규칙을 모두 주면서, 작은 모델에게 주는 코드 위치와 실패 추적 힌트를 함께 줍니다. 서버 설정은 바꾸지 않습니다.
+- `agent.semanticRequestHints`(기본 `auto`: `small`과 `gpt-oss`에서만): 요청에 `형식.메서드`가 있으면 그 메서드를 부르는 곳을 컴파일러로 찾아 요청 앞에 붙입니다.
 
 **API 키**: 서버를 `--api-key`로 띄웠거나(vLLM, SGLang, llama-server) 게이트웨이를 거친다면 키가 필요합니다. `nexacoder.exe` 옆의 `nexacoder.json`(데스크톱 앱의 `/settings`가 여는 파일)이나 `~/.nexacoder/config.json`의 `llm`에 넣습니다.
 ```json
@@ -731,6 +740,15 @@ vLLM에서 gpt-oss를 쓸 때 나는 오류는 [문제 해결](#문제-해결)�
 - NuGet 복원 실패처럼 빌드 환경 문제는 에이전트가 아니라 사용자에게 알립니다. 솔루션이나 빌드 도구가 없으면 한 번 알리고 그 세션에서는 끕니다.
 - `"test"`로 두면 테스트까지 실행하고, `"off"`로 두면 끕니다.
 
+**버그 수정의 확인** (작은 모델 프로필):
+- 실패하던 테스트가 사라지거나, 이름이 바뀌거나, 건너뛰게 되면 고친 것으로 보지 않습니다. 통과하던 테스트가 새로 실패해도 마찬가지입니다. 새로 쓴 테스트가 실제로 실행됐는지도 테스트 결과 파일로 확인합니다.
+- 실패한 테스트의 파일은 고치지 못합니다. 요청이 테스트를 고치라는 것이거나 그 파일에 컴파일 오류가 있으면 고칠 수 있습니다.
+- 원래부터 실패하던 테스트는 한 번 알리기만 하고, 확인할 수 없는 것(직접 정한 테스트 명령 등)은 막지 않습니다.
+
+**고칠 파일을 정한 요청**: `OrderService.cs만 수정해 줘`, `only change A.cs and B.cs`처럼 쓰면 그 파일만 고칩니다.
+- 다른 파일을 고치려는 도구와 명령 실행은 거절하고 모델에게 이유를 알립니다. 읽기, 빌드, 테스트는 그대로 됩니다.
+- 아직 없는 파일도 적을 수 있고, 같은 이름의 파일이 여럿이면 모두 고칠 수 있습니다.
+
 **빌드가 읽지 않는 파일의 확인** (`build.checks`):
 - 워크플로우(`.workflow`)나 YAML처럼 빌드가 읽지 않는 파일은 빌드로 확인되지 않습니다. 그런 파일을 검사하는 명령을 `build.checks`에 적으면, 에이전트가 그 파일을 고친 턴이 끝날 때 NexaCoder가 실행합니다. 종료 코드가 0이 아니면 출력을 빌드 오류처럼 에이전트에게 돌려줘 같은 턴에서 고치게 합니다(`build.maxFixAttempts`까지).
   ```jsonc
@@ -937,15 +955,16 @@ nexacoder run --goal --check build --check "test OrderTests" "OrderService에 �
 - 조건이 모두 맞으면 모델에게 목표에서 빠뜨린 것이 있는지 물어(3번 물어 다수결) 있으면 한 번만 되돌려 보냅니다. `agent.goal.judge`를 `"off"`로 하면 묻지 않고, `"on"`이면 매번 묻습니다. 이런 내부 질문은 서버가 지원하면 JSON 스키마 출력(`response_format`)으로 받습니다.
 - 멈추는 때: 조건이 모두 맞음, 한도(`agent.goal`: 5라운드, 150단계, 60분), 파일 변경 없이 같은 실패가 2라운드 이어짐, 모델이 `BLOCKED:`로 사용자 도움을 청함, 조건을 돌릴 수 없음(권한 거절 등), Ctrl+C.
 - `/goal`은 라운드별 결과를 보여 주고, `/goal resume`은 새 한도로 이어 갑니다(`nexacoder -c`로 다시 연 세션에서도). `/undo`는 라운드 하나, `/goal undo`는 목표 전체를 되돌립니다. `/goal clear`는 목표만 지웁니다.
+- 목표가 끝날 때까지 모델의 할 일 목록이 라운드를 넘어 이어지고, 목표와 마지막 확인 결과가 매 단계 모델에게 한 줄로 보입니다.
+- 데스크톱 앱에서도 `/goal`을 씁니다. 도는 동안 입력창 위에 목표, 라운드, 마지막 확인 결과와 멈춤 버튼이 보입니다.
+- 권한은 넓어지지 않습니다. 계획 모드에서는 시작하지 않습니다.
+
 **Persistent goal (선택)**: 기존 `/goal` 동작을 유지하면서 누적 한도와 재실행 방지를 사용할 수 있습니다.
 - 데스크톱/대화형: `/goal --persistent <목표> --check <검증조건>`
 - CLI: `nexacoder run --goal --persistent --check "file done.txt" "작업 목표"`
 - 기본값으로 사용할 때는 `"agent": { "goal": { "cumulativeLimits": true } }`로 설정합니다. 명시적인 `--check` 조건, `attempts: 1`, 양수의 `maxRounds`, `maxTotalSteps`, `maxMinutes`(최대 7일)가 필요합니다.
 - 최초 목표의 라운드·단계·활동 시간 한도가 재개 시 초기화되지 않습니다. 동일한 검증 실패를 반복하며 파일만 변경하는 경우 제한된 횟수 후 중단합니다. 강제 종료·손상·누락·오래된 체크포인트는 자동으로 재실행하지 않습니다. 작업 파일과 기존 결과를 먼저 검토한 후 새 목표로 진행합니다.
 - 세션 단일 쓰기 잠금과 체크포인트 저장 실패 시 실행 거부를 사용합니다. 논리적인 에이전트 단계 한도이며 모든 HTTP 재시도·서브에이전트 호출에 대한 절대 API 호출 한도나 물리적 전원 장애 보장은 아닙니다. Persistent 목표가 남아 있으면 해당 기능을 모르는 구버전으로 세션을 재개하지 마세요.
-- 목표가 끝날 때까지 모델의 할 일 목록이 라운드를 넘어 이어지고, 목표와 마지막 확인 결과가 매 단계 모델에게 한 줄로 보입니다.
-- 데스크톱 앱에서도 `/goal`을 씁니다. 도는 동안 입력창 위에 목표, 라운드, 마지막 확인 결과와 멈춤 버튼이 보입니다.
-- 권한은 넓어지지 않습니다. 계획 모드에서는 시작하지 않습니다.
 
 **여러 번 풀어서 고르기 (선택)**: `agent.goal.attempts`를 2~8로 하거나 `nexacoder run --goal --attempts 3`으로 실행하면, 같은 목표를 저장소 사본에서 각각 따로 풀고 조건을 모두 통과한 것 중 바꾼 줄이 가장 적은 것을 저장소에 적용합니다. 기본은 1(끔)입니다.
 ```powershell
@@ -1097,6 +1116,8 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `calls.changeForced` | 알려 준 뒤에도 같은 곳만 돌아가며 읽어 수정 도구만 남겼는데 다른 도구를 부름. 거절하고 수정을 하게 함 |
 | `read.connected` | 읽은 C# 파일 아래에, 그 속성을 바꾸는 다른 곳과 그 이벤트를 받는 메서드를 붙임(`agent.connectedCode`) |
 | `request.example` | 비슷한 성공 사례를 앞에 붙임(`agent.similarExample`) |
+| `edit.outsideRequest` | 요청이 정한 파일 밖을 고치려는 것을 거절 |
+| `repair.verified`, `repair.restored`, `repair.refused` | 버그 수정이 테스트로 확인됨, 통과하던 테스트를 깬 수정을 되돌림, 실패한 테스트를 고치려는 것을 거절 |
 | `picture.described` | 붙인 그림을 `llm.visionModel`의 모델이 글로 설명 |
 | `request.recipe` | 요청 앞에 작업 레시피를 붙임(`agent.recipes`) |
 | `request.compared` | 요청이 비교하는 두 프로젝트를 NexaCoder가 미리 비교해 모델에게 줌 |
@@ -1257,6 +1278,7 @@ NexaCoder 자체를 고칠 때 보는 내용입니다. **.NET Framework 4.8 + C#
 **폐쇄망 NuGet**: 사내 미러에 아래 패키지가 있어야 합니다.
 - 실행
   - `System.Text.Json` 10.0.16
+  - `YamlDotNet` 18.1.2 (YAML 설정 파일)
   - `Microsoft.CodeAnalysis.CSharp` 5.0.0과 의존성(`Microsoft.CodeAnalysis.Common`, `System.Collections.Immutable`, `System.Reflection.Metadata`, `System.Memory` 등)
   - `Microsoft.Web.WebView2` 1.0.3179.45 (데스크톱 앱. Edge WebView2 런타임은 Windows 10/11에 들어 있음)
 - 테스트: `Microsoft.NET.Test.Sdk` 16.11.0, `xunit` 2.4.2, `xunit.runner.visualstudio` 2.4.5
@@ -1286,9 +1308,3 @@ NexaCoder 자체를 고칠 때 보는 내용입니다. **.NET Framework 4.8 + C#
 
 ## 라이선스
 MIT. [LICENSE](LICENSE)를 보세요.
-
-### Excel drawing evidence and image understanding
-
-Attach an OOXML workbook using `@docs/flow.xlsx`; table data and the first visible sheet's drawing objects are shown. With the read tool, choose `sheet` and `view: "diagram"` to focus on a whole worksheet's drawing graph without the table. Explicit connector IDs and arrow decorations are reported separately; detached simple lines can be positional candidates, not verified links. Unsupported, ambiguous or truncated drawing data is noted. Group members retain their IDs but transformed group geometry is not inferred.
-
-The `include_images: true` option (also used for whole-workbook mentions) requests vision analysis of up to four bounded, internal PNG/JPEG pictures on the selected sheet. It asks for fresh consent naming the configured model endpoint before sending bytes and the current request; never follows workbook external links or HTTP redirects. The result is a schema-checked, explicitly unverified visual graph, not authoritative Excel connection metadata. If permission, vision, image decoding or model response fails, the native drawing evidence remains and the image is marked not analyzed. Picture bytes are not stored in the session history by this workbook path; visual observations, like other read output, may be stored. Workbook data should be sent only to a trusted company/local model endpoint. The workbook itself is never modified.

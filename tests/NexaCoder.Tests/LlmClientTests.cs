@@ -38,21 +38,31 @@ namespace NexaCoder.Tests
         [Fact]
         public async Task Keepalive_comments_do_not_keep_a_response_without_progress_alive()
         {
-            using var client = new OpenAiChatClient(new LlmOptions { IdleTimeoutSeconds = 5 }, new CommentHandler());
+            using var client = new OpenAiChatClient(new LlmOptions { IdleTimeoutSeconds = 5 }, new CommentHandler()) { KeepAliveSpans = 1 };
             var ex = await Assert.ThrowsAsync<LlmException>(() => client.CompleteAsync(
                 new ChatRequest { Messages = new[] { ChatMessage.User("hello") } }, new Recorder(), CancellationToken.None));
             Assert.Contains("progress", ex.Message, StringComparison.OrdinalIgnoreCase);
         }
 
         [Fact]
-        public async Task Partial_text_EOF_without_a_terminal_is_not_success_or_retryable()
+        public async Task A_long_prompt_is_waited_for_while_the_server_shows_that_it_works()
+        {
+            // The first text comes after 7 s, later than the 5 s without a sign of life.
+            using var client = new OpenAiChatClient(new LlmOptions { IdleTimeoutSeconds = 5 }, new CommentHandler(answers: true));
+            var response = await client.CompleteAsync(new ChatRequest { Messages = new[] { ChatMessage.User("long") } }, new Recorder(), CancellationToken.None);
+            Assert.Equal("complete", response.Content);
+        }
+
+        [Fact]
+        public async Task Partial_text_EOF_without_a_terminal_is_not_success_and_worth_another_try()
         {
             var body = "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n";
             var observer = new Recorder();
             using var client = new OpenAiChatClient(new LlmOptions(), new FakeHttpHandler(body));
             var ex = await Assert.ThrowsAsync<LlmException>(() => client.CompleteAsync(
                 new ChatRequest { Messages = new[] { ChatMessage.User("hello") } }, observer, CancellationToken.None));
-            Assert.False(ex.IsTransient);
+            Assert.True(ex.IsTransient);
+            Assert.True(ex.PartialResponse);
             Assert.Equal("partial", observer.Text);
         }
 
@@ -63,7 +73,7 @@ namespace NexaCoder.Tests
             using var client = new OpenAiChatClient(new LlmOptions(), new FakeHttpHandler(body));
             var ex = await Assert.ThrowsAsync<LlmException>(() => client.CompleteAsync(
                 new ChatRequest { Messages = new[] { ChatMessage.User("hello") }, Tools = new[] { ReadTool } }, new Recorder(), CancellationToken.None));
-            Assert.False(ex.IsTransient);
+            Assert.True(ex.PartialResponse);
         }
 
         [Fact]
@@ -99,11 +109,11 @@ namespace NexaCoder.Tests
 
         sealed class CommentHandler : HttpMessageHandler
         {
-            readonly bool _withProgress;
-            public CommentHandler(bool withProgress = false) => _withProgress = withProgress;
+            readonly bool _withProgress, _answers;
+            public CommentHandler(bool withProgress = false, bool answers = false) { _withProgress = withProgress; _answers = answers || withProgress; }
             protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
             {
-                var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new CommentStream(_withProgress)) };
+                var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new CommentStream(_withProgress, _answers)) };
                 response.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("text/event-stream");
                 return Task.FromResult(response);
             }
@@ -112,8 +122,8 @@ namespace NexaCoder.Tests
         sealed class CommentStream : Stream
         {
             int _count;
-            readonly bool _withProgress;
-            public CommentStream(bool withProgress) => _withProgress = withProgress;
+            readonly bool _withProgress, _answers;
+            public CommentStream(bool withProgress, bool answers) { _withProgress = withProgress; _answers = answers; }
             volatile bool _disposed;
             public override bool CanRead => true;
             public override bool CanSeek => false;
@@ -132,7 +142,7 @@ namespace NexaCoder.Tests
                 if (++_count > 28) return 0;
                 string line = _withProgress && _count == 12
                     ? "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"reasoning progress\"}}]}\n\n"
-                    : _withProgress && _count == 28
+                    : _answers && _count == 28
                     ? "data: {\"choices\":[{\"delta\":{\"content\":\"complete\"},\"finish_reason\":\"stop\"}]}\n\n"
                     : ": keepalive\n\n";
                 var bytes=Encoding.UTF8.GetBytes(line);

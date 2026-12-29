@@ -120,13 +120,17 @@ namespace NexaCoder.Tests
             repo.Write("Shop/Consumer.cs", "namespace Shop { class Consumer { int IntPath()=>new Calc().Add(1,2); double DoublePath()=>new Calc().Add(1.5,2.5); int OtherPath()=>new Other().Add(1,2); } }");
             var context = repo.Context();
             context.Config.Agent.Profile = "small";
-            var note = await LocateAsync(context, "Explain Shop.Calc.Add");
+            var locator = new RequestLocator(context, new SymbolIndex()) { CallsTimeLimit = TimeSpan.FromSeconds(60), TimeLimit = TimeSpan.FromSeconds(60) };
+            var note = await locator.LocateAsync("Change Shop.Calc.Add", CancellationToken.None);
             Assert.Contains("Compiler-bound call edges", note);
             Assert.Contains("Consumer.IntPath()", note);
             Assert.Contains("Calc.Add(int, int)", note);
             Assert.Contains("Consumer.DoublePath()", note);
             Assert.Contains("Calc.Add(double, double)", note);
             Assert.DoesNotContain("OtherPath()", note);
+
+            // The flow of the code goes with a request to explain it.
+            Assert.DoesNotContain("Compiler-bound call edges", await locator.LocateAsync("Explain Shop.Calc.Add", CancellationToken.None));
         }
 
         [Fact]
@@ -139,18 +143,16 @@ namespace NexaCoder.Tests
             var context = repo.Context();
             context.Config.Agent.Profile = "small";
             context.Config.Agent.SemanticRequestHints = "off";
-            var locator = new RequestLocator(context, new SymbolIndex());
-            var note = await locator.LocateAsync("Explain Shop.Calc.Add", CancellationToken.None);
+            var locator = new RequestLocator(context, new SymbolIndex()) { CallsTimeLimit = TimeSpan.FromSeconds(60), TimeLimit = TimeSpan.FromSeconds(60) };
+            var note = await locator.LocateAsync("Change Shop.Calc.Add", CancellationToken.None);
             Assert.Contains("Calc.cs", note);
             Assert.DoesNotContain("Compiler-bound call edges", note);
             context.Config.Agent.SemanticRequestHints = "on";
-            note = await locator.LocateAsync("Review Shop.Calc.Add", CancellationToken.None);
+            note = await locator.LocateAsync("Fix Shop.Calc.Add", CancellationToken.None);
             Assert.Contains("Consumer.Run()", note);
-            var path = Path.Combine(repo.Root, "Shop", "Consumer.cs");
-            var previous = File.GetLastWriteTimeUtc(path);
             repo.Write("Shop/Consumer.cs", "namespace Shop { class Consumer { int Run()=>new Calc().Sub(1,2); } }");
-            File.SetLastWriteTimeUtc(path, previous);
-            note = await locator.LocateAsync("Verify Shop.Calc.Add", CancellationToken.None);
+            File.SetLastWriteTimeUtc(Path.Combine(repo.Root, "Shop", "Consumer.cs"), DateTime.UtcNow.AddSeconds(5));
+            note = await locator.LocateAsync("Extend Shop.Calc.Add", CancellationToken.None);
             Assert.DoesNotContain("Compiler-bound call edges", note);
         }
 

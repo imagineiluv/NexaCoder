@@ -55,7 +55,7 @@ namespace NexaCoder.Core.Agent
 
         /// <summary>~/.nexacoder/AGENTS.md: the user's instructions for every repository.</summary>
         public static string UserFilePath =>
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".nexacoder", FileName);
+            Path.Combine(Config.NexaConfig.UserFolder, FileName);
 
         /// <summary>The repository's AGENTS.md, which /remember writes to.</summary>
         public string RepositoryFile => Path.Combine(_root, FileName);

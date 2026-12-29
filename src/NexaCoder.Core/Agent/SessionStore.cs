@@ -51,9 +51,11 @@ namespace NexaCoder.Core.Agent
 
         public string LogPathFor(string id) => Path.Combine(Folder, id + ".jsonl");
 
+        string LockPathFor(string id) => PathFor(id) + ".persistent.lock";
+
         FileStream OpenWriteLease(string id)
         {
-            string path = PathFor(id) + ".persistent.lock";
+            string path = LockPathFor(id);
             if (!PathUtil.IsUnder(Folder, path)) throw new IOException("Unsafe session lease path.");
             Directory.CreateDirectory(Folder);
             if (!PathUtil.IsUnder(Folder, path)) throw new IOException("Unsafe session lease path.");
@@ -88,14 +90,17 @@ namespace NexaCoder.Core.Agent
             }
         }
 
-        FileStream? WriteLease(string id)
+        /// <summary>Only a session that works on a goal for longer than one run is guarded against a second program; the others need no file for it.</summary>
+        FileStream? WriteLease(AgentSession session)
         {
+            if (session.Goal?.PersistentBudget is null && !File.Exists(LockPathFor(session.Id))) return null;
             lock (_leaseGate)
-                return string.Equals(_leasedSession, id, StringComparison.Ordinal) ? null : OpenWriteLease(id);
+                return string.Equals(_leasedSession, session.Id, StringComparison.Ordinal) ? null : OpenWriteLease(session.Id);
         }
+
         public void Save(AgentSession session, BackupStore? backups = null, string? model = null)
         {
-            using var writeLease = WriteLease(session.Id);
+            using var writeLease = WriteLease(session);
             var messages = new JsonArray();
             foreach (var m in session.History) messages.Add(ToJson(m));
 

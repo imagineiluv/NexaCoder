@@ -31,12 +31,14 @@ namespace NexaCoder.Core.Config
                 parser.Consume<StreamEnd>();
                 return result as JsonObject ?? throw new InvalidDataException("YAML configuration root must be a mapping.");
             }
-            catch (YamlException ex) { throw new InvalidDataException("Invalid or unsupported YAML configuration.", ex); }
+            catch (YamlException ex) { throw new InvalidDataException($"line {ex.Start.Line}: {ex.Message}", ex); }
         }
+
+        static InvalidDataException At(ParsingEvent place, string problem) => new($"line {place.Start.Line}: {problem}");
 
         static void Check(NodeEvent node)
         {
-            if (!node.Anchor.IsEmpty || !node.Tag.IsEmpty) throw new InvalidDataException("YAML anchors and explicit tags are not supported.");
+            if (!node.Anchor.IsEmpty || !node.Tag.IsEmpty) throw At(node, "YAML anchors (&) and tags (!) are not supported here.");
         }
 
         static JsonNode? ReadNode(IParser parser, int depth, ref int nodes)
@@ -62,8 +64,8 @@ namespace NexaCoder.Core.Config
                     if (++nodes > MaxNodes) throw new InvalidDataException("YAML configuration exceeds the node limit.");
                     var key = parser.Consume<Scalar>();
                     Check(key);
-                    if (string.IsNullOrWhiteSpace(key.Value) || key.Value == "<<" || !keys.Add(key.Value))
-                        throw new InvalidDataException("YAML mapping contains an empty, duplicate or merge key.");
+                    if (string.IsNullOrWhiteSpace(key.Value) || key.Value == "<<") throw At(key, "a key is empty or a merge key (<<), which is not supported here.");
+                    if (!keys.Add(key.Value)) throw At(key, $"'{key.Value}' is there twice.");
                     map.Add(key.Value, ReadNode(parser, depth + 1, ref nodes));
                 }
                 return map;
@@ -75,7 +77,7 @@ namespace NexaCoder.Core.Config
                 while (!parser.TryConsume<SequenceEnd>(out _)) list.Add(ReadNode(parser, depth + 1, ref nodes));
                 return list;
             }
-            throw new InvalidDataException("YAML configuration must use JSON-compatible values; aliases are not supported.");
+            throw parser.Current is { } other ? At(other, "only mappings, lists and plain values are supported here, no aliases (*).") : new InvalidDataException("the file ends in the middle.");
         }
     }
 }

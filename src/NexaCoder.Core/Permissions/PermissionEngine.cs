@@ -140,7 +140,7 @@ namespace NexaCoder.Core.Permissions
             new(ExternalReadAction, PrivateFolders + "/**", PermissionEffect.Ask),
             new(ExternalReadAction, PrivateData, PermissionEffect.Ask),
             new(ExternalReadAction, PrivateData + "/**", PermissionEffect.Ask),
-            new(ExternalReadAction, "**/{nexacoder.json,.git-credentials,.netrc,_netrc,.npmrc,.pypirc}", PermissionEffect.Ask), // nexacoder.json: the API key
+            new(ExternalReadAction, "**/{nexacoder.json,nexacoder.yaml,nexacoder.yml,.git-credentials,.netrc,_netrc,.npmrc,.pypirc}", PermissionEffect.Ask), // nexacoder.*: the API key
             new(ExternalReadAction, "**/{id_rsa,id_dsa,id_ecdsa,id_ed25519,*.ppk,*.kdbx,*.publishsettings}", PermissionEffect.Ask),
             new("edit", "**/.git/**", PermissionEffect.Deny),
             new("edit", "**/.git", PermissionEffect.Deny),

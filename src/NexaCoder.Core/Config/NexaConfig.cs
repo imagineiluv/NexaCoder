@@ -79,8 +79,11 @@ namespace NexaCoder.Core.Config
         /// <summary>The MCP servers of the simulators, which are there without being configured.</summary>
         public SimulatorOptions Simulators { get; set; } = new();
 
-        public static string UserConfigPath => Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".nexacoder", "config.json");
+        /// <summary>The user's own settings and instructions: ~/.nexacoder, or the folder NEXACODER_USER_DIR names.</summary>
+        public static string UserFolder => EnvironmentValue("NEXACODER_USER_DIR") ??
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".nexacoder");
+
+        public static string UserConfigPath => Path.Combine(UserFolder, "config.json");
 
         /// <summary>
         /// Merges <paramref name="appConfigPath"/> (nexacoder.json next to nexacoder.exe), ~/.nexacoder/config.json,
@@ -106,12 +109,13 @@ namespace NexaCoder.Core.Config
                 {
                     node = IsYaml(path) ? YamlConfig.Read(path) : JsonNode.Parse(File.ReadAllText(path), documentOptions: DocumentOptions);
                 }
-                catch (JsonException ex)
+                catch (Exception ex) when (ex is JsonException or InvalidDataException)
                 {
                     throw new InvalidDataException($"{path}: {ex.Message}", ex);
                 }
 
                 if (node is not JsonObject obj) throw new InvalidDataException($"{path}: the root must be a JSON object.");
+                if (Path.GetExtension(path).Equals(".json", StringComparison.OrdinalIgnoreCase) && YamlNextTo(path) is { } unused) notices.Add($"{unused} is not read: {Path.GetFileName(path)} is there too.");
                 if (repository)
                 {
                     RestrictRepositoryConfig(obj, path, notices, repositoryRestrictions);
@@ -124,10 +128,10 @@ namespace NexaCoder.Core.Config
                 return obj;
             }
 
-            if (appConfigPath is not null) MergeFile(PreferExistingConfig(appConfigPath));
-            MergeFile(PreferExistingConfig(UserConfigPath));
+            if (appConfigPath is not null) MergeFile(ExistingFile(appConfigPath));
+            MergeFile(ExistingFile(UserConfigPath));
             // Null when it is also the application's file (NexaCoder run in its own folder): then it is not the repository's.
-            var repositoryPath = PreferExistingConfig(Path.Combine(root, ProjectFileName));
+            var repositoryPath = ExistingFile(Path.Combine(root, ProjectFileName));
             var repository = MergeFile(repositoryPath, repository: true);
             if (explicitPath is not null)
             {
@@ -174,15 +178,10 @@ namespace NexaCoder.Core.Config
 
         static bool IsYaml(string path) => Path.GetExtension(path).Equals(".yaml", StringComparison.OrdinalIgnoreCase) || Path.GetExtension(path).Equals(".yml", StringComparison.OrdinalIgnoreCase);
 
-        // Keep existing JSON installations unchanged; otherwise accept YAML at the same configuration layer.
-        static string PreferExistingConfig(string path)
-        {
-            if (File.Exists(path) || !Path.GetExtension(path).Equals(".json", StringComparison.OrdinalIgnoreCase)) return path;
-            var yaml = Path.ChangeExtension(path, ".yaml");
-            if (File.Exists(yaml)) return yaml;
-            var yml = Path.ChangeExtension(path, ".yml");
-            return File.Exists(yml) ? yml : path;
-        }
+        /// <summary>The settings file at this place: the .json file, or the .yaml or .yml file when only that is there. The .json path when none is.</summary>
+        public static string ExistingFile(string path) => File.Exists(path) ? path : YamlNextTo(path) ?? path;
+
+        static string? YamlNextTo(string path) => new[] { ".yaml", ".yml" }.Select(e => Path.ChangeExtension(path, e)).FirstOrDefault(File.Exists);
 
         /// <summary>
         /// A repository's nexacoder.json comes with the repository, so it may make NexaCoder ask more, never less:

@@ -427,7 +427,7 @@ namespace NexaCoder.Tests
 
 
         [Fact]
-        public async Task Interrupted_stream_after_a_write_cannot_execute_or_retry_partial_tool_call()
+        public async Task A_call_in_a_reply_that_broke_off_is_not_run_and_the_model_is_asked_once_more()
         {
             using var repo=new TempRepo();
             static string Write(string content) => "data: " + System.Text.Json.JsonSerializer.Serialize(new
@@ -435,13 +435,15 @@ namespace NexaCoder.Tests
                 choices=new[] {new {delta=new {tool_calls=new[] {new {index=0,id="call_"+content,
                     function=new {name="write",arguments=System.Text.Json.JsonSerializer.Serialize(new {path="out.txt",content})}}}}}}
             }) + "\n\n";
-            var handler=new SequenceHttpHandler(Write("first")+"data: [DONE]\n\n",Write("second"));
+            var handler=new SequenceHttpHandler(Write("first")+"data: [DONE]\n\n",Write("second"),
+                "data: {\"choices\":[{\"delta\":{\"content\":\"Written.\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n");
             using var llm=new OpenAiChatClient(new LlmOptions(),handler);
             var agent=CreateAgent(repo,llm);
             var result=await agent.RunAsync("Write out.txt with first.",new Notices(),CancellationToken.None);
-            Assert.Equal(AgentStopReason.Error,result.Reason);
+            Assert.Equal(AgentStopReason.Completed,result.Reason);
+            Assert.Equal("Written.",result.FinalText);
             Assert.Equal("first",repo.Read("out.txt"));
-            Assert.Equal(2,handler.RequestBodies.Count);
+            Assert.Equal(3,handler.RequestBodies.Count);
         }
 
         [Fact]

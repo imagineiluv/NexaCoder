@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
@@ -68,7 +69,8 @@ namespace NexaCoder.Core.Agent
             if (content.Text.Length > MaxChars) throw new IOException("Memory file exceeds the local limit.");
             return content;
         }
-        /// <summary>Choose complete, relevant local notes first, recency breaks ties; no inference or remote index.</summary>
+
+        /// <summary>The notes for a request: all when they fit, else those that share words with it first, then the newest.</summary>
         public string Select(string? request, int maxChars = PromptMaxChars)
         {
             maxChars = Math.Max(0, Math.Min(maxChars, PromptMaxChars));
@@ -79,7 +81,7 @@ namespace NexaCoder.Core.Agent
                 .Distinct(StringComparer.OrdinalIgnoreCase).Take(64).ToArray();
             var ranked = TextFile.SplitLines(text).Select((line, index) => new { Line = line.Trim(), Index = index })
                 .Where(n => IsNote(n.Line) && n.Line.Length <= MaxNoteChars + 2)
-                .Select(n => new { n.Line, n.Index, Score = terms.Where(t => n.Line.IndexOf(t, StringComparison.OrdinalIgnoreCase) >= 0).Sum(t => Math.Min(t.Length, 32)) })
+                .Select(n => new { n.Line, n.Index, Score = terms.Sum(t => Math.Min(Forms(t).FirstOrDefault(f => n.Line.IndexOf(f, StringComparison.OrdinalIgnoreCase) >= 0)?.Length ?? 0, 32)) })
                 .OrderByDescending(n => n.Score).ThenByDescending(n => n.Index);
             var result = new System.Text.StringBuilder();
             foreach (var note in ranked)
@@ -89,6 +91,14 @@ namespace NexaCoder.Core.Agent
             }
             return result.ToString().TrimEnd();
         }
+
+        /// <summary>The word, then without the particle a Korean word may end with: "주문서비스에서는", "OrderService를".</summary>
+        static IEnumerable<string> Forms(string word)
+        {
+            yield return word;
+            for (int cut = 1; cut <= 3 && word.Length - cut >= 2 && word[word.Length - cut] is >= '\uAC00' and <= '\uD7A3'; cut++) yield return word.Substring(0, word.Length - cut);
+        }
+
         /// <summary>
         /// Adds <paramref name="note"/> as a "- " line, or puts it in place of the one note that contains
         /// <paramref name="replaces"/>. Returns false with the reason, for the model, when it cannot.

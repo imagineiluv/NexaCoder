@@ -218,18 +218,32 @@ namespace App
         }
 
         [Fact]
-        public async Task Semantic_reference_search_refuses_project_wide_scan_with_restricted_reads()
+        public async Task References_in_files_that_may_not_be_read_are_only_counted()
         {
             using var repo = new TempRepo();
             repo.Write("Shop/Shop.csproj", SdkNet48);
             repo.Write("Shop/Calc.cs", Calc);
-            repo.Write("Shop/Secret.cs", "namespace Shop { class ForbiddenSentinel { int Run()=>new Calc().Add(1,2); } }");
+            repo.Write("Shop/Program.cs", Program);
+            repo.Write("Shop/Secret.cs", "namespace Shop { class ForbiddenSentinel { int Run()=>new Calc().Add(1,2); public void Hide() { } } }");
             var context = repo.Context(rules: new[] { new PermissionRule("read", "Shop/Secret.cs", PermissionEffect.Deny) });
-            var result = await new FindReferencesTool(new SemanticWorkspace()).Run(context, new { name = "Calc.Add" });
-            Assert.True(result.IsError, result.Output);
-            Assert.Contains("restricted read", result.Output);
+            var tool = new FindReferencesTool(new SemanticWorkspace());
+
+            var result = await tool.Run(context, new { path = "Shop/Calc.cs", line = 5 });
+            Assert.False(result.IsError, result.Output);
+            Assert.Contains("calc.Add(1, 2)", result.Output);
+            Assert.Contains("1 more place in files that may not be read", result.Output);
             Assert.DoesNotContain("ForbiddenSentinel", result.Output);
             Assert.DoesNotContain("Secret.cs", result.Output);
+
+            var hidden = await tool.Run(context, new { name = "ForbiddenSentinel.Hide" });
+            Assert.True(hidden.IsError);
+            Assert.DoesNotContain("Secret.cs", hidden.Output);
+            Assert.True((await tool.Run(context, new { path = "Shop/Secret.cs", line = 1, name = "Hide" })).IsError);
+
+            // Files that are asked about like the folder itself are shown once the search is allowed.
+            var asked = new NexaConfig { DefaultPermissions = { ["read"] = PermissionEffect.Ask } };
+            var all = await tool.Run(repo.Context(config: asked, prompt: new FixedApproval(ApprovalAnswer.Yes)), new { path = "Shop/Calc.cs", line = 5 });
+            Assert.Contains("Secret.cs", all.Output);
         }
 
         [Fact]

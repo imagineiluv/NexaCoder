@@ -174,6 +174,7 @@ Options:
       --test             check: run the tests instead of only building
 
 In a session: /help /plan /build /undo /redo /revert /changes /diff /compact /new /sessions /resume /status /mcp /tools /add-dir /goal /exit
-Environment: NEXACODER_BASE_URL, NEXACODER_MODEL, NEXACODER_API_KEY, NEXACODER_CONTEXT_WINDOW";
+Environment: NEXACODER_BASE_URL, NEXACODER_MODEL, NEXACODER_API_KEY, NEXACODER_CONTEXT_WINDOW,
+             NEXACODER_USER_DIR (the folder of your own settings instead of ~/.nexacoder)";
     }
 }

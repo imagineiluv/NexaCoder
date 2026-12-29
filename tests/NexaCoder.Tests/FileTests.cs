@@ -405,7 +405,30 @@ namespace NexaCoder.Tests
         {
             using var repo = new TempRepo();
             repo.Write("nexacoder.yaml", yaml);
-            Assert.Throws<InvalidDataException>(() => NexaConfig.Load(repo.Root));
+            var message = Assert.Throws<InvalidDataException>(() => NexaConfig.Load(repo.Root)).Message;
+            Assert.Contains("nexacoder.yaml: line ", message);
+        }
+
+        [Fact]
+        public void A_mistake_in_yaml_is_said_with_its_line()
+        {
+            using var repo = new TempRepo();
+            repo.Write("nexacoder.yaml", "llm:\n  model: qwen3-8b\n  model: gpt-oss-20b\n");
+            Assert.Contains("nexacoder.yaml: line 3: 'model' is there twice", Assert.Throws<InvalidDataException>(() => NexaConfig.Load(repo.Root)).Message);
+            repo.Write("nexacoder.yaml", "llm:\n  model: \"qwen3-8b\n");
+            Assert.Contains("nexacoder.yaml: line ", Assert.Throws<InvalidDataException>(() => NexaConfig.Load(repo.Root)).Message);
+        }
+
+        [Fact]
+        public void A_yaml_file_next_to_a_json_file_is_said_to_be_unused()
+        {
+            using var repo = new TempRepo();
+            repo.Write("nexacoder.yml", "llm:\n  model: gpt-oss-20b\n");
+            Assert.Equal(repo.Path_("nexacoder.yml"), NexaConfig.ExistingFile(repo.Path_("nexacoder.json")));
+            Assert.Empty(NexaConfig.Load(repo.Root).Notices);
+            repo.Write("nexacoder.json", "{}");
+            Assert.Equal(repo.Path_("nexacoder.json"), NexaConfig.ExistingFile(repo.Path_("nexacoder.json")));
+            Assert.Contains("nexacoder.yml is not read", Assert.Single(NexaConfig.Load(repo.Root).Notices));
         }
 
         [Fact]

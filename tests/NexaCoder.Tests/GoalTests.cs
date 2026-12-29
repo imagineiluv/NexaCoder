@@ -395,6 +395,22 @@ namespace NexaCoder.Tests
             Assert.Empty(llm.Requests);
         }
         [Fact]
+        public async Task Only_a_persistent_goal_leaves_a_lock_file()
+        {
+            using var repo = new TempRepo();
+            var store = SessionStore.ForRepository(repo.Root);
+            store.Save(new AgentSession());
+            Assert.Empty(Directory.GetFiles(store.Folder, "*.lock"));
+            var (agent, runner) = Create(repo, new ScriptedLlm().ThenAnswer("BLOCKED: user input required."), Persistent, store);
+            await runner.StartAsync(GoalSpec.Parse("Write it --check file a.txt has finished"), NullAgentObserver.Instance, CancellationToken.None);
+            Assert.Single(Directory.GetFiles(store.Folder, "*.lock"));
+            using (new FileStream(store.PathFor(agent.Session.Id) + ".persistent.lock", FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                Assert.ThrowsAny<IOException>(() => store.Save(agent.Session)); // another program works on it
+            }
+        }
+
+        [Fact]
         public void A_malformed_persistent_marker_cannot_downgrade_to_legacy_resume()
         {
             var raw = new GoalState(GoalSpec.Parse("Write --check file a.txt"), 1).ToJson();

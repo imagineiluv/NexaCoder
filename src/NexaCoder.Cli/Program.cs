@@ -79,7 +79,7 @@ namespace NexaCoder.Cli
         static int Init(CliOptions options)
         {
             var root = CliHost.ResolveRoot(options);
-            var path = Path.Combine(root, NexaConfig.ProjectFileName);
+            var path = NexaConfig.ExistingFile(Path.Combine(root, NexaConfig.ProjectFileName));
             if (File.Exists(path))
             {
                 Console.Error.WriteLine($"{path} already exists.");

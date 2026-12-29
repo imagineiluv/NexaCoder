@@ -142,23 +142,6 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
-        public async Task Workbook_vision_denied_reports_not_analyzed_and_sends_no_picture()
-        {
-            using var repo = new TempRepo();
-            WriteBook(repo,Picture,extra:R("image1","image","../media/pixel.png"),image:true);
-            var config=new NexaConfig(); config.Llm.Vision=true;
-            var approval=new FixedApproval(ApprovalAnswer.No);
-            var llm=new ScriptedLlm().ThenAnswer("done");
-            var context=repo.Context(config:config,prompt:approval);
-            var agent=new CodingAgent(llm,StandardTools.Create(),context,new SystemPromptBuilder(repo.Root,config,ProjectScanner.BuildContext(repo.Root,context.Walker)));
-            await agent.RunAsync("Describe @map.xlsx",new NullAgentObserver(),CancellationToken.None);
-            Assert.Single(llm.Requests);
-            Assert.Contains(approval.Requests,r=>r.Action=="workbook_vision");
-            Assert.Contains(agent.Session.History,m=>m.Content?.Contains("not analyzed") == true);
-            Assert.DoesNotContain(llm.Requests.SelectMany(r=>r.Messages),m=>m.Images?.Count>0);
-        }
-
-        [Fact]
         public async Task Detached_straight_line_with_unique_boundary_is_only_a_candidate()
         {
             using var repo = new TempRepo();
@@ -199,12 +182,13 @@ namespace NexaCoder.Tests
             using var repo = new TempRepo();
             WriteBook(repo,Picture,extra:R("image1","image","../media/pixel.png"),image:true);
             var config=new NexaConfig();config.Llm.Vision=true;
-            var approval=new FixedApproval(ApprovalAnswer.Yes);
+            var approval=new FixedApproval(ApprovalAnswer.No); // not asked: the user attached the workbook
             var llm=new ScriptedLlm().ThenAnswer("{\"nodes\":[],\"edges\":[],\"visibleText\":[],\"uncertain\":[\"unreadable arrow\"]}").ThenAnswer("done");
             var context=repo.Context(config:config,prompt:approval);
             var agent=new CodingAgent(llm,StandardTools.Create(),context,new SystemPromptBuilder(repo.Root,config,ProjectScanner.BuildContext(repo.Root,context.Walker)));
             await agent.RunAsync("Describe @map.xlsx",new NullAgentObserver(),CancellationToken.None);
             Assert.Equal(2,llm.Requests.Count);
+            Assert.Empty(approval.Requests);
             Assert.Single(llm.Requests[0].Messages.Last().Images!);
             Assert.Contains(agent.Session.History,m=>m.Content?.Contains("Visual observation (unverified") == true);
             Assert.DoesNotContain(agent.Session.History,m=>m.Images?.Count>0);
@@ -325,21 +309,44 @@ namespace NexaCoder.Tests
             Assert.Equal(before,File.ReadAllBytes(repo.Path_("map.xlsx")));
         }
 
-        [Fact]
-        public async Task Vision_tool_call_requires_fresh_approval_even_with_auto_approve()
+        [Theory]
+        [InlineData("http://other:9000/v1", true)]
+        [InlineData(null, false)] // on the server that has the conversation
+        public async Task Pictures_that_the_model_picks_go_to_another_server_only_after_a_yes(string? server, bool asks)
         {
             using var repo = new TempRepo();
             WriteBook(repo,Picture,extra:R("image1","image","../media/pixel.png"),image:true);
-            var config=new NexaConfig();config.Llm.Vision=true;
+            var config=new NexaConfig { AutoApprove=true };
+            config.Llm.Vision=false;
+            config.Llm.VisionModel=new System.Text.Json.Nodes.JsonObject { ["model"]="eyes" };
+            if (server is not null) config.Llm.VisionModel["baseUrl"]=server;
             var approval=new FixedApproval(ApprovalAnswer.No);
             var llm=new ScriptedLlm().ThenCall("read",new {path="map.xlsx",view="diagram",include_images=true}).ThenAnswer("done");
+            var eyes=new ScriptedLlm().ThenAnswer("{\"nodes\":[],\"edges\":[],\"visibleText\":[\"PUMP 3\"],\"uncertain\":[]}");
             var context=repo.Context(config:config,prompt:approval);
-            var agent=new CodingAgent(llm,StandardTools.Create(),context,new SystemPromptBuilder(repo.Root,config,ProjectScanner.BuildContext(repo.Root,context.Walker)));
+            var agent=new CodingAgent(llm,StandardTools.Create(),context,new SystemPromptBuilder(repo.Root,config,ProjectScanner.BuildContext(repo.Root,context.Walker)))
+            {
+                Pictures=new PictureReader(eyes,"eyes"),
+            };
             await agent.RunAsync("Read and explain the workbook.",new NullAgentObserver(),CancellationToken.None);
-            Assert.Equal(2,llm.Requests.Count);
-            Assert.Contains(approval.Requests,r=>r.Action=="workbook_vision" && r.Scope==config.Llm.BaseUrl);
-            Assert.Contains(agent.Session.History,m=>m.Content?.Contains("vision permission denied") == true);
+            Assert.Equal(asks,approval.Requests.Any(r=>r.Action=="workbook_vision" && r.Scope==server));
+            Assert.Equal(asks ? 0 : 1,eyes.Requests.Count);
+            Assert.Contains(agent.Session.History,m=>m.Content?.Contains(asks ? "vision permission denied" : "PUMP 3") == true);
             Assert.DoesNotContain(llm.Requests.SelectMany(r=>r.Messages),m=>m.Images?.Count>0);
+        }
+
+        [Fact]
+        public async Task Drawings_leave_room_for_the_table_when_the_context_is_small()
+        {
+            using var repo = new TempRepo();
+            WriteBook(repo,string.Concat(Enumerable.Range(1,80).Select(i=>Shape(i,"STATION NUMBER "+i,i*3))),cells:true);
+            var config=new NexaConfig { Llm=new LlmOptions { ContextWindow=8192 } };
+            var both=(await new ReadTool().Run(repo.Context(config:config),new {path="map.xlsx"})).Output;
+            Assert.Contains("Drawing evidence limited",both);
+            Assert.Contains("Cell data:",both);
+            Assert.InRange(both.IndexOf("Cell data:",System.StringComparison.Ordinal),500,3500);
+            var alone=(await new ReadTool().Run(repo.Context(config:config),new {path="map.xlsx",view="diagram"})).Output;
+            Assert.InRange(alone.Length,both.Length*3/2,9000);
         }
     }
 }

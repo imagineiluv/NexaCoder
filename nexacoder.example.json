@@ -121,6 +121,8 @@
                                     // folders it names outside the opened one (a path, or the name of a project next to it)
     "checkMissing": true,           // look up what an answer says is missing; when it is there, tell the model where and have it answer again (once)
     // "requestMapChars": 1500,     // and list the files closest to them, by what uses what (0: off; default: 1500 with the small profile, else off)
+    "semanticRequestHints": "auto", // who calls the method that a request names ("Order.Submit"), from the compiler: "on", "off", "auto" (with the profiles small and gpt-oss)
+    // "modelProfiles": { "openai/gpt-oss-120b": "full", "*qwen3-8b*": "small" }, // the profile for each model: auto, small, full, gpt-oss; "profile" above goes first
     "codeFlow": true,               // for a request to explain C# code: follow what it calls, its events, reflection and callers, and give the model this with the code
     "codeFlowParts": 4,             // code for this that has no room is read in up to so many parts first, each with a short question to the model (0: off)
     "showReasoning": false,         // print the model's thinking (otherwise only "(thinking...)")

@@ -190,13 +190,18 @@ namespace NexaCoder.Core.Llm
         }
 
         public int? StatusCode { get; }
+
+        /// <summary>The reply had begun: what the error says is about the connection, not about the request.</summary>
         public bool PartialResponse { get; }
 
         /// <summary>The server did not take the pictures of the request.</summary>
         public bool RefusedPictures { get; set; }
 
-        /// <summary>Retry connection failures only before substantive response data was received.</summary>
-        public bool IsTransient => !PartialResponse && (StatusCode is null or >= 500 or 429);
+        /// <summary>
+        /// Worth another try, also when a part of the reply was there: nothing was done with it. Tools run only from a reply that
+        /// came to its end.
+        /// </summary>
+        public bool IsTransient => StatusCode is null or >= 500 or 429;
 
         /// <summary>No credit left, or not let in: the next request gets the same answer.</summary>
         public bool IsRefusal => StatusCode is 401 or 402 or 403;

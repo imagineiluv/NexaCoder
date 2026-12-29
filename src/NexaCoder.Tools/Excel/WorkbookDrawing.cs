@@ -138,7 +138,7 @@ namespace NexaCoder.Tools.Excel
                             var ext=Path.GetExtension(media);
                             if (!ext.Equals(".png",StringComparison.OrdinalIgnoreCase) && !ext.Equals(".jpg",StringComparison.OrdinalIgnoreCase) && !ext.Equals(".jpeg",StringComparison.OrdinalIgnoreCase))
                             { Line("    embedded image (unsupported format; not analyzed)."); continue; }
-                            if (pictures is null) { Line("    embedded image (not analyzed; read with include_images=true to request vision)."); continue; }
+                            if (pictures is null) { Line("    embedded image (not looked at; include_images=true describes it)."); continue; }
                             if (pictures.Count>=MaxPictures) { Line("    embedded image omitted (image count limit; not analyzed)."); continue; }
                             var bytes=book.ReadPartBytes(media,MaxPictureBytes,token);
                             if (bytes is null || !HasRasterSignature(bytes,ext)) { Line("    embedded image unavailable, invalid or too large; not analyzed."); continue; }
@@ -184,7 +184,7 @@ namespace NexaCoder.Tools.Excel
                     Line("Drawing " + (k+1) + ": unavailable (invalid or oversized XML).");
                 }
             }
-            if (limited || ids.Count > MaxDrawings || output.Length >= maximum - MaxText) output.AppendLine("Drawing evidence limited; some objects or connections omitted. Do not assume completeness.");
+            if (limited || ids.Count > MaxDrawings || output.Length >= maximum - MaxText) output.AppendLine("Drawing evidence limited; some objects or connections omitted. Do not assume completeness: view=\"diagram\" has room for more.");
             return output.ToString().TrimEnd();
         }
 

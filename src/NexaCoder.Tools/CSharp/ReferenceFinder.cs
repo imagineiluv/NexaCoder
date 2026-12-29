@@ -473,7 +473,7 @@ namespace NexaCoder.Tools.CSharp
             }
         }
 
-        /// <summary>Bounded observed calls with exact overload binding; not a runtime or exhaustive call graph.</summary>
+        /// <summary>Who calls which overload, as the compiler binds the calls; a few of them, no complete call graph.</summary>
         public static string? CompactCallEvidence(ReferenceSearch search, Func<string, string> display, Func<string, bool> allowed, int maxChars = 1000)
         {
             var confirmed = search.References.Where(h => !h.Candidate && h.EnclosingMember is not null && h.BoundMember is not null && allowed(h.File))
@@ -491,6 +491,7 @@ namespace NexaCoder.Tools.CSharp
             }
             return count == 0 ? null : sb.ToString();
         }
+
         static int ByPlace(ReferenceHit a, ReferenceHit b)
         {
             int byFile = string.Compare(a.File, b.File, StringComparison.OrdinalIgnoreCase);

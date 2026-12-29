@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -282,8 +283,7 @@ namespace NexaCoder.Core.Llm
                         catch (Exception ex) when (acc.HasTerminal && idle.IsCancellationRequested &&
                             !cancellationToken.IsCancellationRequested && ex is not LlmException)
                         {
-                            // The explicit terminal was received. Usage/[DONE] is optional;
-                            // never keep waiting on a server that leaves its connection open.
+                            // The finish_reason was there, so the reply is complete: usage and [DONE] are not waited for longer.
                         }
 
                         // Closing a response that is not read to its end can wait for the rest of it on .NET Framework.
@@ -303,7 +303,7 @@ namespace NexaCoder.Core.Llm
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
-                throw new LlmException($"The LLM server made no substantive progress for {idleSpan.TotalSeconds:0}s (llm.idleTimeoutSeconds).", null, null, partialResponse: acc?.HasProgress == true);
+                throw new LlmException($"No progress from the LLM server for {idleSpan.TotalSeconds:0}s (llm.idleTimeoutSeconds).", null, null, partialResponse: acc?.HasProgress == true);
             }
             catch (HttpRequestException ex)
             {
@@ -319,8 +319,16 @@ namespace NexaCoder.Core.Llm
             }
         }
 
-        static async Task ReadEventStreamAsync(Stream stream, ResponseAccumulator acc, CancellationTokenSource idle, TimeSpan idleSpan)
+        /// <summary>
+        /// Signs of life without any text (": keep-alive", empty deltas) prolong the wait up to this many times
+        /// llm.idleTimeoutSeconds: a slow server sends them while it reads a long prompt, a stuck one for ever.
+        /// </summary>
+        internal int KeepAliveSpans { get; set; } = 4;
+
+        async Task ReadEventStreamAsync(Stream stream, ResponseAccumulator acc, CancellationTokenSource idle, TimeSpan idleSpan)
         {
+            var longest = TimeSpan.FromTicks(idleSpan.Ticks * Math.Max(1, KeepAliveSpans));
+            var sinceProgress = Stopwatch.StartNew();
             using var reader = new StreamReader(stream, Encoding.UTF8);
             while (true)
             {
@@ -328,9 +336,11 @@ namespace NexaCoder.Core.Llm
                 if (line is null)
                 {
                     if (acc.HasTerminal) return;
-                    throw new LlmException("The response stream ended without a terminal marker or finish reason.", null, null,
+                    throw new LlmException("The LLM server ended the reply in the middle (no finish_reason, no [DONE]).", null, null,
                         partialResponse: acc.HasProgress);
                 }
+
+                if (!acc.HasTerminal && longest - sinceProgress.Elapsed is var left && left > TimeSpan.Zero) idle.CancelAfter(left < idleSpan ? left : idleSpan);
                 if (line.Length == 0 || line[0] == ':') continue;
                 acc.AddRaw(line);
                 int progress = acc.ProgressVersion;
@@ -349,7 +359,10 @@ namespace NexaCoder.Core.Llm
                 if (!hadTerminal && acc.HasTerminal)
                     idle.CancelAfter(TimeSpan.FromSeconds(Math.Min(5, idleSpan.TotalSeconds)));
                 else if (!acc.HasTerminal && acc.ProgressVersion != progress)
+                {
+                    sinceProgress.Restart();
                     idle.CancelAfter(idleSpan);
+                }
             }
         }
 

@@ -121,6 +121,19 @@ namespace NexaCoder.Tests
             int start = prompt.IndexOf("# Memory (", StringComparison.Ordinal);
             Assert.True(start >= 0 && prompt.Length - start <= 1400);
         }
+
+        [Theory]
+        [InlineData("출하검사에서는 뭘 봐야 해?")]
+        [InlineData("출하검사를 고쳐 줘")]
+        [InlineData("LedgerVoucher를 고쳐 줘")]
+        public void A_note_is_found_when_the_word_has_a_particle(string request)
+        {
+            using var repo = new TempRepo();
+            string filler = string.Join("\n", Enumerable.Range(0, 70).Select(i => $"- Example{i:D2}: " + new string('x', 100)));
+            repo.Write(".nexacoder/memory.md", "- 출하검사: LedgerVoucher needs the audit receipt.\n" + filler + "\n");
+            Assert.StartsWith("- 출하검사", new ProjectMemory(repo.Root).Select(request, 1000));
+        }
+
         [Fact]
         public void A_busy_memory_writer_cannot_lose_an_existing_note()
         {
