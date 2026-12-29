@@ -546,7 +546,7 @@ namespace NexaCoder.Core.Agent
                 {
                     noRoomSaid = true;
                     Stats.Count(AgentStats.AnswerFromNote);
-                    Append(ChatMessage.User("[note] " + NoRoomToRead, MessageKind.Note));
+                    Append(ChatMessage.User("[note] " + NoRoomToRead + HowLong(Config.Llm.MaxOutputTokens), MessageKind.Note));
                 }
 
                 var tools = answerOnlyRecovery || fromNote ? Array.Empty<ToolDefinition>() : OfferedTools();
@@ -626,6 +626,23 @@ namespace NexaCoder.Core.Agent
                 {
                     return new AgentRunResult("", step, AgentStopReason.Cancelled);
                 }
+                catch (LlmException ex) when (ex.IsOutOfMemory)
+                {
+                    // Not the length of the prompt: only old tool output goes, never the request or the code that went with it.
+                    if (overflows < MaxOverflows && ContextPruner.Prune(Session, Config, fixedTokens, observer, force: true).Freed > 0)
+                    {
+                        overflows++;
+                        Stats.Count(AgentStats.ContextPruned);
+                        KeepShown();
+                        step--;
+                        continue;
+                    }
+
+                    var full = "The model server has no memory free for this request. It is not too long for the context window, and nothing was removed from the conversation. " +
+                               "Free memory on the server (load the model again, close other programs) or raise its memory limit, then send the request again.";
+                    observer.OnNotice(full);
+                    return new AgentRunResult($"{full}\nThe server said: {(ex.Message.Length > 300 ? ex.Message.Substring(0, 300) + "..." : ex.Message)}", step, AgentStopReason.Error);
+                }
                 catch (LlmException ex) when (ex.IsContextOverflow && !_noLongReplies && _replyLimit > Config.Llm.ReservedOutputTokens)
                 {
                     // The reply asked for may be what does not fit: first a shorter one, before anything of the conversation goes.
@@ -633,6 +650,13 @@ namespace NexaCoder.Core.Agent
                     observer.OnNotice($"The server has no room for a reply of {OutputLimit.Format(_replyLimit)} tokens beside the prompt; asking for {OutputLimit.Format(Config.Llm.ReservedOutputTokens)}.");
                     step--;
                     continue;
+                }
+                catch (LlmException ex) when (ex.IsContextOverflow && fromNote && answer.Length > 0)
+                {
+                    // The rest of an answer that was cut off: to make room for it, the code it is about would have to go.
+                    if (Session.History.Count > 0 && Session.History[Session.History.Count - 1] is { Role: Roles.User, Kind: MessageKind.Note }) Session.History.RemoveAt(Session.History.Count - 1);
+                    observer.OnNotice(CutWithoutRoom());
+                    return new AgentRunResult(answer.ToString(), step - 1, AgentStopReason.Completed);
                 }
                 catch (LlmException ex) when (ex.IsContextOverflow && overflows < MaxOverflows)
                 {
@@ -699,7 +723,8 @@ namespace NexaCoder.Core.Agent
                     }
 
                     if (cutOff) Stats.Count(repeats ? AgentStats.AnswerRepeated : AgentStats.AnswerCutOff);
-                    if ((empty || cutOff) && answerRetries < MaxAnswerRetries && step < maxSteps)
+                    bool noRoomToGoOn = fromNote && cutOff && !empty && !repeats && !HasRoomToGoOn(fixedTokens, reply);
+                    if ((empty || cutOff) && answerRetries < MaxAnswerRetries && step < maxSteps && !noRoomToGoOn)
                     {
                         // Ask again in the same turn. A blank reply is left out of the history: the model answers the request,
                         // not an empty turn of its own.
@@ -861,7 +886,7 @@ namespace NexaCoder.Core.Agent
                     }
                     else if (cutOff)
                     {
-                        observer.OnNotice("The reply hit the output limit (llm.maxOutputTokens) and may be incomplete.");
+                        observer.OnNotice(noRoomToGoOn ? CutWithoutRoom() : "The reply hit the output limit (llm.maxOutputTokens) and may be incomplete.");
                     }
 
                     Append(reply);
@@ -1465,6 +1490,29 @@ namespace NexaCoder.Core.Agent
             "The context window has no room to read files besides the code and facts above. Answer the request now, in full, from them, with the names, files and lines they give. " +
             "Where they are not enough, say so and name the method to ask about next.";
 
+        /// <summary>How long to wait for a server without memory: until the requests of others are done.</summary>
+        internal TimeSpan[] MemoryWaits { get; set; } = { TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(20), TimeSpan.FromSeconds(60) };
+
+        /// <summary>With a short output limit: how long the answer may be. Else it begins with a table of everything and is cut off before it comes to the point.</summary>
+        static string HowLong(int maxOutputTokens)
+        {
+            if (maxOutputTokens >= 4000) return "";
+            int lines = Compat.Clamp(maxOutputTokens / 70, 8, 40);
+            return $" The reply is cut off after {maxOutputTokens} tokens, thinking included, so think briefly and write at most {lines} lines: first what was asked, the most important things first. No table of everything.";
+        }
+
+        string CutWithoutRoom() =>
+            $"The reply was cut off at the output limit (llm.maxOutputTokens, {Config.Llm.MaxOutputTokens:N0}) and the context window has no room for the rest. Ask about one part of it, or raise the limit.";
+
+        /// <summary>Whether the rest of a reply that was cut off fits beside the conversation with this first part in it.</summary>
+        bool HasRoomToGoOn(int fixedTokens, ChatMessage reply)
+        {
+            const int Note = 50;
+            // The size of the prompt is an estimate until the server has counted one of this session.
+            double scale = ContextPruner.Scale(Session) * (Session.LastUsage is null ? 1.3 : 1.05);
+            return (TokenEstimator.Estimate(Session.History) + TokenEstimator.Estimate(reply) + Note) * scale <= ContextPruner.Budget(Config, fixedTokens);
+        }
+
         /// <summary>Whether one more file would fit beside what is there, about 150 lines of code.</summary>
         bool HasRoomToRead()
         {
@@ -1744,7 +1792,12 @@ namespace NexaCoder.Core.Agent
 
                     return response;
                 }
-                catch (LlmException ex) when (ex.IsTransient && attempt < delays.Length && !cancellationToken.IsCancellationRequested)
+                catch (LlmException ex) when (ex.IsOutOfMemory && attempt < MemoryWaits.Length && !cancellationToken.IsCancellationRequested)
+                {
+                    observer.OnNotice($"The model server has no memory free for this prompt; trying again in {MemoryWaits[attempt].TotalSeconds:0} s.");
+                    await Task.Delay(MemoryWaits[attempt], cancellationToken);
+                }
+                catch (LlmException ex) when (ex.IsTransient && !ex.IsOutOfMemory && attempt < delays.Length && !cancellationToken.IsCancellationRequested)
                 {
                     observer.OnNotice($"{ex.Message} Retrying in {delays[attempt]}s...");
                     await Task.Delay(TimeSpan.FromSeconds(delays[attempt]), cancellationToken);

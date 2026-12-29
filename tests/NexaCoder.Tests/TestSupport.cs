@@ -115,6 +115,12 @@ namespace NexaCoder.Tests
 
         public ScriptedLlm ThenAnswer(string text) => Then(new ChatResponse { Content = text });
 
+        public ScriptedLlm ThenFail(LlmException error)
+        {
+            _responses.Enqueue(_ => throw error);
+            return this;
+        }
+
         public Task<ChatResponse> CompleteAsync(ChatRequest request, IStreamObserver? observer, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();

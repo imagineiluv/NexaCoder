@@ -1234,7 +1234,12 @@ powershell -ExecutionPolicy Bypass -File evals\compare-options.ps1 -Options rout
 
 **컨텍스트 길이 오류가 나거나, 모델이 규칙과 요청을 잊은 듯이 답합니다**: `llm.contextWindow`를 서버 값과 같게 맞추세요(llama-server `-c`, Ollama `OLLAMA_CONTEXT_LENGTH`, vLLM `--max-model-len`, SGLang `--context-length`). 서버의 실제 값은 `nexacoder ping`의 `Context:` 줄에 나옵니다. Ollama는 기본값이 작고(4,096일 수 있음), 넘치는 요청의 앞부분을 오류 없이 잘라 낼 수 있습니다.
 
+**`The model server has no memory free` 메시지가 나옵니다**
+- 모델 서버의 메모리가 모자라 요청을 거절한 것입니다(oMLX의 `prefill memory guard`, `CUDA out of memory` 등). 프롬프트가 컨텍스트보다 짧아도 납니다.
+- NexaCoder는 5초, 20초, 60초를 기다리며 다시 보냅니다. 그래도 안 되면 대화를 지우지 않고 멈춥니다. 서버에서 모델을 다시 불러오거나 메모리 한도를 올린 뒤 다시 보내세요.
+
 **답이 안 나오거나 중간에 끊깁니다**
+- 출력 한도가 4,000토큰보다 작으면, 컨텍스트가 좁을 때의 분석 질문에는 답을 짧게 쓰라고 모델에게 알립니다. 그래도 잘렸는데 이어 쓸 자리가 없으면 그때까지의 답을 남깁니다. 한도를 올리거나 한 부분만 다시 물어보세요.
 - 모델이 답 없이 끝나면(생각만 하고 끝나거나 빈 답) NexaCoder가 답을 다시 요청합니다. 생각하다 출력 한도(`llm.maxOutputTokens`, 기본 25,000)를 다 쓴 경우에는 한도를 두 배, 그다음 네 배로 늘려 다시 묻고, 답이 한도에서 끊기면 이어서 쓰게 합니다. 도구를 부르지 않는 동안 두 번까지입니다.
 - 다시 물을 때는 생각을 끄거나 줄입니다: `chat_template_kwargs.enable_thinking=false`, gpt-oss와 Gemini, 생각을 끌 수 없는 GLM-5.3과 Muse Glimmer는 `reasoning_effort=low`. 서버가 거부하면 그 값 없이 다시 보냅니다.
 - 그래도 `The model ended without an answer` 경고가 나오면, 생각이 긴 모델(gpt-oss 등)은 `llm.maxOutputTokens`(데스크톱 앱은 `/output`)를 올리거나 `"reasoningEffort": "low"`로 생각을 줄이세요(`reasoning_effort`로 보냅니다). 이때 모델이 마지막으로 하던 생각의 끝부분을 답 대신 보여 주고, 서버가 보낸 원본은 `.nexacoder/sessions/<id>.empty-replies.log`에 남깁니다(요청 설정 포함, 대화 내용과 API 키는 제외). 대화에는 `contextWindow`에서 답변용으로 비워 두는 자리를 뺀 만큼만 쓰입니다([최대 출력 토큰](#llm-서버)).

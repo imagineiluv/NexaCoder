@@ -329,10 +329,24 @@ namespace NexaCoder.Tools.CSharp
             var notes = new StringBuilder();
             for (int i = 0, end = parts.Count; i < end; i++)
             {
-                var answer = await Ask(NoteRules,
-                    $"The question to be answered later: {request}\n\nHow the code is connected:\n{outline}\n\nPart {i + 1} of {parts.Count} of the code:\n{parts[i]}\n" +
-                    "Write for each method in this part one to three short lines: \"Type.Method (File.cs:line): \" and then what it does as far as the question needs it - the conditions, the order of the steps, " +
-                    "the values and names as they are in the code, what it changes, sends or calls next. Leave out what has nothing to do with the question. At most 12 lines.", cancellationToken).ConfigureAwait(false);
+                // A slow or busy server: one part must not take the whole time either.
+                using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                var left = PartsTimeLimit - clock.Elapsed;
+                limit.CancelAfter(left > TimeSpan.Zero ? left : TimeSpan.Zero);
+                string? answer;
+                try
+                {
+                    answer = await Ask(NoteRules,
+                        $"The question to be answered later: {request}\n\nHow the code is connected:\n{outline}\n\nPart {i + 1} of {parts.Count} of the code:\n{parts[i]}\n" +
+                        "Write for each method in this part one to three short lines: \"Type.Method (File.cs:line): \" and then what it does as far as the question needs it - the conditions, the order of the steps, " +
+                        "the values and names as they are in the code, what it changes, sends or calls next. Leave out what has nothing to do with the question. At most 12 lines.", limit.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                {
+                    notice($"Part {i + 1} of {parts.Count} took too long ({clock.Elapsed.TotalSeconds:0} s in all); the answer comes without it{(i + 1 < parts.Count ? " and the others" : "")}.");
+                    break;
+                }
+
                 // A slow server: what is read by now has to do, and the rest is only named.
                 if (clock.Elapsed.TotalSeconds * (i + 2) / (i + 1) > PartsTimeLimit.TotalSeconds) end = i + 1;
                 if (clock.Elapsed > NoticeAfter) notice($"Read part {i + 1} of {parts.Count} ({clock.Elapsed.TotalSeconds:0} s){(end < parts.Count ? "; this takes long, so the answer comes without the others" : "")}.");

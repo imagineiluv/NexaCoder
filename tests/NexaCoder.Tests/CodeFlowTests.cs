@@ -345,6 +345,40 @@ class Panel
         }
 
         [Fact]
+        public async Task One_part_does_not_take_longer_than_all_may()
+        {
+            using var repo = Repo(("Big.cs", LongMethod()), ("Bigger.cs", LongMethod().Replace("class Big", "class Bigger")), ("Biggest.cs", LongMethod().Replace("class Big", "class Biggest")));
+            var config = new NexaConfig();
+            config.Llm.ContextWindow = 8192;
+            int asked = 0;
+            var notices = new System.Collections.Generic.List<string>();
+            var flow = new CodeFlow(repo.Context(config: config), new SymbolIndex())
+            {
+                Ask = async (rules, question, ct) =>
+                {
+                    if (++asked == 2) await Task.Delay(TimeSpan.FromMinutes(5), ct);
+                    return "note " + asked;
+                },
+                PartsTimeLimit = TimeSpan.FromSeconds(1),
+            };
+            var note = (await flow.FollowAsync("Big.Run, Bigger.Run, Biggest.Run 분석해 줘", notices.Add, CancellationToken.None))!.Note;
+            Assert.Contains("note 1", note);
+            Assert.DoesNotContain("note 2", note);
+            Assert.Equal(2, asked);
+            Assert.Contains(notices, n => n.StartsWith("Part 2 of ", StringComparison.Ordinal) && n.EndsWith("the answer comes without it and the others.", StringComparison.Ordinal));
+
+            // Stopped by the user, not by the time.
+            using var stop = new CancellationTokenSource();
+            flow.Ask = (rules, question, ct) =>
+            {
+                stop.Cancel();
+                ct.ThrowIfCancellationRequested();
+                return Task.FromResult<string?>("");
+            };
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => new CodeFlow(repo.Context(config: config), new SymbolIndex()) { Ask = flow.Ask }.FollowAsync("Big.Run, Bigger.Run, Biggest.Run 분석해 줘", notices.Add, stop.Token));
+        }
+
+        [Fact]
         public async Task A_request_in_words_only_starts_at_the_classes_the_model_picks()
         {
             using var repo = Shop();

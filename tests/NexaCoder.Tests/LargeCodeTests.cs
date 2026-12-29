@@ -1,4 +1,5 @@
-﻿using System.Collections.Generic;
+﻿using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -438,6 +439,44 @@ namespace Bakery
             Assert.DoesNotContain(agent.Session.History, m => m.Content?.Contains("has no room to read files") == true);
         }
 
+        sealed class Notices : NullAgentObserver
+        {
+            public List<string> All { get; } = new();
+
+            public override void OnNotice(string message) => All.Add(message);
+        }
+
+        [Theory]
+        [InlineData(false)] // the numbers say that the rest has no room
+        [InlineData(true)] // the server says it
+        public async Task An_answer_cut_off_without_room_for_the_rest_is_kept_and_not_summarized(bool serverSays)
+        {
+            using var repo = new TempRepo();
+            repo.Write("Oven.cs", "class Oven { public void Heat() { } }\n");
+            var config = new NexaConfig();
+            config.Llm.ContextWindow = 8192;
+            config.Llm.MaxOutputTokens = 1024;
+            var first = serverSays ? "Oven.Heat heats, " : string.Concat(Enumerable.Range(0, 230).Select(i => $"step{i}, "));
+            var llm = new ScriptedLlm().Then(new ChatResponse { Content = first, FinishReason = "length" });
+            if (serverSays) llm.ThenFail(new LlmException("This model's maximum context length is 8192 tokens. However, your messages resulted in 9000 tokens.", 400));
+            var code = new System.Text.StringBuilder();
+            for (int i = 0; TokenEstimator.Estimate(code.ToString()) < (serverSays ? 3600 : 4400); i++) code.Append($"{i}| oven.Heat(step{i});\n"); // no room for a file more, but for a short reply
+            var note = code.ToString();
+            var notices = new Notices();
+            var agent = new CodingAgent(llm, StandardTools.Create(), repo.Context(autoApprove: true, config: config), new SystemPromptBuilder(repo.Root, config, ""))
+            {
+                Follow = (r, notice, ct) => Task.FromResult<FollowedCode?>(new FollowedCode(note, true)),
+            };
+            var result = await agent.RunAsync("Oven.Heat 분석해 줘", notices, CancellationToken.None);
+            Assert.Equal(AgentStopReason.Completed, result.Reason);
+            Assert.Equal(first.Trim(), result.FinalText.Trim());
+            Assert.Equal(serverSays ? 2 : 1, llm.Requests.Count);
+            Assert.Contains(llm.Requests[0].Messages, m => m.Content?.Contains("cut off after 1024 tokens") == true && m.Content.Contains("at most 14 lines"));
+            Assert.Contains(notices.All, n => n.Contains("no room for the rest"));
+            Assert.Equal(Roles.Assistant, agent.Session.History.Last().Role);
+            Assert.DoesNotContain(agent.Session.History, m => m.Kind == MessageKind.Summary);
+        }
+
         [Theory]
         [InlineData("이 솔루션 구조 설명해 줘", true, false)]
         [InlineData("프로그램이 켜질 때 하는 일을 설명해 줘", true, false)]
@@ -517,6 +556,50 @@ class Quiet
 
             Assert.DoesNotContain("Locks, threads and waiting", await NoteAsync(repo.Context(), "Kitchen.Take가 하는 일을 설명해 줘"));
             Assert.DoesNotContain("Locks, threads and waiting", await NoteAsync(repo.Context(), "Quiet의 성능 문제를 설명해 줘"));
+        }
+
+        const string NoMemory = "HTTP 400: oMLX prefill memory guard rejected this prompt: Prefill would require ~11.41 GB peak but the prefill limit is 11.40 GB. " +
+            "Raise custom_ceiling_bytes in admin Memory settings, or reduce context length.";
+
+        [Theory]
+        [InlineData(NoMemory, 400, true)]
+        [InlineData("CUDA out of memory. Tried to allocate 2.00 GiB", 500, true)]
+        [InlineData("[METAL] Command buffer execution failed: Insufficient Memory (00000008:kIOGPUCommandBufferCallbackErrorOutOfMemory)", 500, true)]
+        [InlineData("Not enough GPU memory", 503, true)]
+        [InlineData("This model's maximum context length is 8192 tokens", 400, false)]
+        [InlineData("Unknown field: memory", 400, false)]
+        public void A_server_without_memory_is_no_prompt_that_is_too_long(string message, int status, bool memory)
+        {
+            var error = new LlmException(message, status);
+            Assert.Equal(memory, error.IsOutOfMemory);
+            if (memory) Assert.False(error.IsContextOverflow);
+            if (memory) Assert.True(error.IsTransient);
+        }
+
+        [Theory]
+        [InlineData(2)] // it has room again
+        [InlineData(9)] // it has not
+        public async Task A_server_without_memory_is_asked_again_and_the_code_of_the_question_stays(int refusals)
+        {
+            using var repo = new TempRepo();
+            repo.Write("Oven.cs", "class Oven { public void Heat() { } }\n");
+            var config = new NexaConfig();
+            config.Llm.ContextWindow = 32768;
+            var llm = new ScriptedLlm();
+            for (int i = 0; i < Math.Min(refusals, 4); i++) llm.ThenFail(new LlmException(NoMemory, 400));
+            if (refusals < 4) llm.ThenAnswer("Oven.Heat heats.");
+            var notices = new Notices();
+            var agent = new CodingAgent(llm, StandardTools.Create(), repo.Context(autoApprove: true, config: config), new SystemPromptBuilder(repo.Root, config, ""))
+            {
+                Follow = (r, notice, ct) => Task.FromResult<FollowedCode?>(new FollowedCode("Oven.Heat, the code of it", true)),
+                MemoryWaits = new[] { TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero },
+            };
+            var result = await agent.RunAsync("Oven.Heat 분석해 줘", notices, CancellationToken.None);
+            Assert.Equal(Math.Min(refusals, 3), notices.All.Count(n => n.Contains("no memory free for this prompt")));
+            Assert.All(llm.Requests, r => Assert.Contains(r.Messages, m => m.Content?.Contains("the code of it") == true));
+            Assert.Contains(agent.Session.History, m => m.Content?.Contains("Oven.Heat 분석해 줘") == true);
+            Assert.Equal(refusals < 4 ? AgentStopReason.Completed : AgentStopReason.Error, result.Reason);
+            if (refusals >= 4) Assert.Contains("nothing was removed from the conversation", result.FinalText);
         }
 
         [Theory]
