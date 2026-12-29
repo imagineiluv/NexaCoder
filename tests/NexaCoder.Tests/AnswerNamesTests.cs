@@ -49,6 +49,18 @@ namespace NexaCoder.Tests
             return new AnswerNames(context, new SymbolIndex()).LookAsync(request, answer, CancellationToken.None);
         }
 
+        /// <summary>A model wrote "PLC V_Common" for PLCV_Common all through its answer: searched for, that is found nowhere.</summary>
+        [Fact]
+        public async Task Gives_back_the_names_the_model_broke_up()
+        {
+            using var repo = Line();
+            repo.Write("PLCV_Common.cs", "public class PLCV_Common { public void Run() { } }\n");
+            Assert.Equal("NexaCoder looked up the names in the answer:\n- In the code, written without the space: PLCV_Common.", await Look(repo, "- `PLC V_Common`은 공통 기능입니다. `PLC V_Common`이 `git status`를 부릅니다."));
+            var both = await Look(repo, "`PLC V_Common`과 `Server.QueueSendItem`");
+            Assert.Contains("without the space: PLCV_Common.\n- Nothing calls Server.QueueSendItem", both);
+            Assert.Null(await Look(repo, "`Server Send`는 `new Server`로 만듭니다."));
+        }
+
         [Fact]
         public async Task Says_what_is_nowhere_in_the_code_and_what_nothing_calls()
         {

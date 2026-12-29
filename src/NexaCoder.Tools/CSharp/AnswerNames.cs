@@ -23,6 +23,7 @@ namespace NexaCoder.Tools.CSharp
         const int MaxShown = 5;
         const int MaxSources = 20_000;
         static readonly Regex Quoted = new(@"`(?<n>[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)(?:\([^`]*\))?`", RegexOptions.CultureInvariant);
+        static readonly Regex Torn = new(@"`(?<n>[A-Za-z_][A-Za-z0-9_]*(?: [A-Za-z0-9_]+){1,2})`", RegexOptions.CultureInvariant);
         static readonly Regex Hump = new(@"[A-Z]+(?![a-z])|[A-Z][a-z0-9]*|[a-z0-9]+", RegexOptions.CultureInvariant);
 
         // "`SendQueue`를 새로 두어": a name that is not there yet.
@@ -71,7 +72,9 @@ namespace NexaCoder.Tools.CSharp
                     names[part] = proposes && (!names.TryGetValue(part, out var before) || before);
             }
 
-            if (names.Count == 0) return null;
+            // "PLC V_Common": a model that breaks up a name it does not know as a word.
+            var torn = Torn.Matches(answer).Cast<Match>().Select(m => m.Groups["n"].Value).Distinct().ToList();
+            if (names.Count == 0 && torn.Count == 0) return null;
             var all = _context.Walker.EnumerateFiles(_context.Root).Take(50_000).Where(f => _context.Permissions.Evaluate("read", _context.Display(f)) == PermissionEffect.Allow).ToList();
             var compiled = CompiledFiles.Of(_context.Root, all);
             var code = all.Where(f => SyntaxChecker.IsCSharp(f) && !compiled.IsLeftOut(f)).ToList();
@@ -79,6 +82,16 @@ namespace NexaCoder.Tools.CSharp
             var sources = code.Where(f => !ProjectScanner.IsGenerated(f) && !RequestMap.IsAside(_context.Display(f))).ToList();
             var screens = all.Where(f => f.EndsWith(".xaml", StringComparison.OrdinalIgnoreCase)).Concat(code.Where(f => f.EndsWith(".Designer.cs", StringComparison.OrdinalIgnoreCase))).ToList();
             _index.Refresh(sources, _context.Limits.MaxFileBytes, cancellationToken);
+
+            var lines = new List<string>();
+            if (torn.Count > 0)
+            {
+                var declared = new HashSet<string>(sources.SelectMany(f => _index.Entries(f)).Select(e => e.Name), StringComparer.Ordinal);
+                var whole = torn.Select(t => t.Replace(" ", "")).Where(declared.Contains).ToList();
+                if (whole.Count > 0) lines.Add($"In the code, written without the space: {string.Join(", ", whole.Take(MaxShown))}.");
+            }
+
+            if (names.Count == 0) return Told(lines);
 
             // How often each name is anywhere: in code, comments, screens and texts.
             var word = new Regex(@"(?<![A-Za-z0-9_])(?:" + string.Join("|", names.Keys.OrderByDescending(n => n.Length).Select(Regex.Escape)) + ")(?![A-Za-z0-9_])", RegexOptions.CultureInvariant);
@@ -90,7 +103,6 @@ namespace NexaCoder.Tools.CSharp
                 foreach (Match m in word.Matches(File.ReadAllText(file))) times[m.Value]++;
             }
 
-            var lines = new List<string>();
             CallGraph? graph = null;
             foreach (var (name, proposed) in names.Select(n => (n.Key, n.Value)))
             {
@@ -111,8 +123,11 @@ namespace NexaCoder.Tools.CSharp
                 lines.Add($"Nothing calls {member} ({_context.Display(declared[0].File)}:{method.Line}): what the answer says about it may never happen.");
             }
 
-            return lines.Count == 0 ? null : "NexaCoder looked up the names in the answer:\n" + string.Join("\n", lines.Take(MaxShown).Select(l => "- " + l));
+            return Told(lines);
         }
+
+        static string? Told(List<string> lines) =>
+            lines.Count == 0 ? null : "NexaCoder looked up the names in the answer:\n" + string.Join("\n", lines.Take(MaxShown).Select(l => "- " + l));
 
         /// <summary>Not for others to call: private or internal, and no override.</summary>
         static bool IsOwn(string signature) => !Regex.IsMatch(signature, @"\b(?:public|protected|override|virtual|abstract|partial|extern)\b", RegexOptions.CultureInvariant);

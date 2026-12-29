@@ -225,7 +225,7 @@ When the request is a question or asks to explain or analyze something, it needs
             return _cache[key] = sb.ToString();
         }
 
-        /// <summary>The prompt for a question that is answered without tools in a small window: a fifth of <see cref="Build"/>, so more code fits beside it.</summary>
+        /// <summary>The prompt for a question that is answered without tools in a small window: without the rules of <see cref="Build"/> for tools and changes, so more code fits beside it.</summary>
         public string BuildForAnswer()
         {
             if (_subagentRules is not null) return Build(AgentMode.Plan, Array.Empty<ToolDefinition>());
