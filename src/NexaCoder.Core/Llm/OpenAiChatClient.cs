@@ -1,5 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -23,10 +25,12 @@ namespace NexaCoder.Core.Llm
         readonly HttpClient _http;
         readonly LlmOptions _options;
 
-        public OpenAiChatClient(LlmOptions options, HttpMessageHandler? handler = null)
+        public OpenAiChatClient(LlmOptions options, HttpMessageHandler? handler = null) : this(options, handler, false) { }
+
+        public OpenAiChatClient(LlmOptions options, HttpMessageHandler? handler, bool forbidRedirects)
         {
             _options = options;
-            _http = new HttpClient(handler ?? CreateHandler(options), disposeHandler: true)
+            _http = new HttpClient(handler ?? CreateHandler(options, forbidRedirects), disposeHandler: true)
             {
                 // Generation can take minutes; idle time is limited per read instead (IdleTimeoutSeconds).
                 Timeout = Timeout.InfiniteTimeSpan,
@@ -49,6 +53,19 @@ namespace NexaCoder.Core.Llm
         /// <summary>Set once the server refused top_k or repetition_penalty: they are left out from then on.</summary>
         bool _openAiFieldsOnly;
 
+        static readonly Regex SeedError = new(@"\bseed\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+        /// <summary>Set once the server refused seed: it is left out from then on.</summary>
+        bool _noSeed;
+
+        // How often a request was sent already, by the hash of its text.
+        readonly Dictionary<int, int> _sent = new();
+
+        static readonly Regex EffortError = new(@"reasoning_effort", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+        /// <summary>Set once the server refused DeepSeek's effort as a number: llm.reasoningEffort goes out as it is set from then on.</summary>
+        bool _plainEffort;
+
         /// <summary>Set once the server failed on tool_choice "required": it is left out from then on.</summary>
         bool _noRequiredTool;
 
@@ -64,6 +81,12 @@ namespace NexaCoder.Core.Llm
         /// <summary>Google AI's OpenAI-compatible endpoint (Gemini): its model names and the fields it takes differ a little.</summary>
         bool IsGoogle => Endpoint("models").Host.EndsWith("googleapis.com", StringComparison.OrdinalIgnoreCase);
 
+        /// <summary>Z.ai's own server (GLM), whose API has no chat_template_kwargs.</summary>
+        bool IsZaiServer => Endpoint("models").Host is var host && (host.EndsWith("z.ai", StringComparison.OrdinalIgnoreCase) || host.EndsWith("bigmodel.cn", StringComparison.OrdinalIgnoreCase));
+
+        /// <summary>DeepSeek's own server. Its API has other fields for thinking than vLLM, and no seed, json_schema or, while thinking, tool_choice.</summary>
+        bool IsDeepSeekServer => Endpoint("models").Host.EndsWith("deepseek.com", StringComparison.OrdinalIgnoreCase);
+
         public async Task<ChatResponse> CompleteAsync(ChatRequest request, IStreamObserver? observer, CancellationToken cancellationToken)
         {
             try
@@ -74,26 +97,26 @@ namespace NexaCoder.Core.Llm
                     {
                         return await StreamCompletionAsync(request, observer, cancellationToken);
                     }
-                    catch (LlmException ex) when (!RefusesImages(request, ex) && LeaveOutRefusedField(request, ex))
+                    catch (LlmException ex) when (!ex.PartialResponse && !RefusesImages(request, ex) && LeaveOutRefusedField(request, ex))
                     {
                         // Once more without the field; each can be left out only once, so this ends.
                     }
                 }
             }
-            catch (LlmException ex) when (HarmonyErrorPattern.IsMatch(ex.Message))
+            catch (LlmException ex) when (!ex.PartialResponse && HarmonyErrorPattern.IsMatch(ex.Message))
             {
                 throw HarmonyFailure(ex);
             }
-            catch (LlmException ex) when (RefusesImages(request, ex))
+            catch (LlmException ex) when (!ex.PartialResponse && RefusesImages(request, ex))
             {
                 throw new LlmException(
                     ex.Message + $" (the conversation has a picture in it. If {_options.Model} cannot see pictures, set llm.vision to false: they are then left out. " +
                     "'nexacoder imagecheck' tries it. A server may also limit how many pictures a request holds; vLLM: --limit-mm-per-prompt)",
-                    ex.StatusCode, ex);
+                    ex.StatusCode, ex) { RefusedPictures = true };
             }
         }
 
-        static readonly Regex ImageError = new(@"image|multi-?\s?modal|vision", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        internal static readonly Regex ImageError = new(@"image|multi-?\s?modal|vision", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
         /// <summary>The server refused the request, and its message is about the pictures in it.</summary>
         bool RefusesImages(ChatRequest request, LlmException ex) =>
@@ -106,6 +129,8 @@ namespace NexaCoder.Core.Llm
 
             // The model's recommended top_k and repetition_penalty are not part of the OpenAI API.
             if (!_openAiFieldsOnly && invalid && SamplingFieldError.IsMatch(ex.Message)) return _openAiFieldsOnly = true;
+            if (!_noSeed && invalid && _options.Seed is not null && SeedError.IsMatch(ex.Message)) return _noSeed = true;
+            if (!_plainEffort && invalid && NumberedEffort() is not null && EffortError.IsMatch(ex.Message)) return _plainEffort = true;
             if (request.ThinkLess && !_noThinkLess && invalid && !ex.IsContextOverflow) return _noThinkLess = true;
 
             if (request.JsonSchema is not null && !_noJsonSchema && RefusesField(ex)) return _noJsonSchema = true;
@@ -115,7 +140,7 @@ namespace NexaCoder.Core.Llm
             return false;
         }
 
-        bool SendsRequiredTool(ChatRequest request) => request.RequireTool && !_noRequiredTool && request.Tools.Count > 0 && !_options.IsTextToolMode;
+        bool SendsRequiredTool(ChatRequest request) => request.RequireTool && !_noRequiredTool && request.Tools.Count > 0 && !_options.IsTextToolMode && !IsDeepSeekServer;
 
         /// <summary>An error that a field of the request may have caused; the same request without it is worth a try.</summary>
         static bool RefusesField(LlmException ex) => ex.StatusCode is 400 or 422 or 500 or 501 && !ex.IsContextOverflow && !HarmonyErrorPattern.IsMatch(ex.Message);
@@ -212,6 +237,7 @@ namespace NexaCoder.Core.Llm
         {
             observer ??= NullStreamObserver.Instance;
             var body = BuildRequestBody(request, stream: true);
+            NextSeed(body);
             using var req = new HttpRequestMessage(HttpMethod.Post, Endpoint("chat/completions"))
             {
                 Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json"),
@@ -223,7 +249,8 @@ namespace NexaCoder.Core.Llm
             var idleSpan = TimeSpan.FromSeconds(Math.Max(5, _options.IdleTimeoutSeconds));
             using var idle = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             idle.CancelAfter(idleSpan);
-            var limit = (Span: idleSpan, Setting: "llm.idleTimeoutSeconds");
+            var flow = new Flow(idleSpan, LostAfter, request.Tools.Count == 0 ? 0 : request.MaxTokens ?? _options.ReservedOutputTokens, _options.StreamPauseSeconds);
+            ResponseAccumulator? acc = null;
             try
             {
                 using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, idle.Token);
@@ -238,7 +265,7 @@ namespace NexaCoder.Core.Llm
                         throw new LlmException($"HTTP {(int)resp.StatusCode}: {ExtractError(error)}", (int)resp.StatusCode);
                     }
 
-                    var acc = new ResponseAccumulator(observer, body);
+                    acc = new ResponseAccumulator(observer, body);
                     using var stream = await resp.Content.ReadAsStreamAsync();
                     if (resp.Content.Headers.ContentType?.MediaType == "application/json")
                     {
@@ -250,12 +277,22 @@ namespace NexaCoder.Core.Llm
                     }
                     else
                     {
-                        await ReadEventStreamAsync(stream, acc, Renew, idle.Token, cancellationToken);
+                        try
+                        {
+                            await ReadEventStreamAsync(stream, acc, idle, idleSpan, flow);
+                        }
+                        catch (Exception ex) when (acc.HasTerminal && !cancellationToken.IsCancellationRequested && ex is not LlmException)
+                        {
+                            // The finish_reason was there, so the reply is complete: usage and [DONE] are not waited for longer,
+                            // and a connection that lost them does not take it away again.
+                        }
 
                         // Closing a response that is not read to its end can wait for the rest of it on .NET Framework.
                         if (acc.Stopped) idle.Cancel();
                     }
 
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (acc.ServerGaveUp is { } gaveUp) throw new LlmException($"The LLM server broke off the reply (finish_reason {gaveUp}).");
                     bool thinkingOff = body["chat_template_kwargs"]?["enable_thinking"] is JsonValue on && on.TryGetValue<bool>(out var thinks) && !thinks;
                     return acc.Build(request.Tools.Count == 0 ? Array.Empty<string>() : request.KnownToolNames ?? request.Tools.Select(t => t.Name).ToList(), thinkingOff);
                 }
@@ -267,56 +304,102 @@ namespace NexaCoder.Core.Llm
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
-                throw new LlmException($"The LLM server sent nothing for {limit.Span.TotalSeconds:0}s ({limit.Setting}).");
+                if (flow.Waiting < idleSpan)
+                    throw new LlmException($"The reply stopped arriving in the middle: nothing came for {flow.Waiting.TotalSeconds:0}s after it had been flowing. The connection was probably lost on the way{(_options.StreamPauseSeconds > 0 ? " (llm.streamPauseSeconds)" : "")}.", null, null, partialResponse: true);
+                throw new LlmException($"No progress from the LLM server for {idleSpan.TotalSeconds:0}s (llm.idleTimeoutSeconds).", null, null, partialResponse: acc?.HasProgress == true);
             }
             catch (HttpRequestException ex)
             {
-                throw new LlmException($"Cannot reach the LLM server at {_options.BaseUrl}: {ex.Message}", null, ex);
+                throw new LlmException($"Cannot reach the LLM server at {_options.BaseUrl}: {ex.Message}", null, ex, partialResponse: acc?.HasProgress == true);
+            }
+            catch (LlmException ex) when (acc?.HasProgress == true && ex.IsTransient && !cancellationToken.IsCancellationRequested)
+            {
+                throw new LlmException(ex.Message, ex.StatusCode, ex, partialResponse: true);
             }
             catch (IOException ex) when (!cancellationToken.IsCancellationRequested)
             {
-                throw new LlmException($"Connection to the LLM server was interrupted: {ex.Message}", null, ex);
-            }
-
-            void Renew(ResponseAccumulator reply)
-            {
-                var pause = TimeSpan.FromSeconds(Math.Max(5, _options.StreamPauseSeconds));
-                if (reply.HasEnded && AfterEnd < idleSpan) limit.Span = AfterEnd;
-                else if (reply.HasBegun && _options.StreamPauseSeconds > 0 && pause < idleSpan) limit = (pause, "llm.streamPauseSeconds");
-                else limit = (idleSpan, "llm.idleTimeoutSeconds");
-                idle.CancelAfter(limit.Span);
+                throw new LlmException($"Connection to the LLM server was interrupted: {ex.Message}", null, ex, partialResponse: acc?.HasProgress == true);
             }
         }
 
-        /// <summary>How long to wait for what follows the end of a reply: the number of tokens, and the line that closes the stream.</summary>
-        static readonly TimeSpan AfterEnd = TimeSpan.FromSeconds(5);
+        /// <summary>
+        /// Signs of life without any text (": keep-alive", empty deltas) prolong the wait up to this many times
+        /// llm.idleTimeoutSeconds: a slow server sends them while it reads a long prompt, a stuck one for ever.
+        /// </summary>
+        internal int KeepAliveSpans { get; set; } = 4;
 
-        /// <param name="renew">Starts the time for the next line.</param>
-        /// <param name="idle">Cancelled when that time is over, and by <paramref name="cancelled"/>.</param>
-        static async Task ReadEventStreamAsync(Stream stream, ResponseAccumulator acc, Action<ResponseAccumulator> renew, CancellationToken idle, CancellationToken cancelled)
+        /// <summary>A reply that was flowing and then is silent for so long will not go on.</summary>
+        internal TimeSpan LostAfter { get; set; } = TimeSpan.FromSeconds(60);
+
+        /// <summary>
+        /// How long to wait for the next piece of a reply. Before the first one a server may read a long prompt for minutes. Once they
+        /// come, silence means that the connection was lost on the way (a VPN, a proxy): the server had long finished, and NexaCoder
+        /// waited for five minutes. Only a tool call may be held back until it is whole, so with tools the wait covers the output that is left.
+        /// </summary>
+        sealed class Flow
         {
+            const int Enough = 10; // pieces that tell how fast they come
+            readonly TimeSpan _idle, _lost;
+            readonly TimeSpan? _pause;
+            readonly int _maxTokens;
+            readonly Stopwatch _sinceFirst = new();
+            int _pieces;
+
+            /// <param name="maxTokens">The longest reply when it may call tools, 0 when it cannot.</param>
+            /// <param name="pauseSeconds">llm.streamPauseSeconds: the longest pause once the reply has begun, 0 when it is to be found out here.</param>
+            public Flow(TimeSpan idle, TimeSpan lost, int maxTokens, int pauseSeconds)
+            {
+                if (pauseSeconds > 0) _pause = TimeSpan.FromSeconds(Math.Min(idle.TotalSeconds, Math.Max(5, pauseSeconds)));
+                _idle = Waiting = idle;
+                _lost = lost;
+                _maxTokens = maxTokens;
+            }
+
+            public TimeSpan Waiting { get; private set; }
+
+            public TimeSpan Next()
+            {
+                _sinceFirst.Start();
+                _pieces++;
+                if (_pause is { } pause) return Waiting = pause;
+                if (_pieces < Enough) return Waiting = _idle;
+                double each = _sinceFirst.Elapsed.TotalSeconds / (_pieces - 1);
+                double wait = Math.Max(_lost.TotalSeconds, 40 * each);
+                if (_maxTokens > 0) wait = Math.Max(wait, 30 + 1.5 * each * Math.Max(0, _maxTokens - _pieces));
+                return Waiting = wait < _idle.TotalSeconds ? TimeSpan.FromSeconds(wait) : _idle;
+            }
+
+            /// <summary>The server says that it is there, without a piece of the reply.</summary>
+            public TimeSpan Alive() => Waiting = _pieces > 0 && _pause is { } pause ? pause : _idle;
+        }
+
+        async Task ReadEventStreamAsync(Stream stream, ResponseAccumulator acc, CancellationTokenSource idle, TimeSpan idleSpan, Flow flow)
+        {
+            var longest = TimeSpan.FromTicks(idleSpan.Ticks * Math.Max(1, KeepAliveSpans));
+            var sinceProgress = Stopwatch.StartNew();
             using var reader = new StreamReader(stream, Encoding.UTF8);
             while (true)
             {
-                renew(acc);
-                string? line;
-                try
-                {
-                    line = await reader.ReadLineAsync();
-                }
-                catch (Exception) when (acc.HasEnded && !cancelled.IsCancellationRequested)
-                {
-                    return; // the reply is complete; a connection that lost its last lines does not take it away again
-                }
-
+                var line = await reader.ReadLineAsync();
                 if (line is null)
                 {
-                    if (!acc.HasEnded) idle.ThrowIfCancellationRequested();
-                    return;
+                    if (acc.HasTerminal) return;
+                    idle.Token.ThrowIfCancellationRequested(); // the response was closed here: a read of it can end as if the reply were over
+                    throw new LlmException("The LLM server ended the reply in the middle (no finish_reason, no [DONE]).", null, null,
+                        partialResponse: acc.HasProgress);
                 }
 
-                if (line.Length == 0 || line[0] == ':') continue;
+                if (line.Length == 0) continue; // the end of an event
+                if (!acc.HasTerminal && longest - sinceProgress.Elapsed is var left && left > TimeSpan.Zero)
+                {
+                    var alive = flow.Alive();
+                    idle.CancelAfter(left < alive ? left : alive);
+                }
+
+                if (line[0] == ':') continue;
                 acc.AddRaw(line);
+                int progress = acc.ProgressVersion;
+                bool hadTerminal = acc.HasTerminal;
 
                 if (line.StartsWith("data:", StringComparison.Ordinal))
                 {
@@ -324,11 +407,17 @@ namespace NexaCoder.Core.Llm
                     if (payload == "[DONE]") return;
                     if (payload.Length > 0) Dispatch(payload, acc);
                     if (acc.StopRepetition()) return;
-                    continue;
                 }
-
                 // Some servers write a bare JSON error line instead of an SSE event.
-                if (line[0] == '{') Dispatch(line, acc);
+                else if (line[0] == '{') Dispatch(line, acc);
+
+                if (!hadTerminal && acc.HasTerminal)
+                    idle.CancelAfter(TimeSpan.FromSeconds(Math.Min(5, idleSpan.TotalSeconds)));
+                else if (!acc.HasTerminal && acc.ProgressVersion != progress)
+                {
+                    sinceProgress.Restart();
+                    idle.CancelAfter(flow.Next());
+                }
             }
         }
 
@@ -360,11 +449,11 @@ namespace NexaCoder.Core.Llm
             var body = new JsonObject
             {
                 ["model"] = _options.Model,
-                ["messages"] = SerializeMessages(request.Messages, textMode, _options.SendsReasoning, _options.SeesImages),
+                ["messages"] = SerializeMessages(request.Messages, textMode, _options.SendsReasoning, _options.SeesImages, _options.SendsAllReasoning, onlyReasoningContent: IsDeepSeekServer),
                 ["stream"] = stream,
             };
             if (stream && _options.StreamUsage) body["stream_options"] = new JsonObject { ["include_usage"] = true };
-            int maxTokens = request.MaxTokens ?? _options.MaxOutputTokens;
+            int maxTokens = request.MaxTokens ?? _options.ReservedOutputTokens;
             if (maxTokens > 0) body["max_tokens"] = maxTokens;
             var sampling = _options.EffectiveSampling();
             if (sampling.Temperature is double t) body["temperature"] = request.Varied ? Math.Max(0.7, t) : t;
@@ -377,7 +466,9 @@ namespace NexaCoder.Core.Llm
                 if (sampling.RepetitionPenalty is double penalty) body["repetition_penalty"] = penalty;
             }
 
-            if (!string.IsNullOrWhiteSpace(_options.ReasoningEffort)) body["reasoning_effort"] = _options.ReasoningEffort!.Trim().ToLowerInvariant();
+            if (SentSeed is long seed) body["seed"] = seed;
+            if (NumberedEffort() is int number && !_plainEffort) body["reasoning_effort"] = number;
+            else if (!string.IsNullOrWhiteSpace(_options.ReasoningEffort)) body["reasoning_effort"] = _options.ReasoningEffort!.Trim().ToLowerInvariant();
 
             // vLLM can drop gpt-oss's stop tokens: the model then writes past a tool call, and the server cannot parse the reply.
             if (SendsHarmonyStopTokens) body["stop_token_ids"] = new JsonArray(HarmonyStopTokenIds.Select(id => (JsonNode?)JsonValue.Create(id)).ToArray());
@@ -394,7 +485,7 @@ namespace NexaCoder.Core.Llm
                 }
             }
 
-            if (request.JsonSchema is not null && !_noJsonSchema)
+            if (request.JsonSchema is not null && !_noJsonSchema && !IsDeepSeekServer)
             {
                 body["response_format"] = new JsonObject
                 {
@@ -408,20 +499,144 @@ namespace NexaCoder.Core.Llm
                 foreach (var (key, value) in _options.ExtraBody) body[key] = value?.DeepClone();
             }
 
+            if (SamplingPresets.IsGlm53(_options.Model) && !IsZaiServer) SetGlmThinking(body);
+            if (SamplingPresets.IsMuseGlimmer(_options.Model)) SetMuseThinking(body);
             if (request.ThinkLess && !_noThinkLess) ThinkLess(body);
 
             return body;
         }
 
+        /// <summary>
+        /// The seed of the first request, or null when none is sent: Google's, DeepSeek's and Z.ai's servers do not list the field.
+        /// </summary>
+        public long? SentSeed => IsGoogle || IsDeepSeekServer || IsZaiServer || _noSeed ? null : _options.Seed;
+
+        /// <summary>What is sent about thinking without being set, for 'nexacoder ping'; null when nothing is.</summary>
+        public string? DescribeThinking()
+        {
+            var body = BuildRequestBody(new ChatRequest { Messages = Array.Empty<ChatMessage>() }, stream: true);
+            var effort = body["reasoning_effort"] ?? body["chat_template_kwargs"]?["reasoning_effort"];
+            var parts = new List<string>();
+            if (effort is not null) parts.Add("effort " + effort);
+            if (_options.SendsReasoning) parts.Add(_options.SendsAllReasoning ? "the reasoning of every reply is sent back" : "reasoning is sent back with tool calls");
+            return parts.Count == 0 ? null : string.Join(", ", parts) + " (llm.reasoningEffort, llm.sendReasoning)";
+        }
+
+        /// <summary>
+        /// The same request once more (a vote, or a reply that was of no use) gets the next seed: with the same one it would get
+        /// the same reply.
+        /// </summary>
+        void NextSeed(JsonObject body)
+        {
+            if (body["seed"] is not JsonValue value || !long.TryParse(value.ToJsonString(), out var seed)) return;
+            int hash = body.ToJsonString().GetHashCode();
+            _sent.TryGetValue(hash, out int before);
+            _sent[hash] = before + 1;
+            if (before > 0) body["seed"] = seed + before;
+        }
+
+        /// <summary>
+        /// DeepSeek V4.1's effort as the number it means to its makers, for other servers than theirs: vLLM reads "high" as 50
+        /// and is at 50 when nothing is sent, DeepSeek at 75. null for other models and when it is set to something else.
+        /// </summary>
+        int? NumberedEffort()
+        {
+            if (!SamplingPresets.IsDeepSeek41(_options.Model) || IsDeepSeekServer) return null;
+            var set = (_options.ReasoningEffort ?? "").Trim().ToLowerInvariant();
+            return set switch
+            {
+                "" or "medium" or "high" or "xhigh" => 75,
+                "minimal" or "low" => 50,
+                "max" or "ultra" => 100,
+                _ => int.TryParse(set, NumberStyles.None, CultureInfo.InvariantCulture, out int n) && n is >= 1 and <= 100 ? n : null,
+            };
+        }
+
+        /// <summary>
+        /// What GLM-5.3's chat template takes: an effort it knows (any other word means "max" to it) and the reasoning of every
+        /// reply kept. Values of llm.extraBody stay, but not enable_thinking false: the model thinks all the same, and SGLang
+        /// then never lets it stop.
+        /// </summary>
+        void SetGlmThinking(JsonObject body)
+        {
+            var template = TemplateValues(body);
+            if (template["enable_thinking"]?.ToJsonString() == "false") template.Remove("enable_thinking");
+            body.Remove("reasoning_effort");
+            template["reasoning_effort"] ??= (_options.ReasoningEffort ?? "").Trim().ToLowerInvariant() switch
+            {
+                "minimal" or "low" => "low",
+                "xhigh" or "max" => "max",
+                _ => "high",
+            };
+            template["clear_thinking"] ??= !_options.SendsAllReasoning;
+        }
+
+        /// <summary>
+        /// The effort under the names of both versions of Muse Glimmer; a chat template does not see the one it does not know. Only
+        /// words 1.5 knows, or it answers with an error. "high" is what Meta advises for coding; 1.5 is at "xhigh" on its own, which
+        /// leaves little of a small context for the answer.
+        /// </summary>
+        void SetMuseThinking(JsonObject body)
+        {
+            var set = (body["reasoning_effort"]?.ToString() ?? "").Trim().ToLowerInvariant();
+            body.Remove("reasoning_effort");
+            var effort = set switch
+            {
+                "none" or "off" or "minimal" or "low" => "low",
+                "medium" => "medium",
+                "xhigh" or "max" or "ultra" => "xhigh",
+                _ => "high",
+            };
+            var template = TemplateValues(body);
+            effort = (template["reasoning_effort"] ?? template["reasoning_strength"])?.ToString() ?? effort;
+            template["reasoning_effort"] ??= effort;
+            template["reasoning_strength"] ??= effort;
+        }
+
+        static JsonObject TemplateValues(JsonObject body)
+        {
+            if (body["chat_template_kwargs"] is not JsonObject template) body["chat_template_kwargs"] = template = new JsonObject();
+            return template;
+        }
+
         void ThinkLess(JsonObject body)
         {
+            if (SamplingPresets.IsGlm53(_options.Model))
+            {
+                if (IsZaiServer) body["reasoning_effort"] = "low";
+                else TemplateValues(body)["reasoning_effort"] = "low"; // it cannot be turned off
+                return;
+            }
+
+            if (SamplingPresets.IsMuseGlimmer(_options.Model))
+            {
+                var template = TemplateValues(body);
+                foreach (var name in new[] { "reasoning_effort", "reasoning_strength" }) template[name] = "low"; // it cannot be turned off
+                return;
+            }
+
+            if (SamplingPresets.IsDeepSeek4(_options.Model))
+            {
+                // Off altogether, so without an effort: vLLM's template switch, or the field of DeepSeek's own server.
+                body.Remove("reasoning_effort");
+                if (IsDeepSeekServer)
+                {
+                    body["thinking"] = new JsonObject { ["type"] = "disabled" };
+                    return;
+                }
+
+                if (body["chat_template_kwargs"] is JsonObject template)
+                {
+                    foreach (var name in new[] { "thinking", "reasoning_effort" }) template.Remove(name); // the first has to agree with enable_thinking
+                }
+            }
+
             // gpt-oss and Gemini cannot turn thinking off, only down. For other models an effort is lowered when one was set;
             // on its own the field could turn thinking on, or be refused.
             bool effortOnly = IsGoogle || SamplingPresets.IsGptOss(_options.Model);
             if (body["reasoning_effort"] is { } set ? set.ToString() is "medium" or "high" or "xhigh" : effortOnly) body["reasoning_effort"] = "low";
             if (effortOnly) return;
-            if (body["chat_template_kwargs"] is not JsonObject template) body["chat_template_kwargs"] = template = new JsonObject();
-            template["enable_thinking"] = false;
+            TemplateValues(body)["enable_thinking"] = false;
         }
 
         /// <summary>
@@ -477,7 +692,9 @@ namespace NexaCoder.Core.Llm
             }
         }
 
-        internal static JsonArray SerializeMessages(IReadOnlyList<ChatMessage> messages, bool textMode, bool sendReasoning, bool sendImages = true)
+        /// <param name="everyReply">The reasoning of all replies, not only of those since the last user message (DeepSeek V4).</param>
+        /// <param name="onlyReasoningContent">Without the field "reasoning", which only vLLM and SGLang know.</param>
+        internal static JsonArray SerializeMessages(IReadOnlyList<ChatMessage> messages, bool textMode, bool sendReasoning, bool sendImages = true, bool everyReply = false, bool onlyReasoningContent = false)
         {
             var list = new List<JsonObject>(messages.Count);
             int lastUser = -1;
@@ -525,11 +742,15 @@ namespace NexaCoder.Core.Llm
                             a["tool_calls"] = calls;
                         }
 
-                        if (sendReasoning && i > lastUser && !string.IsNullOrEmpty(m.Reasoning))
+                        if (sendReasoning && (everyReply || i > lastUser) && !string.IsNullOrEmpty(m.Reasoning))
                         {
                             // vLLM and SGLang read "reasoning" (newer) or "reasoning_content"; llama.cpp reads reasoning_content.
-                            a["reasoning"] = m.Reasoning;
+                            if (!onlyReasoningContent) a["reasoning"] = m.Reasoning;
                             a["reasoning_content"] = m.Reasoning;
+                        }
+                        else if (sendReasoning && everyReply)
+                        {
+                            a["reasoning_content"] = ""; // from another model, or dropped to save room: the field has to be there
                         }
 
                         list.Add(a);
@@ -621,9 +842,9 @@ namespace NexaCoder.Core.Llm
             if (!string.IsNullOrEmpty(_options.ApiKey)) req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _options.ApiKey);
         }
 
-        static HttpMessageHandler CreateHandler(LlmOptions options)
+        static HttpMessageHandler CreateHandler(LlmOptions options, bool forbidRedirects)
         {
-            var handler = new HttpClientHandler();
+            var handler = new HttpClientHandler { AllowAutoRedirect = !forbidRedirects };
             var proxy = options.Proxy?.Trim();
             if (proxy is null || proxy.Length == 0 || proxy.Equals("none", StringComparison.OrdinalIgnoreCase))
             {
@@ -684,6 +905,7 @@ namespace NexaCoder.Core.Llm
             {
                 _observer = observer;
                 _request = request;
+                if (SamplingPresets.IsMuseGlimmer(request["model"]?.ToString())) _channels = new ChannelFilter();
             }
 
             public void AddRaw(string line)
@@ -713,6 +935,7 @@ namespace NexaCoder.Core.Llm
             }
 
             readonly ThinkFilter _think = new();
+            readonly ChannelFilter? _channels;
             readonly StringBuilder _content = new();
             readonly StringBuilder _reasoning = new();
             bool _tagged; // the model itself wrote <think>
@@ -723,14 +946,14 @@ namespace NexaCoder.Core.Llm
             const int CheckEvery = 100;
             int _checked;
 
+            /// <summary>The finish_reason of a reply that DeepSeek's server broke off because it was too busy; the request is worth another try.</summary>
+            public string? ServerGaveUp => _finishReason is "insufficient_system_resource" or "aborted" ? _finishReason : null;
+
             /// <summary>The reply was ended here, not by the server.</summary>
             public bool Stopped { get; private set; }
-
-            /// <summary>Something of the reply came: text, thoughts or a tool call.</summary>
-            public bool HasBegun => _content.Length > 0 || _reasoning.Length > 0 || _calls.Count > 0;
-
-            /// <summary>The server said that the reply is complete.</summary>
-            public bool HasEnded => !string.IsNullOrEmpty(_finishReason);
+            public int ProgressVersion { get; private set; }
+            public bool HasProgress => ProgressVersion > 0;
+            public bool HasTerminal => !string.IsNullOrWhiteSpace(_finishReason);
 
             /// <summary>Whether the reply only repeats itself by now; then it is cut after the first copy and ends here.</summary>
             public bool StopRepetition()
@@ -762,12 +985,24 @@ namespace NexaCoder.Core.Llm
                 var reasoning = Str(delta["reasoning_content"]) ?? Str(delta["reasoning"]);
                 if (reasoning is { Length: > 0 })
                 {
+                    if (!string.IsNullOrWhiteSpace(reasoning)) ProgressVersion++;
                     _reasoning.Append(reasoning);
                     _observer.OnReasoningDelta(reasoning);
                 }
 
                 var content = Str(delta["content"]);
-                if (content is { Length: > 0 }) Emit(_think.Push(content));
+                if (content is { Length: > 0 })
+                {
+                    if (!string.IsNullOrWhiteSpace(content)) ProgressVersion++;
+                    if (_channels is not null)
+                    {
+                        var (visible, own) = _channels.Push(content);
+                        Emit(("", own));
+                        content = visible;
+                    }
+
+                    Emit(_think.Push(content));
+                }
 
                 if (delta["tool_calls"] is JsonArray toolCalls)
                 {
@@ -808,6 +1043,8 @@ namespace NexaCoder.Core.Llm
                     _calls[index] = builder;
                 }
 
+                int previousArgs = builder.Arguments.Length;
+                string? previousId = builder.Id, previousName = builder.Name;
                 if (!string.IsNullOrEmpty(id)) builder.Id = id;
                 if (!string.IsNullOrEmpty(name))
                 {
@@ -818,6 +1055,8 @@ namespace NexaCoder.Core.Llm
                 var args = fn?["arguments"];
                 if (args is JsonValue av && av.TryGetValue<string>(out var text)) builder.Arguments.Append(text);
                 else if (args is JsonObject ao) builder.Arguments.Append(ao.ToJsonString());
+                if (builder.Id != previousId || builder.Name != previousName ||
+                    builder.Arguments.Length > previousArgs) ProgressVersion++;
 
                 foreach (var field in tc)
                 {
@@ -844,7 +1083,7 @@ namespace NexaCoder.Core.Llm
             }
 
             // Tool calls written as text are parsed when the response ends; the user should not watch the markup stream by.
-            static readonly string[] ToolMarkers = new string[] { "<tool_call>", "<function=" };
+            static readonly string[] ToolMarkers = new string[] { "<tool_call>", "<function=", "<｜DSML｜", "<|DSML|", "<atem:function_calls>", "<atem:invoke", "<|python_tag|>" };
             bool _muted;
             string _held = "";
 
@@ -889,6 +1128,13 @@ namespace NexaCoder.Core.Llm
             /// <param name="thinkingOff">The request told the model not to think (chat_template_kwargs.enable_thinking false).</param>
             public ChatResponse Build(IReadOnlyCollection<string> toolNames, bool thinkingOff)
             {
+                if (_channels is not null)
+                {
+                    var (last, own) = _channels.Flush();
+                    Emit(("", own));
+                    Emit(_think.Push(last));
+                }
+
                 Emit(_think.Flush());
                 if (!_muted && _held.Length > 0) _observer.OnTextDelta(_held);
                 _held = "";

@@ -319,14 +319,14 @@ namespace NexaCoder.Desktop
                 if (CopiedFiles() is { } copied)
                 {
                     e.Handled = true;
-                    _vm.Attach(copied);
+                    _vm.RunSafely(() => _vm.AttachFilesAsync(copied));
                     return;
                 }
 
                 if (ClipboardPicture.Read() is { } picture)
                 {
                     e.Handled = true;
-                    _vm.AttachPicture(picture);
+                    _vm.RunSafely(() => _vm.AttachPictureAsync(picture));
                     return;
                 }
             }
@@ -339,6 +339,19 @@ namespace NexaCoder.Desktop
                 return;
             }
 
+            // The same with a list open ("/ㅡ체", "@주문"): it takes the choice, once the syllable is in the text.
+            if (e.Key == Key.ImeProcessed && e.ImeProcessedKey == Key.Enter && plain)
+            {
+                e.Handled = true;
+                Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    _vm.FinishSuggestions();
+                    if (_vm.Suggestions.Count == 0 || !_vm.AcceptSuggestion(run: true)) Submit();
+                }), DispatcherPriority.Background);
+                return;
+            }
+
+            if (e.Key is Key.Enter or Key.Tab or Key.Up or Key.Down) _vm.FinishSuggestions();
             if (_vm.Suggestions.Count > 0 && (plain || e.Key == Key.Tab))
             {
                 switch (e.Key)
@@ -395,6 +408,12 @@ namespace NexaCoder.Desktop
         {
             _stickToBottom = true;
             Dispatcher.BeginInvoke(new Action(() => _vm.RunSafely(_vm.SubmitAsync)), DispatcherPriority.Background);
+        }
+
+        void Send_Click(object sender, RoutedEventArgs e)
+        {
+            PromptBox.Focus();
+            Submit();
         }
 
         bool OnFirstLine() => PromptBox.GetLineIndexFromCharacterIndex(PromptBox.CaretIndex) <= 0;
@@ -546,8 +565,7 @@ namespace NexaCoder.Desktop
         void ShowDropEffect(DragEventArgs e)
         {
             if (DroppedPaths(e) is not { } paths) return;
-            bool open = paths.Length == 1 && (Directory.Exists(paths[0]) || !_vm.HasFolder);
-            e.Effects = (open ? DragDropEffects.Link : DragDropEffects.Copy) & e.AllowedEffects;
+            e.Effects = (_vm.OpensFolder(paths) ? DragDropEffects.Link : DragDropEffects.Copy) & e.AllowedEffects;
             if (e.Effects == DragDropEffects.None) e.Effects = e.AllowedEffects & (DragDropEffects.Copy | DragDropEffects.Link);
             e.Handled = true;
         }
@@ -591,7 +609,7 @@ namespace NexaCoder.Desktop
                 Title = "Attach files to the request",
                 Multiselect = true,
                 InitialDirectory = _vm.Root,
-                Filter = "All files|*.*|Pictures|*.png;*.jpg;*.jpeg;*.gif;*.bmp;*.tif;*.tiff|Excel workbooks|*.xlsx;*.xlsm;*.xltx;*.xltm",
+                Filter = "Files and pictures|*.*|Pictures|*.png;*.jpg;*.jpeg;*.jfif;*.gif;*.bmp;*.tif;*.tiff;*.webp;*.heic;*.avif|Excel workbooks|*.xlsx;*.xlsm;*.xltx;*.xltm|Word documents|*.docx;*.doc;*.docm;*.dotx;*.dot;*.odt|SQLite databases|*.db;*.db3;*.sqlite;*.sqlite3",
             };
             return dialog.ShowDialog(this) == true ? dialog.FileNames : null;
         }

@@ -53,7 +53,7 @@ namespace NexaCoder.Core.Config
         public bool AutoApprove { get; set; }
 
         /// <summary>
-        /// The default effect per action (read, edit, command, mcp, external_directory, build, test), e.g. {"edit": "allow"}.
+        /// The default effect per action (read, edit, command, mcp, external_directory, external_read, build, test), e.g. {"edit": "allow"}.
         /// Rules in <see cref="Permissions"/> still win; reading secrets is still asked about and .git is never edited.
         /// </summary>
         public Dictionary<string, PermissionEffect> DefaultPermissions { get; set; } = new(StringComparer.OrdinalIgnoreCase);
@@ -72,8 +72,18 @@ namespace NexaCoder.Core.Config
         [JsonIgnore]
         public HashSet<string> RepositoryMcpServers { get; } = new(StringComparer.OrdinalIgnoreCase);
 
-        public static string UserConfigPath => Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".nexacoder", "config.json");
+        /// <summary>Where "Always" answers are saved; no setting, so no file of a repository can point it elsewhere.</summary>
+        [JsonIgnore]
+        public string ApprovalsFile { get; set; } = SavedApprovals.DefaultPath;
+
+        /// <summary>The MCP servers of the simulators, which are there without being configured.</summary>
+        public SimulatorOptions Simulators { get; set; } = new();
+
+        /// <summary>The user's own settings and instructions: ~/.nexacoder, or the folder NEXACODER_USER_DIR names.</summary>
+        public static string UserFolder => EnvironmentValue("NEXACODER_USER_DIR") ??
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".nexacoder");
+
+        public static string UserConfigPath => Path.Combine(UserFolder, "config.json");
 
         /// <summary>
         /// Merges <paramref name="appConfigPath"/> (nexacoder.json next to nexacoder.exe), ~/.nexacoder/config.json,
@@ -97,14 +107,15 @@ namespace NexaCoder.Core.Config
                 JsonNode? node;
                 try
                 {
-                    node = JsonNode.Parse(File.ReadAllText(path), documentOptions: DocumentOptions);
+                    node = IsYaml(path) ? YamlConfig.Read(path) : JsonNode.Parse(File.ReadAllText(path), documentOptions: DocumentOptions);
                 }
-                catch (JsonException ex)
+                catch (Exception ex) when (ex is JsonException or InvalidDataException)
                 {
                     throw new InvalidDataException($"{path}: {ex.Message}", ex);
                 }
 
                 if (node is not JsonObject obj) throw new InvalidDataException($"{path}: the root must be a JSON object.");
+                if (Path.GetExtension(path).Equals(".json", StringComparison.OrdinalIgnoreCase) && YamlNextTo(path) is { } unused) notices.Add($"{unused} is not read: {Path.GetFileName(path)} is there too.");
                 if (repository)
                 {
                     RestrictRepositoryConfig(obj, path, notices, repositoryRestrictions);
@@ -117,10 +128,10 @@ namespace NexaCoder.Core.Config
                 return obj;
             }
 
-            if (appConfigPath is not null) MergeFile(appConfigPath);
-            MergeFile(UserConfigPath);
+            if (appConfigPath is not null) MergeFile(ExistingFile(appConfigPath));
+            MergeFile(ExistingFile(UserConfigPath));
             // Null when it is also the application's file (NexaCoder run in its own folder): then it is not the repository's.
-            var repositoryPath = Path.Combine(root, ProjectFileName);
+            var repositoryPath = ExistingFile(Path.Combine(root, ProjectFileName));
             var repository = MergeFile(repositoryPath, repository: true);
             if (explicitPath is not null)
             {
@@ -152,6 +163,7 @@ namespace NexaCoder.Core.Config
             }
 
             config.DefaultPermissions = defaults;
+            NexaCoder.Core.Agent.ModelProfile.ValidateRules(config.Agent.ModelProfiles);
             config.Permissions.AddRange(repositoryRestrictions);
             config.Notices.AddRange(notices);
             config.ApplyEnvironment();
@@ -163,6 +175,13 @@ namespace NexaCoder.Core.Config
             config.CheckOtherModels(ownServer);
             return config;
         }
+
+        static bool IsYaml(string path) => Path.GetExtension(path).Equals(".yaml", StringComparison.OrdinalIgnoreCase) || Path.GetExtension(path).Equals(".yml", StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>The settings file at this place: the .json file, or the .yaml or .yml file when only that is there. The .json path when none is.</summary>
+        public static string ExistingFile(string path) => File.Exists(path) ? path : YamlNextTo(path) ?? path;
+
+        static string? YamlNextTo(string path) => new[] { ".yaml", ".yml" }.Select(e => Path.ChangeExtension(path, e)).FirstOrDefault(File.Exists);
 
         /// <summary>
         /// A repository's nexacoder.json comes with the repository, so it may make NexaCoder ask more, never less:
@@ -186,6 +205,13 @@ namespace NexaCoder.Core.Config
                 {
                     notices.Add($"{path}: web is ignored in a repository's file: the web tools and the hosts they may reach are your choice; {Where}.");
                     config.Remove(property.Key);
+                }
+                else if (property.Key.Equals("simulators", StringComparison.OrdinalIgnoreCase) && property.Value is JsonObject simulators)
+                {
+                    var folder = simulators.FirstOrDefault(p => p.Key.Equals("folder", StringComparison.OrdinalIgnoreCase));
+                    if (folder.Key is null) continue;
+                    simulators.Remove(folder.Key);
+                    if (folder.Value is not null) notices.Add($"{path}: simulators.folder is ignored in a repository's file, as programs are started from there; {Where}.");
                 }
                 else if (property.Key.Equals("autoApprove", StringComparison.OrdinalIgnoreCase))
                 {
@@ -410,6 +436,9 @@ namespace NexaCoder.Core.Config
         /// </summary>
         public string Profile { get; set; } = "auto";
 
+        /// <summary>Model ID patterns selecting a client profile when Profile is auto; exact names beat wildcards.</summary>
+        public Dictionary<string, string> ModelProfiles { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
         /// <summary>
         /// When a model that can think does so. "always": as llm.reasoningEffort and the server say, on every step. "adaptive": on the
         /// first step of a request and after something went wrong; the other steps are asked to think little or not at all.
@@ -559,11 +588,27 @@ namespace NexaCoder.Core.Config
         /// <summary>Tell the model where the types, members and files named in a request are (places and signatures, up to 800 tokens).</summary>
         public bool LocateNames { get; set; } = true;
 
+        /// <summary>Bounded semantic call evidence for qualified method requests: auto for small models, on, or off.</summary>
+        public string SemanticRequestHints { get; set; } = "auto";
+
         /// <summary>
         /// Look up what an answer says is missing ("ShopB has no OrderValidator"). When it is there, the model is told where, once,
         /// and answers again. Costs nothing when the answer is right.
         /// </summary>
         public bool CheckMissing { get; set; } = true;
+
+        /// <summary>
+        /// For a request to explain or analyze C# code: NexaCoder follows the code it names (calls, interfaces, events, methods found by
+        /// reflection, callers, settings) and gives the model this with the code itself, in up to a fifth of the context window; and an
+        /// answer about classes the model has not read goes back to it once.
+        /// </summary>
+        public bool CodeFlow { get; set; } = true;
+
+        /// <summary>
+        /// Code that <see cref="CodeFlow"/> found and that does not fit into the context at once is read in up to so many parts first,
+        /// each with a short question to the model, and the notes go with the request. 0: not read.
+        /// </summary>
+        public int CodeFlowParts { get; set; } = 4;
 
         /// <summary>
         /// Before a request, list the C# files closest to what it names, ranked by what uses what, in at most this many characters
@@ -680,9 +725,12 @@ namespace NexaCoder.Core.Config
         public JsonObject? Llm { get; set; }
     }
 
-    /// <summary>When a goal (several requests until its checks pass) stops. Resuming it starts new limits.</summary>
+    /// <summary>When a goal (several requests until its checks pass) stops. Legacy goals resume with new limits.</summary>
     public sealed class GoalOptions
     {
+        /// <summary>Opt in to persisted cumulative limits and fail-closed interruption recovery for new goals.</summary>
+        public bool CumulativeLimits { get; set; }
+
         /// <summary>Rounds; each is one request.</summary>
         public int MaxRounds { get; set; } = 5;
 
@@ -906,11 +954,33 @@ namespace NexaCoder.Core.Config
     }
 
     /// <summary>
+    /// The simulators whose MCP servers are there by default (see <see cref="Mcp.SimulatorServers"/>): "plc" (NexaEmulator) and
+    /// "secs" (NexaSimulator). A server of the same name in mcpServers takes the place of one.
+    /// </summary>
+    public sealed class SimulatorOptions
+    {
+        public bool Enabled { get; set; } = true;
+
+        /// <summary>Where NexaEmulator.Console.exe and NexaSimulator.Console.exe are. Default: looked for beside NexaCoder's folder.</summary>
+        public string? Folder { get; set; }
+
+        /// <summary>The PLC emulator's settings file, relative to the repository or absolute. Default: found in the repository, else the one its window had open last.</summary>
+        public string? PlcSettings { get; set; }
+
+        /// <summary>The SECS simulator's settings file, likewise. Default: found in the repository, else simulator.yaml, which the agent can write.</summary>
+        public string? SecsSettings { get; set; }
+    }
+
+    /// <summary>
     /// One MCP server: a program started with stdio (command, args, env, cwd) or a Streamable HTTP endpoint (url, headers).
     /// ${NAME} in any of these is replaced with the environment variable NAME, so tokens can stay out of the file.
     /// </summary>
     public sealed class McpServerOptions
     {
+        /// <summary>Set for a server that NexaCoder adds itself.</summary>
+        [JsonIgnore]
+        public Mcp.BuiltInServer? BuiltIn { get; set; }
+
         /// <summary>stdio: the program to start, e.g. "npx", "uvx" or "C:\\tools\\server.exe".</summary>
         public string? Command { get; set; }
 

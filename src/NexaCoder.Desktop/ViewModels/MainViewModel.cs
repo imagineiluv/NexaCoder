@@ -16,8 +16,10 @@ using NexaCoder.Core.Config;
 using NexaCoder.Core.Files;
 using NexaCoder.Core.Llm;
 using NexaCoder.Core.Mcp;
+using NexaCoder.Core.Text;
 using NexaCoder.Core.Tools;
 using NexaCoder.Desktop.Commands;
+using NexaCoder.Desktop.Controls;
 using NexaCoder.Desktop.Services;
 using NexaCoder.Desktop.Text;
 using NexaCoder.Tools;
@@ -29,7 +31,7 @@ namespace NexaCoder.Desktop.ViewModels
     /// The state of the window: the open folder, its settings and MCP servers, the current session and the conversation.
     /// Every member runs on the UI thread; the agent runs on the thread pool and reports through <see cref="UiObserver"/>.
     /// </summary>
-    public sealed class MainViewModel : ObservableObject, IDisposable
+    public sealed partial class MainViewModel : ObservableObject, IDisposable
     {
         const string BusyMessage = "Wait for the current task to finish, or press Esc to stop it.";
 
@@ -43,8 +45,11 @@ namespace NexaCoder.Desktop.ViewModels
         readonly List<string> _sent = new();
         int _sentIndex = -1;
         AppHost? _app;
-        McpManager? _mcp;
         NexaConfig? _config;
+
+        /// <summary>The settings in use, for the tests.</summary>
+        internal NexaConfig? Settings => _config;
+
         CancellationTokenSource? _running;
         string? _root;
         string? _branch;
@@ -59,7 +64,7 @@ namespace NexaCoder.Desktop.ViewModels
 
         // @ completion: the caret in the prompt, and the files of the repository (read in the background, then kept a while).
         int _caret;
-        List<FileEntry>? _files;
+        FileSearch? _files;
         DateTime _filesRead;
         bool _readingFiles;
         PickerViewModel? _picker;
@@ -111,8 +116,11 @@ namespace NexaCoder.Desktop.ViewModels
             ToggleSidebarCommand = new RelayCommand(ToggleSidebar);
             ToggleModeCommand = new RelayCommand(ToggleMode, () => HasFolder && !IsBusy);
             SettingsCommand = new RelayCommand(OpenSettingsFile);
+            PermissionsCommand = new RelayCommand(() => RunPermissions(""));
             ModelCommand = new RelayCommand(() => RunSafely(ShowModelsAsync), () => HasFolder);
-            AttachCommand = new RelayCommand(PickAndAttach, () => HasFolder);
+            AttachCommand = new RelayCommand(PickAndAttach);
+            ReloadCommand = new RelayCommand(() => RunSafely(ReloadAsync), () => HasFolder && !IsBusy);
+            TryPicturesCommand = new RelayCommand(TryPicturesAgain, () => HasFolder);
             EditQueueCommand = new RelayCommand(RestoreQueue, () => _queued.Count > 0);
             RefreshRecentFolders();
         }
@@ -151,7 +159,9 @@ namespace NexaCoder.Desktop.ViewModels
         public ChatFeed Feed { get; }
         public ObservableCollection<PromptSuggestion> Suggestions { get; } = new();
         public ObservableCollection<ChangedFileEntry> ChangedFiles { get; } = new();
-        public ObservableCollection<McpEntry> McpServers { get; } = new();
+
+        /// <summary>Takes back the changes to every file of the list, after asking.</summary>
+        public ICommand RevertAllCommand => new RelayCommand(() => Revert("all"));
         public ObservableCollection<LinkEntry> RecentSessions { get; } = new();
         public ObservableCollection<LinkEntry> RecentFolders { get; } = new();
 
@@ -166,6 +176,7 @@ namespace NexaCoder.Desktop.ViewModels
         public ICommand ModelCommand { get; }
         public ICommand EditQueueCommand { get; }
         public ICommand AttachCommand { get; }
+        public ICommand ReloadCommand { get; }
 
         public static string Version =>
             typeof(MainViewModel).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "?";
@@ -183,7 +194,7 @@ namespace NexaCoder.Desktop.ViewModels
         public string WindowTitle => _root is null ? "NexaCoder" : $"{FolderName} - NexaCoder";
 
         public string PromptPlaceholder => _root is null
-            ? "Open a project folder first: ctrl+o"
+            ? "Open a project folder (ctrl+o), or attach files to ask about (ctrl+u)"
             : IsPlan ? "Ask about the code or plan a change...  (the plan agent does not edit files)" : "Ask anything...  \"Add null checks to OrderService\"";
 
         public bool IsBusy
@@ -380,6 +391,7 @@ namespace NexaCoder.Desktop.ViewModels
             {
                 if (!Set(ref _prompt, value ?? "")) return;
                 UpdateSuggestions();
+                UpdatePictures();
             }
         }
 
@@ -398,66 +410,180 @@ namespace NexaCoder.Desktop.ViewModels
         /// <summary>Raised to put the caret at a position of the prompt (after completing an @).</summary>
         public event Action<int>? PromptCaretRequested;
 
-        /// <summary>Commands after '/' at the start; otherwise files after an '@' the caret is in.</summary>
+        /// <summary>
+        /// Commands after '/' at the start; otherwise files after an '@' the caret is in. This runs for every key and every move
+        /// of the caret, so it only starts what takes time, and what is already shown is left alone.
+        /// </summary>
         void UpdateSuggestions()
         {
-            var selected = _selectedSuggestion;
-            var key = _suggestionsFor;
-            _suggestionsFor = null;
-            Suggestions.Clear();
             var commands = SlashCommands.Suggest(_prompt);
-            if (commands.Count > 0)
+            var token = commands.Count > 0 || _app is null ? null : FileMentions.TokenAt(_prompt, _caret);
+            if (token is null)
             {
-                foreach (var command in commands) Suggestions.Add(command);
+                StopFileSearch();
+                _suggestionsFor = null;
+                FilesNote = "";
+                ShowSuggestions(commands, keepSelected: false);
+                return;
             }
-            else if (_app is not null && FileMentions.TokenAt(_prompt, _caret) is { } token)
-            {
-                _suggestionsFor = token.Start + ":" + token.Query;
-                if (_files is null || DateTime.UtcNow - _filesRead > FilesMaxAge) ReadFiles();
-                var matches = _files is null ? Array.Empty<FileEntry>() : FileMentions.Rank(_files, token.Query);
 
-                // A path typed out in full needs no list, so enter sends the request.
-                if (!matches.Any(m => FileMentions.IsComplete(m, token.Query)))
+            if (!_readingFiles && (_files is null || DateTime.UtcNow - _filesRead > _filesMaxAge)) ReadFiles();
+            FilesNote = _filesSoFar switch { null => "", 0 => "Reading the files...", int count => $"Reading the files: {count:N0} so far..." };
+            var key = token.Start + ":" + token.Query;
+            bool same = key == _suggestionsFor;
+            if (same && ReferenceEquals(_files, _suggestionsFrom)) return;
+            _suggestionsFor = key;
+            _suggestionsFrom = _files;
+            StopFileSearch();
+            if (_files is not { } files)
+            {
+                ShowSuggestions(Array.Empty<PromptSuggestion>(), keepSelected: false);
+                return;
+            }
+
+            if (files.Work(token.Query) is var work && (work == 0 || work <= SearchedAtOnce))
+            {
+                ShowFiles(files.Find(token.Query), token.Query, same);
+                return;
+            }
+
+            // What is shown stays until the search is done: a list that comes and goes with every key is hard to read.
+            var search = _fileSearch = new CancellationTokenSource();
+            _fileSearchFor = (files, token.Query, same);
+            RunSafely(async () =>
+            {
+                try
                 {
-                    foreach (var entry in matches) Suggestions.Add(new FileSuggestion(entry));
+                    var found = await Task.Run(() => files.Find(token.Query, search.Token));
+                    if (!ReferenceEquals(search, _fileSearch)) return;
+                    _fileSearch = null;
+                    ShowFiles(found, token.Query, same);
                 }
-            }
-
-            // The best match is highlighted after each key; the one chosen with up/down stays while the same text is
-            // completed (the list is drawn again when the caret moves or the files have been read).
-            bool same = key is not null && key == _suggestionsFor;
-            SelectedSuggestion = (same ? Suggestions.OfType<FileSuggestion>().FirstOrDefault(s => selected is FileSuggestion old && old.Entry == s.Entry) : null)
-                                 ?? Suggestions.FirstOrDefault();
+                catch (OperationCanceledException)
+                {
+                    // Another key came first.
+                }
+            });
         }
 
-        /// <summary>The @ (its position and text) the file list was made for; null when it shows commands or nothing.</summary>
+        /// <summary>A search through no more files than this takes about a millisecond: it is done before the key returns. Longer ones run in the background.</summary>
+        public int SearchedAtOnce { get; set; } = 3_000;
+
+        /// <summary>The search that runs in the background, and what it is for.</summary>
+        CancellationTokenSource? _fileSearch;
+        (FileSearch Files, string Query, bool Same) _fileSearchFor;
+
+        void StopFileSearch()
+        {
+            _fileSearch?.Cancel();
+            _fileSearch = null;
+        }
+
+        /// <summary>A key that acts on the list (enter, tab, up, down) came while it is being searched: it acts on the matches of what is typed, not of what was typed before.</summary>
+        public void FinishSuggestions()
+        {
+            if (_fileSearch is null) return;
+            StopFileSearch();
+            var (files, query, same) = _fileSearchFor;
+            ShowFiles(files.Find(query), query, same);
+        }
+
+        /// <summary>A path typed out in full needs no list, so enter sends the request.</summary>
+        void ShowFiles(IReadOnlyList<FileEntry> found, string query, bool keepSelected) =>
+            ShowSuggestions(found.Any(m => FileMentions.IsComplete(m, query)) ? Array.Empty<PromptSuggestion>() : found.Select(m => new FileSuggestion(m)).ToArray(), keepSelected);
+
+        /// <summary>
+        /// Shows a list, changing only the lines that are not there yet. The best match is highlighted after each key; the one
+        /// chosen with up/down stays while the same text is completed.
+        /// </summary>
+        void ShowSuggestions(IReadOnlyList<PromptSuggestion> items, bool keepSelected)
+        {
+            var selected = keepSelected ? _selectedSuggestion : null;
+            for (int i = 0; i < items.Count; i++)
+            {
+                if (i == Suggestions.Count) Suggestions.Add(items[i]);
+                else if (!Suggestions[i].IsSame(items[i])) Suggestions[i] = items[i];
+            }
+
+            while (Suggestions.Count > items.Count) Suggestions.RemoveAt(Suggestions.Count - 1);
+            SelectedSuggestion = (selected is null ? null : Suggestions.FirstOrDefault(s => s.IsSame(selected))) ?? Suggestions.FirstOrDefault();
+        }
+
+        /// <summary>The @ (its position and text) the file list was made for, and the files it was made from; null when it shows commands or nothing.</summary>
         string? _suggestionsFor;
+        FileSearch? _suggestionsFrom;
 
-        static readonly TimeSpan FilesMaxAge = TimeSpan.FromSeconds(30);
+        /// <summary>The files are read again after this long; longer in a repository that takes long to read.</summary>
+        TimeSpan _filesMaxAge = FilesMinAge;
 
-        /// <summary>Reads the files of the repository in the background, then shows the matches for the @ being typed.</summary>
+        static readonly TimeSpan FilesMinAge = TimeSpan.FromSeconds(30);
+
+        string _filesNote = "";
+
+        /// <summary>"Reading the files: 12,000 so far", under the list while a large repository is read for the first time.</summary>
+        public string FilesNote
+        {
+            get => _filesNote;
+            private set => Set(ref _filesNote, value);
+        }
+
+        /// <summary>Reads the files of the repository in the background, then shows the matches for the @ being typed; the first time in a large one, those read so far.</summary>
         void ReadFiles()
         {
             if (_readingFiles || _app is null) return;
             _readingFiles = true;
             var app = _app;
+            bool first = _files is null;
+            var stop = _filesStop = new CancellationTokenSource();
+            if (first) _filesSoFar = 0;
+
+            void Use(List<FileEntry> files, bool all)
+            {
+                if (!ReferenceEquals(app, _app) || stop.IsCancellationRequested) return;
+                _files = new FileSearch(files);
+                _filesSoFar = all ? null : files.Count(f => !f.IsDirectory);
+                if (FileMentions.TokenAt(_prompt, _caret) is not null) UpdateSuggestions();
+            }
+
             RunSafely(async () =>
             {
-                List<FileEntry> files;
+                var time = Stopwatch.StartNew();
                 try
                 {
-                    files = await Task.Run(() => FileMentions.Scan(app.Context.Walker, app.Context.Root));
+                    var files = await Task.Run(() => FileMentions.Scan(app.Context.Walker, app.Context.Root,
+                        first ? soFar => _post(() => Use(soFar, all: false)) : null, stop.Token));
+                    _filesRead = DateTime.UtcNow;
+                    _filesMaxAge = TimeSpan.FromSeconds(Math.Max(FilesMinAge.TotalSeconds, time.Elapsed.TotalSeconds * 30));
+                    if (ReferenceEquals(stop, _filesStop)) _readingFiles = false;
+                    Use(files, all: true);
+                }
+                catch (OperationCanceledException)
+                {
+                    // Another folder was opened.
                 }
                 finally
                 {
-                    _readingFiles = false;
+                    if (ReferenceEquals(stop, _filesStop)) _readingFiles = false;
                 }
-
-                if (!ReferenceEquals(app, _app)) return;
-                _files = files;
-                _filesRead = DateTime.UtcNow;
-                if (FileMentions.TokenAt(_prompt, _caret) is not null) UpdateSuggestions();
             });
+        }
+
+        CancellationTokenSource? _filesStop;
+
+        /// <summary>How many files a first reading that still runs has read; null when none does.</summary>
+        int? _filesSoFar;
+
+        /// <summary>Another folder: what was read of this one is no longer wanted.</summary>
+        void ForgetFiles()
+        {
+            _filesStop?.Cancel();
+            _filesStop = null;
+            _filesSoFar = null;
+            _readingFiles = false;
+            StopFileSearch();
+            _files = null;
+            _suggestionsFor = null;
+            FilesNote = "";
         }
 
         public PromptSuggestion? SelectedSuggestion
@@ -500,51 +626,76 @@ namespace NexaCoder.Desktop.ViewModels
 
         /// <summary>
         /// What was dropped on the window: a folder is opened as the project, files go into the request with @. With no project
-        /// open yet there is no request to put a file in: then its folder is opened.
+        /// open yet, a solution or a project file opens its folder too.
         /// </summary>
         public async Task DropAsync(IReadOnlyList<string> paths)
         {
-            if (paths.Count == 1 && (Directory.Exists(paths[0]) || (!HasFolder && File.Exists(paths[0]))))
-            {
-                await OpenFolderAsync(Directory.Exists(paths[0]) ? paths[0] : Path.GetDirectoryName(paths[0])!);
-                return;
-            }
-
-            Attach(paths);
+            if (OpensFolder(paths)) await OpenFolderAsync(Directory.Exists(paths[0]) ? paths[0] : Path.GetDirectoryName(paths[0])!);
+            else await AttachFilesAsync(paths);
         }
+
+        static readonly string[] ProjectFiles = { ".sln", ".slnx", ".csproj", ".vbproj", ".fsproj" };
+
+        /// <summary>Whether dropping these opens a project rather than attaching files.</summary>
+        public bool OpensFolder(IReadOnlyList<string> paths) => paths.Count == 1 &&
+            (Directory.Exists(paths[0]) || (!HasFolder && File.Exists(paths[0]) && ProjectFiles.Contains(Path.GetExtension(paths[0]), StringComparer.OrdinalIgnoreCase)));
 
         public void PickAndAttach()
         {
-            if (_app is null) Attach(Array.Empty<string>());
-            else if (PickFiles?.Invoke() is { Count: > 0 } paths) Attach(paths);
+            if (HasFolder && !Ready()) return;
+            if (PickFiles?.Invoke() is { Count: > 0 } paths) RunSafely(() => AttachFilesAsync(paths));
+        }
+
+        /// <summary>
+        /// The folder for questions about files alone, with no project open. The settings and sessions of a folder that is open are kept
+        /// in it: nothing of that has to land next to the user's documents.
+        /// </summary>
+        string FilesFolder => Path.Combine(Path.GetDirectoryName(Path.GetFullPath(_settingsPath))!, "file-requests");
+
+        bool IsFilesFolder(string root) => PathUtil.Comparer.Equals(root, PathUtil.Normalize(FilesFolder));
+
+        /// <summary>Opens the folder for files when no project is open; what is written in the prompt stays.</summary>
+        async Task OpenFilesFolderAsync()
+        {
+            if (HasFolder || IsBusy) return;
+            Directory.CreateDirectory(FilesFolder);
+            var (draft, caret) = (_prompt, _caret);
+            await OpenFolderAsync(FilesFolder);
+            Prompt = draft;
+            _caret = caret;
+        }
+
+        /// <summary>Attaches files to the request, also before a project is open.</summary>
+        public async Task AttachFilesAsync(IReadOnlyList<string> paths)
+        {
+            if (paths.Any(p => File.Exists(p) || Directory.Exists(p))) await OpenFilesFolderAsync();
+            Attach(paths);
         }
 
         /// <summary>A picture pasted from the clipboard: saved in .nexacoder/pasted, then attached like any other file.</summary>
-        public void AttachPicture(byte[] png)
+        public async Task AttachPictureAsync(byte[] png)
         {
-            if (_app is null)
-            {
-                Attach(Array.Empty<string>());
-                return;
-            }
+            await OpenFilesFolderAsync();
+            if (!Ready()) return;
+            if (SavePicture(_app!, png, DateTime.Now.ToString("yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture)) is { } path) Attach(new[] { path });
+        }
 
-            string path;
+        string? SavePicture(AppHost app, byte[] png, string name)
+        {
             try
             {
-                var folder = Path.Combine(StateDirectory.Ensure(_app.Context.Root), "pasted");
+                var folder = Path.Combine(StateDirectory.Ensure(app.Context.Root), "pasted");
                 Directory.CreateDirectory(folder);
-                var name = DateTime.Now.ToString("yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture);
-                path = Path.Combine(folder, name + ".png");
+                var path = Path.Combine(folder, name + ".png");
                 for (int n = 2; File.Exists(path); n++) path = Path.Combine(folder, $"{name}-{n}.png");
                 File.WriteAllBytes(path, png);
+                return path;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 Feed.AddNotice("The picture could not be saved: " + ex.Message, NoticeLevel.Error);
-                return;
+                return null;
             }
-
-            Attach(new[] { path });
         }
 
         /// <summary>
@@ -553,21 +704,33 @@ namespace NexaCoder.Desktop.ViewModels
         /// </summary>
         public void Attach(IReadOnlyList<string> paths)
         {
-            if (_app is null)
-            {
-                Feed.AddNotice("Open a project folder first (ctrl+o); then files can be attached.", NoticeLevel.Warning);
-                return;
-            }
-
-            var context = _app.Context;
+            if (!Ready()) return;
+            var context = _app!.Context;
             var added = new List<string>();
             var named = Mentions.Find(_prompt);
             int room = Mentions.MaxPerRequest - named.Count;
             int left = 0;
             foreach (var path in paths)
             {
-                if (!File.Exists(path) && !Directory.Exists(path)) continue;
+                if (!File.Exists(path) && !Directory.Exists(path))
+                {
+                    Feed.AddNotice($"{path} was not found, so it is not attached.", NoticeLevel.Warning);
+                    continue;
+                }
+
                 var full = PathUtil.Normalize(path);
+                if (Converted.Contains(Path.GetExtension(full), StringComparer.OrdinalIgnoreCase) && File.Exists(full))
+                {
+                    if (Thumbnail.ToPng(full) is not { } png)
+                    {
+                        Feed.AddNotice($"{Path.GetFileName(full)} cannot be read as a picture on this PC; save it as .png or .jpg.", NoticeLevel.Warning);
+                        continue;
+                    }
+
+                    if (SavePicture(_app!, png, Path.GetFileNameWithoutExtension(full)) is not { } saved) continue;
+                    full = saved;
+                }
+
                 var display = context.Display(full);
                 var mention = FileMentions.For(display);
                 if (added.Contains(mention) || named.Any(m => m.Text == display)) continue;
@@ -587,11 +750,6 @@ namespace NexaCoder.Desktop.ViewModels
             }
 
             if (added.Count == 0) return;
-            if (paths.Any(ImageFile.IsImage) && context.Config.Llm is { SeesImages: false, VisionModel: null } llm)
-            {
-                Feed.AddNotice($"{llm.Model} is not known to see pictures, so they are not sent. If it does, set llm.vision to true in the settings ('nexacoder imagecheck' tries it); or name a model that describes them in llm.visionModel. Then /reload.", NoticeLevel.Warning);
-            }
-
             var (text, caret) = FileMentions.Insert(_prompt, _caret, added);
             _caret = caret;
             Prompt = text;
@@ -625,8 +783,12 @@ namespace NexaCoder.Desktop.ViewModels
             _root = root;
             Feed.Root = root;
             _branch = GitInfo.Branch(root);
-            _settings.Remember(root);
-            _settings.Save(_settingsPath);
+            if (!IsFilesFolder(root))
+            {
+                _settings.Remember(root);
+                _settings.Save(_settingsPath);
+            }
+
             RefreshRecentFolders();
 
             var sources = new List<string>();
@@ -634,6 +796,7 @@ namespace NexaCoder.Desktop.ViewModels
             try
             {
                 _config = AppHost.LoadConfig(root, null, baseUrl: null, sources, messages);
+                if (ApprovalsFile is { } approvals) _config.ApprovalsFile = approvals;
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
@@ -646,6 +809,8 @@ namespace NexaCoder.Desktop.ViewModels
             _configSources = sources.Count > 0 ? string.Join("\n", sources) : "built-in defaults";
             foreach (var message in messages) Feed.AddNotice(message, message.StartsWith("Warning", StringComparison.Ordinal) ? NoticeLevel.Warning : NoticeLevel.Info);
             Feed.ExpandReasoning = _config.Agent.ShowReasoning;
+            _configuredOutput = _config.Llm.GivenMaxOutputTokens;
+            ApplySight();
             _autoApproveOverride = autoApprove;
             _webOverride = web;
             if (web is bool webOn) _config.Web.Enabled = webOn;
@@ -674,51 +839,13 @@ namespace NexaCoder.Desktop.ViewModels
             if (await CreateSessionAsync(resumeId, mode: null, clearFeed: false)) RunSafely(() => CheckServerAsync(quiet: false));
         }
 
-        async Task StartMcpAsync(string root, NexaConfig config)
-        {
-            if (config.McpServers.Count == 0) return;
-            var manager = new McpManager(config, root);
-            _mcp = manager;
-            int enabled = manager.Servers.Count(s => s.State != McpServerState.Disabled);
-            if (enabled > 0)
-            {
-                var (_, _, error) = await RunTaskAsync($"Starting {enabled} MCP server{(enabled == 1 ? "" : "s")}", async ct =>
-                {
-                    await manager.StartAsync(_observer, ct).ConfigureAwait(false);
-                    return true;
-                });
-                if (error is not null) Feed.AddNotice("MCP: " + error.Message, NoticeLevel.Error);
-                foreach (var server in manager.Servers.Where(s => s.State is McpServerState.Failed or McpServerState.NotApproved))
-                {
-                    Feed.AddNotice($"MCP server {server.Name} is not available: {server.Problem}", NoticeLevel.Warning);
-                }
-            }
-
-            RefreshMcp();
-        }
-
         void CloseFolder()
         {
             _app?.Dispose();
             _app = null;
-            _files = null;
-            if (_mcp is { } mcp)
-            {
-                // Stopping servers can take seconds each: not on the UI thread.
-                _mcp = null;
-                Task.Run(() =>
-                {
-                    try
-                    {
-                        mcp.Dispose();
-                    }
-                    catch (Exception)
-                    {
-                        // Best effort: the processes end with the program anyway.
-                    }
-                });
-            }
-
+            ForgetFiles();
+            ForgetPictures();
+            StopMcp();
             _config = null;
             _root = null;
             _branch = null;
@@ -727,7 +854,6 @@ namespace NexaCoder.Desktop.ViewModels
             _serverDetail = "";
             Server = ServerState.Unknown;
             ChangedFiles.Clear();
-            McpServers.Clear();
             RecentSessions.Clear();
         }
 
@@ -859,7 +985,7 @@ namespace NexaCoder.Desktop.ViewModels
         {
             var current = _settings.Editor;
             string Hint(string id) => id.Equals(current, StringComparison.OrdinalIgnoreCase) ? "current" : "";
-            PickerEntry Entry(string title, string detail, string id) => new(title, detail, Hint(id), () => UseEditor(id, installed));
+            PickerEntry Entry(string title, string detail, string id) => new(Glyphs.Edit, title, detail, Hint(id), () => UseEditor(id, installed));
 
             var entries = new List<PickerEntry>
             {
@@ -873,7 +999,7 @@ namespace NexaCoder.Desktop.ViewModels
             entries.AddRange(installed.Select(e => Entry(e.Name, e.Program, e.Id)));
             entries.Add(Entry("Windows default", "the app Windows uses for the file type; it does not go to the line", EditorLauncher.WindowsDefault));
             entries.Add(new PickerEntry(
-                "A command...", "/editor \"C:\\Tools\\editor.exe\" --line {line} {file}", EditorLauncher.IsCommand(current) ? "current" : "", () => SetPrompt("/editor ")));
+                Glyphs.Terminal, "A command...", "/editor \"C:\\Tools\\editor.exe\" --line {line} {file}", EditorLauncher.IsCommand(current) ? "current" : "", () => SetPrompt("/editor ")));
             OpenPicker("Editor", "Search editors", entries);
         }
 
@@ -919,6 +1045,8 @@ namespace NexaCoder.Desktop.ViewModels
 
             _app?.Dispose();
             _app = next;
+            next.Agent.TryPictures = TryPicturesAsync;
+            next.Context.Permissions.ApprovalsChanged += () => _post(RefreshApprovals);
             if (clearFeed) Feed.Clear();
             if (next.Resumed is { } saved)
             {
@@ -944,7 +1072,7 @@ namespace NexaCoder.Desktop.ViewModels
             }
 
             // Once per project and run: a project without AGENTS.md starts every session knowing nothing about it.
-            if (!next.Instructions.HasRepositoryFile && !string.Equals(_initSuggestedFor, root, StringComparison.OrdinalIgnoreCase))
+            if (!next.Instructions.HasRepositoryFile && !string.Equals(_initSuggestedFor, root, StringComparison.OrdinalIgnoreCase) && !IsFilesFolder(root))
             {
                 _initSuggestedFor = root;
                 Feed.AddNotice(
@@ -954,8 +1082,10 @@ namespace NexaCoder.Desktop.ViewModels
             }
 
             // The files for @ completion: read now, so the list is there when an @ is typed.
-            _files = null;
+            ForgetFiles();
             ReadFiles();
+            _picturesFor = "";
+            UpdatePictures();
 
             _contextStale = false;
             _contextTokens = 0;
@@ -983,6 +1113,7 @@ namespace NexaCoder.Desktop.ViewModels
             if (!ReferenceEquals(app, _app)) return;
             var entries = sessions
                 .Select(s => new PickerEntry(
+                    Glyphs.Chat,
                     (s.Id == current ? "● " : "") + (s.Title.Length > 0 ? s.Title : "(no request yet)"),
                     $"{s.Id} · {s.Messages} messages{(s.Mode == AgentMode.Plan ? " · plan" : "")}",
                     s.Updated.LocalDateTime.ToString("MM-dd HH:mm"),
@@ -1019,7 +1150,7 @@ namespace NexaCoder.Desktop.ViewModels
         {
             var input = Prompt.Trim();
             if (input.Length == 0) return;
-            if (input.StartsWith('/'))
+            if (PromptInput.IsSlashCommand(input))
             {
                 SetPrompt("");
                 Remember(input);
@@ -1027,6 +1158,8 @@ namespace NexaCoder.Desktop.ViewModels
                 return;
             }
 
+            // "C:\Work\orders.xlsx 요약해 줘" needs no project.
+            if (!HasFolder && Mentions.ForRequest(input).Any(m => Path.IsPathRooted(m.Text))) await OpenFilesFolderAsync();
             if (!Ready()) return;
             if (IsBusy && !_requestRunning)
             {
@@ -1090,11 +1223,12 @@ namespace NexaCoder.Desktop.ViewModels
             Feed.AddUser(input, isPlan);
             var watch = Stopwatch.StartNew();
             var (result, cancelled, error) = await RunTaskAsync("Working", ct => app.Agent.RunAsync(input, _observer, ct));
+            KeepSight();
             if (error is not null) Feed.AddNotice("Error: " + error.Message + ErrorHint(error), NoticeLevel.Error);
             if (result is not null) AddFooter(app, result, watch.Elapsed, isPlan);
             else if (cancelled) Feed.AddFooter(isPlan, $"{AgentName} · stopped after {Seconds(watch.Elapsed)}", problem: true);
             RefreshAll();
-            return result is not null && result.Reason != AgentStopReason.Cancelled;
+            return result is { Reason: AgentStopReason.Completed, Refused: false };
         }
 
         /// <summary>What to do about an error the agent could not get past.</summary>
@@ -1212,7 +1346,7 @@ namespace NexaCoder.Desktop.ViewModels
             }
 
             var entries = _serverModels
-                .Select(id => new PickerEntry((id == current ? "● " : "") + id, id == current ? "in use" : "", "", () => UseModel(id)))
+                .Select(id => new PickerEntry(Glyphs.Model, (id == current ? "● " : "") + id, id == current ? "in use" : "", "", () => UseModel(id)))
                 .ToList();
             OpenPicker("Models on " + ServerUrl, "Search models", entries);
         }
@@ -1224,9 +1358,54 @@ namespace NexaCoder.Desktop.ViewModels
             if (_config.Llm.Model == id) return;
             _config.Llm.Model = id;
             OnPropertyChanged(nameof(ModelName));
+            ApplySight();
             Server = _serverModels.Contains(id, StringComparer.Ordinal) ? ServerState.Connected : Server;
             OnPropertyChanged(nameof(ServerText));
             Feed.AddNotice($"Model: {id} (for this run; to keep it, set \"llm\": {{ \"model\": \"{id}\" }} in the settings).", NoticeLevel.Success);
+        }
+
+        // ---- the longest reply -----------------------------------------------------------
+
+        /// <summary>llm.maxOutputTokens of the settings files; null when they do not say.</summary>
+        int? _configuredOutput;
+
+        /// <summary>
+        /// /output: another longest reply until the settings are read again, or without a number the usual ones to choose from.
+        /// It is not saved: what stays is llm.maxOutputTokens in the settings. It counts from the next reply, also while the agent works.
+        /// </summary>
+        void ChooseOutputLimit(string argument)
+        {
+            if (!Ready()) return;
+            var llm = _config!.Llm;
+            int standard = _configuredOutput ?? LlmOptions.DefaultMaxOutputTokens;
+            if (argument.Length > 0)
+            {
+                if (!OutputLimit.TryRead(argument, llm.ContextWindow, out var typed, out var error))
+                {
+                    Feed.AddNotice(error, NoticeLevel.Warning);
+                    return;
+                }
+
+                llm.GivenMaxOutputTokens = typed ?? _configuredOutput;
+                Feed.AddNotice($"Longest reply: {OutputLimit.Format(llm.MaxOutputTokens)} tokens" +
+                    (llm.MaxOutputTokens != standard ? " for this run (to keep it, set llm.maxOutputTokens in the settings)." : _configuredOutput is null ? " (the default)." : " (from the settings file).") +
+                    " It counts from the next reply.", NoticeLevel.Success);
+                return;
+            }
+
+            int current = llm.MaxOutputTokens;
+            var entries = new List<PickerEntry>
+            {
+                new(Glyphs.Refresh, $"Default: {OutputLimit.Format(standard)}", _configuredOutput is null ? "" : "from the settings file", current == standard ? "current" : "", () => ChooseOutputLimit("default")),
+            };
+            for (int tokens = 2048; tokens <= Math.Min(ContextWindow, 131072); tokens *= 2)
+            {
+                var number = OutputLimit.Format(tokens);
+                entries.Add(new PickerEntry(Glyphs.Length, number, "", tokens == current && current != standard ? "current" : "", () => ChooseOutputLimit(number)));
+            }
+
+            entries.Add(new PickerEntry(Glyphs.Edit, "Another number...", $"/output 6000 (up to {OutputLimit.Format(ContextWindow)})", "", () => SetPrompt("/output ")));
+            OpenPicker("Longest reply in tokens, thinking included", "Search numbers", entries);
         }
 
         void AddFooter(AppHost app, AgentRunResult result, TimeSpan elapsed, bool isPlan)
@@ -1336,6 +1515,7 @@ namespace NexaCoder.Desktop.ViewModels
         /// <summary>Esc while suggestions show: hide them and keep what was typed.</summary>
         public void DismissSuggestions()
         {
+            StopFileSearch();
             Suggestions.Clear();
             SelectedSuggestion = null;
         }
@@ -1397,8 +1577,8 @@ namespace NexaCoder.Desktop.ViewModels
                     AddDir(argument);
                     break;
                 case "/attach":
-                    if (argument.Length > 0 && _app is not null) Attach(new[] { _app.Context.ResolvePath(argument) });
-                    else PickAndAttach();
+                    if (argument.Length == 0) PickAndAttach();
+                    else await AttachFilesAsync(new[] { _app is null ? argument.Trim('"') : _app.Context.ResolvePath(argument) });
                     break;
                 case "/settings":
                     OpenSettingsFile();
@@ -1437,6 +1617,9 @@ namespace NexaCoder.Desktop.ViewModels
                 case "/memory":
                     ShowMemory(argument);
                     break;
+                case "/revert":
+                    Revert(argument);
+                    break;
                 case "/changes":
                     ShowChanges("");
                     break;
@@ -1450,6 +1633,9 @@ namespace NexaCoder.Desktop.ViewModels
                 case "/auto":
                     SetAutoApprove(argument);
                     break;
+                case "/permissions":
+                    RunPermissions(argument);
+                    break;
                 case "/model":
                     if (argument.Length > 0)
                     {
@@ -1461,6 +1647,9 @@ namespace NexaCoder.Desktop.ViewModels
                     }
 
                     break;
+                case "/output":
+                    ChooseOutputLimit(argument.Trim());
+                    break;
                 case "/editor":
                     await ChooseEditorAsync(argument);
                     break;
@@ -1468,7 +1657,7 @@ namespace NexaCoder.Desktop.ViewModels
                     ShowStatus();
                     break;
                 case "/mcp":
-                    ShowMcp();
+                    await RunMcpCommandAsync(argument.Trim());
                     break;
                 case "/goal":
                     await GoalAsync(argument.Trim());
@@ -1520,6 +1709,8 @@ namespace NexaCoder.Desktop.ViewModels
             {
                 if (IsPlan) throw new ArgumentException("The Plan agent cannot change files: switch to Build (tab) first.");
                 if (argument.Contains("--check")) spec = GoalSpec.Parse(argument);
+                else if (GoalSpec.HasPersistentFlag(argument) || app.Config.Agent.Goal.CumulativeLimits)
+                    throw new ArgumentException("Persistent goals require explicit --check conditions.");
                 else
                 {
                     var (proposed, cancelled, error) = await RunTaskAsync("Choosing checks", ct => runner.ProposeChecksAsync(argument, ct));
@@ -1721,21 +1912,58 @@ namespace NexaCoder.Desktop.ViewModels
         public void UndoRedo(bool redo)
         {
             if (!Ready() || BusyGuard()) return;
+            var undo = _app!.Agent.Undo;
+            var plan = redo ? undo.PlanRedo() : undo.PlanUndo();
+            if (plan is null) Feed.AddNotice(redo ? "Nothing to redo." : "Nothing to undo.", NoticeLevel.Warning);
+            else TakeBack(plan);
+        }
+
+        /// <summary>/revert: the changes to one file (a part of its path is enough), or with "all" to every file.</summary>
+        void Revert(string argument)
+        {
+            if (!Ready() || BusyGuard()) return;
             var app = _app!;
             var undo = app.Agent.Undo;
-            var plan = redo ? undo.PlanRedo() : undo.PlanUndo();
-            if (plan is null)
+            bool all = argument.Equals("all", StringComparison.OrdinalIgnoreCase);
+            var files = all ? undo.ChangedFiles() : argument.Length == 0 ? Array.Empty<ChangedFile>() : undo.Matching(argument);
+            if (undo.ChangedFiles().Count == 0) Feed.AddNotice("No files changed in this session yet.", NoticeLevel.Warning);
+            else if (argument.Length == 0) Feed.AddNotice("Usage: /revert <file> (a part of the path is enough), or /revert all. /changes shows every changed file.", NoticeLevel.Warning);
+            else if (files.Count == 0) Feed.AddNotice($"No changed file matches '{argument}'.", NoticeLevel.Warning);
+            else if (files.Count > 1 && !all)
             {
-                Feed.AddNotice(redo ? "Nothing to redo." : "Nothing to undo.", NoticeLevel.Warning);
-                return;
+                Feed.AddNotice($"'{argument}' matches {files.Count} files. Which one?\n  " + string.Join("\n  ", files.Select(f => app.Context.Display(f.Target))), NoticeLevel.Warning);
             }
+            else RevertFiles(files.Select(f => f.Target).ToList());
+        }
 
+        void RevertFiles(IReadOnlyList<string> targets)
+        {
+            if (!Ready() || BusyGuard()) return;
+            if (_app!.Agent.Undo.PlanRevert(targets) is { } plan) TakeBack(plan);
+            else Feed.AddNotice("Those changes were taken back already.", NoticeLevel.Warning);
+        }
+
+        /// <summary>The button under the notice of a revert.</summary>
+        void PutBack(object undone)
+        {
+            if (!Ready() || BusyGuard()) return;
+            if (_app!.Agent.Undo.PlanRedo(undone) is { } plan) TakeBack(plan);
+            else Feed.AddNotice("These changes cannot be put back any more: that works until the next request. When something else was undone after them, /redo puts that back first.", NoticeLevel.Warning);
+        }
+
+        void TakeBack(UndoPlan plan)
+        {
+            var app = _app!;
+            var undo = app.Agent.Undo;
+            bool redo = plan.IsRedo;
             var sb = new StringBuilder();
-            var what = plan.Turn > 0 ? $"request #{plan.Turn}" : "the changes of an earlier version of this session";
+            var what = plan.IsRevert ? "the changes to " + (plan.Files.Count == 1 ? app.Context.Display(plan.Files[0].Target) : plan.Files.Count + " files")
+                : plan.Turn > 0 ? $"request #{plan.Turn}" : "the changes of an earlier version of this session";
             sb.Append(redo ? "Redo " : "Undo ").Append(what);
             if (plan.Request is not null) sb.Append(": ").Append(OneLine(plan.Request, 80));
             foreach (var file in plan.Files)
             {
+                if (plan.IsRevert && plan.Files.Count == 1 && file.Source is not null && !file.ChangedSince) break; // the first line says it all
                 var action = file.Source is null ? "delete" : redo ? "re-apply" : "restore";
                 sb.Append("\n  ").Append(action).Append(' ').Append(app.Context.Display(file.Target));
                 if (file.ChangedSince) sb.Append("  (changed since: those changes will be lost)");
@@ -1744,7 +1972,9 @@ namespace NexaCoder.Desktop.ViewModels
             if (plan.Files.Count == 0) sb.Append("\n  (no file changes)");
             if (plan.Commands.Count > 0) sb.Append("\n  Not undone: what these commands did: ").Append(string.Join("; ", plan.Commands.Select(c => OneLine(c, 60))));
 
-            if (plan.HasConflicts && Confirm is not null && !Confirm(redo ? "Redo" : "Undo", sb + "\n\n" + (redo ? "Redo anyway?" : "Undo anyway?")))
+            bool several = plan.IsRevert && !redo && plan.Files.Count > 1;
+            if ((plan.HasConflicts || several) && Confirm is not null &&
+                !Confirm(redo ? "Redo" : "Undo", sb + "\n\n" + (redo ? "Redo anyway?" : plan.HasConflicts ? "Undo anyway?" : "Undo all of these?")))
             {
                 Feed.AddNotice("Nothing changed.", NoticeLevel.Warning);
                 return;
@@ -1768,7 +1998,10 @@ namespace NexaCoder.Desktop.ViewModels
                 sb.Append("\nThe request is back in the prompt. /redo puts everything back.");
             }
 
-            Feed.AddNotice(sb.ToString(), outcome.Failed.Count > 0 ? NoticeLevel.Error : NoticeLevel.Success);
+            if (plan.IsRevert && outcome.Changed.Count > 0) sb.Remove(0, 5).Insert(0, redo ? "Put back " : "Took back ");
+            var level = outcome.Failed.Count > 0 ? NoticeLevel.Error : NoticeLevel.Success;
+            if (plan.IsRevert && outcome.Undone is { } undone) Feed.AddNotice(sb.ToString(), level, "Put the changes back", () => PutBack(undone));
+            else Feed.AddNotice(sb.ToString(), level);
             RefreshAll();
         }
 
@@ -1823,7 +2056,7 @@ namespace NexaCoder.Desktop.ViewModels
                     var diff = file.Diff(display);
                     var stats = !file.Exists ? "deleted" : file.Original is null ? $"new · +{diff.Added}" : $"+{diff.Added} -{diff.Removed}";
                     if (diff.Added + diff.Removed == 0 && file.Exists) Feed.AddNotice($"{display}: unchanged again");
-                    else Feed.AddDiff(display, stats, diff.Text);
+                    else Feed.AddDiff(display, stats, diff.Text, RevertCommand(file.Target));
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
@@ -1842,7 +2075,7 @@ namespace NexaCoder.Desktop.ViewModels
             Feed.AddNotice(
                 $"Session {session.Id}, {AgentName} agent, {session.History.Count} messages (~{estimated:N0} tokens), " +
                 $"{session.Summaries} summar{(session.Summaries == 1 ? "y" : "ies")}, {app.Agent.Undo.ChangedFiles().Count} changed file(s).\n" +
-                $"Model {app.Config.Llm.Model} at {app.Config.Llm.BaseUrl}, context {app.Config.Llm.ContextWindow:N0} tokens, " +
+                $"Model {app.Config.Llm.Model} at {app.Config.Llm.BaseUrl}, context {app.Config.Llm.ContextWindow:N0} tokens, replies up to {OutputLimit.Format(app.Config.Llm.MaxOutputTokens)}, " +
                 $"last prompt {session.LastUsage?.PromptTokens.ToString("N0") ?? "?"} tokens.\n" +
                 app.Agent.DescribePromptCost() + "\n" +
                 $"Automatic check: {app.Config.Build.Verify}. Compaction: {app.Config.Agent.Compaction}. Auto-approve: {(AutoApprove ? "on" : "off")}.\n" +
@@ -1857,31 +2090,6 @@ namespace NexaCoder.Desktop.ViewModels
         {
             var files = app.Instructions.ExistingFiles;
             return files.Count == 0 ? "none (/init writes AGENTS.md)" : string.Join(", ", files);
-        }
-
-        void ShowMcp()
-        {
-            if (_mcp is null || _mcp.Servers.Count == 0)
-            {
-                Feed.AddNotice("No MCP servers are configured. Add them under \"mcpServers\" in nexacoder.json (see nexacoder.example.json).");
-                return;
-            }
-
-            var sb = new StringBuilder();
-            foreach (var server in _mcp.Servers)
-            {
-                sb.Append(server.Name).Append(": ").Append(server.State.ToString().ToLowerInvariant());
-                if (server.ServerInfo is { } info) sb.Append(" (").Append(info).Append(')');
-                sb.Append("  ").Append(server.Describe()).Append('\n');
-                if (server.Problem is { } problem) sb.Append("  ").Append(problem).Append('\n');
-                foreach (var tool in _mcp.Tools.OfType<McpTool>().Where(t => t.ServerName == server.Name))
-                {
-                    var description = tool.Description.Substring(tool.Description.IndexOf(']') + 1).Trim().Split('\n')[0].Trim();
-                    sb.Append("  ").Append(tool.Name).Append(tool.IsReadOnly ? " [read-only]" : "").Append(": ").Append(OneLine(description, 90)).Append('\n');
-                }
-            }
-
-            Feed.AddNotice(sb.ToString().TrimEnd());
         }
 
         void ShowHelp()
@@ -1907,21 +2115,21 @@ namespace NexaCoder.Desktop.ViewModels
                 Action run = command.Argument.StartsWith("<", StringComparison.Ordinal)
                     ? () => SetPrompt(name + " ")
                     : () => RunSafely(() => ExecuteCommandAsync(name));
-                entries.Add(new PickerEntry(command.Description, command.Usage, command.Shortcut, run));
+                entries.Add(new PickerEntry(command.Icon, command.Description, command.Usage, command.Shortcut, run));
             }
 
-            entries.Add(new PickerEntry("Show or hide the sidebar", "", "ctrl+b", ToggleSidebar));
-            entries.Add(new PickerEntry("Larger text", "", "ctrl+=", () => Zoom += 0.1));
-            entries.Add(new PickerEntry("Smaller text", "", "ctrl+-", () => Zoom -= 0.1));
-            entries.Add(new PickerEntry("Normal text size", "", "ctrl+0", () => Zoom = 1.0));
-            if (_settings.RecentFolders.Count > 0) entries.Add(new PickerEntry("Open a recent folder", "", "", ShowRecentFolders));
+            entries.Add(new PickerEntry(Glyphs.Sidebar, "Show or hide the sidebar", "", "ctrl+b", ToggleSidebar));
+            entries.Add(new PickerEntry(Glyphs.TextSize, "Larger text", "", "ctrl+=", () => Zoom += 0.1));
+            entries.Add(new PickerEntry(Glyphs.TextSize, "Smaller text", "", "ctrl+-", () => Zoom -= 0.1));
+            entries.Add(new PickerEntry(Glyphs.TextSize, "Normal text size", "", "ctrl+0", () => Zoom = 1.0));
+            if (_settings.RecentFolders.Count > 0) entries.Add(new PickerEntry(Glyphs.Folder, "Open a recent folder", "", "", ShowRecentFolders));
             OpenPicker("Commands", "Search commands", entries);
         }
 
         public void ShowRecentFolders()
         {
             var entries = _settings.RecentFolders
-                .Select(f => new PickerEntry(Path.GetFileName(f.TrimEnd('\\', '/')) is { Length: > 0 } name ? name : f, f, "", () => RunSafely(() => OpenFolderAsync(f))))
+                .Select(f => new PickerEntry(Glyphs.Folder, Path.GetFileName(f.TrimEnd('\\', '/')) is { Length: > 0 } name ? name : f, f, "", () => RunSafely(() => OpenFolderAsync(f))))
                 .ToList();
             OpenPicker("Recent folders", "Search folders", entries);
         }
@@ -1973,6 +2181,7 @@ namespace NexaCoder.Desktop.ViewModels
 
             RefreshChangedFiles();
             RefreshRecentSessions();
+            RefreshApprovals();
             RefreshMcp();
             CommandManager.InvalidateRequerySuggested();
         }
@@ -1985,6 +2194,8 @@ namespace NexaCoder.Desktop.ViewModels
         /// The sidebar's changed files with their +/- counts. Counting means reading each file and diffing it (big files take a
         /// while), so that part runs off the UI thread. The list of changes is read here, while the agent does not change it.
         /// </summary>
+        ICommand RevertCommand(string target) => new RelayCommand(() => RevertFiles(new[] { target }));
+
         void RefreshChangedFiles()
         {
             var version = ++_changedFilesVersion;
@@ -2004,11 +2215,11 @@ namespace NexaCoder.Desktop.ViewModels
                     {
                         var diff = f.File.Diff(f.Display, maxLines: 0);
                         var status = !f.File.Exists ? "D" : f.File.Original is null ? "A" : diff.Added + diff.Removed == 0 ? "" : "M";
-                        return (f.Display, Status: status, diff.Added, diff.Removed);
+                        return (f.Display, f.File.Target, Status: status, diff.Added, diff.Removed);
                     }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                     {
-                        return (f.Display, Status: "?", Added: 0, Removed: 0);
+                        return (f.Display, f.File.Target, Status: "?", Added: 0, Removed: 0);
                     }
                 }).ToList());
 
@@ -2017,7 +2228,7 @@ namespace NexaCoder.Desktop.ViewModels
                 foreach (var row in rows)
                 {
                     var display = row.Display;
-                    ChangedFiles.Add(new ChangedFileEntry(display, row.Status, row.Added, row.Removed, new RelayCommand(() => ShowChanges(display, exact: true))));
+                    ChangedFiles.Add(new ChangedFileEntry(display, row.Status, row.Added, row.Removed, new RelayCommand(() => ShowChanges(display, exact: true)), RevertCommand(row.Target)));
                 }
             });
         }
@@ -2051,22 +2262,9 @@ namespace NexaCoder.Desktop.ViewModels
                 foreach (var s in sessions.Where(s => s.Id != current).Take(5))
                 {
                     var id = s.Id;
-                    RecentSessions.Add(new LinkEntry(s.Title.Length > 0 ? OneLine(s.Title, 70) : "(no request yet)", s.Updated.LocalDateTime.ToString("MM-dd HH:mm"), new RelayCommand(() => Resume(id))));
+                    RecentSessions.Add(new LinkEntry(Glyphs.Chat, s.Title.Length > 0 ? OneLine(s.Title, 70) : "(no request yet)", s.Updated.LocalDateTime.ToString("MM-dd HH:mm"), new RelayCommand(() => Resume(id))));
                 }
             });
-        }
-
-        void RefreshMcp()
-        {
-            McpServers.Clear();
-            if (_mcp is null) return;
-            foreach (var server in _mcp.Servers)
-            {
-                var state = server.State.ToString().ToLowerInvariant();
-                var detail = server.State == McpServerState.Connected ? $"{server.Tools.Count} tool{(server.Tools.Count == 1 ? "" : "s")}" : server.Problem ?? "";
-                McpServers.Add(new McpEntry(server.Name, state, detail, server.State == McpServerState.Connected,
-                    server.State is McpServerState.Failed or McpServerState.NotApproved));
-            }
         }
 
         void RefreshRecentFolders()
@@ -2075,7 +2273,7 @@ namespace NexaCoder.Desktop.ViewModels
             foreach (var folder in _settings.RecentFolders.Take(6))
             {
                 var path = folder;
-                RecentFolders.Add(new LinkEntry(Path.GetFileName(path.TrimEnd('\\', '/')) is { Length: > 0 } name ? name : path, path, new RelayCommand(() => RunSafely(() => OpenFolderAsync(path)))));
+                RecentFolders.Add(new LinkEntry(Glyphs.Folder, Path.GetFileName(path.TrimEnd('\\', '/')) is { Length: > 0 } name ? name : path, path, new RelayCommand(() => RunSafely(() => OpenFolderAsync(path)))));
             }
         }
 

@@ -36,7 +36,7 @@ namespace NexaCoder.Core.Tools.Routing
         static readonly Regex Instruction = new(
             @"(?:(?:고쳐|바꿔|지워|옮겨|잡아|없애)|(?:수정|추가|구현|변경|삭제|제거|적용|개선|해결|교체|반영|보완|리팩토링|리팩터링)(?:을|를)?\s*해)\s*(?:줘(?!서|야)|주(?:세|십|시|실)|줄(?:래|\s*수)|라(?![가-힣])|봐|놔|둬|[.!]|$)" +
             @"|(?:고치|바꾸|지우|옮기|(?:수정|추가|구현|변경|삭제|제거|적용|개선|해결|교체|반영)하)(?:세요|십시오|시오|도록)|(?:수정|추가|구현|변경|삭제|제거|적용|개선|해결|교체|반영)\s*(?:부탁|바랍|바람|요청)" +
-            @"|(?:^|[.!?:\n]\s*|\bplease\s+|\b(?:can|could|would|will)\s+you\s+|\b(?:and|then)\s+(?=fix))(?:fix|add|implement|change|update|remove|delete|refactor|rename|move|replace)\b", Options);
+            @"|(?:^|[!?:\n]\s*|\.\s+|\bplease\s+|\b(?:can|could|would|will)\s+you\s+|\b(?:and|then)\s+(?=fix))(?:fix|add|implement|change|update|remove|delete|refactor|rename|move|replace)\b", Options);
 
         // "안내를 창에 보여 주세요", "굵은 글씨로 보여 주세요": what the window shall show, not something to show in the answer ("표로 보여 주세요",
         // "화면에 있는 버튼을 보여 주세요").
@@ -59,8 +59,18 @@ namespace NexaCoder.Core.Tools.Routing
         static readonly Regex Builds = new(@"빌드|컴파일|\bCS\d{4}\b|\b(?:build|compil\w*)\b", Options);
         static readonly Regex Webs = new(@"https?://|검색해|최신|문서\s*찾|\b(?:search the web|web search|latest|look up)\b", Options);
         static readonly Regex Notes = new(@"위키|기억해|\b(?:wiki|remember)\b", Options);
+
+        // A database file, not every request about code that has to do with a database.
+        static readonly Regex Databases = new(
+            @"(?<![a-z0-9_])sqlite|\.(?:db3?|sqlite3?|s3db|sl3)(?![a-z0-9_])|(?:(?<![a-z0-9_])db|디비|데이터\s*베이스|database)\s*(?:파일|files?(?![a-z]))", Options);
         static readonly Regex Questions = new(
             @"[?？]|(?:프로젝트|솔루션|폴더)[를을의]?\s*(?:서로\s*)?(?:비교|차이)|\bcompare\b.{0,60}\b(?:projects?|solutions?|folders?)\b|어디|왜|무엇|어떻게|설명|알려|요약|보여|찾아|\b(?:where|why|what|which|who|how|explain|describe|show|find|list|summari[sz]e)\b", Options);
+
+        // To explain how code works, not to look up one place in it.
+        static readonly Regex Explains = new(
+            @"분석|설명|원인|원리|파악|이해|리뷰|검토|\b(?:explain|describe|analy[sz]e|analysis|understand|walk\s+(?:me\s+)?through|trace|review)\b", Options);
+        static readonly Regex Works = new(
+            @"어떻게|왜|동작|작동|흐름|과정|순서|구조|역할|영향|하는\s*일|무슨\s*일|언제|이어지|호출|\b(?:how|why|what\s+(?:happens|does|do|did|is|are)|when|which\s+(?:class|method|code)\w*|flow|involved|calls?|called|callers?)\b", Options);
 
         // Of two things that can be named, not "비교 연산자" or "compare strings ignoring case".
         static readonly Regex Comparison = new(
@@ -71,6 +81,24 @@ namespace NexaCoder.Core.Tools.Routing
         /// two projects or folders.
         /// </summary>
         public static bool IsComparison(string request) => Comparison.IsMatch(request);
+
+        /// <summary>Whether a request has a word for it: "분석", "설명", "explain", "analyze".</summary>
+        public static bool SaysToExplain(string request) => Explains.IsMatch(request);
+
+        /// <summary>
+        /// Whether a request asks how code works, and not to change it: "OrderService 분석해 줘", "how does Submit work". A word like
+        /// "버그" may be in it, as in "버그 원인 분석해 줘".
+        /// </summary>
+        public static bool AsksToExplain(string request)
+        {
+            if (TellsToChange(request)) return false;
+            if (Explains.IsMatch(request)) return true;
+            var route = Classify(request);
+            return route.Kind == Ask && Works.IsMatch(request);
+        }
+
+        /// <summary>Whether a request names a SQLite file, or says that it is about a database file.</summary>
+        public static bool NamesDatabase(string request) => Databases.IsMatch(request);
 
         /// <summary>The groups a kind of request usually gets; null for a name that is no kind.</summary>
         public static IReadOnlyList<string>? GroupsOf(string kind) => kind.ToLowerInvariant() switch

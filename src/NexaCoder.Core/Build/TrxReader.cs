@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Xml;
+using System.Text.RegularExpressions;
 using System.Xml.Linq;
 
 namespace NexaCoder.Core.Build
@@ -47,6 +48,12 @@ namespace NexaCoder.Core.Build
         public List<string> RunMessages { get; } = new();
 
         public bool RunFailed { get; set; }
+
+        internal bool ParsedCaseFailure { get; set; }
+        internal bool ParsedIncompleteRun { get; set; }
+
+        /// <summary>RunFailed says so for every run with a failing test. This one ran to its end: only tests failed, not the test host.</summary>
+        public bool CaseFailuresOnly => RunFailed && ParsedCaseFailure && !ParsedIncompleteRun;
     }
 
     /// <summary>
@@ -73,8 +80,9 @@ namespace NexaCoder.Core.Build
 
         static void Merge(TestRunSummary summary, XDocument doc)
         {
+            int firstCase = summary.Cases.Count;
             var root = doc.Root;
-            if (root is null) return;
+            if (root is null) { summary.ParsedIncompleteRun = true; return; }
             XNamespace ns = root.Name.Namespace;
             var results = root.Element(ns + "Results");
             if (results is not null)
@@ -122,9 +130,39 @@ namespace NexaCoder.Core.Build
             }
 
             var resultSummary = root.Element(ns + "ResultSummary");
-            if (resultSummary is null) return;
+            if (resultSummary is null) { summary.ParsedIncompleteRun = true; return; }
             var runOutcome = (string?)resultSummary.Attribute("outcome") ?? "";
             if (FailedOutcomes.Contains(runOutcome, StringComparer.OrdinalIgnoreCase)) summary.RunFailed = true;
+            var rowsInFile = summary.Cases.Skip(firstCase).ToList();
+            int passedInFile = rowsInFile.Count(c => c.IsPassed);
+            int failedInFile = rowsInFile.Count(c => string.Equals(c.Outcome, "Failed", StringComparison.OrdinalIgnoreCase));
+            int skippedInFile = rowsInFile.Count(c => string.Equals(c.Outcome, "NotExecuted", StringComparison.OrdinalIgnoreCase));
+            var counters = resultSummary.Element(ns + "Counters");
+            bool CountMatches(string field, int expected) =>
+                int.TryParse((string?)counters?.Attribute(field), out int actual) && actual == expected;
+            bool cleanEvents = resultSummary.Descendants(ns + "RunInfo").All(i =>
+            {
+                var outcome = (string?)i.Attribute("outcome") ?? "";
+                // xUnit VSTest reports each ordinary failing case as a RunInfo Error.
+                // Accept only the exact adapter diagnostic for an actual failed row.
+                var text = i.Element(ns + "Text")?.Value.Trim() ?? "";
+                var xunit = Regex.Match(text, @"^\[xUnit\.net \d{2,}:\d{2}:\d{2}\.\d{2,}\]\s+(.+) \[FAIL\]$");
+                bool caseDiagnostic = outcome.Equals("Error", StringComparison.OrdinalIgnoreCase) && xunit.Success &&
+                    rowsInFile.Any(c => c.Outcome.Equals("Failed", StringComparison.OrdinalIgnoreCase) &&
+                        c.Name == xunit.Groups[1].Value);
+                return caseDiagnostic || outcome.Equals("Warning", StringComparison.OrdinalIgnoreCase) ||
+                    outcome.Equals("Informational", StringComparison.OrdinalIgnoreCase) || outcome.Equals("Info", StringComparison.OrdinalIgnoreCase);
+            });
+            bool cleanCounters = counters is not null && CountMatches("total", rowsInFile.Count) && CountMatches("executed", passedInFile + failedInFile) &&
+                CountMatches("passed", passedInFile) && CountMatches("failed", failedInFile) &&
+                new[] { "error", "timeout", "aborted", "notRunnable", "disconnected", "passedButRunAborted", "inconclusive", "inProgress", "pending" }
+                    .All(field => counters.Attribute(field) is null || CountMatches(field, 0));
+            bool complete = rowsInFile.Count > 0 && passedInFile + failedInFile + skippedInFile == rowsInFile.Count && cleanEvents && cleanCounters;
+            bool ordinaryFailure = string.Equals(runOutcome, "Failed", StringComparison.OrdinalIgnoreCase) && failedInFile > 0;
+            bool ordinaryPass = (string.Equals(runOutcome, "Passed", StringComparison.OrdinalIgnoreCase) ||
+                                 string.Equals(runOutcome, "Completed", StringComparison.OrdinalIgnoreCase)) && failedInFile == 0;
+            if (!complete || !ordinaryFailure && !ordinaryPass) summary.ParsedIncompleteRun = true;
+            if (complete && ordinaryFailure) summary.ParsedCaseFailure = true;
             foreach (var text in resultSummary.Descendants(ns + "RunInfo").Select(i => i.Element(ns + "Text")?.Value))
             {
                 if (text is { Length: > 0 } && summary.RunMessages.Count < 5) summary.RunMessages.Add(text.Trim());

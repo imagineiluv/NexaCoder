@@ -12,7 +12,7 @@ namespace NexaCoder.Core.Files
     /// <summary>Reads picture files for the model: scaled down when they are large, as PNG or JPEG.</summary>
     public static class ImageFile
     {
-        static readonly string[] Extensions = { ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tif", ".tiff", ".webp" };
+        static readonly string[] Extensions = { ".png", ".jpg", ".jpeg", ".jfif", ".gif", ".bmp", ".tif", ".tiff", ".webp" };
 
         public const long MaxBytes = 50_000_000;
 
@@ -46,6 +46,12 @@ namespace NexaCoder.Core.Files
                 bytes = memory.ToArray();
             }
 
+            return Read(bytes, display, maxSide, out size);
+        }
+
+        public static ChatImage Read(byte[] bytes, string display, int maxSide, out string size)
+        {
+            if (bytes.LongLength > MaxBytes) throw new InvalidDataException("The picture is too large.");
             try
             {
                 // The stream has to stay open as long as the picture is used.

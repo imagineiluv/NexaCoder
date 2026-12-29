@@ -14,8 +14,31 @@ using NexaCoder.Core.Permissions;
 using NexaCoder.Core.Tools;
 using Xunit;
 
+namespace System.Runtime.CompilerServices
+{
+    /// <summary>For C# 9 on .NET Framework, which does not have it.</summary>
+    [AttributeUsage(AttributeTargets.Method, Inherited = false)]
+    internal sealed class ModuleInitializerAttribute : Attribute
+    {
+    }
+}
+
 namespace NexaCoder.Tests
 {
+    internal static class OwnSettings
+    {
+        /// <summary>
+        /// The settings of the person who runs the tests are not read: a test would find another model than it expects, and could
+        /// send something to that person's server with their key.
+        /// </summary>
+        [System.Runtime.CompilerServices.ModuleInitializer]
+        internal static void Hide()
+        {
+            Environment.SetEnvironmentVariable("NEXACODER_USER_DIR", Path.Combine(Path.GetTempPath(), "nexacoder-tests", "no-user-settings"));
+            foreach (var name in new[] { "NEXACODER_BASE_URL", "NEXACODER_MODEL", "NEXACODER_API_KEY", "NEXACODER_CONTEXT_WINDOW" }) Environment.SetEnvironmentVariable(name, null);
+        }
+    }
+
     /// <summary>A temporary repository folder, deleted on dispose.</summary>
     internal sealed class TempRepo : IDisposable
     {

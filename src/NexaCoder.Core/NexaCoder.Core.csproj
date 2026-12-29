@@ -35,6 +35,7 @@
   <ItemGroup>
     <!-- LLM client, agent loop, permissions, file handling. -->
     <PackageReference Include="System.Text.Json" Version="10.0.16" />
+    <PackageReference Include="YamlDotNet" Version="18.1.2" />
   </ItemGroup>
   <ItemGroup>
     <Compile Include="..\SharedAssemblyInfo.cs">
@@ -42,6 +43,7 @@
     </Compile>
     <Compile Include="Agent\AgentTypes.cs" />
     <Compile Include="Agent\AnswerProblem.cs" />
+    <Compile Include="Agent\FollowedCode.cs" />
     <Compile Include="Agent\CodingAgent.cs" />
     <Compile Include="Agent\Compactor.cs" />
     <Compile Include="Agent\ContextPruner.cs" />
@@ -96,6 +98,8 @@
     <Compile Include="Agent\CodeAsText.cs" />
     <Compile Include="Agent\CodeInReach.cs" />
     <Compile Include="Agent\ReadAgain.cs" />
+    <Compile Include="Agent\RepairEvidence.cs" />
+    <Compile Include="Agent\FileMutationScope.cs" />
     <Compile Include="Agent\Recipes.cs" />
     <Compile Include="Agent\SimilarExample.cs" />
     <Compile Include="Agent\SkillChoice.cs" />
@@ -116,12 +120,17 @@
     <Compile Include="Build\VerificationState.cs" />
     <Compile Include="Compat.cs" />
     <Compile Include="Config\NexaConfig.cs" />
+    <Compile Include="Config\YamlConfig.cs" />
     <Compile Include="Files\FileState.cs" />
     <Compile Include="Files\FileWalker.cs" />
     <Compile Include="Files\Glob.cs" />
     <Compile Include="Files\ImageFile.cs" />
     <Compile Include="Files\PathUtil.cs" />
     <Compile Include="Files\RepositoryCopy.cs" />
+    <Compile Include="Files\Sqlite\SqliteDatabase.cs" />
+    <Compile Include="Files\Sqlite\SqliteDiff.cs" />
+    <Compile Include="Files\Sqlite\SqliteFile.cs" />
+    <Compile Include="Files\Sqlite\SqliteNative.cs" />
     <Compile Include="Files\TextFile.cs" />
     <Compile Include="Llm\ChatImage.cs" />
     <Compile Include="Llm\ChatModels.cs" />
@@ -129,19 +138,25 @@
     <Compile Include="Llm\LlmOptions.cs" />
     <Compile Include="Llm\UnescapedQuotes.cs" />
     <Compile Include="Llm\OpenAiChatClient.cs" />
+    <Compile Include="Llm\PictureCheck.cs" />
+    <Compile Include="Llm\OutputLimit.cs" />
     <Compile Include="Llm\ReasoningRecovery.cs" />
     <Compile Include="Llm\RepeatedText.cs" />
     <Compile Include="Llm\SamplingPresets.cs" />
     <Compile Include="Llm\ServerContext.cs" />
     <Compile Include="Llm\TextToolCallParser.cs" />
+    <Compile Include="Llm\ChannelFilter.cs" />
     <Compile Include="Llm\ThinkFilter.cs" />
     <Compile Include="Mcp\McpClient.cs" />
     <Compile Include="Mcp\McpTools.cs" />
     <Compile Include="Mcp\McpTransports.cs" />
+    <Compile Include="Mcp\SimulatorServers.cs" />
     <Compile Include="Permissions\PermissionEngine.cs" />
+    <Compile Include="Permissions\SavedApprovals.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
     <Compile Include="Text\LineDiff.cs" />
     <Compile Include="Text\NameSimilarity.cs" />
+    <Compile Include="Text\PromptInput.cs" />
     <Compile Include="Tools\AgentStats.cs" />
     <Compile Include="Tools\ShortTools.cs" />
     <Compile Include="Tools\ToolCallFixer.cs" />

@@ -57,8 +57,9 @@ namespace NexaCoder.Tests
         {
             var result = Fix("read", "{\"path\":\"a.cs\",\"encoding\":\"utf-8\"}");
             Assert.True(result.UnknownArguments);
-            Assert.Equal("Ignored unknown parameter(s): encoding. read takes: path, offset, limit, symbol, sheet.", Assert.Single(result.Notes));
+            Assert.Equal("Ignored unknown parameter(s): encoding. read takes: path, offset, limit, symbol, sheet, view, include_images.", Assert.Single(result.Notes));
             Assert.Empty(Fix("read", "{\"path\":\"a.cs\"}").Notes);
+            Assert.Empty(Fix("read", "{\"path\":\"a.xlsx\",\"view\":\"diagram\",\"include_images\":true}").Notes);
         }
 
         [Fact]

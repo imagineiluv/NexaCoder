@@ -504,6 +504,32 @@ namespace NexaCoder.Tests
             if (!written) Assert.Contains("The request asks for tests, and no test file was changed.", llm.Requests[3].Messages.Last().Content);
         }
 
+        [Theory]
+        [InlineData("Add gives the wrong sum in the latest version, fix it", false, true)]
+        [InlineData("Add의 합계가 틀립니다. 고쳐 주세요.", false, true)]
+        [InlineData("Add gives the wrong sum, fix it", true, false)] // the code was changed too
+        [InlineData("CalcTests expects the wrong sum, fix it", false, false)] // the mistake is in the test
+        [InlineData("테스트의 기댓값이 틀립니다. 고쳐 주세요.", false, false)]
+        [InlineData("Add a sum to Calc", false, false)]
+        public async Task The_review_says_when_a_bug_was_fixed_in_the_tests_only(string request, bool codeToo, bool said)
+        {
+            using var repo = RepoWithCalc();
+            var llm = new ScriptedLlm()
+                .ThenCall("read", new { path = "src/Calc.cs" })
+                .ThenCall("write", new { path = "tests/CalcTests.cs", content = "class CalcTests { int Three => 4; }\n" });
+            object edit = new { path = "src/Calc.cs", old_string = "a + b", new_string = "b + a" };
+            if (codeToo) llm.ThenCall("edit", edit);
+            llm.ThenAnswer("Fixed.");
+            if (said) llm.ThenCall("edit", edit).ThenAnswer("Now it is fixed.");
+            var agent = CreateAgent(repo, llm, new FakeBuildTool());
+
+            var result = await agent.RunAsync(request, new Recorder(), CancellationToken.None);
+
+            Assert.Equal(said ? "Now it is fixed." : "Fixed.", result.FinalText);
+            Assert.Equal(said ? 1 : 0, agent.Context.Stats[AgentStats.ReviewOnlyTests]);
+            if (said) Assert.Contains("The request asks to fix the code, and only tests/CalcTests.cs was changed", llm.Requests[3].Messages.Last().Content);
+        }
+
         [Fact]
         public async Task What_the_review_finds_is_fixed_and_checked_but_not_reviewed_again()
         {

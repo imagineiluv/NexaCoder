@@ -167,6 +167,9 @@ namespace NexaCoder.Tools.CSharp
                 return false;
             }
 
+            /// <summary>The text of a file of the project, or null when it cannot be read.</summary>
+            public string? TextOf(ProjectInfo project, string file) => _workspace.TextOf(project, file);
+
             public CSharpCompilation Compile(ProjectInfo project)
             {
                 if (_compiled.TryGetValue(project.Path, out var done)) return done;

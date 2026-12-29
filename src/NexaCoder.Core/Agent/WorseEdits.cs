@@ -83,8 +83,7 @@ namespace NexaCoder.Core.Agent
             {
                 foreach (var file in files)
                 {
-                    if (file.First().Backup is { } copy) File.Copy(copy, file.Key, overwrite: true);
-                    else File.Delete(file.Key);
+                    BackupStore.PutBack(file.Key, file.First().Backup);
                     backups.Touched(file.Key);
                     context.Tracker.Forget(file.Key);
                 }

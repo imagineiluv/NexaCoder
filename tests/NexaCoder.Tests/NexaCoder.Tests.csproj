@@ -122,12 +122,15 @@
     <Compile Include="WeakenedChecksTests.cs" />
     <Compile Include="MovedTypesTests.cs" />
     <Compile Include="CodeInReachTests.cs" />
+    <Compile Include="CodeFlowTests.cs" />
     <Compile Include="FailingLineTests.cs" />
     <Compile Include="BuildTests.cs" />
     <Compile Include="CodeHighlightTests.cs" />
     <Compile Include="CompareProjectsTests.cs" />
     <Compile Include="CSharpToolTests.cs" />
     <Compile Include="DesktopTests.cs" />
+    <Compile Include="IconTests.cs" />
+    <Compile Include="OutputLimitTests.cs" />
     <Compile Include="EditTests.cs" />
     <Compile Include="EditorTests.cs" />
     <Compile Include="ElisionTests.cs" />
@@ -168,12 +171,18 @@
     <Compile Include="ControlPlacesTests.cs" />
     <Compile Include="MemberTwiceTests.cs" />
     <Compile Include="MeantCodeTests.cs" />
+    <Compile Include="WorkbookDrawingTests.cs" />
     <Compile Include="MentionTests.cs" />
     <Compile Include="ProjectFileTests.cs" />
     <Compile Include="PruneTests.cs" />
     <Compile Include="MissingClaimsTests.cs" />
+    <Compile Include="ModelFamilyTests.cs" />
     <Compile Include="ModelProfileTests.cs" />
     <Compile Include="ReasoningRecoveryTests.cs" />
+    <Compile Include="RepairEvidenceTests.cs" />
+    <Compile Include="TypedRepairTests.cs" />
+    <Compile Include="FileMutationScopeTests.cs" />
+    <Compile Include="TestReceiptTests.cs" />
     <Compile Include="ReferencedProjectsTests.cs" />
     <Compile Include="RequestFoldersTests.cs" />
     <Compile Include="RequestLocatorTests.cs" />
@@ -181,10 +190,12 @@
     <Compile Include="SemanticEditCheckTests.cs" />
     <Compile Include="SemanticTests.cs" />
     <Compile Include="SessionTests.cs" />
+    <Compile Include="SimulatorServersTests.cs" />
     <Compile Include="TestSupport.cs" />
     <Compile Include="TextCopyTests.cs" />
     <Compile Include="ToolCallFixerTests.cs" />
     <Compile Include="UnescapedQuotesTests.cs" />
+    <Compile Include="SqliteTests.cs" />
     <Compile Include="SubagentTests.cs" />
     <Compile Include="FixPipelineTests.cs" />
     <Compile Include="GoalAttemptsTests.cs" />
@@ -195,8 +206,11 @@
     <Compile Include="TrajectoryTests.cs" />
     <Compile Include="UndoTests.cs" />
     <Compile Include="WebTests.cs" />
+    <Compile Include="SavedApprovalsTests.cs" />
+    <Compile Include="WordTests.cs" />
     <Compile Include="OtherFoldersTests.cs" />
     <Compile Include="PlanningTests.cs" />
+    <Compile Include="TestsPutBackTests.cs" />
   </ItemGroup>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
 </Project>

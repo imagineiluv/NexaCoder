@@ -165,7 +165,7 @@ namespace NexaCoder.Core.Tools
         /// <summary>A change of a file that was not read was refused, and the refusal showed the file.</summary>
         public const string EditShownFirst = "edit.shownFirst";
 
-        /// <summary>An edit made no new compile error, and those of an earlier edit are still in the file.</summary>
+        /// <summary>An edit made no new compile error, and those of an earlier edit, or those that the last build named, are still in the file.</summary>
         public const string EditStillErrors = "edit.stillErrors";
 
         /// <summary>A failed build came with what to do about one of its errors.</summary>
@@ -195,8 +195,21 @@ namespace NexaCoder.Core.Tools
         /// <summary>A change of a project file listed files that do not exist: their items were left out (agent.autoAddToProject).</summary>
         public const string EditNoSuchFile = "edit.noSuchFile";
 
+        /// <summary>Refused: the request limits its changes to other files.</summary>
+        public const string EditOutsideRequest = "edit.outsideRequest";
+
+        /// <summary>The place of the change was not put to the vote: the request names the one file it can be in.</summary>
+        public const string EditVoteExplicitFile = "edit.voteExplicitFile";
+
+        /// <summary>See RepairEvidence: all tests passed after the repair, a change that broke them was taken back, a call was refused.</summary>
+        public const string RepairVerified = "repair.verified";
+        public const string RepairRestored = "repair.restored";
+        public const string RepairRefused = "repair.refused";
+
         /// <summary>Edits that made a failing build worse were taken back.</summary>
         public const string EditReverted = "edit.reverted";
+        /// <summary>Tests nobody asked for did not compile at the end of a request: their files were put back.</summary>
+        public const string TestsPutBack = "tests.putBack";
         public const string CallsFromText = "calls.fromText";
         public const string CallsBadJson = "calls.badJson";
 
@@ -304,6 +317,9 @@ namespace NexaCoder.Core.Tools
 
         /// <summary>The answer said that something is missing that is there, and went back to the model.</summary>
         public const string AnswerMissingClaim = "answer.missingClaim";
+
+        /// <summary>The answer told about classes whose code the model had not seen, and went back to it.</summary>
+        public const string AnswerUnread = "answer.unread";
         public const string CheckFixRounds = "check.fixRounds";
 
         /// <summary>A test the request did not change failed, and the result named the lines the request took out of the code it tests.</summary>
@@ -317,6 +333,12 @@ namespace NexaCoder.Core.Tools
 
         /// <summary>The request named code that was found and pointed out to the model.</summary>
         public const string RequestLocated = "request.located";
+
+        /// <summary>A request to explain code went with how this code is connected, followed by NexaCoder.</summary>
+        public const string RequestFlow = "request.flow";
+
+        /// <summary>Parts of that code which had no room in the context and were read for notes first.</summary>
+        public const string RequestFlowParts = "request.flowParts";
 
         /// <summary>The two projects a request compares went with it, compared by NexaCoder.</summary>
         public const string RequestCompared = "request.compared";
@@ -471,6 +493,8 @@ namespace NexaCoder.Core.Tools
 
         /// <summary>A number for a file gets a fixed number of decimals that the request does not give.</summary>
         public const string ReviewRounding = "review.rounding";
+        /// <summary>The request asks to fix the code, and only tests were changed.</summary>
+        public const string ReviewOnlyTests = "review.onlyTests";
 
         /// <summary>A type that was to be moved is still in the old file too.</summary>
         public const string ReviewNotMoved = "review.notMoved";

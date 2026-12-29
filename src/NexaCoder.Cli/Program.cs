@@ -12,6 +12,7 @@ using NexaCoder.Core.Agent.Goals;
 using NexaCoder.Core.Config;
 using NexaCoder.Core.Llm;
 using NexaCoder.Core.Permissions;
+using NexaCoder.Core.Text;
 using NexaCoder.Core.Tools;
 using NexaCoder.Tools;
 using NexaCoder.Tools.Hosting;
@@ -49,6 +50,7 @@ namespace NexaCoder.Cli
                     "sessions" => ListSessions(options),
                     "projects" => await CodeCommands.ProjectsAsync(options),
                     "refs" => await CodeCommands.RefsAsync(options),
+                    "flow" => await CodeCommands.FlowAsync(options),
                     "mcp" => await McpCommands.RunAsync(options),
                     "export-trajectories" => ExportCommand.Run(options),
                     "run" => await RunOnceAsync(options),
@@ -78,7 +80,7 @@ namespace NexaCoder.Cli
         static int Init(CliOptions options)
         {
             var root = CliHost.ResolveRoot(options);
-            var path = Path.Combine(root, NexaConfig.ProjectFileName);
+            var path = NexaConfig.ExistingFile(Path.Combine(root, NexaConfig.ProjectFileName));
             if (File.Exists(path))
             {
                 Console.Error.WriteLine($"{path} already exists.");
@@ -125,7 +127,7 @@ namespace NexaCoder.Cli
 
             if (options.Checks.Count > 0 && !options.Goal) throw new ArgumentException("--check goes with --goal.");
             if (options.Goal && options.Plan) throw new ArgumentException("--goal changes files: it does not go with --plan.");
-            var goal = options.Goal ? GoalSpec.Create(prompt, options.Checks.Select(GoalChecks.Parse).ToList()) : null;
+            var goal = options.Goal ? GoalSpec.Create(prompt, options.Checks.Select(GoalChecks.Parse).ToList(), options.Persistent) : null;
 
             var root = CliHost.ResolveRoot(options);
             var config = CliHost.LoadConfig(options, root);
@@ -174,6 +176,7 @@ namespace NexaCoder.Cli
                 ui.WriteLine($"Repository: {root}", ConsoleColor.DarkGray);
                 if (sources.Count > 0) ui.WriteLine("Config: " + string.Join(", ", sources), ConsoleColor.DarkGray);
                 if (app.Wiki is not null) ui.WriteLine("Wiki: " + app.WikiStatus, ConsoleColor.DarkGray);
+                if (app.Context.Permissions.Approvals.Count is > 0 and var allowed) ui.WriteLine($"Always allowed here: {allowed} (/permissions shows them)", ConsoleColor.DarkGray);
                 foreach (var notice in app.Notices) ui.WriteLine("Warning: " + notice, ConsoleColor.Yellow);
                 ui.WriteLine("Type /help for commands. Ctrl+C stops the current task. End a line with \\ to continue it.", ConsoleColor.DarkGray);
                 if (!app.Instructions.HasRepositoryFile)
@@ -214,7 +217,7 @@ namespace NexaCoder.Cli
                     current = cts;
                     try
                     {
-                        if (input.StartsWith('/'))
+                        if (PromptInput.IsSlashCommand(input))
                         {
                             var outcome = await HandleCommandAsync(input, app, ui, cts.Token);
                             if (outcome.Next is not null)
@@ -390,6 +393,9 @@ namespace NexaCoder.Cli
                 case "/redo":
                     RunUndo(app, ui, redo: true);
                     break;
+                case "/revert":
+                    RunRevert(app, ui, argument);
+                    break;
                 case "/changes":
                     PrintChanges(app, ui);
                     break;
@@ -474,7 +480,7 @@ namespace NexaCoder.Cli
                     RunMemory(app, ui, argument);
                     break;
                 case "/mcp":
-                    McpCommands.PrintStatus(app.Mcp, ui);
+                    await McpCommands.RunCommandAsync(app.Mcp, ui, argument, cancellationToken);
                     break;
                 case "/skills":
                     ui.WriteLine(app.Agent.Skills?.Describe(app.Config) ?? "No skills.", ConsoleColor.DarkGray);
@@ -497,6 +503,22 @@ namespace NexaCoder.Cli
                             : app.Config.Web.Search.IsConfigured ? " (Google search runs only in the desktop app)" : " (web_search needs web.search in the settings)") +
                           ". Each page asks first; after web content is read, commands ask again."
                         : "Web off: the agent has no web tools.", ConsoleColor.DarkGray);
+                    break;
+                case "/output":
+                    var llm = app.Config.Llm;
+                    if (argument.Trim().Length > 0)
+                    {
+                        if (!OutputLimit.TryRead(argument, llm.ContextWindow, out var outputTokens, out var outputError))
+                        {
+                            ui.WriteLine(outputError, ConsoleColor.Yellow);
+                            break;
+                        }
+
+                        llm.GivenMaxOutputTokens = outputTokens;
+                    }
+
+                    ui.WriteLine($"Replies up to {OutputLimit.Format(llm.MaxOutputTokens)} tokens{(llm.GivenMaxOutputTokens is null ? " (the default)" : "")}. " +
+                        $"/output 8192 changes it for this run, /output default goes back to {OutputLimit.Format(LlmOptions.DefaultMaxOutputTokens)}; llm.maxOutputTokens in the settings keeps it.", ConsoleColor.DarkGray);
                     break;
                 case "/permissions":
                     RunPermissions(app, ui, argument);
@@ -521,7 +543,8 @@ namespace NexaCoder.Cli
                         "/plan          read-only mode: investigate and propose a plan\n" +
                         "/build         allow edits again\n" +
                         "/undo          take back the last request: its file changes and its messages (repeatable)\n" +
-                        "/redo          put back what /undo took back\n" +
+                        "/redo          put back what /undo or /revert took back\n" +
+                        "/revert <file> take back the changes to one file, whichever request made them; all: to every file\n" +
                         "/changes       files changed in this session\n" +
                         "/diff [file]   show those changes\n" +
                         "/compact       summarize the conversation so far, to free context\n" +
@@ -534,12 +557,13 @@ namespace NexaCoder.Cli
                         "/memory        what the model saved for later sessions (.nexacoder/memory.md); /memory clear deletes it\n" +
                         "/skills        guides for kinds of code (C#, WPF, Windows Forms, your own) that go with a request\n" +
                         "/status        session, mode, context use, files\n" +
-                        "/mcp           MCP servers and their tools\n" +
+                        "/mcp           MCP servers and their tools; start, stop or restart <name>\n" +
                         "/tools         which tools the last request got; /tools all (or ask, change, run, research) chooses for the next one\n" +
                         "/goal <what> --check <check> ...  go on until every check passes (build; test [filter]; run <command>; file <path> has <regex>)\n" +
                         "/goal          how far it came; /goal resume goes on, /goal undo takes back all its rounds, /goal clear forgets it\n" +
                         "/permissions   what runs without asking; /permissions <action> <allow|ask|deny> changes it\n" +
                         "/web [on|off]  let the agent fetch web pages and search (web.search); off by default\n" +
+                        "/output [n]    the longest reply in tokens, for this run: 8192, 8k, or default (25,000)\n" +
                         "/exit          quit (the session stays saved: nexacoder -c continues it)",
                         ConsoleColor.DarkGray);
                     break;
@@ -612,7 +636,7 @@ namespace NexaCoder.Cli
             ui.WriteLine("Edit the file to change it, or /memory clear to delete it. A new session reads it.", ConsoleColor.DarkGray);
         }
 
-        /// <summary>/permissions shows the defaults; "/permissions edit allow" or "/permissions auto on" changes them for this run.</summary>
+        /// <summary>/permissions shows the defaults and what "always" allowed; "/permissions edit allow", "auto on" and "forget 1" change them.</summary>
         static void RunPermissions(AppHost app, ConsoleUi ui, string argument)
         {
             var engine = app.Context.Permissions;
@@ -625,31 +649,9 @@ namespace NexaCoder.Cli
                 return;
             }
 
-            if (words.Length == 2)
-            {
-                var action = PermissionEngine.NormalizeAction(words[0]);
-                var effect = words[1].ToLowerInvariant() switch
-                {
-                    "allow" => PermissionEffect.Allow,
-                    "ask" => PermissionEffect.Ask,
-                    "deny" => PermissionEffect.Deny,
-                    _ => (PermissionEffect?)null,
-                };
-                if (action is null || effect is not PermissionEffect value)
-                {
-                    ui.WriteLine(action is null ? PermissionEngine.UnknownActionMessage(words[0]) : "Use allow, ask or deny.", ConsoleColor.Yellow);
-                    return;
-                }
-
-                engine.SetDefault(action, value);
-                app.Config.DefaultPermissions[action] = value;
-                ui.WriteLine($"{action}: {Name(value)} until you quit. To keep it, put \"defaultPermissions\": {{ \"{action}\": \"{Name(value)}\" }} in nexacoder.json next to nexacoder.exe.", ConsoleColor.Yellow);
-                return;
-            }
-
             if (words.Length > 0)
             {
-                ui.WriteLine("Usage: /permissions, /permissions <action> <allow|ask|deny>, /permissions auto <on|off>", ConsoleColor.Yellow);
+                ui.WriteLine(app.ChangePermissions(argument).Text, ConsoleColor.Yellow);
                 return;
             }
 
@@ -661,13 +663,22 @@ namespace NexaCoder.Cli
                 sb.Append("  ").Append(action.PadRight(20)).Append(Name(value)).Append(changed).Append('\n');
             }
 
-            sb.Append("Always: reading .env and key files asks, editing .git is denied, and a command that chains or redirects (&&, |, >) is asked about even when commands are allowed.\n");
+            sb.Append("Always: reading .env and key files asks, and so do the folders outside this one where programs keep sign-ins (.ssh, AppData, ...); editing .git is denied, and a command that chains or redirects (&&, |, >) is asked about even when commands are allowed.\n");
             if (engine.CustomRules.Count > 0)
             {
                 sb.Append("Rules from nexacoder.json (applied after the defaults; the last match wins):\n");
                 foreach (var rule in engine.CustomRules) sb.Append("  ").Append(rule.Action).Append(' ').Append(rule.Path).Append(' ').Append(Name(rule.Effect)).Append('\n');
             }
 
+            var approvals = engine.Approvals;
+            if (approvals.Count > 0)
+            {
+                sb.Append("Always allowed in this project, by your answers:\n");
+                for (int i = 0; i < approvals.Count; i++) sb.Append($"  {i + 1}. {approvals[i].Text}   ({approvals[i].Detail})\n");
+                sb.Append("  Ask again: /permissions forget <number>, /permissions forget all.\n");
+            }
+
+            if (engine.Saved?.Problem is { } problem) sb.Append(problem).Append('\n');
             sb.Append("Auto-approve: ").Append(engine.AutoApprove ? "on: ordinary edits/builds/tests" : "off").Append('\n');
             sb.Append("Change for this run: /permissions <action> <allow|ask|deny>, /permissions auto <on|off>.\n");
             sb.Append("Keep a change: \"defaultPermissions\" in nexacoder.json next to nexacoder.exe or in ~/.nexacoder/config.json.");
@@ -686,7 +697,28 @@ namespace NexaCoder.Cli
                 return;
             }
 
-            var what = plan.Turn > 0 ? $"request #{plan.Turn}" : "the changes of an earlier version of this session";
+            TakeBack(app, ui, plan);
+        }
+
+        /// <summary>/revert: the changes to one file, or to every file, back to before NexaCoder first changed them.</summary>
+        static void RunRevert(AppHost app, ConsoleUi ui, string argument)
+        {
+            var undo = app.Agent.Undo;
+            bool all = argument.Equals("all", StringComparison.OrdinalIgnoreCase);
+            var files = all ? undo.ChangedFiles() : argument.Length == 0 ? Array.Empty<ChangedFile>() : undo.Matching(argument);
+            if (undo.ChangedFiles().Count == 0) ui.WriteLine("No changed files in this session.", ConsoleColor.Yellow);
+            else if (argument.Length == 0) ui.WriteLine("Usage: /revert <file> (a part of the path is enough), or /revert all. /changes lists the changed files.", ConsoleColor.Yellow);
+            else if (files.Count == 0) ui.WriteLine($"No changed file matches '{argument}'. /changes lists them.", ConsoleColor.Yellow);
+            else if (files.Count > 1 && !all) ui.WriteLine($"'{argument}' matches {files.Count} files. Which one? " + string.Join(", ", files.Select(f => app.Context.Display(f.Target))), ConsoleColor.Yellow);
+            else if (undo.PlanRevert(files.Select(f => f.Target)) is { } plan) TakeBack(app, ui, plan);
+        }
+
+        static void TakeBack(AppHost app, ConsoleUi ui, UndoPlan plan)
+        {
+            var undo = app.Agent.Undo;
+            bool redo = plan.IsRedo;
+            var what = plan.IsRevert ? $"the changes to {(plan.Files.Count == 1 ? app.Context.Display(plan.Files[0].Target) : Count(plan.Files.Count, "file"))}"
+                : plan.Turn > 0 ? $"request #{plan.Turn}" : "the changes of an earlier version of this session";
             var request = plan.Request is null ? "" : ": " + OneLine(plan.Request, 70);
             ui.WriteLine($"{(redo ? "Redo" : "Undo")} {what}{request}", ConsoleColor.Yellow);
             foreach (var file in plan.Files)
@@ -719,7 +751,7 @@ namespace NexaCoder.Cli
                 ui.WriteLine("  The conversation keeps it (it was summarized); the model is told the files were restored.", ConsoleColor.DarkGray);
             }
 
-            if (plan.HasConflicts && !ui.Confirm(redo ? "Redo anyway?" : "Undo anyway?"))
+            if ((plan.HasConflicts || (plan.IsRevert && !redo && plan.Files.Count > 1)) && !ui.Confirm(redo ? "Redo anyway?" : plan.HasConflicts ? "Undo anyway?" : "Undo all of these?"))
             {
                 ui.WriteLine("Nothing changed.", ConsoleColor.Yellow);
                 return;
@@ -757,6 +789,8 @@ namespace NexaCoder.Cli
                     default:
                         GoalSpec spec;
                         if (argument.Contains("--check")) spec = GoalSpec.Parse(argument);
+                        else if (GoalSpec.HasPersistentFlag(argument) || app.Config.Agent.Goal.CumulativeLimits)
+                            throw new ArgumentException("Persistent goals require explicit --check conditions.");
                         else
                         {
                             var proposed = await runner.ProposeChecksAsync(argument, cancellationToken);
@@ -852,7 +886,7 @@ namespace NexaCoder.Cli
                 if (app.Agent.Undo.RequestOf(t) is { } text) ui.WriteLine($"  #{t}: {OneLine(text, 90)}", ConsoleColor.DarkGray);
             }
 
-            ui.WriteLine("/diff [file] shows the changes. /undo takes back the newest request.", ConsoleColor.DarkGray);
+            ui.WriteLine("/diff [file] shows the changes. /undo takes back the newest request, /revert <file> the changes to one file.", ConsoleColor.DarkGray);
         }
 
         static void PrintChangeDiffs(AppHost app, ConsoleUi ui, string filter)
@@ -908,7 +942,7 @@ namespace NexaCoder.Cli
     ""model"": ""qwen3-coder"",
     // Must match the server's real context size (llama-server -c, OLLAMA_CONTEXT_LENGTH, vLLM --max-model-len, SGLang --context-length).
     ""contextWindow"": 32768,
-    // maxOutputTokens: left out, 4096, or 8192 for models known to think before they answer.
+    // maxOutputTokens: the longest reply, thinking included; left out, 25000, as far as the context window has room beside the prompt.
     // temperature, topP, topK, repetitionPenalty: left out, the values recommended for the model (Qwen3, gpt-oss, ...) are sent.
     // ""native"" uses the tool_calls API; ""text"" asks the model for <tool_call> blocks (see: nexacoder toolcheck).
     ""toolMode"": ""native"",

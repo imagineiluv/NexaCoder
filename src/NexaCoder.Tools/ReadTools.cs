@@ -11,11 +11,14 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.CodeAnalysis.CSharp;
 using NexaCoder.Core.Files;
+using NexaCoder.Core.Files.Sqlite;
 using NexaCoder.Core.Permissions;
 using NexaCoder.Core.Text;
 using NexaCoder.Core.Tools;
 using NexaCoder.Tools.CSharp;
 using NexaCoder.Tools.Excel;
+using NexaCoder.Tools.Sqlite;
+using NexaCoder.Tools.Word;
 
 namespace NexaCoder.Tools
 {
@@ -36,7 +39,7 @@ namespace NexaCoder.Tools
 
         public string Description =>
             "Read a text file with line numbers, or list a directory. For large files use offset/limit, " +
-            "or symbol to read one C# type or member (\"Type.Member\"). An Excel workbook (.xlsx) is shown as a table.";
+            "or symbol to read one C# type or member (\"Type.Member\"). Word documents (.docx, .doc) are shown as text, Excel workbooks (.xlsx, with their drawings) and SQLite databases (.db) as tables.";
 
         public bool IsReadOnly => true;
 
@@ -45,7 +48,9 @@ namespace NexaCoder.Tools
             ("offset", Schema.Integer("First line to read (1-based)."), false),
             ("limit", Schema.Integer("Maximum number of lines to read."), false),
             ("symbol", Schema.String("C# type or member to read instead of a line range."), false),
-            ("sheet", Schema.String("Excel only: sheet or range, e.g. \"Sheet1\" or \"Sheet1!C5:H40\". Default: the first sheet."), false));
+            ("sheet", Schema.String("Excel: sheet or range, e.g. \"Sheet1\" or \"Sheet1!C5:H40\" (default: the first sheet). SQLite: table (default: list the tables)."), false),
+            ("view", Schema.String("Excel: \"diagram\" shows only the drawings of the sheet."), false),
+            ("include_images", Schema.Boolean("Excel: also describe the pictures in the sheet."), false));
 
         public string Summarize(ToolArgs args)
         {
@@ -75,10 +80,20 @@ namespace NexaCoder.Tools
             if (Workbook.IsWorkbook(full))
             {
                 var where = args.GetString("sheet") is { Length: > 0 } sheet ? sheet : args.GetString("symbol");
-                return WorkbookText.Read(full, display, where, args.GetInt("offset"), args.GetInt("limit"), context.Limits, cancellationToken);
+                return WorkbookText.Read(full, display, where, args.GetInt("offset"), args.GetInt("limit"), context.Limits, cancellationToken, args.GetString("view"), args.GetBool("include_images"), MaxChars(context));
+            }
+
+            if (WordText.IsDocument(full))
+            {
+                return await Task.Run(() => WordText.Read(full, display, args.GetInt("offset"), args.GetInt("limit"), context.Limits, MaxChars(context), cancellationToken), cancellationToken);
             }
 
             if (ImageFile.IsImage(full)) return ToolResult.Error($"{display} is a picture, and this tool reads text. The user can attach it to a request with @{display}.");
+            if (SqliteFile.CanOpen(full))
+            {
+                var table = args.GetString("sheet") is { Length: > 0 } sheet ? sheet : args.GetString("table") ?? args.GetString("symbol");
+                return await Task.Run(() => DatabaseText.Read(full, display, table, args.GetInt("offset"), args.GetInt("limit"), context.Limits, MaxChars(context), cancellationToken), cancellationToken);
+            }
 
             var info = new FileInfo(full);
             if (info.Length > context.Limits.MaxFileBytes)
@@ -271,11 +286,11 @@ namespace NexaCoder.Tools
             foreach (var folder in ToolHelpers.PlacesOf(baseDir, others, referenced))
             {
                 place = folder;
-                foreach (var file in context.Walker.EnumerateFiles(folder))
+                foreach (var file in context.Walker.Files(folder))
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    var candidate = nameOnly ? Path.GetFileName(file) : PathUtil.Relative(folder, file);
-                    if (regex.IsMatch(candidate)) found.Add((file, File.GetLastWriteTimeUtc(file)));
+                    var candidate = nameOnly ? Path.GetFileName(file.Path) : PathUtil.Below(folder, file.Path);
+                    if (regex.IsMatch(candidate)) found.Add((file.Path, file.ModifiedUtc));
                 }
 
                 if (found.Count > 0) break;
@@ -354,7 +369,7 @@ namespace NexaCoder.Tools
             List<string> FilesOf(string place) => File.Exists(place)
                 ? new List<string> { place }
                 : context.Walker.EnumerateFiles(place)
-                    .Where(f => includeRegex is null || includeRegex.IsMatch(includeNameOnly ? Path.GetFileName(f) : PathUtil.Relative(place, f)))
+                    .Where(f => includeRegex is null || includeRegex.IsMatch(includeNameOnly ? Path.GetFileName(f) : PathUtil.Below(place, f)))
                     .ToList();
 
             // Without a match: the other folders of the request, those of referenced projects, then all of them without regard to case.
@@ -402,6 +417,7 @@ namespace NexaCoder.Tools
             var results = new ConcurrentBag<(string File, int Line, string Text)>();
             int total = 0;
             int skippedByPermission = 0, skippedBySize = 0, unreadable = 0;
+            bool leavePrivate = !context.IsInsideRoot(target) && !context.IsHandedOver(target) && !context.Permissions.IsPrivate(PathUtil.ToSlash(target));
             Parallel.ForEach(files, new ParallelOptions { CancellationToken = cancellationToken }, (file, state) =>
             {
                 if (Volatile.Read(ref total) > max * 20)
@@ -411,7 +427,10 @@ namespace NexaCoder.Tools
                 }
 
                 // Files the user must approve for reading (.env, keys) are not searched silently.
-                if ((context.IsInsideRoot(file) || !file.Equals(target, PathUtil.Comparison)) && context.Permissions.Evaluate("read", context.Display(file)) != PermissionEffect.Allow)
+                bool inside = PathUtil.IsBelow(context.Root, file);
+                if ((inside || !file.Equals(target, PathUtil.Comparison)) &&
+                    (context.Permissions.Evaluate("read", inside ? PathUtil.Below(context.Root, file) : PathUtil.ToSlash(file)) != PermissionEffect.Allow ||
+                     (leavePrivate && context.Permissions.IsPrivate(PathUtil.ToSlash(file)))))
                 {
                     Interlocked.Increment(ref skippedByPermission);
                     return;
@@ -739,6 +758,17 @@ namespace NexaCoder.Tools
 
         /// <summary>How many C# files a search looks at.</summary>
         public const int MaxSources = 50_000;
+
+        /// <summary>
+        /// Whether what a search over the whole folder finds in this file may be shown: not when a rule is stricter about the file
+        /// than about the folder, which the search itself was allowed for.
+        /// </summary>
+        public static bool MayShow(ToolContext context, string file) => context.Permissions.Evaluate("read", context.Display(file)) switch
+        {
+            PermissionEffect.Allow => true,
+            PermissionEffect.Ask => context.Permissions.Evaluate("read", ".") == PermissionEffect.Ask,
+            _ => false,
+        };
 
         /// <summary>
         /// The folders outside the opened one that the request names: those a search looks in too, and those it must ask about.

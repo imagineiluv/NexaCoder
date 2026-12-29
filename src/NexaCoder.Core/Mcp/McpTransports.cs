@@ -255,7 +255,11 @@ namespace NexaCoder.Core.Mcp
             {
                 // Closing stdin is the polite way to stop a stdio server; then it gets a moment before the kill.
                 _stdin?.Dispose();
-                if (!process.WaitForExit(2000)) ProcessRunner.KillTree(process);
+                if (!process.WaitForExit(2000))
+                {
+                    ProcessRunner.KillTree(process);
+                    process.WaitForExit(2000); // stopped means that its files are free, e.g. for a newer version
+                }
             }
             catch (Exception ex) when (ex is IOException or InvalidOperationException or System.ComponentModel.Win32Exception)
             {

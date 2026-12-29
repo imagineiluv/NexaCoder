@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
+using NexaCoder.Core.Files.Sqlite;
 
 namespace NexaCoder.Core.Files
 {
@@ -85,6 +86,9 @@ namespace NexaCoder.Core.Files
 
         /// <summary>The hash of what the agent wrote, to notice later changes by someone else (null when unknown).</summary>
         public string? AfterHash { get; set; }
+
+        /// <summary>Its place among the changes of the session, kept when it is undone and put back.</summary>
+        internal int Order { get; set; }
     }
 
     /// <summary>
@@ -97,6 +101,7 @@ namespace NexaCoder.Core.Files
         readonly List<FileChange> _changes = new();
         readonly List<(int Version, string Path)> _journal = new();
         int _sequence;
+        int _order;
 
         public BackupStore(string directory)
         {
@@ -143,7 +148,7 @@ namespace NexaCoder.Core.Files
         {
             string? backup = null;
             if (File.Exists(fullPath)) backup = Copy(fullPath, Path.GetFileName(fullPath));
-            _changes.Add(new FileChange(CurrentTurn, fullPath, backup));
+            _changes.Add(new FileChange(CurrentTurn, fullPath, backup) { Order = ++_order });
             Touched(fullPath);
         }
 
@@ -157,7 +162,7 @@ namespace NexaCoder.Core.Files
                 backup = Path.Combine(_directory, $"{++_sequence:D4}_{Path.GetFileName(fullPath)}");
                 File.WriteAllBytes(backup, original);
             }
-            _changes.Add(new FileChange(CurrentTurn, fullPath, backup));
+            _changes.Add(new FileChange(CurrentTurn, fullPath, backup) { Order = ++_order });
             Touched(fullPath);
         }
 
@@ -182,8 +187,24 @@ namespace NexaCoder.Core.Files
         {
             Directory.CreateDirectory(_directory);
             var copy = Path.Combine(_directory, $"{++_sequence:D4}_{name}");
-            File.Copy(fullPath, copy, overwrite: true);
+            if (SqliteFile.IsDatabase(fullPath)) SqliteFile.Copy(fullPath, copy);
+            else File.Copy(fullPath, copy, overwrite: true);
             return copy;
+        }
+
+        /// <summary>Makes a file what it was: the content of a copy, or gone when there was none (null).</summary>
+        public static void PutBack(string fullPath, string? copy)
+        {
+            if (copy is null)
+            {
+                if (SqliteFile.IsDatabase(fullPath)) SqliteFile.Delete(fullPath);
+                else if (File.Exists(fullPath)) File.Delete(fullPath);
+                return;
+            }
+
+            Directory.CreateDirectory(Path.GetDirectoryName(fullPath)!);
+            if (SqliteFile.IsDatabase(copy)) SqliteFile.Restore(copy, fullPath);
+            else File.Copy(copy, fullPath, overwrite: true);
         }
 
         /// <summary>Forgets the changes after the first <paramref name="count"/>; the caller has put the files back.</summary>
@@ -197,6 +218,14 @@ namespace NexaCoder.Core.Files
             return removed;
         }
 
+        /// <summary>Removes and returns every change of these files, oldest first.</summary>
+        public IReadOnlyList<FileChange> RemoveFiles(ISet<string> targets)
+        {
+            var removed = _changes.Where(c => targets.Contains(c.Target)).ToList();
+            _changes.RemoveAll(c => targets.Contains(c.Target));
+            return removed;
+        }
+
         /// <summary>Adds changes back (redo, or a resumed session). Changes whose copy is gone are skipped.</summary>
         public int Restore(IEnumerable<FileChange> changes)
         {
@@ -204,12 +233,13 @@ namespace NexaCoder.Core.Files
             foreach (var change in changes)
             {
                 if (change.Backup is not null && !File.Exists(change.Backup)) continue;
+                if (change.Order == 0) change.Order = ++_order;
                 _changes.Add(change);
                 restored++;
             }
 
-            // Stable: within a turn, the first change of a file holds its content from before the turn.
-            var ordered = _changes.OrderBy(c => c.Turn).ToList();
+            // In the order they were made: within a turn, the first change of a file holds its content from before the turn.
+            var ordered = _changes.OrderBy(c => c.Turn).ThenBy(c => c.Order).ToList();
             _changes.Clear();
             _changes.AddRange(ordered);
             return restored;

@@ -59,6 +59,9 @@ namespace NexaCoder.Core.Llm
         public string? RawContent { get; init; }
 
         public string? Reasoning { get; set; }
+
+        /// <summary>The reasoning goes to the server with every request, so it takes room (LlmOptions.SendsAllReasoning).</summary>
+        public bool ReasoningStays { get; set; }
         public IReadOnlyList<ToolCall>? ToolCalls { get; init; }
         public string? ToolCallId { get; init; }
         public string? ToolName { get; init; }
@@ -179,11 +182,27 @@ namespace NexaCoder.Core.Llm
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
         public LlmException(string message, int? statusCode = null, Exception? inner = null)
-            : base(message, inner) => StatusCode = statusCode;
+            : this(message, statusCode, inner, false) { }
+
+        public LlmException(string message, int? statusCode, Exception? inner, bool partialResponse)
+            : base(message, inner)
+        {
+            StatusCode = statusCode;
+            PartialResponse = partialResponse;
+        }
 
         public int? StatusCode { get; }
 
-        /// <summary>Connection failures, timeouts, 5xx and 429 are worth retrying.</summary>
+        /// <summary>The reply had begun: what the error says is about the connection, not about the request.</summary>
+        public bool PartialResponse { get; }
+
+        /// <summary>The server did not take the pictures of the request.</summary>
+        public bool RefusedPictures { get; set; }
+
+        /// <summary>
+        /// Worth another try, also when a part of the reply was there: nothing was done with it. Tools run only from a reply that
+        /// came to its end.
+        /// </summary>
         public bool IsTransient => StatusCode is null or >= 500 or 429;
 
         /// <summary>No credit left, or not let in: the next request gets the same answer.</summary>

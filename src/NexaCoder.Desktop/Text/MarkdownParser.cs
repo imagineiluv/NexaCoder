@@ -216,7 +216,7 @@ namespace NexaCoder.Desktop.Text
             var separator = SplitRow(lines[1]);
             if (separator.Count == 0 || !separator.All(c => TableSeparator.IsMatch(c))) return null;
 
-            var rows = lines.Skip(2).Select(SplitRow).ToList();
+            var rows = lines.Skip(2).Select(SplitRow).Where(r => r.Any(c => c.Length > 0)).ToList();
             var header = SplitRow(lines[0]);
             int columns = Math.Max(header.Count, rows.Select(r => r.Count).DefaultIfEmpty(0).Max());
             IReadOnlyList<string> Pad(List<string> cells)

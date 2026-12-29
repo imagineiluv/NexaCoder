@@ -83,6 +83,7 @@ namespace NexaCoder.Tools.Excel
         static readonly Regex DateParts = new("[ymdhs]", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
 
         readonly ZipArchive _zip;
+        readonly HashSet<string> _duplicateParts = new(StringComparer.OrdinalIgnoreCase);
         readonly Dictionary<string, ZipArchiveEntry> _parts = new(StringComparer.OrdinalIgnoreCase);
         readonly string? _stringsPart;
         readonly string? _stylesPart;
@@ -92,7 +93,12 @@ namespace NexaCoder.Tools.Excel
         Workbook(ZipArchive zip)
         {
             _zip = zip;
-            foreach (var entry in zip.Entries) _parts[entry.FullName.Replace('\\', '/').TrimStart('/')] = entry;
+            foreach (var entry in zip.Entries)
+            {
+                string part = entry.FullName.Replace('\\', '/').TrimStart('/');
+                if (_parts.ContainsKey(part)) _duplicateParts.Add(part);
+                _parts[part] = entry;
+            }
 
             var book = Relations("").FirstOrDefault(r => r.Type == "officeDocument").Target ?? "xl/workbook.xml";
             var relations = Relations(book);
@@ -417,20 +423,37 @@ namespace NexaCoder.Tools.Excel
             return DateParts.IsMatch(rest) ? Format.Date : rest.IndexOf('%') >= 0 ? Format.Percent : Format.General;
         }
 
-        XmlReader? OpenPart(string part)
+        internal XmlReader? OpenPart(string part, long maxChars = MaxPartChars)
         {
+            if (_duplicateParts.Contains(part)) throw new InvalidDataException("Duplicate workbook part.");
             if (!_parts.TryGetValue(part, out var entry)) return null;
             return XmlReader.Create(entry.Open(), new XmlReaderSettings
             {
                 CloseInput = true,
                 DtdProcessing = DtdProcessing.Prohibit,
                 XmlResolver = null,
-                MaxCharactersInDocument = MaxPartChars,
+                MaxCharactersInDocument = maxChars,
             });
         }
 
+        internal byte[]? ReadPartBytes(string part, int maxBytes, CancellationToken token)
+        {
+            if (_duplicateParts.Contains(part) || !_parts.TryGetValue(part,out var entry) || entry.Length <= 0 || entry.Length > maxBytes) return null;
+            using var input = entry.Open();
+            using var output = new MemoryStream((int)entry.Length);
+            var buffer = new byte[8192];
+            int n;
+            while ((n=input.Read(buffer,0,buffer.Length))>0)
+            {
+                token.ThrowIfCancellationRequested();
+                if (output.Length+n>maxBytes) return null;
+                output.Write(buffer,0,n);
+            }
+            return output.Length==entry.Length ? output.ToArray() : null;
+        }
+
         /// <summary>What a part refers to, with the last word of each type ("worksheet") and full part names.</summary>
-        List<(string Id, string Type, string? Target)> Relations(string part)
+        internal List<(string Id, string Type, string? Target)> Relations(string part, bool includeExternal = false)
         {
             int slash = part.LastIndexOf('/');
             var folder = part.Substring(0, slash + 1);
@@ -438,9 +461,11 @@ namespace NexaCoder.Tools.Excel
             using var reader = OpenPart(folder + "_rels/" + part.Substring(slash + 1) + ".rels");
             while (reader is not null && reader.Read())
             {
-                if (reader.NodeType != XmlNodeType.Element || reader.LocalName != "Relationship" || reader.GetAttribute("TargetMode") == "External") continue;
+                if (reader.NodeType != XmlNodeType.Element || reader.LocalName != "Relationship") continue;
+                bool external = reader.GetAttribute("TargetMode") == "External";
+                if (external && !includeExternal) continue;
                 var type = reader.GetAttribute("Type") ?? "";
-                result.Add((reader.GetAttribute("Id") ?? "", type.Substring(type.LastIndexOf('/') + 1), Resolve(folder, reader.GetAttribute("Target") ?? "")));
+                result.Add((reader.GetAttribute("Id") ?? "", type.Substring(type.LastIndexOf('/') + 1), external ? null : Resolve(folder, reader.GetAttribute("Target") ?? "")));
             }
 
             return result;
@@ -466,7 +491,7 @@ namespace NexaCoder.Tools.Excel
         }
 
         /// <summary>The r:id attribute; its namespace differs between the two variants of the format.</summary>
-        static string RelationId(XmlReader reader)
+        internal static string RelationId(XmlReader reader)
         {
             string id = "";
             while (reader.MoveToNextAttribute())

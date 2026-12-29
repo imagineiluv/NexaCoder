@@ -42,27 +42,32 @@ namespace NexaCoder.Tools.Excel
         }
 
         /// <param name="where">A sheet, a range or both, as in a formula: "Orders", "Orders!C5:H40", "C5:H40".</param>
-        public static ToolResult Read(string full, string display, string? where, int? offset, int? limit, ToolLimits limits, CancellationToken cancellationToken)
+        /// <param name="room">About how many characters one read may give the model.</param>
+        public static ToolResult Read(string full, string display, string? where, int? offset, int? limit, ToolLimits limits, CancellationToken cancellationToken, string? view = null, bool includeImages = false, int room = 12_000)
         {
             if (new FileInfo(full).Length > MaxFileBytes) return ToolResult.Error($"{display} is too large. Ask the user to save the sheet you need as .csv.");
             try
             {
+                if (Path.GetFileName(full).StartsWith("~$", StringComparison.Ordinal)) return ToolResult.Error($"{display} is not a workbook but the file Excel keeps next to an open one. Read the workbook without \"~$\" in its name.");
+
                 // It may be open in Excel, which keeps the file for writing.
                 using var stream = new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
                 if (!Workbook.IsReadable(full) || IsCompound(stream)) return ToolResult.Error($"{display} is in an Excel format that cannot be read, or has a password. {Advice}");
+                if (stream.Length == 0) return ToolResult.Error($"{display} is empty (0 bytes). Ask the user whether it was saved, or is still being copied or synced.");
+                if (!IsZip(stream)) return ToolResult.Error($"{display} is no Excel workbook, whatever its name says: such a file is a ZIP package, and this one does not begin like one. It may be text (.csv) or a web page saved as .xlsx. {Advice}");
                 using var book = Workbook.Open(stream);
-                return Read(book, display, where, offset, limit, limits, cancellationToken);
+                return Read(book, display, where, offset, limit, limits, cancellationToken, view, includeImages, room);
             }
             catch (Exception ex) when (ex is InvalidDataException or XmlException)
             {
-                return ToolResult.Error($"{display} cannot be read as an Excel workbook: {ex.Message} {Advice}");
+                return ToolResult.Error($"{display} cannot be read as an Excel workbook; it is damaged or not whole (still being copied or synced?): {ex.Message} {Advice}");
             }
         }
 
         /// <summary>Text in a file of this name would only damage it.</summary>
         public static string CannotWrite(string display) => $"{display} is an Excel workbook, which the file tools cannot write. Write a .csv, or code that makes or changes the workbook.";
 
-        static ToolResult Read(Workbook book, string display, string? where, int? offset, int? limit, ToolLimits limits, CancellationToken cancellationToken)
+        static ToolResult Read(Workbook book, string display, string? where, int? offset, int? limit, ToolLimits limits, CancellationToken cancellationToken, string? view, bool includeImages, int room)
         {
             if (book.Sheets.Count == 0) return ToolResult.Error($"{display} has no sheets.");
             var (sheet, area) = Find(book, (where ?? "").Trim());
@@ -70,6 +75,23 @@ namespace NexaCoder.Tools.Excel
             var sheets = List(book, sheet);
             if (!sheet.HasCells) return ToolResult.Error($"Sheet {Quoted(sheet)} of {display} has a chart and no cells. {sheets}".TrimEnd());
 
+            bool diagramOnly = string.Equals(view, "diagram", StringComparison.OrdinalIgnoreCase);
+            bool wholeSheet = area.FirstRow == 1 && area.LastRow == LastRow && area.FirstColumn == 1 && area.LastColumn == LastColumn && offset is null && limit is null;
+            if (diagramOnly && !wholeSheet) return ToolResult.Error("Diagram evidence covers an entire worksheet; select the whole sheet (no row range, offset or limit).");
+            var pictures = includeImages && wholeSheet ? new List<WorkbookPicture>() : null;
+            var drawing = wholeSheet ? WorkbookDrawing.Read(book, sheet, Math.Max(1000, diagramOnly ? room : room / 3), cancellationToken, pictures, display) : "";
+            ToolResult WithPictures(string text) => ToolResult.Ok(text) with { WorkbookPictures = pictures is { Count: > 0 } ? pictures : null };
+            var header = $"{display} sheet {Quoted(sheet)}\n" + (sheets.Length > 0 ? sheets + "\n" : "");
+            if (diagramOnly) return WithPictures(header + (drawing.Length > 0 ? drawing : "No drawing objects found."));
+            var table = ReadTable(book, sheet, area, display, sheets, offset, limit, limits, cancellationToken);
+            if (drawing.Length == 0) return table;
+            if (table.IsError) return table;
+            if (table.Output.StartsWith(display + " is empty.", StringComparison.Ordinal)) return WithPictures(header + drawing);
+            return WithPictures(header + drawing + "\n\nCell data:\n" + table.Output);
+        }
+
+        static ToolResult ReadTable(Workbook book, Workbook.Sheet sheet, Area area, string display, string sheets, int? offset, int? limit, ToolLimits limits, CancellationToken cancellationToken)
+        {
             int start = Math.Max(area.FirstRow, offset ?? 1);
             int maxRows = Math.Max(1, limits.ReadMaxLines);
             if (limit is int l && l > 0) maxRows = Math.Min(maxRows, l);
@@ -204,6 +226,13 @@ namespace NexaCoder.Tools.Excel
         }
 
         /// <summary>The container of the old formats, and of a workbook with a password.</summary>
+        static bool IsZip(Stream stream)
+        {
+            bool found = stream.ReadByte() == 'P' && stream.ReadByte() == 'K';
+            stream.Position = 0;
+            return found;
+        }
+
         static bool IsCompound(Stream stream)
         {
             bool found = stream.ReadByte() == 0xD0 && stream.ReadByte() == 0xCF;

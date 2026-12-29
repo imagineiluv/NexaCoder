@@ -14,6 +14,7 @@ using NexaCoder.Core.Agent.Subagents;
 using NexaCoder.Core.Build;
 using NexaCoder.Core.Config;
 using NexaCoder.Core.Llm;
+using NexaCoder.Core.Permissions;
 using NexaCoder.Core.Tools;
 using NexaCoder.Tools.Hosting;
 
@@ -49,6 +50,9 @@ namespace NexaCoder.Cli
 
             var config = CliHost.LoadConfig(options, root);
             config.AutoApprove = true;
+
+            // A task is about its own folder: the solution of a task, or another task, must not be found beside it.
+            config.DefaultPermissions[PermissionEngine.ExternalReadAction] = PermissionEffect.Ask;
             if (options.GoalRounds > 0) config.Agent.Goal.MaxRounds = options.GoalRounds;
             if (options.Attempts > 0) config.Agent.Goal.Attempts = options.Attempts;
             bool asGoals = options.GoalRounds > 0 || options.Attempts > 1;
@@ -155,6 +159,7 @@ namespace NexaCoder.Cli
 
             var taskConfig = JsonSerializer.Deserialize<NexaConfig>(JsonSerializer.Serialize(config, NexaConfig.JsonOptions), NexaConfig.JsonOptions)!;
             taskConfig.Llm = config.Llm.Clone(); // keeps which sampling values were set and which follow the model
+            taskConfig.Llm.Seed += run - 1; // the runs of a task are to differ, and the same ones to come again
             if (task.MaxSteps is int maxSteps) taskConfig.Agent.MaxSteps = maxSteps;
             if (task.Verify is { } verify) taskConfig.Build.Verify = verify;
             taskConfig.Agent.Memory = false; // every run starts from the same copy: nothing should carry over
@@ -476,6 +481,7 @@ namespace NexaCoder.Cli
                 ["skills"] = Skills.IsOn(config) ? config.Agent.Skills : "off",
                 ["shortTools"] = ShortTools.IsOn(config),
                 ["connectedCode"] = NexaCoder.Tools.CSharp.ConnectedCode.IsOn(config),
+                ["codeFlow"] = config.Agent.CodeFlow,
                 ["editVotes"] = EditVote.Answers(config),
                 ["requestMapChars"] = config.Agent.LocateNames ? config.Agent.RequestMapChars ?? ModelProfile.For(config).RequestMapChars : 0,
                 ["router"] = RouterOptions.IsOn(config),
@@ -488,6 +494,7 @@ namespace NexaCoder.Cli
                 ["baseUrl"] = config.Llm.BaseUrl,
                 ["toolMode"] = config.Llm.ToolMode,
                 ["contextWindow"] = config.Llm.ContextWindow,
+                ["seed"] = config.Llm.Seed,
                 ["repeat"] = repeat,
                 ["jobs"] = jobs,
                 ["goalRounds"] = goalRounds,

@@ -23,6 +23,59 @@ namespace NexaCoder.Tests
     public class DesktopTests
     {
         [Fact]
+        public async Task The_file_list_is_searched_in_the_background_and_a_key_takes_the_match_of_what_is_typed()
+        {
+            using var repo = new TempRepo();
+            using var server = new LocalServer("Done.");
+            repo.Write("nexacoder.json", "{ \"llm\": { \"baseUrl\": \"" + server.Url + "\", \"model\": \"m\" }, \"agent\": { \"typeMapChars\": 0 } }");
+            foreach (var name in new[] { "Order", "OrderLine", "Origin", "Main" }) repo.Write("src/" + name + ".cs", "class A { }\n");
+            var model = new MainViewModel(a => a(), new DesktopSettings(), repo.Path_("desktop.json")) { SearchedAtOnce = -1 };
+            await model.OpenFolderAsync(repo.Root);
+            string Shown() => string.Join(" ", model.Suggestions.Select(s => s.Usage));
+            async Task Wait(Func<bool> until)
+            {
+                for (int i = 0; i < 200 && !until(); i++) await Task.Delay(25);
+                Assert.True(until(), Shown());
+            }
+
+            void Type(string text)
+            {
+                model.Prompt = text;
+                model.PromptCaret = text.Length;
+            }
+
+            Type("see @");
+            await Wait(() => model.Suggestions.Count == 6); // and the two .json files
+            Assert.Equal("", model.FilesNote);
+            Type("see @or");
+            await Wait(() => Shown() == "Order.cs Origin.cs OrderLine.cs nexacoder.json"); // the last: an o, and later an r
+
+            // The one chosen stays while the same text is completed.
+            model.MoveSuggestion(1);
+            Assert.Equal("Origin.cs", model.SelectedSuggestion!.Usage);
+            model.Prompt = "see @or now";
+            await Task.Delay(100);
+            Assert.Equal("Origin.cs", model.SelectedSuggestion!.Usage);
+
+            // Enter before the search is done: the match of "orderl", not the old list's.
+            Type("see @orderl");
+            model.FinishSuggestions();
+            Assert.Equal("OrderLine.cs", Shown());
+            Assert.True(model.AcceptSuggestion(run: true));
+            Assert.Equal("see @src/OrderLine.cs ", model.Prompt);
+            Assert.Empty(model.Suggestions);
+
+            // Closed with esc: it stays closed until something else is typed.
+            Type("see @mai");
+            model.FinishSuggestions();
+            Assert.Equal("Main.cs", Shown());
+            model.DismissSuggestions();
+            Assert.Empty(model.Suggestions);
+            Type("see @main");
+            await Wait(() => Shown() == "Main.cs");
+        }
+
+        [Fact]
         public void Unified_diff_rows_carry_line_numbers()
         {
             var diff = LineDiff.Unified("a\nb\nc\nd\n", "a\nB\nc\nd\ne\n", "src/A.cs", context: 1, maxLines: 100).Text;
@@ -144,6 +197,13 @@ namespace NexaCoder.Tests
             Assert.Equal(SlashCommands.All.Count, SlashCommands.Suggest("/").Count);
             Assert.Equal(new[] { "/undo" }, SlashCommands.Suggest("/un").Select(c => c.Name));
             Assert.Empty(SlashCommands.Suggest("/undo now"));
+
+            // Typed with the Korean input method on, also with a syllable that is not finished.
+            Assert.Equal(new[] { "/mcp" }, SlashCommands.Suggest("/ㅡ체").Select(c => c.Name));
+            Assert.Contains("/mcp", SlashCommands.Suggest("/ㅡ").Select(c => c.Name));
+            Assert.Equal(("/mcp", "restart plc"), SlashCommands.Split("/ㅡ체 restart plc"));
+            Assert.Equal(("/new", ""), SlashCommands.Split("/ㅜㄷㅈ"));
+            Assert.Equal(("/안녕", ""), SlashCommands.Split("/안녕"));
             Assert.Empty(SlashCommands.Suggest("hello"));
             Assert.Equal(("/new", ""), SlashCommands.Split("/Clear"));
             Assert.Equal(("/diff", "src/A.cs b"), SlashCommands.Split("  /diff  src/A.cs b "));
@@ -396,7 +456,7 @@ namespace NexaCoder.Tests
         }
 
         /// <summary>A server on this machine that answers every chat request with the next of the given texts.</summary>
-        sealed class LocalServer : IDisposable
+        internal sealed class LocalServer : IDisposable
         {
             readonly System.Net.HttpListener _listener;
 
@@ -428,9 +488,14 @@ namespace NexaCoder.Tests
                     while (_listener.IsListening)
                     {
                         var c = await _listener.GetContextAsync();
+                        if (c.Request.HttpMethod != "GET" && BeforePost is not null) await BeforePost(next);
+                        var answer = c.Request.HttpMethod == "GET" ? "" : answers[Math.Min(next++, answers.Length - 1)];
+                        bool refused = answer.StartsWith("400 ", StringComparison.Ordinal);
+                        if (refused) c.Response.StatusCode = 400;
                         var json = c.Request.HttpMethod == "GET"
                             ? "{\"data\":[{\"id\":\"m\"}]}"
-                            : "{\"choices\":[{\"message\":{\"content\":\"" + answers[Math.Min(next++, answers.Length - 1)] + "\"},\"finish_reason\":\"stop\"}]}";
+                            : refused ? "{\"error\":{\"message\":\"" + answer.Substring(4) + "\"}}"
+                            : "{\"choices\":[{\"message\":{\"content\":\"" + answer + "\"},\"finish_reason\":\"stop\"}]}";
                         var bytes = System.Text.Encoding.UTF8.GetBytes(json);
                         c.Response.ContentType = "application/json";
                         c.Response.OutputStream.Write(bytes, 0, bytes.Length);
@@ -440,10 +505,63 @@ namespace NexaCoder.Tests
             }
 
             public string Url { get; }
+            public Func<int, Task>? BeforePost { get; set; }
 
             public void Dispose() => _listener.Close();
         }
 
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task Queued_requests_only_run_after_success(bool blankFailure)
+        {
+            using var repo = new TempRepo();
+            using var server = blankFailure
+                ? new LocalServer("", "", "", "Second answer.")
+                : new LocalServer("First answer.", "Second answer.");
+            var entered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            server.BeforePost = async index =>
+            {
+                if (index != 0) return;
+                entered.TrySetResult(true);
+                await Task.WhenAny(release.Task, Task.Delay(5000));
+            };
+            repo.Write("nexacoder.json", "{ \"llm\": { \"baseUrl\": \"" + server.Url + "\", \"model\": \"m\" }, \"agent\": { \"typeMapChars\": 0 } }");
+            var model = new MainViewModel(a => a(), new DesktopSettings(), repo.Path_("desktop.json"));
+            await model.OpenFolderAsync(repo.Root);
+            model.Prompt = "Explain the first question.";
+            var first = model.SubmitAsync();
+            try
+            {
+                Assert.Same(entered.Task, await Task.WhenAny(entered.Task, Task.Delay(5000)));
+                model.Prompt = "Explain the second question.";
+                await model.SubmitAsync();
+                Assert.True(model.HasQueue);
+            }
+            finally { release.TrySetResult(true); }
+            Assert.Same(first, await Task.WhenAny(first, Task.Delay(15000)));
+            await first;
+            Assert.False(model.HasQueue);
+            Assert.Equal(blankFailure ? 1 : 2, model.Feed.Items.OfType<UserItem>().Count());
+            Assert.Equal(blankFailure ? "Explain the second question." : "", model.Prompt);
+        }
+        [Fact]
+        public async Task Desktop_persistent_goal_command_requires_explicit_checks_and_shows_the_budget()
+        {
+            using var repo = new TempRepo();
+            using var server = new LocalServer("Done.");
+            repo.Write("nexacoder.json", "{ \"llm\": { \"baseUrl\": \"" + server.Url + "\", \"model\": \"m\" }, \"agent\": { \"typeMapChars\": 0, \"goal\": { \"judge\": \"off\" } } }");
+            repo.Write("a.txt", "ready");
+            var model = new MainViewModel(a => a(), new DesktopSettings(), repo.Path_("desktop.json"));
+            await model.OpenFolderAsync(repo.Root);
+            await model.ExecuteCommandAsync("/goal --persistent Inspect without checks");
+            Assert.Contains("explicit --check", model.Feed.Items.OfType<NoticeItem>().Last().Text);
+            await model.ExecuteCommandAsync("/goal --persistent Inspect --check file a.txt has ready");
+            var notice = model.Feed.Items.OfType<NoticeItem>().Last().Text;
+            Assert.Contains("Done.", notice);
+            Assert.Contains("Persistent budget:", notice);
+        }
         [Fact]
         public async Task A_goal_shows_over_the_prompt_while_it_runs()
         {
@@ -470,6 +588,65 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public async Task A_modified_file_is_reverted_from_the_list_and_put_back()
+        {
+            using var repo = new TempRepo();
+            string Write(string path) => ("<tool_call>\n{\"name\": \"write\", \"arguments\": {\"path\": \"" + path + "\", \"content\": \"new\\n\"}}\n</tool_call>")
+                .Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\n", "\\n");
+            using var server = new LocalServer(Write("src/A.txt"), Write("src/B.txt"), "Done.");
+            repo.Write("nexacoder.json", "{ \"llm\": { \"baseUrl\": \"" + server.Url + "\", \"model\": \"m\", \"toolMode\": \"text\" }, \"agent\": { \"typeMapChars\": 0 }, \"build\": { \"verify\": \"off\" } }");
+            var asked = new List<string>();
+            var answer = true;
+            var model = new MainViewModel(a => a(), new DesktopSettings(), repo.Path_("desktop.json"))
+            {
+                Confirm = (_, text) =>
+                {
+                    asked.Add(text);
+                    return answer;
+                },
+            };
+            await model.OpenFolderAsync(repo.Root);
+            await model.ExecuteCommandAsync("/revert src/A.txt");
+            NoticeItem Notice() => model.Feed.Items.OfType<NoticeItem>().Last();
+            Assert.Equal("No files changed in this session yet.", Notice().Text);
+
+            model.AutoApprove = true;
+            model.Prompt = "Write two files";
+            await model.SubmitAsync();
+            async Task<string> List(int count)
+            {
+                for (int i = 0; i < 100 && model.ChangedFiles.Count != count; i++) await Task.Delay(20);
+                return string.Join(" ", model.ChangedFiles.Select(f => f.Status + f.Path.Replace('\\', '/')));
+            }
+            Assert.Equal("Asrc/A.txt Asrc/B.txt", await List(2));
+            Assert.Contains("delete this file", model.ChangedFiles[0].RevertTip);
+
+            model.ChangedFiles[0].RevertCommand.Execute(null);
+            Assert.False(System.IO.File.Exists(repo.Path_("src/A.txt")));
+            Assert.True(System.IO.File.Exists(repo.Path_("src/B.txt")));
+            Assert.Equal("Asrc/B.txt", await List(1));
+            Assert.Empty(asked);
+            Assert.StartsWith("Took back the changes to src", Notice().Text);
+
+            var back = Notice().ActionCommand!;
+            back.Execute(null);
+            Assert.True(System.IO.File.Exists(repo.Path_("src/A.txt")));
+            Assert.Equal("Asrc/A.txt Asrc/B.txt", await List(2));
+            Assert.False(back.CanExecute(null));
+
+            await model.ExecuteCommandAsync("/revert .txt");
+            Assert.StartsWith("'.txt' matches 2 files. Which one?", Notice().Text);
+            answer = false;
+            model.RevertAllCommand.Execute(null);
+            Assert.Contains("Undo all of these?", Assert.Single(asked));
+            Assert.Equal("Nothing changed.", Notice().Text);
+            answer = true;
+            await model.ExecuteCommandAsync("/revert all");
+            Assert.False(System.IO.File.Exists(repo.Path_("src/A.txt")) || System.IO.File.Exists(repo.Path_("src/B.txt")));
+            Assert.Equal("", await List(0));
+        }
+
+        [Fact]
         public async Task Another_folder_is_opened_and_stays_for_a_new_session()
         {
             using var repo = new TempRepo();
@@ -481,8 +658,9 @@ namespace NexaCoder.Tests
 
             await model.ExecuteCommandAsync("/add-dir"); // asks for the folder
             Assert.Contains("is open too", Last());
+            var before = model.SessionId;
             await model.ExecuteCommandAsync("/new"); // goes on in the background
-            for (int i = 0; i < 1000 && model.IsBusy; i++) await Task.Delay(10);
+            for (int i = 0; i < 1000 && (model.IsBusy || model.SessionId == before); i++) await Task.Delay(10);
             await model.ExecuteCommandAsync("/status");
             Assert.Contains("Also open: " + PathUtil.Normalize(other.Root), Last());
 
@@ -515,6 +693,85 @@ namespace NexaCoder.Tests
             Assert.Equal(expected, result.Insert(end, "|"));
         }
 
+        [Theory]
+        [InlineData("drop")]
+        [InlineData("pick")]
+        [InlineData("command")]
+        [InlineData("path")]
+        public async Task A_file_can_be_asked_about_before_a_project_is_open(string way)
+        {
+            using var home = new TempRepo();
+            using var other = new TempRepo();
+            using var server = new LocalServer("Done.");
+            home.Write("file-requests/nexacoder.json", "{ \"llm\": { \"baseUrl\": \"" + server.Url + "\", \"model\": \"m\" } }");
+            var book = ExcelTests.Book(other, "주문 내역.xlsx", "", ("Orders", "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData><row r=\"1\"><c r=\"A1\"><v>123</v></c></row></sheetData></worksheet>"));
+            var settings = new DesktopSettings();
+            using var model = new MainViewModel(a => a(), settings, home.Path_("desktop.txt")) { PickFiles = () => new[] { book } };
+            Assert.False(model.OpensFolder(new[] { book }));
+            Assert.True(model.AttachCommand.CanExecute(null));
+            model.Prompt = "요약해줘";
+            model.PromptCaret = 4;
+            if (way == "drop") await model.DropAsync(new[] { book });
+            else if (way == "pick") model.AttachCommand.Execute(null);
+            else if (way == "command")
+            {
+                model.Prompt = "/attach " + book;
+                await model.SubmitAsync();
+            }
+            else model.Prompt = book + " 요약해줘";
+
+            await McpClientTests.WaitUntil(() => model.Prompt.Contains("주문 내역.xlsx") && !model.IsBusy);
+            if (way is "drop" or "pick") Assert.Equal("요약해줘 @\"" + PathUtil.ToSlash(book) + "\" ", model.Prompt);
+            await model.SubmitAsync();
+            var file = Assert.Single(model.Feed.Items.OfType<UserItem>().Single().Attachments);
+            Assert.False(file.IsError, file.Detail);
+            Assert.DoesNotContain(model.Feed.Items, i => i is PermissionItem);
+
+            // In a folder of its own, which is no project to come back to; nothing is written next to the file.
+            Assert.Equal(home.Path_("file-requests"), model.Root);
+            Assert.Empty(settings.RecentFolders);
+            Assert.Equal(new[] { book }, Directory.GetFileSystemEntries(other.Root));
+        }
+
+        [Fact]
+        public async Task A_picture_can_be_pasted_before_a_project_is_open()
+        {
+            using var home = new TempRepo();
+            home.Write("file-requests/nexacoder.json", "{ \"llm\": { \"baseUrl\": \"http://127.0.0.1:9/v1\", \"model\": \"m\", \"vision\": true } }");
+            using var model = new MainViewModel(a => a(), new DesktopSettings(), home.Path_("desktop.txt"));
+            await model.AttachPictureAsync(ImageFile.WithText("42").Data);
+            Assert.StartsWith("@.nexacoder/pasted/", model.Prompt);
+
+            // What names no file is no reason to open anything.
+            using var fresh = new MainViewModel(a => a(), new DesktopSettings(), home.Path_("desktop.txt"));
+            fresh.Prompt = "hello";
+            await fresh.SubmitAsync();
+            await fresh.AttachFilesAsync(new[] { home.Path_("gone.xlsx") });
+            Assert.False(fresh.HasFolder);
+            Assert.Equal("hello", fresh.Prompt);
+            Assert.Contains("Open a project folder first", fresh.Feed.Items.OfType<NoticeItem>().Last().Text);
+        }
+
+        [Theory]
+        [InlineData("// 이 주석 다듬어 줘", false)]
+        [InlineData("/// <summary>설명</summary>", false)]
+        [InlineData("/* 여러 줄\n주석 */\nint x = 1;", false)]
+        [InlineData("hello", false)]
+        [InlineData("/help", true)]
+        [InlineData("/unknown", true)]
+        [InlineData("/diff src/A.cs", true)]
+        public void Code_that_begins_with_a_comment_is_no_command(string input, bool command)
+        {
+            Assert.Equal(command, NexaCoder.Core.Text.PromptInput.IsSlashCommand(input));
+        }
+
+        [Fact]
+        public void Empty_rows_of_a_table_are_left_out()
+        {
+            var table = MarkdownParser.ParseTable("| A | B |\n|---|---|\n| | |\n| 1 | |\n| | |");
+            Assert.Equal(new[] { "1", "" }, Assert.Single(table!.Rows));
+        }
+
         [Fact]
         public async Task Dropped_files_go_into_the_request_and_a_folder_is_opened()
         {
@@ -526,8 +783,8 @@ namespace NexaCoder.Tests
             var note = other.Write("my notes.txt", "remember the milk\n");
             var model = new MainViewModel(a => a(), new DesktopSettings(), repo.Path_("desktop.json"));
 
-            // Nothing is open yet: there is no request to put a file in, so its folder is the project.
-            await model.DropAsync(new[] { repo.Path_("nexacoder.json") });
+            // Nothing is open yet: a project file opens its folder.
+            await model.DropAsync(new[] { repo.Write("Shop.csproj", "<Project />") });
             Assert.Equal(repo.Root, model.Root);
 
             int caret = -1;
@@ -582,6 +839,129 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public async Task The_mcp_command_shows_the_servers_and_starts_and_stops_them()
+        {
+            using var pc = new TempRepo();
+            using var repo = new TempRepo();
+            var app = pc.Path_("NexaCoder/dist");
+            Directory.CreateDirectory(app);
+            Directory.CreateDirectory(pc.Path_("NexaEmulator"));
+            File.Copy(McpStdioTests.Server.Value, pc.Path_("NexaEmulator/NexaEmulator.Console.exe"));
+            repo.Write("sim/emulator.yaml", "devices:\n  - name: PLC1\n    mapFile: PLC1.csv\n");
+            using var server = new LocalServer("Done."); // one that answers: a notice that it does not could come in between
+            repo.Write("nexacoder.json", "{ \"llm\": { \"baseUrl\": \"" + server.Url + "\", \"model\": \"m\" } }");
+            using var model = new MainViewModel(a => a(), new DesktopSettings(), repo.Path_("desktop.json")) { ProgramFolder = app };
+            await model.OpenFolderAsync(repo.Root);
+
+            // The sidebar has the server that can run; nothing was started.
+            var side = Assert.Single(model.McpServers);
+            Assert.Equal(("plc", "starts when needed", "", true, false), (side.Name, side.State, side.Detail, side.CanStart, side.CanStop));
+
+            await model.ExecuteCommandAsync("/mcp");
+            var card = Assert.IsType<McpStatusItem>(model.Feed.Items.Last());
+            Assert.Equal(new[] { "plc", "secs" }, card.Servers.Select(s => s.Name));
+            Assert.Equal("1 starts when needed, 1 not available", card.Summary);
+            Assert.Contains("NexaSimulator was not found", card.Servers[1].Detail);
+            Assert.False(card.Servers[1].CanStart);
+
+            // Its button; the card and the sidebar follow.
+            card.Servers[0].StartCommand.Execute(null);
+            await McpClientTests.WaitUntil(() => side.IsConnected && !side.CanStart);
+            Assert.Equal(("connected", "2 tools", "2 tools  show"), (side.State, side.Detail, side.ToolsText));
+            Assert.Equal(new[] { "echo", "crash" }, side.Tools.Select(t => t.Name));
+            Assert.Equal("1 connected, 1 not available", card.Summary);
+
+            // Shown once; with a name something is done.
+            await model.ExecuteCommandAsync("/mcp stop PLC");
+            Assert.Same(card, Assert.Single(model.Feed.Items.OfType<McpStatusItem>()));
+            Assert.Same(card, model.Feed.Items.Last());
+            Assert.Equal(("stopped", ""), (side.State, side.ToolsText));
+            await model.ExecuteCommandAsync("/mcp restart plc");
+            Assert.True(side.IsConnected);
+            await model.ExecuteCommandAsync("/mcp restart nothing");
+            Assert.Contains("start|stop|restart <name>", model.Feed.Items.OfType<NoticeItem>().Last().Text);
+            Assert.Contains("plc, secs", model.Feed.Items.OfType<NoticeItem>().Last().Text);
+            await model.ExecuteCommandAsync("/mcp stop plc"); // its program is deleted with the folder
+        }
+
+        [Fact]
+        public async Task Without_servers_the_mcp_command_says_how_to_add_one()
+        {
+            using var repo = new TempRepo();
+            repo.Write("nexacoder.json", "{ \"llm\": { \"baseUrl\": \"http://127.0.0.1:9/v1\", \"model\": \"m\" }, \"simulators\": { \"enabled\": false } }");
+            using var model = new MainViewModel(a => a(), new DesktopSettings(), repo.Path_("desktop.json"));
+            await model.ExecuteCommandAsync("/mcp");
+            Assert.Empty(model.Feed.Items.OfType<McpStatusItem>());
+            await model.OpenFolderAsync(repo.Root);
+            model.Prompt = "/ㅡ체";
+            await model.SubmitAsync();
+            var card = Assert.IsType<McpStatusItem>(model.Feed.Items.Last());
+            Assert.Equal(("none", 0), (card.Summary, model.McpServers.Count));
+            Assert.Contains("mcpServers", card.Hint);
+        }
+
+        [Fact]
+        public async Task Pictures_in_the_prompt_are_shown_and_the_model_is_tried()
+        {
+            using var repo = new TempRepo();
+            using var server = new LocalServer("4711", "Two pictures.", "400 image input is not supported");
+            repo.Write("nexacoder.json", "{ \"llm\": { \"baseUrl\": \"" + server.Url + "\", \"model\": \"m\" }, \"agent\": { \"typeMapChars\": 0 } }");
+            var png = ImageFile.WithText("42").Data;
+            File.WriteAllBytes(repo.Path_("my shot.png"), png);
+            File.WriteAllBytes(repo.Path_("b.webp"), png); // read by what is in it, not by its name
+            var settings = new DesktopSettings();
+            var model = new MainViewModel(a => a(), settings, repo.Path_("desktop.json")) { PictureNumber = () => "4711" };
+            await model.OpenFolderAsync(repo.Root);
+
+            model.Prompt = "What is wrong in @README.md?";
+            Assert.Empty(model.PromptPictures);
+            model.Prompt = "What is wrong here? ";
+            model.PromptCaret = model.Prompt.Length;
+            model.Attach(new[] { repo.Path_("my shot.png"), repo.Path_("b.webp") });
+            Assert.Equal("What is wrong here? @\"my shot.png\" @.nexacoder/pasted/b.png ", model.Prompt);
+            Assert.Equal(new[] { "my shot.png", "b.png" }, model.PromptPictures.Select(p => p.Name));
+            Assert.Equal(160, Assert.IsAssignableFrom<System.Windows.Media.Imaging.BitmapSource>(model.PromptPictures[0].Preview).PixelHeight);
+
+            // It sees them: no note, and that is kept for the next start.
+            await McpClientTests.WaitUntil(() => settings.SeeingModels.Contains("m") && model.PictureNote.Length == 0);
+            Assert.Contains("m", DesktopSettings.Load(repo.Path_("desktop.json")).SeeingModels);
+
+            // Typing more keeps them; the × takes one out, and undoing the text brings it back.
+            var first = model.PromptPictures[0];
+            var whole = model.Prompt;
+            model.Prompt += "Look closely.";
+            Assert.Same(first, model.PromptPictures[0]);
+            first.RemoveCommand.Execute(null);
+            Assert.Equal("What is wrong here? @.nexacoder/pasted/b.png Look closely.", model.Prompt);
+            Assert.Equal("b.png", Assert.Single(model.PromptPictures).Name);
+            model.Prompt = whole;
+            Assert.Equal(2, model.PromptPictures.Count);
+
+            await model.SubmitAsync();
+            Assert.Empty(model.PromptPictures);
+            var chips = model.Feed.Items.OfType<UserItem>().Single().Attachments;
+            Assert.All(chips, c => Assert.False(c.IsError));
+
+            // The server runs another model under this name now: what was found is forgotten.
+            model.Prompt = "And @\"my shot.png\"?";
+            await model.SubmitAsync();
+            Assert.Empty(settings.SeeingModels);
+        }
+
+        [Fact]
+        public async Task A_file_that_is_no_picture_is_not_attached_as_one()
+        {
+            using var repo = new TempRepo();
+            repo.Write("a.webp", "text");
+            var model = new MainViewModel(a => a(), new DesktopSettings(), repo.Path_("desktop.json"));
+            await model.OpenFolderAsync(repo.Root);
+            model.Attach(new[] { repo.Path_("a.webp") });
+            Assert.Equal("", model.Prompt);
+            Assert.Contains("a.webp cannot be read as a picture on this PC", model.Feed.Items.OfType<NoticeItem>().Last().Text);
+            Assert.Null(Thumbnail.Read(repo.Path_("gone.png"), 100));
+        }
+
+        [Fact]
         public async Task A_pasted_picture_is_saved_attached_and_shown()
         {
             using var repo = new TempRepo();
@@ -590,19 +970,19 @@ namespace NexaCoder.Tests
             repo.Write("nexacoder.json", Settings(""));
             var png = ImageFile.WithText("42").Data;
             var model = new MainViewModel(a => a(), new DesktopSettings(), repo.Path_("desktop.json"));
-            model.AttachPicture(png);
-            Assert.Equal("", model.Prompt);
             await model.OpenFolderAsync(repo.Root);
 
-            // Said at once, not only after the request was sent.
-            model.AttachPicture(png);
-            Assert.Contains("m is not known to see pictures", model.Feed.Items.OfType<NoticeItem>().Last().Text);
+            // Tried at once, not only when the request is sent.
+            await model.AttachPictureAsync(png);
+            await McpClientTests.WaitUntil(() => model.HasPictureProblem);
+            Assert.StartsWith("Not sent: m does not see pictures: the number in a test picture was not in its answer (A number.)", model.PictureNote);
+            Assert.True(model.CanTryPictures);
 
             repo.Write("nexacoder.json", Settings(", \"vision\": true"));
             await model.ReloadAsync();
             model.Prompt = "";
-            model.AttachPicture(png);
-            model.AttachPicture(png);
+            await model.AttachPictureAsync(png);
+            await model.AttachPictureAsync(png);
             Assert.Equal(3, Directory.GetFiles(repo.Path_(".nexacoder/pasted"), "*.png").Length);
             Assert.Matches(@"^@\.nexacoder/pasted/\d{8}-\d{6}(-\d)?\.png @\.nexacoder/pasted/\d{8}-\d{6}(-\d)?\.png $", model.Prompt);
 
@@ -690,7 +1070,7 @@ namespace NexaCoder.Tests
         {
             var chosen = new List<string>();
             var entries = new[] { "New session", "Open folder", "Show sessions" }
-                .Select(t => new PickerEntry(t, "", "", () => chosen.Add(t)))
+                .Select(t => new PickerEntry("", t, "", "", () => chosen.Add(t)))
                 .ToList();
             var picker = new PickerViewModel("Commands", "Search", entries, e => e.Run());
 

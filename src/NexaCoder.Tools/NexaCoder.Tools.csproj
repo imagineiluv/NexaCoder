@@ -62,7 +62,13 @@
     <Compile Include="CSharp\CodeLimits.cs" />
     <Compile Include="CSharp\WrittenRows.cs" />
     <Compile Include="CSharp\CodeMap.cs" />
+    <Compile Include="CSharp\CallGraph.cs" />
+    <Compile Include="CSharp\CodeCalls.cs" />
+    <Compile Include="CSharp\CodeFlow.cs" />
+    <Compile Include="CSharp\CodeSkeleton.cs" />
+    <Compile Include="CSharp\FlowTree.cs" />
     <Compile Include="CSharp\ConnectedCode.cs" />
+    <Compile Include="CSharp\UnreadCode.cs" />
     <Compile Include="CSharp\ProjectDiff.cs" />
     <Compile Include="CSharp\ProjectFile.cs" />
     <Compile Include="CSharp\ProjectPlaces.cs" />
@@ -132,6 +138,7 @@
     <Compile Include="Editing\Unasked.cs" />
     <Compile Include="Editing\Unread.cs" />
     <Compile Include="Excel\Workbook.cs" />
+    <Compile Include="Excel\WorkbookDrawing.cs" />
     <Compile Include="Excel\WorkbookText.cs" />
     <Compile Include="Hosting\AppHost.cs" />
     <Compile Include="MemoryTool.cs" />
@@ -140,6 +147,11 @@
     <Compile Include="RenameTool.cs" />
     <Compile Include="MoveSymbolTool.cs" />
     <Compile Include="SemanticTools.cs" />
+    <Compile Include="Sqlite\DatabaseText.cs" />
+    <Compile Include="Sqlite\SqliteTools.cs" />
+    <Compile Include="Word\WordAutomation.cs" />
+    <Compile Include="Word\WordDocument.cs" />
+    <Compile Include="Word\WordText.cs" />
     <Compile Include="Web\HtmlText.cs" />
     <Compile Include="Web\BrowserSearch.cs" />
     <Compile Include="Web\WebAccess.cs" />

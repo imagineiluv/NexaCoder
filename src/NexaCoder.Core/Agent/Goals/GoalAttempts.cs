@@ -269,6 +269,7 @@ namespace NexaCoder.Core.Agent.Goals
             var llm = main.Clone();
             if (number <= 1) return llm;
             if (llm.EffectiveSampling().Temperature is double t && t < 1) llm.Temperature = Math.Min(1, Math.Round(t + 0.15 * (number - 1), 2));
+            llm.Seed += number - 1;
             if (long.TryParse(llm.ExtraBody?["seed"]?.ToJsonString(), out var value)) llm.ExtraBody["seed"] = value + number - 1;
             return llm;
         }
@@ -281,6 +282,8 @@ namespace NexaCoder.Core.Agent.Goals
         {
             var context = _agent.Context;
             var files = attempt.Changes.Files;
+            if (FileMutationScope.From(request, context) is { } scope && files.Select(f => f.Path).FirstOrDefault(p => !scope.Allows(context.ResolvePath(p))) is { } outside)
+                return $"it changes {outside}. {scope.Describe(context)}";
             if (attempt.Changes.Conflicts.Count > 0) return "these files were changed in the repository in the meantime: " + string.Join(", ", attempt.Changes.Conflicts);
             if (files.Select(f => f.Path).FirstOrDefault(p => context.Permissions.Evaluate("edit", p) == PermissionEffect.Deny) is { } denied) return $"edit of {denied} is blocked by a permission rule.";
             if (files.Any(f => !context.IsInsideRoot(context.ResolvePath(f.Path)))) return "Unsafe target path in candidate edits.";
@@ -341,8 +344,7 @@ namespace NexaCoder.Core.Agent.Goals
                 {
                     try
                     {
-                        if (change.Backup is null) File.Delete(change.Target);
-                        else File.Copy(change.Backup, change.Target, overwrite: true);
+                        BackupStore.PutBack(change.Target, change.Backup);
                     }
                     catch (Exception again) when (again is IOException or UnauthorizedAccessException)
                     {
@@ -380,7 +382,7 @@ namespace NexaCoder.Core.Agent.Goals
                     && !_main.RequiresExplicitApproval(request.Action, request.Resource)) return new ApprovalDecision(ApprovalAnswer.Yes);
                 if (Child is { UntrustedInput: true }) _main.UntrustedInput = true;
                 _main.Asker = _name;
-                var answer = await _main.RequestAsync(request, cancellationToken);
+                var answer = await _main.RequestAsync(request with { Passing = true }, cancellationToken);
                 return new ApprovalDecision(answer.Allowed ? ApprovalAnswer.Yes : ApprovalAnswer.No, answer.Reason);
             }
         }
