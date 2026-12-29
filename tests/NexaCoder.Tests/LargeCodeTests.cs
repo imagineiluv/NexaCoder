@@ -447,6 +447,33 @@ namespace Bakery
         }
 
         [Theory]
+        [InlineData("nothing")]
+        [InlineData("refused")]
+        [InlineData("read first")]
+        public async Task An_answer_that_was_sent_back_stands_when_no_better_one_comes(string then)
+        {
+            using var repo = new TempRepo();
+            repo.Write("Oven.cs", "class Oven { public void Heat() { } }\n");
+            var context = repo.Context();
+            var llm = new ScriptedLlm().ThenAnswer("Oven.Heat heats.");
+            if (then == "read first") llm.ThenCall("read", new { path = "Oven.cs" });
+            if (then == "refused") llm.ThenFail(new LlmException("no such model", 404));
+            else for (int i = 0; i < 4; i++) llm.ThenAnswer("");
+            var agent = new CodingAgent(llm, StandardTools.Create(), context, new SystemPromptBuilder(repo.Root, context.Config, ""))
+            {
+                CheckAnswer = (r, answer, changed, ct) => Task.FromResult<AnswerProblem?>(new AnswerProblem("Oven.Heat was not read.", "not read")),
+            };
+            var notices = new Notices();
+            var result = await agent.RunAsync("What does Heat do?", notices, CancellationToken.None);
+            Assert.Equal((AgentStopReason.Completed, "Oven.Heat heats."), (result.Reason, result.FinalText));
+            Assert.Contains(notices.All, n => n.StartsWith("The model did not get to a corrected answer.", StringComparison.Ordinal));
+
+            // The conversation ends with an answer, so it can go on.
+            Assert.Equal(Roles.Assistant, agent.Session.History.Last().Role);
+            Assert.DoesNotContain(agent.Session.History, m => m.Content?.Contains("No answer") == true);
+        }
+
+        [Theory]
         [InlineData(false)] // the numbers say that the rest has no room
         [InlineData(true)] // the server says it
         public async Task An_answer_cut_off_without_room_for_the_rest_is_kept_and_not_summarized(bool serverSays)

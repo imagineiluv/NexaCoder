@@ -536,6 +536,20 @@ namespace NexaCoder.Core.Agent
             string reviewedAnswer = "";
             var answer = new StringBuilder();
 
+            // The answer that a check sent back, for when the model does not get to another one.
+            string? sentBack = null;
+            int filesThen = 0;
+
+            AgentRunResult Failed(string text, int at, bool refused = false)
+            {
+                if (sentBack is null || filesThen != _context.Backups.Version) return new AgentRunResult(text, at, AgentStopReason.Error) { Refused = refused };
+                observer.OnNotice("The model did not get to a corrected answer. The one before the check stands; what the check named is not confirmed.");
+                var history = Session.History;
+                while (history.Count > 0 && history[history.Count - 1] is { Role: Roles.User, Kind: MessageKind.Note }) history.RemoveAt(history.Count - 1);
+                if (history.Count > 0 && history[history.Count - 1].Role != Roles.Assistant) Append(ChatMessage.Assistant("I could not check it further: the answer above stands."));
+                return new AgentRunResult(sentBack, at, AgentStopReason.Completed);
+            }
+
             for (int step = 1 + (pipeline?.Steps ?? 0); step <= maxSteps; step++)
             {
                 if (cancellationToken.IsCancellationRequested) return new AgentRunResult("", step - 1, AgentStopReason.Cancelled);
@@ -641,7 +655,7 @@ namespace NexaCoder.Core.Agent
                     var full = "The model server has no memory free for this request. It is not too long for the context window, and nothing was removed from the conversation. " +
                                "Free memory on the server (load the model again, close other programs) or raise its memory limit, then send the request again.";
                     observer.OnNotice(full);
-                    return new AgentRunResult($"{full}\nThe server said: {(ex.Message.Length > 300 ? ex.Message.Substring(0, 300) + "..." : ex.Message)}", step, AgentStopReason.Error);
+                    return Failed($"{full}\nThe server said: {(ex.Message.Length > 300 ? ex.Message.Substring(0, 300) + "..." : ex.Message)}", step);
                 }
                 catch (LlmException ex) when (ex.IsContextOverflow && !_noLongReplies && _replyLimit > Config.Llm.ReservedOutputTokens)
                 {
@@ -685,7 +699,7 @@ namespace NexaCoder.Core.Agent
                     if (freed == 0)
                     {
                         observer.OnNotice("Nothing left to prune. Raise llm.contextWindow on the server and in the config, or start a new session.");
-                        return new AgentRunResult(ex.Message, step, AgentStopReason.Error);
+                        return Failed(ex.Message, step);
                     }
 
                     step--;
@@ -696,7 +710,7 @@ namespace NexaCoder.Core.Agent
                     // What a test picture showed holds no longer: the server may run another model under this name now.
                     if (ex.RefusedPictures) Config.Llm.FoundSight(null);
                     observer.OnNotice("LLM error: " + ex.Message);
-                    return new AgentRunResult(ex.Message, step, AgentStopReason.Error) { Refused = ex.IsRefusal };
+                    return Failed(ex.Message, step, ex.IsRefusal);
                 }
 
                 overflows = 0;
@@ -866,6 +880,7 @@ namespace NexaCoder.Core.Agent
                     if (empty)
                     {
                         observer.OnNotice((toolAttempted || Changed() ? "The model ended without an answer after tool work. Earlier results were retained; inspect them before continuing, rather than replaying actions." : NoAnswerNotice) + (rawLogged ? $" What the server sent is in {_log!.EmptyRepliesPath}." : ""));
+                        if (sentBack is not null && filesThen == _context.Backups.Version) return Failed(NoAnswerNotice, step);
                         if (lastThoughts is not null)
                         {
                             // Better than nothing: the user sees how far the model came, and so does the model when asked to go on.
@@ -915,6 +930,7 @@ namespace NexaCoder.Core.Agent
                     {
                         // Once: a model that says it again may know better.
                         answerChecked = true;
+                        (sentBack, filesThen) = (text, _context.Backups.Version);
                         answer.Clear();
                         Stats.Count(problem.Statistic);
                         observer.OnNotice(problem.Notice);
