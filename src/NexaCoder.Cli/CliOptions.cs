@@ -173,7 +173,7 @@ Options:
       --attempts <n>     run --goal, eval: try n times in copies of the repository and take over the smallest change that passes (agent.goal.attempts)
       --test             check: run the tests instead of only building
 
-In a session: /help /plan /build /undo /redo /revert /changes /diff /compact /new /sessions /resume /status /mcp /tools /add-dir /goal /exit
+In a session: /help /plan /build /undo /redo /revert /changes /diff /compact /new /sessions /resume /status /mcp /tools /add-dir /goal /agent /exit
 Environment: NEXACODER_BASE_URL, NEXACODER_MODEL, NEXACODER_API_KEY, NEXACODER_CONTEXT_WINDOW,
              NEXACODER_USER_DIR (the folder of your own settings instead of ~/.nexacoder)";
     }

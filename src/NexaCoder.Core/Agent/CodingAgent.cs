@@ -277,6 +277,27 @@ namespace NexaCoder.Core.Agent
             Append(ChatMessage.Assistant(finish()));
         }
 
+        /// <summary>
+        /// Adds a request that a subagent does for the user. <paramref name="work"/> returns what the conversation keeps as the
+        /// answer; <paramref name="otherwise"/> gives what stands there when it was stopped or failed.
+        /// </summary>
+        internal async Task AddTurnAsync(string input, Func<Task<string>> work, Func<string> otherwise, IAgentObserver observer)
+        {
+            BeginTurn(input);
+            string? answer = null;
+            try
+            {
+                answer = await work();
+            }
+            finally
+            {
+                AppendPendingNotes();
+                Append(ChatMessage.User(input));
+                Append(ChatMessage.Assistant(answer ?? otherwise()));
+                Checkpoint(observer);
+            }
+        }
+
         void AppendPendingNotes()
         {
             foreach (var note in _pendingNotes) Append(ChatMessage.User("[note] " + note, MessageKind.Note));
@@ -404,7 +425,7 @@ namespace NexaCoder.Core.Agent
 
                 // A comparison can be answered from itself, and an attached file has been seen.
                 mustLook = located is not null && (located.Contains(NamesFound) || located.Contains(FilesFound)) && compared == Stats[AgentStats.RequestCompared] && attachments is null;
-                followed = Follow is null || _childSteps is not null || images.Count > 0 || compared != Stats[AgentStats.RequestCompared] ? null : await Follow(input, observer.OnNotice, cancellationToken);
+                followed = Follow is null || images.Count > 0 || compared != Stats[AgentStats.RequestCompared] ? null : await Follow(input, observer.OnNotice, cancellationToken);
                 mustLook &= followed is not { HasCode: true };
                 if (_context.MutationScope is null && !RepairEvidence.TestsOnly(input) && Pipeline is not null && images.Count == 0 && maxSteps > FixPipeline.MaxSteps && ChangeRequest(input) is { } bug && FixPipeline.Fits(bug))
                 {
@@ -1359,6 +1380,10 @@ namespace NexaCoder.Core.Agent
             }
         }
 
+        /// <summary>The observer for what works for <paramref name="call"/>: its notices are shown next to that call, where the front end can.</summary>
+        internal static IAgentObserver ProgressOfCall(ToolCall call, IAgentObserver observer) =>
+            observer is IToolProgressObserver progress ? new ProgressOf(call, progress) : observer;
+
         /// <summary>What a tool reports while it runs, as the progress of its call.</summary>
         sealed class ProgressOf : NullAgentObserver
         {
@@ -2096,7 +2121,7 @@ namespace NexaCoder.Core.Agent
             try
             {
                 result = tool is IObservedTool observed
-                    ? await observed.ExecuteAsync(toolArgs, _context, observer is IToolProgressObserver progress ? new ProgressOf(call, progress) : observer, cancellationToken)
+                    ? await observed.ExecuteAsync(toolArgs, _context, ProgressOfCall(call, observer), cancellationToken)
                     : await tool.ExecuteAsync(toolArgs, _context, cancellationToken);
             }
             catch (ToolArgException ex)
