@@ -63,7 +63,7 @@ namespace NexaCoder.Tools.CSharp
                     foreach (var member in now)
                     {
                         cancellationToken.ThrowIfCancellationRequested();
-                        foreach (var target in graph.StepsOf(member).SelectMany(s => s.To))
+                        foreach (var target in graph.StepsOf(member).SelectMany(s => graph.BaseFirst(s.To)))
                         {
                             if (before.ContainsKey(target) || graph.IsSingleton(target) || Words(target.Type).Any(w => Logs.IsMatch(w))) continue;
                             before[target] = member;

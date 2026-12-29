@@ -165,6 +165,12 @@ namespace NexaCoder.Tools.CSharp
 
             /// <summary>The question is about threads or speed.</summary>
             public bool Threads { get; set; }
+
+            /// <summary>The question is about an answer that does not come (TimeLimits).</summary>
+            public bool NoAnswer { get; set; }
+
+            /// <summary>What runs when a time limit is over: its code is shown, however much else calls it.</summary>
+            public List<CallGraph.Member> Over { get; set; } = new();
         }
 
         Work? Prepare(string request, CancellationToken cancellationToken)
@@ -213,6 +219,7 @@ namespace NexaCoder.Tools.CSharp
                 _index.Refresh(followed.Concat(designers).ToList(), _context.Limits.MaxFileBytes, cancellationToken);
                 var made = new Work(all, known, new CallGraph(_index, followed, cancellationToken, designers.Concat(views)));
                 made.Threads = RuleClassifier.AsksAboutThreads(request);
+                made.NoAnswer = RuleClassifier.AsksAboutNoAnswer(request);
                 FindStarts(request, made);
                 return made;
             }
@@ -247,10 +254,19 @@ namespace NexaCoder.Tools.CSharp
             int window = _context.Config.Llm.ContextWindow, budget = Math.Max(Budget(window), Math.Min(2 * Budget(window), RoomForAnswer?.Invoke() * 36 / 100 ?? 0));
             var ways = WayTo.Find(work.Graph, work.Starts, work.Ends, cancellationToken);
             var way = WayTo.Render(ways, _context.Display);
+            var limits = new List<TimeLimits.Limit>();
+            if (work.NoAnswer)
+            {
+                var times = new TimeLimits(work.Graph, _index, f => string.Join("\n", Lines(f)));
+                limits = times.Find(work.Starts, work.Words, window <= 16_384 ? 3 : 6, cancellationToken);
+                way += times.Render(limits, _context.Display);
+            }
+
             var tree = new FlowTree(work.Graph, work.Starts, _context.Display, InXaml, (work.Overview is null ? budget / 2 : budget * 3 / 4) - TokenEstimator.Estimate(way), cancellationToken, startUp: work.Overview is not null, words: work.Words);
             if (tree.Count == 0) return work.Overview is null ? null : ("", "", new List<string>(), new List<string>());
             var list = way + tree.Render();
-            var order = work.Starts.Concat(ways.SelectMany(w => w)).Concat(tree.Order).Distinct().Where(m => work.Starts.Contains(m) || work.Graph.HasBody(m)).ToList();
+            work.Over = limits.Select(l => l.Then).OfType<CallGraph.Member>().Distinct().Take(2).ToList();
+            var order = work.Starts.Concat(work.Over).Concat(ways.SelectMany(w => w)).Concat(tree.Order).Concat(limits.Take(1).Select(l => l.In)).Distinct().Where(m => work.Starts.Contains(m) || work.Graph.HasBody(m)).ToList();
             var shown = new List<(string File, int First, int Last)>();
             var code = Code(work, order, budget - TokenEstimator.Estimate(list), shown, cancellationToken);
             var settings = Settings(shown, work.All, work.Sources, cancellationToken).ToList();
@@ -512,7 +528,7 @@ namespace NexaCoder.Tools.CSharp
                 foreach (var (file, entry) in graph.Types(type).Take(2)) if (entry.EndLine - entry.Line < MaxBlockLines) Show(file, entry.Line, entry.EndLine);
             }
 
-            foreach (var member in order.OrderBy(m => graph.IsUsual(m, cancellationToken) && !work.Starts.Contains(m)))
+            foreach (var member in order.OrderBy(m => graph.IsUsual(m, cancellationToken) && !work.Starts.Contains(m) && !work.Over.Contains(m)))
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 foreach (var (file, entry) in member.Parts.Take(3))

@@ -79,6 +79,11 @@ namespace NexaCoder.Core.Tools.Routing
             @"동시성|동시에|[스쓰]레드|교착|데드\s*락|경쟁\s*(?:상태|조건)|경합|레이스|성능|느려|느린|느리|병목|지연|멈추|멈춤|멈춘|잠금|(?<![가-힣])락(?=\s|을|이|\b)|비동기|" +
             @"\b(?:concurren\w*|threads?|threading|thread-safe\w*|dead-?locks?|locks?|locking|race\s+conditions?|races?|performance|slow\w*|bottlenecks?|hangs?|hanging|freez\w+|block(?:s|ed|ing)|async\w*|latency)\b", Options);
 
+        // "설비가 응답하지 않으면", "답이 안 오면", "what happens when the server does not answer"
+        static readonly Regex NoAnswer = new(
+            @"(?:응답|답|회신|대답|답장|통신|연결)(?:이|가|을|를|은|는|도)?\s*(?:안\s|없|못|않|하지\s*(?:않|못)|오지\s*(?:않|못)|끊)|무응답|타임\s*아웃|시간\s*(?:초과|제한)|제한\s*시간|타이머|" +
+            @"\b(?:time[\s-]?outs?|timed\s+out|times\s+out|time\s+limits?|timers?|(?:no|without\s+(?:an?\s+)?)\s*(?:answers?|responses?|repl(?:y|ies))|(?:not|never|\w+n't)\s+(?:answer|respond|repl(?:y|ies))\w*|unresponsive)\b", Options);
+
         // "동시성 문제가 될 수 있는 곳을 찾아 줘", "where may this deadlock": to look for something bad.
         static readonly Regex Faults = new(@"문제|위험|취약|버그|결함|누수|리스크|\b(?:problems?|issues?|risks?|risky|bugs?|leaks?|vulnerab\w*|unsafe)\b", Options);
         static readonly Regex Looks = new(@"찾아|찾을|알려|어디|있는지|있(?:나|니|을까)|확인|점검|체크|\b(?:find|where|list|show|tell|point\s+out|look\s+for|check|any)\b", Options);
@@ -88,6 +93,9 @@ namespace NexaCoder.Core.Tools.Routing
 
         /// <summary>Whether a question is about threads, locks or speed.</summary>
         public static bool AsksAboutThreads(string request) => Threads.IsMatch(request);
+
+        /// <summary>Whether a question is about an answer that does not come, or a time limit.</summary>
+        public static bool AsksAboutNoAnswer(string request) => NoAnswer.IsMatch(request);
 
         /// <summary>Whether a request has a word for it: "분석", "설명", "explain", "analyze".</summary>
         public static bool SaysToExplain(string request) => Explains.IsMatch(request);

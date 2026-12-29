@@ -63,6 +63,7 @@
     <Compile Include="CSharp\AnswerNames.cs" />
     <Compile Include="CSharp\UnreadCode.cs" />
     <Compile Include="CSharp\WayTo.cs" />
+    <Compile Include="CSharp\TimeLimits.cs" />
     <Compile Include="CSharp\ProjectDiff.cs" />
     <Compile Include="CSharp\ProgramOverview.cs" />
     <Compile Include="CSharp\ProjectFile.cs" />

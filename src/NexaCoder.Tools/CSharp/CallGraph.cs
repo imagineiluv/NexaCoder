@@ -175,6 +175,9 @@ namespace NexaCoder.Tools.CSharp
             return _allDerived[type] = found.Skip(1).Where(_types.ContainsKey).ToList();
         }
 
+        /// <summary>Of what one call can lead to, the class that others derive from first: what is there holds for most of them.</summary>
+        public IEnumerable<Member> BaseFirst(IReadOnlyList<Member> targets) => targets.Count < 2 ? targets : targets.OrderByDescending(t => Derived(t.Type).Count);
+
         /// <summary>What a member calls and sends, in the order it is written.</summary>
         public IReadOnlyList<Step> StepsOf(Member member) => _steps.TryGetValue(member, out var known) ? known : _steps[member] = FindSteps(member);
 

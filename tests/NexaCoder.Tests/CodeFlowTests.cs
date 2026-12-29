@@ -585,6 +585,46 @@ class Panel
             Assert.DoesNotContain("the question ends", await Note("Press.On_LOT_READY에서 ERP로 보고가 나갈 때까지 설명해 줘")); // there is none
         }
 
+        [Theory]
+        [InlineData("설비가 응답하지 않으면 어떻게 되는지 설명해 줘", true)]
+        [InlineData("서버에서 답이 안 오면 어떻게 되나요?", true)]
+        [InlineData("응답이 없을 때 처리를 알려 줘", true)]
+        [InlineData("Commands.Run의 타임아웃을 설명해 줘", true)]
+        [InlineData("Explain what happens when the oven does not answer", true)]
+        [InlineData("What does Commands.Run do if there is no response?", true)]
+        [InlineData("Explain the time limit of Commands.Run", true)]
+        [InlineData("응답 메시지를 만드는 순서를 설명해 줘", false)]
+        [InlineData("Explain how the response is built", false)]
+        public void Knows_a_question_about_an_answer_that_does_not_come(string request, bool asks) => Assert.Equal(asks, NexaCoder.Core.Tools.Routing.RuleClassifier.AsksAboutNoAnswer(request));
+
+        /// <summary>The method that refuses the command after 40 seconds is only handed to a timer; the answer told nothing of it.</summary>
+        [Fact]
+        public async Task Tells_what_happens_when_no_answer_comes()
+        {
+            using var repo = Repo(("Commands.cs", "using System.Threading;\npublic class Commands\n{\n    readonly Timers _timers = new Timers();\n    public void Run(string name)\n    {\n        if (name == Names.START) Begin(name);\n    }\n    void Begin(string name) { Prepare(name); }\n" +
+                    "    void Prepare(string name)\n    {\n        Timer timer = _timers.Get(Names.START);\n        if (timer == null)\n        {\n            timer = new Timer(Refuse);\n            timer.Change(40 * 1000, 0);\n            _timers.Add(Names.START, timer);\n        }\n    }\n" +
+                    "    void Refuse(object state)\n    {\n        _timers.Remove(Names.START);\n        Reply(\"NACK\");\n    }\n    void Reply(string code) { }\n}\n"),
+                ("Names.cs", "public static class Names\n{\n    public const string START = \"START\";\n    public const int Patience = 5 * 1000;\n}\n"),
+                ("Timers.cs", "using System.Threading;\npublic class Timers\n{\n    public Timer Get(string name) => null;\n    public void Add(string name, Timer timer) { }\n    public void Remove(string name) { }\n}\n"),
+                ("Watch.cs", "using System.Threading;\npublic class Watch\n{\n    Timer _beat;\n    readonly ManualResetEvent _done = new ManualResetEvent(false);\n    public void Open()\n    {\n        _beat = new Timer(Beat, null, 1000, 1000);\n        _done.WaitOne(Names.Patience);\n        _done.WaitOne();\n    }\n    void Beat(object state) { }\n}\n"),
+                ("Oven.cs", "public class Oven\n{\n    public void Heat()\n    {\n        var timer = new System.Timers.Timer(3000.0) { AutoReset = false };\n        timer.Elapsed += (s, e) => Cool();\n        timer.Start();\n    }\n    void Cool() { }\n}\n"));
+            async Task<string> Note(string request) => (await new CodeFlow(repo.Context(), new SymbolIndex()).FollowAsync(request, _ => { }, CancellationToken.None))!.Note;
+
+            var note = await Note("Commands.Run이 START를 처리하는 순서와 설비가 응답하지 않으면 어떻게 되는지 설명해 줘");
+            Assert.Contains("- a time limit on the way Commands.Run (Commands.cs:5) -> Commands.Begin (Commands.cs:9) -> Commands.Prepare (Commands.cs:10): line 15 starts a timer of 40 s; " +
+                "when that time is over, Commands.Refuse (Commands.cs:20) runs, which calls Timers.Remove, Commands.Reply\n", note);
+            Assert.Contains("   20|     void Refuse(object state)", note);
+            Assert.DoesNotContain("Watch.Open", note); // nothing leads there
+
+            note = await Note("Watch.Open에서 응답이 없으면 어떻게 되는지 설명해 줘");
+            Assert.Contains("- a time limit in Watch.Open (Watch.cs:6): line 9 waits at most 5 s (Names.Patience) (_done.WaitOne(Names.Patience))\n", note);
+            Assert.Contains("line 8 starts a timer of 1 s, then every 1 s; when that time is over, Watch.Beat (Watch.cs:12) runs\n", note);
+            Assert.DoesNotContain("line 10", note); // waits for ever
+
+            Assert.Contains("line 5 starts a timer of 3 s; when that time is over, Oven.Cool (Oven.cs:9) runs\n", await Note("Oven.Heat의 타이머를 설명해 줘"));
+            Assert.DoesNotContain("a time limit", await Note("Commands.Run이 START를 처리하는 순서를 설명해 줘"));
+        }
+
         /// <summary>An answer that named Log.Write went back to the model for the code of the log.</summary>
         [Theory]
         [InlineData(25, false)]
