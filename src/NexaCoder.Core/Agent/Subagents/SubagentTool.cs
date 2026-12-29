@@ -4,6 +4,7 @@ using System.Linq;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
+using NexaCoder.Core.Agent.Goals;
 using NexaCoder.Core.Config;
 using NexaCoder.Core.Tools;
 
@@ -23,16 +24,20 @@ namespace NexaCoder.Core.Agent.Subagents
         readonly AgentSession _session;
         readonly IReadOnlyList<SubagentKind> _kinds;
         readonly int _perTurn;
+        readonly WorkPlaces? _places;
         int _turn;
         int _used;
+        Task<bool>? _place;
 
         /// <summary>Finished explorations of this request, by task and the state of the files.</summary>
         readonly Dictionary<string, ToolResult> _done = new(StringComparer.Ordinal);
 
-        public SubagentTool(SubagentRunner runner, AgentSession session, NexaConfig config)
+        /// <param name="places">Asks the user whether the work goes to a subagent; null: it does.</param>
+        public SubagentTool(SubagentRunner runner, AgentSession session, NexaConfig config, WorkPlaces? places = null)
         {
             _runner = runner;
             _session = session;
+            _places = places;
             _kinds = SubagentKind.Allowed(config);
             _perTurn = Math.Max(1, config.Agent.Subagent.MaxPerTurn);
             if (ModelProfile.For(config).ShortRules) _perTurn = Math.Min(_perTurn, SmallModelPerTurn);
@@ -62,13 +67,35 @@ namespace NexaCoder.Core.Agent.Subagents
 
         public string Summarize(ToolArgs args)
         {
-            var task = (args.GetString("task") ?? "").Replace('\n', ' ').Trim();
-            return $"subagent {args.GetString("kind") ?? _kinds[0].Name}: {(task.Length > 80 ? task.Substring(0, 77) + "..." : task)}";
+            var kind = args.GetString("kind") is { Length: > 0 } given ? given : _kinds[0].Name;
+            return Summary(kind, args.GetString("task") ?? "");
+        }
+
+        internal static string Summary(SubagentKind kind, string task) => Summary(kind.Name, task);
+
+        static string Summary(string kind, string task)
+        {
+            task = task.Replace("\r", "").Replace('\n', ' ').Trim();
+            return $"subagent {kind}: {(task.Length > 80 ? task.Substring(0, 77) + "..." : task)}";
         }
 
         /// <summary>Only explorations: a review builds, and two builds in one folder disturb each other.</summary>
         public bool CanRunAlongside(ToolArgs args) =>
             (args.GetString("kind") is { Length: > 0 } given ? given.Trim() : _kinds[0].Name).Equals(SubagentKind.Explore.Name, StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// One question for all subagents of a request. None while a goal runs or edits are approved without asking: nobody may be
+        /// there to answer it.
+        /// </summary>
+        Task<bool> InSubagentAsync(SubagentKind kind, string task, ToolContext context, CancellationToken cancellationToken)
+        {
+            if (_places is null) return Task.FromResult(true);
+            if (_places.WouldAsk && (context.Permissions.AutoApprove || _session.Goal is { Status: GoalStatus.Running })) return Task.FromResult(true);
+            lock (_done)
+            {
+                return _place ??= _places.InSubagentAsync(new SubagentOffer(kind, task, "The agent wants to hand a part of this over. A subagent works on its own and brings back a report; what it reads stays out of here.", byModel: true), cancellationToken);
+            }
+        }
 
         public Task<ToolResult> ExecuteAsync(ToolArgs args, ToolContext context, CancellationToken cancellationToken) =>
             ExecuteAsync(args, context, NullAgentObserver.Instance, cancellationToken);
@@ -90,12 +117,18 @@ namespace NexaCoder.Core.Agent.Subagents
                 {
                     _turn = _session.Turns;
                     _used = 0;
+                    _place = null;
                     _done.Clear();
                 }
 
                 if (key is not null && _done.TryGetValue(key, out var before)) return before with { Output = "[You gave a subagent this same task before; its report again:]\n" + before.Output };
                 if (_used >= _perTurn) return ToolResult.Error($"This request already used {_used} subagents, the limit (agent.subagent.maxPerTurn). Do the rest yourself.");
                 _used++;
+            }
+
+            if (!await InSubagentAsync(kind, task, context, cancellationToken))
+            {
+                return ToolResult.Ok("The user wants this done here, in this conversation, not by a subagent. Do it yourself with your other tools, and do not call subagent again in this request.");
             }
 
             var (result, finished) = await _runner.RunAsync(kind, task, paths, context, observer, cancellationToken);

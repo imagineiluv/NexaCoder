@@ -35,6 +35,9 @@ namespace NexaCoder.Core.Permissions
             @"(password|passwd|pwd|token|secret|api[-_]?key|authorization|bearer)[""']?\s*[=:\s]\s*[""']?[^\s""']|://[^/\s:@]+:[^/\s@]+@",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
+        /// <summary>Where work is done that a subagent could do: an answer that is kept here too, but allows nothing.</summary>
+        internal const string WorkPlaceAction = "work_place";
+
         public Approval(string action, string resource, string place, bool isSaved = false, DateTime? savedUtc = null)
         {
             Action = action;
@@ -89,7 +92,8 @@ namespace NexaCoder.Core.Permissions
         };
 
         /// <summary>What it allows, for a list: the command line, or "All edits".</summary>
-        public string Text => Resource.Length > 0 ? Resource : Action == "edit" ? "All edits" : "All of " + Action;
+        public string Text => Action == WorkPlaceAction ? (Resource == Agent.Subagents.WorkPlaces.Subagent ? "Work a subagent can do: always a subagent" : "Work a subagent can do: always this conversation")
+            : Resource.Length > 0 ? Resource : Action == "edit" ? "All edits" : "All of " + Action;
 
         /// <summary>"command in src/App, saved 2026-12-29".</summary>
         public string Detail
@@ -103,6 +107,7 @@ namespace NexaCoder.Core.Permissions
                     PermissionEngine.ExternalReadAction => "reading outside the project",
                     PermissionEngine.ScreenAction => "reading its windows",
                     PermissionEngine.ScreenActAction => "working in its windows",
+                    WorkPlaceAction => "where it is done",
                     _ => Action,
                 };
                 return kind + (Place.Length > 0 ? " in " + Place : "") +
@@ -276,7 +281,8 @@ namespace NexaCoder.Core.Permissions
         /// <summary>Null for an entry that is not one, such as an action that does not exist.</summary>
         static Approval? Read(JsonNode? node)
         {
-            if (node is not JsonObject entry || PermissionEngine.NormalizeAction(Text("action")) is not { } action) return null;
+            if (node is not JsonObject entry) return null;
+            if ((Text("action") == Approval.WorkPlaceAction ? Approval.WorkPlaceAction : PermissionEngine.NormalizeAction(Text("action"))) is not { } action) return null;
             bool whole = action is "edit" or "read";
             var resource = Text("resource") ?? "";
             if (!whole && resource.Length == 0) return null;

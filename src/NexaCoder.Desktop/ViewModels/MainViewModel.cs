@@ -107,7 +107,13 @@ namespace NexaCoder.Desktop.ViewModels
             };
             Feed.Items.CollectionChanged += (_, _) => OnPropertyChanged(nameof(IsHome));
             _busyTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
-            _busyTimer.Tick += (_, _) => OnPropertyChanged(nameof(BusyStatus));
+            _busyTimer.Tick += (_, _) =>
+            {
+                OnPropertyChanged(nameof(BusyStatus));
+                RefreshRunningSubagents();
+            };
+            Feed.PermissionAdded += item => ShowInSubagent(item);
+            Feed.ChoiceAdded += item => ShowInSubagent(item);
 
             OpenFolderCommand = new RelayCommand(() => RunSafely(PickAndOpenFolderAsync), () => !IsBusy);
             CommandsCommand = new RelayCommand(ShowCommands);
@@ -185,7 +191,7 @@ namespace NexaCoder.Desktop.ViewModels
         public string VersionText => "nexacoder " + Version;
 
         /// <summary>No request in the conversation yet: the logo and the recent sessions show.</summary>
-        public bool IsHome => !Feed.Items.OfType<UserItem>().Any();
+        public bool IsHome => _shownSubagent is null && !Feed.Items.OfType<UserItem>().Any();
 
         public bool HasFolder => _root is not null;
         public string Root => _root ?? "";
@@ -196,6 +202,7 @@ namespace NexaCoder.Desktop.ViewModels
 
         public string PromptPlaceholder => _root is null
             ? "Open a project folder (ctrl+o), or attach files to ask about (ctrl+u)"
+            : _shownSubagent is { } subagent ? (subagent.IsRunning ? "This subagent is still working...  (esc goes back)" : "Ask this subagent something more...  (esc goes back)")
             : IsPlan ? "Ask about the code or plan a change...  (the plan agent does not edit files)" : "Ask anything...  \"Add null checks to OrderService\"";
 
         public bool IsBusy
@@ -847,6 +854,7 @@ namespace NexaCoder.Desktop.ViewModels
         {
             _app?.Dispose();
             _app = null;
+            ForgetSubagents();
             ForgetFiles();
             ForgetPictures();
             StopMcp();
@@ -1049,6 +1057,7 @@ namespace NexaCoder.Desktop.ViewModels
 
             _app?.Dispose();
             _app = next;
+            WatchSubagents(next);
             next.Agent.TryPictures = TryPicturesAsync;
             next.Context.Permissions.ApprovalsChanged += () => _post(RefreshApprovals);
             if (clearFeed) Feed.Clear();
@@ -1172,6 +1181,12 @@ namespace NexaCoder.Desktop.ViewModels
                 return;
             }
 
+            if (_shownSubagent is { } subagent)
+            {
+                await AskSubagentAsync(subagent, input, fromPrompt: true);
+                return;
+            }
+
             SetPrompt("");
             Remember(input);
             await SendAsync(input);
@@ -1188,20 +1203,27 @@ namespace NexaCoder.Desktop.ViewModels
                 return;
             }
 
+            await RunWithQueueAsync(() => RunRequestAsync(input));
+        }
+
+        /// <summary>Runs a request, and after it those typed in the meantime. <paramref name="request"/> returns whether it ran to its end.</summary>
+        async Task RunWithQueueAsync(Func<Task<bool>> request)
+        {
             _requestRunning = true;
             try
             {
-                var next = input;
+                Func<Task<bool>>? next = request;
                 while (next is not null)
                 {
-                    var completed = await RunRequestAsync(next);
+                    var completed = await next();
                     next = null;
                     if (_queued.Count == 0) continue;
                     if (completed && _app is not null)
                     {
-                        next = _queued[0];
+                        var queued = _queued[0];
                         _queued.RemoveAt(0);
                         QueueChanged();
+                        next = () => RunRequestAsync(queued);
                     }
                     else
                     {
@@ -1226,10 +1248,12 @@ namespace NexaCoder.Desktop.ViewModels
             var isPlan = IsPlan;
             Feed.AddUser(input, isPlan);
             var watch = Stopwatch.StartNew();
-            var (result, cancelled, error) = await RunTaskAsync("Working", ct => app.Agent.RunAsync(input, _observer, ct));
+            var (done, cancelled, error) = await RunTaskAsync("Working", ct => app.Subagents.RunAsync(input, _observer, ct));
+            var result = done?.Result;
             KeepSight();
             if (error is not null) Feed.AddNotice("Error: " + error.Message + ErrorHint(error), NoticeLevel.Error);
-            if (result is not null) AddFooter(app, result, watch.Elapsed, isPlan);
+            if (done?.Run is { } run) AddSubagentFooter(run, done.Result.Steps, watch.Elapsed);
+            else if (result is not null) AddFooter(app, result, watch.Elapsed, isPlan);
             else if (cancelled) Feed.AddFooter(isPlan, $"{AgentName} · stopped after {Seconds(watch.Elapsed)}", problem: true);
             RefreshAll();
             return result is { Reason: AgentStopReason.Completed, Refused: false };
@@ -1458,6 +1482,7 @@ namespace NexaCoder.Desktop.ViewModels
                 _observer.Flush();
                 Feed.EndRun();
                 Feed.PendingPermission?.Expire();
+                Feed.PendingChoice?.Expire();
                 _running = null;
                 IsBusy = false;
                 BusyText = "";
@@ -1565,6 +1590,7 @@ namespace NexaCoder.Desktop.ViewModels
         public async Task ExecuteCommandAsync(string input)
         {
             var (name, argument) = SlashCommands.Split(input);
+            if (name != "/agent") CloseSubagent(); // what a command says goes into the main conversation
             switch (name)
             {
                 case "/help":
@@ -1668,6 +1694,9 @@ namespace NexaCoder.Desktop.ViewModels
                     break;
                 case "/goal":
                     await GoalAsync(argument.Trim());
+                    break;
+                case "/agent":
+                    await RunAgentCommandAsync(argument);
                     break;
                 case "/tools":
                     if (Ready()) Feed.AddNotice(_app!.Agent.RunToolsCommand(argument));
@@ -2120,6 +2149,7 @@ namespace NexaCoder.Desktop.ViewModels
             sb.Append("Files: @ and a name or path sends that file with the request (@src/A.cs, @A.cs, @src/A.cs:10-40); tab completes it\n");
             sb.Append("       ctrl+u chooses files; files dropped on the window, or files and screenshots pasted with ctrl+v, are attached too\n");
             sb.Append("Approvals: enter allow once · a always · esc reject (type a reason first to tell the model why)\n");
+            sb.Append("Subagents: /agent and a task starts one; a click on it in the sidebar shows its conversation, esc goes back\n");
             sb.Append("Editor: a click on a diff's line number, a changed file's ↗ or an @ file opens it at the line; /editor chooses the editor\n\nCommands:\n");
             foreach (var command in SlashCommands.All) sb.Append("  ").Append(command.Usage.PadRight(18)).Append(command.Description).Append('\n');
             Feed.AddNotice(sb.ToString().TrimEnd());
