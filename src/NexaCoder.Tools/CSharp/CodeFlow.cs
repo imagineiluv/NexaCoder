@@ -171,6 +171,7 @@ namespace NexaCoder.Tools.CSharp
 
             /// <summary>The question is about an answer that does not come (TimeLimits).</summary>
             public bool NoAnswer { get; set; }
+            public bool Faults { get; set; }
 
             /// <summary>What runs when a time limit is over: its code is shown, however much else calls it.</summary>
             public List<CallGraph.Member> Over { get; set; } = new();
@@ -223,6 +224,7 @@ namespace NexaCoder.Tools.CSharp
                 var made = new Work(all, known, new CallGraph(_index, followed, cancellationToken, designers.Concat(views)));
                 made.Threads = RuleClassifier.AsksAboutThreads(request);
                 made.NoAnswer = RuleClassifier.AsksAboutNoAnswer(request);
+                made.Faults = RuleClassifier.AsksAboutFaults(request);
                 FindStarts(request, made);
                 return made;
             }
@@ -285,16 +287,16 @@ namespace NexaCoder.Tools.CSharp
             var settings = Settings(shown, work.All, work.Sources, cancellationToken).ToList();
             var parts = Ask is null ? new List<string>() : Parts(work.Graph, order, shown, PartTokens(window), cancellationToken);
             _shown.AddRange(shown);
-            if (work.Threads && Threads(work, tree, window, cancellationToken) is { Length: > 0 } threads) list += "\n\n" + threads;
+            if ((work.Threads || work.Faults) && Threads(work, tree, window, cancellationToken) is { Length: > 0 } threads) list += "\n\n" + threads;
             return (list, code, settings, parts);
         }
 
-        /// <summary>For a question about threads or speed: the locks, the waiting and the shared fields of the code it is about.</summary>
+        /// <summary>For a question about threads, speed or faults: the locks, the waiting and the shared fields of the code it is about, and what looks forgotten.</summary>
         string Threads(Work work, FlowTree tree, int window, CancellationToken cancellationToken)
         {
             var members = work.Types.SelectMany(work.Graph.MembersOf).Concat(work.Starts).Concat(tree.Order.Take(40)).ToList();
-            var facts = new ThreadFacts(work.Graph, f => string.Join("\n", Lines(f)), _context.Display).Write(members, work.Types, Math.Max(500, Math.Min(4000, window / 10)), cancellationToken);
-            return facts.Length == 0 ? "" : "Locks, threads and waiting in this code, found by NexaCoder in its syntax (facts to judge, not each one is a problem):\n" + facts;
+            var facts = new ThreadFacts(work.Graph, f => string.Join("\n", Lines(f)), _context.Display).Write(members, work.Types, Math.Max(500, Math.Min(4000, window / 10)), cancellationToken, !work.Threads);
+            return facts.Length == 0 ? "" : "What stands out in this code (locks, threads, waiting, errors and values nobody looks at), found by NexaCoder in its syntax (facts to judge, not each one is a problem):\n" + facts;
         }
 
         static int PartTokens(int window) => Math.Max(1200, Math.Min(10_000, window * 3 / 10));

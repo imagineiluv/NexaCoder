@@ -749,6 +749,44 @@ class Panel
 
         static async Task<string> NoteOf(TempRepo repo, string request) => (await new CodeFlow(repo.Context(), new SymbolIndex()).FollowAsync(request, _ => { }, CancellationToken.None))!.Note;
 
+        const string Forgets = "using System;\npublic class Batch { public string[] Items; public string[] Rows; public Batch[] Children; }\npublic class Log { public static void Error(string text) { } public static void Error(Exception error) { } }\npublic class Intake\n{\n";
+
+        /// <summary>What only shows when the whole class is read: values nobody looks at, methods nobody calls, errors without their place.</summary>
+        [Theory]
+        [InlineData("public void Take(Batch batch) { Use(batch.Items[0]); }", "Intake.Take (Intake.cs:6): only the first of batch.Items is used: when several come at once, nobody looks at the others")]
+        [InlineData("public void Take(Batch batch) { if (batch.Children[0] == null) return; Use(batch.Children[0].Items); }", "Intake.Take (Intake.cs:6): only the first of batch.Children is used")]
+        [InlineData("public void Take(Batch batch) { foreach (var one in batch.Items) Use(one); Use(batch.Items[0]); }", null)]
+        [InlineData("public void Take(Batch batch) { if (batch.Items.Length != 1) throw new Exception(); Use(batch.Items[0]); }", null)]
+        [InlineData("public void Take(Batch batch) { Use(batch.Items[0]); Use(batch.Items[1]); }", null)]
+        [InlineData("public void Take(Batch batch) { Use(batch.Rows[0]); }", null)]
+        [InlineData("public void Take(Batch batch) { batch.Items[0] = \"a\"; Use(batch); }", null)]
+        [InlineData("public void Take(string text) { Use(text.Split(',')[0]); }", null)]
+        [InlineData("public void Take(string text) { try { Use(text); } catch (Exception ex) { Log.Error(ex.Message); } }", "Intake.Take (Intake.cs:6): of an error only the message is kept, not where it came from")]
+        [InlineData("public void Take(string text) { try { Use(text); } catch (Exception ex) { Log.Error(ex); } }", null)]
+        [InlineData("public void Take(string text) { try { Use(text); } catch (Exception ex) { Log.Error(ex.Message); throw; } }", null)]
+        [InlineData("public void Take(string text) { Use(text); }\n    void Replay(string text) { Use(text); }", "nothing in the code (tests left out) calls or names Intake.Replay (Intake.cs:7): what it does never happens")]
+        [InlineData("public void Take(string text) { Use(text); }\n    public void Replay(string text) { Use(text); }", null)]
+        [InlineData("public void Take(string text) { Use(text); }\n    [Obsolete] void Replay(string text) { Use(text); }", null)]
+        [InlineData("public void Take(string text) { Use(text); Call(\"Replay\"); }\n    void Call(string name) { Use(name); }\n    void Replay(string text) { Use(text); }", null)]
+        public async Task Finds_what_was_forgotten(string code, string? said)
+        {
+            using var repo = Repo(("Intake.cs", Forgets + "    " + code + "\n    void Use(object value) { }\n}\n"), ("Program.cs", "public class Program\n{\n    static void Main() { new Intake().Take(null); }\n}\n"));
+            var note = await NoteOf(repo, "Intake 클래스의 문제점을 찾아 줘");
+            if (said is null) Assert.DoesNotContain("What stands out", note);
+            else Assert.Contains("- " + said, note);
+        }
+
+        /// <summary>A library calls it through its interface, or the running program finds it by its name: then nobody can say that it is never called.</summary>
+        [Fact]
+        public async Task A_method_that_may_be_called_from_outside_is_not_called_forgotten()
+        {
+            using var repo = Repo(("Worker.cs", "using System.Collections;\nclass Worker : IEnumerator\n{\n    public object Current => null;\n    public bool MoveNext() => false;\n    public void Reset() { }\n}\n"),
+                ("Tags.cs", "public class Tags\n{\n    public void NET_LOAD() { }\n    public void Raise(string tag) { GetType().GetMethod(tag).Invoke(this, null); }\n    void Lost() { }\n}\n"));
+            Assert.DoesNotContain("nothing in the code", await NoteOf(repo, "Worker 클래스의 문제점을 찾아 줘"));
+            var note = await NoteOf(repo, "Tags 클래스의 문제점을 찾아 줘");
+            Assert.Contains("nothing in the code (tests left out) calls or names Tags.Lost (Tags.cs:5): what it does never happens", note);
+        }
+
         /// <summary>An answer that named Log.Write went back to the model for the code of the log.</summary>
         [Theory]
         [InlineData(25, false)]

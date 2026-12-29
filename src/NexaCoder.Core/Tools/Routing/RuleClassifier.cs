@@ -97,6 +97,9 @@ namespace NexaCoder.Core.Tools.Routing
         /// <summary>Whether a question is about an answer that does not come, or a time limit.</summary>
         public static bool AsksAboutNoAnswer(string request) => NoAnswer.IsMatch(request);
 
+        /// <summary>"문제점을 찾아 줘", "any risks in this class?"</summary>
+        public static bool AsksAboutFaults(string request) => Faults.IsMatch(request);
+
         /// <summary>Whether a request has a word for it: "분석", "설명", "explain", "analyze".</summary>
         public static bool SaysToExplain(string request) => Explains.IsMatch(request);
 
