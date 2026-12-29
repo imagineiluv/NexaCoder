@@ -2,6 +2,7 @@
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using NexaCoder.Core.Text;
@@ -11,12 +12,24 @@ namespace NexaCoder.Core.Files.Sqlite
     /// <summary>What is different between two versions of a database: its tables and its rows, not its bytes.</summary>
     public sealed class SqliteChanges
     {
-        internal SqliteChanges(DiffResult diff, IReadOnlyList<string> tables, bool isComplete)
+        readonly string _rows, _values;
+
+        internal SqliteChanges(DiffResult diff, IReadOnlyList<string> tables, bool isComplete, string rows, string values)
         {
             Diff = diff;
             Tables = tables;
             IsComplete = isComplete;
+            _rows = rows;
+            _values = values;
         }
+
+        /// <summary>
+        /// The same rows change, by their keys and by what is in them before, and get the same values. All of them count, also those
+        /// that the diff has no room for.
+        /// </summary>
+        /// <param name="valuesMayDiffer">The new values hold the time or a random number, so only the rows have to be the same.</param>
+        public bool SameRowsAs(SqliteChanges other, bool valuesMayDiffer = false) =>
+            _rows == other._rows && (valuesMayDiffer || _values == other._values) && Tables.SequenceEqual(other.Tables);
 
         /// <summary>Written like the diff of a text file, with "@@ table Orders: Id | State @@" above the rows of a table.</summary>
         public DiffResult Diff { get; }
@@ -57,6 +70,24 @@ namespace NexaCoder.Core.Files.Sqlite
             return new Comparison(changed, Before, "main", display, maxLines).Run();
         }
 
+        /// <summary>Gives a connection a copy of the database at <paramref name="file"/> as it is now (null: an empty one), for <see cref="SinceKept"/>.</summary>
+        public static void Keep(SqliteDatabase database, string? file)
+        {
+            database.Attach(null, Before);
+            KeepAgain(database, file);
+        }
+
+        /// <summary>The same once more, when another program has changed the file since.</summary>
+        public static void KeepAgain(SqliteDatabase database, string? file)
+        {
+            if (file is null) return;
+            using var source = SqliteDatabase.OpenForReading(file);
+            source.CopyTo(database, Before);
+        }
+
+        /// <summary>What this connection has changed since <see cref="Keep"/>, also when it is not committed yet.</summary>
+        public static SqliteChanges SinceKept(SqliteDatabase database, string display, int maxLines = 400) => new Comparison(database, Before, "main", display, maxLines).Run();
+
         sealed class Comparison
         {
             readonly SqliteDatabase _database;
@@ -65,6 +96,7 @@ namespace NexaCoder.Core.Files.Sqlite
             readonly int _maxLines;
             readonly StringBuilder _text;
             readonly List<string> _tables = new();
+            readonly Print _rows = new(), _values = new();
             string? _title;
             int _added, _removed, _lines;
             bool _complete = true;
@@ -105,13 +137,14 @@ namespace NexaCoder.Core.Files.Sqlite
 
                 if (_lines > _maxLines) _text.Append("... (diff truncated)\n");
                 if (schema) _tables.Add("schema");
-                return new SqliteChanges(new DiffResult(_text.ToString(), _added, _removed, 1, 1), _tables, _complete);
+                return new SqliteChanges(new DiffResult(_text.ToString(), _added, _removed, 1, 1), _tables, _complete, _rows.End(), _values.End());
             }
 
             void Skipped(string note)
             {
                 _complete = false;
                 _text.Append(note).Append('\n');
+                _rows.Writer.Write(note);
             }
 
             void Line(char sign, string text)
@@ -141,6 +174,7 @@ namespace NexaCoder.Core.Files.Sqlite
                     any = true;
                     foreach (var line in Lines(before)) Line('-', line);
                     foreach (var line in Lines(after)) Line('+', line);
+                    _rows.Writer.Write($"{key.Type} {key.Name}\n{before}\n{after}");
                 }
 
                 return any;
@@ -188,6 +222,7 @@ namespace NexaCoder.Core.Files.Sqlite
                 var columns = !wasThere ? now.Item1 : !isThere ? old.Item1 : old.Item1.Where(c => now.Item1.Contains(c, StringComparer.OrdinalIgnoreCase)).ToList();
                 if (columns.Count == 0) return;
                 _title = $"@@ table {name}: {string.Join(" | ", columns)} @@";
+                _rows.Writer.Write(name);
                 string Of(string row) => string.Join(", ", columns.Select(c => row + "." + SqliteDatabase.Quote(c)));
 
                 int changed = 0, added = 0, removed = 0;
@@ -208,9 +243,10 @@ namespace NexaCoder.Core.Files.Sqlite
 
                         // Byte for byte: a column that takes "a" for "A" in a search has changed all the same.
                         var different = string.Join(" OR ", columns.Select(c => $"o.{SqliteDatabase.Quote(c)} COLLATE BINARY IS NOT n.{SqliteDatabase.Quote(c)}"));
-                        changed = Changed(columns, key, $"SELECT {Of("o")}, {Of("n")} FROM {_old}.{quoted} o JOIN {_new}.{quoted} n ON {same} WHERE {different}");
-                        removed = Whole('-', $"SELECT {Of("o")} FROM {_old}.{quoted} o WHERE NOT EXISTS (SELECT 1 FROM {_new}.{quoted} n WHERE {same})");
-                        added = Whole('+', $"SELECT {Of("n")} FROM {_new}.{quoted} n WHERE NOT EXISTS (SELECT 1 FROM {_old}.{quoted} o WHERE {same})");
+                        string By(string row) => string.Join(", ", key.Select(k => row + "." + k));
+                        changed = Changed(columns, key, $"SELECT {Of("o")}, {Of("n")}, {By("o")} FROM {_old}.{quoted} o JOIN {_new}.{quoted} n ON {same} WHERE {different} ORDER BY {By("o")}");
+                        removed = Whole('-', $"SELECT {Of("o")}, {By("o")} FROM {_old}.{quoted} o WHERE NOT EXISTS (SELECT 1 FROM {_new}.{quoted} n WHERE {same}) ORDER BY {By("o")}", key.Count);
+                        added = Whole('+', $"SELECT {Of("n")}, {By("n")} FROM {_new}.{quoted} n WHERE NOT EXISTS (SELECT 1 FROM {_old}.{quoted} o WHERE {same}) ORDER BY {By("n")}", key.Count);
                     }
                 }
 
@@ -226,13 +262,21 @@ namespace NexaCoder.Core.Files.Sqlite
                 if (parts.Count > 0) _tables.Add(string.Join(", ", parts) + " in " + name);
             }
 
-            int Whole(char sign, string query)
+            /// <param name="keys">So many columns at the end are the key: compared, and not shown.</param>
+            int Whole(char sign, string query, int keys = 0)
             {
                 int count = 0;
                 bool cut = false;
                 foreach (var statement in _database.Statements(query))
                 {
-                    for (; statement.Step(); count++) Line(sign, _lines < _maxLines ? statement.Row(MaxCellChars, ref cut) : "");
+                    int shown = statement.Columns.Count - keys;
+                    for (; statement.Step(); count++)
+                    {
+                        // A row that is gone says which one it was; a new one is a value, and that there is one.
+                        _rows.Writer.Write(sign);
+                        for (int i = 0; i < statement.Columns.Count; i++) statement.WriteTo((sign == '-' ? _rows : _values).Writer, i);
+                        Line(sign, _lines < _maxLines ? statement.Row(MaxCellChars, ref cut, shown) : "");
+                    }
                 }
 
                 return count;
@@ -246,6 +290,8 @@ namespace NexaCoder.Core.Files.Sqlite
                 {
                     for (; statement.Step(); count++)
                     {
+                        _rows.Writer.Write('~');
+                        for (int i = 0; i < statement.Columns.Count; i++) statement.WriteTo((i >= columns.Count && i < columns.Count * 2 ? _values : _rows).Writer, i);
                         if (_lines >= _maxLines)
                         {
                             Line('-', "");
@@ -265,6 +311,31 @@ namespace NexaCoder.Core.Files.Sqlite
                 }
 
                 return count;
+            }
+        }
+
+        /// <summary>A hash of what is written to it, however much it is.</summary>
+        sealed class Print
+        {
+            readonly SHA256 _hash = SHA256.Create();
+            readonly CryptoStream _stream;
+
+            public Print()
+            {
+                _stream = new CryptoStream(Stream.Null, _hash, CryptoStreamMode.Write);
+                Writer = new BinaryWriter(new BufferedStream(_stream, 1 << 14), Encoding.UTF8);
+            }
+
+            public BinaryWriter Writer { get; }
+
+            public string End()
+            {
+                Writer.Flush();
+                _stream.FlushFinalBlock();
+                var text = Convert.ToBase64String(_hash.Hash);
+                Writer.Dispose();
+                _hash.Dispose();
+                return text;
             }
         }
     }

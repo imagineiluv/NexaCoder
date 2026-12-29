@@ -336,6 +336,164 @@ namespace NexaCoder.Tests
             Assert.Empty(context.Backups.Changes);
         }
 
+        [Theory]
+        [InlineData("UPDATE Orders SET State = 'closed' WHERE State = 'open'", "UPDATE Orders SET State = 'open' WHERE Id = 2; UPDATE Orders SET State = 'done' WHERE Id = 1")] // another row
+        [InlineData("UPDATE Orders SET State = 'closed' WHERE Id = 1", "UPDATE Orders SET Total = 99 WHERE Id = 1")] // the row has other values
+        [InlineData("UPDATE Orders SET Total = (SELECT max(Total) FROM Orders) WHERE Id = 1", "UPDATE Orders SET Total = 31 WHERE Id = 3")] // it gets another value
+        [InlineData("DELETE FROM Orders WHERE Id = (SELECT max(Id) FROM Orders)", "INSERT INTO Orders VALUES (9, 1, 'open', 1, NULL)")]
+        [InlineData("INSERT INTO Customer(Name) VALUES ('Park')", "INSERT INTO Customer(Name) VALUES ('Choi')")] // another key
+        public async Task The_same_number_of_other_rows_or_values_is_not_what_was_agreed_to(string sql, string meanwhile)
+        {
+            using var repo = new TempRepo();
+            var path = Create(repo);
+            var context = Asking(repo, new Meanwhile(() =>
+            {
+                using var other = SqliteDatabase.OpenForWriting(path);
+                other.Run(meanwhile);
+            }));
+            var expected = new List<string>();
+            using (var copy = SqliteDatabase.InMemory())
+            {
+                copy.Run(Shop);
+                copy.Run(meanwhile);
+                expected.AddRange(copy.Rows("SELECT * FROM Orders").Concat(copy.Rows("SELECT * FROM Customer")).Select(r => string.Join("|", r.Select(c => c ?? "NULL"))));
+            }
+
+            var result = await new SqliteExecuteTool().Run(context, new { path = "shop.db", sql });
+
+            Assert.True(result.IsError, result.Output);
+            Assert.Contains("changed by another program in the meantime", result.Output);
+            Assert.Equal(expected, Values(path, "SELECT * FROM Orders").Concat(Values(path, "SELECT * FROM Customer")));
+            Assert.Empty(context.Backups.Changes);
+            Assert.Equal(new[] { "shop.db" }, Directory.GetFiles(repo.Root, "*.db*").Select(Path.GetFileName));
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task Other_programs_may_change_what_has_nothing_to_do_with_it(bool log)
+        {
+            using var repo = new TempRepo();
+            var path = Create(repo);
+            using var other = SqliteDatabase.OpenForWriting(path);
+            if (log) other.Run("PRAGMA journal_mode = WAL");
+            var context = Asking(repo, new Meanwhile(() => other.Run("UPDATE Customer SET Name = 'Kim' WHERE Id = 1; UPDATE Orders SET Total = 8 WHERE Id = 2")));
+
+            var result = await new SqliteExecuteTool().Run(context, new { path = "shop.db", sql = "UPDATE Orders SET State = 'closed' WHERE State = 'open'" });
+
+            Assert.False(result.IsError, result.Output);
+            Assert.StartsWith("Changed shop.db (2 rows changed in Orders).", result.Output);
+            Assert.Equal(new[] { "1|closed|12.0", "2|done|8.0", "3|closed|30.0" }, Values(path, "SELECT Id, State, Total FROM Orders"));
+
+            // The copy for /undo is of the moment before the change, with what the other program did.
+            Assert.Equal(new[] { "1|open|12.0", "2|done|8.0", "3|open|30.0" }, Values(context.Backups.Changes.Single().Backup!, "SELECT Id, State, Total FROM Orders"));
+        }
+
+        [Fact]
+        public async Task The_time_in_a_value_may_be_another_but_not_the_rows()
+        {
+            using var repo = new TempRepo();
+            var path = Create(repo, sql: Shop + "CREATE TABLE Log (Id INTEGER PRIMARY KEY, At TEXT DEFAULT (strftime('%f', 'now')), Text TEXT);");
+            var context = repo.Context();
+            var tool = new SqliteExecuteTool();
+            Task<ToolResult> Run(string sql) => tool.Run(context, new { path = "shop.db", sql });
+
+            var result = await Run("UPDATE Orders SET Note = 'random ' || random() WHERE Id < 3");
+            Assert.False(result.IsError, result.Output);
+            foreach (var note in Values(path, "SELECT Note FROM Orders WHERE Id < 3")) Assert.Contains($"| {note}\n", result.Output + "\n"); // what is in the file, not what the trial had
+            Assert.False((await Run("INSERT INTO Log(Text) VALUES ('a'), ('b')")).IsError);
+
+            // One of a hundred rows by chance: twice the same is possible, but not every time.
+            await Run("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 100) INSERT INTO Log(Text) SELECT 'row ' || i FROM n");
+            var before = Values(path, "SELECT * FROM Log");
+            string error = "";
+            for (int i = 0; i < 5 && error.Length == 0; i++)
+            {
+                result = await Run("DELETE FROM Log WHERE Id = (SELECT Id FROM Log ORDER BY random() LIMIT 1)");
+                if (result.IsError) error = result.Output;
+                else before = Values(path, "SELECT * FROM Log");
+            }
+
+            Assert.Contains("picks other rows each time it runs", error);
+            Assert.Contains("Name the rows by their key", error);
+            Assert.Equal(before, Values(path, "SELECT * FROM Log"));
+        }
+
+        [Fact]
+        public async Task Rows_without_a_key_and_rows_that_the_question_had_no_room_for_count_too()
+        {
+            using var repo = new TempRepo();
+            var path = Create(repo, sql: "CREATE TABLE Plain (A, B); WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 900) INSERT INTO Plain SELECT 'same', x'00' FROM n;");
+            foreach (var meanwhile in new[] { "UPDATE Plain SET B = x'01' WHERE rowid = 890", "UPDATE Plain SET B = '00' WHERE rowid = 890" })
+            {
+                var context = Asking(repo, new Meanwhile(() =>
+                {
+                    using var other = SqliteDatabase.OpenForWriting(path);
+                    other.Run(meanwhile);
+                }));
+                var result = await new SqliteExecuteTool().Run(context, new { path = "shop.db", sql = "UPDATE Plain SET A = 'other'" });
+                Assert.Contains("changed by another program in the meantime", result.Output);
+                Assert.Equal("900", Values(path, "SELECT count(*) FROM Plain WHERE A = 'same'").Single());
+            }
+        }
+
+        [Theory]
+        [InlineData("empty")]
+        [InlineData("torn")]
+        [InlineData("other")]
+        public async Task Without_a_good_copy_nothing_is_changed(string how)
+        {
+            using var repo = new TempRepo();
+            var path = Create(repo);
+            var context = repo.Context();
+            SqliteExecuteTool.AfterCopy = copy =>
+            {
+                if (how == "empty") File.WriteAllBytes(copy, Array.Empty<byte>());
+                else if (how == "torn") File.WriteAllBytes(copy, File.ReadAllBytes(copy).Take(5000).ToArray());
+                else
+                {
+                    using var database = SqliteDatabase.OpenForWriting(copy);
+                    database.Run("DELETE FROM Customer WHERE Id = 2");
+                }
+            };
+            try
+            {
+                var result = await new SqliteExecuteTool().Run(context, new { path = "shop.db", sql = "DELETE FROM Orders WHERE Id = 1" });
+                Assert.True(result.IsError, result.Output);
+                Assert.Contains("the copy for /undo cannot be read or does not have the same rows", result.Output);
+                Assert.Contains("shop.db was not changed.", result.Output);
+            }
+            finally
+            {
+                SqliteExecuteTool.AfterCopy = null;
+            }
+
+            Assert.Equal(3, Values(path, "SELECT Id FROM Orders").Count);
+            Assert.Empty(context.Backups.Changes);
+        }
+
+        [Fact]
+        public async Task A_damaged_copy_is_not_put_back()
+        {
+            using var repo = new TempRepo();
+            var path = Create(repo);
+            var (agent, context) = Agent(repo, new ScriptedLlm().ThenCall("sqlite_execute", new { path = "shop.db", sql = "DELETE FROM Orders WHERE Id = 1" }).ThenAnswer("done"));
+            await agent.RunAsync("change shop.db", NullAgentObserver.Instance, CancellationToken.None);
+            var copy = context.Backups.Changes.Single().Backup!;
+            var good = File.ReadAllBytes(copy);
+            var bad = good.ToArray();
+            for (int i = 4096; i < bad.Length; i++) bad[i] = 0x5A;
+            File.WriteAllBytes(copy, bad);
+
+            var outcome = agent.Undo.Undo(agent.Undo.PlanUndo()!);
+            Assert.Contains("the copy of it is damaged", Assert.Single(outcome.Failed));
+            Assert.Equal(new[] { "2", "3" }, Values(path, "SELECT Id FROM Orders ORDER BY Id"));
+
+            File.WriteAllBytes(copy, good);
+            Assert.Empty(agent.Undo.Undo(agent.Undo.PlanUndo()!).Failed);
+            Assert.Equal(new[] { "1", "2", "3" }, Values(path, "SELECT Id FROM Orders ORDER BY Id"));
+        }
+
         sealed class Meanwhile : IApprovalPrompt
         {
             readonly Action _action;
