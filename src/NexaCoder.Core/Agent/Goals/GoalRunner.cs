@@ -53,7 +53,6 @@ namespace NexaCoder.Core.Agent.Goals
         public Task<GoalState> StartAsync(GoalSpec spec, IAgentObserver observer, CancellationToken cancellationToken)
         {
             CheckMode();
-            CheckFileOnly(spec);
             var state = new GoalState(spec, _agent.Session.Turns + 1);
             if (_options.CumulativeLimits || spec.Persistent)
             {
@@ -137,7 +136,6 @@ namespace NexaCoder.Core.Agent.Goals
         {
             CheckMode();
             var state = _agent.Session.Goal ?? throw new InvalidOperationException("This session has no goal. Start one with /goal <what> --check <check>.");
-            CheckFileOnly(state.Spec);
             if (state.PersistentBudget is not null)
                 return RunPersistentAsync(state, ct => ResumeCoreAsync(state, observer, ct), observer, cancellationToken, resume: true);
             if (_options.CumulativeLimits)
@@ -236,14 +234,13 @@ namespace NexaCoder.Core.Agent.Goals
             Changed?.Invoke(refused);
             return refused;
         }
-        /// <summary>Whether the bug is to be shown by a test first. The fixed steps of agent.pipeline change the code first.</summary>
-        bool IsBug(GoalSpec spec) => _options.ReproduceFirst && _agent.Pipeline is null && Recipes.KindOf(spec.Goal) == Recipes.Bug;
 
-        void CheckFileOnly(GoalSpec spec)
-        {
-            if (FileMutationScope.From(spec.Goal, _agent.Context) is not null)
-                throw new InvalidOperationException("An explicit file-only request must use a normal build turn. Goal reproduction and copy/apply are not authorized to change other files.");
-        }
+        /// <summary>
+        /// Whether the bug is to be shown by a test first. The fixed steps of agent.pipeline change the code first; a goal that
+        /// names the only files to change leaves no room for a new test.
+        /// </summary>
+        bool IsBug(GoalSpec spec) => _options.ReproduceFirst && _agent.Pipeline is null && Recipes.KindOf(spec.Goal) == Recipes.Bug &&
+            FileMutationScope.From(spec.Goal, _agent.Context) is null;
 
         void CheckMode()
         {

@@ -159,61 +159,78 @@ namespace NexaCoder.Tools.CSharp
 
         internal static IReadOnlyList<string> MethodNames(string path, string text) => Types(text).SelectMany(t => Tests(t.Node).Select(m => t.Name + "." + m.Identifier.Text)).Distinct(StringComparer.Ordinal).ToList();
 
-        // An exact declared method must have a sequence point in the expected source document
-        // in the actual assembly's own portable PDB, with the same source bytes. No guessed/test-name-only proof.
-        internal static bool ProvesTestSource(string assembly, string source, string method)
+        /// <summary>
+        /// Whether a method of an assembly was compiled from this very file: its portable PDB names the file, with the same bytes.
+        /// False when the assembly has the method from another file, or does not have it. Null when that cannot be told: without a
+        /// PDB, with a Windows PDB (classic projects), or when the method has several versions.
+        /// </summary>
+        internal static bool? ProvesTestSource(string assembly, string source, string method)
         {
             try
             {
-                var pdb = Path.ChangeExtension(assembly, ".pdb");
-                if (!PathUtil.IsSafePath(assembly) || !PathUtil.IsSafePath(pdb) || !PathUtil.IsSafePath(source)) return false;
                 using var peStream = File.OpenRead(assembly);
                 using var pe = new PEReader(peStream);
-                using var pdbStream = File.OpenRead(pdb);
-                using var symbols = MetadataReaderProvider.FromPortablePdbStream(pdbStream);
                 var metadata = pe.GetMetadataReader();
-                var debug = symbols.GetMetadataReader();
-                var header = debug.DebugMetadataHeader;
-                if (header is null) return false;
-                var id = new BlobContentId(header.Id);
-                if (!pe.ReadDebugDirectory().Any(entry => entry.Type == DebugDirectoryEntryType.CodeView &&
-                    entry.Stamp == id.Stamp && pe.ReadCodeViewDebugDirectoryData(entry).Guid == id.Guid &&
-                    pe.ReadCodeViewDebugDirectoryData(entry).Age == 1)) return false;
                 var methods = metadata.TypeDefinitions.SelectMany(t =>
                 {
                     var type = metadata.GetTypeDefinition(t);
-                    string name = metadata.GetString(type.Name);
-                    string ns = metadata.GetString(type.Namespace);
-                    string full = string.IsNullOrEmpty(ns) ? name : ns + "." + name;
+                    string full = FullName(metadata, type);
                     return type.GetMethods().Where(m => full + "." + metadata.GetString(metadata.GetMethodDefinition(m).Name) == method);
                 }).ToList();
-                if (methods.Count != 1) return false;
+                if (methods.Count == 0) return false;
+
+                var pdb = Path.ChangeExtension(assembly, ".pdb");
+                if (methods.Count != 1 || !File.Exists(pdb)) return null;
+                using var pdbStream = File.OpenRead(pdb);
+                using var symbols = MetadataReaderProvider.FromPortablePdbStream(pdbStream);
+                var debug = symbols.GetMetadataReader();
+                if (debug.DebugMetadataHeader is not { } header) return null;
+                var id = new BlobContentId(header.Id);
+                if (!pe.ReadDebugDirectory().Any(entry => entry.Type == DebugDirectoryEntryType.CodeView && entry.Stamp == id.Stamp &&
+                    pe.ReadCodeViewDebugDirectoryData(entry).Guid == id.Guid)) return null; // of another build
+
                 var selected = methods[0];
-                bool SourceMatches(MethodDebugInformation info)
+                // An async method has its lines in the state machine made from it.
+                var infos = new[] { debug.GetMethodDebugInformation(MetadataTokens.MethodDebugInformationHandle(MetadataTokens.GetRowNumber(selected))) }
+                    .Concat(debug.MethodDebugInformation.Select(h => debug.GetMethodDebugInformation(h)).Where(i => i.GetStateMachineKickoffMethod() == selected));
+                bool seen = false;
+                foreach (var info in infos)
                 {
                     foreach (var point in info.GetSequencePoints())
                     {
-                        if (point.IsHidden) continue;
                         var handle = point.Document.IsNil ? info.Document : point.Document;
-                        if (handle.IsNil) continue;
+                        if (point.IsHidden || handle.IsNil) continue;
+                        seen = true;
                         var document = debug.GetDocument(handle);
-                        string file = debug.GetString(document.Name);
-                        if (!Path.IsPathRooted(file) || !PathUtil.Comparer.Equals(PathUtil.Normalize(file), PathUtil.Normalize(source))) continue;
+                        // A path of this PC names the file. It may be mapped, though (deterministic builds): then the bytes decide.
+                        var path = debug.GetString(document.Name);
+                        if (Path.IsPathRooted(path) && File.Exists(path) && !PathUtil.Comparer.Equals(PathUtil.Normalize(path), PathUtil.Normalize(source))) continue;
                         var algorithm = debug.GetGuid(document.HashAlgorithm);
-                        using HashAlgorithm? sha = algorithm == new Guid("8829d00f-11b8-4213-878b-770e8597ac16") ? SHA256.Create() :
-                            algorithm == new Guid("ff1816ec-aa5e-4d10-87f7-6f4963833460") ? SHA1.Create() : null;
-                        if (sha is null || document.Hash.IsNil) continue;
-                        using var fileStream = File.OpenRead(source);
-                        if (sha.ComputeHash(fileStream).SequenceEqual(debug.GetBlobBytes(document.Hash))) return true;
+                        using HashAlgorithm? sha = algorithm == Sha256Id ? SHA256.Create() : algorithm == Sha1Id ? SHA1.Create() : null;
+                        if (sha is null || document.Hash.IsNil) return null;
+                        using var file = File.OpenRead(source);
+                        if (sha.ComputeHash(file).SequenceEqual(debug.GetBlobBytes(document.Hash))) return true;
                     }
-                    return false;
                 }
-                if (SourceMatches(debug.GetMethodDebugInformation(MetadataTokens.MethodDebugInformationHandle(MetadataTokens.GetRowNumber(selected))))) return true;
-                return debug.MethodDebugInformation.Select(h => debug.GetMethodDebugInformation(h))
-                    .Any(info => info.GetStateMachineKickoffMethod() == selected && SourceMatches(info));
+
+                return seen ? false : null;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or BadImageFormatException or InvalidOperationException or NotSupportedException)
-            { return false; }
+            {
+                return null;
+            }
+        }
+
+        static readonly Guid Sha256Id = new("8829d00f-11b8-4213-878b-770e8597ac16");
+        static readonly Guid Sha1Id = new("ff1816ec-aa5e-4d10-87f7-6f4963833460");
+
+        /// <summary>"Ns.Outer.Inner", as the names of the tests are given.</summary>
+        static string FullName(MetadataReader metadata, TypeDefinition type)
+        {
+            string name = metadata.GetString(type.Name);
+            if (type.GetDeclaringType() is { IsNil: false } outer) return FullName(metadata, metadata.GetTypeDefinition(outer)) + "." + name;
+            string ns = metadata.GetString(type.Namespace);
+            return ns.Length == 0 ? name : ns + "." + name;
         }
 
         static ClassDeclarationSyntax? Find(string text, string name) => Types(text).FirstOrDefault(t => t.Name == name).Node;

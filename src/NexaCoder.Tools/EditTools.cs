@@ -305,13 +305,14 @@ namespace NexaCoder.Tools
     public static class StandardTools
     {
         /// <summary>The default tool set. Order is fixed so the tool list (and the prompt cache) never changes.</summary>
-        public static ToolRegistry Create(SymbolIndex? index = null)
+        /// <param name="workspace">The compiler's view of the projects, to share it with what looks at a request before the model does.</param>
+        public static ToolRegistry Create(SymbolIndex? index = null, SemanticWorkspace? workspace = null)
         {
-            var workspace = new SemanticWorkspace();
+            workspace ??= new SemanticWorkspace();
             var check = new SemanticEditCheck(workspace);
             index ??= new SymbolIndex();
             return new ToolRegistry()
-                .Add(new ReadTool(index, check))
+                .Add(new ReadTool(index))
                 .Add(new GlobTool())
                 .Add(new GrepTool())
                 .Add(new OutlineTool())

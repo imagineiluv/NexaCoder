@@ -22,7 +22,7 @@ using NexaCoder.Tools.Word;
 
 namespace NexaCoder.Tools
 {
-    public sealed class ReadTool : ITool, ITypedOverflowProvider
+    public sealed class ReadTool : ITool
     {
         /// <summary>A file up to this long is shown whole when its text is not in the conversation: in parts it takes several calls to see it.</summary>
         const int ShortFileLines = 200;
@@ -31,17 +31,9 @@ namespace NexaCoder.Tools
         static readonly TimeSpan ConnectedTimeLimit = TimeSpan.FromSeconds(5);
 
         readonly SymbolIndex? _index;
-        readonly SemanticEditCheck? _semantic;
 
         /// <param name="index">For the connected code under a C# file (agent.connectedCode); null: none.</param>
-        public ReadTool(SymbolIndex? index = null, SemanticEditCheck? semantic = null) { _index = index; _semantic = semantic; }
-
-        public Task<TypedOverflowCandidate?> FindAsync(ToolContext context, string path, CancellationToken cancellationToken)
-        {
-            if (_semantic is null || !PathUtil.IsUnder(context.Root, path) || !context.Permissions.CanProceedWithoutPrompt("read", context.Display(path)))
-                return Task.FromResult<TypedOverflowCandidate?>(null);
-            return _semantic.TypedOverflowCandidateAsync(context.Root, context.Walker, path, cancellationToken);
-        }
+        public ReadTool(SymbolIndex? index = null) => _index = index;
 
         public string Name => "read";
 
@@ -57,8 +49,8 @@ namespace NexaCoder.Tools
             ("limit", Schema.Integer("Maximum number of lines to read."), false),
             ("symbol", Schema.String("C# type or member to read instead of a line range."), false),
             ("sheet", Schema.String("Excel: sheet or range, e.g. \"Sheet1\" or \"Sheet1!C5:H40\" (default: the first sheet). SQLite: table (default: list the tables)."), false),
-            ("view", Schema.String("Excel only: diagram for drawing relationships without the table."), false),
-            ("include_images", Schema.Boolean("Excel only: request vision analysis of selected sheet embedded images, subject to approval."), false));
+            ("view", Schema.String("Excel: \"diagram\" shows only the drawings of the sheet."), false),
+            ("include_images", Schema.Boolean("Excel: also describe the pictures in the sheet."), false));
 
         public string Summarize(ToolArgs args)
         {
@@ -87,7 +79,7 @@ namespace NexaCoder.Tools
             if (Workbook.IsWorkbook(full))
             {
                 var where = args.GetString("sheet") is { Length: > 0 } sheet ? sheet : args.GetString("symbol");
-                return WorkbookText.Read(full, display, where, args.GetInt("offset"), args.GetInt("limit"), context.Limits, cancellationToken, args.GetString("view"), args.GetBool("include_images"));
+                return WorkbookText.Read(full, display, where, args.GetInt("offset"), args.GetInt("limit"), context.Limits, cancellationToken, args.GetString("view"), args.GetBool("include_images"), MaxChars(context));
             }
 
             if (WordText.IsDocument(full))
@@ -180,14 +172,7 @@ namespace NexaCoder.Tools
             }
 
             var connected = SyntaxChecker.IsCSharp(full) ? await ConnectedAsync(context, full, text, start, end, cancellationToken) : null;
-            string? overflow = null;
-            if (_semantic is not null && first && SyntaxChecker.IsCSharp(full) && context.IsInsideRoot(full) &&
-                NexaCoder.Core.Agent.ModelProfile.For(context.Config) == NexaCoder.Core.Agent.ModelProfile.Small &&
-                Regex.IsMatch(context.CurrentRequest, @"overflow|오버플로", RegexOptions.IgnoreCase) &&
-                Regex.IsMatch(context.CurrentRequest, @"fix|repair|correct|고쳐|수정|해결", RegexOptions.IgnoreCase) &&
-                !string.Equals(context.Config.Agent.SemanticCheck, "off", StringComparison.OrdinalIgnoreCase))
-                overflow = await _semantic.OverflowHintAsync(context.Root, context.Walker, full, start, end, cancellationToken);
-            return ToolResult.Ok(sb.ToString().TrimEnd() + (connected is null ? "" : "\n\n" + connected) + (overflow is null ? "" : "\n\n" + overflow));
+            return ToolResult.Ok(sb.ToString().TrimEnd() + (connected is null ? "" : "\n\n" + connected));
         }
 
         /// <summary>One read takes no more than about a third of a small context window: with more, it pushes out what it is needed with.</summary>
@@ -745,6 +730,17 @@ namespace NexaCoder.Tools
 
         /// <summary>How many C# files a search looks at.</summary>
         public const int MaxSources = 50_000;
+
+        /// <summary>
+        /// Whether what a search over the whole folder finds in this file may be shown: not when a rule is stricter about the file
+        /// than about the folder, which the search itself was allowed for.
+        /// </summary>
+        public static bool MayShow(ToolContext context, string file) => context.Permissions.Evaluate("read", context.Display(file)) switch
+        {
+            PermissionEffect.Allow => true,
+            PermissionEffect.Ask => context.Permissions.Evaluate("read", ".") == PermissionEffect.Ask,
+            _ => false,
+        };
 
         /// <summary>
         /// The folders outside the opened one that the request names: those a search looks in too, and those it must ask about.

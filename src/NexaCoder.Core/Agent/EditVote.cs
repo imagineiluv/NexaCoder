@@ -137,7 +137,7 @@ namespace NexaCoder.Core.Agent
                 first.ToolCalls.Count == 1 && !firstJudgment.LocationOnly && firstJudgment.Where is { } grounded && ExplicitUniqueFile(grounded.Path))
             {
                 Open = false;
-                _context.Stats.Count("edit.voteExplicitFile");
+                _context.Stats.Count(AgentStats.EditVoteExplicitFile);
                 observer.OnNotice("The request names this unique file and the edit preview is valid; checking the actual change instead of voting on its location.");
                 return first;
             }

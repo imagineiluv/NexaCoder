@@ -403,16 +403,6 @@ namespace NexaCoder.Core.Build
                 return new CheckReport(CheckOutcome.Failed, sb.ToString().TrimEnd());
             }
 
-            // Only hash outputs belonging to the known target, never arbitrary TRX-supplied paths.
-            if (job.Target is not null)
-                foreach (var path in job.Target.TestProjects.SelectMany(p => p.OutputAssemblies(Configuration)).Distinct(PathUtil.Comparer))
-                    if (PathUtil.IsUnder(_root, path) && BackupStore.Hash(path) is { } hash && hash != BackupStore.Unreadable)
-                        {
-                        summary.AssemblyHashes[PathUtil.Normalize(path)] = hash;
-                        var pdb = Path.ChangeExtension(path, ".pdb");
-                        if (PathUtil.IsUnder(_root, pdb) && BackupStore.Hash(pdb) is { } pdbHash && pdbHash != BackupStore.Unreadable)
-                            summary.DebugSymbolHashes[PathUtil.Normalize(pdb)] = pdbHash;
-                    }
             var text = new StringBuilder();
             if (summary.Total == 0)
             {

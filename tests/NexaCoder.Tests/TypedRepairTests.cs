@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -24,42 +24,6 @@ namespace NexaCoder.Tests
                 new[] { tree }, new[] { MetadataReference.CreateFromFile(typeof(object).Assembly.Location) },
                 new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
             return (compilation, compilation.GetSemanticModel(tree));
-        }
-        [Fact]
-        public void Delayed_conversion_recipe_preserves_outer_expression_and_both_extremes()
-        {
-            const string before = "public class Arithmetic { public static double Mean(int a,int b) => (a + b) / 2.0; }";
-            using (var original = new MemoryStream())
-            {
-                Assert.True(Compile(before).Compilation.Emit(original).Success);
-                var wrong = Assembly.Load(original.ToArray()).GetType("Arithmetic")!.GetMethod("Mean")!;
-                Assert.NotEqual((double)int.MaxValue, (double)wrong.Invoke(null, new object[] { int.MaxValue, int.MaxValue })!);
-                Assert.NotEqual((double)int.MinValue, (double)wrong.Invoke(null, new object[] { int.MinValue, int.MinValue })!);
-            }
-            var hint = SemanticEditCheck.OverflowHint(Compile(before).Model, 1, 1, CancellationToken.None);
-            Assert.NotNull(hint);
-            Assert.Contains("old_string = a + b, new_string = (double)(a)+ b", hint);
-            var fixedText = before.Replace("a + b", "(double)(a)+ b");
-            using var stream = new MemoryStream();
-            var result = Compile(fixedText).Compilation.Emit(stream);
-            Assert.True(result.Success, string.Join("\n", result.Diagnostics));
-            var mean = Assembly.Load(stream.ToArray()).GetType("Arithmetic")!.GetMethod("Mean")!;
-            double Run(int a, int b) => (double)mean.Invoke(null, new object[]{a,b})!;
-            Assert.Equal((double)int.MaxValue, Run(int.MaxValue, int.MaxValue));
-            Assert.Equal((double)int.MinValue, Run(int.MinValue, int.MinValue));
-            Assert.Equal(1.5, Run(1,2));
-        }
-        [Theory]
-        [InlineData("public int Sum(int a,int b) => unchecked(a+b);")]
-        [InlineData("public double Sum(int a,int b) => unchecked(a+b);")]
-        [InlineData("public double Sum(long a,long b) => a+b;")]
-        [InlineData("public double Sum(int a,int b) => a/b;")]
-        [InlineData("public double Sum(int a,int b) => Identity(a+b); public double Identity(double n) => n;")]
-        [InlineData("public double Sum(int a,int b) => (double)a + b;")]
-        [InlineData("public double Sum(int a,int b) => ((double)(a+b))+((double)(a-b));")]
-        public void Ambiguous_or_intentional_arithmetic_is_not_proposed(string method)
-        {
-            Assert.Null(SemanticEditCheck.OverflowHint(Compile("public class Arithmetic { "+method+" }").Model,1,1,CancellationToken.None));
         }
         [Theory]
         [InlineData(false)]
@@ -98,27 +62,6 @@ namespace NexaCoder.Tests
             Assert.False(accepted.IsError, accepted.Output);
             Assert.Equal(good, repo.Read(file));
         }
-        [Fact]
-        public async Task Explicit_overflow_read_supplies_typed_recipe_without_mutation()
-        {
-            using var repo = new TempRepo();
-            repo.Write("Domain.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>");
-            const string source = "public class Arithmetic { public double Mean(int a,int b) { double total = a+b; return total / 2.0; } }";
-            repo.Write("Arithmetic.cs", source);
-            var config = new NexaConfig(); config.Agent.Profile = "small";
-            var context = repo.Context(config: config);
-            context.CurrentRequest = "Fix the overflow bug in Arithmetic.cs.";
-            var result = await new ReadTool(semantic: new SemanticEditCheck(new SemanticWorkspace())).Run(context, new { path = "Arithmetic.cs" });
-            Assert.Contains("Typed overflow candidate", result.Output);
-            Assert.Contains("a+b", result.Output);
-            Assert.Equal(source, repo.Read("Arithmetic.cs"));
-            Assert.Equal(0, context.Backups.Count);
-            var ordinary = repo.Context(config: config);
-            ordinary.CurrentRequest = "Explain the code in Arithmetic.cs.";
-            var plain = await new ReadTool(semantic: new SemanticEditCheck(new SemanticWorkspace())).Run(ordinary, new { path = "Arithmetic.cs" });
-            Assert.DoesNotContain("Typed overflow candidate", plain.Output);
-        }
-
         [Fact]
         public async Task Repeated_distinct_noop_edits_stop_without_claiming_a_repair()
         {

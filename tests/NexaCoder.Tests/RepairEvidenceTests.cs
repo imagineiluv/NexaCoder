@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.IO;
@@ -39,8 +39,6 @@ namespace NexaCoder.Tests
             readonly bool noIndependent;
             readonly bool ambiguousFailure;
             public bool SimulateRootlessReceipt { get; set; }
-            public bool IncompleteReceipt { get; set; }
-            public bool IncompleteBaseline { get; set; }
             public string? TestSourceOverride { get; set; }
             public Action<int>? BeforeCheck { get; set; }
             public List<bool> Automatic { get; } = new();
@@ -89,13 +87,8 @@ namespace NexaCoder.Tests
                 if (!passed && ambiguousFailure)
                     tests.Cases.Add(new TestCaseResult("StatsTests.Untraceable", "Failed", "failure", null, null)
                         { FullName = "StatsTests.Untraceable", Source = repo.Path_(Artifact) });
-                tests.AssemblyHashes[repo.Path_(Artifact)] = NexaCoder.Core.Files.BackupStore.Hash(repo.Path_(Artifact))!;
-                var symbols = Path.ChangeExtension(repo.Path_(Artifact), ".pdb");
-                tests.DebugSymbolHashes[symbols] = NexaCoder.Core.Files.BackupStore.Hash(symbols)!;
                 tests.Total = tests.Cases.Count; tests.Passed = tests.Cases.Count(c => c.IsPassed); tests.Failed = tests.Total - tests.Passed;
                 tests.Failures.AddRange(tests.Cases.Where(c => !c.IsPassed));
-                if (passed && IncompleteReceipt) { tests.Total++; tests.Passed++; }
-                if (!passed && IncompleteBaseline) tests.ParsedIncompleteRun = true;
                 var report = new CheckReport(passed ? CheckOutcome.Passed : CheckOutcome.Failed, passed ? "Tests passed." : "Tests failed: StatsTests.ExtremePair and StatsTests.OrdinaryPair")
                     { Tests = tests, InputFingerprint = SimulateRootlessReceipt ? null : VerificationInputs.Capture(repo.Root) };
                 context.Verification.Record(new CheckJob { IsTest = true, IsDefaultTarget = true, Filter = args.GetString("filter"), Tool = "dotnet", Display = "synthetic tests", WorkingDirectory = SimulateRootlessReceipt ? "" : repo.Root, Target = BuildTarget.Load(repo.Path_(Project)) }, report, context.Backups.Version);
@@ -117,35 +110,6 @@ namespace NexaCoder.Tests
         }
         static CodingAgent Agent(TempRepo repo, ScriptedLlm llm, Checks checks, NexaConfig config) =>
             new CodingAgent(llm, new ToolRegistry().Add(new ReadTool()).Add(new EditTool()).Add(checks), repo.Context(config: config), new SystemPromptBuilder(repo.Root, config, ""));
-
-        [Theory]
-        [InlineData("missing-exact")]
-        [InlineData("ambiguous-baseline")]
-        [InlineData("incomplete-baseline")]
-        [InlineData("wrong-symbol")]
-        [InlineData("deny-test")]
-        [InlineData("non-overflow")]
-        public async Task Automatic_candidate_abstains_or_restores_original_on_missing_evidence(string scenario)
-        {
-            using var repo = new TempRepo(); Seed(repo);
-            repo.Write("src/Stats.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>");
-            var original = repo.Read(Source);
-            var config = Config(); config.Build.MaxFixAttempts = 0;
-            var checks = new Checks(repo, missingExact: scenario == "missing-exact", ambiguousFailure: scenario == "ambiguous-baseline") { IncompleteBaseline = scenario == "incomplete-baseline" };
-            var llm = new ScriptedLlm();
-            for (int i = 0; i < 12; i++) llm.ThenAnswer("No verified repair.");
-            var rules = scenario == "deny-test" ? new[] { new NexaCoder.Core.Permissions.PermissionRule { Action = "test", Path = "**", Effect = NexaCoder.Core.Permissions.PermissionEffect.Deny } } : null;
-            var context = repo.Context(config: config, rules: rules);
-            var check = new SemanticEditCheck(new SemanticWorkspace());
-            var agent = new CodingAgent(llm, new ToolRegistry().Add(new ReadTool(semantic: check)).Add(new EditTool(check)).Add(checks),
-                context, new SystemPromptBuilder(repo.Root, config, "")) { TestSourceProof = TestWriter.ProvesTestSource };
-            await agent.RunAsync(scenario == "non-overflow" ? "Explain the arithmetic. Modify only src/Stats.cs." : scenario == "wrong-symbol" ? "Fix overflow in Stats.Different. Modify only src/Stats.cs. Run tests." : "Fix the overflow bug. Modify only src/Stats.cs. Run tests.", NullAgentObserver.Instance, CancellationToken.None);
-            Assert.Equal(original, repo.Read(Source));
-            Assert.Equal(0, context.Stats["repair.typedVerified"]);
-            if (scenario == "deny-test" || scenario == "non-overflow" || scenario == "wrong-symbol") Assert.Empty(checks.Automatic);
-            if (scenario == "missing-exact") Assert.True(checks.Automatic.Count >= 2);
-            if (scenario == "incomplete-baseline") Assert.Single(checks.Automatic);
-        }
 
         [Theory]
         [InlineData(false, true)]
@@ -217,17 +181,16 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
-        public void Tests_only_scope_refuses_the_new_deterministic_multi_file_move()
+        public void Tests_only_refuses_what_could_change_other_code_and_lets_the_rest_run()
         {
             using var repo = new TempRepo(); Seed(repo);
             var context = repo.Context(config: Config());
-            var tool = new MoveSymbolTool();
-            Assert.False(tool.IsReadOnly);
-            var evidence = RepairEvidence.For("Add unit tests. Do not change production code.", context, building: true);
-            Assert.NotNull(evidence);
-            Assert.Contains("multi-file mutation", evidence!.Refusal(tool.Name, Source, "move"));
-            Assert.Contains(Old, repo.Read(Source));
-            Assert.Equal(0, context.Backups.Count);
+            var evidence = RepairEvidence.For("Add unit tests. Do not change production code.", context, building: true)!;
+            Assert.Contains("move_symbol", evidence.Refusal(new MoveSymbolTool(), Source, "move"));
+            Assert.Contains("change tests only", evidence.Refusal(new EditTool(), Source, "edit"));
+            Assert.Null(evidence.Refusal(new EditTool(), Test, "edit"));
+            Assert.Null(evidence.Refusal(new EditTool(), Project, "edit")); // a classic project lists its files
+            foreach (var tool in new ITool[] { new ReadTool(), new GrepTool(), new BuildTool(), new TestTool() }) Assert.Null(evidence.Refusal(tool, null, tool.Name));
         }
 
         [Fact]
@@ -250,7 +213,7 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
-        public async Task A_missing_original_failure_identity_cannot_be_lost_from_the_repair_gate()
+        public async Task Each_test_that_failed_counts_not_only_the_first()
         {
             using var repo = new TempRepo(); Seed(repo);
             var llm = new ScriptedLlm().ThenCall("test", new { }).ThenCall("read", new { path = Source })
@@ -259,22 +222,6 @@ namespace NexaCoder.Tests
             var config = Config(); config.Build.MaxFixAttempts = 1;
             var agent = Agent(repo, llm, new Checks(repo, ambiguousFailure: true), config);
             var result = await agent.RunAsync("Fix the Stats.Median overflow bug.", NullAgentObserver.Instance, CancellationToken.None);
-            Assert.NotEqual(AgentStopReason.Completed, result.Reason);
-        }
-
-        [Fact]
-        public async Task Excluded_test_file_cannot_be_proven_by_the_same_name_in_a_report()
-        {
-            using var repo = new TempRepo(); Seed(repo);
-            repo.Write(Source, "class Stats { double Median(int a, int b) { " + Correct + " } }");
-            repo.Write(Test, "class StatsTests { [Fact] void ExtremePair() {} }");
-            repo.Write(Project, "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net8.0</TargetFramework><IsTestProject>true</IsTestProject></PropertyGroup><ItemGroup><Compile Remove=\"StatsTests.cs\"/></ItemGroup></Project>");
-            var config = Config(); config.Build.MaxFixAttempts = 1;
-            var llm = new ScriptedLlm().ThenCall("read", new { path = Test })
-                .ThenCall("edit", new { path = Test, old_string = "[Fact] void ExtremePair() {}", new_string = "[Fact] void ExtremePair() {} [Fact] void OrdinaryPair() {}" })
-                .ThenAnswer("Done.").ThenAnswer("Done.").ThenAnswer("Unverified.");
-            var agent = Agent(repo, llm, new Checks(repo), config); agent.TestNamesForFile = TestWriter.MethodNames; agent.TestSourceProof = TestWriter.ProvesTestSource;
-            var result = await agent.RunAsync("Add unit tests. Do not change production code.", NullAgentObserver.Instance, CancellationToken.None);
             Assert.NotEqual(AgentStopReason.Completed, result.Reason);
         }
 
@@ -325,19 +272,6 @@ namespace NexaCoder.Tests
             Assert.Contains(Wrong, outside.Read("outside.cs"));
         }
 
-        [Fact]
-        public async Task Missing_case_rows_are_not_full_regression_evidence()
-        {
-            using var repo = new TempRepo(); Seed(repo);
-            var checks = new Checks(repo) { IncompleteReceipt = true };
-            var llm = new ScriptedLlm().ThenCall("test", new { }).ThenCall("read", new { path = Source })
-                .ThenCall("edit", new { path = Source, old_string = Old, new_string = Correct })
-                .ThenAnswer("Done.").ThenAnswer("Unverified.").ThenAnswer("Stopped.");
-            var c = Config(); c.Build.MaxFixAttempts = 1;
-            Assert.NotEqual(AgentStopReason.Completed, (await Agent(repo, llm, checks, c)
-                .RunAsync("Fix the Stats.Median overflow bug.", NullAgentObserver.Instance, CancellationToken.None)).Reason);
-        }
-
         [Theory]
         [InlineData(false)]
         [InlineData(true)]
@@ -354,6 +288,7 @@ namespace NexaCoder.Tests
             var evidence = RepairEvidence.For("Fix the overflow bug in Stats.cs. Run tests.", context, true)!;
             evidence.ObserveCheck();
             Assert.Equal(scoped, evidence.ShouldFinishCheck);
+            Assert.Equal(scoped, !evidence.VerifiedCurrent());
             if (scoped)
             {
                 await checks.Run(context, new { });
@@ -379,8 +314,8 @@ namespace NexaCoder.Tests
             Assert.Contains(Correct, repo.Read(Source));
             Assert.DoesNotContain(Wrong, repo.Read(Source));
             Assert.Equal(new[] { false, true, true, true }, checks.Automatic);
-            Assert.Contains("exact", string.Join("\n", llm.Requests[3].Messages.Select(m => m.Content)), StringComparison.OrdinalIgnoreCase);
-            Assert.Contains("verified candidate", string.Join("\n", llm.Requests[4].Messages.Select(m => m.Content)), StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("also the ones that failed before", string.Join("\n", llm.Requests[3].Messages.Select(m => m.Content)));
+            Assert.Contains("is back to the state in which all tests passed", string.Join("\n", llm.Requests[4].Messages.Select(m => m.Content)));
         }
 
         [Fact]
@@ -396,24 +331,156 @@ namespace NexaCoder.Tests
             var agent = Agent(repo, llm, checks, Config());
             await agent.RunAsync("Fix the Stats.Median overflow bug.", NullAgentObserver.Instance, CancellationToken.None);
             Assert.Equal(before, repo.Read(Test));
-            Assert.Contains("pre-existing failing test", string.Join("\n", llm.Requests[3].Messages.Select(m => m.Content)), StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("has to stay as it is", string.Join("\n", llm.Requests[3].Messages.Select(m => m.Content)));
         }
 
-        [Theory]
-        [InlineData(true, false)]
-        [InlineData(false, true)]
-        public async Task Generic_pass_or_no_independent_case_is_not_exact_repair_evidence(bool missing, bool noIndependent)
+        [Fact]
+        public async Task A_test_that_failed_and_is_gone_is_not_a_repair()
         {
             using var repo = new TempRepo(); Seed(repo);
             var llm = new ScriptedLlm().ThenCall("test", new { }).ThenCall("read", new { path = Source })
                 .ThenCall("edit", new { path = Source, old_string = Old, new_string = Correct })
                 .ThenAnswer("Tests verified.").ThenAnswer("Still verified.").ThenAnswer("Done.");
             var c = Config(); c.Build.MaxFixAttempts = 1;
-            var checks = new Checks(repo, missing, noIndependent);
-            var agent = Agent(repo, llm, checks, c);
+            var agent = Agent(repo, llm, new Checks(repo, missingExact: true), c);
             var result = await agent.RunAsync("Fix the Stats.Median overflow bug.", NullAgentObserver.Instance, CancellationToken.None);
-            Assert.NotEqual(AgentStopReason.Completed, result.Reason);
-            Assert.Contains("not verified", string.Join("\n", llm.Requests.SelectMany(r => r.Messages).Select(m => m.Content)), StringComparison.OrdinalIgnoreCase);
+            Assert.Equal(AgentStopReason.CheckFailed, result.Reason);
+            Assert.Contains("failed before and did not run now: StatsTests.ExtremePair", All(llm));
+        }
+
+        [Fact]
+        public async Task A_repository_with_one_test_can_be_repaired()
+        {
+            using var repo = new TempRepo(); Seed(repo);
+            var llm = new ScriptedLlm().ThenCall("test", new { }).ThenCall("read", new { path = Source })
+                .ThenCall("edit", new { path = Source, old_string = Old, new_string = Correct }).ThenAnswer("Done.");
+            var result = await Agent(repo, llm, new Checks(repo, noIndependent: true), Config()).RunAsync("Fix the Stats.Median overflow bug.", NullAgentObserver.Instance, CancellationToken.None);
+            Assert.Equal(AgentStopReason.Completed, result.Reason);
+        }
+
+        /// <summary>One run after the other, each with the cases given as "name:outcome"; a real run with a failing test says "Failed" as a whole too.</summary>
+        sealed class Runs : ITool
+        {
+            readonly TempRepo repo;
+            readonly Queue<string[]> runs;
+            public Runs(TempRepo repo, params string[][] runs) { this.repo = repo; this.runs = new Queue<string[]>(runs); }
+            public string Tool { get; set; } = "dotnet";
+            public int Count { get; private set; }
+            public string Name => "test";
+            public string Description => "scripted test runs";
+            public bool IsReadOnly => true;
+            public JsonObject Parameters => Schema.Object();
+            public string Summarize(ToolArgs args) => "test";
+            public Task<ToolResult> ExecuteAsync(ToolArgs args, ToolContext context, CancellationToken ct)
+            {
+                Count++;
+                var cases = runs.Count > 1 ? runs.Dequeue() : runs.Peek();
+                int Of(string outcome) => cases.Count(c => c.EndsWith(":" + outcome, StringComparison.Ordinal));
+                string Row(string c, int i) => c.Split(':') is var p && p[1] == "Failed"
+                    ? $"<UnitTestResult testId='{i}' testName='StatsTests.{p[0]}' outcome='Failed'><Output><ErrorInfo><Message>Expected 1</Message><StackTrace>at StatsTests.{p[0]}() in {repo.Path_(Test)}:line 1</StackTrace></ErrorInfo></Output></UnitTestResult>"
+                    : $"<UnitTestResult testId='{i}' testName='StatsTests.{p[0]}' outcome='{p[1]}'/>";
+                var tests = TrxReader.Parse("<TestRun><Results>" + string.Concat(cases.Select(Row)) + "</Results><TestDefinitions>" +
+                    string.Concat(cases.Select((c, i) => $"<UnitTest id='{i}' storage='stats.tests.dll'><TestMethod codeBase='Stats.Tests.dll' className='StatsTests' name='{c.Split(':')[0]}'/></UnitTest>")) +
+                    $"</TestDefinitions><ResultSummary outcome='{(Of("Failed") > 0 ? "Failed" : "Completed")}'><Counters total='{cases.Length}' executed='{cases.Length - Of("NotExecuted")}' passed='{Of("Passed")}' failed='{Of("Failed")}'/></ResultSummary></TestRun>");
+                // As BuildRunner: a skipped test leaves the outcome open.
+                var outcome = tests.Failed > 0 ? CheckOutcome.Failed : tests.Skipped > 0 ? CheckOutcome.Unavailable : CheckOutcome.Passed;
+                var report = new CheckReport(outcome, $"{tests.Failed} failed, {tests.Passed} passed") { Tests = tests, InputFingerprint = VerificationInputs.Capture(repo.Root) };
+                context.Verification.Record(new CheckJob { IsTest = true, IsDefaultTarget = true, Tool = Tool, Filter = args.GetString("filter"), Display = "tests", WorkingDirectory = repo.Root }, report, context.Backups.Version);
+                return Task.FromResult(new ToolResult(report.Text, outcome == CheckOutcome.Failed));
+            }
+        }
+
+        static CodingAgent Agent(TempRepo repo, ScriptedLlm llm, Runs runs, NexaConfig config) =>
+            new CodingAgent(llm, new ToolRegistry().Add(new ReadTool()).Add(new EditTool()).Add(new WriteTool()).Add(runs), repo.Context(config: config), new SystemPromptBuilder(repo.Root, config, ""))
+            { TestNamesForFile = TestWriter.MethodNames, TestSourceProof = TestWriter.ProvesTestSource };
+
+        static string All(ScriptedLlm llm) => string.Join("\n", llm.Requests.SelectMany(r => r.Messages).Select(m => m.Content));
+
+        static ScriptedLlm Repair() => new ScriptedLlm().ThenCall("test", new { }).ThenCall("read", new { path = Source })
+            .ThenCall("edit", new { path = Source, old_string = Old, new_string = Correct });
+
+        [Theory]
+        [InlineData("dotnet")]
+        [InlineData("custom")]
+        public async Task A_repair_is_seen_in_real_results_also_with_a_skipped_test(string tool)
+        {
+            using var repo = new TempRepo(); Seed(repo);
+            var llm = Repair().ThenAnswer("Fixed.");
+            var runs = new Runs(repo, new[] { "ExtremePair:Failed", "OrdinaryPair:Passed", "Later:NotExecuted" }, new[] { "ExtremePair:Passed", "OrdinaryPair:Passed", "Later:NotExecuted" }) { Tool = tool };
+            var agent = Agent(repo, llm, runs, Config());
+            var result = await agent.RunAsync("Fix the Stats.Median overflow bug.", NullAgentObserver.Instance, CancellationToken.None);
+            Assert.Equal(AgentStopReason.Completed, result.Reason);
+            Assert.Contains("also the ones that failed before", All(llm));
+            Assert.Equal(2, runs.Count);
+            Assert.Equal(1, agent.Context.Stats[AgentStats.RepairVerified]);
+        }
+
+        [Fact]
+        public async Task A_failure_that_was_there_before_is_said_once_and_ends_nothing()
+        {
+            using var repo = new TempRepo(); Seed(repo);
+            var config = Config(); config.Build.Verify = "build"; config.Build.MaxFixAttempts = 1;
+            var llm = Repair().ThenAnswer("Fixed; Printer needs a printer.").ThenAnswer("Fixed; Printer needs a printer.");
+            for (int i = 0; i < 4; i++) llm.ThenAnswer("Fixed; Printer needs a printer.");
+            var runs = new Runs(repo, new[] { "ExtremePair:Failed", "Printer:Failed", "OrdinaryPair:Passed" }, new[] { "ExtremePair:Passed", "Printer:Failed", "OrdinaryPair:Passed" });
+            var result = await Agent(repo, llm, runs, config).RunAsync("Fix the Stats.Median overflow bug.", NullAgentObserver.Instance, CancellationToken.None);
+            Assert.Equal(AgentStopReason.Completed, result.Reason);
+            Assert.Contains("StatsTests.Printer", All(llm));
+        }
+
+        [Fact]
+        public async Task A_test_that_passed_and_fails_now_has_to_be_repaired()
+        {
+            using var repo = new TempRepo(); Seed(repo);
+            var config = Config(); config.Build.Verify = "build"; config.Build.MaxFixAttempts = 1;
+            var llm = Repair();
+            for (int i = 0; i < 6; i++) llm.ThenAnswer("Fixed.");
+            var runs = new Runs(repo, new[] { "ExtremePair:Failed", "OrdinaryPair:Passed" }, new[] { "ExtremePair:Passed", "OrdinaryPair:Failed" });
+            var result = await Agent(repo, llm, runs, config).RunAsync("Fix the Stats.Median overflow bug.", NullAgentObserver.Instance, CancellationToken.None);
+            Assert.Equal(AgentStopReason.CheckFailed, result.Reason);
+            Assert.Contains("passed before and fail now: StatsTests.OrdinaryPair", All(llm));
+        }
+
+        [Fact]
+        public async Task A_test_that_failed_may_not_be_skipped_instead()
+        {
+            using var repo = new TempRepo(); Seed(repo);
+            var config = Config(); config.Build.MaxFixAttempts = 1;
+            var llm = Repair();
+            for (int i = 0; i < 6; i++) llm.ThenAnswer("Fixed.");
+            var runs = new Runs(repo, new[] { "ExtremePair:Failed", "OrdinaryPair:Passed" }, new[] { "ExtremePair:NotExecuted", "OrdinaryPair:Passed" });
+            var result = await Agent(repo, llm, runs, config).RunAsync("Fix the Stats.Median overflow bug.", NullAgentObserver.Instance, CancellationToken.None);
+            Assert.Equal(AgentStopReason.CheckFailed, result.Reason);
+            Assert.Contains("do not remove, rename or skip them", All(llm));
+        }
+
+        [Fact]
+        public async Task The_file_of_the_failing_test_takes_a_new_test_when_the_request_asks_for_one()
+        {
+            using var repo = new TempRepo(); Seed(repo);
+            var llm = Repair().ThenCall("read", new { path = Test })
+                .ThenCall("edit", new { path = Test, old_string = "void OrdinaryPair() {}", new_string = "void OrdinaryPair() {} [Fact] public void Small() {}" }).ThenAnswer("Fixed, with a test.");
+            var runs = new Runs(repo, new[] { "ExtremePair:Failed", "OrdinaryPair:Passed" }, new[] { "ExtremePair:Passed", "OrdinaryPair:Passed", "Small:Passed" });
+            var result = await Agent(repo, llm, runs, Config()).RunAsync("Fix the Stats.Median overflow bug and add a unit test for it.", NullAgentObserver.Instance, CancellationToken.None);
+            Assert.Equal(AgentStopReason.Completed, result.Reason);
+            Assert.Contains("Small()", repo.Read(Test));
+        }
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task A_new_test_in_a_classic_project_has_to_run(bool ran)
+        {
+            using var repo = new TempRepo(); Seed(repo);
+            var config = Config(); config.Agent.Profile = "large"; config.Build.MaxFixAttempts = 1;
+            var llm = new ScriptedLlm().ThenCall("read", new { path = Test })
+                .ThenCall("edit", new { path = Test, old_string = "void OrdinaryPair() {}", new_string = "void OrdinaryPair() {} [Fact] public void Small() {}" });
+            for (int i = 0; i < 6; i++) llm.ThenAnswer("Added a test.");
+            // No assembly and no PDB to look into: only the results count.
+            var runs = new Runs(repo, ran ? new[] { "OrdinaryPair:Passed", "Small:Passed" } : new[] { "OrdinaryPair:Passed" });
+            var result = await Agent(repo, llm, runs, config).RunAsync("Add unit tests. Do not change production code.", NullAgentObserver.Instance, CancellationToken.None);
+            Assert.Equal(ran ? AgentStopReason.Completed : AgentStopReason.CheckFailed, result.Reason);
+            if (!ran) Assert.Contains("The new test StatsTests.Small in tests/StatsTests.cs did not run", All(llm));
         }
     }
 }

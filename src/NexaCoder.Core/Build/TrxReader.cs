@@ -37,10 +37,6 @@ namespace NexaCoder.Core.Build
         /// <summary>Observed case rows, including passed and skipped. Unambiguous matching is required for a reproduced bug.</summary>
         public List<TestCaseResult> Cases { get; } = new();
 
-        /// <summary>Hashes of expected test assemblies observed at receipt collection, keyed by normalized absolute path.</summary>
-        public Dictionary<string, string> AssemblyHashes { get; } = new(Files.PathUtil.Comparer);
-        public Dictionary<string, string> DebugSymbolHashes { get; } = new(Files.PathUtil.Comparer);
-
         public bool ProvesPassed(TestCaseResult expected)
         {
             var matches = Cases.Where(c => c.SameCase(expected)).ToList();
@@ -53,10 +49,10 @@ namespace NexaCoder.Core.Build
 
         public bool RunFailed { get; set; }
 
-        // Keep legacy RunFailed semantics. A separate receipt distinguishes a fully executed,
-        // ordinary assertion-failure run from a crashed or incomplete test host.
         internal bool ParsedCaseFailure { get; set; }
         internal bool ParsedIncompleteRun { get; set; }
+
+        /// <summary>RunFailed says so for every run with a failing test. This one ran to its end: only tests failed, not the test host.</summary>
         public bool CaseFailuresOnly => RunFailed && ParsedCaseFailure && !ParsedIncompleteRun;
     }
 
@@ -140,6 +136,7 @@ namespace NexaCoder.Core.Build
             var rowsInFile = summary.Cases.Skip(firstCase).ToList();
             int passedInFile = rowsInFile.Count(c => c.IsPassed);
             int failedInFile = rowsInFile.Count(c => string.Equals(c.Outcome, "Failed", StringComparison.OrdinalIgnoreCase));
+            int skippedInFile = rowsInFile.Count(c => string.Equals(c.Outcome, "NotExecuted", StringComparison.OrdinalIgnoreCase));
             var counters = resultSummary.Element(ns + "Counters");
             bool CountMatches(string field, int expected) =>
                 int.TryParse((string?)counters?.Attribute(field), out int actual) && actual == expected;
@@ -156,11 +153,11 @@ namespace NexaCoder.Core.Build
                 return caseDiagnostic || outcome.Equals("Warning", StringComparison.OrdinalIgnoreCase) ||
                     outcome.Equals("Informational", StringComparison.OrdinalIgnoreCase) || outcome.Equals("Info", StringComparison.OrdinalIgnoreCase);
             });
-            bool cleanCounters = counters is not null && CountMatches("total", rowsInFile.Count) && CountMatches("executed", rowsInFile.Count) &&
+            bool cleanCounters = counters is not null && CountMatches("total", rowsInFile.Count) && CountMatches("executed", passedInFile + failedInFile) &&
                 CountMatches("passed", passedInFile) && CountMatches("failed", failedInFile) &&
                 new[] { "error", "timeout", "aborted", "notRunnable", "disconnected", "passedButRunAborted", "inconclusive", "inProgress", "pending" }
                     .All(field => counters.Attribute(field) is null || CountMatches(field, 0));
-            bool complete = rowsInFile.Count > 0 && passedInFile + failedInFile == rowsInFile.Count && cleanEvents && cleanCounters;
+            bool complete = rowsInFile.Count > 0 && passedInFile + failedInFile + skippedInFile == rowsInFile.Count && cleanEvents && cleanCounters;
             bool ordinaryFailure = string.Equals(runOutcome, "Failed", StringComparison.OrdinalIgnoreCase) && failedInFile > 0;
             bool ordinaryPass = (string.Equals(runOutcome, "Passed", StringComparison.OrdinalIgnoreCase) ||
                                  string.Equals(runOutcome, "Completed", StringComparison.OrdinalIgnoreCase)) && failedInFile == 0;

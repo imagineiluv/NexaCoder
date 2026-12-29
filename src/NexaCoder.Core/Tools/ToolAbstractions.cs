@@ -25,18 +25,6 @@ namespace NexaCoder.Core.Tools
         Plan,
     }
 
-    public sealed record TypedOverflowCandidate(string File, string SourceHash, string Before, string After)
-    {
-        public string? QualifiedSymbol { get; init; }
-        public string? UniqueShortSymbol { get; init; }
-    }
-
-    /// <summary>Optional read-only compiler analysis; the caller owns authorization and actual verification.</summary>
-    public interface ITypedOverflowProvider
-    {
-        Task<TypedOverflowCandidate?> FindAsync(ToolContext context, string path, CancellationToken cancellationToken);
-    }
-
     public interface ITool
     {
         string Name { get; }
@@ -209,6 +197,8 @@ namespace NexaCoder.Core.Tools
 
         public ToolLimits Limits => Config.Limits;
         public string CurrentRequest { get; set; } = "";
+
+        /// <summary>The files the request limits its changes to ("only Order.cs"); null: no limit.</summary>
         internal FileMutationScope? MutationScope { get; set; }
         public bool IsScopedTestSource(string path) => RepairEvidence.TestsOnly(CurrentRequest) && Agent.Goals.BugReproduction.IsTestFile(Display(path));
 
@@ -310,11 +300,7 @@ namespace NexaCoder.Core.Tools
         /// <summary>Checks external-directory and action permissions. Returns an error message, or null when allowed.</summary>
         public async Task<string?> AuthorizeAsync(string action, string fullPath, string title, string? preview, CancellationToken cancellationToken)
         {
-            if (action != "read" && MutationScope is { } scope && !scope.Allows(this, fullPath))
-            {
-                scope.MarkRefused();
-                return scope.Describe(this) + " This write is outside the file-only boundary.";
-            }
+            if (action != "read" && MutationScope?.Refusal(this, fullPath) is { } outside) return outside;
             if (!PathUtil.IsSafePath(fullPath)) return "Unsafe path: links/reparse points and unverifiable paths are blocked.";
             if (Permissions.Evaluate(action, Display(fullPath)) == PermissionEffect.Deny)
             {
