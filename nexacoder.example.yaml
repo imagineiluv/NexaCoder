@@ -1,0 +1,20 @@
+# Optional YAML alternative to nexacoder.json. JSON wins if both exist at a layer.
+# Or explicitly pass: nexacoder --config nexacoder.example.yaml ping
+llm:
+  # Use the URL and model ID your existing local/closed-network server already exposes.
+  baseUrl: http://127.0.0.1:8080/v1
+  model: openai/gpt-oss-20b
+  contextWindow: 32768
+  # No reasoning_effort or server-specific options are forced by model profiles.
+agent:
+  profile: auto
+  modelProfiles:
+    # Exact IDs beat wildcard rules; more specific wildcard rules beat broader rules.
+    'openai/gpt-oss-120b': full
+    '*gpt-oss-20b*': gpt-oss
+    '*qwen3-8b*': small
+  nextStepHints: auto
+  semanticRequestHints: auto
+  connectedCode: auto
+# Keep owner permission rules unchanged; model profiles never grant tool permissions.
+autoApprove: false

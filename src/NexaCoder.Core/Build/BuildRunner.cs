@@ -100,7 +100,11 @@ namespace NexaCoder.Core.Build
             foreach (var line in (stackTrace ?? "").Split('\n'))
             {
                 var m = StackLocation.Match(line);
-                if (m.Success && PathUtil.IsUnder(root, Path.GetFullPath(m.Groups["path"].Value))) yield return (Path.GetFullPath(m.Groups["path"].Value), int.Parse(m.Groups["line"].Value, CultureInfo.InvariantCulture));
+                if (!m.Success || !int.TryParse(m.Groups["line"].Value, NumberStyles.None, CultureInfo.InvariantCulture, out int number) || number <= 0) continue;
+                string path;
+                try { path = Path.GetFullPath(m.Groups["path"].Value); }
+                catch (Exception ex) when (ex is ArgumentException or IOException or NotSupportedException) { continue; }
+                if (PathUtil.IsUnder(root, path)) yield return (path, number);
             }
         }
         static readonly char[] FilterOperators = { '=', '~', '!', '|', '&', '(', ')' };
@@ -399,6 +403,16 @@ namespace NexaCoder.Core.Build
                 return new CheckReport(CheckOutcome.Failed, sb.ToString().TrimEnd());
             }
 
+            // Only hash outputs belonging to the known target, never arbitrary TRX-supplied paths.
+            if (job.Target is not null)
+                foreach (var path in job.Target.TestProjects.SelectMany(p => p.OutputAssemblies(Configuration)).Distinct(PathUtil.Comparer))
+                    if (PathUtil.IsUnder(_root, path) && BackupStore.Hash(path) is { } hash && hash != BackupStore.Unreadable)
+                        {
+                        summary.AssemblyHashes[PathUtil.Normalize(path)] = hash;
+                        var pdb = Path.ChangeExtension(path, ".pdb");
+                        if (PathUtil.IsUnder(_root, pdb) && BackupStore.Hash(pdb) is { } pdbHash && pdbHash != BackupStore.Unreadable)
+                            summary.DebugSymbolHashes[PathUtil.Normalize(pdb)] = pdbHash;
+                    }
             var text = new StringBuilder();
             if (summary.Total == 0)
             {

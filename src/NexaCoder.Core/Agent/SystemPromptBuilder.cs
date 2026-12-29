@@ -134,6 +134,7 @@ Investigate the code, then reply with a concrete plan: the files and symbols to 
         readonly Task<string>? _toolchain;
         readonly Task<string>? _typeMap;
         string _instructionsText = "";
+        string? _selectedMemory;
         string? _subagentRules;
 
         /// <summary>The folders the user opened besides the repository; the prompt changes with them.</summary>
@@ -167,9 +168,15 @@ Investigate the code, then reply with a concrete plan: the files and symbols to 
         internal SystemPromptBuilder ForModel(NexaConfig config) =>
             new(_root, config, _projectContext, _toolchain, _instructions, _typeMap) { _subagentRules = _subagentRules, Folders = Folders, Code = Code };
 
+        internal void RequestMemory(string input)
+        {
+            int budget = _config.Llm.ContextWindow > 0 ? _config.Llm.ContextWindow / 2 : ProjectMemory.PromptMaxChars;
+            _selectedMemory = _instructions?.SelectMemory(input, budget);
+        }
+
         public string Build(AgentMode mode, IReadOnlyList<ToolDefinition> tools)
         {
-            var instructions = _instructions?.Text ?? "";
+            var instructions = _instructions?.WithMemory(_selectedMemory) ?? "";
             if (!string.Equals(instructions, _instructionsText, StringComparison.Ordinal))
             {
                 _cache.Clear();

@@ -78,6 +78,7 @@ namespace NexaCoder.Core.Agent
         {
             var backups = context.Backups;
             var files = backups.Changes.Skip(from).GroupBy(c => c.Target, PathUtil.Comparer).ToList();
+            if (context.MutationScope is { } scope && files.Any(f => !scope.Allows(context, f.Key))) return null;
             if (files.Any(f => BackupStore.Differs(f.Key, f.Last().AfterHash))) return null;
             try
             {

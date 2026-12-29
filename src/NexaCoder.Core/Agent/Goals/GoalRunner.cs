@@ -53,9 +53,16 @@ namespace NexaCoder.Core.Agent.Goals
         public Task<GoalState> StartAsync(GoalSpec spec, IAgentObserver observer, CancellationToken cancellationToken)
         {
             CheckMode();
+            CheckFileOnly(spec);
             var state = new GoalState(spec, _agent.Session.Turns + 1);
+            if (_options.CumulativeLimits || spec.Persistent)
+            {
+                state.PersistentBudget = new PersistentGoalBudget(_options.MaxRounds, _options.MaxTotalSteps, _options.MaxMinutes, Math.Max(1, _options.NoProgressRounds));
+                if (_options.Attempts > 1)
+                    return Task.FromResult(RejectPersistent(state, "Persistent goals require a single attempt (agent.goal.attempts=1).", observer));
+                return RunPersistentAsync(state, ct => RunAsync(state, FirstRequest(spec, IsBug(spec)), observer, ct), observer, cancellationToken, resume: false);
+            }
             _agent.Session.Goal = state;
-
             // What only the model judges cannot tell a good attempt from a bad one.
             return _options.Attempts > 1 && _agent.GoalAttempts is { } attempts && spec.Checks.Any(c => c is not JudgeCheck)
                 ? RunAttemptsAsync(attempts, state, observer, cancellationToken)
@@ -126,10 +133,20 @@ namespace NexaCoder.Core.Agent.Goals
         }
 
         /// <summary>Goes on with the session's goal, with new limits. The checks run first: the user may have fixed it by hand.</summary>
-        public async Task<GoalState> ResumeAsync(IAgentObserver observer, CancellationToken cancellationToken)
+        public Task<GoalState> ResumeAsync(IAgentObserver observer, CancellationToken cancellationToken)
         {
             CheckMode();
             var state = _agent.Session.Goal ?? throw new InvalidOperationException("This session has no goal. Start one with /goal <what> --check <check>.");
+            CheckFileOnly(state.Spec);
+            if (state.PersistentBudget is not null)
+                return RunPersistentAsync(state, ct => ResumeCoreAsync(state, observer, ct), observer, cancellationToken, resume: true);
+            if (_options.CumulativeLimits)
+                return Task.FromResult(End(state, GoalStatus.Stopped, "This is a legacy goal without a persistent budget; start a new persistent goal explicitly.", observer));
+            return ResumeCoreAsync(state, observer, cancellationToken);
+        }
+
+        async Task<GoalState> ResumeCoreAsync(GoalState state, IAgentObserver observer, CancellationToken cancellationToken)
+        {
             state.Status = GoalStatus.Running;
             state.Detail = "";
             (bool Passed, bool CannotRun, string Summary, string Report) check;
@@ -144,12 +161,89 @@ namespace NexaCoder.Core.Agent.Goals
 
             if (check.Passed && !state.Spec.Checks.Any(c => c is JudgeCheck)) return End(state, GoalStatus.Done, "", observer);
             if (check.CannotRun) return End(state, GoalStatus.Stopped, "a check cannot run: " + check.Summary, observer);
+            if (state.PersistentBudget is { } budget && !check.Passed)
+            {
+                var signature = FailureSignature(check.Report);
+                if (signature == budget.LastFailureSignature && budget.StalledRounds >= budget.MaxNoProgressRounds)
+                    return End(state, GoalStatus.Blocked, "The persistent goal still has the same failed checks; change the evidence or start a new goal explicitly.", observer);
+                if (signature != budget.LastFailureSignature) { budget.StalledRounds = 0; budget.LastFailureSignature = null; }
+            }
             if (check.Passed) check.Report = "- " + state.LastResult;
             return await RunAsync(state, NextRequest(state.Spec, check.Report), observer, cancellationToken);
         }
 
+        async Task<GoalState> RunPersistentAsync(GoalState state, Func<CancellationToken, Task<GoalState>> action,
+            IAgentObserver observer, CancellationToken cancellationToken, bool resume)
+        {
+            using var lease = _agent.AcquirePersistentGoalLease(observer);
+            if (lease is null) return RejectPersistent(state, "Persistent goal checkpoint is busy or unavailable; no work was started.", observer);
+            var budget = state.PersistentBudget!;
+            if (!budget.ValidFor(state.Rounds) || budget.InFlight)
+                return RejectPersistent(state, "Persistent goal checkpoint is interrupted or invalid; review the workspace before starting a new goal.", observer);
+            if (resume && !_agent.PersistentGoalCheckpointMatches(state))
+                return RejectPersistent(state, "Persistent goal checkpoint is missing or has changed; reload and review before continuing.", observer);
+            if (!resume) _agent.Session.Goal = state;
+            if (state.Status == GoalStatus.Done) return state;
+            if (state.Rounds.Count >= budget.MaxRounds || budget.RemainingSteps(state.Rounds) == 0 || budget.RemainingMilliseconds <= 0 ||
+                (state.Spec.Checks.All(c => c is JudgeCheck) && state.Rounds.Count >= MaxJudgedRounds))
+                return End(state, GoalStatus.LimitReached, "The original persistent goal budget is exhausted; start a new goal to authorize new limits.", observer);
+            if (cancellationToken.IsCancellationRequested)
+                return End(state, GoalStatus.Stopped, "stopped by the user.", observer);
+
+            state.Status = GoalStatus.Running;
+            budget.InFlight = true;
+            if (!_agent.TryCheckpointPersistentGoal(observer))
+                return End(state, GoalStatus.Stopped, "Persistent goal checkpoint could not be written; no work was started.", observer);
+
+            var clock = Stopwatch.StartNew();
+            using var time = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            time.CancelAfter((int)budget.RemainingMilliseconds);
+            bool finished = false;
+            try
+            {
+                await action(time.Token);
+                finished = true;
+                if (time.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+                {
+                    state.Status = GoalStatus.LimitReached;
+                    state.Detail = "The original persistent goal time budget is exhausted.";
+                }
+                return state;
+            }
+            finally
+            {
+                // On exceptions or process interruption the reservation is deliberately left in flight.
+                if (finished)
+                {
+                    budget.UsedMilliseconds = Math.Min((long)budget.MaxMinutes * 60000L, budget.UsedMilliseconds + clock.ElapsedMilliseconds);
+                    budget.InFlight = false;
+                    if (!_agent.TryCheckpointPersistentGoal(observer))
+                    {
+                        budget.InFlight = true;
+                        state.Status = GoalStatus.Stopped;
+                        state.Detail = "Persistent goal completion checkpoint failed; review the workspace before starting a new goal.";
+                    }
+                    Changed?.Invoke(state);
+                }
+            }
+        }
+        GoalState RejectPersistent(GoalState current, string detail, IAgentObserver observer)
+        {
+            // Do not mutate a live owner's state or overwrite a stale/missing checkpoint on refusal.
+            var refused = new GoalState(current.Spec, current.StartTurn) { Status = GoalStatus.Stopped, Detail = detail };
+            refused.Rounds.AddRange(current.Rounds);
+            observer.OnNotice("[goal] " + detail);
+            Changed?.Invoke(refused);
+            return refused;
+        }
         /// <summary>Whether the bug is to be shown by a test first. The fixed steps of agent.pipeline change the code first.</summary>
         bool IsBug(GoalSpec spec) => _options.ReproduceFirst && _agent.Pipeline is null && Recipes.KindOf(spec.Goal) == Recipes.Bug;
+
+        void CheckFileOnly(GoalSpec spec)
+        {
+            if (FileMutationScope.From(spec.Goal, _agent.Context) is not null)
+                throw new InvalidOperationException("An explicit file-only request must use a normal build turn. Goal reproduction and copy/apply are not authorized to change other files.");
+        }
 
         void CheckMode()
         {
@@ -160,18 +254,19 @@ namespace NexaCoder.Core.Agent.Goals
         {
             var session = _agent.Session;
             var backups = _agent.Context.Backups;
-            int stepsLeft = Math.Max(1, _options.MaxTotalSteps);
-            int unchanged = 0;
-            string? lastFailure = null;
-            int maxRounds = Math.Max(1, _options.MaxRounds);
-            if (state.Spec.Checks.All(c => c is JudgeCheck)) maxRounds = Math.Min(maxRounds, MaxJudgedRounds);
+            int stepsLeft = state.PersistentBudget?.RemainingSteps(state.Rounds) ?? Math.Max(1, _options.MaxTotalSteps);
+            int unchanged = state.PersistentBudget?.StalledRounds ?? 0;
+            string? lastFailure = state.PersistentBudget?.LastFailureSignature;
+            int maxNoProgress = state.PersistentBudget?.MaxNoProgressRounds ?? Math.Max(1, _options.NoProgressRounds);
+            int maxRounds = state.PersistentBudget is { } budget ? budget.MaxRounds - state.Rounds.Count : Math.Max(1, _options.MaxRounds);
+            if (state.Spec.Checks.All(c => c is JudgeCheck)) maxRounds = Math.Min(maxRounds, state.PersistentBudget is null ? MaxJudgedRounds : MaxJudgedRounds - state.Rounds.Count);
             state.LastRound = state.Rounds.Count + maxRounds;
             bool judged = false;
             using var bug = IsBug(state.Spec) && state.Rounds.Count == 0 ? new BugReproduction(_agent.Context, state.StartTurn) : null;
             bool reproduced = false;
             var clock = Stopwatch.StartNew();
             using var time = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            if (_options.MaxMinutes > 0) time.CancelAfter(TimeSpan.FromMinutes(_options.MaxMinutes));
+            if (state.PersistentBudget is null && _options.MaxMinutes > 0) time.CancelAfter(TimeSpan.FromMinutes(_options.MaxMinutes));
 
             try
             {
@@ -245,23 +340,32 @@ namespace NexaCoder.Core.Agent.Goals
                     if (check.Passed) return End(state, GoalStatus.Done, "", observer);
                     if (check.CannotRun) return End(state, GoalStatus.Stopped, "a check cannot run: " + check.Summary, observer);
 
-                    // Times and counts differ from run to run: they are no progress.
-                    var failure = Digits.Replace(check.Report, "#");
-                    unchanged = files > 0 ? 0 : failure == lastFailure || lastFailure is null ? unchanged + 1 : 1;
+                    // Persistent work measures check evidence, not how many files the model changed.
+                    // Do not strip meaningful numbers (test counts, expected and actual values) from its evidence.
+                    var failure = state.PersistentBudget is null ? Digits.Replace(check.Report, "#") : FailureSignature(check.Report);
+                    unchanged = state.PersistentBudget is null && files > 0 ? 0 : failure == lastFailure || lastFailure is null ? unchanged + 1 : 1;
                     lastFailure = failure;
-                    if (unchanged >= Math.Max(1, _options.NoProgressRounds) && state.Round < state.LastRound && stepsLeft > 0 &&
+                    if (state.PersistentBudget is { } progress)
+                    {
+                        progress.StalledRounds = unchanged;
+                        progress.LastFailureSignature = failure;
+                    }
+                    if (unchanged >= maxNoProgress && state.Round < state.LastRound && stepsLeft > 0 &&
                         _agent.Escalate($"{unchanged} rounds without progress", observer))
                     {
                         unchanged = 0;
+                        if (state.PersistentBudget is { } progressAfterEscalation) progressAfterEscalation.StalledRounds = 0;
                     }
 
-                    if (unchanged >= Math.Max(1, _options.NoProgressRounds))
+                    if (unchanged >= maxNoProgress)
                     {
-                        return End(state, GoalStatus.Blocked, $"{unchanged} rounds changed no file and failed the same way: {check.Summary}", observer);
+                        return End(state, GoalStatus.Blocked, state.PersistentBudget is null
+                            ? $"{unchanged} rounds changed no file and failed the same way: {check.Summary}"
+                            : $"{unchanged} persistent rounds failed the same checks without improved evidence: {check.Summary}", observer);
                     }
 
                     if (state.Round >= state.LastRound) return End(state, GoalStatus.LimitReached, $"{maxRounds} rounds (agent.goal.maxRounds); still open: {check.Summary}", observer);
-                    if (stepsLeft <= 0) return End(state, GoalStatus.LimitReached, $"{_options.MaxTotalSteps} steps (agent.goal.maxTotalSteps); still open: {check.Summary}", observer);
+                    if (stepsLeft <= 0) return End(state, GoalStatus.LimitReached, $"{state.PersistentBudget?.MaxSteps ?? _options.MaxTotalSteps} steps (agent.goal.maxTotalSteps); still open: {check.Summary}", observer);
                     request = NextRequest(state.Spec, check.Report);
                 }
             }
@@ -312,6 +416,11 @@ namespace NexaCoder.Core.Agent.Goals
             return (failed.Count == 0, false, string.Join(", ", failed) + " failed", report.ToString().TrimEnd());
         }
 
+        static string FailureSignature(string report)
+        {
+            using var hash = System.Security.Cryptography.SHA256.Create();
+            return BitConverter.ToString(hash.ComputeHash(Encoding.UTF8.GetBytes(report.Trim()))).Replace("-", "");
+        }
         static string FirstRequest(GoalSpec spec, bool bug) =>
             spec.Goal + "\n\n[goal] This is done when every check passes. NexaCoder runs them after your answer:\n" + spec.ListChecks() + "\n" + (bug ? BugReproduction.Hint + "\n" : "") + BlockedHint;
 

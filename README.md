@@ -476,6 +476,8 @@ Visual Studio는 vswhere와 기본 설치 폴더(2017~2026)에서 찾고, 떠 �
 
 설정이 어디에도 없으면 처음 실행할 때 `nexacoder.exe` 옆에 `nexacoder.json`을 만들어 줍니다. `baseUrl`과 `model`만 고치면 됩니다(서버가 키를 요구하면 `apiKey`도). 이 파일은 `"autoApprove": false`로 만들어집니다. 신뢰하는 저장소에서 일반 읽기·수정·빌드·테스트를 자동 승인하려면 직접 `true`를 선택할 수 있습니다. 명령·MCP·웹·외부 폴더와 민감 파일은 별도 권한이 필요합니다. 폴더에 쓸 권한이 없으면 만들지 않고 위치만 알려줍니다. 실제로 읽은 파일은 `nexacoder ping`과 대화 모드 시작 화면의 `Config:` 줄에 나옵니다. 전체 옵션과 기본값은 `nexacoder.example.json`에 있습니다.
 
+**모델별 클라이언트 최적화**: [nexacoder.example.yaml](nexacoder.example.yaml)은 JSON 설정의 선택적 대안입니다. 같은 계층에 두 형식이 있으면 기존 JSON이 우선이며, `--config file.yaml`로 명시적으로 덮어쓸 수 있습니다. `agent.profile: auto`와 `agent.modelProfiles`에 정확한 모델 ID 또는 따옴표로 감싼 `*` 패턴을 지정합니다. 프로필 값은 `auto`, `small`, `full`, `gpt-oss`입니다. 수동 프로필이 모델 규칙보다 우선하며, 정확한 ID는 와일드카드보다 우선합니다. `gpt-oss-20b` 기본 프로필은 전체 도구와 규칙을 유지하면서 제한된 코드 위치·실패 추적 힌트를 클라이언트에서 활성화합니다. 서버 설정이나 모델 재학습은 필요하지 않습니다. 실제 정확도 효과는 동일한 모델의 비교 평가가 필요합니다. YAML은 JSON 호환 구조만 허용하며 앵커, 별칭, 태그, 병합 키, 중복 키를 거부합니다.
+
 **API 키**: 서버를 `--api-key`로 띄웠거나(vLLM, SGLang, llama-server) 게이트웨이를 거친다면 키가 필요합니다. `nexacoder.exe` 옆의 `nexacoder.json`(데스크톱 앱의 `/settings`가 여는 파일)이나 `~/.nexacoder/config.json`의 `llm`에 넣습니다.
 ```json
 "llm": {
@@ -684,8 +686,8 @@ vLLM에서 gpt-oss를 쓸 때 나는 오류는 [문제 해결](#문제-해결)�
 **자동 메모 (`.nexacoder/memory.md`)**: 모델은 `remember` 도구로 다음 세션에 필요한 사실을 직접 적습니다.
 - 적는 것: 빌드·테스트·실행 방법, 저장소의 규칙, 일하다 부딪힌 함정, 사용자가 늘 그렇게 하라고 한 것. 한 번에 한 줄(300자까지)입니다.
 - 적지 않는 것: `AGENTS.md`에 이미 있는 내용, 지금 하는 작업의 상태나 다음 할 일.
-- 같은 내용은 두 번 적지 않습니다. 틀린 메모는 모델이 `replaces`로 바꿉니다. 파일은 4000자까지이고, 차면 덜 쓸모 있는 메모를 바꾸라고 모델에게 알려줍니다.
-- 새 세션이 시작될 때 한 번 읽어서 프롬프트 맨 끝에 넣습니다. 세션 중에 적은 메모는 그 세션에서는 이미 대화에 있으므로 프롬프트를 바꾸지 않습니다(서버의 프롬프트 캐시가 그대로 쓰입니다).
+- 중복 메모는 저장하지 않습니다. `replaces`로 틀린 메모를 수정할 수 있습니다. 프로젝트별 로컬 저장 한도는 64,000자이고 한 메모는 300자입니다. 저장이 겹치면 실패를 알리고 기존 파일을 직접 덮어쓰지 않습니다.
+- 요청마다 관련 단어와 최근 메모를 기준으로 필요한 메모만 선택합니다. 별도 임베딩 서버나 외부 검색 서비스 없이 로컬에서 처리하며 프롬프트에는 최대 4,000자(작은 컨텍스트에서는 더 적게)만 포함합니다. 저장된 사실은 권한이나 최신 사용자 지시를 대신하지 않습니다.
 - 승인을 묻지 않고, Plan 모드에서도 씁니다. NexaCoder 자신의 폴더에만 쓰기 때문입니다.
 - `.nexacoder`는 git에 올라가지 않으므로 이 PC에서만 쓰는 메모입니다. 팀과 나눌 내용은 `AGENTS.md`(`/remember`)에 적으세요.
 - `/memory`가 메모를 보여주고, `/memory clear`가 지웁니다. 파일을 직접 고쳐도 됩니다. `/status`에 메모 수가 나옵니다.
@@ -935,6 +937,12 @@ nexacoder run --goal --check build --check "test OrderTests" "OrderService에 �
 - 조건이 모두 맞으면 모델에게 목표에서 빠뜨린 것이 있는지 물어(3번 물어 다수결) 있으면 한 번만 되돌려 보냅니다. `agent.goal.judge`를 `"off"`로 하면 묻지 않고, `"on"`이면 매번 묻습니다. 이런 내부 질문은 서버가 지원하면 JSON 스키마 출력(`response_format`)으로 받습니다.
 - 멈추는 때: 조건이 모두 맞음, 한도(`agent.goal`: 5라운드, 150단계, 60분), 파일 변경 없이 같은 실패가 2라운드 이어짐, 모델이 `BLOCKED:`로 사용자 도움을 청함, 조건을 돌릴 수 없음(권한 거절 등), Ctrl+C.
 - `/goal`은 라운드별 결과를 보여 주고, `/goal resume`은 새 한도로 이어 갑니다(`nexacoder -c`로 다시 연 세션에서도). `/undo`는 라운드 하나, `/goal undo`는 목표 전체를 되돌립니다. `/goal clear`는 목표만 지웁니다.
+**Persistent goal (선택)**: 기존 `/goal` 동작을 유지하면서 누적 한도와 재실행 방지를 사용할 수 있습니다.
+- 데스크톱/대화형: `/goal --persistent <목표> --check <검증조건>`
+- CLI: `nexacoder run --goal --persistent --check "file done.txt" "작업 목표"`
+- 기본값으로 사용할 때는 `"agent": { "goal": { "cumulativeLimits": true } }`로 설정합니다. 명시적인 `--check` 조건, `attempts: 1`, 양수의 `maxRounds`, `maxTotalSteps`, `maxMinutes`(최대 7일)가 필요합니다.
+- 최초 목표의 라운드·단계·활동 시간 한도가 재개 시 초기화되지 않습니다. 동일한 검증 실패를 반복하며 파일만 변경하는 경우 제한된 횟수 후 중단합니다. 강제 종료·손상·누락·오래된 체크포인트는 자동으로 재실행하지 않습니다. 작업 파일과 기존 결과를 먼저 검토한 후 새 목표로 진행합니다.
+- 세션 단일 쓰기 잠금과 체크포인트 저장 실패 시 실행 거부를 사용합니다. 논리적인 에이전트 단계 한도이며 모든 HTTP 재시도·서브에이전트 호출에 대한 절대 API 호출 한도나 물리적 전원 장애 보장은 아닙니다. Persistent 목표가 남아 있으면 해당 기능을 모르는 구버전으로 세션을 재개하지 마세요.
 - 목표가 끝날 때까지 모델의 할 일 목록이 라운드를 넘어 이어지고, 목표와 마지막 확인 결과가 매 단계 모델에게 한 줄로 보입니다.
 - 데스크톱 앱에서도 `/goal`을 씁니다. 도는 동안 입력창 위에 목표, 라운드, 마지막 확인 결과와 멈춤 버튼이 보입니다.
 - 권한은 넓어지지 않습니다. 계획 모드에서는 시작하지 않습니다.
@@ -1278,3 +1286,9 @@ NexaCoder 자체를 고칠 때 보는 내용입니다. **.NET Framework 4.8 + C#
 
 ## 라이선스
 MIT. [LICENSE](LICENSE)를 보세요.
+
+### Excel drawing evidence and image understanding
+
+Attach an OOXML workbook using `@docs/flow.xlsx`; table data and the first visible sheet's drawing objects are shown. With the read tool, choose `sheet` and `view: "diagram"` to focus on a whole worksheet's drawing graph without the table. Explicit connector IDs and arrow decorations are reported separately; detached simple lines can be positional candidates, not verified links. Unsupported, ambiguous or truncated drawing data is noted. Group members retain their IDs but transformed group geometry is not inferred.
+
+The `include_images: true` option (also used for whole-workbook mentions) requests vision analysis of up to four bounded, internal PNG/JPEG pictures on the selected sheet. It asks for fresh consent naming the configured model endpoint before sending bytes and the current request; never follows workbook external links or HTTP redirects. The result is a schema-checked, explicitly unverified visual graph, not authoritative Excel connection metadata. If permission, vision, image decoding or model response fails, the native drawing evidence remains and the image is marked not analyzed. Picture bytes are not stored in the session history by this workbook path; visual observations, like other read output, may be stored. Workbook data should be sent only to a trusted company/local model endpoint. The workbook itself is never modified.

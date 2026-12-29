@@ -354,19 +354,52 @@ namespace NexaCoder.Tests
             }
         }
 
-        [Fact]
-        public async Task Loose_source_location_votes_preserve_incomplete_compile_evidence()
+        [Theory]
+        [InlineData(false, 1)]
+        [InlineData(true, 0)]
+        public async Task Explicit_file_vote_bypass_distinguishes_complete_and_incomplete_semantic_previews(bool incomplete, int explicitVotes)
+        {
+            var project = incomplete ? PortableProject.Replace("</Project>", "<ItemGroup><Reference Include=\"Gone\"><HintPath>lib/Gone.dll</HintPath></Reference></ItemGroup></Project>") : PortableProject;
+            var (repo, context) = await OpenAsync(project: project);
+            using (repo)
+            {
+                context.Config.Agent.Profile = "small";
+                context.Config.Agent.EditVotes = null;
+                context.Config.Agent.AutoUsing = false;
+                context.Config.Build.Verify = "test";
+                var tools = new ToolRegistry().Add(new EditTool(new SemanticEditCheck(new SemanticWorkspace()))).Add(new TestTool());
+                var vote = EditVote.For("Fix the bug in User.cs only.", context.Config, tools, context);
+                Assert.NotNull(vote);
+                var first = new NexaCoder.Core.Llm.ChatResponse { ToolCalls = new[] { new NexaCoder.Core.Llm.ToolCall("id", "edit",
+                    "{\"path\":\"Shop/User.cs\",\"old_string\":\"return 0;\",\"new_string\":\"return order.TotalPrice;\"}") } };
+                int extra = 0;
+                var result = await vote!.ChooseAsync(first, () => { extra++; return Task.FromResult(first); }, false,
+                    NullAgentObserver.Instance, System.Threading.CancellationToken.None);
+                Assert.Same(first, result);
+                Assert.Equal(0, extra);
+                Assert.Equal(explicitVotes, context.Stats["edit.voteExplicitFile"]);
+                Assert.Equal(User, repo.Read("Shop/User.cs"));
+                Assert.Equal(0, context.Backups.Count);
+            }
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task Loose_source_location_votes_preserve_incomplete_compile_evidence(bool explicitlyNamed)
         {
             using var repo = new TempRepo();
             repo.Write("Shop/Order.cs", Order);
             repo.Write("Shop/User.cs", User);
             var config = new NexaConfig();
             config.Llm.Model = "qwen3-8b";
-            config.Agent.EditVotes = 3;
+            config.Agent.EditVotes = explicitlyNamed ? (int?)null : 3;
+            config.Build.Verify = "test";
+            config.Agent.Profile = "small";
             var context = repo.Context(config: config);
             await new ReadTool().Run(context, new { path = "Shop/User.cs" });
-            var tools = new ToolRegistry().Add(new EditTool(new SemanticEditCheck(new SemanticWorkspace())));
-            var vote = EditVote.For("Fix the bug in total price", config, tools, context);
+            var tools = new ToolRegistry().Add(new EditTool(new SemanticEditCheck(new SemanticWorkspace()))).Add(new TestTool());
+            var vote = EditVote.For(explicitlyNamed ? "Fix the bug in User.cs only." : "Fix the bug in total price", config, tools, context);
             Assert.NotNull(vote);
             var first = new NexaCoder.Core.Llm.ChatResponse { ToolCalls = new[] { new NexaCoder.Core.Llm.ToolCall("id", "edit",
                 "{\"path\":\"Shop/User.cs\",\"old_string\":\"return 0;\",\"new_string\":\"return order.TotalPrice;\"}") } };
@@ -374,6 +407,7 @@ namespace NexaCoder.Tests
             await vote!.ChooseAsync(first, () => { extra++; return Task.FromResult(first); }, false,
                 NullAgentObserver.Instance, System.Threading.CancellationToken.None);
             Assert.True(extra > 0);
+            Assert.Equal(0, context.Stats["edit.voteExplicitFile"]);
             Assert.Equal(User, repo.Read("Shop/User.cs"));
             var actual = await EditAsync(context, "return 0;", "return order.TotalPrice;");
             Assert.False(actual.IsError);

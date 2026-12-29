@@ -104,7 +104,7 @@ namespace NexaCoder.Core.Config
                 JsonNode? node;
                 try
                 {
-                    node = JsonNode.Parse(File.ReadAllText(path), documentOptions: DocumentOptions);
+                    node = IsYaml(path) ? YamlConfig.Read(path) : JsonNode.Parse(File.ReadAllText(path), documentOptions: DocumentOptions);
                 }
                 catch (JsonException ex)
                 {
@@ -124,10 +124,10 @@ namespace NexaCoder.Core.Config
                 return obj;
             }
 
-            if (appConfigPath is not null) MergeFile(appConfigPath);
-            MergeFile(UserConfigPath);
+            if (appConfigPath is not null) MergeFile(PreferExistingConfig(appConfigPath));
+            MergeFile(PreferExistingConfig(UserConfigPath));
             // Null when it is also the application's file (NexaCoder run in its own folder): then it is not the repository's.
-            var repositoryPath = Path.Combine(root, ProjectFileName);
+            var repositoryPath = PreferExistingConfig(Path.Combine(root, ProjectFileName));
             var repository = MergeFile(repositoryPath, repository: true);
             if (explicitPath is not null)
             {
@@ -159,6 +159,7 @@ namespace NexaCoder.Core.Config
             }
 
             config.DefaultPermissions = defaults;
+            NexaCoder.Core.Agent.ModelProfile.ValidateRules(config.Agent.ModelProfiles);
             config.Permissions.AddRange(repositoryRestrictions);
             config.Notices.AddRange(notices);
             config.ApplyEnvironment();
@@ -169,6 +170,18 @@ namespace NexaCoder.Core.Config
             config.ShareGeminiKey();
             config.CheckOtherModels(ownServer);
             return config;
+        }
+
+        static bool IsYaml(string path) => Path.GetExtension(path).Equals(".yaml", StringComparison.OrdinalIgnoreCase) || Path.GetExtension(path).Equals(".yml", StringComparison.OrdinalIgnoreCase);
+
+        // Keep existing JSON installations unchanged; otherwise accept YAML at the same configuration layer.
+        static string PreferExistingConfig(string path)
+        {
+            if (File.Exists(path) || !Path.GetExtension(path).Equals(".json", StringComparison.OrdinalIgnoreCase)) return path;
+            var yaml = Path.ChangeExtension(path, ".yaml");
+            if (File.Exists(yaml)) return yaml;
+            var yml = Path.ChangeExtension(path, ".yml");
+            return File.Exists(yml) ? yml : path;
         }
 
         /// <summary>
@@ -424,6 +437,9 @@ namespace NexaCoder.Core.Config
         /// </summary>
         public string Profile { get; set; } = "auto";
 
+        /// <summary>Model ID patterns selecting a client profile when Profile is auto; exact names beat wildcards.</summary>
+        public Dictionary<string, string> ModelProfiles { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
         /// <summary>
         /// When a model that can think does so. "always": as llm.reasoningEffort and the server say, on every step. "adaptive": on the
         /// first step of a request and after something went wrong; the other steps are asked to think little or not at all.
@@ -537,6 +553,9 @@ namespace NexaCoder.Core.Config
 
         /// <summary>Tell the model where the types, members and files named in a request are (places and signatures, up to 800 tokens).</summary>
         public bool LocateNames { get; set; } = true;
+
+        /// <summary>Bounded semantic call evidence for qualified method requests: auto for small models, on, or off.</summary>
+        public string SemanticRequestHints { get; set; } = "auto";
 
         /// <summary>
         /// Look up what an answer says is missing ("ShopB has no OrderValidator"). When it is there, the model is told where, once,
@@ -672,9 +691,12 @@ namespace NexaCoder.Core.Config
         public JsonObject? Llm { get; set; }
     }
 
-    /// <summary>When a goal (several requests until its checks pass) stops. Resuming it starts new limits.</summary>
+    /// <summary>When a goal (several requests until its checks pass) stops. Legacy goals resume with new limits.</summary>
     public sealed class GoalOptions
     {
+        /// <summary>Opt in to persisted cumulative limits and fail-closed interruption recovery for new goals.</summary>
+        public bool CumulativeLimits { get; set; }
+
         /// <summary>Rounds; each is one request.</summary>
         public int MaxRounds { get; set; } = 5;
 

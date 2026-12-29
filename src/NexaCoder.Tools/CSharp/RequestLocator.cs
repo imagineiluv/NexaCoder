@@ -65,19 +65,24 @@ namespace NexaCoder.Tools.CSharp
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             limit.CancelAfter(TimeLimit);
             string? outside = null;
+            List<string>? semanticInputs = null;
             try
             {
-                return await Task.Run(() =>
+                var note = await Task.Run(() =>
                 {
-                    var all = new Lazy<List<string>>(() => _context.Walker.EnumerateFiles(_context.Root).Take(50_000).ToList());
+                    var all = new Lazy<List<string>>(() => _context.Walker.EnumerateFiles(_context.Root).Take(50_000).Where(CanRead).ToList());
                     var folders = RequestFolders.Remember(request, _context, () => all.Value, limit.Token);
                     outside = Outside(folders, names, search: false, limit.Token);
                     var compared = Compared(request, folders.Select(f => f.Folder).ToList(), () => all.Value, limit.Token);
                     outside = Join(outside, compared);
                     var inside = files.Count == 0 && names.Count == 0 && mapChars <= 0 ? null : Locate(request, all.Value, files, names, mapChars, limit.Token);
                     outside = Join(Outside(folders, names, search: true, limit.Token), compared);
+                    if (outside is null && inside is not null) semanticInputs = all.Value;
                     return Join(outside, inside);
                 }, limit.Token).ConfigureAwait(false);
+                if (note is not null && semanticInputs is not null)
+                    note = Join(note, await CallHintAsync(names, semanticInputs, limit.Token, cancellationToken).ConfigureAwait(false));
+                return note;
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
@@ -89,6 +94,43 @@ namespace NexaCoder.Tools.CSharp
             }
         }
 
+        bool CanRead(string file) => _context.Permissions.Evaluate("read", _context.Display(file)) == PermissionEffect.Allow;
+
+        internal static bool HasRestrictedReadRules(ToolContext context) => context.Permissions.CustomRules.Any(r =>
+            (r.Action.Equals("read", StringComparison.OrdinalIgnoreCase) || r.Action == "*") && r.Effect != PermissionEffect.Allow);
+
+        async Task<string?> CallHintAsync(List<(string Name, bool Sure)> names, List<string> inputs, CancellationToken limit, CancellationToken caller)
+        {
+            bool enabled = (_context.Config.Agent.SemanticRequestHints ?? "").Trim().ToLowerInvariant() switch
+            {
+                "on" => true, "off" => false, _ => ModelProfile.For(_context.Config).GuidedHints,
+            };
+            // A project-wide implicit compilation must not widen restrictive read rules or ask for access.
+            if (!enabled || HasRestrictedReadRules(_context) || _context.Permissions.DefaultEffects["read"] != PermissionEffect.Allow) return null;
+            var qualified = names.FirstOrDefault(n => n.Sure && n.Name.Contains(".")).Name;
+            if (string.IsNullOrEmpty(qualified) || inputs.Count(SyntaxChecker.IsCSharp) > 250 ||
+                inputs.Count(f => f.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase)) is 0 or > 8) return null;
+            using var bounded = CancellationTokenSource.CreateLinkedTokenSource(limit);
+            bounded.CancelAfter(TimeSpan.FromSeconds(2));
+            try
+            {
+                // Use fresh source snapshots: timestamp/size-only caches can miss same-length edits.
+                var semantic = new SemanticWorkspace { MaxFileBytes = _context.Limits.MaxFileBytes };
+                return await semantic.UseAsync(_context.Root, _context.Walker, snapshot =>
+                {
+                    if (snapshot.Projects.Count > 8 || snapshot.Projects.Sum(p => p.SourceFiles.Count) > 500 ||
+                        snapshot.Projects.Any(p => !PathUtil.IsUnder(_context.Root, p.Path) || !PathUtil.IsSafePath(p.Path) || !CanRead(p.Path) ||
+                            p.SourceFiles.Any(f => !PathUtil.IsUnder(_context.Root, f) || !PathUtil.IsSafePath(f) || !CanRead(f)) ||
+                            p.ProjectReferences.Any(f => !PathUtil.IsUnder(_context.Root, f) || !PathUtil.IsSafePath(f) || !CanRead(f)))) return null;
+                    var (targets, _, _) = FindReferencesTool.Resolve(snapshot, _context, qualified, null, null, null);
+                    if (targets is null || targets.Count == 0 || targets.Any(t => t is not Microsoft.CodeAnalysis.IMethodSymbol || !t.Locations.Any(l => l.IsInSource))) return null;
+                    var search = ReferenceFinder.Find(snapshot, targets, 8);
+                    return ReferenceFinder.CompactCallEvidence(search, _context.Display, CanRead, 900);
+                }, bounded.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!caller.IsCancellationRequested) { return null; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException) { return null; }
+        }
         static string? Join(string? first, string? second) => first is null ? second : second is null ? first : first + "\n\n" + second;
 
         /// <summary>
@@ -97,7 +139,7 @@ namespace NexaCoder.Tools.CSharp
         /// </summary>
         string? Compared(string request, List<string> outside, Func<List<string>> files, CancellationToken cancellationToken)
         {
-            if (!RuleClassifier.IsComparison(request) || !outside.All(f => RequestFolders.MayRead(_context, f))) return null;
+            if (HasRestrictedReadRules(_context) || !RuleClassifier.IsComparison(request) || !outside.All(f => RequestFolders.MayRead(_context, f))) return null;
             var added = Opened();
             var all = added.Count == 0 ? files() : files().Concat(added.SelectMany(f => _context.Walker.EnumerateFiles(f).Take(20_000))).ToList();
             if (new ProjectPlaces(_context.Root, outside.Concat(added).Distinct(PathUtil.Comparer).ToList(), all).Pair(request, outside, added) is not { } pair) return null;
@@ -126,7 +168,7 @@ namespace NexaCoder.Tools.CSharp
             var lines = new List<string>();
             void AddNamesIn(string folder)
             {
-                var sources = _context.Walker.EnumerateFiles(folder).Where(SyntaxChecker.IsCSharp).Take(20_000).ToList();
+                var sources = _context.Walker.EnumerateFiles(folder).Where(f => SyntaxChecker.IsCSharp(f) && CanRead(f)).Take(20_000).ToList();
                 _index.Refresh(sources, _context.Limits.MaxFileBytes, cancellationToken);
                 AddNames(lines, "  - ", sources, names, null, cancellationToken);
             }

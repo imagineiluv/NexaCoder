@@ -1,6 +1,7 @@
 ﻿using System;
 using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
 using NexaCoder.Core.Files;
 
 namespace NexaCoder.Core.Agent
@@ -8,14 +9,15 @@ namespace NexaCoder.Core.Agent
     /// <summary>
     /// .nexacoder/memory.md: facts the model saved with the remember tool, for later sessions in this repository. It stays on
     /// this PC (.nexacoder is not committed), apart from the team's AGENTS.md. Each note is a "- " line; the user may edit
-    /// the file freely. A session reads it once when it starts: the model already has what it saves later in its conversation.
+    /// the file freely. Each request selects a bounded set of relevant facts from this local project.
     /// </summary>
     public sealed class ProjectMemory
     {
         public const string FileName = "memory.md";
 
-        /// <summary>The most the file may hold, so it stays a small part of every prompt.</summary>
-        public const int MaxChars = 4000;
+        /// <summary>The on-disk character ceiling; prompt selection has its own smaller budget.</summary>
+        public const int MaxChars = 64000;
+        public const int PromptMaxChars = 4000;
 
         public const int MaxNoteChars = 300;
 
@@ -34,7 +36,7 @@ namespace NexaCoder.Core.Agent
         {
             try
             {
-                return File.Exists(FilePath) ? TextFile.Read(FilePath).Text.Trim() : "";
+                return ReadContent()?.Text.Trim() ?? "";
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
@@ -42,11 +44,73 @@ namespace NexaCoder.Core.Agent
             }
         }
 
+        string LockPath => Path.Combine(Path.GetDirectoryName(FilePath)!, "memory.lock");
+
+        bool SafePaths() => PathUtil.IsUnder(_root, FilePath) && PathUtil.IsUnder(_root, LockPath) &&
+            PathUtil.IsUnder(_root, Path.Combine(Path.GetDirectoryName(FilePath)!, ".gitignore"));
+
+        TextFileContent? ReadContent()
+        {
+            if (!PathUtil.IsUnder(_root, FilePath)) throw new IOException("Unsafe memory path.");
+            if (!File.Exists(FilePath)) return null;
+            using var stream = new FileStream(FilePath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            if (stream.Length > 4L * MaxChars) throw new IOException("Memory file exceeds the local limit.");
+            var bytes = new byte[(int)stream.Length];
+            int offset = 0;
+            while (offset < bytes.Length)
+            {
+                int n = stream.Read(bytes, offset, bytes.Length - offset);
+                if (n == 0) throw new IOException("Memory file changed while reading.");
+                offset += n;
+            }
+            if (stream.ReadByte() != -1) throw new IOException("Memory file changed while reading.");
+            var content = TextFile.Decode(bytes);
+            if (content.Text.Length > MaxChars) throw new IOException("Memory file exceeds the local limit.");
+            return content;
+        }
+        /// <summary>Choose complete, relevant local notes first, recency breaks ties; no inference or remote index.</summary>
+        public string Select(string? request, int maxChars = PromptMaxChars)
+        {
+            maxChars = Math.Max(0, Math.Min(maxChars, PromptMaxChars));
+            var text = Read();
+            if (text.Length <= maxChars) return text;
+            var terms = Regex.Matches(request ?? "", @"[\p{L}\p{N}_]+").Cast<Match>()
+                .Select(m => m.Value).Where(t => t.Length >= 2 && t.Length <= 128)
+                .Distinct(StringComparer.OrdinalIgnoreCase).Take(64).ToArray();
+            var ranked = TextFile.SplitLines(text).Select((line, index) => new { Line = line.Trim(), Index = index })
+                .Where(n => IsNote(n.Line) && n.Line.Length <= MaxNoteChars + 2)
+                .Select(n => new { n.Line, n.Index, Score = terms.Where(t => n.Line.IndexOf(t, StringComparison.OrdinalIgnoreCase) >= 0).Sum(t => Math.Min(t.Length, 32)) })
+                .OrderByDescending(n => n.Score).ThenByDescending(n => n.Index);
+            var result = new System.Text.StringBuilder();
+            foreach (var note in ranked)
+            {
+                if (result.Length + note.Line.Length + 1 > maxChars) continue;
+                result.Append(note.Line).Append('\n');
+            }
+            return result.ToString().TrimEnd();
+        }
         /// <summary>
         /// Adds <paramref name="note"/> as a "- " line, or puts it in place of the one note that contains
         /// <paramref name="replaces"/>. Returns false with the reason, for the model, when it cannot.
         /// </summary>
         public bool Save(string note, string? replaces, out string message)
+        {
+            try
+            {
+                if (!SafePaths()) throw new IOException("Unsafe memory path.");
+                StateDirectory.Ensure(_root);
+                if (!SafePaths()) throw new IOException("Unsafe memory path.");
+                using var gate = new FileStream(LockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+                return SaveLocked(note, replaces, out message);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+            {
+                message = "Memory could not be saved; check the local file or retry after another writer finishes.";
+                return false;
+            }
+        }
+
+        bool SaveLocked(string note, string? replaces, out string message)
         {
             var line = OneLine(note);
             if (line.StartsWith("- ", StringComparison.Ordinal)) line = line.Substring(2).Trim();
@@ -62,7 +126,7 @@ namespace NexaCoder.Core.Agent
                 return false;
             }
 
-            var existing = File.Exists(FilePath) ? TextFile.Read(FilePath) : null;
+            var existing = ReadContent();
             var lines = TextFile.SplitLines(existing?.Text ?? "").ToList();
             var entry = "- " + line;
             var old = OneLine(replaces ?? "");
@@ -99,8 +163,23 @@ namespace NexaCoder.Core.Agent
                 return false;
             }
 
-            StateDirectory.Ensure(_root);
-            TextFile.Write(FilePath, text, existing?.Format ?? TextFileFormat.Utf8());
+            var temp = FilePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                if (!SafePaths() || !PathUtil.IsUnder(_root, temp)) throw new IOException("Unsafe memory path.");
+                TextFile.Write(temp, text, existing?.Format ?? TextFileFormat.Utf8());
+                if (!SafePaths() || !PathUtil.IsUnder(_root, temp)) throw new IOException("Unsafe memory path.");
+                var current = ReadContent();
+                if ((existing is null) != (current is null) || !string.Equals(existing?.SourceHash, current?.SourceHash, StringComparison.Ordinal))
+                    throw new IOException("Memory changed while saving.");
+                if (existing is null) File.Move(temp, FilePath);
+                else File.Replace(temp, FilePath, null);
+            }
+            finally
+            {
+                try { if (PathUtil.IsUnder(_root, temp) && File.Exists(temp)) File.Delete(temp); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            }
             message = $"Saved in {StateDirectory.Name}/{FileName}; later sessions in this repository will read it.";
             return true;
         }
@@ -115,9 +194,15 @@ namespace NexaCoder.Core.Agent
         /// <summary>Deletes the file; false when there was none.</summary>
         public bool Clear()
         {
-            if (!File.Exists(FilePath)) return false;
-            File.Delete(FilePath);
-            return true;
+            try
+            {
+                if (!SafePaths() || !File.Exists(FilePath)) return false;
+                using var gate = new FileStream(LockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+                if (!SafePaths() || !File.Exists(FilePath)) return false;
+                File.Delete(FilePath);
+                return true;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
         }
 
         static bool IsNote(string line) => line.TrimStart().StartsWith("- ", StringComparison.Ordinal);

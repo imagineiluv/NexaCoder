@@ -281,6 +281,8 @@ namespace NexaCoder.Core.Agent.Goals
         internal async Task<string?> ApplyAsync(Attempt attempt, int of, string request, string answer, CancellationToken cancellationToken)
         {
             var context = _agent.Context;
+            if (FileMutationScope.From(request, context) is not null)
+                return "An explicit file-only request cannot be applied through the multi-file goal-copy path.";
             var files = attempt.Changes.Files;
             if (attempt.Changes.Conflicts.Count > 0) return "these files were changed in the repository in the meantime: " + string.Join(", ", attempt.Changes.Conflicts);
             if (files.Select(f => f.Path).FirstOrDefault(p => context.Permissions.Evaluate("edit", p) == PermissionEffect.Deny) is { } denied) return $"edit of {denied} is blocked by a permission rule.";

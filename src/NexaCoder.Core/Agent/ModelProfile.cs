@@ -1,6 +1,8 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
+using System.Linq;
 using System.Text.RegularExpressions;
 using NexaCoder.Core.Config;
 
@@ -20,6 +22,9 @@ namespace NexaCoder.Core.Agent
 
         public static readonly ModelProfile Full = new("full", false, Array.Empty<string>(), 0.8, 0);
 
+        // Keep full instructions and tools; add bounded client evidence for gpt-oss-20b without assuming server capabilities.
+        public static readonly ModelProfile GptOss = new("gpt-oss", false, Array.Empty<string>(), 0.65, 1200);
+
         /// <summary>
         /// Without outline (find_symbol and read do), remember (small models save what is not worth it), changes (the
         /// review before finishing shows the same) and compare_projects (its result comes with a request that compares two).
@@ -37,6 +42,8 @@ namespace NexaCoder.Core.Agent
 
         public string Name { get; }
 
+        public bool GuidedHints => this == Small || this == GptOss;
+
         /// <summary>The system prompt has the 8 most important rules and an example instead of all rules.</summary>
         public bool ShortRules { get; }
 
@@ -49,13 +56,59 @@ namespace NexaCoder.Core.Agent
         /// <summary>Tools the model is not offered.</summary>
         public IReadOnlyCollection<string> WithoutTools { get; }
 
-        /// <summary>The profile set as agent.profile; with "auto" the one that fits the size in the model's name.</summary>
-        public static ModelProfile For(NexaConfig config) => (config.Agent.Profile ?? "").Trim().ToLowerInvariant() switch
+        static ModelProfile? Named(string? name) => (name ?? "").Trim().ToLowerInvariant() switch
         {
             "small" => Small,
             "full" => Full,
-            _ => IsSmall(config.Llm.Model) ? Small : Full,
+            "gpt-oss" => GptOss,
+            _ => null,
         };
+
+        static readonly Regex Oss20 = new(@"(?:^|[/_. -])gpt[-_ ]?oss[-_ ]?20b(?:$|[/.:_ -])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+        /// <summary>Manual profile wins, then exact model ID, most specific wildcard, then conservative family defaults.</summary>
+        public static ModelProfile For(NexaConfig config)
+        {
+            if (Named(config.Agent.Profile) is { } manual) return manual;
+            var model = config.Llm.Model ?? "";
+            var rules = config.Agent.ModelProfiles;
+            if (rules is not null)
+            {
+                var selected = rules.Where(r => ValidPattern(r.Key) && Matches(r.Key, model))
+                    .OrderBy(r => r.Key.Contains('*') ? 1 : 0)
+                    .ThenByDescending(r => r.Key.Count(c => c != '*'))
+                    .ThenBy(r => r.Key, StringComparer.OrdinalIgnoreCase).FirstOrDefault();
+                if (Named(selected.Value) is { } custom) return custom;
+            }
+            if (Oss20.IsMatch(model)) return GptOss;
+            return IsSmall(model) ? Small : Full;
+        }
+
+        static bool ValidPattern(string pattern) => !string.IsNullOrWhiteSpace(pattern) && pattern.Length <= 128 && pattern.Count(c => c == '*') <= 4;
+        // Literal model ID matching with '*' across namespaces. No user-configured regex or backtracking timeout.
+        static bool Matches(string pattern, string model)
+        {
+            if (!pattern.Contains('*')) return string.Equals(pattern, model, StringComparison.OrdinalIgnoreCase);
+            int p = 0, m = 0, star = -1, retry = 0;
+            while (m < model.Length)
+            {
+                if (p < pattern.Length && pattern[p] == '*') { star = p++; retry = m; }
+                else if (p < pattern.Length && char.ToUpperInvariant(pattern[p]) == char.ToUpperInvariant(model[m])) { p++; m++; }
+                else if (star >= 0) { p = star + 1; m = ++retry; }
+                else return false;
+            }
+            while (p < pattern.Length && pattern[p] == '*') p++;
+            return p == pattern.Length;
+        }
+
+        internal static void ValidateRules(Dictionary<string, string>? rules)
+        {
+            if (rules is null || rules.Count > 64) throw new InvalidDataException("agent.modelProfiles must contain at most 64 model rules.");
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var rule in rules)
+                if (!ValidPattern(rule.Key) || !seen.Add(rule.Key) || (Named(rule.Value) is null && !string.Equals(rule.Value, "auto", StringComparison.OrdinalIgnoreCase)))
+                    throw new InvalidDataException("Invalid agent.modelProfiles rule. Use a model ID or wildcard and auto, small, full or gpt-oss.");
+        }
 
         /// <summary>Whether the name gives a size of 14B or less. A name without a size counts as large.</summary>
         internal static bool IsSmall(string? model)

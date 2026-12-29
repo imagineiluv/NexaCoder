@@ -1,12 +1,17 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.IO;
+using System.Reflection.Metadata;
+using System.Reflection.Metadata.Ecma335;
+using System.Reflection.PortableExecutable;
+using System.Security.Cryptography;
+using NexaCoder.Core.Files;
 using System.Text;
 using System.Text.RegularExpressions;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using NexaCoder.Core.Agent;
-using NexaCoder.Core.Files;
 using NexaCoder.Core.Llm;
 
 namespace NexaCoder.Tools.CSharp
@@ -151,6 +156,65 @@ namespace NexaCoder.Tools.CSharp
         static IEnumerable<(string Name, ClassDeclarationSyntax Node)> Types(string text) =>
             CSharpStructure.Collect(CSharpStructure.Parse(text)).Where(s => s.Node is ClassDeclarationSyntax { Parent: not TypeDeclarationSyntax, TypeParameterList: null } c && c.Modifiers.All(m => m.Text != "abstract"))
                 .Select(s => (s.QualifiedName, (ClassDeclarationSyntax)s.Node));
+
+        internal static IReadOnlyList<string> MethodNames(string path, string text) => Types(text).SelectMany(t => Tests(t.Node).Select(m => t.Name + "." + m.Identifier.Text)).Distinct(StringComparer.Ordinal).ToList();
+
+        // An exact declared method must have a sequence point in the expected source document
+        // in the actual assembly's own portable PDB, with the same source bytes. No guessed/test-name-only proof.
+        internal static bool ProvesTestSource(string assembly, string source, string method)
+        {
+            try
+            {
+                var pdb = Path.ChangeExtension(assembly, ".pdb");
+                if (!PathUtil.IsSafePath(assembly) || !PathUtil.IsSafePath(pdb) || !PathUtil.IsSafePath(source)) return false;
+                using var peStream = File.OpenRead(assembly);
+                using var pe = new PEReader(peStream);
+                using var pdbStream = File.OpenRead(pdb);
+                using var symbols = MetadataReaderProvider.FromPortablePdbStream(pdbStream);
+                var metadata = pe.GetMetadataReader();
+                var debug = symbols.GetMetadataReader();
+                var header = debug.DebugMetadataHeader;
+                if (header is null) return false;
+                var id = new BlobContentId(header.Id);
+                if (!pe.ReadDebugDirectory().Any(entry => entry.Type == DebugDirectoryEntryType.CodeView &&
+                    entry.Stamp == id.Stamp && pe.ReadCodeViewDebugDirectoryData(entry).Guid == id.Guid &&
+                    pe.ReadCodeViewDebugDirectoryData(entry).Age == 1)) return false;
+                var methods = metadata.TypeDefinitions.SelectMany(t =>
+                {
+                    var type = metadata.GetTypeDefinition(t);
+                    string name = metadata.GetString(type.Name);
+                    string ns = metadata.GetString(type.Namespace);
+                    string full = string.IsNullOrEmpty(ns) ? name : ns + "." + name;
+                    return type.GetMethods().Where(m => full + "." + metadata.GetString(metadata.GetMethodDefinition(m).Name) == method);
+                }).ToList();
+                if (methods.Count != 1) return false;
+                var selected = methods[0];
+                bool SourceMatches(MethodDebugInformation info)
+                {
+                    foreach (var point in info.GetSequencePoints())
+                    {
+                        if (point.IsHidden) continue;
+                        var handle = point.Document.IsNil ? info.Document : point.Document;
+                        if (handle.IsNil) continue;
+                        var document = debug.GetDocument(handle);
+                        string file = debug.GetString(document.Name);
+                        if (!Path.IsPathRooted(file) || !PathUtil.Comparer.Equals(PathUtil.Normalize(file), PathUtil.Normalize(source))) continue;
+                        var algorithm = debug.GetGuid(document.HashAlgorithm);
+                        using HashAlgorithm? sha = algorithm == new Guid("8829d00f-11b8-4213-878b-770e8597ac16") ? SHA256.Create() :
+                            algorithm == new Guid("ff1816ec-aa5e-4d10-87f7-6f4963833460") ? SHA1.Create() : null;
+                        if (sha is null || document.Hash.IsNil) continue;
+                        using var fileStream = File.OpenRead(source);
+                        if (sha.ComputeHash(fileStream).SequenceEqual(debug.GetBlobBytes(document.Hash))) return true;
+                    }
+                    return false;
+                }
+                if (SourceMatches(debug.GetMethodDebugInformation(MetadataTokens.MethodDebugInformationHandle(MetadataTokens.GetRowNumber(selected))))) return true;
+                return debug.MethodDebugInformation.Select(h => debug.GetMethodDebugInformation(h))
+                    .Any(info => info.GetStateMachineKickoffMethod() == selected && SourceMatches(info));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or BadImageFormatException or InvalidOperationException or NotSupportedException)
+            { return false; }
+        }
 
         static ClassDeclarationSyntax? Find(string text, string name) => Types(text).FirstOrDefault(t => t.Name == name).Node;
 

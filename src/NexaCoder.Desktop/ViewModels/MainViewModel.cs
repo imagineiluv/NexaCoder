@@ -1197,7 +1197,7 @@ namespace NexaCoder.Desktop.ViewModels
             if (result is not null) AddFooter(app, result, watch.Elapsed, isPlan);
             else if (cancelled) Feed.AddFooter(isPlan, $"{AgentName} · stopped after {Seconds(watch.Elapsed)}", problem: true);
             RefreshAll();
-            return result is not null && result.Reason != AgentStopReason.Cancelled;
+            return result is { Reason: AgentStopReason.Completed, Refused: false };
         }
 
         /// <summary>What to do about an error the agent could not get past.</summary>
@@ -1749,6 +1749,8 @@ namespace NexaCoder.Desktop.ViewModels
             {
                 if (IsPlan) throw new ArgumentException("The Plan agent cannot change files: switch to Build (tab) first.");
                 if (argument.Contains("--check")) spec = GoalSpec.Parse(argument);
+                else if (GoalSpec.HasPersistentFlag(argument) || app.Config.Agent.Goal.CumulativeLimits)
+                    throw new ArgumentException("Persistent goals require explicit --check conditions.");
                 else
                 {
                     var (proposed, cancelled, error) = await RunTaskAsync("Choosing checks", ct => runner.ProposeChecksAsync(argument, ct));

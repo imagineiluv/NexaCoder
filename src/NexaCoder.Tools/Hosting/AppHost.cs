@@ -219,7 +219,7 @@ namespace NexaCoder.Tools.Hosting
             var subagentLlm = config.Agent.Subagent is { Enabled: true, Llm: { } other } ? new OpenAiChatClient(config.Llm.With(other)) : null;
             var newLog = SubagentLogs(store, session);
             var subagentNotices = AddSubagents(tools, config, subagentLlm ?? llm, promptBuilder, session, newLog, subagentLlm?.Options);
-            var agent = new CodingAgent(llm, tools, context, promptBuilder, session, log, store);
+            var agent = new CodingAgent(llm, tools, context, promptBuilder, session, log, store) { TestNamesForFile = TestWriter.MethodNames, TestSourceProof = TestWriter.ProvesTestSource };
             var escalationLlm = config.Llm.Escalation is { } stronger ? new OpenAiChatClient(config.Llm.With(stronger)) : null;
             if (escalationLlm is not null) agent.EscalateTo(escalationLlm, escalationLlm.Options);
             var visionLlm = config.Llm.ForPictures() is { } sees ? new OpenAiChatClient(sees) : null;

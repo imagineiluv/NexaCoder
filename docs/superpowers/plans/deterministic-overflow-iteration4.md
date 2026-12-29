@@ -1,0 +1,12 @@
+# One bounded typed-overflow candidate
+
+This is a conservative small-model repair path, not an arithmetic optimizer. It does not change model routing for other requests.
+
+1. A user explicitly requests overflow repair in one uniquely authorized C# production file, with test verification permitted; ambiguous requests, incomplete file-scope audits, custom test commands and missing noninteractive grants abstain. An isolated complete semantic model must identify exactly one built-in Int32/UInt32 addition widened to double or decimal. Reject constant, lifted, dynamic, custom, checked/unchecked, overload-dependent and ambiguous expressions; recompile the single proposed syntax replacement.
+2. Execute the real full pre-edit tests. Require attributable, executed failing cases and at least one independent passing case; preserve original test source hashes and check exact test method/assembly/PDB document custody. Ordinary xUnit assertion failures are distinct from crashed/aborted or incomplete runs: strict result counters and known per-case diagnostics are required.
+3. Perform the single authorized change through the existing read/edit tools, observe exact source hashes and scope audit. Test the exact failed names and then rerun fresh full regression with unchanged oracle. No inferred or zero-test pass; the successful claim covers only those executed tests.
+4. On failure, restore only the single owned exact-hash candidate through a safe checked path; where restoration is unsafe, stop rather than overwrite external edits. Otherwise fall back to ordinary model-led repair with the rejected-candidate evidence. No repeated deterministic candidate.
+
+Native path normalization avoids treating MSBuild's default intermediate-output and package-asset relative separators as literal filename characters on portable runners. No broad framework/dependency inference is added. A mixed project that yields incomplete semantics or incompatible reference assemblies abstains.
+
+Test cases cover positive/negative typed contracts, actual baseline failing extreme pairs with a passing ordinary case, source/PDB identity and exact filtered plus full verification, missing exact evidence, ambiguous baseline, denied test authority, no overflow request, and malformed/incomplete TRX receipts. Portable .NET 8 results are evidence from the synthetic harness, not Windows runtime or arbitrary project certification. Hidden requirements, intended wraparound without clear semantic context, and SDK/project resolution outside these gates are not automatically repaired.

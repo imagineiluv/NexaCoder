@@ -56,6 +56,11 @@ namespace NexaCoder.Tools
                 return ToolResult.Error("Give name, or path and line (add name or column to pick an identifier on that line).");
             }
 
+            // The in-memory compiler parses entire projects, not just the requested file.
+            // Until it supports a permission-filtered snapshot, fail closed instead of leaking restricted code.
+            if (RequestLocator.HasRestrictedReadRules(context))
+                return ToolResult.Error("Project-wide semantic search cannot honor restricted read rules. Use permitted file-level reads instead.");
+
             string? file = null;
             if (!string.IsNullOrEmpty(path) && line is not null)
             {
@@ -207,6 +212,9 @@ namespace NexaCoder.Tools
                 if (tags.Count > 0) sb.Append("   [").Append(string.Join(", ", tags)).Append(']');
                 sb.Append('\n');
             }
+
+            if (ReferenceFinder.CompactCallEvidence(search, context.Display, f => context.Permissions.Evaluate("read", context.Display(f)) == NexaCoder.Core.Permissions.PermissionEffect.Allow) is { } edges)
+                sb.Append("\n").Append(edges).Append("\n");
 
             if (search.Unresolved > 0)
             {

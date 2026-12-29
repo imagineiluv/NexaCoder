@@ -22,7 +22,7 @@ using NexaCoder.Tools.Word;
 
 namespace NexaCoder.Tools
 {
-    public sealed class ReadTool : ITool
+    public sealed class ReadTool : ITool, ITypedOverflowProvider
     {
         /// <summary>A file up to this long is shown whole when its text is not in the conversation: in parts it takes several calls to see it.</summary>
         const int ShortFileLines = 200;
@@ -31,15 +31,23 @@ namespace NexaCoder.Tools
         static readonly TimeSpan ConnectedTimeLimit = TimeSpan.FromSeconds(5);
 
         readonly SymbolIndex? _index;
+        readonly SemanticEditCheck? _semantic;
 
         /// <param name="index">For the connected code under a C# file (agent.connectedCode); null: none.</param>
-        public ReadTool(SymbolIndex? index = null) => _index = index;
+        public ReadTool(SymbolIndex? index = null, SemanticEditCheck? semantic = null) { _index = index; _semantic = semantic; }
+
+        public Task<TypedOverflowCandidate?> FindAsync(ToolContext context, string path, CancellationToken cancellationToken)
+        {
+            if (_semantic is null || !PathUtil.IsUnder(context.Root, path) || !context.Permissions.CanProceedWithoutPrompt("read", context.Display(path)))
+                return Task.FromResult<TypedOverflowCandidate?>(null);
+            return _semantic.TypedOverflowCandidateAsync(context.Root, context.Walker, path, cancellationToken);
+        }
 
         public string Name => "read";
 
         public string Description =>
             "Read a text file with line numbers, or list a directory. For large files use offset/limit, " +
-            "or symbol to read one C# type or member (\"Type.Member\"). Word documents (.docx, .doc) are shown as text, Excel workbooks (.xlsx) and SQLite databases (.db) as tables.";
+            "or symbol to read one C# type or member (\"Type.Member\"). Word documents (.docx, .doc) are shown as text, Excel workbooks (.xlsx, with their drawings) and SQLite databases (.db) as tables.";
 
         public bool IsReadOnly => true;
 
@@ -48,7 +56,9 @@ namespace NexaCoder.Tools
             ("offset", Schema.Integer("First line to read (1-based)."), false),
             ("limit", Schema.Integer("Maximum number of lines to read."), false),
             ("symbol", Schema.String("C# type or member to read instead of a line range."), false),
-            ("sheet", Schema.String("Excel: sheet or range, e.g. \"Sheet1\" or \"Sheet1!C5:H40\" (default: the first sheet). SQLite: table (default: list the tables)."), false));
+            ("sheet", Schema.String("Excel: sheet or range, e.g. \"Sheet1\" or \"Sheet1!C5:H40\" (default: the first sheet). SQLite: table (default: list the tables)."), false),
+            ("view", Schema.String("Excel only: diagram for drawing relationships without the table."), false),
+            ("include_images", Schema.Boolean("Excel only: request vision analysis of selected sheet embedded images, subject to approval."), false));
 
         public string Summarize(ToolArgs args)
         {
@@ -77,7 +87,7 @@ namespace NexaCoder.Tools
             if (Workbook.IsWorkbook(full))
             {
                 var where = args.GetString("sheet") is { Length: > 0 } sheet ? sheet : args.GetString("symbol");
-                return WorkbookText.Read(full, display, where, args.GetInt("offset"), args.GetInt("limit"), context.Limits, cancellationToken);
+                return WorkbookText.Read(full, display, where, args.GetInt("offset"), args.GetInt("limit"), context.Limits, cancellationToken, args.GetString("view"), args.GetBool("include_images"));
             }
 
             if (WordText.IsDocument(full))
@@ -170,7 +180,14 @@ namespace NexaCoder.Tools
             }
 
             var connected = SyntaxChecker.IsCSharp(full) ? await ConnectedAsync(context, full, text, start, end, cancellationToken) : null;
-            return ToolResult.Ok(sb.ToString().TrimEnd() + (connected is null ? "" : "\n\n" + connected));
+            string? overflow = null;
+            if (_semantic is not null && first && SyntaxChecker.IsCSharp(full) && context.IsInsideRoot(full) &&
+                NexaCoder.Core.Agent.ModelProfile.For(context.Config) == NexaCoder.Core.Agent.ModelProfile.Small &&
+                Regex.IsMatch(context.CurrentRequest, @"overflow|오버플로", RegexOptions.IgnoreCase) &&
+                Regex.IsMatch(context.CurrentRequest, @"fix|repair|correct|고쳐|수정|해결", RegexOptions.IgnoreCase) &&
+                !string.Equals(context.Config.Agent.SemanticCheck, "off", StringComparison.OrdinalIgnoreCase))
+                overflow = await _semantic.OverflowHintAsync(context.Root, context.Walker, full, start, end, cancellationToken);
+            return ToolResult.Ok(sb.ToString().TrimEnd() + (connected is null ? "" : "\n\n" + connected) + (overflow is null ? "" : "\n\n" + overflow));
         }
 
         /// <summary>One read takes no more than about a third of a small context window: with more, it pushes out what it is needed with.</summary>

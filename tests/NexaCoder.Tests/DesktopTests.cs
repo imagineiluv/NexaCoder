@@ -488,6 +488,7 @@ namespace NexaCoder.Tests
                     while (_listener.IsListening)
                     {
                         var c = await _listener.GetContextAsync();
+                        if (c.Request.HttpMethod != "GET" && BeforePost is not null) await BeforePost(next);
                         var answer = c.Request.HttpMethod == "GET" ? "" : answers[Math.Min(next++, answers.Length - 1)];
                         bool refused = answer.StartsWith("400 ", StringComparison.Ordinal);
                         if (refused) c.Response.StatusCode = 400;
@@ -504,10 +505,63 @@ namespace NexaCoder.Tests
             }
 
             public string Url { get; }
+            public Func<int, Task>? BeforePost { get; set; }
 
             public void Dispose() => _listener.Close();
         }
 
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task Queued_requests_only_run_after_success(bool blankFailure)
+        {
+            using var repo = new TempRepo();
+            using var server = blankFailure
+                ? new LocalServer("", "", "", "Second answer.")
+                : new LocalServer("First answer.", "Second answer.");
+            var entered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            server.BeforePost = async index =>
+            {
+                if (index != 0) return;
+                entered.TrySetResult(true);
+                await Task.WhenAny(release.Task, Task.Delay(5000));
+            };
+            repo.Write("nexacoder.json", "{ \"llm\": { \"baseUrl\": \"" + server.Url + "\", \"model\": \"m\" }, \"agent\": { \"typeMapChars\": 0 } }");
+            var model = new MainViewModel(a => a(), new DesktopSettings(), repo.Path_("desktop.json"));
+            await model.OpenFolderAsync(repo.Root);
+            model.Prompt = "Explain the first question.";
+            var first = model.SubmitAsync();
+            try
+            {
+                Assert.Same(entered.Task, await Task.WhenAny(entered.Task, Task.Delay(5000)));
+                model.Prompt = "Explain the second question.";
+                await model.SubmitAsync();
+                Assert.True(model.HasQueue);
+            }
+            finally { release.TrySetResult(true); }
+            Assert.Same(first, await Task.WhenAny(first, Task.Delay(15000)));
+            await first;
+            Assert.False(model.HasQueue);
+            Assert.Equal(blankFailure ? 1 : 2, model.Feed.Items.OfType<UserItem>().Count());
+            Assert.Equal(blankFailure ? "Explain the second question." : "", model.Prompt);
+        }
+        [Fact]
+        public async Task Desktop_persistent_goal_command_requires_explicit_checks_and_shows_the_budget()
+        {
+            using var repo = new TempRepo();
+            using var server = new LocalServer("Done.");
+            repo.Write("nexacoder.json", "{ \"llm\": { \"baseUrl\": \"" + server.Url + "\", \"model\": \"m\" }, \"agent\": { \"typeMapChars\": 0, \"goal\": { \"judge\": \"off\" } } }");
+            repo.Write("a.txt", "ready");
+            var model = new MainViewModel(a => a(), new DesktopSettings(), repo.Path_("desktop.json"));
+            await model.OpenFolderAsync(repo.Root);
+            await model.ExecuteCommandAsync("/goal --persistent Inspect without checks");
+            Assert.Contains("explicit --check", model.Feed.Items.OfType<NoticeItem>().Last().Text);
+            await model.ExecuteCommandAsync("/goal --persistent Inspect --check file a.txt has ready");
+            var notice = model.Feed.Items.OfType<NoticeItem>().Last().Text;
+            Assert.Contains("Done.", notice);
+            Assert.Contains("Persistent budget:", notice);
+        }
         [Fact]
         public async Task A_goal_shows_over_the_prompt_while_it_runs()
         {
