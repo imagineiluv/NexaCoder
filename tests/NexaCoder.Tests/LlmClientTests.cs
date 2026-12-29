@@ -98,6 +98,70 @@ namespace NexaCoder.Tests
             Assert.Contains("reasoning progress", observer.Reasoning);
         }
 
+        static readonly string[] Pieces = Enumerable.Range(0, 20).Select(i => $"data: {{\"choices\":[{{\"delta\":{{\"content\":\"w{i} \"}}}}]}}\n\n").ToArray();
+        static readonly string[] End = { "data: {\"choices\":[{\"delta\":{\"content\":\"end\"},\"finish_reason\":\"stop\"}]}\n\n" };
+
+        /// <summary>The server had finished the reply after 150 s, and NexaCoder waited another five minutes for the rest of it.</summary>
+        [Fact]
+        public async Task A_reply_that_stops_in_the_middle_is_given_up_soon()
+        {
+            using var client = new OpenAiChatClient(new LlmOptions { IdleTimeoutSeconds = 300 }, new SilentHandler(Pieces, silence: 60_000, End)) { LostAfter = TimeSpan.FromSeconds(1) };
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            var ex = await Assert.ThrowsAsync<LlmException>(() => client.CompleteAsync(new ChatRequest { Messages = new[] { ChatMessage.User("hello") } }, new Recorder(), CancellationToken.None));
+            Assert.Contains("stopped arriving in the middle: nothing came for 1s", ex.Message);
+            Assert.True(ex.PartialResponse);
+            Assert.True(ex.IsTransient);
+            Assert.InRange(watch.Elapsed.TotalSeconds, 0.9, 30);
+        }
+
+        [Theory]
+        [InlineData("tools")] // a tool call may be held back by the server until it is whole
+        [InlineData("few")] // it only began
+        [InlineData("comment")] // the server says that it is still there
+        public async Task A_pause_that_has_a_reason_is_waited_for(string why)
+        {
+            var before = why == "few" ? Pieces.Take(3).ToArray() : why == "comment" ? Pieces.Concat(new[] { ": keepalive\n\n" }).ToArray() : Pieces;
+            using var client = new OpenAiChatClient(new LlmOptions { IdleTimeoutSeconds = 60 }, new SilentHandler(before, silence: 2500, End)) { LostAfter = TimeSpan.FromSeconds(1) };
+            var request = new ChatRequest { Messages = new[] { ChatMessage.User("hello") }, Tools = why == "tools" ? new[] { ReadTool } : Array.Empty<ToolDefinition>() };
+            var response = await client.CompleteAsync(request, new Recorder(), CancellationToken.None);
+            Assert.EndsWith("end", response.Content);
+        }
+
+        /// <summary>Gives its lines at once, then nothing for a while, then the rest.</summary>
+        sealed class SilentHandler : HttpMessageHandler
+        {
+            readonly string[] _before, _after;
+            readonly int _silence;
+            public SilentHandler(string[] before, int silence, string[] after) { _before = before; _silence = silence; _after = after; }
+
+            protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            {
+                var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new SilentStream(this)) };
+                response.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("text/event-stream");
+                return Task.FromResult(response);
+            }
+
+            sealed class SilentStream : MemoryStream
+            {
+                readonly SilentHandler _owner;
+                readonly CancellationTokenSource _closed = new();
+                int _at;
+                public SilentStream(SilentHandler owner) => _owner = owner;
+
+                public override async Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken token)
+                {
+                    int at = _at++;
+                    if (at == _owner._before.Length) await Task.Delay(_owner._silence, _closed.Token);
+                    var line = at < _owner._before.Length ? _owner._before[at] : at - _owner._before.Length < _owner._after.Length ? _owner._after[at - _owner._before.Length] : "";
+                    var bytes = Encoding.UTF8.GetBytes(line);
+                    Array.Copy(bytes, 0, buffer, offset, bytes.Length);
+                    return bytes.Length;
+                }
+
+                protected override void Dispose(bool disposing) { _closed.Cancel(); base.Dispose(disposing); }
+            }
+        }
+
         [Fact]
         public async Task User_cancel_interrupts_a_comment_only_stream()
         {
