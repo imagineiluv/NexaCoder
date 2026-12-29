@@ -145,6 +145,9 @@ namespace NexaCoder.Core.Tools
         /// <summary>Parts of that code which had no room in the context and were read for notes first.</summary>
         public const string RequestFlowParts = "request.flowParts";
 
+        /// <summary>A question was answered from the code that went with it, as the context window had no room to read more.</summary>
+        public const string AnswerFromNote = "answer.fromNote";
+
         /// <summary>The two projects a request compares went with it, compared by NexaCoder.</summary>
         public const string RequestCompared = "request.compared";
 

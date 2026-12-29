@@ -124,7 +124,8 @@ Do not paste whole files, and do not describe how you searched.
         const string PlanSection = @"
 # Mode: PLAN
 You can read, search, build and run tests; tools that modify files or run commands are disabled.
-Investigate the code, then reply with a concrete plan: the files and symbols to change, what to change in each, and how to verify it.";
+Investigate the code, then reply with a concrete plan: the files and symbols to change, what to change in each, and how to verify it.
+When the request is a question or asks to explain or analyze something, it needs no plan: answer it.";
 
         readonly string _root;
         readonly NexaConfig _config;

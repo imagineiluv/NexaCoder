@@ -516,6 +516,10 @@ namespace NexaCoder.Core.Agent
             // answer after any tool must be recovered without replaying a tool.
             bool toolAttempted = pipeline?.Messages.Any(m=>m.Role==Roles.Tool) == true;
             bool answerOnlyRecovery = false;
+            // In a small window the code that was followed for a question takes nearly all the room: the first file the model reads pushes it out,
+            // and then the model reads the same places again until it stops without an answer.
+            bool mayAnswerFromNote = followed is { HasCode: true } && !made && !RuleClassifier.TellsToChange(input);
+            bool noRoomSaid = false;
             bool thinkLess = false;
             string? lastThoughts = null;
             bool rawLogged = false;
@@ -537,7 +541,15 @@ namespace NexaCoder.Core.Agent
                 if (cancellationToken.IsCancellationRequested) return new AgentRunResult("", step - 1, AgentStopReason.Cancelled);
                 observer.OnStepStart(step);
 
-                var tools = answerOnlyRecovery ? Array.Empty<ToolDefinition>() : OfferedTools();
+                bool fromNote = mayAnswerFromNote && !toolAttempted && !HasRoomToRead();
+                if (fromNote && !noRoomSaid)
+                {
+                    noRoomSaid = true;
+                    Stats.Count(AgentStats.AnswerFromNote);
+                    Append(ChatMessage.User("[note] " + NoRoomToRead, MessageKind.Note));
+                }
+
+                var tools = answerOnlyRecovery || fromNote ? Array.Empty<ToolDefinition>() : OfferedTools();
                 bool changeNow = budget.ChangeNow(step, Changed());
                 if (changeNow) tools = tools.Where(t => !StepBudget.Searches(t.Name)).ToList();
                 bool onlyChange = again.ChangeNow && tools.Any(t => EditVote.EditTools.Contains(t.Name));
@@ -881,7 +893,7 @@ namespace NexaCoder.Core.Agent
                         answer.Clear();
                         Stats.Count(problem.Statistic);
                         observer.OnNotice(problem.Notice);
-                        Append(ChatMessage.User("[note] " + problem.Note, MessageKind.Note));
+                        Append(ChatMessage.User("[note] " + problem.Note + (fromNote ? " You cannot read files now: correct the answer with what is above, and say what you could not check." : ""), MessageKind.Note));
                         continue;
                     }
 
@@ -1447,6 +1459,19 @@ namespace NexaCoder.Core.Agent
             if (last.EndsWith(":", StringComparison.Ordinal) || last.EndsWith("：", StringComparison.Ordinal)) return true;
             if (OfferOrClosing.IsMatch(last)) return false;
             return EnglishIntent.IsMatch(last) || KoreanIntent.IsMatch(last);
+        }
+
+        const string NoRoomToRead =
+            "The context window has no room to read files besides the code and facts above. Answer the request now, in full, from them, with the names, files and lines they give. " +
+            "Where they are not enough, say so and name the method to ask about next.";
+
+        /// <summary>Whether one more file would fit beside what is there, about 150 lines of code.</summary>
+        bool HasRoomToRead()
+        {
+            const int OneRead = 2000;
+            var tools = OfferedTools();
+            int fixedTokens = TokenEstimator.Estimate(_prompt.Build(Session.Mode, tools)) + (Config.Llm.IsTextToolMode ? 0 : TokenEstimator.Estimate(tools));
+            return ContextPruner.Budget(Config, fixedTokens) - TokenEstimator.Estimate(Session.History) * ContextPruner.Scale(Session) >= OneRead;
         }
 
         /// <summary>The last paragraphs of a text, about 800 characters.</summary>

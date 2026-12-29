@@ -401,6 +401,44 @@ namespace Bakery
         }
 
         [Theory]
+        [InlineData(8192, "Oven의 흐름을 분석해 줘", true)]
+        [InlineData(65536, "Oven의 흐름을 분석해 줘", false)]
+        public async Task With_no_room_to_read_more_a_question_is_answered_from_what_went_with_it(int window, string request, bool fromNote)
+        {
+            using var repo = new TempRepo();
+            repo.Write("Oven.cs", "class Oven { public void Heat() { } }\n");
+            var config = new NexaConfig();
+            config.Llm.ContextWindow = window;
+            var context = repo.Context(config: config);
+            var llm = new ScriptedLlm().ThenAnswer("Oven.Heat heats.").ThenAnswer("Oven.Heat heats the oven.");
+            var note = string.Concat(Enumerable.Range(0, 260).Select(i => $"{i}| oven.Heat(step{i});\n"));
+            var agent = new CodingAgent(llm, StandardTools.Create(), context, new SystemPromptBuilder(repo.Root, config, ProjectScanner.BuildContext(repo.Root, context.Walker)))
+            {
+                Follow = (r, notice, ct) => Task.FromResult<FollowedCode?>(new FollowedCode(note, true)),
+                CheckAnswer = (r, answer, changed, ct) => Task.FromResult(answer.Contains("the oven") ? null : new AnswerProblem("Oven.Heat was not read.", "not read")),
+            };
+            var result = await agent.RunAsync(request, NullAgentObserver.Instance, CancellationToken.None);
+            Assert.Equal("Oven.Heat heats the oven.", result.FinalText);
+            Assert.Equal(2, llm.Requests.Count);
+            foreach (var sent in llm.Requests)
+            {
+                Assert.Equal(fromNote, sent.Tools.Count == 0);
+                Assert.Contains(sent.Messages, m => m.Content?.Contains("oven.Heat(step259)") == true);
+                Assert.Equal(fromNote ? 1 : 0, sent.Messages.Count(m => m.Content?.Contains("has no room to read files") == true));
+            }
+
+            Assert.Equal(fromNote, llm.Requests[1].Messages.Last().Content!.Contains("You cannot read files now"));
+            Assert.Equal(fromNote ? 1 : 0, context.Stats[AgentStats.AnswerFromNote]);
+
+            // Never for a change: that needs the tools.
+            llm = new ScriptedLlm().ThenAnswer("Facts: Oven.Heat").ThenAnswer("the oven").ThenAnswer("the oven");
+            agent = new CodingAgent(llm, StandardTools.Create(), repo.Context(config: config), new SystemPromptBuilder(repo.Root, config, "")) { Follow = (r, notice, ct) => Task.FromResult<FollowedCode?>(new FollowedCode(note, true)) };
+            await agent.RunAsync("Oven.Heat의 버그를 고쳐 줘", NullAgentObserver.Instance, CancellationToken.None);
+            Assert.Contains(llm.Requests, r => r.Tools.Count > 0);
+            Assert.DoesNotContain(agent.Session.History, m => m.Content?.Contains("has no room to read files") == true);
+        }
+
+        [Theory]
         [InlineData("이 솔루션 구조 설명해 줘", true, false)]
         [InlineData("프로그램이 켜질 때 하는 일을 설명해 줘", true, false)]
         [InlineData("How is the whole project organized?", true, false)]
