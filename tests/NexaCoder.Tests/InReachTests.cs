@@ -16,11 +16,12 @@ namespace NexaCoder.Tests
         const string Types = "using System.Collections.Generic;\n\nnamespace Shop\n{\n    public class Line { public string Product { get; set; } }\n    public class Customer { public string Name { get; set; } }\n" +
             "    public class Order { public Customer Customer { get; set; } public List<Line> Lines { get; } = new List<Line>(); public decimal Total; }\n}\n";
 
-        static async Task<string> In(string code, string members = "")
+        static async Task<string> In(string code, string members = "", string? more = null)
         {
             using var repo = new TempRepo();
             repo.Write("Shop.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net48</TargetFramework><LangVersion>9.0</LangVersion></PropertyGroup></Project>");
             repo.Write("Types.cs", Types);
+            if (more is not null) repo.Write("Services.cs", more);
             var content = "using System.Collections.Generic;\n\nnamespace Shop\n{\n    public class Export\n    {\n        " + members + "\n        public void Write(List<Order> orders, Line first)\n        {\n            " + code + "\n        }\n    }\n}\n";
             var result = await new WriteTool(Check).ExecuteAsync(new ToolArgs(new JsonObject { ["path"] = "Export.cs", ["content"] = content }), repo.Context(), CancellationToken.None);
             Assert.False(result.IsError, result.Output);
@@ -51,5 +52,32 @@ namespace NexaCoder.Tests
             Assert.Contains("CS1061", output);
             Assert.DoesNotContain(": write ", output);
         }
+
+        const string Services = "namespace Shop\n{\n    public class Inventory { public int StockOf(string product) => 1; }\n    public class Service\n    {\n        readonly Inventory _inventory;\n" +
+            "        public Service(Inventory inventory) { _inventory = inventory; }\n        public void Pay(Order order) { }\n    }\n    public class Loose { Inventory _inventory = new Inventory(); public int N => _inventory.StockOf(\"\"); }\n}\n";
+
+        const string Helpers = "static Service NewService(Inventory inventory) => new Service(inventory);\n        static Inventory Stocked(string product) => new Inventory();\n        static void Same(decimal a, decimal b) { }";
+
+        [Theory]
+        [InlineData("var order = orders[0]; Same(8m, NewService(new Inventory()).Total(order));", "order has Total itself: write order.Total, not NewService(new Inventory()).Total(order). Service (Services.cs) has: void Pay(Order order).")]
+        [InlineData("Order a = orders[0], b = orders[1]; var service = NewService(new Inventory()); Same(8m, service.Total(b));", "b has Total itself: write b.Total, not service.Total(b).")] // which of the two is clear
+        public async Task What_the_call_is_given_has_it(string code, string told) => Assert.Contains(told, await In(code, Helpers, Services));
+
+        [Theory]
+        [InlineData("var service = NewService(Stocked(\"Pen\"));\n            var n = service.Inventory.StockOf(\"Pen\");", "Service keeps its Inventory to itself (_inventory is private); it is the one that Service was given. " +
+            "Before line 12 add: var inventory = Stocked(\"Pen\"); then in line 12 write inventory for Stocked(\"Pen\"), and here inventory, not service.Inventory.")]
+        [InlineData("var mine = Stocked(\"Pen\"); var service = new Service(mine); var n = service.Inventory.StockOf(\"Pen\");", "Here that is mine: write mine, not service.Inventory.")]
+        [InlineData("var other = Stocked(\"Ink\"); var mine = Stocked(\"Pen\"); var service = NewService(mine); var n = service.Inventory.StockOf(\"Pen\");", "Here that is mine: write mine, not service.Inventory.")] // not the other one
+        [InlineData("var mine = Stocked(\"Pen\"); Service service; service = NewService(mine); var n = service.Inventory.StockOf(\"Pen\");", "mine is an Inventory: write mine, not service.Inventory.")]
+        [InlineData("int inventory = 1; var service = new Service(new Inventory()); var n = service.Inventory.StockOf(\"Pen\");", "add: var givenInventory = new Inventory(); then")] // the name is taken
+        [InlineData("var n = NewService(new Inventory()).Inventory.StockOf(\"Pen\");", "Keep that Inventory in a variable before you give it, and use the variable, not NewService(new Inventory()).Inventory.")]
+        public async Task What_an_object_was_given_is_used_directly(string code, string told)
+        {
+            var output = await In(code, Helpers, Services);
+            Assert.True(output.Contains(told), output);
+        }
+
+        [Fact]
+        public async Task An_object_that_makes_it_itself_was_not_given_it() => Assert.DoesNotContain("keeps its", await In("var n = new Loose().Inventory.StockOf(\"Pen\");", Helpers, Services));
     }
 }
