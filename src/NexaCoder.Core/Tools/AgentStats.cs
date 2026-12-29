@@ -120,10 +120,19 @@ namespace NexaCoder.Core.Tools
 
         /// <summary>The answer said that something is missing that is there, and went back to the model.</summary>
         public const string AnswerMissingClaim = "answer.missingClaim";
+
+        /// <summary>The answer told about classes whose code the model had not seen, and went back to it.</summary>
+        public const string AnswerUnread = "answer.unread";
         public const string CheckFixRounds = "check.fixRounds";
 
         /// <summary>The request named code that was found and pointed out to the model.</summary>
         public const string RequestLocated = "request.located";
+
+        /// <summary>A request to explain code went with how this code is connected, followed by NexaCoder.</summary>
+        public const string RequestFlow = "request.flow";
+
+        /// <summary>Parts of that code which had no room in the context and were read for notes first.</summary>
+        public const string RequestFlowParts = "request.flowParts";
 
         /// <summary>The two projects a request compares went with it, compared by NexaCoder.</summary>
         public const string RequestCompared = "request.compared";

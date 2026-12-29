@@ -106,6 +106,10 @@ namespace NexaCoder.Core.Agent
 
         internal ILlmClient Llm => _llm;
 
+        /// <summary>A short question to the model outside of the conversation; null when there is no answer.</summary>
+        public Task<string?> AskAsideAsync(string rules, string question, CancellationToken cancellationToken) =>
+            InternalQuery.AskTextAsync(_llm, Session, rules, question, cancellationToken, thinkLess: true);
+
         internal SessionStore? Store => _store;
 
         /// <summary>Notes for the next request.</summary>
@@ -206,9 +210,12 @@ namespace NexaCoder.Core.Agent
         /// <summary>Finds the code a request names; what it returns goes just before the request (see RequestLocator). Null: nothing.</summary>
         public Func<string, CancellationToken, Task<string?>>? Locate { get; set; }
 
+        /// <summary>Follows the code a request to explain it names; what it returns goes just before the request (see CodeFlow). Null: nothing.</summary>
+        public Func<string, Action<string>, CancellationToken, Task<FollowedCode?>>? Follow { get; set; }
+
         /// <summary>
         /// Checks an answer before the request ends: the request, the answer and the files changed in this session (see
-        /// MissingClaims). What it finds wrong goes back to the model once. Null: no check.
+        /// MissingClaims and UnreadCode). What it finds wrong goes back to the model once. Null: no check.
         /// </summary>
         public Func<string, string, IReadOnlyCollection<string>, CancellationToken, Task<AnswerProblem?>>? CheckAnswer { get; set; }
 
@@ -338,6 +345,7 @@ namespace NexaCoder.Core.Agent
             string? attachments;
             var images = new List<ChatImage>();
             string? located;
+            FollowedCode? followed;
             bool mustLook = false;
             string? plan;
             FixPipeline.Run? pipeline = null;
@@ -350,6 +358,8 @@ namespace NexaCoder.Core.Agent
 
                 // A comparison can be answered from itself, and an attached file has been seen.
                 mustLook = located is not null && (located.Contains(NamesFound) || located.Contains(FilesFound)) && compared == Stats[AgentStats.RequestCompared] && attachments is null;
+                followed = Follow is null || _childSteps is not null || images.Count > 0 || compared != Stats[AgentStats.RequestCompared] ? null : await Follow(input, observer.OnNotice, cancellationToken);
+                mustLook &= followed is not { HasCode: true };
                 if (Pipeline is not null && images.Count == 0 && maxSteps > FixPipeline.MaxSteps && ChangeRequest(input) is { } bug && FixPipeline.Fits(bug))
                 {
                     pipeline = Pipeline.Start(bug, attachments, _llm, Config.Llm, Session, call => ExecuteToolAsync(call, observer, cancellationToken), observer);
@@ -383,6 +393,8 @@ namespace NexaCoder.Core.Agent
                 Stats.Count(AgentStats.RequestLocated);
                 Append(ChatMessage.User("[note] " + located, MessageKind.Note));
             }
+
+            if (followed is not null && !made) Append(ChatMessage.User("[note] " + followed.Note, MessageKind.Note));
 
             if (!made && plan is null && Example is { } examples && ChangeRequest(input) is { } like && Subagents.Architect.Fits(like) &&
                 await Task.Run(() => examples.For(like)) is { } example)
@@ -754,7 +766,7 @@ namespace NexaCoder.Core.Agent
                         // Once: a model that says it again may know better.
                         answerChecked = true;
                         answer.Clear();
-                        Stats.Count(AgentStats.AnswerMissingClaim);
+                        Stats.Count(problem.Statistic);
                         observer.OnNotice(problem.Notice);
                         Append(ChatMessage.User("[note] " + problem.Note, MessageKind.Note));
                         continue;

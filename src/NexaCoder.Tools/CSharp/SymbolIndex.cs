@@ -21,7 +21,7 @@ namespace NexaCoder.Tools.CSharp
 
         public sealed record Hit(string File, Entry Entry, int Score);
 
-        readonly ConcurrentDictionary<string, (DateTime WriteTime, long Length, Entry[] Entries, string[] Names, CodeLinks Links)> _files = new(PathUtil.Comparer);
+        readonly ConcurrentDictionary<string, (DateTime WriteTime, long Length, Entry[] Entries, string[] Names, CodeLinks Links, CodeCalls Calls)> _files = new(PathUtil.Comparer);
 
         public int FileCount => _files.Count;
 
@@ -33,6 +33,9 @@ namespace NexaCoder.Tools.CSharp
 
         /// <summary>What a file sets in other objects and hands on to other code.</summary>
         internal CodeLinks Links(string file) => _files.TryGetValue(file, out var data) ? data.Links : CodeLinks.None;
+
+        /// <summary>What a file calls, and the handlers it connects.</summary>
+        internal CodeCalls Calls(string file) => _files.TryGetValue(file, out var data) ? data.Calls : CodeCalls.None;
 
         public void Refresh(IReadOnlyList<string> files, long maxFileBytes, CancellationToken cancellationToken)
         {
@@ -62,7 +65,7 @@ namespace NexaCoder.Tools.CSharp
                         .Where(s => s.Kind != "namespace")
                         .Select(s => new Entry(s.Kind, s.Name, s.Container, s.Signature, s.StartLine, s.EndLine))
                         .ToArray();
-                    _files[file] = (info.LastWriteTimeUtc, info.Length, entries, names, CodeLinks.Collect(root));
+                    _files[file] = (info.LastWriteTimeUtc, info.Length, entries, names, CodeLinks.Collect(root), CodeCalls.Collect(root));
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {

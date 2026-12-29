@@ -7,6 +7,7 @@ using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using NexaCoder.Core.Files;
 using NexaCoder.Core.Tools;
 using NexaCoder.Tools.CSharp;
@@ -80,7 +81,42 @@ namespace NexaCoder.Tools
             var (targets, problem, isError) = Resolve(snapshot, context, name, file, line, column);
             if (targets is null) return (problem, isError);
             var search = ReferenceFinder.Find(snapshot, targets, max);
-            return (Format(search, context, max), false);
+            return (Format(search, context, max) + ByName(snapshot, targets, context), false);
+        }
+
+        /// <summary>
+        /// The places where a method is named in a text, as reflection does: GetMethod("OnStart"), Dispatch("OnStart"), Click="OnStart" in
+        /// XAML. The compiler sees no use there, so without them a method that is called can look unused.
+        /// </summary>
+        static string ByName(SemanticWorkspace.Snapshot snapshot, IReadOnlyList<ISymbol> targets, ToolContext context)
+        {
+            const int Max = 12;
+            if (targets.FirstOrDefault(t => t is IMethodSymbol { MethodKind: MethodKind.Ordinary }) is not { Name: var name }) return "";
+            var places = new List<string>();
+            var seen = new HashSet<string>(PathUtil.Comparer);
+            foreach (var project in snapshot.Projects.Where(p => snapshot.Mentions(p, new[] { "\"" + name + "\"" })))
+            {
+                foreach (var file in project.SourceFiles.Where(f => seen.Add(f)))
+                {
+                    snapshot.CancellationToken.ThrowIfCancellationRequested();
+                    if (snapshot.TextOf(project, file) is not { } text || text.IndexOf("\"" + name + "\"", StringComparison.Ordinal) < 0) continue;
+                    var root = CSharpStructure.Parse(text).GetRoot(snapshot.CancellationToken);
+                    var lines = root.DescendantTokens().Where(t => t.IsKind(SyntaxKind.StringLiteralToken) && t.ValueText == name).Select(t => t.GetLocation().GetLineSpan().StartLinePosition.Line).Distinct();
+                    places.AddRange(lines.Select(l => $"  {context.Display(file)}:{l + 1}  {Clip(text.Split('\n')[l].Trim(), 160)}"));
+                }
+            }
+
+            foreach (var target in targets.SelectMany(t => t.Locations).Where(l => l.IsInSource).Select(l => l.SourceTree!.FilePath).Where(f => f.EndsWith(".xaml.cs", StringComparison.OrdinalIgnoreCase)).Distinct(PathUtil.Comparer))
+            {
+                var view = target.Substring(0, target.Length - 3);
+                if (!File.Exists(view)) continue;
+                var lines = TextFile.Read(view).Text.Split('\n');
+                places.AddRange(Enumerable.Range(0, lines.Length).Where(i => lines[i].Contains("\"" + name + "\"")).Select(i => $"  {context.Display(view)}:{i + 1}  {Clip(lines[i].Trim(), 160)}"));
+            }
+
+            if (places.Count == 0) return "";
+            return $"\n\nNamed in a text ({places.Count}): it may be called from there by its name (reflection, XAML); read the place to be sure.\n" +
+                string.Join("\n", places.Take(Max)) + (places.Count > Max ? $"\n  ... and {places.Count - Max} more" : "");
         }
 
         /// <summary>The symbol, or the overloads of one method, that a name or a place stands for; null with the reason.</summary>

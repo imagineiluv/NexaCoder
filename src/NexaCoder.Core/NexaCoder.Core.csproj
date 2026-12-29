@@ -42,6 +42,7 @@
     </Compile>
     <Compile Include="Agent\AgentTypes.cs" />
     <Compile Include="Agent\AnswerProblem.cs" />
+    <Compile Include="Agent\FollowedCode.cs" />
     <Compile Include="Agent\CodingAgent.cs" />
     <Compile Include="Agent\Compactor.cs" />
     <Compile Include="Agent\ContextPruner.cs" />

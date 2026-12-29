@@ -55,6 +55,12 @@ namespace NexaCoder.Core.Tools.Routing
         static readonly Regex Questions = new(
             @"[?？]|(?:프로젝트|솔루션|폴더)[를을의]?\s*(?:서로\s*)?(?:비교|차이)|\bcompare\b.{0,60}\b(?:projects?|solutions?|folders?)\b|어디|왜|무엇|어떻게|설명|알려|요약|보여|찾아|\b(?:where|why|what|which|who|how|explain|describe|show|find|list|summari[sz]e)\b", Options);
 
+        // To explain how code works, not to look up one place in it.
+        static readonly Regex Explains = new(
+            @"분석|설명|원인|원리|파악|이해|리뷰|검토|\b(?:explain|describe|analy[sz]e|analysis|understand|walk\s+(?:me\s+)?through|trace|review)\b", Options);
+        static readonly Regex Works = new(
+            @"어떻게|왜|동작|작동|흐름|과정|순서|구조|역할|영향|하는\s*일|무슨\s*일|언제|이어지|호출|\b(?:how|why|what\s+(?:happens|does|do|did|is|are)|when|which\s+(?:class|method|code)\w*|flow|involved|calls?|called|callers?)\b", Options);
+
         // Of two things that can be named, not "비교 연산자" or "compare strings ignoring case".
         static readonly Regex Comparison = new(
             @"비교|차이|다른\s*(?:점|부분|게|것)|달라|다릅|다른지|빠진|누락|\b(?:compar(?:e|es|ed|ing|ison)|differ(?:s|ent|ence|ences)?|diff|versus|vs|missing)\b", Options);
@@ -64,6 +70,21 @@ namespace NexaCoder.Core.Tools.Routing
         /// two projects or folders.
         /// </summary>
         public static bool IsComparison(string request) => Comparison.IsMatch(request);
+
+        /// <summary>Whether a request has a word for it: "분석", "설명", "explain", "analyze".</summary>
+        public static bool SaysToExplain(string request) => Explains.IsMatch(request);
+
+        /// <summary>
+        /// Whether a request asks how code works, and not to change it: "OrderService 분석해 줘", "how does Submit work". A word like
+        /// "버그" may be in it, as in "버그 원인 분석해 줘".
+        /// </summary>
+        public static bool AsksToExplain(string request)
+        {
+            if (TellsToChange(request)) return false;
+            if (Explains.IsMatch(request)) return true;
+            var route = Classify(request);
+            return route.Kind == Ask && Works.IsMatch(request);
+        }
 
         /// <summary>Whether a request names a SQLite file, or says that it is about a database file.</summary>
         public static bool NamesDatabase(string request) => Databases.IsMatch(request);

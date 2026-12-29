@@ -240,7 +240,23 @@ namespace NexaCoder.Tools.Hosting
             else if (pipeline != "off") agent.Pipeline = new FixPipeline(context, new CodeMap(context, index), () => instructions.Text);
             if (config.Agent.SimilarExample) agent.Example = new SimilarExample(config.Agent.ExamplesFolder ?? store.Folder, session.Id);
             if (config.Agent.LocateNames) agent.Locate = new RequestLocator(context, index).LocateAsync;
-            if (config.Agent.CheckMissing) agent.CheckAnswer = new MissingClaims(context, index).CheckAsync;
+            var checks = new List<Func<string, string, IReadOnlyCollection<string>, CancellationToken, Task<AnswerProblem?>>>();
+            if (config.Agent.CheckMissing) checks.Add(new MissingClaims(context, index).CheckAsync);
+            if (config.Agent.CodeFlow)
+            {
+                var flow = new CodeFlow(context, index) { Ask = agent.AskAsideAsync };
+                agent.Follow = flow.FollowAsync;
+                checks.Add(new UnreadCode(context, index, flow).CheckAsync);
+            }
+
+            if (checks.Count > 0)
+            {
+                agent.CheckAnswer = async (request, answer, changed, cancellationToken) =>
+                {
+                    foreach (var check in checks) if (await check(request, answer, changed, cancellationToken) is { } problem) return problem;
+                    return null;
+                };
+            }
 
             // Web content read before the break is still in the conversation.
             if (session.History.Any(m => m.Role == Roles.Tool && m.ToolName is "web_fetch" or "web_search")) context.Permissions.UntrustedInput = true;
