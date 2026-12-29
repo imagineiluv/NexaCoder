@@ -874,7 +874,7 @@ namespace NexaCoder.Core.Agent
                         continue;
                     }
 
-                    if (!empty && !cutOff && mustLook && !hasLooked && nudges < MaxNudges && !Session.History.Any(m => m.Role == Roles.Tool || m.Kind == MessageKind.Summary) && !response.Content.TrimEnd().EndsWith("?", StringComparison.Ordinal))
+                    if (!empty && !cutOff && mustLook && !hasLooked && !fromNote && nudges < MaxNudges && !Session.History.Any(m => m.Role == Roles.Tool || m.Kind == MessageKind.Summary) && !response.Content.TrimEnd().EndsWith("?", StringComparison.Ordinal))
                     {
                         // The request is about code that is there, and nothing was read: the answer is a guess.
                         nudges++;
@@ -1004,7 +1004,7 @@ namespace NexaCoder.Core.Agent
                         continue;
                     }
 
-                    if (failure is null && !answerOnlyRecovery && !guessSaid && !answerChecked && !hasLooked && !empty && !cutOff && step < maxSteps && attachments is null &&
+                    if (failure is null && !answerOnlyRecovery && !guessSaid && !answerChecked && !hasLooked && !fromNote && !empty && !cutOff && step < maxSteps && attachments is null &&
                         !text.TrimEnd().EndsWith("?", StringComparison.Ordinal) && !Session.History.Any(m => m.Role == Roles.Tool || m.Kind == MessageKind.Summary) && NamesCodeUnasked(input, text))
                     {
                         guessSaid = true;

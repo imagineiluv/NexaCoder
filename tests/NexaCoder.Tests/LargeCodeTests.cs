@@ -454,6 +454,26 @@ namespace Bakery
             Assert.DoesNotContain(agent.Session.History, m => m.Content?.Contains("has no room to read files") == true);
         }
 
+        /// <summary>It had the code and no tools, was told to open a file first, and wrote the same answer again.</summary>
+        [Theory]
+        [InlineData(8192, 1)]
+        [InlineData(65536, 2)]
+        public async Task A_model_that_cannot_open_files_is_not_told_to(int window, int requests)
+        {
+            using var repo = new TempRepo();
+            repo.Write("Oven.cs", "class Oven { public void Heat() { new FrontDoor().Close(); } }\n");
+            repo.Write("FrontDoor.cs", "class FrontDoor { public void Close() { } }\n");
+            var config = new NexaConfig();
+            config.Llm.ContextWindow = window;
+            var note = string.Concat(Enumerable.Range(0, 260).Select(i => $"{i}| oven.Heat(step{i});\n"));
+            var llm = new ScriptedLlm().ThenAnswer("Oven.Heat closes the FrontDoor.").ThenAnswer("Oven.Heat closes the FrontDoor.");
+            var context = repo.Context(config: config);
+            var agent = new CodingAgent(llm, StandardTools.Create(), context, new SystemPromptBuilder(repo.Root, config, "")) { Follow = (r, notice, ct) => Task.FromResult<FollowedCode?>(new FollowedCode(note, true)) };
+            Assert.Equal("Oven.Heat closes the FrontDoor.", (await agent.RunAsync("Oven의 흐름을 분석해 줘", NullAgentObserver.Instance, CancellationToken.None)).FinalText);
+            Assert.Equal(requests, llm.Requests.Count);
+            Assert.Equal(requests - 1, context.Stats[AgentStats.NudgeUnseen]);
+        }
+
         /// <summary>Four questions about a large program got no answer in 25 minutes: the model read on, and each round pushed out the one before.</summary>
         [Theory]
         [InlineData(8192, "Oven의 흐름을 분석해 줘", true)]
