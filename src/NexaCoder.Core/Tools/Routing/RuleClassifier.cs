@@ -48,6 +48,10 @@ namespace NexaCoder.Core.Tools.Routing
         static readonly Regex Builds = new(@"빌드|컴파일|\bCS\d{4}\b|\b(?:build|compil\w*)\b", Options);
         static readonly Regex Webs = new(@"https?://|검색해|최신|문서\s*찾|\b(?:search the web|web search|latest|look up)\b", Options);
         static readonly Regex Notes = new(@"위키|기억해|\b(?:wiki|remember)\b", Options);
+
+        // A database file, not every request about code that has to do with a database.
+        static readonly Regex Databases = new(
+            @"(?<![a-z0-9_])sqlite|\.(?:db3?|sqlite3?|s3db|sl3)(?![a-z0-9_])|(?:(?<![a-z0-9_])db|디비|데이터\s*베이스|database)\s*(?:파일|files?(?![a-z]))", Options);
         static readonly Regex Questions = new(
             @"[?？]|(?:프로젝트|솔루션|폴더)[를을의]?\s*(?:서로\s*)?(?:비교|차이)|\bcompare\b.{0,60}\b(?:projects?|solutions?|folders?)\b|어디|왜|무엇|어떻게|설명|알려|요약|보여|찾아|\b(?:where|why|what|which|who|how|explain|describe|show|find|list|summari[sz]e)\b", Options);
 
@@ -60,6 +64,9 @@ namespace NexaCoder.Core.Tools.Routing
         /// two projects or folders.
         /// </summary>
         public static bool IsComparison(string request) => Comparison.IsMatch(request);
+
+        /// <summary>Whether a request names a SQLite file, or says that it is about a database file.</summary>
+        public static bool NamesDatabase(string request) => Databases.IsMatch(request);
 
         /// <summary>The groups a kind of request usually gets; null for a name that is no kind.</summary>
         public static IReadOnlyList<string>? GroupsOf(string kind) => kind.ToLowerInvariant() switch

@@ -631,7 +631,7 @@ namespace NexaCoder.Desktop
                 Title = "Attach files to the request",
                 Multiselect = true,
                 InitialDirectory = _vm.Root,
-                Filter = "Files and pictures|*.*|Pictures|*.png;*.jpg;*.jpeg;*.jfif;*.gif;*.bmp;*.tif;*.tiff;*.webp;*.heic;*.avif|Excel workbooks|*.xlsx;*.xlsm;*.xltx;*.xltm",
+                Filter = "Files and pictures|*.*|Pictures|*.png;*.jpg;*.jpeg;*.jfif;*.gif;*.bmp;*.tif;*.tiff;*.webp;*.heic;*.avif|Excel workbooks|*.xlsx;*.xlsm;*.xltx;*.xltm|SQLite databases|*.db;*.db3;*.sqlite;*.sqlite3",
             };
             return dialog.ShowDialog(this) == true ? dialog.FileNames : null;
         }

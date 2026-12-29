@@ -115,6 +115,7 @@
     <Compile Include="TextCopyTests.cs" />
     <Compile Include="ToolCallFixerTests.cs" />
     <Compile Include="UnescapedQuotesTests.cs" />
+    <Compile Include="SqliteTests.cs" />
     <Compile Include="SubagentTests.cs" />
     <Compile Include="FixPipelineTests.cs" />
     <Compile Include="GoalAttemptsTests.cs" />

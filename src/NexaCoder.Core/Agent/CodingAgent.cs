@@ -11,6 +11,7 @@ using System.Threading.Tasks;
 using NexaCoder.Core.Build;
 using NexaCoder.Core.Config;
 using NexaCoder.Core.Files;
+using NexaCoder.Core.Files.Sqlite;
 using NexaCoder.Core.Llm;
 using NexaCoder.Core.Tools;
 using NexaCoder.Core.Tools.Routing;
@@ -930,6 +931,11 @@ namespace NexaCoder.Core.Agent
                     var widened = stuck.ToolKeepsFailing ? Widen(null, "a tool kept failing", observer)
                         : blockedRepeats == 2 ? Widen(null, "the same call was repeated", observer)
                         : called is not null ? Widen(called, "called " + called.Name, observer) : "";
+                    if (toolName == "read" && !result.IsError && PathArgument(call) is { } database && SqliteFile.IsDatabase(_context.ResolvePath(database)))
+                    {
+                        widened += Widen(_tools.Find("sqlite_query"), "a database was read", observer, expected: true);
+                    }
+
                     if (widened.Length > 0) result = result with { Output = result.Output + widened };
                     if (fix is { Notes: { Count: > 0 } }) result = result with { Output = result.Output + "\n\n[note] " + string.Join(" ", fix.Notes) };
                     if (requoted.Contains(asSent.Id)) result = result with { Output = result.Output + "\n\n[note] Some quotes in the arguments were not escaped; they were read as part of the text. Write a quote inside a JSON string as \\\"." };
@@ -1446,14 +1452,21 @@ namespace NexaCoder.Core.Agent
         }
 
         /// <summary>Offers a tool's group, or every tool, from the next step on; returns what to tell the model, or "".</summary>
-        string Widen(ITool? tool, string reason, IAgentObserver observer)
+        /// <param name="expected">The request came to need them, nothing went wrong: the user is not told, and the next time does not bring every tool.</param>
+        string Widen(ITool? tool, string reason, IAgentObserver observer, bool expected = false)
         {
             // A tool this mode blocks stays blocked, so offering it would only mislead.
             if (tool is not null && Session.Mode == AgentMode.Plan && !tool.IsReadOnly) return "";
-            var added = _router.Widen(_route, Session.Mode, tool, reason);
+            var added = _router.Widen(_route, Session.Mode, tool, reason, expected);
             if (added.Count == 0) return "";
-            Stats.Count(AgentStats.RouterWidened);
             _log?.WriteRoute(_route, reason);
+            if (expected)
+            {
+                Session.LastRoute = _route; // the next request goes on with them, also when tools are not chosen for each request
+                return "\n\n[note] You can now also use: " + string.Join(", ", added) + ".";
+            }
+
+            Stats.Count(AgentStats.RouterWidened);
             if (reason.StartsWith("called ", StringComparison.Ordinal)) Stats.Count(AgentStats.RouterHiddenCall);
             observer.OnNotice($"Offering more tools ({reason}): {string.Join(", ", added)}.");
             return "\n\n[note] You can now also use: " + string.Join(", ", added) + ".";
@@ -1867,6 +1880,7 @@ namespace NexaCoder.Core.Agent
                     continue;
                 }
 
+                if (SqliteFile.IsDatabase(full)) Widen(_tools.Find("sqlite_query"), "a database was attached", observer, expected: true);
                 var text = result.Output;
                 var summary = Mentions.Describe(text);
                 int tokens = TokenEstimator.Estimate(text);

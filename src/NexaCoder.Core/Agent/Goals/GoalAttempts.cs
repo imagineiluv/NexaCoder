@@ -342,8 +342,7 @@ namespace NexaCoder.Core.Agent.Goals
                 {
                     try
                     {
-                        if (change.Backup is null) File.Delete(change.Target);
-                        else File.Copy(change.Backup, change.Target, overwrite: true);
+                        BackupStore.PutBack(change.Target, change.Backup);
                     }
                     catch (Exception again) when (again is IOException or UnauthorizedAccessException)
                     {

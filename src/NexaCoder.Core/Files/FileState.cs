@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
+using NexaCoder.Core.Files.Sqlite;
 
 namespace NexaCoder.Core.Files
 {
@@ -182,8 +183,24 @@ namespace NexaCoder.Core.Files
         {
             Directory.CreateDirectory(_directory);
             var copy = Path.Combine(_directory, $"{++_sequence:D4}_{name}");
-            File.Copy(fullPath, copy, overwrite: true);
+            if (SqliteFile.IsDatabase(fullPath)) SqliteFile.Copy(fullPath, copy);
+            else File.Copy(fullPath, copy, overwrite: true);
             return copy;
+        }
+
+        /// <summary>Makes a file what it was: the content of a copy, or gone when there was none (null).</summary>
+        public static void PutBack(string fullPath, string? copy)
+        {
+            if (copy is null)
+            {
+                if (SqliteFile.IsDatabase(fullPath)) SqliteFile.Delete(fullPath);
+                else if (File.Exists(fullPath)) File.Delete(fullPath);
+                return;
+            }
+
+            Directory.CreateDirectory(Path.GetDirectoryName(fullPath)!);
+            if (SqliteFile.IsDatabase(copy)) SqliteFile.Restore(copy, fullPath);
+            else File.Copy(copy, fullPath, overwrite: true);
         }
 
         /// <summary>Forgets the changes after the first <paramref name="count"/>; the caller has put the files back.</summary>

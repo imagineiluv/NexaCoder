@@ -97,6 +97,10 @@
     <Compile Include="Files\ImageFile.cs" />
     <Compile Include="Files\PathUtil.cs" />
     <Compile Include="Files\RepositoryCopy.cs" />
+    <Compile Include="Files\Sqlite\SqliteDatabase.cs" />
+    <Compile Include="Files\Sqlite\SqliteDiff.cs" />
+    <Compile Include="Files\Sqlite\SqliteFile.cs" />
+    <Compile Include="Files\Sqlite\SqliteNative.cs" />
     <Compile Include="Files\TextFile.cs" />
     <Compile Include="Llm\ChatImage.cs" />
     <Compile Include="Llm\ChatModels.cs" />

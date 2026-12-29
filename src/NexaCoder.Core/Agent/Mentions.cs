@@ -116,6 +116,8 @@ namespace NexaCoder.Core.Agent
 
         static readonly Regex PictureHeader = new(@"^Picture \d+ of this message: (?<size>.+)$", RegexOptions.CultureInvariant);
 
+        static readonly Regex DatabaseHeader = new(@" \(SQLite database: (?<what>[^)]+)\)$", RegexOptions.CultureInvariant);
+
         static readonly Regex DescribedHeader = new(@"^Described by (?<model>.+) for you, as you cannot see it \((?<size>[^)]+)\):$", RegexOptions.CultureInvariant);
 
         /// <summary>The first line about a picture that another model put into words; the description follows.</summary>
@@ -165,6 +167,7 @@ namespace NexaCoder.Core.Agent
             }
 
             if (PictureHeader.Match(header) is { Success: true } picture) return picture.Groups["size"].Value;
+            if (DatabaseHeader.Match(header) is { Success: true } database) return database.Groups["what"].Value;
             if (DescribedHeader.Match(header) is { Success: true } described) return described.Groups["size"].Value + ", described by " + described.Groups["model"].Value;
             if (header.EndsWith("/", StringComparison.Ordinal)) return "folder";
             return header.EndsWith(" is empty.", StringComparison.Ordinal) ? "empty" : "attached";
