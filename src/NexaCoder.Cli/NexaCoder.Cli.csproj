@@ -62,6 +62,7 @@
     <Compile Include="EvalTask.cs" />
     <Compile Include="ExportCommand.cs" />
     <Compile Include="McpCommands.cs" />
+    <Compile Include="SvnMcp.cs" />
     <Compile Include="Program.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
   </ItemGroup>

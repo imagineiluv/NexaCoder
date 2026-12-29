@@ -884,6 +884,8 @@ MSBuildWorkspace(Roslyn의 MSBuild 연동)는 쓰지 않았습니다. 별도 빌
 - 결과 수는 `limits.findReferencesMaxResults`(기본 100)로 제한합니다.
 
 ## MCP 서버 (외부 도구)
+
+SVN 작업 복사본은 [C# 기반 SVN MCP](docs/svn-mcp.md)를 사용해 Node.js 없이 연결할 수 있습니다. 기존 svn.exe와 작업 복사본을 지정하고, 읽기 전용으로 사용합니다.
 [MCP](https://modelcontextprotocol.io) 서버의 도구를 에이전트에 붙입니다. 이슈 트래커, 사내 문서 검색, DB 조회처럼 NexaCoder에 없는 도구를 쓸 수 있습니다. MCP SDK 없이 직접 구현해서 추가 DLL이 없습니다.
 
 ```jsonc
