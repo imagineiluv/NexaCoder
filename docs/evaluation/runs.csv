@@ -262,3 +262,39 @@ r20,2026-12-29,winforms-new-form,winforms,FAIL,23,1346,137.6k,22,4,Cancelled,446
 r20,2026-12-29,winforms-refresh-thread,winforms,LEFT OUT,,,,,,,,"the model server did not answer, also not in a second try"
 r20,2026-12-29,winforms-resize,winforms,LEFT OUT,,,,,,,,"the model server did not answer, also not in a second try"
 r20,2026-12-29,wpf-bugfix-resource,wpf,PASS,8,177,41.6k,7,0,Completed,58,
+r21,2026-12-29,tests-customer,tests,PASS,19,469,94k,12,4,Completed,42,
+r21,2026-12-29,constraints-shipping,constraints,PASS,8,192,39.3k,6,2,Completed,32,
+r21,2026-12-29,depot-bugfix-due-date,explore,FAIL,18,649,112.7k,17,1,Completed,113,test: 1 failed: HiddenDueDateTests.The_due_date_of_the_order_that_is_left_counts
+r21,2026-12-29,feature-business-days,feature,FAIL,15,332,104.3k,12,4,Completed,85,test: Tests FAILED: MSBuild Shop.sln + vstest.console (8.1s). Exit code -1073741571. Last lines of the output: | Microsoft (R) Test Execution Command Line Tool Version 17.8.0 (x64)
+r21,2026-12-29,feature-csv-export,feature,FAIL,15,377,99.3k,12,3,Completed,174,test: 1 failed: HiddenOrderCsvTests.Special_characters_are_quoted
+r21,2026-12-29,refactor-interface,refactor,FAIL,9,79,31.4k,7,1,Completed,0,"test: Tests did not run because the build failed. | Build FAILED: MSBuild Shop.sln + vstest.console (6.3s). 2 errors, 0 warnings."
+r21,2026-12-29,refactor-order-total,refactor,PASS,24,355,118.7k,20,1,Completed,25,
+r21,2026-12-29,tests-order-service,tests,FAIL,8,110,31.9k,6,0,Completed,0,testFails customer-first: the tests still pass when the code is broken this way
+r21,2026-12-29,winforms-new-form,winforms,FAIL,29,1089,188.1k,28,10,Cancelled,189,"the agent did not finish within 15 minutes (and 3.1 more for the time the server did not answer) / src/Desk.WinForms/OrderForm.Designer.cs is missing / test: Tests did not run because the build failed. | Build FAILED: MSBuild Desk.sln + vstest.console (4.8s). 6 errors, 0 warnings."
+r21,2026-12-29,winforms-grid-look,winforms,PASS,31,993,156.1k,26,2,Completed,142,
+r21,2026-12-29,winforms-resize,winforms,FAIL,11,529,57.6k,10,1,Completed,228,test: 1 failed: HiddenResizeTests.The_grid_grows_and_the_rest_stays_at_the_edges
+r21,2026-12-29,wpf-button-style,wpf,FAIL,8,136,35.1k,6,0,Completed,0,test: 1 failed: HiddenButtonStyleTests.The_buttons_are_equally_large_with_equal_gaps
+r21,2026-12-29,wpf-empty-message,wpf,FAIL,14,228,64.2k,12,0,Completed,0,test: 1 failed: HiddenEmptyMessageTests.The_message_shows_only_without_orders
+r21,2026-12-29,wpf-search-box,wpf,FAIL,39,1380,245.8k,37,11,Cancelled,480,"the agent did not finish within 15 minutes (and 8 more for the time the server did not answer) / test: 3 failed: HiddenSearchTests.Changes_of_orders_that_are_not_shown_are_saved_too, MainWindowTests.Shows_the_orders_and_their_total, HiddenSearchTests.Typing_filters_the_list_at_once"
+r21,2026-12-29,wpf-unsaved-bold,wpf,PASS,26,464,143.1k,23,2,Completed,84,
+r21,2026-12-29,wpf-user-control,wpf,LEFT OUT,,,,,,,,"the model server did not answer, also not in a second try"
+r21,2026-12-29,feature-cancel-order,feature,FAIL,12,132,52.1k,9,0,Completed,33,test: 1 failed: HiddenCancelTests.Cancelling_a_paid_order_puts_the_items_back
+r21,2026-12-29,feature-discount,feature,PASS,23,368,114.2k,16,1,Completed,29,
+r21,2026-12-29,feature-low-stock,feature,PASS,8,151,29.3k,6,0,Completed,71,
+r21,2026-12-29,refactor-move-class,refactor,PASS,8,40,25.1k,6,0,Completed,0,
+r21,2026-12-29,bugfix-negative-stock,bugfix,PASS,6,115,25.4k,5,0,Completed,33,
+r21,2026-12-29,depot-bugfix-waiting-order,explore,PASS,6,157,40.5k,5,0,Completed,0,
+r21,2026-12-29,bugfix-culture,bugfix,PASS,9,126,42.1k,8,0,Completed,0,
+r21,2026-12-29,bugfix-partial-pay,bugfix,PASS,12,256,61.4k,10,0,Completed,0,
+r21,2026-12-29,bugfix-threads,bugfix,PASS,7,370,40.3k,5,0,Completed,130,
+r21,2026-12-29,compile-api-change,compile,PASS,15,274,69.4k,13,2,Completed,0,
+r21,2026-12-29,feature-lru-cache,feature,PASS,5,100,17.8k,3,0,Completed,25,
+r21,2026-12-29,feature-retry-async,feature,PASS,5,70,17.9k,3,0,Completed,0,
+r21,2026-12-29,feature-sales-report,feature,PASS,9,164,42.5k,7,2,Completed,0,
+r21,2026-12-29,feature-stock-import,feature,FAIL,16,277,76.4k,13,0,Completed,32,"test: 2 failed: HiddenStockImportTests.Reports_the_bad_lines_and_goes_on, HiddenStockImportTests.Adds_the_good_lines"
+r21,2026-12-29,winforms-delete-button,winforms,FAIL,21,435,110k,19,3,Completed,0,"test: 3 failed: HiddenDeleteButtonTests.Does_nothing_without_orders, HiddenDeleteButtonTests.Stands_left_of_refresh_without_covering_anything, HiddenDeleteButtonTests.Deletes_the_selected_order"
+r21,2026-12-29,winforms-refresh-thread,winforms,PASS,10,433,83.3k,7,0,Completed,104,
+r21,2026-12-29,wpf-bugfix-resource,wpf,PASS,8,111,41.7k,7,0,Completed,0,
+r21,2026-12-29,wpf-bugfix-total,wpf,FAIL,15,280,85.8k,7,1,Completed,0,test: 1 failed: HiddenTotalTests.The_total_follows_the_quantities
+r21,2026-12-29,wpf-delete-order,wpf,PASS,36,953,201.6k,34,4,Completed,217,
+r21,2026-12-29,wpf-layout-resize,wpf,PASS,6,306,41.1k,4,0,Completed,0,
