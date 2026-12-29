@@ -320,6 +320,9 @@ namespace NexaCoder.Core.Tools
 
         /// <summary>The answer told about classes whose code the model had not seen, and went back to it.</summary>
         public const string AnswerUnread = "answer.unread";
+
+        /// <summary>The answer named something that is nowhere in the code, or a method nothing calls, and the user was told.</summary>
+        public const string AnswerNames = "answer.names";
         public const string CheckFixRounds = "check.fixRounds";
 
         /// <summary>A test the request did not change failed, and the result named the lines the request took out of the code it tests.</summary>
@@ -339,6 +342,15 @@ namespace NexaCoder.Core.Tools
 
         /// <summary>Parts of that code which had no room in the context and were read for notes first.</summary>
         public const string RequestFlowParts = "request.flowParts";
+
+        /// <summary>A question was answered from the code that went with it, as the context window had no room to read more.</summary>
+        public const string AnswerFromNote = "answer.fromNote";
+
+        /// <summary>A result of a round with several calls was held back, because it would have pushed out the others in a small window.</summary>
+        public const string ResultNotShown = "result.notShown";
+
+        /// <summary>A question was answered after a small context window had lost what was read again and again.</summary>
+        public const string AnswerReadEnough = "answer.readEnough";
 
         /// <summary>The two projects a request compares went with it, compared by NexaCoder.</summary>
         public const string RequestCompared = "request.compared";

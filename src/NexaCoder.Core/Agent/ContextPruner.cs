@@ -26,6 +26,10 @@ namespace NexaCoder.Core.Agent
 
         /// <summary>Between the marker and the line that said what was wrong.</summary>
         public const string GistLabel = "\nIt said: ";
+        /// <summary>Before a new result of which only the beginning fits; the file of a read then does not count as shown.</summary>
+        public const string CutMarker = "[only the beginning: all of it does not fit into the context] ";
+        const string CutNote = "\n[cut here; ask for the part you need: read with offset and limit, or a narrower search]";
+        const int MinCutChars = 1200;
 
         /// <summary>Outdated reads go once the history passes this share of the budget (or agent.pruneThreshold, if lower).</summary>
         const double OutdatedThreshold = 0.5;
@@ -73,6 +77,13 @@ namespace NexaCoder.Core.Agent
 
         public static int Budget(NexaConfig config, int fixedTokens) =>
             Math.Max(1024, config.Llm.ContextWindow - config.Llm.ReservedOutputTokens - fixedTokens);
+
+        /// <summary>Whether <see cref="Prune"/> would take something out of the conversation before the next request.</summary>
+        internal static bool IsFull(AgentSession session, NexaConfig config, int budget)
+        {
+            double scale = Scale(session);
+            return session.History.Sum(m => (int)(TokenEstimator.Estimate(m) * scale)) >= budget * Shares(config, budget).Threshold;
+        }
 
         /// <summary>Removes old tool output and shortens old assistant text when the history nears the budget.</summary>
         /// <param name="digest">What the lines of a file (as shown to the model, first and last line) have, in short. Null: nothing stays of a read.</param>
@@ -142,17 +153,32 @@ namespace NexaCoder.Core.Agent
             // an 8B model read two files in turn, and after each read the conversation was summarized, seven times.
             bool uptoNewest = digest is not null && !force && used > limit;
             for (int i = protectFrom, newest = history.FindLastIndex(m => m.Role == Roles.Assistant); uptoNewest && i < newest && used > limit; i++) Remove(i);
+            bool enough = uptoNewest && used <= limit;
+
+            // 4. The newest results alone do not fit: the beginning of the longest ones stays.
+            int most = force ? target : budget;
+            foreach (int i in Enumerable.Range(protectFrom, history.Count - protectFrom).Where(i => history[i].Role == Roles.Tool && !history[i].Pruned).OrderByDescending(i => sizes[i]).ToList())
+            {
+                var content = history[i].Content;
+                if (used <= most || content is null || content.Length < MinCutChars) break;
+                int chars = Math.Max(MinCutChars / 2, (int)(content.Length * (double)Math.Max(0, sizes[i] - (used - most)) / sizes[i]) - CutMarker.Length - CutNote.Length);
+                if (chars >= content.Length) continue;
+                int line = content.LastIndexOf('\n', chars);
+                history[i].Content = (content.StartsWith(CutMarker, StringComparison.Ordinal) ? "" : CutMarker) + content.Substring(0, line > chars / 2 ? line : chars) + CutNote;
+                used = Resize(history, sizes, i, used, scale);
+            }
 
             int freed = before - used;
             if (freed > 0) observer.OnNotice($"Context pruned: ~{freed:N0} tokens of old tool output freed (~{used:N0} of {budget:N0} in use).");
-            return new PruneResult(freed, used, limit, uptoNewest && used <= limit);
+            return new PruneResult(freed, used, limit, enough);
 
             void Remove(int i)
             {
                 var m = history[i];
                 bool attached = m.Role == Roles.User && m.Kind == MessageKind.Attachment;
-                if ((m.Role != Roles.Tool && !attached) || m.Pruned) return;
-                var marker = attached ? Mentions.PrunedMarker(m.Content) : PrunedMarker + (ToolGist.Of(history, i) is { } gist ? GistLabel + gist : "");
+                bool window = WindowPictures.Is(m);
+                if ((m.Role != Roles.Tool && !attached && !window) || m.Pruned) return;
+                var marker = attached ? Mentions.PrunedMarker(m.Content) : window ? WindowPictures.Gone : Marker(history, i);
                 if ((m.Content?.Length ?? 0) <= marker.Length && m.Images is null) return;
                 m.Content = Digest(i) is { } has ? DigestMarker + "\n" + has : marker;
                 m.Images = null;
@@ -163,7 +189,7 @@ namespace NexaCoder.Core.Agent
             // Only for the last read of a file, and when it is much shorter than the text.
             string? Digest(int i)
             {
-                if (digest is null || history[i].Content is not { } text || ReadHeader.Match(text) is not { Success: true } read || !last.TryGetValue(read.Groups["path"].Value, out int at) || at != i) return null;
+                if (digest is null || history[i].Content is not { } text || ReadIn(text) is not { Success: true } read || !last.TryGetValue(read.Groups["path"].Value, out int at) || at != i) return null;
                 return DigestOf(digest, read.Groups["path"].Value, Number(read, "from"), read.Groups["to"].Value == read.Groups["all"].Value ? int.MaxValue : Number(read, "to")) is { } has && 2 * has.Length < text.Length ? has : null;
             }
         }
@@ -186,7 +212,7 @@ namespace NexaCoder.Core.Agent
             {
                 var m = history[i];
                 if (m.Role != Roles.Tool || m.Content is null || m.ToolName is null || ToolRegistry.CanonicalName(m.ToolName) != "read") continue;
-                var read = m.Pruned ? DigestLine.Match(m.Content) : ReadHeader.Match(m.Content);
+                var read = m.Pruned ? DigestLine.Match(m.Content) : ReadIn(m.Content);
                 if (read.Success && !last.ContainsKey(read.Groups["path"].Value)) last[read.Groups["path"].Value] = i;
             }
 
@@ -205,7 +231,7 @@ namespace NexaCoder.Core.Agent
                 var reads = m.Content is null ? Enumerable.Empty<Match>()
                     : m.Role == Roles.User && m.Kind == MessageKind.Summary ? DigestLine.Matches(m.Content).Cast<Match>()
                     : m.Role != Roles.Tool || m.ToolName is null || ToolRegistry.CanonicalName(m.ToolName) != "read" ? Enumerable.Empty<Match>()
-                    : new[] { m.Pruned ? DigestLine.Match(m.Content) : ReadHeader.Match(m.Content) };
+                    : new[] { m.Pruned ? DigestLine.Match(m.Content) : ReadIn(m.Content) };
                 foreach (var read in reads.Where(r => r.Success))
                 {
                     if (lines.Count == MaxFiles || !shown.Add(read.Groups["path"].Value)) continue;
@@ -216,6 +242,9 @@ namespace NexaCoder.Core.Agent
 
             return lines.Count == 0 ? null : string.Join("\n", lines);
         }
+
+        /// <summary>A window in which a few files read at once push out all that was read before.</summary>
+        internal static bool IsTight(int budget) => budget < FollowedTokens;
 
         /// <summary>The share of the budget from which on old tool output goes, and the share that may stay then.</summary>
         internal static (double Threshold, double Keep) Shares(NexaConfig config, int budget)
@@ -232,6 +261,9 @@ namespace NexaCoder.Core.Agent
         static readonly Regex ChangeHeader = new(@"^(?:Edited|Created) (?<path>.+?) \([+\d]", RegexOptions.CultureInvariant);
         static readonly HashSet<string> ChangeTools = new(StringComparer.Ordinal) { "edit", "write", "replace_symbol" };
 
+        /// <summary>The first line of a read in the conversation, also of one of which only the beginning is still there.</summary>
+        static Match ReadIn(string content) => ReadHeader.Match(content.StartsWith(CutMarker, StringComparison.Ordinal) ? content.Substring(CutMarker.Length) : content);
+
         /// <summary>Read results before <paramref name="end"/> whose file a later tool call changed, oldest first.</summary>
         internal static List<(int Index, string Path)> OutdatedReads(IReadOnlyList<ChatMessage> history, int end)
         {
@@ -246,7 +278,7 @@ namespace NexaCoder.Core.Agent
                 {
                     if (ChangeHeader.Match(m.Content) is { Success: true } change) changed.Add(change.Groups["path"].Value);
                 }
-                else if (tool == "read" && i < end && ReadHeader.Match(m.Content) is { Success: true } read)
+                else if (tool == "read" && i < end && ReadIn(m.Content) is { Success: true } read)
                 {
                     var path = read.Groups["path"].Value;
                     if (changed.Contains(path) && m.Content.Length > OutdatedMarker(path).Length) result.Add((i, path));
@@ -265,6 +297,30 @@ namespace NexaCoder.Core.Agent
         internal static HashSet<string> FilesShown(IReadOnlyList<ChatMessage> history) =>
             new(history.Where(m => m.Role == Roles.Tool && !m.Pruned && m.Content is not null && m.ToolName is not null && ToolRegistry.CanonicalName(m.ToolName) == "read")
                 .Select(m => ReadHeader.Match(m.Content!)).Where(m => m.Success).Select(m => m.Groups["path"].Value), StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>What stays of a result that leaves the conversation: that it was there and, of a build or a test, the first line that said what was wrong.</summary>
+        static string Marker(IReadOnlyList<ChatMessage> history, int index) => PrunedMarker + (ToolGist.Of(history, index) is { } gist ? GistLabel + gist : "");
+
+        /// <summary>Takes away only as much of the tool output as is too much, the oldest first, also of the newest messages.</summary>
+        public static PruneResult CutToolOutput(AgentSession session, NexaConfig config, int fixedTokens, int limit)
+        {
+            var history = session.History;
+            double scale = Scale(session);
+            var sizes = history.Select(m => (int)(TokenEstimator.Estimate(m) * scale)).ToList();
+            int used = sizes.Sum(), before = used;
+            for (int i = 0; i < history.Count && used > limit; i++)
+            {
+                var m = history[i];
+                if (m.Role != Roles.Tool || m.Pruned || m.Content is not { } content || content.Length <= PrunedMarker.Length) continue;
+                double stays = (sizes[i] - (used - limit) - 50) / (double)Math.Max(1, sizes[i]);
+                bool whole = stays < 0.3;
+                m.Content = whole ? Marker(history, i) : (content.StartsWith(CutMarker, StringComparison.Ordinal) ? "" : CutMarker) + content.Substring(0, (int)(content.Length * stays));
+                m.Pruned = whole;
+                used = Resize(history, sizes, i, used, scale);
+            }
+
+            return new PruneResult(before - used, used, limit);
+        }
 
         /// <summary>
         /// Drops whole old turns (a user message up to the next one, never the current turn) until the history is

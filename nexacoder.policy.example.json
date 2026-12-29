@@ -1,0 +1,26 @@
+{
+  // The company policy of NexaCoder: what may be used on this PC. Copy this file to C:\ProgramData\NexaCoder\policy.json, in a folder
+  // only administrators can write to. No setting, answer or command of the user gives back what it takes away.
+  // Leave a line out where nothing is to be limited; an empty list allows nothing. Check the file with: nexacoder policy <file>
+  "name": "Line 3",
+
+  // Where the code may be sent: a host or address, with a port if only that one is meant. "*.corp" and "10.20.*" work too.
+  "llmServers": [ "10.20.0.5:8000", "*.llm.corp" ],
+
+  // MCP servers: the address of a server, or a program with its full path. " *" at the end allows any arguments.
+  "mcpServers": [ "http://10.20.0.9:3000", "C:/Tools/NexaEmulator/NexaEmulator.Console.exe *" ],
+
+  // Pages web_fetch may read and the search service. []: no web tools.
+  "webHosts": [],
+
+  // The folders that may be opened, and where files are read and changed. "*" stands for one folder name.
+  "folders": [ "D:/Work", "C:/Users/*/source" ],
+  "readOnlyFolders": [ "//fileserver/specs" ],
+
+  // Stricter than the user's settings: "ask" asks every time, "deny" blocks. Actions: read, edit, command, mcp, build, test, web.
+  "permissions": [
+    { "action": "command", "effect": "ask" },
+    { "action": "command", "path": "git push*", "effect": "deny" }
+  ],
+  "allowAutoApprove": false
+}

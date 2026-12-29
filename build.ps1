@@ -102,6 +102,7 @@ foreach ($project in @('NexaCoder.Cli', 'NexaCoder.Desktop')) {
 $runtimes = "src\NexaCoder.Desktop\bin\$Configuration\runtimes"
 if (Test-Path $runtimes) { Copy-Item $runtimes $Output -Recurse -Force }
 Copy-Item nexacoder.example.json (Join-Path $Output 'nexacoder.example.json') -Force
+Copy-Item nexacoder.policy.example.json (Join-Path $Output 'nexacoder.policy.example.json') -Force
 
 # The evaluation tasks and their sample repositories, so 'nexacoder eval' scores a model from this folder.
 foreach ($folder in @('tasks', 'repos')) {

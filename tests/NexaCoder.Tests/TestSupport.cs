@@ -69,7 +69,7 @@ namespace NexaCoder.Tests
             {
                 Root = Root,
                 Config = config,
-                Permissions = new PermissionEngine(rules ?? config.Permissions, prompt, autoApprove, config.DefaultPermissions),
+                Permissions = new PermissionEngine(rules ?? config.Permissions, prompt, autoApprove, config.DefaultPermissions) { Root = Root },
                 Tracker = new FileTracker(),
                 Backups = new BackupStore(Path.Combine(Root, ".nexacoder", "backups", "test")),
                 Walker = new FileWalker(Root),
@@ -122,6 +122,12 @@ namespace NexaCoder.Tests
 
         public ScriptedLlm ThenAnswer(string text) => Then(new ChatResponse { Content = text });
 
+        public ScriptedLlm ThenFail(LlmException error)
+        {
+            _responses.Enqueue(_ => throw error);
+            return this;
+        }
+
         public Task<ChatResponse> CompleteAsync(ChatRequest request, IStreamObserver? observer, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -167,6 +173,31 @@ namespace NexaCoder.Tests
         public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
         public override void SetLength(long value) => throw new NotSupportedException();
         public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    internal static class LocalPort
+    {
+        /// <summary>A server on a free local port. Another program or test may take the port before the listener does: then the next one.</summary>
+        public static System.Net.HttpListener Listen(out string url)
+        {
+            for (int attempt = 0; ; attempt++)
+            {
+                var probe = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+                probe.Start();
+                url = $"http://localhost:{((System.Net.IPEndPoint)probe.LocalEndpoint).Port}/";
+                probe.Stop();
+                var listener = new System.Net.HttpListener();
+                listener.Prefixes.Add(url);
+                try
+                {
+                    listener.Start();
+                    return listener;
+                }
+                catch (System.Net.HttpListenerException) when (attempt < 20)
+                {
+                }
+            }
+        }
     }
 
     /// <summary>Serves a fixed HTTP response (SSE or JSON) and captures the request body.</summary>

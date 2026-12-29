@@ -93,11 +93,11 @@ namespace NexaCoder.Tools.CSharp
                 {
                     if (_projects is not null) return _projects;
                     var files = Files;
-                    _projects = files
+                    _projects = ProjectReader.LinkByAssembly(files
                         .Where(f => f.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase))
                         .OrderBy(f => f, StringComparer.OrdinalIgnoreCase)
                         .Select(f => ProjectReader.Read(f, _root))
-                        .ToList();
+                        .ToList());
                     if (_projects.Count == 0)
                     {
                         var problems = new List<string> { "no .csproj found: all .cs files are compiled together against the .NET Framework" };

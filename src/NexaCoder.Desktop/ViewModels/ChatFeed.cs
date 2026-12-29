@@ -4,6 +4,7 @@ using System.Collections.ObjectModel;
 using System.Linq;
 using System.Windows.Input;
 using NexaCoder.Core.Agent;
+using NexaCoder.Core.Agent.Subagents;
 using NexaCoder.Core.Llm;
 using NexaCoder.Core.Permissions;
 using NexaCoder.Desktop.Text;
@@ -31,6 +32,11 @@ namespace NexaCoder.Desktop.ViewModels
         public event Action<PermissionItem>? PermissionAdded;
 
         public PermissionItem? PendingPermission => Items.OfType<PermissionItem>().LastOrDefault(p => p.IsPending);
+
+        /// <summary>Raised when it is asked where a piece of work is to be done.</summary>
+        public event Action<WorkPlaceItem>? ChoiceAdded;
+
+        public WorkPlaceItem? PendingChoice => Items.OfType<WorkPlaceItem>().LastOrDefault(c => c.IsPending);
 
         public void Clear()
         {
@@ -194,6 +200,15 @@ namespace NexaCoder.Desktop.ViewModels
             var item = new PermissionItem(request, answer);
             Add(item);
             PermissionAdded?.Invoke(item);
+            return item;
+        }
+
+        public WorkPlaceItem AddChoice(SubagentOffer offer, Action<SubagentChoice> answer)
+        {
+            EndStreaming();
+            var item = new WorkPlaceItem(offer, answer);
+            Add(item);
+            ChoiceAdded?.Invoke(item);
             return item;
         }
 

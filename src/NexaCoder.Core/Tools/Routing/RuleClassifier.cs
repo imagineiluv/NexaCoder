@@ -82,6 +82,35 @@ namespace NexaCoder.Core.Tools.Routing
         /// </summary>
         public static bool IsComparison(string request) => Comparison.IsMatch(request);
 
+        static readonly Regex Whole = new(
+            @"(?:전체|전반)적?\S{0,3}\s*(?:구조|구성|코드|흐름|소스|프로젝트|시스템|솔루션|아키텍처)|(?:프로젝트|솔루션|프로그램|시스템|저장소|코드베이스)\S{0,2}\s*(?:전체|구조|구성|개요)|아키텍처|개요|어디서\s*시작|시작\s*(?:점|지점|순서)|진입점|기동|(?:켜질|켤|실행될|시작할|시작될)\s*때|초기화\s*(?:순서|과정)|" +
+            @"\b(?:architecture|overview|overall|entry\s*points?|start-?up|starts?\s+up|codebase|(?:whole|entire)\s+(?:code|project|program|solution|repo\w*|system|thing)|(?:project|solution|repo\w*|program|code)\s+(?:structure|layout)|structure\s+of\s+(?:the|this)\s+(?:project|solution|repo\w*|program|code)|(?:program|application|app)\s+(?:starts?|begins?))\b", Options);
+
+        static readonly Regex Threads = new(
+            @"동시성|동시에|[스쓰]레드|교착|데드\s*락|경쟁\s*(?:상태|조건)|경합|레이스|성능|느려|느린|느리|병목|지연|멈추|멈춤|멈춘|잠금|(?<![가-힣])락(?=\s|을|이|\b)|비동기|" +
+            @"\b(?:concurren\w*|threads?|threading|thread-safe\w*|dead-?locks?|locks?|locking|race\s+conditions?|races?|performance|slow\w*|bottlenecks?|hangs?|hanging|freez\w+|block(?:s|ed|ing)|async\w*|latency)\b", Options);
+
+        // "설비가 응답하지 않으면", "답이 안 오면", "what happens when the server does not answer"
+        static readonly Regex NoAnswer = new(
+            @"(?:응답|답|회신|대답|답장|통신|연결)(?:이|가|을|를|은|는|도)?\s*(?:안\s|없|못|않|하지\s*(?:않|못)|오지\s*(?:않|못)|끊)|무응답|타임\s*아웃|시간\s*(?:초과|제한)|제한\s*시간|타이머|" +
+            @"\b(?:time[\s-]?outs?|timed\s+out|times\s+out|time\s+limits?|timers?|(?:no|without\s+(?:an?\s+)?)\s*(?:answers?|responses?|repl(?:y|ies))|(?:not|never|\w+n't)\s+(?:answer|respond|repl(?:y|ies))\w*|unresponsive)\b", Options);
+
+        // "동시성 문제가 될 수 있는 곳을 찾아 줘", "where may this deadlock": to look for something bad.
+        static readonly Regex Faults = new(@"문제|위험|취약|버그|결함|누수|리스크|\b(?:problems?|issues?|risks?|risky|bugs?|leaks?|vulnerab\w*|unsafe)\b", Options);
+        static readonly Regex Looks = new(@"찾아|찾을|알려|어디|있는지|있(?:나|니|을까)|확인|점검|체크|\b(?:find|where|list|show|tell|point\s+out|look\s+for|check|any)\b", Options);
+
+        /// <summary>Whether a question is about a program as a whole: its structure, where it starts. Use it only for one that names no code.</summary>
+        public static bool AsksAboutWhole(string request) => Whole.IsMatch(request);
+
+        /// <summary>Whether a question is about threads, locks or speed.</summary>
+        public static bool AsksAboutThreads(string request) => Threads.IsMatch(request);
+
+        /// <summary>Whether a question is about an answer that does not come, or a time limit.</summary>
+        public static bool AsksAboutNoAnswer(string request) => NoAnswer.IsMatch(request);
+
+        /// <summary>"문제점을 찾아 줘", "any risks in this class?"</summary>
+        public static bool AsksAboutFaults(string request) => Faults.IsMatch(request);
+
         /// <summary>Whether a request has a word for it: "분석", "설명", "explain", "analyze".</summary>
         public static bool SaysToExplain(string request) => Explains.IsMatch(request);
 
@@ -94,7 +123,29 @@ namespace NexaCoder.Core.Tools.Routing
             if (TellsToChange(request)) return false;
             if (Explains.IsMatch(request)) return true;
             var route = Classify(request);
-            return route.Kind == Ask && Works.IsMatch(request);
+            return (route.Kind == Ask && Works.IsMatch(request)) || (route.Kind is Ask or Change && !Builds.IsMatch(request) && Looks.IsMatch(request) && (Faults.IsMatch(request) || Threads.IsMatch(request)));
+        }
+
+        // The question is about code in several places: "전체 흐름", "어디서 쓰는지", "who calls Submit".
+        static readonly Regex Wide = new(
+            @"전체|전부|모든|모두|곳곳|여러|흐름|구조|영향|분석|파악|호출|어디(?:서|에서|에|인지|야|지)|쓰는\s*(?:곳|데)|쓰이는|사용(?:하는|되는)\s*(?:곳|데|부분|코드)|찾아" +
+            @"|\b(?:all|every(?:where|thing)?|whole|entire|across|throughout|where|usages?|call(?:s|ers?|ed)?|uses|flow|structure|architecture|overview|impact|affects?|depends?|dependencies|trace|analy[sz]e|analysis|find)\b", Options);
+
+        // About what was said before, which someone else has not heard: "그건 왜 그래?", "why did you change that".
+        static readonly Regex RefersBack = new(
+            @"(?:^|[\s,.(])(?:그럼|그러면|그거|그건|그게|그걸|그것|이거|이건|이게|이걸|이것|저거|저건|방금|아까|위에|위의|위에서|앞에서|앞의|네가|니가|너가)(?=[\s,.?은는이가을를도만]|$)" +
+            @"|(?:^|\s)[그이저]\s+(?:클래스|메서드|메소드|함수|코드|파일|부분|값|변수|로직|에러|오류|내용|결과)" +
+            @"|\b(?:those|this(?!\s+(?:project|solution|repo|repository|code\s?base|folder|program|app))|above|earlier|previous(?:ly)?|you|your)\b|\b(?:that|it)\s*[?.!]?\s*$|^\s*(?:and|so|but|then)\b", Options);
+
+        /// <summary>
+        /// Whether a request is a question about code that takes many files to answer and can be understood without the conversation
+        /// before it. In doubt it is not.
+        /// </summary>
+        public static bool TakesManyFiles(string request)
+        {
+            if (TellsToChange(request) || !Wide.IsMatch(request) || RefersBack.IsMatch(request)) return false;
+            var route = Classify(request);
+            return route.Found && route.Kind == Ask;
         }
 
         /// <summary>Whether a request names a SQLite file, or says that it is about a database file.</summary>

@@ -44,6 +44,9 @@ namespace NexaCoder.Tools.Hosting
         public NexaConfig Config { get; }
         public OpenAiChatClient Llm { get; }
 
+        /// <summary>The subagents of this session: those that run and ran, and starting one for the user.</summary>
+        public SubagentHost Subagents { get; private set; } = null!;
+
         /// <summary>The model of agent.subagent.llm, or null when subagents use <see cref="Llm"/>.</summary>
         OpenAiChatClient? SubagentLlm { get; set; }
 
@@ -71,6 +74,9 @@ namespace NexaCoder.Tools.Hosting
 
         /// <summary>The project wiki the agent reads (wiki_search, wiki_read), or null.</summary>
         public ProjectWiki? Wiki { get; private set; }
+
+        /// <summary>The tools that read windows; there also while /computer is off.</summary>
+        ScreenTools? Screen { get; set; }
 
         /// <summary>Problems found while starting the session, for the user (e.g. a wiki.path that does not exist).</summary>
         public List<string> Notices { get; } = new();
@@ -185,7 +191,7 @@ namespace NexaCoder.Tools.Hosting
                 Others = session.Folders,
                 Root = root,
                 Config = config,
-                Permissions = new PermissionEngine(config.Permissions, prompt, config.AutoApprove, config.DefaultPermissions) { Saved = new SavedApprovals(root, config.ApprovalsFile) },
+                Permissions = new PermissionEngine(config.Permissions, prompt, config.AutoApprove, config.DefaultPermissions) { Saved = new SavedApprovals(root, config.ApprovalsFile), Root = root },
                 Tracker = new FileTracker(),
                 Backups = backups,
                 Walker = walker,
@@ -217,11 +223,16 @@ namespace NexaCoder.Tools.Hosting
             tools.AddProvider(new SkillTool(skills, config));
             var web = new WebTools(config);
             tools.AddProvider(web);
+            var screen = new ScreenTools(config);
+            tools.AddProvider(screen);
             if (mcp is not null) tools.AddProvider(mcp);
             tools.Hide(ModelProfile.For(config).WithoutTools);
-            var subagentLlm = config.Agent.Subagent is { Enabled: true, Llm: { } other } ? new OpenAiChatClient(config.Llm.With(other)) : null;
+            var subagentLlm = config.Agent.Subagent.Llm is { } other ? new OpenAiChatClient(config.Llm.With(other)) : null;
             var newLog = SubagentLogs(store, session);
-            var subagentNotices = AddSubagents(tools, config, subagentLlm ?? llm, promptBuilder, session, newLog, subagentLlm?.Options);
+            var runs = new SubagentRuns();
+            var subagents = new SubagentRunner(subagentLlm ?? llm, tools, promptBuilder, session, newLog, subagentLlm?.Options) { Runs = runs };
+            var places = new WorkPlaces(config, context.Permissions, prompt as ISubagentChooser);
+            var subagentNotices = AddSubagents(tools, config, subagents, session, places);
             var agent = new CodingAgent(llm, tools, context, promptBuilder, session, log, store) { TestNamesForFile = TestWriter.MethodNames, TestSourceProof = TestWriter.ProvesTestSource };
             var escalationLlm = config.Llm.Escalation is { } stronger ? new OpenAiChatClient(config.Llm.With(stronger)) : null;
             if (escalationLlm is not null) agent.EscalateTo(escalationLlm, escalationLlm.Options);
@@ -231,7 +242,7 @@ namespace NexaCoder.Tools.Hosting
             var architect = Architect.Mode(config);
             if (architect is null) subagentNotices.Add($"agent.architect: '{config.Agent.Architect}' is not off, escalation or same; it is off.");
             else if (architect == "escalation" && escalationLlm is null) subagentNotices.Add("agent.architect is \"escalation\", but llm.escalation names no model; it is off.");
-            else if (architect != "off") agent.Architect = new Architect(new SubagentRunner(architect == "same" ? llm : escalationLlm!, tools, promptBuilder, session, newLog, architect == "same" ? null : escalationLlm!.Options), context);
+            else if (architect != "off") agent.Architect = new Architect(new SubagentRunner(architect == "same" ? llm : escalationLlm!, tools, promptBuilder, session, newLog, architect == "same" ? null : escalationLlm!.Options) { Runs = runs }, context);
             agent.GoalAttempts = new GoalAttempts(agent, (copy, settings, asking, id) =>
             {
                 // MCP servers stay with the repository they were started for.
@@ -276,28 +287,23 @@ namespace NexaCoder.Tools.Hosting
 
             if (FixPipeline.Mode(config) is not { } pipeline) subagentNotices.Add($"agent.pipeline: '{config.Agent.Pipeline}' is not off or bugfix; it is off.");
             else if (pipeline != "off") agent.Pipeline = new FixPipeline(context, new CodeMap(context, index), () => instructions.Text);
-            if (config.Agent.SimilarExample) agent.Example = new SimilarExample(config.Agent.ExamplesFolder ?? store.Folder, session.Id);
-            if (config.Agent.LocateNames) agent.Locate = new RequestLocator(context, index, workspace).LocateAsync;
-            var checks = new List<Func<string, string, IReadOnlyCollection<string>, CancellationToken, Task<AnswerProblem?>>>();
-            if (config.Agent.CheckMissing) checks.Add(new MissingClaims(context, index).CheckAsync);
-            if (config.Agent.CodeFlow)
+            var examples = config.Agent.ExamplesFolder;
+            if (examples is not null && CompanyPolicy.Current.RefusePath(Path.IsPathRooted(examples) ? examples : Path.GetFullPath(examples), write: false) is { } noExamples)
             {
-                var flow = new CodeFlow(context, index) { Ask = agent.AskAsideAsync };
-                agent.Follow = flow.FollowAsync;
-                checks.Add(new UnreadCode(context, index, flow).CheckAsync);
+                subagentNotices.Add("agent.examplesFolder: " + noExamples);
+                examples = null;
             }
 
-            if (checks.Count > 0)
+            if (config.Agent.SimilarExample) agent.Example = new SimilarExample(examples ?? store.Folder, session.Id);
+            Equip(agent, context, index, workspace, null);
+            subagents.Prepare = (child, childContext, run) =>
             {
-                agent.CheckAnswer = async (request, answer, changed, cancellationToken) =>
-                {
-                    foreach (var check in checks) if (await check(request, answer, changed, cancellationToken) is { } problem) return problem;
-                    return null;
-                };
-            }
+                if (run.Kind == SubagentKind.Explore) Equip(child, childContext, index, workspace, run);
+            };
 
-            // Web content read before the break is still in the conversation.
+            // Web content read before the break is still in the conversation, and so is what a window of another program said.
             if (session.History.Any(m => m.Role == Roles.Tool && m.ToolName is "web_fetch" or "web_search")) context.Permissions.UntrustedInput = true;
+            else if (session.History.Any(m => m.Role == Roles.Tool && ScreenTools.IsOne(m.ToolName))) context.Permissions.DistrustFrom("another program's window");
 
             // The model remembers reading files, but they may have changed; edits need a fresh read anyway.
             if (resumed is not null && session.History.Count > 0)
@@ -311,11 +317,43 @@ namespace NexaCoder.Tools.Hosting
                 }
             }
 
-            var host = new AppHost(root, config, llm, context, agent, log, store, resumed, mcp, instructions, memory, web) { Wiki = wiki, SubagentLlm = subagentLlm, EscalationLlm = escalationLlm, VisionLlm = visionLlm };
+            var host = new AppHost(root, config, llm, context, agent, log, store, resumed, mcp, instructions, memory, web) { Wiki = wiki, Screen = screen, Subagents = new SubagentHost(agent, subagents, places), SubagentLlm = subagentLlm, EscalationLlm = escalationLlm, VisionLlm = visionLlm };
             if (context.Permissions.Saved is { } saved && saved.All.Count == 0 && saved.Problem is { } unread) host.Notices.Add(unread + ". What you allowed always is asked about again.");
             host.Notices.AddRange(wikiNotices);
             host.Notices.AddRange(subagentNotices);
             return host;
+        }
+
+        /// <summary>
+        /// Gives an agent what NexaCoder finds out itself for a question about code: where the names in it are, the code it is
+        /// about, and a check of the answer. A subagent gets the same for its task, without the words that come with it.
+        /// </summary>
+        static void Equip(CodingAgent agent, ToolContext context, SymbolIndex index, SemanticWorkspace workspace, SubagentRun? run)
+        {
+            var config = context.Config;
+            string About(string request) => run?.Question ?? request;
+            if (config.Agent.LocateNames)
+            {
+                var locator = new RequestLocator(context, index, workspace);
+                agent.Locate = (request, ct) => locator.LocateAsync(About(request), ct);
+            }
+
+            var checks = new List<Func<string, string, IReadOnlyCollection<string>, CancellationToken, Task<AnswerProblem?>>>();
+            if (config.Agent.CheckMissing) checks.Add(new MissingClaims(context, index).CheckAsync);
+            if (config.Agent.CodeFlow)
+            {
+                var flow = new CodeFlow(context, index) { Ask = agent.AskAsideAsync, RoomForAnswer = agent.RoomForAnswer };
+                agent.Follow = (request, notice, ct) => flow.FollowAsync(About(request), notice, ct);
+                checks.Add(new UnreadCode(context, index, flow).CheckAsync);
+                if (run is null) agent.LookAtAnswer = new AnswerNames(context, index).LookAsync;
+            }
+
+            if (checks.Count == 0) return;
+            agent.CheckAnswer = async (request, answer, changed, cancellationToken) =>
+            {
+                foreach (var check in checks) if (await check(About(request), answer, changed, cancellationToken) is { } problem) return problem;
+                return null;
+            };
         }
 
         /// <summary>A transcript for each subagent of a session, next to the session's own.</summary>
@@ -333,11 +371,12 @@ namespace NexaCoder.Tools.Hosting
         }
 
         /// <summary>Adds the subagent tool when it is turned on. Returns what is wrong with its settings.</summary>
-        static List<string> AddSubagents(ToolRegistry tools, NexaConfig config, ILlmClient llm, SystemPromptBuilder prompt, AgentSession session, Func<TranscriptLog?> newLog, LlmOptions? otherModel)
+        static List<string> AddSubagents(ToolRegistry tools, NexaConfig config, SubagentRunner runner, AgentSession session, WorkPlaces places)
         {
             var notices = new List<string>();
             var options = config.Agent.Subagent;
-            if (!options.Enabled) return notices;
+            if (WorkPlaces.Setting(options.Offer) is null) notices.Add($"agent.subagent.offer: '{options.Offer}' is not {WorkPlaces.Ask}, {WorkPlaces.Here} or {WorkPlaces.Subagent}; you are asked.");
+            if (!options.Enabled || WorkPlaces.Setting(options.Offer) == WorkPlaces.Here) return notices;
             foreach (var name in SubagentKind.Unknown(options)) notices.Add($"agent.subagent.kinds: there is no kind '{name}' ({SubagentKind.Names}).");
             if (SubagentKind.Allowed(config).Count == 0)
             {
@@ -345,7 +384,7 @@ namespace NexaCoder.Tools.Hosting
                 return notices;
             }
 
-            tools.Add(new SubagentTool(new SubagentRunner(llm, tools, prompt, session, newLog, otherModel), session, config));
+            tools.Add(new SubagentTool(runner, session, config, places));
             return notices;
         }
 
@@ -436,7 +475,7 @@ namespace NexaCoder.Tools.Hosting
                 if (Context.IsInsideRoot(path)) return ($"{path} is in the opened folder: the agent sees it already.", false);
                 if (PathUtil.IsUnder(path, Root)) return ($"{path} is around the opened folder. Open that folder instead, to work in all of it.", false);
                 if (path.Length <= 3) return ($"{path} is a whole drive. Choose the folder of the project.", false);
-                if (Context.Permissions.Evaluate("external_directory", PathUtil.ToSlash(path)) == PermissionEffect.Deny) return ($"A permission rule (external_directory) denies {path}.", false);
+                if (Context.Permissions.Evaluate(PermissionEngine.ExternalReadAction, PathUtil.ToSlash(path)) == PermissionEffect.Deny) return (Context.Permissions.WhyDenied(PermissionEngine.ExternalReadAction, PathUtil.ToSlash(path)), false);
                 if (!folders.Add(path)) return ($"{path} is open already.", true);
                 Agent.Checkpoint();
                 return ($"{path} is open too: the agent reads, searches and compares there without asking. Changing files there is asked about as before.", true);
@@ -469,6 +508,7 @@ namespace NexaCoder.Tools.Hosting
             EscalationLlm?.Dispose();
             VisionLlm?.Dispose();
             Web.Dispose();
+            Screen?.Dispose();
         }
     }
 }

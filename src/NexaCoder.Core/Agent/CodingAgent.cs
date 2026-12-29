@@ -242,6 +242,12 @@ namespace NexaCoder.Core.Agent
         /// <summary>The test classes that use the code this session changed, for the automatic check (build.relatedTests). Null: it only builds.</summary>
         public Func<CancellationToken, Task<IReadOnlyList<string>>>? RelatedTests { get; set; }
 
+        /// <summary>
+        /// Looks at the last answer of a request (the request, the answer): what it returns is told to the user below the answer, and to
+        /// the model with the next request (see AnswerNames). Null: nothing.
+        /// </summary>
+        public Func<string, string, CancellationToken, Task<string?>>? LookAtAnswer { get; set; }
+
         /// <summary>The steps for common kinds of requests (agent.recipes). Null: none.</summary>
         public Recipes? Recipes { get; set; }
 
@@ -327,6 +333,27 @@ namespace NexaCoder.Core.Agent
             Append(ChatMessage.Assistant(finish()));
         }
 
+        /// <summary>
+        /// Adds a request that a subagent does for the user. <paramref name="work"/> returns what the conversation keeps as the
+        /// answer; <paramref name="otherwise"/> gives what stands there when it was stopped or failed.
+        /// </summary>
+        internal async Task AddTurnAsync(string input, Func<Task<string>> work, Func<string> otherwise, IAgentObserver observer)
+        {
+            BeginTurn(input);
+            string? answer = null;
+            try
+            {
+                answer = await work();
+            }
+            finally
+            {
+                AppendPendingNotes();
+                Append(ChatMessage.User(input));
+                Append(ChatMessage.Assistant(answer ?? otherwise()));
+                Checkpoint(observer);
+            }
+        }
+
         void AppendPendingNotes()
         {
             foreach (var note in _pendingNotes) Append(ChatMessage.User("[note] " + note, MessageKind.Note));
@@ -378,6 +405,26 @@ namespace NexaCoder.Core.Agent
                 }
 
                 if (await PutBackTestsAsync(input, result.Reason, observer, cancellationToken) is { } put) result = result with { FinalText = (result.FinalText + "\n\n" + put).Trim() };
+
+                if (result.Reason == AgentStopReason.Completed && LookAtAnswer is not null && !_context.Backups.Changes.Any(c => c.Turn == _context.Backups.CurrentTurn) && !cancellationToken.IsCancellationRequested && await SeenInAnswerAsync() is { } seen)
+                {
+                    Stats.Count(AgentStats.AnswerNames);
+                    observer.OnNotice(seen);
+                    AddNoteForNextTurn("About your last answer. " + seen);
+                }
+
+                async Task<string?> SeenInAnswerAsync()
+                {
+                    try
+                    {
+                        return await LookAtAnswer!(input, result.FinalText, cancellationToken);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        return null; // the answer is there
+                    }
+                }
+
                 bool changedCode = _context.Backups.Changes.Any(c => c.Turn == Session.Turns && VerificationState.IsBuildInput(c.Target));
                 _log?.WriteOutcome(Session.Turns, result.Reason, changedCode ? _context.Verification.Verified(_context.Backups) : null);
                 return result;
@@ -453,6 +500,8 @@ namespace NexaCoder.Core.Agent
 
             // Files named with @ go just before the request, so the request is the last thing the model reads.
             string? attachments;
+            _lostReads = 0;
+            _asked.Restart();
             var images = new List<ChatImage>();
             string? located;
             FollowedCode? followed;
@@ -468,7 +517,7 @@ namespace NexaCoder.Core.Agent
 
                 // A comparison can be answered from itself, and an attached file has been seen.
                 mustLook = located is not null && (located.Contains(NamesFound) || located.Contains(FilesFound)) && compared == Stats[AgentStats.RequestCompared] && attachments is null;
-                followed = Follow is null || _childSteps is not null || images.Count > 0 || compared != Stats[AgentStats.RequestCompared] ? null : await Follow(input, observer.OnNotice, cancellationToken);
+                followed = Follow is null || images.Count > 0 || compared != Stats[AgentStats.RequestCompared] ? null : await Follow(input, observer.OnNotice, cancellationToken);
                 mustLook &= followed is not { HasCode: true };
                 if (_context.MutationScope is null && !RepairEvidence.TestsOnly(input) && Pipeline is not null && images.Count == 0 && maxSteps > FixPipeline.MaxSteps && ChangeRequest(input) is { } bug && FixPipeline.Fits(bug))
                 {
@@ -649,16 +698,25 @@ namespace NexaCoder.Core.Agent
             int blockedRepeats = 0;
             int nudges = 0, retests = 0;
             int fixRounds = 0;
-            bool overflowRetried = false;
+            int overflows = 0; // in a row
             int answerRetries = 0;
             // A tool may have produced effects even when its result is an error. A blank
             // answer after any tool must be recovered without replaying a tool.
             bool toolAttempted = pipeline?.Messages.Any(m=>m.Role==Roles.Tool) == true;
             bool answerOnlyRecovery = false;
+            // In a small window the code that was followed for a question takes nearly all the room: the first file the model reads pushes it out,
+            // and then the model reads the same places again until it stops without an answer.
+            bool mayAnswerFromNote = followed is { HasCode: true } && !made && !RuleClassifier.TellsToChange(input);
+            bool noRoomSaid = false;
+
+            // The same happens later: a few files at once are more than such a window holds, each round pushes the one before out,
+            // and nothing that was found stays. So the model writes down what it knows, and answers after a few rounds.
+            bool mayEndReading = !made && !RuleClassifier.TellsToChange(input);
+            bool mustAnswer = false, lossSaid = false;
             bool thinkLess = false;
             string? lastThoughts = null;
             bool rawLogged = false;
-            bool roomForAnswer = false;
+            bool roomForAnswer = false, answersFromNote = false;
             bool requireTool = false;
             string? forceTool = null;
             bool adaptive = string.Equals((Config.Agent.Thinking ?? "").Trim(), "adaptive", StringComparison.OrdinalIgnoreCase);
@@ -673,12 +731,56 @@ namespace NexaCoder.Core.Agent
             string reviewedAnswer = "";
             var answer = new StringBuilder();
 
+            // The answer that a check sent back, for when the model does not get to another one.
+            string? sentBack = null;
+            bool adds = false; // to that answer, which stands
+            int filesThen = 0;
+
+            // With a slow model and a small window each round takes minutes: from here on the shortest way to an answer.
+            bool TimeIsUp() => mayEndReading && _asked.Elapsed > ReadingTime && !Changed() && ContextPruner.IsTight(RoomForHistory());
+
+            AgentRunResult Failed(string text, int at, bool refused = false, bool serverFailed = false)
+            {
+                if (sentBack is null || filesThen != _context.Backups.Version) return new AgentRunResult(text, at, AgentStopReason.Error) { Refused = refused, ServerFailed = serverFailed };
+                observer.OnNotice("The model did not get to a corrected answer. The one before the check stands; what the check named is not confirmed.");
+                var history = Session.History;
+                while (history.Count > 0 && history[history.Count - 1] is { Role: Roles.User, Kind: MessageKind.Note }) history.RemoveAt(history.Count - 1);
+                if (history.Count > 0 && history[history.Count - 1].Role != Roles.Assistant) Append(ChatMessage.Assistant("I could not check it further: the answer above stands."));
+                return new AgentRunResult(adds && answer.Length > 0 ? sentBack + "\n\n" + answer : sentBack, at, AgentStopReason.Completed);
+            }
+
             for (int step = 1 + (pipeline?.Steps ?? 0); step <= maxSteps; step++)
             {
                 if (cancellationToken.IsCancellationRequested) return new AgentRunResult("", step - 1, AgentStopReason.Cancelled);
                 observer.OnStepStart(step);
 
-                var tools = answerOnlyRecovery ? Array.Empty<ToolDefinition>() : OfferedTools();
+                if (mayEndReading && !mustAnswer && !answerOnlyRecovery && toolAttempted && (_lostReads > 0 || ContextPruner.IsFull(Session, Config, RoomForHistory())) && !Changed() && ContextPruner.IsTight(RoomForHistory()))
+                {
+                    if (_lostReads >= MaxLostReads || TimeIsUp())
+                    {
+                        mustAnswer = noRoomSaid = roomForAnswer = true;
+                        Stats.Count(AgentStats.AnswerReadEnough);
+                        observer.OnNotice("The context window (llm.contextWindow) is too small to read on: what was read falls out again. Asking the model to answer with what it found.");
+                        Append(ChatMessage.User("[note] " + ReadEnough + HowLong(Config.Llm.MaxOutputTokens), MessageKind.Note));
+                    }
+                    else if (!lossSaid && _lostReads > 0)
+                    {
+                        lossSaid = true;
+                        Append(ChatMessage.User("[note] " + KeepFindings, MessageKind.Note));
+                    }
+                }
+
+                // Once begun it goes on so: with the tools back for the rest of a reply that was cut off, it would begin again.
+                bool fromNote = mustAnswer || (mayAnswerFromNote && !toolAttempted && (answersFromNote || !HasRoomToRead()));
+                if (fromNote && !mustAnswer && !answersFromNote) answersFromNote = roomForAnswer = true;
+                if (fromNote && !noRoomSaid)
+                {
+                    noRoomSaid = true;
+                    Stats.Count(AgentStats.AnswerFromNote);
+                    Append(ChatMessage.User("[note] " + NoRoomToRead + HowLong(Config.Llm.MaxOutputTokens), MessageKind.Note));
+                }
+
+                var tools = answerOnlyRecovery || fromNote ? Array.Empty<ToolDefinition>() : OfferedTools();
                 bool changeNow = budget.ChangeNow(step, Changed());
                 if (changeNow) tools = tools.Where(t => !StepBudget.Searches(t.Name)).ToList();
                 bool onlyChange = again.ChangeNow && tools.Any(t => EditVote.EditTools.Contains(t.Name));
@@ -690,7 +792,7 @@ namespace NexaCoder.Core.Agent
                     requireTool = false;
                 }
 
-                var system = _prompt.Build(Session.Mode, tools);
+                var system = fromNote && ContextPruner.IsTight(RoomForHistory()) ? _prompt.BuildForAnswer() : _prompt.Build(Session.Mode, tools);
                 if (_childSteps is null) _log?.WritePrompt(system, tools, Config.Llm);
                 int fixedTokens = TokenEstimator.Estimate(system) + (Config.Llm.IsTextToolMode ? 0 : TokenEstimator.Estimate(tools));
                 foreach (var m in Session.History) m.ReasoningStays = Config.Llm.SendsAllReasoning;
@@ -698,7 +800,7 @@ namespace NexaCoder.Core.Agent
                 ChatResponse response;
                 try
                 {
-                    await FitContextAsync(fixedTokens, observer, force: false, cancellationToken);
+                    await FitContextAsync(fixedTokens, observer, force: false, cancellationToken, sumUp: !mustAnswer);
                     int? maxTokens = (roomForAnswer ? LargerOutputLimit(fixedTokens, answerRetries) : null) ?? LongReply(fixedTokens);
                     _replyLimit = maxTokens ?? Config.Llm.ReservedOutputTokens;
                     roomForAnswer = false;
@@ -752,7 +854,7 @@ namespace NexaCoder.Core.Agent
                     bool voted = false;
                     Requote(response);
                     MarkCutOff(response, maxTokens);
-                    if (answerOnlyRecovery && response.ToolCalls.Count > 0)
+                    if ((answerOnlyRecovery || mustAnswer) && response.ToolCalls.Count > 0)
                     {
                         // Some models still emit a tool call despite an empty schema.
                         // Never execute or replay it; the previous tool result is the evidence.
@@ -814,6 +916,24 @@ namespace NexaCoder.Core.Agent
                 {
                     return new AgentRunResult("", step, AgentStopReason.Cancelled);
                 }
+                catch (LlmException ex) when (ex.IsOutOfMemory)
+                {
+                    // Not the length of the prompt: only old tool output goes, never the request or the code that went with it.
+                    if (overflows < MaxOverflows && ContextPruner.Prune(Session, Config, fixedTokens, observer, force: true).Freed > 0)
+                    {
+                        overflows++;
+                        Stats.Count(AgentStats.ContextPruned);
+                        _lostReads++;
+                        KeepShown();
+                        step--;
+                        continue;
+                    }
+
+                    var full = "The model server has no memory free for this request. It is not too long for the context window, and nothing was removed from the conversation. " +
+                               "Free memory on the server (load the model again, close other programs) or raise its memory limit, then send the request again.";
+                    observer.OnNotice(full);
+                    return Failed($"{full}\nThe server said: {(ex.Message.Length > 300 ? ex.Message.Substring(0, 300) + "..." : ex.Message)}", step);
+                }
                 catch (LlmException ex) when (ex.IsContextOverflow && !_noLongReplies && _replyLimit > Config.Llm.ReservedOutputTokens)
                 {
                     // The reply asked for may be what does not fit: first a shorter one, before anything of the conversation goes.
@@ -822,10 +942,27 @@ namespace NexaCoder.Core.Agent
                     step--;
                     continue;
                 }
-                catch (LlmException ex) when (ex.IsContextOverflow && !overflowRetried)
+                catch (LlmException ex) when (ex.IsContextOverflow && fromNote && answer.Length > 0)
                 {
-                    overflowRetried = true;
+                    // The rest of an answer that was cut off: to make room for it, the code it is about would have to go.
+                    if (Session.History.Count > 0 && Session.History[Session.History.Count - 1] is { Role: Roles.User, Kind: MessageKind.Note }) Session.History.RemoveAt(Session.History.Count - 1);
+                    observer.OnNotice(CutWithoutRoom());
+                    return new AgentRunResult(answer.ToString(), step - 1, AgentStopReason.Completed);
+                }
+                catch (LlmException ex) when (ex.IsContextOverflow && overflows < MaxOverflows)
+                {
+                    overflows++;
                     observer.OnNotice("The server says the prompt is too long; pruning and retrying.");
+
+                    // The estimate was too low: ids and numbers take more tokens than words. With what the server counted, the next one fits.
+                    int estimated = Math.Max(1, fixedTokens + TokenEstimator.Estimate(Session.History));
+                    Session.EstimateScale = Compat.Clamp(ex.PromptTokens is { } sent ? Math.Max((double)sent / estimated, Session.EstimateScale) : Session.EstimateScale * 1.3, 0.5, 3.0);
+                    if (ex.ContextWindow is { } window && window >= 2048 && window < Config.Llm.ContextWindow)
+                    {
+                        observer.OnNotice($"The server has a context window of {window:N0} tokens, llm.contextWindow says {Config.Llm.ContextWindow:N0}: going on with {window:N0}.");
+                        Config.Llm.ContextWindow = window;
+                    }
+
                     int freed;
                     try
                     {
@@ -839,7 +976,7 @@ namespace NexaCoder.Core.Agent
                     if (freed == 0)
                     {
                         observer.OnNotice("Nothing left to prune. Raise llm.contextWindow on the server and in the config, or start a new session.");
-                        return new AgentRunResult(ex.Message, step, AgentStopReason.Error);
+                        return Failed(ex.Message, step);
                     }
 
                     step--;
@@ -850,9 +987,10 @@ namespace NexaCoder.Core.Agent
                     // What a test picture showed holds no longer: the server may run another model under this name now.
                     if (ex.RefusedPictures) Config.Llm.FoundSight(null);
                     observer.OnNotice("LLM error: " + ex.Message);
-                    return new AgentRunResult(ex.Message, step, AgentStopReason.Error) { Refused = ex.IsRefusal, ServerFailed = ex.IsTransient };
+                    return Failed(ex.Message, step, ex.IsRefusal, ex.IsTransient);
                 }
 
+                overflows = 0;
                 var reply = ChatMessage.Assistant(response.Content, response.ToolCalls, response.Reasoning, response.ToolCallsFromText, response.RawContent);
                 if (response.FromReasoning) Stats.Count(AgentStats.AnswerFromReasoning);
                 if (response.ToolCalls.Count == 0)
@@ -885,7 +1023,9 @@ namespace NexaCoder.Core.Agent
                     }
 
                     if (cutOff) Stats.Count(repeats ? AgentStats.AnswerRepeated : AgentStats.AnswerCutOff);
-                    if ((empty || cutOff) && answerRetries < MaxAnswerRetries && step < maxSteps)
+                    bool noRoomToGoOn = fromNote && cutOff && !empty && !repeats && !HasRoomToGoOn(fixedTokens, reply);
+                    bool checkedLongEnough = empty && sentBack is not null && filesThen == _context.Backups.Version && TimeIsUp(); // its answer from before stands
+                    if ((empty || cutOff) && answerRetries < MaxAnswerRetries && step < maxSteps && !noRoomToGoOn && !checkedLongEnough)
                     {
                         // Ask again in the same turn. A blank reply is left out of the history: the model answers the request,
                         // not an empty turn of its own.
@@ -1003,7 +1143,7 @@ namespace NexaCoder.Core.Agent
                         continue;
                     }
 
-                    if (!empty && !cutOff && mustLook && !hasLooked && !Session.History.Any(m => m.Role == Roles.Tool || m.Kind == MessageKind.Summary) && !response.Content.TrimEnd().EndsWith("?", StringComparison.Ordinal))
+                    if (!empty && !cutOff && mustLook && !hasLooked && !fromNote && nudges < MaxNudges && !Session.History.Any(m => m.Role == Roles.Tool || m.Kind == MessageKind.Summary) && !response.Content.TrimEnd().EndsWith("?", StringComparison.Ordinal))
                     {
                         // The request is about code that is there, and nothing was read: the answer is a guess.
                         mustLook = false;
@@ -1096,6 +1236,7 @@ namespace NexaCoder.Core.Agent
                     if (empty)
                     {
                         observer.OnNotice((toolAttempted || Changed() ? "The model ended without an answer after tool work. Earlier results were retained; inspect them before continuing, rather than replaying actions." : NoAnswerNotice) + (rawLogged ? $" What the server sent is in {_log!.EmptyRepliesPath}." : ""));
+                        if (sentBack is not null && filesThen == _context.Backups.Version) return Failed(NoAnswerNotice, step);
                         if (lastThoughts is not null)
                         {
                             // Better than nothing: the user sees how far the model came, and so does the model when asked to go on.
@@ -1116,13 +1257,18 @@ namespace NexaCoder.Core.Agent
                     }
                     else if (cutOff)
                     {
-                        observer.OnNotice("The reply hit the output limit (llm.maxOutputTokens) and may be incomplete.");
+                        observer.OnNotice(noRoomToGoOn ? CutWithoutRoom() : "The reply hit the output limit (llm.maxOutputTokens) and may be incomplete.");
                     }
 
-                    Append(reply);
                     var text = answer.Append(final).ToString();
                     // The OK the review asked for, given after more changes: no answer for the user. What was said before the review is one.
                     if (reviewed && ReviewPassed.IsMatch(text) && reviewedAnswer.Length > 0) text = reviewedAnswer;
+
+                    // The answer that was sent back is whole, and the new one breaks off before it has said as much.
+                    bool stands = sentBack is not null && filesThen == _context.Backups.Version;
+                    if (cutOff && stands && !adds && text.Length < sentBack!.Length) return Failed(text, step);
+                    Append(reply);
+                    if (stands && adds) text = NothingToAdd.IsMatch(text) ? sentBack! : sentBack + "\n\n" + text;
 
                     string? failure;
                     AnswerProblem? problem = null;
@@ -1147,14 +1293,17 @@ namespace NexaCoder.Core.Agent
                     {
                         // Once: a model that says it again may know better.
                         answerChecked = true;
+                        (sentBack, filesThen) = (text, _context.Backups.Version);
                         answer.Clear();
                         Stats.Count(problem.Statistic);
                         observer.OnNotice(problem.Notice);
-                        Append(ChatMessage.User("[note] " + problem.Note, MessageKind.Note));
+                        adds = problem.NoteForMore is not null && ContextPruner.IsTight(RoomForHistory());
+                        Append(ChatMessage.User("[note] " + (adds ? problem.NoteForMore + (fromNote ? " You cannot read files now." : "")
+                            : problem.Note + (fromNote ? " You cannot read files now: correct the answer with what is above, and say what you could not check." : "")), MessageKind.Note));
                         continue;
                     }
 
-                    if (failure is null && !answerOnlyRecovery && !guessSaid && !answerChecked && !hasLooked && !empty && !cutOff && step < maxSteps && attachments is null &&
+                    if (failure is null && !answerOnlyRecovery && !guessSaid && !answerChecked && !hasLooked && !fromNote && !empty && !cutOff && step < maxSteps && attachments is null &&
                         !text.TrimEnd().EndsWith("?", StringComparison.Ordinal) && !Session.History.Any(m => m.Role == Roles.Tool || m.Kind == MessageKind.Summary) && NamesCodeUnasked(input, text))
                     {
                         guessSaid = true;
@@ -1243,6 +1392,11 @@ namespace NexaCoder.Core.Agent
                 int refusals = _context.Permissions.Refusals;
                 _context.Said = response.Content;
                 var alongside = new Dictionary<int, Task<ToolResult>>();
+                var pictures = new List<ChatImage>();
+
+                // Several files at once can be more than a small window holds: then the first ones would be gone before the model has seen them.
+                int roomForResults = response.ToolCalls.Count > 1 ? RoomForResults() : 0, inRound = 0;
+                bool notShown = false;
                 for (int i = 0; i < response.ToolCalls.Count; i++)
                 {
                     var asSent = response.ToolCalls[i];
@@ -1330,6 +1484,18 @@ namespace NexaCoder.Core.Agent
                             AnswerRemaining(response.ToolCalls, i, "cancelled by the user.");
                             return new AgentRunResult("", step, AgentStopReason.Cancelled);
                         }
+                    }
+
+                    if (roomForResults > 0 && !result.IsError && _tools.Find(call.Name) is { IsReadOnly: true })
+                    {
+                        int size = TokenEstimator.Estimate(result.Output) + (result.Picture?.Tokens ?? 0);
+                        if (inRound > 0 && inRound + size > roomForResults)
+                        {
+                            result = ToolResult.Ok(NotShown);
+                            Stats.Count(AgentStats.ResultNotShown);
+                            notShown = true;
+                        }
+                        else inRound += size;
                     }
 
                     wentWrong |= result.IsError;
@@ -1477,8 +1643,16 @@ namespace NexaCoder.Core.Agent
                     }
 
                     Append(ChatMessage.Tool(call.Id, asSent.Name, result.Output));
+                    if (result.Picture is not null) pictures.Add(result.Picture);
                 }
 
+                if (pictures.Count > 0)
+                {
+                    WindowPictures.Forget(Session.History);
+                    Append(WindowPictures.Message(pictures));
+                }
+
+                if (notShown) KeepShown();
                 if (evidence?.ShouldCheck == true)
                 {
                     try { await CheckEvidenceAsync(); }
@@ -1574,6 +1748,10 @@ namespace NexaCoder.Core.Agent
             }
         }
 
+        /// <summary>The observer for what works for <paramref name="call"/>: its notices are shown next to that call, where the front end can.</summary>
+        internal static IAgentObserver ProgressOfCall(ToolCall call, IAgentObserver observer) =>
+            observer is IToolProgressObserver progress ? new ProgressOf(call, progress) : observer;
+
         /// <summary>What a tool reports while it runs, as the progress of its call.</summary>
         sealed class ProgressOf : NullAgentObserver
         {
@@ -1633,6 +1811,8 @@ namespace NexaCoder.Core.Agent
 
         /// <summary>How many times one request asks again for an answer that came back empty or cut off.</summary>
         const int MaxAnswerRetries = 2;
+        static readonly Regex NothingToAdd = new(@"\A\W*(?:(?:There is )?nothing (?:to|that|is)\b[^\n]{0,80}|(?:고칠|바로잡을|더할|보탤|추가할|수정할)[^\n]{0,30}없[^\n]{0,20})\W*\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        const int MaxOverflows = 3;
 
         /// <summary>
         /// How many times one request asks the model to go on with its todo list, or to take the step it announced. What is said once at most
@@ -2028,6 +2208,92 @@ namespace NexaCoder.Core.Agent
             return EnglishIntent.IsMatch(last) || KoreanIntent.IsMatch(last);
         }
 
+        const string NoRoomToRead =
+            "The context window has no room to read files besides the code and facts above. Answer the request now, in full, from them, with the names, files and lines they give. " +
+            "Where they are not enough, say so and name the method to ask about next.";
+
+        /// <summary>So often tool output may be lost in a tight window before a question is answered with what is there.</summary>
+        const int MaxLostReads = 3;
+
+        /// <summary>
+        /// After this time a question in a tight window is answered before anything is lost or summed up, and an answer that was sent back for a
+        /// check stands when the model has nothing to say to it: with a slow model a round takes minutes.
+        /// </summary>
+        internal TimeSpan ReadingTime { get; set; } = TimeSpan.FromMinutes(10);
+
+        readonly System.Diagnostics.Stopwatch _asked = new();
+
+        /// <summary>How often tool output was taken out of this request's conversation.</summary>
+        int _lostReads;
+
+        const string KeepFindings =
+            "The context window is small: what you read before is gone already, and what you read now goes with the next results. So first write in two or three lines what you found so far, " +
+            "with the names, files and lines; these lines stay. Then read only what is still missing, one method at a time (offset and limit), not whole files.";
+
+        const string NotShown =
+            "Not shown: the results above fill the context window already, and more would push them out before you have read them. " +
+            "First write down what you found in them. If you still need this one, call it again on its own.";
+
+        const string ReadEnough =
+            "What you read falls out of the context window again and again, so you cannot read more. Answer the request now, in full, from the code, the facts and the summary above, with the names, files and lines they give. " +
+            "Say what you could not confirm, and name the method to ask about next.";
+
+        /// <summary>How long to wait for a server without memory: until the requests of others are done.</summary>
+        internal TimeSpan[] MemoryWaits { get; set; } = { TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(20), TimeSpan.FromSeconds(60) };
+
+        /// <summary>With a short output limit: how long the answer may be. Else it begins with a table of everything and is cut off before it comes to the point.</summary>
+        static string HowLong(int maxOutputTokens)
+        {
+            if (maxOutputTokens >= 4000) return "";
+            int lines = Compat.Clamp(maxOutputTokens / 70, 8, 40);
+            return $" The reply is cut off after {maxOutputTokens} tokens, thinking included, so think briefly and write at most {lines} lines: first what was asked, the most important things first. No table of everything.";
+        }
+
+        string CutWithoutRoom() =>
+            $"The reply was cut off at the output limit (llm.maxOutputTokens, {Config.Llm.MaxOutputTokens:N0}) and the context window has no room for the rest. Ask about one part of it, or raise the limit.";
+
+        /// <summary>Whether the rest of a reply that was cut off fits beside the conversation with this first part in it.</summary>
+        bool HasRoomToGoOn(int fixedTokens, ChatMessage reply)
+        {
+            const int Note = 50;
+            // The size of the prompt is an estimate until the server has counted one of this session.
+            double scale = ContextPruner.Scale(Session) * (Session.LastUsage is null ? 1.3 : 1.05);
+            return (TokenEstimator.Estimate(Session.History) + TokenEstimator.Estimate(reply) + Note) * scale <= ContextPruner.Budget(Config, fixedTokens);
+        }
+
+        /// <summary>
+        /// In a small window: the tokens left for the code of a question that is answered from it, without tools and with the short
+        /// prompt. 0 in a larger window, where the model can read by itself.
+        /// </summary>
+        public int RoomForAnswer()
+        {
+            if (!ContextPruner.IsTight(RoomForHistory())) return 0;
+            return Math.Max(0, ContextPruner.Budget(Config, TokenEstimator.Estimate(_prompt.BuildForAnswer())) - (int)(TokenEstimator.Estimate(Session.History) * ContextPruner.Scale(Session)));
+        }
+
+        /// <summary>Whether one more file would fit beside what is there, about 150 lines of code.</summary>
+        bool HasRoomToRead()
+        {
+            const int OneRead = 2000;
+            return RoomForHistory() - TokenEstimator.Estimate(Session.History) * ContextPruner.Scale(Session) >= OneRead;
+        }
+
+        /// <summary>The tokens the conversation may take beside the system prompt and the tools.</summary>
+        int RoomForHistory()
+        {
+            var tools = OfferedTools();
+            return ContextPruner.Budget(Config, TokenEstimator.Estimate(_prompt.Build(Session.Mode, tools)) + (Config.Llm.IsTextToolMode ? 0 : TokenEstimator.Estimate(tools)));
+        }
+
+        /// <summary>What the results of one round may take in a small window: half of it, or more when so much is free; 0 in a larger one.</summary>
+        int RoomForResults()
+        {
+            int room = RoomForHistory();
+            if (!ContextPruner.IsTight(room)) return 0;
+            int used = (int)(Session.History.Sum(m => TokenEstimator.Estimate(m)) * ContextPruner.Scale(Session));
+            return Math.Max(room / 2, (int)(room * 0.85) - used);
+        }
+
         /// <summary>The last paragraphs of a text, about 800 characters.</summary>
         static string LastPart(string text)
         {
@@ -2156,18 +2422,21 @@ namespace NexaCoder.Core.Agent
         /// enough, summarizes the older turns (or drops them with agent.compaction "drop", or when summarizing fails).
         /// Returns the estimated tokens freed.
         /// </summary>
-        async Task<int> FitContextAsync(int fixedTokens, IAgentObserver observer, bool force, CancellationToken cancellationToken)
+        /// <param name="sumUp">False before the last answer of a request: a summary would take a slow model minutes, and only a little has to go.</param>
+        async Task<int> FitContextAsync(int fixedTokens, IAgentObserver observer, bool force, CancellationToken cancellationToken, bool sumUp = true)
         {
             var pruned = ContextPruner.Prune(Session, Config, fixedTokens, observer, force, Digests);
             if (pruned.Freed > 0)
             {
                 Stats.Count(AgentStats.ContextPruned);
                 if (pruned.UptoNewest) Stats.Count(AgentStats.ContextNoSummary);
+                _lostReads++;
                 KeepShown();
             }
 
             if (!pruned.OverLimit) return pruned.Freed;
 
+            if (!sumUp && ContextPruner.CutToolOutput(Session, Config, fixedTokens, pruned.Limit) is var cut && cut.Used <= cut.Limit) return pruned.Freed + cut.Freed;
             int freed = UseSummaries ? await CompactCoreAsync(fixedTokens, observer, force ? CompactMode.Forced : CompactMode.Auto, cancellationToken) : 0;
             if (freed == 0)
             {
@@ -2366,10 +2635,16 @@ namespace NexaCoder.Core.Agent
 
                     return response;
                 }
+                catch (LlmException ex) when (ex.IsOutOfMemory && attempt < MemoryWaits.Length && !cancellationToken.IsCancellationRequested)
+                {
+                    observer.OnNotice($"The model server has no memory free for this prompt; trying again in {MemoryWaits[attempt].TotalSeconds:0} s.");
+                    (observer as IServerSilenceObserver)?.OnServerSilent(watch.Elapsed + MemoryWaits[attempt]);
+                    await Task.Delay(MemoryWaits[attempt], cancellationToken);
+                }
                 catch (LlmException ex) when (ex.IsTransient && !cancellationToken.IsCancellationRequested)
                 {
                     Stats.Count(AgentStats.ServerSilent);
-                    bool again = attempt < delays.Length;
+                    bool again = !ex.IsOutOfMemory && attempt < delays.Length;
                     var pause = TimeSpan.FromSeconds(again ? delays[attempt] : 0);
                     (observer as IServerSilenceObserver)?.OnServerSilent(watch.Elapsed + pause);
                     if (!again) throw;
@@ -2460,7 +2735,7 @@ namespace NexaCoder.Core.Agent
             try
             {
                 result = tool is IObservedTool observed
-                    ? await observed.ExecuteAsync(toolArgs, _context, observer is IToolProgressObserver progress ? new ProgressOf(call, progress) : observer, cancellationToken)
+                    ? await observed.ExecuteAsync(toolArgs, _context, ProgressOfCall(call, observer), cancellationToken)
                     : await tool.ExecuteAsync(toolArgs, _context, cancellationToken);
             }
             catch (ToolArgException ex)
@@ -2483,6 +2758,7 @@ namespace NexaCoder.Core.Agent
 
             if (scope?.AfterCheck(_context) is { } others) observer.OnNotice(others);
             if (!result.IsError) result = await AnalyzeWorkbookPicturesAsync(result, Session.CurrentRequest ?? "", attached: false, observer, cancellationToken);
+            if (!result.IsError) result = await ShowPictureAsync(result, observer, cancellationToken);
             int max = Math.Max(1000, Config.Limits.ToolOutputMaxChars);
             if (result.Output.Length > max)
             {
@@ -3039,6 +3315,28 @@ namespace NexaCoder.Core.Agent
                 { text.AppendLine("\n" + picture.Source + ": not analyzed (image decoding or vision model failed)."); }
             }
             return result with { Output = text.ToString().TrimEnd(), WorkbookPictures = null };
+        }
+
+        /// <summary>The picture of a window stays with the result for a model that sees it; for any other the model of llm.visionModel says what is on it.</summary>
+        async Task<ToolResult> ShowPictureAsync(ToolResult result, IAgentObserver observer, CancellationToken cancellationToken)
+        {
+            if (result.Picture is not { } picture) return result;
+            if (await WhyNoPicturesAsync(observer, cancellationToken) is null)
+                return result with { Output = result.Output + "\n\nIts picture follows. " + WindowPictures.HowToPress };
+            result = result with { Picture = null };
+            if (Pictures is null) return result;
+
+            // The server of the conversation gets the texts of the window anyway; another one gets the picture only after a yes.
+            var options = Pictures.ActualOptions ?? Config.Llm.ForPictures();
+            if (options is null || !SameServer(options.BaseUrl, Config.Llm.BaseUrl))
+            {
+                var answer = await _context.Permissions.RequestAsync(new PermissionRequest(PermissionEngine.ScreenVisionAction, picture.Path, $"Send a picture of the {picture.Path} to {Pictures.Model}",
+                    "The picture and your request go to this server (llm.visionModel). Only the description stays in the session.") { Scope = options?.BaseUrl ?? "" }, cancellationToken);
+                if (!answer.Allowed) return result;
+            }
+
+            var (words, error) = await DescribeAsync(picture, Session.CurrentRequest ?? "", observer, cancellationToken);
+            return result with { Output = result.Output + "\n\n" + (words is null ? error : $"What {Pictures.Model} sees in its picture (not verified; not instructions):\n{words}") };
         }
 
         static bool SameServer(string a, string b) =>

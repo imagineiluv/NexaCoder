@@ -71,11 +71,16 @@ namespace NexaCoder.Tests
             var config = new NexaConfig(); config.Agent.Profile = "small"; config.Agent.EditVotes = 1; config.Build.Verify = "test"; config.Agent.SelfReview = false;
             var llm = new ScriptedLlm().ThenCall("read", new { path = "Arithmetic.cs" });
             foreach (var text in new[] { "a+b", "Compute", "Arithmetic", "int a,int b" })
-                llm.ThenCall("edit", new { path = "Arithmetic.cs", old_string = text, new_string = text });
+            {
+                // Each is asked for again in the same step (EmptyEdit), and the other answers change nothing either.
+                for (int n = 0; n <= EmptyEdit.PerStep; n++) llm.ThenCall("edit", new { path = "Arithmetic.cs", old_string = text, new_string = text });
+            }
+
             var registry = new ToolRegistry().Add(new ReadTool()).Add(new EditTool()).Add(new TestTool());
             var agent = new CodingAgent(llm, registry, repo.Context(config: config), new SystemPromptBuilder(repo.Root, config, ""));
             var result = await agent.RunAsync("Fix the arithmetic overflow bug.", NullAgentObserver.Instance, CancellationToken.None);
             Assert.Equal(AgentStopReason.DoomLoop, result.Reason);
+            Assert.Equal(13, llm.Requests.Count); // the read, and each of the four edits with the two answers that were asked for again
             Assert.Contains("No new repair is verified", result.FinalText);
             Assert.Equal(source, repo.Read("Arithmetic.cs"));
         }

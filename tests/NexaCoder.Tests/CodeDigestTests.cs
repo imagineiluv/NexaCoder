@@ -98,18 +98,37 @@ namespace NexaCoder.Tests
         [Fact]
         public void Everything_before_the_newest_step_goes_before_a_summary_is_written()
         {
-            var session = new AgentSession();
-            session.History.Add(ChatMessage.User(string.Concat(Enumerable.Repeat("note ", 1200)), MessageKind.Summary));
-            Read(session, "src/A.cs", 1100);
-            Read(session, "src/B.cs", 1500);
+            static AgentSession Start()
+            {
+                var start = new AgentSession();
+                start.History.Add(ChatMessage.User(string.Concat(Enumerable.Repeat("note ", 1200)), MessageKind.Summary));
+                Read(start, "src/A.cs", 1100);
+                Read(start, "src/B.cs", 1500);
+                return start;
+            }
 
-            var before = ContextPruner.Prune(session, Small(), 0, NullAgentObserver.Instance);
+            var before = ContextPruner.Prune(Start(), Small(), 0, NullAgentObserver.Instance);
             Assert.True(before.OverLimit); // the last four messages stayed, so a summary followed
+            var session = Start();
             var now = ContextPruner.Prune(session, Small(), 0, NullAgentObserver.Instance, digest: Has);
             Assert.False(now.OverLimit);
             Assert.True(now.UptoNewest);
             Assert.EndsWith("src/A.cs has: class A from 1 to end.", session.History[2].Content);
             Assert.StartsWith("src/B.cs (lines", session.History[4].Content);
+        }
+
+        /// <summary>The mark before a result of which only the beginning is left was read as a part of the path.</summary>
+        [Fact]
+        public void A_read_of_which_only_the_beginning_is_left_is_still_known_by_its_file()
+        {
+            var session = new AgentSession();
+            Read(session, "src/A.cs", 300);
+            session.History[1].Content = ContextPruner.CutMarker + session.History[1].Content;
+            Assert.Equal("- src/A.cs has: class A from 1 to end.", ContextPruner.FilesRead(session.History, 2, Has));
+            Assert.DoesNotContain("src/A.cs", ContextPruner.FilesShown(session.History)); // it has to be read again before an edit
+
+            session.History.Add(ChatMessage.Tool("e", "edit", "Edited src/A.cs (1 replacement)"));
+            Assert.Equal(new[] { (1, "src/A.cs") }, ContextPruner.OutdatedReads(session.History, 2));
         }
 
         [Fact]

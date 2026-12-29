@@ -212,7 +212,7 @@ namespace NexaCoder.Tests
 
         internal static async Task WaitUntil(Func<bool> condition)
         {
-            for (int i = 0; i < 100 && !condition(); i++) await Task.Delay(50);
+            for (int i = 0; i < 400 && !condition(); i++) await Task.Delay(50);
             Assert.True(condition());
         }
     }

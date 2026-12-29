@@ -31,7 +31,7 @@ namespace NexaCoder.Tools.CSharp
         static readonly Regex Identifier = new(@"(?<![A-Za-z0-9_@/\\.\-])(?<tick>\x60)?(?<name>[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)", RegexOptions.CultureInvariant);
 
         // "OrderService", "TryGetValue", "_total" - not "Add", which may just start a sentence.
-        static readonly Regex Compound = new(@"^_\w|[a-z0-9][A-Z]|^[A-Z]{2,}[a-z]", RegexOptions.CultureInvariant);
+        static readonly Regex Compound = new(@"^_\w|[a-z0-9][A-Z]|^[A-Z]{2,}[a-z]|[A-Za-z0-9]_[A-Za-z]", RegexOptions.CultureInvariant);
 
         static readonly HashSet<string> SourceExtensions = new(StringComparer.OrdinalIgnoreCase)
         {
@@ -216,7 +216,7 @@ namespace NexaCoder.Tools.CSharp
             return sb.ToString();
         }
 
-        void AddNames(List<string> lines, string indent, List<string> sources, List<(string Name, bool Sure)> names, HashSet<string>? named, CancellationToken cancellationToken)
+        void AddNames(List<string> lines, string indent, List<string> sources, List<(string Name, bool Sure)> names, HashSet<string>? named, CancellationToken cancellationToken, CompiledFiles? compiled = null)
         {
             foreach (var (name, sure) in names)
             {
@@ -225,12 +225,14 @@ namespace NexaCoder.Tools.CSharp
                 // A plain word counts only when it is exactly the name of a type.
                 var hits = _index.Search(sources, name, sure ? null : "type", 50).Where(h => h.Score >= (sure ? 90 : 100)).ToList();
                 if (hits.Any(h => h.Entry.IsType)) hits.RemoveAll(h => !h.Entry.IsType); // the class, not its constructors
+                if (compiled is not null) hits = hits.OrderBy(h => compiled.IsLeftOut(h.File)).ToList();
                 foreach (var h in hits.Take(MaxPerName))
                 {
                     var e = h.Entry;
                     named?.Add(h.File);
                     var signature = e.Signature.Length > 160 ? e.Signature.Substring(0, 160) + "..." : e.Signature;
-                    lines.Add($"{indent}{_context.Display(h.File)}:{e.Line}-{e.EndLine}  {signature}" + (e.Container.Length > 0 && !e.IsType ? $"   (in {e.Container})" : ""));
+                    lines.Add($"{indent}{_context.Display(h.File)}:{e.Line}-{e.EndLine}  {signature}" + (e.Container.Length > 0 && !e.IsType ? $"   (in {e.Container})" : "") +
+                        (compiled?.IsLeftOut(h.File) == true ? $"   ({CompiledFiles.Mark})" : ""));
                 }
 
                 if (hits.Count > MaxPerName) lines.Add($"{indent}... and {hits.Count - MaxPerName} more named {name}; find_symbol lists them");
@@ -252,11 +254,12 @@ namespace NexaCoder.Tools.CSharp
             }
 
             var sources = all.Where(SyntaxChecker.IsCSharp).ToList();
+            var compiled = sources.Count == 0 ? null : CompiledFiles.Of(_context.Root, all);
             if (names.Count > 0 || mapChars > 0) _index.Refresh(sources, _context.Limits.MaxFileBytes, cancellationToken);
-            if (names.Count > 0) AddNames(lines, "- ", sources, names, named, cancellationToken);
+            if (names.Count > 0) AddNames(lines, "- ", sources, names, named, cancellationToken, compiled);
             lines.AddRange(TestPlaces.Lines(_index, sources, request, names, _context.Display));
 
-            var map = RequestMap.Build(_index, sources.Where(f => !ProjectScanner.IsGenerated(f)).ToList(), request, named, _context.Tracker.HasRead, _context.Display, mapChars, cancellationToken);
+            var map = RequestMap.Build(_index, sources.Where(f => !ProjectScanner.IsGenerated(f) && (named.Contains(f) || compiled?.IsLeftOut(f) != true)).ToList(), request, named, _context.Tracker.HasRead, _context.Display, mapChars, cancellationToken);
             if (map == _lastMap) map = null; // it is in the conversation already
             else _lastMap = map ?? _lastMap;
             if (map is not null) _context.Stats.Count(AgentStats.RequestMap);
