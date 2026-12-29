@@ -40,6 +40,8 @@ namespace NexaCoder.Tools.CSharp
         {
             var sources = context.Walker.EnumerateFiles(context.Root).Where(f => SyntaxChecker.IsCSharp(f) && !ProjectScanner.IsGenerated(f) && context.Permissions.Evaluate("read", context.Display(f)) == PermissionEffect.Allow).Take(MaxSources + 1).ToList();
             if (sources.Count > MaxSources || !sources.Contains(file, PathUtil.Comparer)) return null;
+            var compiled = CompiledFiles.Of(context);
+            if (!compiled.IsLeftOut(file)) sources.RemoveAll(compiled.IsLeftOut);
             index.Refresh(sources, context.Limits.MaxFileBytes, cancellationToken);
             var others = sources.Where(f => !PathUtil.Comparer.Equals(f, file) && !RequestMap.IsAside(context.Display(f)) &&
                                             context.Permissions.Evaluate("read", context.Display(f)) == PermissionEffect.Allow).ToList();

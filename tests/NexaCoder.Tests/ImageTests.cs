@@ -223,13 +223,7 @@ namespace NexaCoder.Tests
         public async Task A_test_picture_shows_whether_a_model_sees(System.Net.HttpStatusCode status, string answer, bool? sees)
         {
             var asked = new List<string>();
-            var listener = new System.Net.HttpListener();
-            var probe = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
-            probe.Start();
-            var url = $"http://localhost:{((System.Net.IPEndPoint)probe.LocalEndpoint).Port}/";
-            probe.Stop();
-            listener.Prefixes.Add(url);
-            listener.Start();
+            var listener = LocalPort.Listen(out var url);
             using var closed = listener;
             var served = Task.Run(async () =>
             {

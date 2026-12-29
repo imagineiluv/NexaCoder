@@ -163,6 +163,7 @@ namespace NexaCoder.Tools
                 end = i;
             }
 
+            if (first && SyntaxChecker.IsCSharp(full) && CompiledFiles.Of(context).IsLeftOut(full)) note += $" [{CompiledFiles.Mark} of this repository; it is no part of the program]";
             var sb = new StringBuilder($"{display} (lines {start}-{end} of {lines.Count}){note}\n");
             sb.Append(body);
             if (end < lines.Count && string.IsNullOrWhiteSpace(symbol))
@@ -458,8 +459,11 @@ namespace NexaCoder.Tools
             var notSearched = parts.Count == 0 ? "" : $"(not searched: {string.Join(", ", parts)})";
             if (results.IsEmpty) return (null, notSearched);
 
+            // What is no part of the program comes last, and is said: a match there is easily taken for the code that runs.
             var sb = new StringBuilder();
-            var ordered = results.OrderBy(r => context.Display(r.File), StringComparer.OrdinalIgnoreCase).ThenBy(r => r.Line);
+            var compiled = results.Any(r => SyntaxChecker.IsCSharp(r.File)) ? CompiledFiles.Of(context) : null;
+            var leftOut = compiled is null ? new HashSet<string>() : new HashSet<string>(results.Select(r => r.File).Distinct(PathUtil.Comparer).Where(compiled.IsLeftOut), PathUtil.Comparer);
+            var ordered = results.OrderBy(r => leftOut.Contains(r.File)).ThenBy(r => context.Display(r.File), StringComparer.OrdinalIgnoreCase).ThenBy(r => r.Line);
             if (filesOnly)
             {
                 var byFile = ordered.GroupBy(r => r.File).ToList();
@@ -484,6 +488,7 @@ namespace NexaCoder.Tools
                 }
             }
 
+            if (leftOut.Count > 0) notSearched = $"({results.Count(r => leftOut.Contains(r.File))} of the matches are in files that no project compiles, so they are no part of the program: {compiled!.Describe(leftOut, context.Display)})" + (notSearched.Length > 0 ? "\n" + notSearched : "");
             if (total > max && !filesOnly)
             {
                 sb.Append($"... showing {max} of {total}{(total > max * 20 ? "+" : "")} matches; narrow with path or include.")
@@ -635,6 +640,7 @@ namespace NexaCoder.Tools
             if (denied is not null) return ToolResult.Error(denied);
 
             var others = ToolHelpers.Others(scope, context);
+            var compiled = new Lazy<CompiledFiles>(() => CompiledFiles.Of(context));
             var sources = new Dictionary<string, List<string>>(PathUtil.Comparer);
             List<string> SourcesOf(string place)
             {
@@ -660,7 +666,8 @@ namespace NexaCoder.Tools
                 {
                     var hits = _index.Search(SourcesOf(place), wanted, ofKind, int.MaxValue).Where(h => h.Score >= minScore).ToList();
                     if (hits.Count == 0) continue;
-                    var text = note + ToolHelpers.FoundIn(place, scope, context) + Describe(hits, Math.Max(1, context.Limits.FindSymbolMaxResults), place, context);
+                    if (hits.Any(h => compiled.Value.IsLeftOut(h.File))) hits = hits.OrderByDescending(h => h.Score).ThenBy(h => compiled.Value.IsLeftOut(h.File)).ToList();
+                    var text = note + ToolHelpers.FoundIn(place, scope, context) + Describe(hits, Math.Max(1, context.Limits.FindSymbolMaxResults), place, context, compiled.Value);
                     if (!place.Equals(scope, PathUtil.Comparison)) return ToolResult.Ok(text);
 
                     // The same name in the other project is what a comparison is about.
@@ -682,7 +689,7 @@ namespace NexaCoder.Tools
 
         const int MaxFromOthers = 10;
 
-        static string Describe(List<SymbolIndex.Hit> hits, int max, string place, ToolContext context)
+        static string Describe(List<SymbolIndex.Hit> hits, int max, string place, ToolContext context, CompiledFiles? compiled = null)
         {
             var sb = new StringBuilder();
             foreach (var h in hits.Take(max))
@@ -692,6 +699,7 @@ namespace NexaCoder.Tools
                 if (e.EndLine != e.Line) sb.Append('-').Append(e.EndLine);
                 sb.Append("  ").Append(e.Kind).Append("  ").Append(e.Signature);
                 if (e.Container.Length > 0) sb.Append("   (in ").Append(e.Container).Append(')');
+                if (compiled?.IsLeftOut(h.File) == true) sb.Append("   (").Append(CompiledFiles.Mark).Append(')');
                 sb.Append('\n');
             }
 

@@ -585,6 +585,15 @@ namespace NexaCoder.Cli
                           ". Each page asks first; after web content is read, commands ask again."
                         : "Web off: the agent has no web tools.", ConsoleColor.DarkGray);
                     break;
+                case "/computer":
+                    app.Config.Computer.Enabled = argument.Trim().ToLowerInvariant() switch
+                    {
+                        "on" => true,
+                        "off" => false,
+                        _ => !app.Config.Computer.Enabled,
+                    };
+                    ui.WriteLine(ScreenTools.StateText(app.Config), ConsoleColor.DarkGray);
+                    break;
                 case "/output":
                     var llm = app.Config.Llm;
                     if (argument.Trim().Length > 0)
@@ -645,6 +654,7 @@ namespace NexaCoder.Cli
                         "/agent <task>  a subagent looks something up, and only its report comes into this conversation; review: it checks the changes\n" +
                         "/agent [n] ... the subagents of this session; with a number: show one, or ask it more\n" +
                         "/web [on|off]  let the agent fetch web pages and search (web.search); off by default\n" +
+                        "/computer [on|off]  let the agent read the windows of other programs as text; off by default\n" +
                         "/output [n]    the longest reply in tokens, for this run: 8192, 8k, or default (25,000)\n" +
                         "/exit          quit (the session stays saved: nexacoder -c continues it)",
                         ConsoleColor.DarkGray);

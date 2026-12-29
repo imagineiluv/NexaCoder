@@ -133,7 +133,7 @@ namespace NexaCoder.Core.Llm
             if (!_openAiFieldsOnly && invalid && SamplingFieldError.IsMatch(ex.Message)) return _openAiFieldsOnly = true;
             if (!_noSeed && invalid && _options.Seed is not null && SeedError.IsMatch(ex.Message)) return _noSeed = true;
             if (!_plainEffort && invalid && NumberedEffort() is not null && EffortError.IsMatch(ex.Message)) return _plainEffort = true;
-            if (request.ThinkLess && !_noThinkLess && invalid && !ex.IsContextOverflow) return _noThinkLess = true;
+            if (request.ThinkLess && !_noThinkLess && invalid && !ex.IsContextOverflow && !ex.IsOutOfMemory) return _noThinkLess = true;
 
             if (request.JsonSchema is not null && !_noJsonSchema && RefusesField(ex)) return _noJsonSchema = true;
 
@@ -145,7 +145,7 @@ namespace NexaCoder.Core.Llm
         bool SendsRequiredTool(ChatRequest request) => request.RequireTool && !_noRequiredTool && request.Tools.Count > 0 && !_options.IsTextToolMode && !IsDeepSeekServer;
 
         /// <summary>An error that a field of the request may have caused; the same request without it is worth a try.</summary>
-        static bool RefusesField(LlmException ex) => ex.StatusCode is 400 or 422 or 500 or 501 && !ex.IsContextOverflow && !HarmonyErrorPattern.IsMatch(ex.Message);
+        static bool RefusesField(LlmException ex) => ex.StatusCode is 400 or 422 or 500 or 501 && !ex.IsContextOverflow && !ex.IsOutOfMemory && !HarmonyErrorPattern.IsMatch(ex.Message);
 
         /// <summary>
         /// The server could not parse gpt-oss output: the model did not stop at &lt;|call|&gt; and wrote on, which vLLM's parser
