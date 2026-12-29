@@ -214,6 +214,9 @@ namespace NexaCoder.Core.Files.Sqlite
             Run($"ATTACH '{(path is null ? ":memory:" : ReadUri(path)).Replace("'", "''")}' AS {name}");
         }
 
+        /// <summary>Another number than before says that another connection has changed the database in the meantime.</summary>
+        public long Version => Number("PRAGMA main.data_version");
+
         /// <summary>A name as SQL takes it, whatever is in it.</summary>
         public static string Quote(string name) => "\"" + name.Replace("\"", "\"\"") + "\"";
 
@@ -324,9 +327,33 @@ namespace NexaCoder.Core.Files.Sqlite
             return text.Replace("\r\n", "\n").Replace("\r", "\n").Replace("|", "\\|").Replace("\n", "\\n");
         }
 
-        public string Row(int maxChars, ref bool cut)
+        /// <summary>Everything a value is, type and bytes, for comparing. Before <see cref="Text"/> and <see cref="Show"/>, which may convert it.</summary>
+        internal void WriteTo(BinaryWriter writer, int column)
         {
-            var cells = new string[Columns.Count];
+            int type = SqliteNative.sqlite3_column_type(_statement, column);
+            writer.Write((byte)type);
+            if (type == SqliteNative.Null) return;
+            if (type == SqliteNative.Float)
+            {
+                writer.Write(SqliteNative.sqlite3_column_double(_statement, column));
+                return;
+            }
+
+            if (type == SqliteNative.Blob)
+            {
+                var bytes = new byte[SqliteNative.sqlite3_column_bytes(_statement, column)];
+                if (bytes.Length > 0) Marshal.Copy(SqliteNative.sqlite3_column_blob(_statement, column), bytes, 0, bytes.Length);
+                writer.Write(bytes.Length);
+                writer.Write(bytes);
+                return;
+            }
+
+            writer.Write(Text(column) ?? "");
+        }
+
+        public string Row(int maxChars, ref bool cut, int? columns = null)
+        {
+            var cells = new string[columns ?? Columns.Count];
             for (int i = 0; i < cells.Length; i++) cells[i] = Show(i, maxChars, ref cut);
             return string.Join(" | ", cells);
         }

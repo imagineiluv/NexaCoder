@@ -74,6 +74,7 @@ namespace NexaCoder.Core.Files.Sqlite
         /// </summary>
         public static void Restore(string copy, string target)
         {
+            if (Damage(copy) is { } damage) throw new SqliteException($"the copy of it is damaged ({damage}). The database was left as it is.");
             if (!HasLog(target) && !HasContent(target + "-journal"))
             {
                 try
@@ -93,6 +94,21 @@ namespace NexaCoder.Core.Files.Sqlite
             using var source = SqliteDatabase.OpenForReading(copy);
             using var destination = SqliteDatabase.OpenForWriting(target, create: true);
             source.CopyTo(destination);
+        }
+
+        /// <summary>What is wrong with the file itself, null when it can be read; not whether its rows keep the rules of their tables.</summary>
+        public static string? Damage(string path)
+        {
+            try
+            {
+                using var database = SqliteDatabase.OpenForReading(path);
+                var found = database.Rows("PRAGMA quick_check(1)").Select(r => r[0] ?? "").FirstOrDefault() ?? "";
+                return found.StartsWith("***", StringComparison.Ordinal) ? found.Split('\n').Last().Trim() : null;
+            }
+            catch (SqliteException ex)
+            {
+                return ex.Message;
+            }
         }
 
         /// <summary>Deletes a database with the files that belong to it.</summary>

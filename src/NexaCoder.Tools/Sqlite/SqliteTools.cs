@@ -90,6 +90,7 @@ namespace NexaCoder.Tools.Sqlite
         /// <summary>A larger database is not copied for /undo, which the question says.</summary>
         internal static long MaxBackupBytes { get; set; } = 200L << 20;
 
+        const int MaxAgain = 5;
         const int MaxPreviewLines = 200;
         const int MaxResultLines = 30;
 
@@ -159,16 +160,48 @@ namespace NexaCoder.Tools.Sqlite
                 }
 
                 Script.Outcome outcome;
+                SqliteChanges? changes = null;
                 using (var database = SqliteDatabase.OpenForWriting(full, create: !exists))
                 using (database.Limit(Script.TimeLimit, cancellationToken))
                 {
                     try
                     {
-                        // The copy is made once this change is the only one that can be going on.
-                        outcome = Script.Run(database, sql, context.Limits, () =>
+                        if (trial.Changes is not null) SqliteDiff.Keep(database, null);
+                        for (int left = MaxAgain; ; left--)
                         {
-                            if (exists && undoable) context.Backups.Save(full);
-                        }, trial.Counts);
+                            // What is in the file now is kept beside it, to compare with what the SQL has made of it before that is final.
+                            long version = database.Version;
+                            if (trial.Changes is not null) SqliteDiff.KeepAgain(database, exists ? full : null);
+                            try
+                            {
+                                outcome = Script.Run(database, sql, context.Limits, new Script.Steps
+                                {
+                                    Expected = trial.Counts,
+                                    Alone = () =>
+                                    {
+                                        if (database.Version != version) throw new SqliteException(Script.OtherProgram, Script.ChangedBefore);
+                                    },
+
+                                    // The copy is made once this change is the only one that can be going on.
+                                    BeforeChange = () =>
+                                    {
+                                        if (exists && undoable) SaveCopy(context, full, display);
+                                    },
+                                    BeforeCommit = () =>
+                                    {
+                                        if (trial.Changes is not { } agreed) return;
+                                        changes = SqliteDiff.SinceKept(database, display, MaxPreviewLines);
+                                        bool varies = Script.Varies(database, sql);
+                                        if (!changes.SameRowsAs(agreed, valuesMayDiffer: varies)) throw new SqliteException(varies && database.Version == version ? Script.OtherEachTime : Script.OtherProgram);
+                                    },
+                                });
+                                break;
+                            }
+                            catch (SqliteException ex) when (ex.Code == Script.ChangedBefore && left > 0)
+                            {
+                                // Another program was faster. Whether it matters for these rows is seen when they are compared.
+                            }
+                        }
                     }
                     catch (SqliteException ex)
                     {
@@ -181,7 +214,7 @@ namespace NexaCoder.Tools.Sqlite
 
                 if (exists && !undoable) context.Backups.Touched(full);
                 else context.Backups.Written(full);
-                return ToolResult.Ok(Report(display, exists, outcome, trial, undoable));
+                return ToolResult.Ok(Report(display, exists, outcome, changes ?? trial.Changes, undoable));
             }
             catch (SqliteException ex)
             {
@@ -198,10 +231,22 @@ namespace NexaCoder.Tools.Sqlite
             }
         }
 
-        static string Report(string display, bool exists, Script.Outcome outcome, Trial trial, bool undoable)
+        /// <summary>The copy for /undo, which is worth something only when it has the rows of the database.</summary>
+        static void SaveCopy(ToolContext context, string full, string display)
+        {
+            context.Backups.Save(full);
+            var copy = context.Backups.Changes[context.Backups.Count - 1].Backup!;
+            AfterCopy?.Invoke(copy);
+            if (SqliteFile.Damage(copy) is not null || SqliteDiff.Files(copy, full, display) is { IsComplete: true, IsEmpty: false }) throw new SqliteException("the copy for /undo cannot be read or does not have the same rows; is the disk full, or the database damaged?");
+        }
+
+        /// <summary>For tests: what can happen to a copy.</summary>
+        internal static Action<string>? AfterCopy { get; set; }
+
+        static string Report(string display, bool exists, Script.Outcome outcome, SqliteChanges? happened, bool undoable)
         {
             var sb = new StringBuilder(exists ? "Changed " : "Created ").Append(display);
-            if (trial.Changes is { } changes)
+            if (happened is { } changes)
             {
                 if (changes.Tables.Count > 0) sb.Append(" (").Append(string.Join("; ", changes.Tables)).Append(')');
                 sb.Append('.');
@@ -270,7 +315,7 @@ namespace NexaCoder.Tools.Sqlite
                     Script.Outcome outcome;
                     try
                     {
-                        outcome = Script.Run(database, sql, limits, null, null);
+                        outcome = Script.Run(database, sql, limits);
                     }
                     catch (SqliteException ex)
                     {
@@ -324,9 +369,36 @@ namespace NexaCoder.Tools.Sqlite
         /// <summary>These change the file but no row and no table.</summary>
         public static bool IsMaintenance(string kind) => kind is "PRAGMA" or "VACUUM" or "REINDEX" or "ANALYZE";
 
-        /// <param name="beforeChange">Called once, when this change is the only one going on and has not changed anything yet.</param>
-        /// <param name="expected">What the user agreed to: with other numbers everything is taken back.</param>
-        public static Outcome Run(SqliteDatabase database, string sql, ToolLimits limits, Action? beforeChange, IReadOnlyList<(string Kind, int Rows)>? expected)
+        public const string OtherProgram = "the database was changed by another program in the meantime, so other rows would change than those that were agreed to. Send the call again";
+
+        public const string OtherEachTime = "a time or a random number in the SQL picks other rows each time it runs, so other rows would change than those that were agreed to. Name the rows by their key";
+
+        /// <summary>The code of an error that is no error of SQLite: the file is another one than the one that was looked at.</summary>
+        public const int ChangedBefore = -1;
+
+        static readonly Regex Varying = new(@"\b(?:random|randomblob|current_timestamp|current_time|current_date|julianday|unixepoch|(?:date|time|datetime|strftime)\s*\()", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+        /// <summary>The SQL, or a default or trigger of a table, writes the time or a random number: other values each time.</summary>
+        public static bool Varies(SqliteDatabase database, string sql) =>
+            Varying.IsMatch(sql) || database.Rows("SELECT sql FROM main.sqlite_master WHERE type IN ('table', 'trigger') AND sql IS NOT NULL").Any(r => Varying.IsMatch(r[0]!));
+
+        /// <summary>What is done on the way; each may throw, and then everything is taken back.</summary>
+        internal sealed class Steps
+        {
+            /// <summary>What the user agreed to: with other numbers everything is taken back.</summary>
+            public IReadOnlyList<(string Kind, int Rows)>? Expected { get; set; }
+
+            /// <summary>Called when no other program can change anything any more; not before a statement that runs outside of a transaction.</summary>
+            public Action? Alone { get; set; }
+
+            /// <summary>Called once, when nothing has been changed yet.</summary>
+            public Action? BeforeChange { get; set; }
+
+            /// <summary>Called when everything is done, and nobody else sees it yet.</summary>
+            public Action? BeforeCommit { get; set; }
+        }
+
+        public static Outcome Run(SqliteDatabase database, string sql, ToolLimits limits, Steps? steps = null)
         {
             // What the owner of the tables meant to be kept in order. The programs for .NET do the same.
             database.Run("PRAGMA foreign_keys = ON");
@@ -338,7 +410,7 @@ namespace NexaCoder.Tools.Sqlite
             {
                 if (told) return;
                 told = true;
-                beforeChange?.Invoke();
+                steps?.BeforeChange?.Invoke();
             }
 
             try
@@ -364,6 +436,7 @@ namespace NexaCoder.Tools.Sqlite
                     {
                         database.Run("BEGIN IMMEDIATE");
                         inside = true;
+                        if (!told) steps?.Alone?.Invoke();
                     }
 
                     bool changes = !statement.IsReadOnly || statement.Kind is "VACUUM";
@@ -378,12 +451,14 @@ namespace NexaCoder.Tools.Sqlite
                     database.AllowOtherFiles = false;
                 }
 
-                if (expected is not null && !expected.SequenceEqual(outcome.Counts))
+                if (steps?.Expected is { } expected && !expected.SequenceEqual(outcome.Counts)) throw new SqliteException(Varies(database, sql) ? OtherEachTime : OtherProgram);
+
+                if (inside)
                 {
-                    throw new SqliteException("the database was changed by another program in the meantime, so other rows would change than those that were agreed to. Send the call again");
+                    steps?.BeforeCommit?.Invoke();
+                    database.Run("COMMIT");
                 }
 
-                if (inside) database.Run("COMMIT");
                 inside = false;
             }
             finally
