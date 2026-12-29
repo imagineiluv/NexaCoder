@@ -45,6 +45,12 @@ namespace NexaCoder.Core.Permissions
     {
         /// <summary>Optional exact context, e.g. the command working directory.</summary>
         public string? Scope { get; init; }
+
+        /// <summary>How long "Always" holds for it; the engine fills it in before it asks.</summary>
+        public RememberApproval Remember { get; init; }
+
+        /// <summary>It is about something that is gone afterwards, such as a copy of the project: "Always" is for the session.</summary>
+        public bool Passing { get; init; }
     }
 
     /// <summary>Bounded redacted evidence: command text, preview, paths and tool output are not retained here.</summary>
@@ -71,8 +77,8 @@ namespace NexaCoder.Core.Permissions
     }
 
     /// <summary>
-    /// Evaluates rules in order (deny first, then owner rules and repository restrictions, default ask). "Always" answers allow the action for the rest
-    /// of the session (for commands: that exact command line) but never override a deny rule.
+    /// Evaluates rules in order (deny first, then owner rules and repository restrictions, default ask). "Always" answers allow the action (for commands:
+    /// that exact command line) from then on, with <see cref="Saved"/> also in later sessions, but never override a deny rule.
     /// </summary>
     public sealed class PermissionEngine
     {
@@ -90,11 +96,20 @@ namespace NexaCoder.Core.Permissions
         /// </summary>
         public const string WebAction = "web";
 
+        /// <summary>
+        /// Reading a file outside the opened folder: allowed unless something says otherwise. Rules for external_directory, which
+        /// is about changing files and running commands there, hold for it as well; its default effect only when that is deny.
+        /// </summary>
+        public const string ExternalReadAction = "external_read";
+
+        /// <summary>Fresh per-workbook approval of the actual vision endpoint; never covered by auto-approve or Always.</summary>
+        public const string WorkbookVisionAction = "workbook_vision";
+
         static readonly ConcurrentDictionary<string, Regex> CommandPatterns = new(StringComparer.OrdinalIgnoreCase);
 
         /// <summary>The actions whose default effect can be changed, in display order.</summary>
         public static IReadOnlyList<string> ConfigurableActions { get; } =
-            new[] { "read", "edit", "command", "mcp", "external_directory", "build", "test", "web" };
+            new[] { "read", "edit", "command", "mcp", "external_directory", ExternalReadAction, "build", "test", "web" };
 
         /// <summary>The default effect of each action when nothing changes it.</summary>
         public static IReadOnlyDictionary<string, PermissionEffect> BuiltInDefaults { get; } =
@@ -105,10 +120,15 @@ namespace NexaCoder.Core.Permissions
                 ["command"] = PermissionEffect.Ask,
                 ["mcp"] = PermissionEffect.Ask,
                 ["external_directory"] = PermissionEffect.Ask,
+                [ExternalReadAction] = PermissionEffect.Allow,
                 ["build"] = PermissionEffect.Ask,
                 ["test"] = PermissionEffect.Ask,
                 ["web"] = PermissionEffect.Ask,
             };
+
+        /// <summary>Where programs keep passwords, keys and sign-ins of the user: outside the opened folder these are not just other projects.</summary>
+        const string PrivateFolders = "**/{.ssh,.gnupg,.aws,.azure,.kube,.docker,.config,.claude,.codex,.gemini,.nexacoder}";
+        const string PrivateData = "**/AppData/{Roaming,Local/Google,Local/Microsoft,Local/BraveSoftware,Local/Packages}";
 
         /// <summary>Kept whatever the defaults say, unless a default is already stricter: secrets are asked about, .git is never edited.</summary>
         static readonly PermissionRule[] Protections =
@@ -116,6 +136,12 @@ namespace NexaCoder.Core.Permissions
             new("read", "**/.env", PermissionEffect.Ask),
             new("read", "**/.env.*", PermissionEffect.Ask),
             new("read", "**/*.{pfx,p12,key,pem}", PermissionEffect.Ask),
+            new(ExternalReadAction, PrivateFolders, PermissionEffect.Ask),
+            new(ExternalReadAction, PrivateFolders + "/**", PermissionEffect.Ask),
+            new(ExternalReadAction, PrivateData, PermissionEffect.Ask),
+            new(ExternalReadAction, PrivateData + "/**", PermissionEffect.Ask),
+            new(ExternalReadAction, "**/{nexacoder.json,nexacoder.yaml,nexacoder.yml,.git-credentials,.netrc,_netrc,.npmrc,.pypirc}", PermissionEffect.Ask), // nexacoder.*: the API key
+            new(ExternalReadAction, "**/{id_rsa,id_dsa,id_ecdsa,id_ed25519,*.ppk,*.kdbx,*.publishsettings}", PermissionEffect.Ask),
             new("edit", "**/.git/**", PermissionEffect.Deny),
             new("edit", "**/.git", PermissionEffect.Deny),
             new("edit", "**/.nexacoder/**", PermissionEffect.Deny),
@@ -125,7 +151,7 @@ namespace NexaCoder.Core.Permissions
         readonly List<PermissionRule> _customRules;
         readonly Dictionary<string, PermissionEffect> _defaults = new(StringComparer.OrdinalIgnoreCase);
         List<PermissionRule> _rules;
-        readonly HashSet<string> _alwaysAllowed = new(StringComparer.Ordinal);
+        readonly List<Approval> _sessionApprovals = new();
         readonly IApprovalPrompt? _prompt;
         readonly Queue<PermissionAudit> _audit = new();
         const int MaxAuditEntries = 2048;
@@ -145,7 +171,8 @@ namespace NexaCoder.Core.Permissions
         void AddAudit(PermissionRequest request, string kind, string outcome)
         {
             var action = ConfigurableActions.Contains(request.Action, StringComparer.OrdinalIgnoreCase) ? request.Action.ToLowerInvariant()
-                : request.Action.Equals(McpStartAction, StringComparison.OrdinalIgnoreCase) ? McpStartAction : "other";
+                : request.Action.Equals(McpStartAction, StringComparison.OrdinalIgnoreCase) ? McpStartAction :
+                  request.Action.Equals(WorkbookVisionAction, StringComparison.OrdinalIgnoreCase) ? WorkbookVisionAction : "other";
             var hash = BackupStore.HashBytes(System.Text.Encoding.UTF8.GetBytes(request.Resource + "\0" + request.Scope));
             lock (_audit)
             {
@@ -177,6 +204,36 @@ namespace NexaCoder.Core.Permissions
         }
 
         public bool AutoApprove { get; set; }
+
+        /// <summary>The project's "Always" answers, kept on this PC. Null: they hold for this session.</summary>
+        public SavedApprovals? Saved { get; init; }
+
+        /// <summary>Raised, on any thread, when an "Always" was added or deleted here.</summary>
+        public event Action? ApprovalsChanged;
+
+        /// <summary>What "Always" allows now: the saved ones, the oldest first, then those of this session only.</summary>
+        public IReadOnlyList<Approval> Approvals
+        {
+            get
+            {
+                var saved = Saved?.All ?? Array.Empty<Approval>();
+                lock (_sessionApprovals) return saved.Concat(_sessionApprovals).ToList();
+            }
+        }
+
+        /// <summary>Asks about these again from now on. False when the file could not be changed (<see cref="SavedApprovals.Problem"/>).</summary>
+        public bool Forget(IEnumerable<Approval> approvals)
+        {
+            bool done = true;
+            foreach (var approval in approvals.ToList())
+            {
+                lock (_sessionApprovals) _sessionApprovals.RemoveAll(approval.Covers);
+                if (Saved?.Contains(approval) == true) done &= Saved.Remove(approval);
+            }
+
+            ApprovalsChanged?.Invoke();
+            return done;
+        }
 
         readonly AsyncLocal<string?> _asker = new();
 
@@ -232,8 +289,15 @@ namespace NexaCoder.Core.Permissions
         }
 
         static bool Matches(PermissionRule rule, string action, string resource) =>
-            Glob.IsMatch(rule.Action, action) && (action.Equals(CommandAction, StringComparison.OrdinalIgnoreCase)
-                ? CommandMatches(rule.Path, resource) : Glob.IsMatch(rule.Path, resource));
+            (Glob.IsMatch(rule.Action, action) || (action.Equals(ExternalReadAction, StringComparison.OrdinalIgnoreCase) && Glob.IsMatch(rule.Action, "external_directory"))) &&
+            (action.Equals(CommandAction, StringComparison.OrdinalIgnoreCase) ? CommandMatches(rule.Path, resource) : Glob.IsMatch(rule.Path, resource));
+
+        /// <summary>
+        /// A file outside the opened folder that a search leaves out, also in a folder that may be read: a rule denies it, or the
+        /// user keeps passwords or keys there.
+        /// </summary>
+        public bool IsPrivate(string resource) =>
+            Evaluate(ExternalReadAction, resource) == PermissionEffect.Deny || Protections.Any(p => p.Action == ExternalReadAction && Matches(p, ExternalReadAction, resource));
 
         public PermissionEffect Evaluate(string action, string resource)
         {
@@ -260,11 +324,12 @@ namespace NexaCoder.Core.Permissions
 
         /// <summary>These actions require a fresh, specific approval instead of a global auto-approve or cached Always.</summary>
         public bool RequiresExplicitApproval(string action, string resource) =>
+            action.Equals(WorkbookVisionAction, StringComparison.OrdinalIgnoreCase) ||
             _customRules.Any(r => r.RestrictsOnly && r.Effect == PermissionEffect.Ask && Matches(r, action, resource))
             || Protections.Any(p => p.Effect == PermissionEffect.Ask && Matches(p, action, resource))
             || (action.Equals("edit", StringComparison.OrdinalIgnoreCase) && Protections.Any(p => p.Action == "read" && Matches(p, "read", resource)))
             || (action.Equals(CommandAction, StringComparison.OrdinalIgnoreCase) && HasShellOperators(resource))
-            || (UntrustedInput && IsOutbound(action));
+            || (UntrustedInput && IsOutbound(action, resource));
 
         /// <summary>True for an actual noninteractive grant. Raw commands, external folders and MCP require an explicit rule or prompt.</summary>
         public bool CanProceedWithoutPrompt(string action, string resource)
@@ -296,14 +361,14 @@ namespace NexaCoder.Core.Permissions
         {
             var effect = Evaluate(request.Action, request.Resource);
             if (effect == PermissionEffect.Deny) return PermissionResult.Refused($"{request.Action} of {request.Resource} is blocked by a permission rule.");
-            var alwaysKey = AlwaysKey(request);
+            var approval = Approval.For(request, Saved?.Root);
             bool explicitApproval = RequiresExplicitApproval(request.Action, request.Resource);
-            if (UntrustedInput && IsOutbound(request.Action))
+            if (UntrustedInput && IsOutbound(request.Action, request.Resource))
             {
                 request = request with { Title = "After reading web content: " + request.Title };
                 if (_prompt is null) return PermissionResult.Refused($"{request.Action} of {request.Resource} needs approval because this request read web content, but nobody can be asked.");
             }
-            else if (!explicitApproval && (CanProceedWithoutPrompt(request.Action, request.Resource) || IsAlwaysAllowed(alwaysKey)))
+            else if (!explicitApproval && (CanProceedWithoutPrompt(request.Action, request.Resource) || IsAlwaysAllowed(approval)))
             {
                 return PermissionResult.Granted;
             }
@@ -317,12 +382,11 @@ namespace NexaCoder.Core.Permissions
             {
                 // "Always" may have been the answer to the question before this one.
                 if (Evaluate(request.Action, request.Resource) == PermissionEffect.Deny) return PermissionResult.Refused("Blocked by a permission rule.");
-                if (IsAlwaysAllowed(alwaysKey) && !RequiresExplicitApproval(request.Action, request.Resource)) return PermissionResult.Granted;
-                decision = await _prompt.AskAsync(request, cancellationToken);
-                if (decision.Answer == ApprovalAnswer.Always && !RequiresExplicitApproval(request.Action, request.Resource))
-                {
-                    lock (_alwaysAllowed) _alwaysAllowed.Add(alwaysKey);
-                }
+                if (IsAlwaysAllowed(approval) && !RequiresExplicitApproval(request.Action, request.Resource)) return PermissionResult.Granted;
+                var remember = RequiresExplicitApproval(request.Action, request.Resource) ? RememberApproval.Never
+                    : Saved is null || request.Passing || approval.MayHoldSecret ? RememberApproval.Session : RememberApproval.Project;
+                decision = await _prompt.AskAsync(request with { Remember = remember }, cancellationToken);
+                if (decision.Answer == ApprovalAnswer.Always && !RequiresExplicitApproval(request.Action, request.Resource)) Remember(approval, remember == RememberApproval.Project);
             }
             finally
             {
@@ -343,22 +407,37 @@ namespace NexaCoder.Core.Permissions
             }
         }
 
-        bool IsAlwaysAllowed(string key)
+        bool IsAlwaysAllowed(Approval approval)
         {
-            lock (_alwaysAllowed) return _alwaysAllowed.Contains(key);
+            lock (_sessionApprovals)
+            {
+                if (_sessionApprovals.Any(approval.Covers)) return true;
+            }
+
+            return Saved?.Contains(approval) == true;
         }
 
-        /// <summary>"Always" covers an action, except for commands, MCP tools and the web, where it covers that command line, tool or host.</summary>
-        static string AlwaysKey(PermissionRequest request) =>
-            request.Action.Equals(CommandAction, StringComparison.OrdinalIgnoreCase) || request.Action.Equals(McpAction, StringComparison.OrdinalIgnoreCase) ||
-            request.Action.Equals(WebAction, StringComparison.OrdinalIgnoreCase) || request.Action.Equals("external_directory", StringComparison.OrdinalIgnoreCase) ||
-            request.Action.Equals("build", StringComparison.OrdinalIgnoreCase) || request.Action.Equals("test", StringComparison.OrdinalIgnoreCase)
-                ? request.Action.ToLowerInvariant() + "\u0000" + request.Resource.Trim() + "\u0000" + request.Scope
-                : request.Action.ToLowerInvariant();
+        void Remember(Approval approval, bool save)
+        {
+            // What cannot be saved still holds until the session ends.
+            if (!save || !Saved!.Add(approval))
+            {
+                lock (_sessionApprovals)
+                {
+                    if (!_sessionApprovals.Any(approval.Covers)) _sessionApprovals.Add(approval);
+                }
+            }
 
-        /// <summary>Actions that can send data out of the PC: asked about again after web content was read.</summary>
-        static bool IsOutbound(string action) =>
-            action.Equals(CommandAction, StringComparison.OrdinalIgnoreCase) || action.Equals(McpAction, StringComparison.OrdinalIgnoreCase);
+            ApprovalsChanged?.Invoke();
+        }
+
+        /// <summary>
+        /// Actions that can send data out of the PC: asked about again after web content was read. Opening \\server\share is one, as
+        /// Windows signs in to that server.
+        /// </summary>
+        static bool IsOutbound(string action, string resource) =>
+            action.Equals(CommandAction, StringComparison.OrdinalIgnoreCase) || action.Equals(McpAction, StringComparison.OrdinalIgnoreCase) ||
+            (action.Equals(ExternalReadAction, StringComparison.OrdinalIgnoreCase) && resource.StartsWith("//", StringComparison.Ordinal));
 
         /// <summary>Matches a command line against a pattern in which "*" stands for any text.</summary>
         public static bool CommandMatches(string pattern, string command)

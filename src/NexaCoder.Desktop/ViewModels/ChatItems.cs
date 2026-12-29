@@ -7,11 +7,12 @@ using System.Linq;
 using System.Text;
 using System.Windows.Input;
 using System.Windows.Media;
-using System.Windows.Media.Imaging;
 using NexaCoder.Core.Agent;
 using NexaCoder.Core.Files;
 using NexaCoder.Core.Permissions;
 using NexaCoder.Core.Tools;
+using NexaCoder.Desktop.Controls;
+using NexaCoder.Desktop.Services;
 using NexaCoder.Desktop.Text;
 
 namespace NexaCoder.Desktop.ViewModels
@@ -74,32 +75,7 @@ namespace NexaCoder.Desktop.ViewModels
         public bool IsPicture { get; }
 
         /// <summary>The picture, made small; null when it cannot be read (any more). Read from a background thread.</summary>
-        public ImageSource? Preview
-        {
-            get
-            {
-                if (_picture is null) return null;
-                try
-                {
-                    using var file = new FileStream(_picture, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                    int height = BitmapDecoder.Create(file, BitmapCreateOptions.DelayCreation, BitmapCacheOption.None).Frames[0].PixelHeight;
-                    file.Position = 0;
-                    var small = new BitmapImage();
-                    small.BeginInit();
-                    small.CacheOption = BitmapCacheOption.OnLoad;
-                    small.CreateOptions = BitmapCreateOptions.IgnoreColorProfile;
-                    if (height > PreviewHeight) small.DecodePixelHeight = PreviewHeight;
-                    small.StreamSource = file;
-                    small.EndInit();
-                    small.Freeze();
-                    return small;
-                }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException or System.Runtime.InteropServices.ExternalException or OverflowException)
-                {
-                    return null;
-                }
-            }
-        }
+        public ImageSource? Preview => _picture is null ? null : Thumbnail.Read(_picture, PreviewHeight);
 
         /// <summary>Twice what is shown, for screens with a high resolution.</summary>
         const int PreviewHeight = 360;
@@ -207,7 +183,7 @@ namespace NexaCoder.Desktop.ViewModels
             Id = id;
             Name = name;
             Summary = summary;
-            Icon = IconFor(name);
+            Icon = Glyphs.ForTool(name);
             _location = location;
             ToggleCommand = new RelayCommand(() => IsExpanded = !IsExpanded, () => HasOutput);
         }
@@ -215,7 +191,10 @@ namespace NexaCoder.Desktop.ViewModels
         public string Id { get; }
         public string Name { get; }
         public string Summary { get; }
+
+        /// <summary>A character of the icon font (<see cref="Glyphs"/>).</summary>
         public string Icon { get; }
+
         public ICommand ToggleCommand { get; }
 
         /// <summary>The file the call read or changed (an edit: where the change starts), for the open link; null for other tools.</summary>
@@ -326,16 +305,6 @@ namespace NexaCoder.Desktop.ViewModels
             OnPropertyChanged(nameof(ResultHint));
             OnPropertyChanged(nameof(HasHint));
         }
-
-        public static string IconFor(string name) => ToolRegistry.CanonicalName(name) switch
-        {
-            "read" or "outline" => "→",
-            "glob" or "grep" or "find_symbol" or "find_references" or "compare_projects" => "✱",
-            "edit" or "write" or "replace_symbol" or "rename_symbol" => "←",
-            "run_command" => "$",
-            "build" or "test" => "⚙",
-            _ => "◇",
-        };
     }
 
     /// <summary>
@@ -457,6 +426,15 @@ namespace NexaCoder.Desktop.ViewModels
 
         public string Text { get; }
         public NoticeLevel Level { get; }
+
+        public string Icon => Level switch
+        {
+            NoticeLevel.Warning => Glyphs.Warning,
+            NoticeLevel.Error => Glyphs.Error,
+            NoticeLevel.Success => Glyphs.Check,
+            _ => Glyphs.Info,
+        };
+
         public string? ActionText { get; }
         public ICommand? ActionCommand { get; }
     }
@@ -488,15 +466,14 @@ namespace NexaCoder.Desktop.ViewModels
             Request = request;
             // An edit's resource is the file, as the view shows it; its line numbers are those after the edit.
             Diff = UnifiedDiff.Parse(request.Preview, request.Action == EditAction ? request.Resource : null);
-            AlwaysLabel = request.Action switch
-            {
-                PermissionEngine.CommandAction => "Always this command",
-                PermissionEngine.McpAction => "Always this tool",
-                PermissionEngine.McpStartAction => "Always (remember)",
-                _ => $"Always {request.Action} this session",
-            };
+            CanAlways = request.Remember != RememberApproval.Never;
+            AlwaysLabel = request.Action == PermissionEngine.McpStartAction ? "Always (remember)"
+                : "Always " + Approval.Subject(request) + (request.Remember == RememberApproval.Session ? " (this session)" : "");
+            AlwaysHint = request.Action == PermissionEngine.McpStartAction || request.Remember == RememberApproval.Project
+                ? "Saved for this project: it is not asked again, also after a restart." + (request.Action == PermissionEngine.McpStartAction ? "" : " /permissions shows what is saved and deletes it.")
+                : "Not asked again until this session ends.";
             AllowCommand = new RelayCommand(() => Answer(ApprovalAnswer.Yes), () => IsPending);
-            AlwaysCommand = new RelayCommand(() => Answer(ApprovalAnswer.Always), () => IsPending);
+            AlwaysCommand = new RelayCommand(() => Answer(ApprovalAnswer.Always), () => IsPending && CanAlways);
             RejectCommand = new RelayCommand(() => Answer(ApprovalAnswer.No), () => IsPending);
         }
 
@@ -505,6 +482,10 @@ namespace NexaCoder.Desktop.ViewModels
         public IReadOnlyList<DiffLine> Diff { get; }
         public bool HasDiff => Diff.Count > 0;
         public string AlwaysLabel { get; }
+        public string AlwaysHint { get; }
+
+        /// <summary>False for what is asked about each time, such as a file with a key.</summary>
+        public bool CanAlways { get; }
 
         /// <summary>A rejected edit or command can come with a reason for the model; starting an MCP server cannot.</summary>
         public bool CanExplain => Request.Action != PermissionEngine.McpStartAction;
@@ -546,7 +527,7 @@ namespace NexaCoder.Desktop.ViewModels
 
         public void Answer(ApprovalAnswer answer)
         {
-            if (!IsPending) return;
+            if (!IsPending || (answer == ApprovalAnswer.Always && !CanAlways)) return;
             var feedback = answer == ApprovalAnswer.No && CanExplain && _feedback.Trim().Length > 0 ? _feedback.Trim() : null;
             State = answer switch
             {
@@ -583,8 +564,10 @@ namespace NexaCoder.Desktop.ViewModels
     /// <summary>The diff of a file changed in this session (/changes, /diff, a click in the sidebar).</summary>
     public sealed class DiffItem : ChatItem
     {
-        public DiffItem(string path, string stats, string diffText)
+        /// <param name="revert">Takes these changes back; null hides the button.</param>
+        public DiffItem(string path, string stats, string diffText, ICommand? revert = null)
         {
+            RevertCommand = revert;
             Path = path;
             Stats = stats;
             Diff = UnifiedDiff.Parse(diffText, path);
@@ -594,6 +577,7 @@ namespace NexaCoder.Desktop.ViewModels
         public string Path { get; }
         public string Stats { get; }
         public IReadOnlyList<DiffLine> Diff { get; }
+        public ICommand? RevertCommand { get; }
 
         /// <summary>Where the first change is, for the link on the file name; null for a deleted file.</summary>
         public FileLocation? Location { get; }
@@ -603,8 +587,9 @@ namespace NexaCoder.Desktop.ViewModels
 
     public sealed class ChangedFileEntry
     {
-        public ChangedFileEntry(string path, string status, int added, int removed, ICommand show)
+        public ChangedFileEntry(string path, string status, int added, int removed, ICommand show, ICommand revert)
         {
+            RevertCommand = revert;
             Path = path;
             Status = status;
             Added = added > 0 ? "+" + added : "";
@@ -626,35 +611,30 @@ namespace NexaCoder.Desktop.ViewModels
         public string Added { get; }
         public string Removed { get; }
         public ICommand ShowCommand { get; }
-    }
 
-    public sealed class McpEntry
-    {
-        public McpEntry(string name, string state, string detail, bool connected, bool problem)
+        /// <summary>Takes back every change to this file.</summary>
+        public ICommand RevertCommand { get; }
+
+        /// <summary>What reverting does to this file.</summary>
+        public string RevertTip => Status switch
         {
-            Name = name;
-            State = state;
-            Detail = detail;
-            IsConnected = connected;
-            IsProblem = problem;
-        }
-
-        public string Name { get; }
-        public string State { get; }
-        public string Detail { get; }
-        public bool IsConnected { get; }
-        public bool IsProblem { get; }
+            "A" => "Revert: delete this file (NexaCoder created it)",
+            "D" => "Revert: bring this file back",
+            _ => "Revert: take back NexaCoder's changes to this file",
+        };
     }
 
     public sealed class LinkEntry
     {
-        public LinkEntry(string title, string detail, ICommand open)
+        public LinkEntry(string icon, string title, string detail, ICommand open)
         {
+            Icon = icon;
             Title = title;
             Detail = detail;
             OpenCommand = open;
         }
 
+        public string Icon { get; }
         public string Title { get; }
         public string Detail { get; }
         public ICommand OpenCommand { get; }
@@ -663,13 +643,17 @@ namespace NexaCoder.Desktop.ViewModels
     /// <summary>A row of the command palette or the session list.</summary>
     public sealed class PickerEntry
     {
-        public PickerEntry(string title, string detail, string hint, Action run)
+        public PickerEntry(string icon, string title, string detail, string hint, Action run)
         {
+            Icon = icon;
             Title = title;
             Detail = detail;
             Hint = hint;
             Run = run;
         }
+
+        /// <summary>A character of the icon font (<see cref="Glyphs"/>).</summary>
+        public string Icon { get; }
 
         public string Title { get; }
         public string Detail { get; }

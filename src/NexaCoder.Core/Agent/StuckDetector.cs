@@ -19,6 +19,15 @@ namespace NexaCoder.Core.Agent
         static readonly HashSet<string> EditTools = new(StringComparer.OrdinalIgnoreCase) { "edit", "replace_symbol" };
 
         readonly List<string> _signatures = new();
+        readonly Dictionary<string, int> _noProgress = new(NexaCoder.Core.Files.PathUtil.Comparer);
+
+        // Distinct textual requests can all leave exactly the same executable code.
+        public int NoProgress(string path, bool unchanged)
+        {
+            if (!unchanged) { _noProgress.Remove(path); return 0; }
+            _noProgress.TryGetValue(path, out int count);
+            return _noProgress[path] = count + 1;
+        }
         readonly Dictionary<string, int> _editFailures = new(StringComparer.OrdinalIgnoreCase);
         string? _failingTool;
         int _toolFailures;

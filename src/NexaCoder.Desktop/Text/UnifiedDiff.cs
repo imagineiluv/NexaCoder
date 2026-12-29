@@ -87,7 +87,10 @@ namespace NexaCoder.Desktop.Text
             if (string.IsNullOrEmpty(diff)) return rows;
             if (string.IsNullOrWhiteSpace(file)) file = null;
 
-            FileLocation? At(int line) => file is null ? null : new FileLocation(file, Math.Max(1, line));
+            // The rows of a database have no line numbers, and no line to open.
+            bool numbered = true;
+            FileLocation? At(int line) => file is null || !numbered ? null : new FileLocation(file, Math.Max(1, line));
+            int? Number(int line) => numbered ? line : null;
 
             int oldNumber = 1, newNumber = 1;
             bool inHunk = false;
@@ -106,15 +109,21 @@ namespace NexaCoder.Desktop.Text
                     newNumber = int.Parse(hunk.Groups[2].Value, CultureInfo.InvariantCulture);
                     rows.Add(new DiffLine(DiffLineKind.Hunk, line, null, null, At(newNumber)));
                 }
+                else if (line.StartsWith("@@ ", StringComparison.Ordinal))
+                {
+                    inHunk = true;
+                    numbered = false;
+                    rows.Add(new DiffLine(DiffLineKind.Hunk, line.Trim('@', ' '), null, null));
+                }
                 else if (line.StartsWith('+'))
                 {
-                    rows.Add(new DiffLine(DiffLineKind.Added, line.Substring(1), null, newNumber, At(newNumber)));
+                    rows.Add(new DiffLine(DiffLineKind.Added, line.Substring(1), null, Number(newNumber), At(newNumber)));
                     newNumber++;
                 }
                 else if (line.StartsWith('-') && inHunk)
                 {
                     // Gone from the file: open where it was, at the line that follows it now.
-                    rows.Add(new DiffLine(DiffLineKind.Removed, line.Substring(1), oldNumber++, null, At(newNumber)));
+                    rows.Add(new DiffLine(DiffLineKind.Removed, line.Substring(1), Number(oldNumber++), null, At(newNumber)));
                 }
                 else if (line.StartsWith(' ') && inHunk)
                 {

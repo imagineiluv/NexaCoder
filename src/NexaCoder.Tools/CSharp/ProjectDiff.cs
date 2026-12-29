@@ -39,7 +39,7 @@ namespace NexaCoder.Tools.CSharp
             public string Place => Parts[0].File + ":" + Parts[0].Part.Line + (Parts.Count > 1 ? $" and {Parts.Count - 1} more" : "");
         }
 
-        sealed record Side(string Folder, int Files, Dictionary<string, TypeInfo> Types, List<string> Others, int TooLarge, List<string> Ignored);
+        sealed record Side(string Folder, int Files, Dictionary<string, TypeInfo> Types, List<string> Others, int TooLarge, List<string> Ignored, int Hidden);
 
         readonly ToolContext _context;
         readonly ConcurrentDictionary<string, (DateTime WriteTime, long Length, List<TypePart> Types)> _files = new(PathUtil.Comparer);
@@ -101,6 +101,7 @@ namespace NexaCoder.Tools.CSharp
 
         string Describe(Side side) => $"{_context.Display(side.Folder) switch { "" or "." => PathUtil.ToSlash(side.Folder) + " (the opened folder)", var d => d }}: {side.Files} C# files, {side.Types.Count} types" +
                                       (side.TooLarge > 0 ? $" ({side.TooLarge} files over {ToolHelpers.FormatSize(_context.Limits.MaxFileBytes)} not compared)" : "") +
+                                      (side.Hidden > 0 ? $" ({side.Hidden} C# files that may not be read are not compared: a type of them can look missing here)" : "") +
                                       (side.Ignored.Count > 0 ? $" ({side.Ignored.Count} C# files that .gitignore excludes are not compared: {string.Join(", ", side.Ignored.Take(3))}{(side.Ignored.Count > 3 ? ", ..." : "")})" : "");
 
         /// <summary>The lines, or only the names when the lines do not fit, or as many names as fit.</summary>
@@ -183,9 +184,11 @@ namespace NexaCoder.Tools.CSharp
         /// <param name="other">The other side; a folder inside this one is not compared with itself.</param>
         Side Read(string folder, string other, CancellationToken cancellationToken)
         {
+            bool within = PathUtil.IsUnder(other, folder);
             var files = _context.Walker.EnumerateFiles(folder).Take(ToolHelpers.MaxSources)
-                .Where(f => !ProjectScanner.IsGenerated(f) && (PathUtil.IsUnder(other, folder) || !PathUtil.IsUnder(other, f))).ToList();
+                .Where(f => !ProjectScanner.IsGenerated(f) && (within || !PathUtil.IsAtOrBelow(other, f))).ToList();
             var sources = files.Where(SyntaxChecker.IsCSharp).ToList();
+            int hidden = sources.RemoveAll(f => !ToolHelpers.MayShow(_context, f));
             int tooLarge = 0;
             Parallel.ForEach(sources, new ParallelOptions { CancellationToken = cancellationToken }, file =>
             {
@@ -220,9 +223,9 @@ namespace NexaCoder.Tools.CSharp
 
             var others = files.Where(f => !NotCompared.Contains(Path.GetExtension(f)) && _context.Permissions.Evaluate("read", _context.Display(f)) != Core.Permissions.PermissionEffect.Deny)
                 .Select(f => PathUtil.Relative(folder, f)).ToList();
-            var ignored = _context.Walker.EnumerateSkipped(folder).Take(ToolHelpers.MaxSkippedFiles).Where(f => SyntaxChecker.IsCSharp(f) && !ProjectScanner.IsGenerated(f))
+            var ignored = _context.Walker.EnumerateSkipped(folder).Take(ToolHelpers.MaxSkippedFiles).Where(f => SyntaxChecker.IsCSharp(f) && !ProjectScanner.IsGenerated(f) && ToolHelpers.MayShow(_context, f))
                 .Select(f => PathUtil.Relative(folder, f)).ToList();
-            return new Side(folder, sources.Count, types, others, tooLarge, ignored);
+            return new Side(folder, sources.Count, types, others, tooLarge, ignored, hidden);
         }
 
         static List<TypePart> Types(string text)

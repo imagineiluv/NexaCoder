@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -80,8 +81,8 @@ namespace NexaCoder.Tools.Hosting
         /// <summary>The saved session this one continues, or null for a new session.</summary>
         public SavedSession? Resumed { get; }
 
-        /// <summary>nexacoder.json next to the program: settings for every repository on this PC (the least specific file).</summary>
-        public static string AppConfigPath => Path.Combine(AppDomain.CurrentDomain.BaseDirectory, NexaConfig.ProjectFileName);
+        /// <summary>nexacoder.json (or .yaml) next to the program: settings for every repository on this PC (the least specific file).</summary>
+        public static string AppConfigPath => NexaConfig.ExistingFile(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, NexaConfig.ProjectFileName));
 
         /// <summary>
         /// Loads the settings for <paramref name="root"/>. <paramref name="messages"/> receives the warnings, and, when there
@@ -120,12 +121,14 @@ namespace NexaCoder.Tools.Hosting
   },
   // New installations ask before editing or running code. Auto-approve is an explicit opt-in for ordinary edits/builds/tests.
   ""autoApprove"": false,
-  // Owner-controlled permissions. Raw commands, MCP and external folder access ask by default.
+  // Owner-controlled permissions. Raw commands, MCP and changes outside the opened folder (external_directory) ask by default;
+  // reading files there (external_read) does not.
   ""defaultPermissions"": {
     ""edit"": ""ask"",
     ""command"": ""ask"",
     ""mcp"": ""ask"",
     ""external_directory"": ""ask"",
+    ""external_read"": ""allow"",
     ""build"": ""ask"",
     ""test"": ""ask""
   }
@@ -182,7 +185,7 @@ namespace NexaCoder.Tools.Hosting
                 Others = session.Folders,
                 Root = root,
                 Config = config,
-                Permissions = new PermissionEngine(config.Permissions, prompt, config.AutoApprove, config.DefaultPermissions),
+                Permissions = new PermissionEngine(config.Permissions, prompt, config.AutoApprove, config.DefaultPermissions) { Saved = new SavedApprovals(root, config.ApprovalsFile) },
                 Tracker = new FileTracker(),
                 Backups = backups,
                 Walker = walker,
@@ -205,7 +208,8 @@ namespace NexaCoder.Tools.Hosting
             var llm = new OpenAiChatClient(config.Llm);
             var log = new TranscriptLog(store.LogPathFor(session.Id));
             var index = new SymbolIndex();
-            var tools = StandardTools.Create(index);
+            var workspace = new SemanticWorkspace();
+            var tools = StandardTools.Create(index, workspace);
             if (config.Agent.Memory) tools.Add(new RememberTool(memory));
             tools.Add(new TodoWriteTool(session));
             if (wiki is not null) tools.Add(new WikiSearchTool(wiki)).Add(new WikiReadTool(wiki));
@@ -218,11 +222,12 @@ namespace NexaCoder.Tools.Hosting
             var subagentLlm = config.Agent.Subagent is { Enabled: true, Llm: { } other } ? new OpenAiChatClient(config.Llm.With(other)) : null;
             var newLog = SubagentLogs(store, session);
             var subagentNotices = AddSubagents(tools, config, subagentLlm ?? llm, promptBuilder, session, newLog, subagentLlm?.Options);
-            var agent = new CodingAgent(llm, tools, context, promptBuilder, session, log, store);
+            var agent = new CodingAgent(llm, tools, context, promptBuilder, session, log, store) { TestNamesForFile = TestWriter.MethodNames, TestSourceProof = TestWriter.ProvesTestSource };
             var escalationLlm = config.Llm.Escalation is { } stronger ? new OpenAiChatClient(config.Llm.With(stronger)) : null;
             if (escalationLlm is not null) agent.EscalateTo(escalationLlm, escalationLlm.Options);
             var visionLlm = config.Llm.ForPictures() is { } sees ? new OpenAiChatClient(sees) : null;
             if (visionLlm is not null) agent.Pictures = new PictureReader(visionLlm, visionLlm.Options.Model);
+            agent.TryPictures = ct => PictureCheck.RunAsync(config.Llm, PictureCheck.NewNumber(), ct);
             var architect = Architect.Mode(config);
             if (architect is null) subagentNotices.Add($"agent.architect: '{config.Agent.Architect}' is not off, escalation or same; it is off.");
             else if (architect == "escalation" && escalationLlm is null) subagentNotices.Add("agent.architect is \"escalation\", but llm.escalation names no model; it is off.");
@@ -266,8 +271,24 @@ namespace NexaCoder.Tools.Hosting
             if (FixPipeline.Mode(config) is not { } pipeline) subagentNotices.Add($"agent.pipeline: '{config.Agent.Pipeline}' is not off or bugfix; it is off.");
             else if (pipeline != "off") agent.Pipeline = new FixPipeline(context, new CodeMap(context, index), () => instructions.Text);
             if (config.Agent.SimilarExample) agent.Example = new SimilarExample(config.Agent.ExamplesFolder ?? store.Folder, session.Id);
-            if (config.Agent.LocateNames) agent.Locate = new RequestLocator(context, index).LocateAsync;
-            if (config.Agent.CheckMissing) agent.CheckAnswer = new MissingClaims(context, index).CheckAsync;
+            if (config.Agent.LocateNames) agent.Locate = new RequestLocator(context, index, workspace).LocateAsync;
+            var checks = new List<Func<string, string, IReadOnlyCollection<string>, CancellationToken, Task<AnswerProblem?>>>();
+            if (config.Agent.CheckMissing) checks.Add(new MissingClaims(context, index).CheckAsync);
+            if (config.Agent.CodeFlow)
+            {
+                var flow = new CodeFlow(context, index) { Ask = agent.AskAsideAsync };
+                agent.Follow = flow.FollowAsync;
+                checks.Add(new UnreadCode(context, index, flow).CheckAsync);
+            }
+
+            if (checks.Count > 0)
+            {
+                agent.CheckAnswer = async (request, answer, changed, cancellationToken) =>
+                {
+                    foreach (var check in checks) if (await check(request, answer, changed, cancellationToken) is { } problem) return problem;
+                    return null;
+                };
+            }
 
             // Web content read before the break is still in the conversation.
             if (session.History.Any(m => m.Role == Roles.Tool && m.ToolName is "web_fetch" or "web_search")) context.Permissions.UntrustedInput = true;
@@ -285,6 +306,7 @@ namespace NexaCoder.Tools.Hosting
             }
 
             var host = new AppHost(root, config, llm, context, agent, log, store, resumed, mcp, instructions, memory, web) { Wiki = wiki, SubagentLlm = subagentLlm, EscalationLlm = escalationLlm, VisionLlm = visionLlm };
+            if (context.Permissions.Saved is { } saved && saved.All.Count == 0 && saved.Problem is { } unread) host.Notices.Add(unread + ". What you allowed always is asked about again.");
             host.Notices.AddRange(wikiNotices);
             host.Notices.AddRange(subagentNotices);
             return host;
@@ -335,6 +357,47 @@ namespace NexaCoder.Tools.Hosting
             }
 
             return store.Latest() ?? throw new ArgumentException($"There is no saved session to continue in {root}.");
+        }
+
+        /// <summary>
+        /// "/permissions forget 1" (or "forget all") asks again about what an "Always" allowed; "/permissions edit allow" changes a
+        /// default until the program ends. Returns what to tell the user, and whether it worked.
+        /// </summary>
+        public (string Text, bool Ok) ChangePermissions(string argument)
+        {
+            const string usage = "Usage: /permissions, /permissions forget <number|all>, /permissions <action> <allow|ask|deny>, /permissions auto <on|off>";
+            var engine = Context.Permissions;
+            var words = argument.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            if (words.Length != 2) return (usage, false);
+            if (words[0].Equals("forget", StringComparison.OrdinalIgnoreCase))
+            {
+                var approvals = engine.Approvals;
+                if (approvals.Count == 0) return ("Nothing is always allowed in this project.", false);
+                bool all = words[1].Equals("all", StringComparison.OrdinalIgnoreCase);
+                if (!all && (!int.TryParse(words[1], out var number) || number < 1 || number > approvals.Count))
+                {
+                    return ($"Which one? /permissions numbers them 1 to {approvals.Count}; /permissions forget all takes every one.", false);
+                }
+
+                IReadOnlyList<Approval> gone = all ? approvals : new[] { approvals[int.Parse(words[1], CultureInfo.InvariantCulture) - 1] };
+                if (!engine.Forget(gone)) return (engine.Saved?.Problem ?? "The file could not be changed.", false);
+                return (all ? $"All {gone.Count} are asked about again." : $"Asked about again: {gone[0].Text}", true);
+            }
+
+            var action = PermissionEngine.NormalizeAction(words[0]);
+            var effect = words[1].ToLowerInvariant() switch
+            {
+                "allow" => PermissionEffect.Allow,
+                "ask" => PermissionEffect.Ask,
+                "deny" => PermissionEffect.Deny,
+                _ => (PermissionEffect?)null,
+            };
+            if (action is null) return (PermissionEngine.UnknownActionMessage(words[0]), false);
+            if (effect is not PermissionEffect value) return ("Use allow, ask or deny.", false);
+            engine.SetDefault(action, value);
+            Config.DefaultPermissions[action] = value;
+            var name = value.ToString().ToLowerInvariant();
+            return ($"{action}: {name} until you quit. To keep it, put \"defaultPermissions\": {{ \"{action}\": \"{name}\" }} in nexacoder.json next to nexacoder.exe.", true);
         }
 
         /// <summary>

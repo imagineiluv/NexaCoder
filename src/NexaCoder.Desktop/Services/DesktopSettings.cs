@@ -36,6 +36,9 @@ namespace NexaCoder.Desktop.Services
         /// </summary>
         public string Editor { get; set; } = EditorLauncher.Automatic;
 
+        /// <summary>Models that read a test picture, though neither the settings nor their name say that they see any.</summary>
+        public HashSet<string> SeeingModels { get; } = new(StringComparer.OrdinalIgnoreCase);
+
         public static DesktopSettings Load(string path)
         {
             var settings = new DesktopSettings();
@@ -65,6 +68,9 @@ namespace NexaCoder.Desktop.Services
                             break;
                         case "editor" when value.Length > 0:
                             settings.Editor = value;
+                            break;
+                        case "sees" when value.Length > 0:
+                            settings.SeeingModels.Add(value);
                             break;
                         case "zoom" when double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var zoom):
                             settings.Zoom = ClampZoom(zoom);
@@ -97,6 +103,7 @@ namespace NexaCoder.Desktop.Services
                 sb.Append("maximized=").Append(Maximized ? "true" : "false").Append('\n');
                 sb.Append("zoom=").Append(Zoom.ToString("0.##", CultureInfo.InvariantCulture)).Append('\n');
                 sb.Append("editor=").Append(Editor.Replace("\r", "").Replace("\n", " ")).Append('\n');
+                foreach (var model in SeeingModels) sb.Append("sees=").Append(model.Replace("\r", "").Replace("\n", " ")).Append('\n');
                 File.WriteAllText(path, sb.ToString(), new UTF8Encoding(false));
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

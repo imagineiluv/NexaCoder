@@ -5,6 +5,7 @@ using System.Text.Json.Nodes;
 using System.Text;
 using System.Threading.Tasks;
 using NexaCoder.Core.Config;
+using NexaCoder.Core.Agent;
 using NexaCoder.Core.Files;
 using NexaCoder.Core.Llm;
 using NexaCoder.Core.Permissions;
@@ -58,6 +59,66 @@ namespace NexaCoder.Tests
                 .ToList();
 
             Assert.Equal(new[] { ".gitignore", "a.cs", "lib/build/keep.txt", "secret.keep", "src/.gitignore", "src/b.cs" }, files);
+        }
+
+        [Fact]
+        public void Every_kind_of_ignore_line_means_what_it_does_to_git()
+        {
+            using var repo = new TempRepo();
+            repo.Write(".gitignore", "obj2\n*.LOG\nTemp*\n~$*\n*.tmp.*\n/only-here.txt\ndocs/*.pdf\n**/cache/\na**z\nlogs[0-9]\n!keep.log\n");
+            foreach (var file in new[]
+            {
+                "OBJ2/a.cs", "src/obj2", "x.log", "src/y.Log", "src/keep.log", "src/temporary.cs", "src/a.temp", "~$book.xlsx", "src/b.tmp.cs", "only-here.txt",
+                "src/only-here.txt", "docs/a.pdf", "docs/deep/b.pdf", "src/deep/cache/c.cs", "src/cache", "abcz", "logs1/d.cs", "logsx/e.cs",
+            }) repo.Write(file, "x");
+
+            var files = new FileWalker(repo.Root).EnumerateFiles(repo.Root).Select(f => PathUtil.Relative(repo.Root, f)).OrderBy(f => f, StringComparer.Ordinal);
+            Assert.Equal(new[] { ".gitignore", "docs/deep/b.pdf", "logsx/e.cs", "src/a.temp", "src/cache", "src/keep.log", "src/only-here.txt" }, files);
+        }
+
+        [Fact]
+        public void Links_are_not_followed_and_files_come_with_their_time()
+        {
+            using var repo = new TempRepo();
+            using var other = new TempRepo();
+            var file = repo.Write("src/a.cs", "x");
+            var time = new DateTime(2026, 3, 4, 5, 6, 8, DateTimeKind.Utc);
+            File.SetLastWriteTimeUtc(file, time);
+            other.Write("secret.cs", "x");
+            var link = repo.Path_("src/linked");
+            using (var made = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", $"/c mklink /J \"{link}\" \"{other.Root}\"") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true })!)
+            {
+                made.StandardOutput.ReadToEnd();
+                made.WaitForExit();
+            }
+
+            Assert.True(File.Exists(Path.Combine(link, "secret.cs")));
+            var walker = new FileWalker(repo.Root);
+            var found = Assert.Single(walker.Files(repo.Root));
+            Assert.Equal(file, found.Path);
+            Assert.Equal(time, found.ModifiedUtc);
+            Assert.Empty(walker.EnumerateFiles(link));
+            Assert.Empty(walker.EnumerateSkipped(repo.Root));
+
+            // Shown as what it is called here; using it is refused.
+            var context = repo.Context();
+            Assert.Equal("src/linked/secret.cs", context.Display(Path.Combine(link, "secret.cs")));
+            Assert.False(context.IsInsideRoot(Path.Combine(link, "secret.cs")));
+            Directory.Delete(link); // the link alone
+            Assert.True(File.Exists(other.Path_("secret.cs")));
+        }
+
+        [Theory]
+        [InlineData(@"C:\repo", @"C:\repo\src\A.cs", "src/A.cs")]
+        [InlineData(@"C:\repo", @"c:\REPO\src\A.cs", "src/A.cs")]
+        [InlineData(@"C:\", @"C:\src\A.cs", "src/A.cs")]
+        [InlineData(@"C:\repo", @"C:\repository\A.cs", null)]
+        [InlineData(@"C:\repo", @"C:\repo", null)]
+        public void What_lies_below_a_folder_goes_by_the_text(string folder, string path, string? below)
+        {
+            Assert.Equal(below is not null, PathUtil.IsBelow(folder, path));
+            if (below is not null) Assert.Equal(below, PathUtil.Below(folder, path));
+            if (folder.Length > 3) Assert.Equal(PathUtil.Relative(folder, path), PathUtil.Below(folder, path));
         }
 
         [Fact]
@@ -288,6 +349,88 @@ namespace NexaCoder.Tests
 
     public class ConfigTests
     {
+        [Fact]
+        public void Yaml_selects_model_specific_client_profile_without_weakening_permissions_or_forcing_server_parameters()
+        {
+            using var repo = new TempRepo();
+            repo.Write("nexacoder.yaml", "llm:\n  model: openai/gpt-oss-20b\n  contextWindow: 32768\nagent:\n  modelProfiles:\n    '*gpt-oss*': gpt-oss\n    'openai/gpt-oss-120b': full\n  nextStepHints: auto\nautoApprove: true\ndefaultPermissions:\n  edit: allow\n");
+            var config = NexaConfig.Load(repo.Root);
+            Assert.Equal("openai/gpt-oss-20b", config.Llm.Model);
+            Assert.Equal("gpt-oss", ModelProfile.For(config).Name);
+            Assert.True(NextStep.IsOn(config));
+            config.Agent.NextStepHints = "off";
+            Assert.False(NextStep.IsOn(config));
+            Assert.Empty(ModelProfile.For(config).WithoutTools);
+            Assert.Null(config.Llm.ReasoningEffort);
+            Assert.False(config.AutoApprove);
+            Assert.False(config.DefaultPermissions.ContainsKey("edit"));
+            config.Llm.Model = "openai/gpt-oss-120b";
+            Assert.Equal("full", ModelProfile.For(config).Name);
+            config.Llm.Model = "Qwen/Qwen3-8B";
+            Assert.Equal("small", ModelProfile.For(config).Name);
+            config.Agent.Profile = "full";
+            Assert.Equal("full", ModelProfile.For(config).Name);
+        }
+
+        [Theory]
+        [InlineData("agent:\n  modelProfiles:\n    '*gpt-oss*': unknown\n")]
+        [InlineData("agent:\n  modelProfiles:\n    '*****gpt-oss': full\n")]
+        public void Invalid_model_profile_rules_fail_clearly(string yaml)
+        {
+            using var repo = new TempRepo();
+            repo.Write("nexacoder.yaml", yaml);
+            Assert.Contains("agent.modelProfiles", Assert.Throws<InvalidDataException>(() => NexaConfig.Load(repo.Root)).Message);
+        }
+
+        [Fact]
+        public void Json_remains_preferred_and_explicit_yaml_overrides_only_specified_settings()
+        {
+            using var repo = new TempRepo();
+            repo.Write("nexacoder.json", "{\"llm\":{\"model\":\"qwen3-8b\",\"contextWindow\":16384}}");
+            repo.Write("nexacoder.yaml", "llm:\n  model: ignored-file\n");
+            var extra = repo.Write("override.yml", "llm:\n  model: gpt-oss-20b\nagent:\n  profile: full\n");
+            Assert.Equal("qwen3-8b", NexaConfig.Load(repo.Root).Llm.Model);
+            var config = NexaConfig.Load(repo.Root, extra);
+            Assert.Equal("gpt-oss-20b", config.Llm.Model);
+            Assert.Equal(16384, config.Llm.ContextWindow);
+            Assert.Equal("full", ModelProfile.For(config).Name);
+        }
+
+        [Theory]
+        [InlineData("llm: &model { model: gpt-oss-20b }\nagent: *model\n")]
+        [InlineData("llm: { model: qwen3-8b, Model: gpt-oss-20b }\n")]
+        [InlineData("llm: !evil { model: gpt-oss-20b }\n")]
+        [InlineData("llm: { model: qwen3-8b }\n---\nllm: { model: gpt-oss-20b }\n")]
+        public void Unsafe_or_ambiguous_yaml_is_not_accepted(string yaml)
+        {
+            using var repo = new TempRepo();
+            repo.Write("nexacoder.yaml", yaml);
+            var message = Assert.Throws<InvalidDataException>(() => NexaConfig.Load(repo.Root)).Message;
+            Assert.Contains("nexacoder.yaml: line ", message);
+        }
+
+        [Fact]
+        public void A_mistake_in_yaml_is_said_with_its_line()
+        {
+            using var repo = new TempRepo();
+            repo.Write("nexacoder.yaml", "llm:\n  model: qwen3-8b\n  model: gpt-oss-20b\n");
+            Assert.Contains("nexacoder.yaml: line 3: 'model' is there twice", Assert.Throws<InvalidDataException>(() => NexaConfig.Load(repo.Root)).Message);
+            repo.Write("nexacoder.yaml", "llm:\n  model: \"qwen3-8b\n");
+            Assert.Contains("nexacoder.yaml: line ", Assert.Throws<InvalidDataException>(() => NexaConfig.Load(repo.Root)).Message);
+        }
+
+        [Fact]
+        public void A_yaml_file_next_to_a_json_file_is_said_to_be_unused()
+        {
+            using var repo = new TempRepo();
+            repo.Write("nexacoder.yml", "llm:\n  model: gpt-oss-20b\n");
+            Assert.Equal(repo.Path_("nexacoder.yml"), NexaConfig.ExistingFile(repo.Path_("nexacoder.json")));
+            Assert.Empty(NexaConfig.Load(repo.Root).Notices);
+            repo.Write("nexacoder.json", "{}");
+            Assert.Equal(repo.Path_("nexacoder.json"), NexaConfig.ExistingFile(repo.Path_("nexacoder.json")));
+            Assert.Contains("nexacoder.yml is not read", Assert.Single(NexaConfig.Load(repo.Root).Notices));
+        }
+
         [Fact]
         public void Project_config_merges_deeply_and_appends_permissions()
         {

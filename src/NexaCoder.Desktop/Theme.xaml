@@ -50,6 +50,54 @@
     <!-- Korean and other scripts fall back to the system font (Malgun Gothic). -->
     <FontFamily x:Key="MonoFont">Cascadia Mono, Consolas, D2Coding, Malgun Gothic</FontFamily>
 
+    <!-- Icons: characters of the icon font that Windows 11 or Windows 10 brings (the same codes; Controls/Glyphs.cs names them). -->
+    <FontFamily x:Key="IconFont">Segoe Fluent Icons, Segoe MDL2 Assets</FontFamily>
+
+    <Style x:Key="Icon" TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="{StaticResource IconFont}" />
+        <Setter Property="FontSize" Value="14" />
+        <Setter Property="FontWeight" Value="Normal" />
+        <Setter Property="FontStyle" Value="Normal" />
+        <Setter Property="Foreground" Value="{StaticResource MutedBrush}" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+        <Setter Property="IsHitTestVisible" Value="False" />
+    </Style>
+
+    <!-- Git's branch sign, which the icon font does not have. -->
+    <Geometry x:Key="BranchGeometry">M4,3.5 V12.5 M4,10 C4,7.5 11,9 11,5.6 M5.8,1.8 A1.8,1.8 0 1 1 2.2,1.8 A1.8,1.8 0 1 1 5.8,1.8 M5.8,14.2 A1.8,1.8 0 1 1 2.2,14.2 A1.8,1.8 0 1 1 5.8,14.2 M12.8,3.8 A1.8,1.8 0 1 1 9.2,3.8 A1.8,1.8 0 1 1 12.8,3.8</Geometry>
+
+    <!-- The logo, as in the README; Assets/nexacoder.ico is the same on a dark tile. -->
+    <DrawingImage x:Key="LogoImage">
+        <DrawingImage.Drawing>
+            <DrawingGroup>
+                <GeometryDrawing Geometry="M164,300 V136 C164,112 192,102 208,120 L316,248 V132">
+                    <GeometryDrawing.Pen>
+                        <Pen Thickness="34" StartLineCap="Round" EndLineCap="Round" LineJoin="Round">
+                            <Pen.Brush>
+                                <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                                    <GradientStop Color="#00D9BE" Offset="0" />
+                                    <GradientStop Color="#00A8E0" Offset="1" />
+                                </LinearGradientBrush>
+                            </Pen.Brush>
+                        </Pen>
+                    </GeometryDrawing.Pen>
+                </GeometryDrawing>
+                <GeometryDrawing Geometry="M348,116 V280 C348,304 320,314 304,296 L196,168 V284">
+                    <GeometryDrawing.Pen>
+                        <Pen Thickness="34" StartLineCap="Round" EndLineCap="Round" LineJoin="Round">
+                            <Pen.Brush>
+                                <LinearGradientBrush StartPoint="0,1" EndPoint="1,0">
+                                    <GradientStop Color="#4361EE" Offset="0" />
+                                    <GradientStop Color="#00CDB4" Offset="1" />
+                                </LinearGradientBrush>
+                            </Pen.Brush>
+                        </Pen>
+                    </GeometryDrawing.Pen>
+                </GeometryDrawing>
+            </DrawingGroup>
+        </DrawingImage.Drawing>
+    </DrawingImage>
+
     <!-- ScrollBar: thin, dark, no arrows. -->
     <Style x:Key="ScrollThumb" TargetType="Thumb">
         <Setter Property="OverridesDefaultStyle" Value="True" />
@@ -317,6 +365,43 @@
         <Setter Property="ItemContainerStyle" Value="{StaticResource PickerItem}" />
         <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled" />
         <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+    </Style>
+
+    <!-- A square button with one icon: its content is a character of the icon font. It needs a tooltip and AutomationProperties.Name. -->
+    <Style x:Key="IconButton" TargetType="Button">
+        <Setter Property="FontFamily" Value="{StaticResource IconFont}" />
+        <Setter Property="FontSize" Value="15" />
+        <Setter Property="Width" Value="30" />
+        <Setter Property="Height" Value="30" />
+        <Setter Property="Foreground" Value="{StaticResource PrimaryBrush}" />
+        <Setter Property="Background" Value="{StaticResource ElementBrush}" />
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="Focusable" Value="False" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <Border x:Name="Box" Background="{TemplateBinding Background}" CornerRadius="4">
+                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Box" Property="Background" Value="{StaticResource BorderBrush}" />
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter Property="Foreground" Value="#5A5A5A" />
+                            <Setter Property="Cursor" Value="Arrow" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- The icon before a section title of the sidebar and the home view. -->
+    <Style x:Key="SectionIcon" TargetType="TextBlock" BasedOn="{StaticResource Icon}">
+        <Setter Property="FontSize" Value="15" />
+        <Setter Property="Margin" Value="0,18,8,6" />
+        <Setter Property="Foreground" Value="{StaticResource InfoBrush}" />
     </Style>
 
     <Style x:Key="SectionTitle" TargetType="TextBlock">

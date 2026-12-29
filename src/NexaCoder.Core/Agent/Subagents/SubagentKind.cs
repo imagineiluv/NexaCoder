@@ -13,14 +13,14 @@ namespace NexaCoder.Core.Agent.Subagents
         // They would write the parent's plan or the project's memory, or go one level deeper.
         static readonly HashSet<string> Never = new(StringComparer.OrdinalIgnoreCase) { SubagentTool.ToolName, "todo_write", "remember" };
 
-        public static readonly SubagentKind Explore = new("explore", new[] { ToolGroups.Core, ToolGroups.Refs, ToolGroups.Knowledge }, o => o.Explore,
+        public static readonly SubagentKind Explore = new("explore", new[] { ToolGroups.Core, ToolGroups.Refs, ToolGroups.Knowledge, ToolGroups.Data }, o => o.Explore,
             "You look things up; you change nothing and build nothing.");
 
         public static readonly SubagentKind Review = new("review", new[] { ToolGroups.Core, ToolGroups.Refs, ToolGroups.Knowledge, ToolGroups.Verify }, o => o.Review,
             "You check work that was done: look at the changes with the changes tool and at the code around them, and build or test when that helps. You change nothing yourself.");
 
         /// <summary>Has to be named in agent.subagent.kinds: a change made from a short task is the riskiest thing to hand over.</summary>
-        public static readonly SubagentKind Edit = new("edit", new[] { ToolGroups.Core, ToolGroups.Refs, ToolGroups.Knowledge, ToolGroups.Edit, ToolGroups.Verify }, o => o.Edit,
+        public static readonly SubagentKind Edit = new("edit", new[] { ToolGroups.Core, ToolGroups.Refs, ToolGroups.Knowledge, ToolGroups.Edit, ToolGroups.Verify, ToolGroups.Data }, o => o.Edit,
             "You make the one change your task describes and nothing else. Read a file before you edit it, keep to the style around it, then build and fix the errors your change caused. In your last reply say what you changed.");
 
         /// <summary>Not for the model to call: NexaCoder runs it before a change (agent.architect).</summary>

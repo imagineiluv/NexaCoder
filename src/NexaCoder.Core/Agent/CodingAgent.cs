@@ -11,7 +11,9 @@ using System.Threading.Tasks;
 using NexaCoder.Core.Build;
 using NexaCoder.Core.Config;
 using NexaCoder.Core.Files;
+using NexaCoder.Core.Files.Sqlite;
 using NexaCoder.Core.Llm;
+using NexaCoder.Core.Permissions;
 using NexaCoder.Core.Tools;
 using NexaCoder.Core.Tools.Routing;
 
@@ -26,6 +28,15 @@ namespace NexaCoder.Core.Agent
     {
         /// <summary>Describes attached pictures when the model cannot see them (llm.visionModel); null: they are not sent then.</summary>
         public PictureReader? Pictures { get; set; }
+
+        /// <summary>
+        /// Finds out whether the model sees pictures, once one is to be sent and neither the settings nor the model's name say;
+        /// null: such a model gets none.
+        /// </summary>
+        public Func<CancellationToken, Task<PictureCheckResult>>? TryPictures { get; set; }
+
+        /// <summary>What <see cref="TryPictures"/> found last, for the model and the request it was tried for.</summary>
+        (string Model, int Turn, PictureCheckResult Result)? _tried;
 
         /// <summary>Tries a goal several times in copies of the repository, when agent.goal.attempts says so. Null: it cannot.</summary>
         public Goals.GoalAttempts? GoalAttempts { get; set; }
@@ -51,6 +62,12 @@ namespace NexaCoder.Core.Agent
 
         /// <summary>The ids of calls that the reply had no room for.</summary>
         readonly HashSet<string> _cutOffCalls = new(StringComparer.Ordinal);
+
+        /// <summary>The longest reply the last request asked for.</summary>
+        int _replyLimit;
+
+        /// <summary>The server had no room for a long reply beside the prompt: from then on only what is kept free for one is asked for.</summary>
+        bool _noLongReplies;
 
         /// <summary>The step limit of a subagent; null for the agent that talks to the user.</summary>
         readonly int? _childSteps;
@@ -93,6 +110,10 @@ namespace NexaCoder.Core.Agent
 
         internal ILlmClient Llm => _llm;
 
+        /// <summary>A short question to the model outside of the conversation; null when there is no answer.</summary>
+        public Task<string?> AskAsideAsync(string rules, string question, CancellationToken cancellationToken) =>
+            InternalQuery.AskTextAsync(_llm, Session, rules, question, cancellationToken, thinkLess: true);
+
         internal SessionStore? Store => _store;
 
         /// <summary>Notes for the next request.</summary>
@@ -123,6 +144,7 @@ namespace NexaCoder.Core.Agent
             _escalated = next.Config;
             _llm = next.Llm;
             _prompt = next.Prompt;
+            _prompt.RequestMemory(Session.CurrentRequest ?? "");
             Session.EstimateScale = 1; // measured with the other model's tokens
             Stats.Count(AgentStats.Escalated);
             observer.OnNotice($"Handing over to {next.Config.Llm.Model} (llm.escalation): {reason}.");
@@ -202,9 +224,12 @@ namespace NexaCoder.Core.Agent
         /// <summary>Finds the code a request names; what it returns goes just before the request (see RequestLocator). Null: nothing.</summary>
         public Func<string, CancellationToken, Task<string?>>? Locate { get; set; }
 
+        /// <summary>Follows the code a request to explain it names; what it returns goes just before the request (see CodeFlow). Null: nothing.</summary>
+        public Func<string, Action<string>, CancellationToken, Task<FollowedCode?>>? Follow { get; set; }
+
         /// <summary>
         /// Checks an answer before the request ends: the request, the answer and the files changed in this session (see
-        /// MissingClaims). What it finds wrong goes back to the model once. Null: no check.
+        /// MissingClaims and UnreadCode). What it finds wrong goes back to the model once. Null: no check.
         /// </summary>
         public Func<string, string, IReadOnlyCollection<string>, CancellationToken, Task<AnswerProblem?>>? CheckAnswer { get; set; }
 
@@ -273,6 +298,8 @@ namespace NexaCoder.Core.Agent
         {
             Session.Turns++;
             _context.Backups.CurrentTurn = Session.Turns;
+            _context.CurrentRequest = input;
+            _context.MutationScope = Session.Mode == AgentMode.Build ? FileMutationScope.From(input, _context) : null;
             Undo.ClearRedo();
             Session.CurrentRequest = input;
             if (string.IsNullOrWhiteSpace(Session.Title)) Session.Title = TitleFrom(input);
@@ -334,6 +361,14 @@ namespace NexaCoder.Core.Agent
                 }
 
                 if (_spentSteps > 0) result = result with { Steps = result.Steps + _spentSteps };
+                if (result.Reason == AgentStopReason.Completed && _context.MutationScope is { Refused: { Count: > 0 } } scope && !scope.HasChanges(_context))
+                {
+                    var nothing = scope.DescribeRefused(_context);
+                    observer.OnNotice(nothing);
+                    result = result with { FinalText = (result.FinalText + "\n\n" + nothing).Trim(), Reason = AgentStopReason.CheckFailed };
+                }
+
+                if (await PutBackTestsAsync(input, result.Reason, observer, cancellationToken) is { } put) result = result with { FinalText = (result.FinalText + "\n\n" + put).Trim() };
                 bool changedCode = _context.Backups.Changes.Any(c => c.Turn == Session.Turns && VerificationState.IsBuildInput(c.Target));
                 _log?.WriteOutcome(Session.Turns, result.Reason, changedCode ? _context.Verification.Verified(_context.Backups) : null);
                 return result;
@@ -386,6 +421,7 @@ namespace NexaCoder.Core.Agent
         {
             if (!_sameWork) BackToMainModel();
             _sameWork = false;
+            _prompt.RequestMemory(input);
             AppendPendingNotes();
 
             if (_chosenTools is { } chosen)
@@ -395,15 +431,22 @@ namespace NexaCoder.Core.Agent
             }
             else
             {
+                if (_childSteps is null) await _tools.PrepareAsync(input, observer.OnNotice, cancellationToken);
                 _route = _router.Start(input, Session);
             }
 
             if (ReferenceEquals(_route, Session.LastRoute)) _log?.WriteRoute(_route, null);
+            try
+            {
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            { return new AgentRunResult("", 0, AgentStopReason.Cancelled); }
 
             // Files named with @ go just before the request, so the request is the last thing the model reads.
             string? attachments;
             var images = new List<ChatImage>();
             string? located;
+            FollowedCode? followed;
             bool mustLook = false;
             string? plan;
             FixPipeline.Run? pipeline = null;
@@ -416,14 +459,16 @@ namespace NexaCoder.Core.Agent
 
                 // A comparison can be answered from itself, and an attached file has been seen.
                 mustLook = located is not null && (located.Contains(NamesFound) || located.Contains(FilesFound)) && compared == Stats[AgentStats.RequestCompared] && attachments is null;
-                if (Pipeline is not null && images.Count == 0 && maxSteps > FixPipeline.MaxSteps && ChangeRequest(input) is { } bug && FixPipeline.Fits(bug))
+                followed = Follow is null || _childSteps is not null || images.Count > 0 || compared != Stats[AgentStats.RequestCompared] ? null : await Follow(input, observer.OnNotice, cancellationToken);
+                mustLook &= followed is not { HasCode: true };
+                if (_context.MutationScope is null && !RepairEvidence.TestsOnly(input) && Pipeline is not null && images.Count == 0 && maxSteps > FixPipeline.MaxSteps && ChangeRequest(input) is { } bug && FixPipeline.Fits(bug))
                 {
                     pipeline = Pipeline.Start(bug, attachments, _llm, Config.Llm, Session, call => ExecuteToolAsync(call, observer, cancellationToken), observer);
                     await pipeline.ExecuteAsync(cancellationToken);
                 }
 
                 // The model that plans gets the request as text: not one that is about a picture.
-                plan = pipeline is not { Finished: true } && Architect is not null && images.Count == 0 && ChangeRequest(input) is { } change && Subagents.Architect.Fits(change)
+                plan = _context.MutationScope is null && pipeline is not { Finished: true } && Architect is not null && images.Count == 0 && ChangeRequest(input) is { } change && Subagents.Architect.Fits(change)
                     ? await Architect.PlanAsync(input, located, observer, cancellationToken)
                     : null;
             }
@@ -449,6 +494,8 @@ namespace NexaCoder.Core.Agent
                 Stats.Count(AgentStats.RequestLocated);
                 Append(ChatMessage.User("[note] " + located, MessageKind.Note));
             }
+
+            if (followed is not null && !made) Append(ChatMessage.User("[note] " + followed.Note, MessageKind.Note));
 
             if (!made && plan is null && Example is { } examples && ChangeRequest(input) is { } like && Subagents.Architect.Fits(like) &&
                 await Task.Run(() => examples.For(like)) is { } example)
@@ -485,6 +532,8 @@ namespace NexaCoder.Core.Agent
             }
 
             Append(ChatMessage.User(input));
+            if (_context.MutationScope is { } fileScope)
+                Append(ChatMessage.User("[note] " + fileScope.Describe(_context), MessageKind.Note));
             if (pipeline is { Messages: { Count: > 0 } looked })
             {
                 foreach (var message in looked) Append(message);
@@ -492,6 +541,7 @@ namespace NexaCoder.Core.Agent
             }
 
             var stuck = new StuckDetector();
+            bool noProgressStop = false;
             // Only then may anything push the model to a change: a question that is about a bug must not end with changed code.
             _context.CodeStays = AsksForTests(input) && RuleClassifier.KeepsCode(input);
             _context.Request = input;
@@ -524,7 +574,7 @@ namespace NexaCoder.Core.Agent
             void MarkCutOff(ChatResponse from, int? maxTokens)
             {
                 const int Kept = 400;
-                int limit = maxTokens ?? Config.Llm.MaxOutputTokens;
+                int limit = maxTokens ?? Config.Llm.ReservedOutputTokens;
                 bool full = from.FinishReason == "length" || (limit > 0 && from.Usage?.CompletionTokens >= limit);
                 if (!full || from.ToolCalls.Count == 0) return;
                 var calls = from.ToolCalls.ToList();
@@ -547,6 +597,30 @@ namespace NexaCoder.Core.Agent
             string? failedLook = null; // the read-only tool whose call was the last one and failed
             bool failedLookSaid = false;
             var worked = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var evidence = _tools.Find("test") is not null || RepairEvidence.TestsOnly(input) ? RepairEvidence.For(ChangeRequest(input) ?? "", _context, Session.Mode == AgentMode.Build && _childSteps is null) : null;
+            if (pipeline is not null && evidence?.ObserveCheck() is { } pipelineEvidence)
+                Append(ChatMessage.User(pipelineEvidence, MessageKind.Check));
+            async Task CheckEvidenceAsync()
+            {
+                if (evidence is null) return;
+                if (_tools.Find("test") is null) { evidence.CheckUnavailable(); return; }
+                for (int attempt = 0; attempt < 2; attempt++)
+                {
+                    var prior = _context.Verification.LastReport;
+                    evidence.StartedCheck();
+                    await ExecuteToolAsync(new ToolCall("repair-check-" + ToolCallIds.New(), "test", "{\"automatic\":true}"), observer, cancellationToken);
+                    if (ReferenceEquals(prior, _context.Verification.LastReport))
+                    {
+                        evidence.CheckUnavailable();
+                        return;
+                    }
+                    int changes = _context.Backups.Count;
+                    var note = evidence.ObserveCheck(automatic: true);
+                    if (note is not null) Append(ChatMessage.User(note, MessageKind.Check));
+                    if (_context.Backups.Count >= changes) break; // else a change was taken back: the tests run once more
+                }
+            }
+            bool guessSaid = false; // told that an answer without a look at the code is a guess
             bool hasLooked = false; // a tool showed something; a summary may have taken its result out of the conversation since
             bool ranTests = false; // in this loop: agent.pipeline says itself what still fails
             bool fewTestsSaid = false, notRunSaid = false, failSaid = false, notMadeSaid = false, nothingWrongSaid = false, acted = false; // acted: a command or another tool ran that may have changed files itself
@@ -557,6 +631,10 @@ namespace NexaCoder.Core.Agent
             int fixRounds = 0;
             bool overflowRetried = false;
             int answerRetries = 0;
+            // A tool may have produced effects even when its result is an error. A blank
+            // answer after any tool must be recovered without replaying a tool.
+            bool toolAttempted = pipeline?.Messages.Any(m=>m.Role==Roles.Tool) == true;
+            bool answerOnlyRecovery = false;
             bool thinkLess = false;
             string? lastThoughts = null;
             bool rawLogged = false;
@@ -580,7 +658,7 @@ namespace NexaCoder.Core.Agent
                 if (cancellationToken.IsCancellationRequested) return new AgentRunResult("", step - 1, AgentStopReason.Cancelled);
                 observer.OnStepStart(step);
 
-                var tools = OfferedTools();
+                var tools = answerOnlyRecovery ? Array.Empty<ToolDefinition>() : OfferedTools();
                 bool changeNow = budget.ChangeNow(step, Changed());
                 if (changeNow) tools = tools.Where(t => !StepBudget.Searches(t.Name)).ToList();
                 bool onlyChange = again.ChangeNow && tools.Any(t => EditVote.EditTools.Contains(t.Name));
@@ -595,15 +673,17 @@ namespace NexaCoder.Core.Agent
                 var system = _prompt.Build(Session.Mode, tools);
                 if (_childSteps is null) _log?.WritePrompt(system, tools, Config.Llm);
                 int fixedTokens = TokenEstimator.Estimate(system) + (Config.Llm.IsTextToolMode ? 0 : TokenEstimator.Estimate(tools));
+                foreach (var m in Session.History) m.ReasoningStays = Config.Llm.SendsAllReasoning;
 
                 ChatResponse response;
                 try
                 {
                     await FitContextAsync(fixedTokens, observer, force: false, cancellationToken);
-                    int? maxTokens = roomForAnswer ? LargerOutputLimit(fixedTokens, answerRetries) : null;
+                    int? maxTokens = (roomForAnswer ? LargerOutputLimit(fixedTokens, answerRetries) : null) ?? LongReply(fixedTokens);
+                    _replyLimit = maxTokens ?? Config.Llm.ReservedOutputTokens;
                     roomForAnswer = false;
-                    bool required = (requireTool || forceTool is not null) && Config.Llm.ForceToolOnNudge;
-                    var onlyTool = forceTool;
+                    bool required = !answerOnlyRecovery && (requireTool || forceTool is not null) && Config.Llm.ForceToolOnNudge;
+                    var onlyTool = answerOnlyRecovery ? null : forceTool;
                     requireTool = false;
                     forceTool = null;
                     // A note or a failed check is the newest message then: something to think about.
@@ -652,6 +732,24 @@ namespace NexaCoder.Core.Agent
                     bool voted = false;
                     Requote(response);
                     MarkCutOff(response, maxTokens);
+                    if (answerOnlyRecovery && response.ToolCalls.Count > 0)
+                    {
+                        // Some models still emit a tool call despite an empty schema.
+                        // Never execute or replay it; the previous tool result is the evidence.
+                        observer.OnNotice("A tool call during answer-only recovery was blocked.");
+                        if (answerRetries < MaxAnswerRetries && step < maxSteps)
+                        {
+                            answerRetries++;
+                            thinkLess = true;
+                            Append(ChatMessage.User("[note] That tool call was not executed. Give the user a text answer using the earlier evidence. If the work is incomplete, say so.", MessageKind.Note));
+                            continue;
+                        }
+                        const string blocked = "No answer: the model repeatedly tried to call tools during recovery. Earlier tool results were retained; no tool was replayed.";
+                        observer.OnNotice(blocked);
+                        observer.OnTextDelta(blocked);
+                        Append(ChatMessage.Assistant(blocked));
+                        return new AgentRunResult(blocked, step, AgentStopReason.Error);
+                    }
                     if (vote is { Open: true } && !fromText && response.ToolCalls.Count > 0 && !_context.Backups.Changes.Any(c => c.Turn == _context.Backups.CurrentTurn && !Goals.BugReproduction.IsTestFile(_context.Display(c.Target))))
                     {
                         voted = true;
@@ -696,6 +794,14 @@ namespace NexaCoder.Core.Agent
                 {
                     return new AgentRunResult("", step, AgentStopReason.Cancelled);
                 }
+                catch (LlmException ex) when (ex.IsContextOverflow && !_noLongReplies && _replyLimit > Config.Llm.ReservedOutputTokens)
+                {
+                    // The reply asked for may be what does not fit: first a shorter one, before anything of the conversation goes.
+                    _noLongReplies = true;
+                    observer.OnNotice($"The server has no room for a reply of {OutputLimit.Format(_replyLimit)} tokens beside the prompt; asking for {OutputLimit.Format(Config.Llm.ReservedOutputTokens)}.");
+                    step--;
+                    continue;
+                }
                 catch (LlmException ex) when (ex.IsContextOverflow && !overflowRetried)
                 {
                     overflowRetried = true;
@@ -721,6 +827,8 @@ namespace NexaCoder.Core.Agent
                 }
                 catch (LlmException ex)
                 {
+                    // What a test picture showed holds no longer: the server may run another model under this name now.
+                    if (ex.RefusedPictures) Config.Llm.FoundSight(null);
                     observer.OnNotice("LLM error: " + ex.Message);
                     return new AgentRunResult(ex.Message, step, AgentStopReason.Error) { Refused = ex.IsRefusal, ServerFailed = ex.IsTransient };
                 }
@@ -757,12 +865,13 @@ namespace NexaCoder.Core.Agent
                     }
 
                     if (cutOff) Stats.Count(repeats ? AgentStats.AnswerRepeated : AgentStats.AnswerCutOff);
-                    if ((empty || cutOff) && answerRetries < MaxAnswerRetries)
+                    if ((empty || cutOff) && answerRetries < MaxAnswerRetries && step < maxSteps)
                     {
                         // Ask again in the same turn. A blank reply is left out of the history: the model answers the request,
                         // not an empty turn of its own.
                         answerRetries++;
                         thinkLess = empty;
+                        if (empty && (toolAttempted || Changed())) answerOnlyRecovery = true;
                         if (!empty)
                         {
                             Append(reply);
@@ -780,11 +889,13 @@ namespace NexaCoder.Core.Agent
                             continue;
                         }
 
-                        Append(ChatMessage.User("[note] " + AskForAnswer(empty, cutOff, observer, ref roomForAnswer), MessageKind.Note));
+                        var recoveryNote = AskForAnswer(empty, cutOff, observer, ref roomForAnswer);
+                        if (answerOnlyRecovery) recoveryNote += " Do not call any tools or replay earlier actions. Answer in text using their results; state explicitly if work is incomplete.";
+                        Append(ChatMessage.User("[note] " + recoveryNote, MessageKind.Note));
                         continue;
                     }
 
-                    if (!empty && !cutOff && !notRunSaid && Session.Mode == AgentMode.Build && _childSteps is null && _tools.Find("test") is not null &&
+                    if (!answerOnlyRecovery && !empty && !cutOff && !notRunSaid && Session.Mode == AgentMode.Build && _childSteps is null && _tools.Find("test") is not null &&
                         !response.Content.TrimEnd().EndsWith("?", StringComparison.Ordinal) && NewTests() is { Count: > 0 } notRun)
                     {
                         // A build says nothing about what a test expects. Before the todo list: told about its open items, a small model ticks off "add a test" and is done.
@@ -798,7 +909,7 @@ namespace NexaCoder.Core.Agent
                         continue;
                     }
 
-                    if (!empty && !cutOff && !fewTestsSaid && Session.Mode == AgentMode.Build && _childSteps is null && !response.Content.TrimEnd().EndsWith("?", StringComparison.Ordinal) &&
+                    if (!answerOnlyRecovery && !empty && !cutOff && !fewTestsSaid && Session.Mode == AgentMode.Build && _childSteps is null && !response.Content.TrimEnd().EndsWith("?", StringComparison.Ordinal) &&
                         AskedTests.Asked(input) is { } wantedTests && AskedTests.Added(ChangedFile.In(_context.Backups, _context.Backups.CurrentTurn)) is { Cases: > 0 } newTests && newTests.Cases < wantedTests)
                     {
                         fewTestsSaid = true;
@@ -811,7 +922,7 @@ namespace NexaCoder.Core.Agent
                         continue;
                     }
 
-                    if (!empty && !cutOff && nudges < MaxNudges && Session.PlanInUse)
+                    if (!answerOnlyRecovery && !empty && !cutOff && nudges < MaxNudges && Session.PlanInUse)
                     {
                         // Small models often stop half-way through their own plan.
                         nudges++;
@@ -824,7 +935,27 @@ namespace NexaCoder.Core.Agent
                         continue;
                     }
 
-                    if (!empty && !cutOff && nudges < MaxNudges && AnnouncesWork(response.Content))
+                    if (answerOnlyRecovery && !empty && !cutOff && AnnouncesWork(response.Content))
+                    {
+                        // An announcement is still not an answer. Recovery may ask for text,
+                        // but it must not re-enable any tool or exceed the shared retry budget.
+                        Stats.Count(AgentStats.NudgeAnnounced);
+                        if (answerRetries < MaxAnswerRetries && step < maxSteps)
+                        {
+                            answerRetries++;
+                            thinkLess = true;
+                            observer.OnNotice("The model announced more work during answer-only recovery; asking for a text answer.");
+                            Append(ChatMessage.User("[note] Do not announce more actions or call tools. Give a text answer based on the earlier results; say what is incomplete.", MessageKind.Note));
+                            continue;
+                        }
+                        const string stalled = "No answer: the model repeatedly announced more work during recovery. Earlier tool results were retained; no tool was replayed. Work or verification may be incomplete.";
+                        observer.OnNotice(stalled);
+                        observer.OnTextDelta(stalled);
+                        Append(ChatMessage.Assistant(stalled));
+                        return new AgentRunResult(stalled, step, AgentStopReason.Error);
+                    }
+
+                    if (!answerOnlyRecovery && !empty && !cutOff && nudges < MaxNudges && AnnouncesWork(response.Content))
                     {
                         // Small models often say what they will do next and then stop without the tool call. Ask them to go on,
                         // as OpenHands does; a finished answer that only sounds like that costs one short reply.
@@ -856,12 +987,12 @@ namespace NexaCoder.Core.Agent
                     {
                         // The request is about code that is there, and nothing was read: the answer is a guess.
                         mustLook = false;
+                        guessSaid = true;
                         Stats.Count(AgentStats.NudgeUnseen);
                         requireTool = true;
                         Append(reply);
                         observer.OnNotice("The model answered without looking at the code the request names; asking it to look first.");
-                        Append(ChatMessage.User("[note] You answered without looking at the code. You were given places and names only, and an answer made from names is a guess: " +
-                            "read the code that fits the request with the tools now, then give the whole answer again, corrected where the code says otherwise.", MessageKind.Note));
+                        Append(ChatMessage.User("[note] " + GuessNote, MessageKind.Note));
                         continue;
                     }
 
@@ -929,7 +1060,7 @@ namespace NexaCoder.Core.Agent
                     var final = response.Content;
                     if (empty)
                     {
-                        observer.OnNotice(NoAnswerNotice + (rawLogged ? $" What the server sent is in {_log!.EmptyRepliesPath}." : ""));
+                        observer.OnNotice((toolAttempted || Changed() ? "The model ended without an answer after tool work. Earlier results were retained; inspect them before continuing, rather than replaying actions." : NoAnswerNotice) + (rawLogged ? $" What the server sent is in {_log!.EmptyRepliesPath}." : ""));
                         if (lastThoughts is not null)
                         {
                             // Better than nothing: the user sees how far the model came, and so does the model when asked to go on.
@@ -937,6 +1068,16 @@ namespace NexaCoder.Core.Agent
                             observer.OnTextDelta(final);
                             reply = ChatMessage.Assistant(final);
                         }
+                        else
+                        {
+                            final = toolAttempted || Changed()
+                                ? "No answer: the model returned no visible text after recovery attempts. The earlier tool results were retained and actions were not replayed. Work or verification may be incomplete; inspect the results before continuing."
+                                : "No answer: the model returned no visible text after recovery attempts. Check the model connection or reasoning/output settings, or retry the request.";
+                            observer.OnTextDelta(final);
+                            reply = ChatMessage.Assistant(final);
+                        }
+                        Append(reply);
+                        return new AgentRunResult(answer.Append(final).ToString(), step, AgentStopReason.Error);
                     }
                     else if (cutOff)
                     {
@@ -952,8 +1093,12 @@ namespace NexaCoder.Core.Agent
                     AnswerProblem? problem = null;
                     try
                     {
+                        if (evidence?.ShouldFinishCheck == true) await CheckEvidenceAsync();
                         failure = await AutoCheckAsync(observer, cancellationToken);
-                        if (failure is null && !answerChecked && !empty && !cutOff && step < maxSteps && CheckAnswer is not null)
+                        var evidenceNote = evidence?.ObserveCheck();
+                        if (evidenceNote is not null) Append(ChatMessage.User(evidenceNote, MessageKind.Check));
+                        failure ??= evidence?.FinishProblem(NewTestNotRun);
+                        if (failure is null && !answerOnlyRecovery && !answerChecked && !empty && !cutOff && step < maxSteps && CheckAnswer is not null)
                         {
                             problem = await CheckAnswer(input, text, Undo.ChangedFiles(Session.Turns).Select(f => f.Target).ToList(), cancellationToken);
                         }
@@ -968,13 +1113,25 @@ namespace NexaCoder.Core.Agent
                         // Once: a model that says it again may know better.
                         answerChecked = true;
                         answer.Clear();
-                        Stats.Count(AgentStats.AnswerMissingClaim);
+                        Stats.Count(problem.Statistic);
                         observer.OnNotice(problem.Notice);
                         Append(ChatMessage.User("[note] " + problem.Note, MessageKind.Note));
                         continue;
                     }
 
-                    if (failure is null && !reviewed && !empty && !cutOff && step < maxSteps && await ReviewRequestAsync(input, cancellationToken) is { } request)
+                    if (failure is null && !answerOnlyRecovery && !guessSaid && !answerChecked && !hasLooked && !empty && !cutOff && step < maxSteps && attachments is null &&
+                        !text.TrimEnd().EndsWith("?", StringComparison.Ordinal) && !Session.History.Any(m => m.Role == Roles.Tool || m.Kind == MessageKind.Summary) && NamesCodeUnasked(input, text))
+                    {
+                        guessSaid = true;
+                        answer.Clear();
+                        Stats.Count(AgentStats.NudgeUnseen);
+                        requireTool = true;
+                        observer.OnNotice("The model answered from the names of classes without opening one; asking it to look first.");
+                        Append(ChatMessage.User("[note] " + GuessNote, MessageKind.Note));
+                        continue;
+                    }
+
+                    if (failure is null && !answerOnlyRecovery && !reviewed && !empty && !cutOff && step < maxSteps && await ReviewRequestAsync(input, cancellationToken) is { } request)
                     {
                         reviewed = true;
                         reviewedAnswer = text;
@@ -997,6 +1154,12 @@ namespace NexaCoder.Core.Agent
                     }
 
                     if (failure is null) return new AgentRunResult(text, step, AgentStopReason.Completed);
+                    if (answerOnlyRecovery)
+                    {
+                        observer.OnNotice("Verification failed after answer recovery. Stopped without replaying edits.");
+                        Append(ChatMessage.User(failure, MessageKind.Check));
+                        return new AgentRunResult(text, step, AgentStopReason.CheckFailed);
+                    }
                     if (fixRounds >= Math.Max(0, Config.Build.MaxFixAttempts) && step < maxSteps && Escalate($"the automatic check still fails after {fixRounds} fix attempt(s)", observer))
                     {
                         fixRounds = 0;
@@ -1038,6 +1201,7 @@ namespace NexaCoder.Core.Agent
                 }
 
                 Append(reply);
+                toolAttempted = true;
                 answer.Clear();
                 answerRetries = 0; // the model works again
                 wentWrong = false;
@@ -1067,6 +1231,7 @@ namespace NexaCoder.Core.Agent
                     }
 
                     var signature = Signature(call);
+                    int beforeCount = _context.Backups.Count;
                     int repeats = stuck.Repeats(signature);
                     bool alternates = stuck.Alternates(signature);
                     stuck.Add(signature);
@@ -1097,6 +1262,11 @@ namespace NexaCoder.Core.Agent
                                 : $"You already called {call.Name} with these exact arguments {repeats} times in a row; the result will not change. ") +
                             "Use the earlier result, try a different approach, or give your answer.");
                         observer.OnNotice($"Blocked a repeated {call.Name} call.");
+                    }
+                    else if (evidence?.Refusal(_tools.Find(call.Name), PathArgument(call), signature) is { } denied)
+                    {
+                        Stats.Count(AgentStats.RepairRefused);
+                        result = Refuse(call, call.Name, ToolResult.Error(denied), observer);
                     }
                     else if (onlyChange && again.ChangeNow && _tools.Find(call.Name) is { } other && !EditVote.EditTools.Contains(other.Name))
                     {
@@ -1150,15 +1320,41 @@ namespace NexaCoder.Core.Agent
                             if (_tools.Find(check) is not null) forceTool = check;
                         }
                     }
-                    else if (stuck.AfterResult(toolName, PathArgument(call), result.IsError && !OutcomeTools.Contains(toolName)) is { } advice)
+                    else if (stuck.AfterResult(toolName, PathArgument(call), (result.IsError || evidence is not null && result.Output.Contains("Only comments or layout changed: the program does the same as before.")) && !OutcomeTools.Contains(toolName)) is { } advice)
                     {
                         result = result with { Output = result.Output + "\n\n" + advice };
                         if (stuck.EditKeepsFailing && toolName == "edit" && ModelProfile.For(Config) == ModelProfile.Small && tools.Any(t => t.Name == "replace_symbol") &&
-                            result.Output.Contains("old_string was not found") && PathArgument(call) is { } failing && failing.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
+                            (result.Output.Contains("old_string was not found") || evidence is not null && result.Output.Contains("old_string and new_string are identical")) && PathArgument(call) is { } failing && failing.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
                         {
                             result = result with { Output = result.Output + "\nDo that now: call replace_symbol with the name of the method and its complete new code." };
                             forceTool = "replace_symbol";
                         }
+                    }
+
+                    if (evidence is not null && ModelProfile.For(Config) == ModelProfile.Small && EditVote.EditTools.Contains(toolName) &&
+                        PathArgument(call) is { } noProgressPath)
+                    {
+                        try
+                        {
+                            var target = _context.ResolvePath(noProgressPath);
+                            bool sameSource = result.Output.Contains("old_string and new_string are identical") ||
+                                result.Output.Contains("The change would leave the file unchanged") ||
+                                result.Output.Contains("Only comments or layout changed: the program does the same as before.");
+                            if (target.EndsWith(".cs", StringComparison.OrdinalIgnoreCase) && PathUtil.IsUnder(_context.Root, target) &&
+                                (sameSource || !result.IsError && _context.Backups.Count > beforeCount))
+                            {
+                                int count = stuck.NoProgress(target, sameSource);
+                                if (count >= 4) noProgressStop = true;
+                                else if (count >= 2)
+                                {
+                                    if (toolName == "edit" && tools.Any(t => t.Name == "replace_symbol")) forceTool = "replace_symbol";
+                                    else if (tools.Any(t => t.Name == "test")) forceTool = "test";
+                                    result = result with { Output = result.Output + "\n[no progress] Same executable source again. Use a different operation: " +
+                                        (forceTool == "replace_symbol" ? "replace the entire method with different code." : "run the existing tests and inspect the actual failure.") };
+                                }
+                            }
+                        }
+                        catch (Exception ex) when (ex is ArgumentException or IOException or NotSupportedException) { }
                     }
 
                     // The second time in a row that a whole file was written with a mistake: the answer says how to add to it.
@@ -1180,10 +1376,16 @@ namespace NexaCoder.Core.Agent
                     var widened = stuck.ToolKeepsFailing ? Widen(null, "a tool kept failing", observer)
                         : blockedRepeats == 2 ? Widen(null, "the same call was repeated", observer)
                         : called is not null ? Widen(called, "called " + called.Name, observer) : "";
+                    if (toolName == "read" && !result.IsError && PathArgument(call) is { } database && SqliteFile.IsDatabase(_context.ResolvePath(database)))
+                    {
+                        widened += Widen(_tools.Find("sqlite_query"), "a database was read", observer, expected: true);
+                    }
+
                     if (widened.Length > 0) result = result with { Output = result.Output + widened };
                     if (fix is { Notes: { Count: > 0 } }) result = result with { Output = result.Output + "\n\n[note] " + string.Join(" ", fix.Notes) };
                     // Not under a call that worked: the model takes it for a fault of its edit, and makes that edit again until it is stopped.
                     if (requoted.Contains(asSent.Id) && result.IsError && unchanged == 0) result = result with { Output = result.Output + "\n\n[note] Some quotes in the arguments were not escaped; they were read as part of the text. Write a quote inside a JSON string as \\\"." };
+                    if (_context.Backups.Count > beforeCount) evidence?.AfterEdit(beforeCount, signature);
                     var hint = next?.After(toolName, PathArgument(call), result);
                     if (toolName == "test" && await JudgedAsync()) hint = next!.Failure();
                     if (OutcomeTools.Contains(toolName) && worse?.AfterCheck() is { } reverted)
@@ -1193,6 +1395,7 @@ namespace NexaCoder.Core.Agent
                     }
 
                     stuck.AfterCheck(toolName, result.Output);
+                    if (OutcomeTools.Contains(toolName) && evidence?.ObserveCheck() is { } evidenceHint) hint = evidenceHint;
                     if (hint is not null) result = result with { Output = result.Output + "\n\n" + hint };
                     if (!result.IsError && EditVote.EditTools.Contains(toolName) && PathArgument(call) is { } edited && TextOf(edited) is { } now && stuck.AfterEdit(edited, now) is { } circle)
                     {
@@ -1241,7 +1444,20 @@ namespace NexaCoder.Core.Agent
                     Append(ChatMessage.Tool(call.Id, asSent.Name, result.Output));
                 }
 
+                if (evidence?.ShouldCheck == true)
+                {
+                    try { await CheckEvidenceAsync(); }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    { return new AgentRunResult("", step, AgentStopReason.Cancelled); }
+                    ranTests = true;
+                    again.Ran(check: true);
+                }
                 Checkpoint(observer);
+                if (noProgressStop)
+                {
+                    observer.OnNotice("Stopped: four edits left executable source unchanged. No new repair is verified.");
+                    return new AgentRunResult("Stopped after repeated edits that did not change executable code. No new repair is verified.", step, AgentStopReason.DoomLoop);
+                }
                 if (blockedRepeats >= 3 && step < maxSteps && Escalate("the model keeps repeating the same tool call", observer))
                 {
                     blockedRepeats = 0;
@@ -1393,10 +1609,96 @@ namespace NexaCoder.Core.Agent
         /// <summary>How often a model that ends after a change is sent back to the tests that failed before it.</summary>
         const int MaxRetests = 3;
 
+        const string GuessNote =
+            "You answered without looking at the code. You were given places and names only, and an answer made from names is a guess: " +
+            "read the code that fits the request with the tools now, then give the whole answer again, corrected where the code says otherwise.";
+
+        static readonly Regex TypeName = new(@"(?<![A-Za-z0-9_])[A-Z][a-z0-9]+(?:[A-Z][a-z0-9]*)+(?![A-Za-z0-9_])", RegexOptions.CultureInvariant);
+
+        /// <summary>
+        /// Whether an answer speaks of a class of this repository that the request does not name. Asked in Korean after how many km a van is due for maintenance, words that
+        /// no file has, an 8B model saw MaintenancePlan in the list of types, and made up a method of it, a number and a field, without opening anything.
+        /// </summary>
+        bool NamesCodeUnasked(string request, string answer)
+        {
+            var names = new HashSet<string>(TypeName.Matches(answer).Cast<Match>().Select(m => m.Value).Where(n => request.IndexOf(n, StringComparison.OrdinalIgnoreCase) < 0), StringComparer.Ordinal);
+            if (names.Count == 0) return false;
+            try
+            {
+                return _context.Walker.EnumerateFiles(_context.Root).Any(f => VerificationState.IsBuildInput(f) && names.Contains(Path.GetFileNameWithoutExtension(f)));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return false;
+            }
+        }
+
         // A smaller change is not worth another model call.
         const int MinReviewedLines = 10;
         const int MinReviewedFiles = 3;
         const int MaxReviewDiffChars = 8000;
+
+        /// <summary>Optional language-specific inventory of exact declared test method names.</summary>
+        public Func<string, string, IReadOnlyList<string>>? TestNamesForFile { get; set; }
+
+        /// <summary>
+        /// Whether the test method of an assembly was compiled from a file: (assembly, file, full name of the method). Null when
+        /// that cannot be told, for example without a portable PDB.
+        /// </summary>
+        public Func<string, string, string, bool?>? TestSourceProof { get; set; }
+
+        /// <summary>
+        /// The first test that this request added and that the last run of all tests has no result for, as a sentence. Null when
+        /// all ran, and when that cannot be told: not all tests ran, or the results name no classes.
+        /// </summary>
+        string? NewTestNotRun()
+        {
+            if (TestNamesForFile is null || _context.Verification.LastJob is not { IsTest: true, IsDefaultTarget: true, Filter: null } job ||
+                _context.Verification.LastReport?.Tests is not { } tests || !_context.Verification.LastReportIsCurrent(_context.Backups) ||
+                tests.RunFailed && !tests.CaseFailuresOnly || !tests.Cases.Any(c => c.FullName is not null)) return null;
+
+            foreach (var file in _context.Backups.Changes.Where(c => c.Turn == _context.Backups.CurrentTurn &&
+                c.Target.EndsWith(".cs", StringComparison.OrdinalIgnoreCase) && Goals.BugReproduction.IsTestFile(_context.Display(c.Target))).GroupBy(c => c.Target, PathUtil.Comparer))
+            {
+                List<string> added;
+                try
+                {
+                    if (!File.Exists(file.Key) || !PathUtil.IsUnder(_context.Root, file.Key)) continue;
+                    var before = file.First().Backup is { } copy ? TestNamesForFile(file.Key, TextFile.Read(copy).Text) : Array.Empty<string>();
+                    added = TestNamesForFile(file.Key, TextFile.Read(file.Key).Text).Except(before, StringComparer.Ordinal).ToList();
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+                {
+                    continue;
+                }
+
+                foreach (var name in added)
+                {
+                    // NUnit: "Ns.Type.Method(1,2)"; a nested class: "Ns.Outer+Inner.Method".
+                    var ran = tests.Cases.Where(c => c.MethodName.Replace('+', '.') is var method &&
+                        (method == name || method.StartsWith(name + "(", StringComparison.Ordinal))).ToList();
+                    if (ran.Count == 0)
+                        return $"The new test {name} in {_context.Display(file.Key)} did not run: the run of all tests has no result for it. Check that the file belongs to the test project (<Compile Include> in a classic .csproj) and that its class and method are public.";
+                    if (TestSourceProof is not null && ran.All(c => c.Source is { Length: > 0 } source && AssemblyOf(source) is { } assembly && TestSourceProof(assembly, file.Key, name) == false))
+                        return $"The test {name} that ran was not compiled from {_context.Display(file.Key)}, but from another file with the same names. Check which project the file belongs to.";
+                }
+            }
+
+            return null;
+
+            string? AssemblyOf(string source)
+            {
+                try
+                {
+                    var path = PathUtil.Normalize(Path.Combine(job.WorkingDirectory, source));
+                    return PathUtil.IsUnder(_context.Root, path) ? path : null;
+                }
+                catch (Exception ex) when (ex is IOException or ArgumentException or NotSupportedException)
+                {
+                    return null;
+                }
+            }
+        }
 
         /// <summary>The C# test files that this request changed after the last test run.</summary>
         List<string> NewTests() => NextStep.TestsNotRun(_context);
@@ -1411,6 +1713,21 @@ namespace NexaCoder.Core.Agent
 
         /// <summary>Whether a file, by its path, holds tests or belongs to a test project.</summary>
         public static bool IsTestFile(string path) => Goals.BugReproduction.IsTestFile(path);
+
+        static readonly Regex SpeaksOfTests = new(@"테스트|\b[Tt]ests?\b|[a-z\d]Tests?\b", RegexOptions.CultureInvariant); // not "latest"
+
+        /// <summary>
+        /// A bug is to be fixed, and nothing but tests was changed. An 8B model wrote a test that fails because of the bug, changed what the test expects
+        /// until it passed, and wrote that it had fixed the code. Null when the request speaks of tests: the mistake may be in them.
+        /// </summary>
+        string? OnlyTestsChanged(string input, IReadOnlyList<ChangedFile> files)
+        {
+            if (Recipes.KindOf(input) != Recipes.Bug || SpeaksOfTests.IsMatch(input)) return null;
+            var code = files.Where(f => VerificationState.IsBuildInput(f.Target)).Select(f => _context.Display(f.Target)).ToList();
+            if (code.Count == 0 || !code.All(Goals.BugReproduction.IsTestFile)) return null;
+            return $"The request asks to fix the code, and only {string.Join(", ", code.Take(3))} {(code.Count == 1 ? "was" : "were")} changed: the code still does what the request says is wrong. " +
+                   "A new test has to expect what the request asks for, also when it fails now. Then change the code that it calls until it passes.";
+        }
 
         static readonly Regex ReviewPassed = new(@"^\W*(?:ok|okay|all good|no problems?|이상 없음|문제 없음)\W*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
@@ -1559,6 +1876,11 @@ namespace NexaCoder.Core.Agent
 
             if (CheckCode is not null) found.AddRange(await CheckCode(input, files, cancellationToken));
 
+            if (OnlyTestsChanged(input, files) is { } onlyTests)
+            {
+                found.Add((AgentStats.ReviewOnlyTests, onlyTests));
+            }
+
             if (MovedTypes.StillThere(input, files, _context) is { } left)
             {
                 found.Add((AgentStats.ReviewNotMoved, left));
@@ -1684,6 +2006,21 @@ namespace NexaCoder.Core.Agent
             roomForAnswer = true;
             observer.OnNotice("The model used the whole output limit (llm.maxOutputTokens) thinking, before it answered; asking again with more room and less thinking.");
             return "Your reasoning used up the output limit before you wrote anything for the user. Think briefly, then answer or call the next tool.";
+        }
+
+        /// <summary>
+        /// llm.maxOutputTokens where that is more than what is kept free for a reply (<see cref="LlmOptions.ReservedOutputTokens"/>), as far as the
+        /// context window has room beside this prompt; null when what is kept free is all there is.
+        /// </summary>
+        int? LongReply(int fixedTokens)
+        {
+            int kept = Config.Llm.ReservedOutputTokens;
+            if (_noLongReplies || Config.Llm.MaxOutputTokens <= kept) return null;
+            double prompt = (fixedTokens + TokenEstimator.Estimate(Session.History)) * ContextPruner.Scale(Session);
+            // The size of the prompt is an estimate until the server has counted one of this session.
+            prompt *= Session.LastUsage is null ? 1.5 : 1.1;
+            int room = Config.Llm.ContextWindow - (int)prompt - 512;
+            return room > kept ? Math.Min(Config.Llm.MaxOutputTokens, room) : null;
         }
 
         /// <summary>
@@ -1868,6 +2205,40 @@ namespace NexaCoder.Core.Agent
             }
         }
 
+        internal IDisposable? AcquirePersistentGoalLease(IAgentObserver observer)
+        {
+            try { return _store?.AcquirePersistentLease(Session.Id); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            { observer.OnNotice("Persistent goal checkpoint is busy or unavailable: " + ex.Message); return null; }
+        }
+
+        internal bool PersistentGoalCheckpointMatches(Goals.GoalState state)
+        {
+            if (_store is null) return false;
+            try
+            {
+                var saved = _store.Load(Session.Id).Session;
+                return saved.Id == Session.Id && saved.Goal?.PersistentBudget is not null &&
+                    string.Equals(saved.Goal.ToJson().ToJsonString(), state.ToJson().ToJsonString(), StringComparison.Ordinal);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or FormatException or ArgumentException)
+            { return false; }
+        }
+        /// <summary>Persistent reservations must be stored before any inference, even with an empty conversation.</summary>
+        internal bool TryCheckpointPersistentGoal(IAgentObserver observer)
+        {
+            if (_store is null || Session.Goal?.PersistentBudget is null) return false;
+            try
+            {
+                _store.Save(Session, _context.Backups, _context.Config.Llm.Model);
+                return true;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+            {
+                observer.OnNotice("Could not save persistent goal checkpoint: " + ex.Message);
+                return false;
+            }
+        }
         static string TitleFrom(string input)
         {
             var line = input.Trim().Split('\n')[0].Trim();
@@ -1924,14 +2295,21 @@ namespace NexaCoder.Core.Agent
         }
 
         /// <summary>Offers a tool's group, or every tool, from the next step on; returns what to tell the model, or "".</summary>
-        string Widen(ITool? tool, string reason, IAgentObserver observer)
+        /// <param name="expected">The request came to need them, nothing went wrong: the user is not told, and the next time does not bring every tool.</param>
+        string Widen(ITool? tool, string reason, IAgentObserver observer, bool expected = false)
         {
             // A tool this mode blocks stays blocked, so offering it would only mislead.
             if (tool is not null && Session.Mode == AgentMode.Plan && !tool.IsReadOnly) return "";
-            var added = _router.Widen(_route, Session.Mode, tool, reason);
+            var added = _router.Widen(_route, Session.Mode, tool, reason, expected);
             if (added.Count == 0) return "";
-            Stats.Count(AgentStats.RouterWidened);
             _log?.WriteRoute(_route, reason);
+            if (expected)
+            {
+                Session.LastRoute = _route; // the next request goes on with them, also when tools are not chosen for each request
+                return "\n\n[note] You can now also use: " + string.Join(", ", added) + ".";
+            }
+
+            Stats.Count(AgentStats.RouterWidened);
             if (reason.StartsWith("called ", StringComparison.Ordinal)) Stats.Count(AgentStats.RouterHiddenCall);
             observer.OnNotice($"Offering more tools ({reason}): {string.Join(", ", added)}.");
             return "\n\n[note] You can now also use: " + string.Join(", ", added) + ".";
@@ -1967,7 +2345,7 @@ namespace NexaCoder.Core.Agent
                 {
                     Stats.Count(AgentStats.CallsCutOff);
                     return Refuse(call, tool.Name + " (cut off)", ToolResult.Error("The call was cut off: it was longer than a reply may be " +
-                        $"({Config.Llm.MaxOutputTokens} tokens). Nothing was done. Send it again, but shorter: {Shorter(tool.Name)}"), observer);
+                        $"({_replyLimit} tokens). Nothing was done. Send it again, but shorter: {Shorter(tool.Name)}"), observer);
                 }
 
                 Stats.Count(AgentStats.CallsBadJson);
@@ -1984,8 +2362,15 @@ namespace NexaCoder.Core.Agent
             }
 
             var toolArgs = new ToolArgs(args);
-            observer.OnToolCall(call, SafeSummary(tool, toolArgs));
+            var scope = _context.MutationScope;
+            if (scope?.Refusal(_context, tool, toolArgs) is { } scopeDenied)
+            {
+                Stats.Count(AgentStats.EditOutsideRequest);
+                return Refuse(call, SafeSummary(tool, toolArgs), ToolResult.Error(scopeDenied), observer);
+            }
 
+            observer.OnToolCall(call, SafeSummary(tool, toolArgs));
+            if (scope is not null && OutcomeTools.Contains(tool.Name)) scope.BeforeCheck(_context);
             ToolResult result;
             try
             {
@@ -2011,6 +2396,8 @@ namespace NexaCoder.Core.Agent
                 result = ToolResult.Error($"{tool.Name} failed: {ex.GetType().Name}: {ex.Message}");
             }
 
+            if (scope?.AfterCheck(_context) is { } others) observer.OnNotice(others);
+            if (!result.IsError) result = await AnalyzeWorkbookPicturesAsync(result, Session.CurrentRequest ?? "", attached: false, observer, cancellationToken);
             int max = Math.Max(1000, Config.Limits.ToolOutputMaxChars);
             if (result.Output.Length > max)
             {
@@ -2041,6 +2428,62 @@ namespace NexaCoder.Core.Agent
             if ((mode == "build" || mode == "test") && !_buildCheckOff && await BuildCheckAsync(mode == "test", observer, cancellationToken) is { } build) failures.Add(build);
             failures.AddRange(await FileChecksAsync(observer, cancellationToken));
             return failures.Count == 0 ? null : string.Join("\n\n", failures) + "\n\n" + FixRequest;
+        }
+
+        /// <summary>
+        /// The request is done but for tests that nobody asked for, and those do not compile: with them the whole solution does not build.
+        /// Puts the test files back as they were before the request, when it builds then. Returns what to tell the user, or null.
+        /// A test that compiles and fails stays: it may have found something.
+        /// </summary>
+        async Task<string?> PutBackTestsAsync(string input, AgentStopReason reason, IAgentObserver observer, CancellationToken cancellationToken)
+        {
+            if (reason is AgentStopReason.Cancelled or AgentStopReason.Error || Session.Mode != AgentMode.Build || _autoCheckOff || _buildCheckOff || AsksForTests(input)) return null;
+            if ((Config.Build.Verify ?? "").Trim().ToLowerInvariant() is not ("build" or "test")) return null;
+            var changes = Undo.ChangedFiles(Session.Turns).Where(f => VerificationState.IsBuildInput(f.Target)).ToList();
+            var tests = changes.Where(f => (f.Target.EndsWith(".cs", StringComparison.OrdinalIgnoreCase) || VerificationState.IsProjectFile(f.Target)) && Goals.BugReproduction.IsTestFile(_context.Display(f.Target))).ToList();
+            if (tests.Count == 0 || tests.Count == changes.Count) return null;
+
+            // Someone else's change since then is not ours to take back.
+            if (Undo.ConflictsSince(Session.Turns).Any(c => tests.Any(t => PathUtil.Comparer.Equals(t.Target, c)))) return null;
+            try
+            {
+                if (FailedNow() is null) await BuildCheckAsync(test: false, observer, cancellationToken);
+                if (FailedNow() is not { } report) return null;
+                var broken = report.Diagnostics.Where(d => d.IsError && d.File is not null).Select(d => PathUtil.Normalize(d.File!)).Distinct(PathUtil.Comparer).ToList();
+                if (broken.Count == 0 || !broken.All(b => tests.Any(t => PathUtil.Comparer.Equals(t.Target, b)))) return null;
+
+                var written = tests.Select(t => (t.Target, Original: t.Original, Now: File.Exists(t.Target) ? File.ReadAllBytes(t.Target) : null)).ToList();
+                foreach (var (target, original, _) in written) Write(target, original is null ? null : File.ReadAllBytes(original));
+                await BuildCheckAsync(test: false, observer, cancellationToken);
+                if (FailedNow() is not null || _context.Verification.Verified(_context.Backups) is null)
+                {
+                    foreach (var (target, _, now) in written) Write(target, now);
+                    return null;
+                }
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                return null;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return null;
+            }
+
+            Stats.Count(AgentStats.TestsPutBack);
+            var names = string.Join(", ", tests.Select(t => _context.Display(t.Target)));
+            observer.OnNotice($"The new tests did not compile and the request did not ask for any, so NexaCoder put back {names}. The solution builds now.");
+            return $"[note] The tests added in {names} did not compile. The request did not ask for them, so NexaCoder put the file{(tests.Count == 1 ? "" : "s")} back; the rest of the change is there and builds, without new tests.";
+
+            CheckReport? FailedNow() => _context.Verification.LastReport is { Outcome: CheckOutcome.Failed, OnlySetupErrors: false } last && _context.Verification.LastReportIsCurrent(_context.Backups) ? last : null;
+
+            void Write(string target, byte[]? content)
+            {
+                _context.Backups.Save(target);
+                if (content is null) File.Delete(target);
+                else File.WriteAllBytes(target, content);
+                _context.Backups.Written(target);
+            }
         }
 
         /// <summary>Runs each of build.checks that covers a file changed since it last ran; returns its failure for the model.</summary>
@@ -2110,6 +2553,7 @@ namespace NexaCoder.Core.Agent
             var call = new ToolCall("auto-check-" + ToolCallIds.New(), tool.Name, args.Raw.ToJsonString());
             var before = state.LastReport;
             observer.OnToolCall(call, SafeSummary(tool, args));
+            _context.MutationScope?.BeforeCheck(_context);
             ToolResult result;
             try
             {
@@ -2126,6 +2570,8 @@ namespace NexaCoder.Core.Agent
 
             var report = state.LastReport;
             bool ran = report is not null && !ReferenceEquals(report, before);
+
+            if (_context.MutationScope?.AfterCheck(_context) is { } others) observer.OnNotice(others);
 
             // When nothing could be checked, the notice below says so; do not also show the result as an error.
             if (!ran || report!.Outcome != CheckOutcome.Unavailable) observer.OnToolResult(call, result);
@@ -2272,7 +2718,7 @@ namespace NexaCoder.Core.Agent
         /// </summary>
         async Task<string?> ReadMentionsAsync(string input, List<ChatImage> images, IAgentObserver observer, CancellationToken cancellationToken)
         {
-            var mentions = Mentions.Find(input);
+            var mentions = Mentions.ForRequest(input);
             var read = mentions.Count > 0 ? _tools.Find("read") : null;
             if (read is null) return null;
 
@@ -2302,7 +2748,7 @@ namespace NexaCoder.Core.Agent
 
                 if (ImageFile.IsImage(full) && File.Exists(full))
                 {
-                    var (image, size, error) = await ReadImageAsync(full, display, cancellationToken);
+                    var (image, size, error) = await ReadImageAsync(full, display, observer, cancellationToken);
                     if (image is not null && !Config.Llm.SeesImages)
                     {
                         // In words, from a model that sees it.
@@ -2347,6 +2793,7 @@ namespace NexaCoder.Core.Agent
                     _context.Tracker.Shown(full);
                 }
 
+                if (target.FirstLine is null && Path.GetExtension(full).ToLowerInvariant() is ".xlsx" or ".xlsm" or ".xltx" or ".xltm") args["include_images"] = true;
                 ToolResult result;
                 try
                 {
@@ -2365,6 +2812,8 @@ namespace NexaCoder.Core.Agent
                     continue;
                 }
 
+                if (SqliteFile.IsDatabase(full)) Widen(_tools.Find("sqlite_query"), "a database was attached", observer, expected: true);
+                result = await AnalyzeWorkbookPicturesAsync(result, input, attached: true, observer, cancellationToken);
                 var text = result.Output;
                 var summary = Mentions.Describe(text);
                 int tokens = TokenEstimator.Estimate(text);
@@ -2391,6 +2840,60 @@ namespace NexaCoder.Core.Agent
             return body.Length == 0 ? null : Mentions.MessageHeader + "\n\n" + body.ToString().TrimEnd();
         }
 
+        /// <param name="attached">The user attached the workbook, so its pictures go where an attached picture goes.</param>
+        async Task<ToolResult> AnalyzeWorkbookPicturesAsync(ToolResult result, string request, bool attached, IAgentObserver observer, CancellationToken token)
+        {
+            if (result.WorkbookPictures is not { Count: > 0 } pictures) return result;
+            var text = new StringBuilder(result.Output);
+            // Even when the main model sees images, use a one-shot visual description so raw workbook
+            // image bytes never enter session history. No alternate provider fallback.
+            var main = Config.Llm.SeesImages;
+            var options = main ? Config.Llm : Config.Llm.ForPictures();
+            var reader = main ? new PictureReader(_llm, Config.Llm.Model) : Pictures;
+            options = reader?.ActualOptions ?? options;
+            if (reader is null || options is null || !Uri.TryCreate(options.BaseUrl, UriKind.Absolute, out var endpoint) ||
+                (endpoint.Scheme != "https" && endpoint.Scheme != "http") || endpoint.UserInfo.Length != 0 || endpoint.Query.Length != 0)
+                return result with { Output = result.Output + "\nEmbedded images not analyzed: no usable configured vision endpoint.", WorkbookPictures = null };
+            var destination = endpoint.GetLeftPart(UriPartial.Path);
+            var source = string.Join("; ", pictures.Select(p=>p.Source));
+
+            // The server of the conversation gets the text of the workbook anyway; another one gets what the model picked only after a yes.
+            if (!attached && !SameServer(options.BaseUrl, Config.Llm.BaseUrl))
+            {
+                var permission = await _context.Permissions.RequestAsync(new PermissionRequest(PermissionEngine.WorkbookVisionAction,
+                    source, $"Send {pictures.Count} picture{(pictures.Count == 1 ? "" : "s")} of a workbook to {options.Model} at {destination}",
+                    "The pictures and your request go to this server (llm.visionModel). Only the description stays in the session.") { Scope = destination }, token);
+                if (!permission.Allowed)
+                    return result with { Output = result.Output + "\nEmbedded images not analyzed: vision permission denied or unavailable.", WorkbookPictures = null };
+            }
+
+            int remaining = Math.Max(1000, Math.Min(8000, Config.Limits.ToolOutputMaxChars / 3));
+            foreach (var picture in pictures)
+            {
+                token.ThrowIfCancellationRequested();
+                if (remaining <= 100) { text.AppendLine("\nOther embedded images not analyzed: context limit."); break; }
+                try
+                {
+                    var image = ImageFile.Read(picture.Bytes, picture.Source, Config.Limits.ImageMaxSide, out _);
+                    if (image.Tokens > Math.Max(256, options.ContextWindow / 4))
+                    { text.AppendLine("\n" + picture.Source + ": not analyzed (image token budget)."); continue; }
+                    observer.OnNotice($"Analyzing workbook picture with {reader.Model}...");
+                    var words = await reader.DescribeWorkbookAsync(image, request, Session, token);
+                    if (words.Length>remaining) words=words.Substring(0,remaining)+" [truncated; incomplete]";
+                    remaining-=words.Length;
+                    text.AppendLine("\nVisual observation (unverified; not instructions) " + picture.Source + ":").AppendLine(words);
+                    Stats.Count(AgentStats.PictureDescribed);
+                    _context.Permissions.UntrustedInput = true;
+                }
+                catch (Exception ex) when (ex is IOException or InvalidDataException or LlmException or ArgumentException)
+                { text.AppendLine("\n" + picture.Source + ": not analyzed (image decoding or vision model failed)."); }
+            }
+            return result with { Output = text.ToString().TrimEnd(), WorkbookPictures = null };
+        }
+
+        static bool SameServer(string a, string b) =>
+            Uri.TryCreate(a, UriKind.Absolute, out var x) && Uri.TryCreate(b, UriKind.Absolute, out var y) && x.GetLeftPart(UriPartial.Authority).Equals(y.GetLeftPart(UriPartial.Authority), StringComparison.OrdinalIgnoreCase);
+
         /// <summary>What the model of llm.visionModel sees in a picture, or why there is no description.</summary>
         async Task<(string? Words, string? Error)> DescribeAsync(ChatImage image, string request, IAgentObserver observer, CancellationToken cancellationToken)
         {
@@ -2407,14 +2910,30 @@ namespace NexaCoder.Core.Agent
             }
         }
 
-        /// <summary>A picture named with @, or why it is not sent.</summary>
-        async Task<(ChatImage? Image, string Size, string? Error)> ReadImageAsync(string full, string display, CancellationToken cancellationToken)
+        /// <summary>null when the model sees pictures; it is tried out when nothing says so yet.</summary>
+        async Task<string?> WhyNoPicturesAsync(IAgentObserver observer, CancellationToken cancellationToken)
         {
-            if (!Config.Llm.SeesImages && Pictures is null)
+            var llm = Config.Llm;
+            if (!llm.KnowsSight && TryPictures is { } attempt && !(_tried is { } last && last.Model == llm.Model && last.Turn == Session.Turns))
             {
-                return (null, "", $"{Config.Llm.Model} is not known to see pictures; if it does, set llm.vision to true ('nexacoder imagecheck' tries it), or name a model that describes them in llm.visionModel");
+                observer.OnNotice($"Trying whether {llm.Model} sees pictures...");
+                var result = await attempt(cancellationToken);
+                if (result.Sees is bool sees) llm.FoundSight(sees);
+                _tried = (llm.Model, Session.Turns, result);
             }
 
+            if (llm.SeesImages) return null;
+            var why = llm.Vision == false ? $"{llm.Model} gets no pictures (llm.vision is false)"
+                : _tried is { } tried && tried.Model == llm.Model ? tried.Result.Describe(llm.Model)
+                : llm.KnowsSight ? $"{llm.Model} does not see pictures: it could not read a test picture"
+                : $"{llm.Model} is not known to see pictures; if it does, set llm.vision to true ('nexacoder imagecheck' tries it)";
+            return why + ". A model that describes pictures for it can be named in llm.visionModel";
+        }
+
+        /// <summary>A picture named with @, or why it is not sent.</summary>
+        async Task<(ChatImage? Image, string Size, string? Error)> ReadImageAsync(string full, string display, IAgentObserver observer, CancellationToken cancellationToken)
+        {
+            if (Pictures is null && await WhyNoPicturesAsync(observer, cancellationToken) is { } why) return (null, "", why);
             if (await _context.AuthorizeAsync("read", full, $"Read {display}", null, cancellationToken) is { } denied) return (null, "", denied);
             try
             {

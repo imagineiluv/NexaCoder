@@ -9,10 +9,13 @@ using System.Threading.Tasks;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using NexaCoder.Core.Agent;
 using NexaCoder.Core.Files;
+using NexaCoder.Core.Files.Sqlite;
 using NexaCoder.Core.Tools;
 using NexaCoder.Tools.CSharp;
 using NexaCoder.Tools.Editing;
 using NexaCoder.Tools.Excel;
+using NexaCoder.Tools.Sqlite;
+using NexaCoder.Tools.Word;
 
 namespace NexaCoder.Tools
 {
@@ -51,6 +54,8 @@ namespace NexaCoder.Tools
             var display = context.Display(full);
             if (!PathUtil.IsSafePath(full)) return ToolResult.Error("Unsafe path: links/reparse points and unverifiable paths are blocked.");
             if (Workbook.IsWorkbook(full)) return ToolResult.Error(WorkbookText.CannotWrite(display));
+            if (WordText.IsDocument(full)) return ToolResult.Error(WordText.CannotWrite(display));
+            if (SqliteFile.IsDatabase(full)) return ToolResult.Error(DatabaseText.CannotWrite(display));
             var oldText = FileWriter.Normalize(args.GetString("old_string") ?? "");
             var newText = FileWriter.Normalize(args.GetString("new_string") ?? throw new ToolArgException("Missing required parameter 'new_string'."));
 
@@ -91,7 +96,9 @@ namespace NexaCoder.Tools
                 if (match.Spans.Count == 0 && AlreadyMade(file.Text, newText, display) is { } made)
                 {
                     context.Stats.Count(AgentStats.EditAlreadyMade);
-                    return ToolResult.Error(made);
+                    return ToolResult.Error(await FileWriter.ErrorsNowAsync(context, full, _semantic, cancellationToken) is { } errors
+                        ? $"{made} Do not send it again. {display} does not compile yet:\n{errors}\nChange the code of these lines now."
+                        : made + " If it did not work, make another change: copy old_string from the file as it is now.");
                 }
 
                 if (match.Spans.Count == 0 && ChecksSyntax(context, full, file.Text) && SyntaxChecker.IsCSharp(full) && EditMatcher.DespiteBrackets(file.Text, oldText, newText, t => SyntaxChecker.NewErrors(file.Text, t).Count == 0) is { } near)
@@ -151,8 +158,7 @@ namespace NexaCoder.Tools
             if (EditMatcher.LongestLine(newText).Length < OtherFiles.MinLine) return null;
             var match = EditMatcher.Find(text, newText, newText, replaceAll: true);
             if (match.Error is not null || match.Spans.Count == 0) return null;
-            return $"This edit is made already: new_string is in {display} at line {EditMatcher.LineNumberAt(text, match.Spans[0].Start)}, and old_string is gone. " +
-                   "If it did not work, make another change: copy old_string from the file as it is now.";
+            return $"This edit is made already: new_string is in {display} at line {EditMatcher.LineNumberAt(text, match.Spans[0].Start)}, and old_string is gone.";
         }
     }
 
@@ -185,6 +191,8 @@ namespace NexaCoder.Tools
             var display = context.Display(full);
             if (!PathUtil.IsSafePath(full)) return ToolResult.Error("Unsafe path: links/reparse points and unverifiable paths are blocked.");
             if (Workbook.IsWorkbook(full)) return ToolResult.Error(WorkbookText.CannotWrite(display));
+            if (WordText.IsDocument(full)) return ToolResult.Error(WordText.CannotWrite(display));
+            if (SqliteFile.CanOpen(full) || (!File.Exists(full) && SqliteFile.HasName(full))) return ToolResult.Error(DatabaseText.CannotWrite(display));
             var content = FileWriter.Normalize(args.GetString("content") ?? throw new ToolArgException("Missing required parameter 'content'."));
             if (Directory.Exists(full)) return ToolResult.Error($"{display} is a directory.");
             if (!File.Exists(full)) return await FileWriter.CreateAsync(context, full, content, cancellationToken, _semantic);
@@ -422,9 +430,10 @@ namespace NexaCoder.Tools
     public static class StandardTools
     {
         /// <summary>The default tool set. Order is fixed so the tool list (and the prompt cache) never changes.</summary>
-        public static ToolRegistry Create(SymbolIndex? index = null)
+        /// <param name="workspace">The compiler's view of the projects, to share it with what looks at a request before the model does.</param>
+        public static ToolRegistry Create(SymbolIndex? index = null, SemanticWorkspace? workspace = null)
         {
-            var workspace = new SemanticWorkspace();
+            workspace ??= new SemanticWorkspace();
             var check = new SemanticEditCheck(workspace);
             index ??= new SymbolIndex();
             return new ToolRegistry()
@@ -443,7 +452,9 @@ namespace NexaCoder.Tools
                 .Add(new BuildTool(check))
                 .Add(new TestTool(workspace, check))
                 .Add(new ChangesTool())
-                .Add(new RunCommandTool());
+                .Add(new RunCommandTool())
+                .Add(new SqliteQueryTool())
+                .Add(new SqliteExecuteTool());
         }
     }
 }

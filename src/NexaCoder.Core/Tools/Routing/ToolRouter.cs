@@ -27,8 +27,11 @@ namespace NexaCoder.Core.Tools.Routing
 
         public HashSet<string> Groups { get; }
 
-        /// <summary>Every tool is offered, but for MCP servers with offer "onRequest", which are in <see cref="Groups"/> when they are.</summary>
+        /// <summary>Every tool is offered, but for MCP servers with offer "onRequest" and SQL, which are in <see cref="Groups"/> when they are.</summary>
         public bool All { get; internal set; }
+
+        /// <summary>The user chose these tools, for this request only.</summary>
+        internal bool IsChosen { get; init; }
 
         /// <summary>Why more tools were offered, once for each time.</summary>
         public List<string> Widened { get; } = new();
@@ -64,8 +67,9 @@ namespace NexaCoder.Core.Tools.Routing
             RouteState state;
             if (!_enabled)
             {
-                if (!_tools.All.OfType<McpTool>().Any(t => t.OnRequestOnly)) return new RouteState("all", Array.Empty<string>(), all: true);
+                if (!_tools.All.OfType<McpTool>().Any(t => t.OnRequestOnly) && !WantsData(request, last)) return new RouteState("all", Array.Empty<string>(), all: true);
                 var named = NamedServers(request).ToList();
+                if (WantsData(request, last)) named.Add(ToolGroups.Data);
                 bool goesOn = named.Count == 0 && last is not null && request.Trim().Length < ShortRequest;
                 return session.LastRoute = new RouteState("all", goesOn ? last!.Groups : named, all: true);
             }
@@ -76,11 +80,15 @@ namespace NexaCoder.Core.Tools.Routing
             {
                 bool keep = last is not null && string.Equals(_options.Reroute?.Trim(), "session", StringComparison.OrdinalIgnoreCase);
                 state = new RouteState(route.Kind, route.Groups.Concat(NamedServers(request)).Concat(keep ? last!.Groups : Enumerable.Empty<string>()), keep && last!.All);
+                if (WantsData(request, last)) state.Groups.Add(ToolGroups.Data);
             }
 
             session.LastRoute = state;
             return state;
         }
+
+        /// <summary>The request names a database file, or the conversation was about one: later requests seldom name it again.</summary>
+        static bool WantsData(string request, RouteState? last) => RuleClassifier.NamesDatabase(request) || (last is { IsChosen: false } && last.Groups.Contains(ToolGroups.Data));
 
         /// <summary>
         /// The tools the user chose for one request: "all", or kinds of request and groups, e.g. "ask shell". Throws
@@ -100,7 +108,7 @@ namespace NexaCoder.Core.Tools.Routing
                 else throw new ArgumentException($"There are no tools called '{word}'. Give all, ask, change, run or research, or groups: {string.Join(", ", known)}.");
             }
 
-            return all ? new RouteState("all", known, all: true) : new RouteState(string.Join(" ", words).ToLowerInvariant(), groups, all: false);
+            return all ? new RouteState("all", known, all: true) { IsChosen = true } : new RouteState(string.Join(" ", words).ToLowerInvariant(), groups, all: false) { IsChosen = true };
         }
 
         /// <summary>The groups and their tools, for the user: "+" was sent with the last request, "-" was not.</summary>
@@ -132,7 +140,7 @@ namespace NexaCoder.Core.Tools.Routing
         {
             if (Listed(_options.NeverOffer, tool)) return false;
             var group = ToolGroups.Of(tool);
-            if (tool is McpTool { OnRequestOnly: true }) return state.Groups.Contains(group) || Listed(_options.AlwaysOffer, tool);
+            if (tool is McpTool { OnRequestOnly: true } || group == ToolGroups.Data) return state.Groups.Contains(group) || Listed(_options.AlwaysOffer, tool);
             return state.All || tool is McpTool { AlwaysOffered: true } || group == ToolGroups.Delegate || state.Groups.Contains(group) || Listed(_options.AlwaysOffer, tool);
         }
 
@@ -143,14 +151,15 @@ namespace NexaCoder.Core.Tools.Routing
         /// Offers the group of a tool too, or every tool when <paramref name="tool"/> is null or this is the second time.
         /// Returns the names that are new, for the model; empty when nothing changed.
         /// </summary>
-        public IReadOnlyList<string> Widen(RouteState state, AgentMode mode, ITool? tool, string reason)
+        /// <param name="expected">Not a sign that the choice was wrong: it does not count as a time.</param>
+        public IReadOnlyList<string> Widen(RouteState state, AgentMode mode, ITool? tool, string reason, bool expected = false)
         {
             if (tool is null ? state.All : Offers(state, tool)) return Array.Empty<string>();
             var before = new HashSet<string>(Offered(state, mode).Select(t => t.Name));
-            if (tool is null || state.Widened.Count > 0) state.All = true;
+            if (tool is null || (state.Widened.Count > 0 && !expected)) state.All = true;
             if (tool is not null) state.Groups.Add(ToolGroups.Of(tool));
             var added = Offered(state, mode).Select(t => t.Name).Where(n => !before.Contains(n)).ToList();
-            if (added.Count > 0) state.Widened.Add(reason);
+            if (added.Count > 0 && !expected) state.Widened.Add(reason);
             return added;
         }
 
@@ -159,7 +168,8 @@ namespace NexaCoder.Core.Tools.Routing
         {
             if (!_options.ListHiddenTools) return null;
             var names = new List<string>();
-            foreach (var group in _tools.ForMode(mode).Where(t => !Offers(state, t) && !Listed(_options.NeverOffer, t)).GroupBy(ToolGroups.Of))
+            // What reads a database says which tools there are for it: nobody else needs to know.
+            foreach (var group in _tools.ForMode(mode).Where(t => !Offers(state, t) && !Listed(_options.NeverOffer, t) && ToolGroups.Of(t) != ToolGroups.Data).GroupBy(ToolGroups.Of))
             {
                 var tools = group.Select(t => t.Name).ToList();
                 names.AddRange(tools.Take(MaxListedPerServer));
@@ -172,7 +182,7 @@ namespace NexaCoder.Core.Tools.Routing
         /// <summary>The MCP servers a request names, itself or by one of their tools.</summary>
         IEnumerable<string> NamedServers(string request) =>
             _tools.All.OfType<McpTool>()
-                .Where(t => Names(request, t.ServerName) || Names(request, t.ToolName) || Names(request, t.Name))
+                .Where(t => Names(request, t.ServerName) || Names(request, t.ToolName) || Names(request, t.Name) || t.IsWantedFor(request))
                 .Select(ToolGroups.Of);
 
         static bool Names(string request, string name)

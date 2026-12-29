@@ -1,6 +1,8 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Linq;
+using NexaCoder.Desktop.Controls;
+using NexaCoder.Desktop.Text;
 
 namespace NexaCoder.Desktop.Commands
 {
@@ -26,6 +28,8 @@ namespace NexaCoder.Desktop.Commands
         public string Argument { get; }
 
         public override string Usage => Argument.Length == 0 ? Name : Name + " " + Argument;
+
+        public override string Icon => Glyphs.ForCommand(Name);
     }
 
     /// <summary>The commands typed after '/' in the prompt; the command palette (ctrl+p) lists the same ones.</summary>
@@ -36,7 +40,8 @@ namespace NexaCoder.Desktop.Commands
             new SlashCommand("/new", "Start a new session (the current one stays saved)", "ctrl+n"),
             new SlashCommand("/sessions", "Switch to a saved session", "ctrl+l"),
             new SlashCommand("/undo", "Take back the last request: its file changes and messages"),
-            new SlashCommand("/redo", "Put back what /undo took back"),
+            new SlashCommand("/redo", "Put back what /undo or /revert took back"),
+            new SlashCommand("/revert", "Take back the changes to one file, whichever request made them (all: to every file)", argument: "<file>"),
             new SlashCommand("/plan", "Plan agent: read-only, investigates and proposes a plan", "tab"),
             new SlashCommand("/build", "Build agent: edits files and runs commands", "tab"),
             new SlashCommand("/compact", "Summarize the conversation so far, to free context"),
@@ -47,8 +52,10 @@ namespace NexaCoder.Desktop.Commands
             new SlashCommand("/changes", "Show the diffs of the files changed in this session"),
             new SlashCommand("/diff", "Show the diff of one changed file", argument: "<file>"),
             new SlashCommand("/auto", "Auto-approve edits and commands: on or off", argument: "[on|off]"),
+            new SlashCommand("/permissions", "What runs without asking, and what your \"Always\" answers allow here; forget deletes one", argument: "[forget <number|all>]"),
             new SlashCommand("/web", "Let the agent fetch web pages (and search, when web.search is set): on or off", argument: "[on|off]"),
             new SlashCommand("/model", "Choose the model, from those the server serves", argument: "[name]"),
+            new SlashCommand("/output", "The longest reply in tokens (thinking included), for this run; llm.maxOutputTokens in the settings keeps it", argument: "[tokens|default]"),
             new SlashCommand("/open", "Open another project folder", "ctrl+o", "[path]"),
             new SlashCommand("/add-dir", "Open another folder too, such as a second project to compare with; remove closes one", argument: "[path] | remove <path>"),
             new SlashCommand("/attach", "Attach files to the request (or drop them on the window)", "ctrl+u", "[file]"),
@@ -56,7 +63,7 @@ namespace NexaCoder.Desktop.Commands
             new SlashCommand("/settings", "Edit nexacoder.json next to the program"),
             new SlashCommand("/reload", "Read the settings again and reconnect"),
             new SlashCommand("/status", "Session, model, context use and files"),
-            new SlashCommand("/mcp", "MCP servers and their tools"),
+            new SlashCommand("/mcp", "MCP servers: their state and tools; start, stop or restart one", argument: "[restart <name>]"),
             new SlashCommand("/tools", "Which tools the last request got; all, ask, change, run or research chooses for the next one", argument: "[kind]"),
             new SlashCommand("/goal", "Go on until every check passes; alone: how far it came", argument: "<what> --check <check> | resume | undo | clear"),
             new SlashCommand("/help", "Keys and commands"),
@@ -69,13 +76,13 @@ namespace NexaCoder.Desktop.Commands
             ["/resume"] = "/sessions",
             ["/quit"] = "/exit",
             ["/q"] = "/exit",
-            ["/permissions"] = "/auto",
         };
 
         /// <summary>The commands that start with what was typed, while only the name is typed ("/ne"); none once there is a space.</summary>
         public static IReadOnlyList<SlashCommand> Suggest(string input)
         {
             if (input.Length == 0 || input[0] != '/' || input.IndexOfAny(new[] { ' ', '\n' }) >= 0) return Array.Empty<SlashCommand>();
+            if (KoreanKeys.HasHangul(input)) input = KoreanKeys.ToLatin(input);
             return All.Where(c => c.Name.StartsWith(input, StringComparison.OrdinalIgnoreCase)).ToList();
         }
 
@@ -86,6 +93,13 @@ namespace NexaCoder.Desktop.Commands
             int space = text.IndexOfAny(new[] { ' ', '\t', '\n' });
             var name = (space < 0 ? text : text.Substring(0, space)).ToLowerInvariant();
             var argument = space < 0 ? "" : text.Substring(space + 1).Trim();
+            if (name.StartsWith("/", StringComparison.Ordinal) && KoreanKeys.HasHangul(name))
+            {
+                // Typed with the Korean input method on: "/ㅡ체" for "/mcp".
+                var typed = KoreanKeys.ToLatin(name).ToLowerInvariant();
+                if (Aliases.ContainsKey(typed) || All.Any(c => c.Name == typed)) name = typed;
+            }
+
             return (Aliases.TryGetValue(name, out var canonical) ? canonical : name, argument);
         }
     }

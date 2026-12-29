@@ -1,5 +1,9 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Net;
+using System.Net.Http;
+using System.Text;
 using System.Linq;
 using System.Text.Json.Nodes;
 using System.Threading;
@@ -23,6 +27,193 @@ namespace NexaCoder.Tests
             public string Reasoning = "";
             public void OnTextDelta(string text) => Text += text;
             public void OnReasoningDelta(string text) => Reasoning += text;
+        }
+
+
+        [Fact]
+        public void Existing_openai_client_constructor_signature_is_preserved()
+        {
+            Assert.NotNull(typeof(OpenAiChatClient).GetConstructor(new[] { typeof(LlmOptions), typeof(System.Net.Http.HttpMessageHandler) }));
+        }
+        [Fact]
+        public async Task Keepalive_comments_do_not_keep_a_response_without_progress_alive()
+        {
+            using var client = new OpenAiChatClient(new LlmOptions { IdleTimeoutSeconds = 5 }, new CommentHandler()) { KeepAliveSpans = 1 };
+            var ex = await Assert.ThrowsAsync<LlmException>(() => client.CompleteAsync(
+                new ChatRequest { Messages = new[] { ChatMessage.User("hello") } }, new Recorder(), CancellationToken.None));
+            Assert.Contains("progress", ex.Message, StringComparison.OrdinalIgnoreCase);
+        }
+
+        [Fact]
+        public async Task A_long_prompt_is_waited_for_while_the_server_shows_that_it_works()
+        {
+            // The first text comes after 7 s, later than the 5 s without a sign of life.
+            using var client = new OpenAiChatClient(new LlmOptions { IdleTimeoutSeconds = 5 }, new CommentHandler(answers: true));
+            var response = await client.CompleteAsync(new ChatRequest { Messages = new[] { ChatMessage.User("long") } }, new Recorder(), CancellationToken.None);
+            Assert.Equal("complete", response.Content);
+        }
+
+        [Fact]
+        public async Task Partial_text_EOF_without_a_terminal_is_not_success_and_worth_another_try()
+        {
+            var body = "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n";
+            var observer = new Recorder();
+            using var client = new OpenAiChatClient(new LlmOptions(), new FakeHttpHandler(body));
+            var ex = await Assert.ThrowsAsync<LlmException>(() => client.CompleteAsync(
+                new ChatRequest { Messages = new[] { ChatMessage.User("hello") } }, observer, CancellationToken.None));
+            Assert.True(ex.IsTransient);
+            Assert.True(ex.PartialResponse);
+            Assert.Equal("partial", observer.Text);
+        }
+
+        [Fact]
+        public async Task Partial_tool_EOF_without_a_terminal_is_not_released_for_execution()
+        {
+            var body = "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}}]}}]}\n\n";
+            using var client = new OpenAiChatClient(new LlmOptions(), new FakeHttpHandler(body));
+            var ex = await Assert.ThrowsAsync<LlmException>(() => client.CompleteAsync(
+                new ChatRequest { Messages = new[] { ChatMessage.User("hello") }, Tools = new[] { ReadTool } }, new Recorder(), CancellationToken.None));
+            Assert.True(ex.PartialResponse);
+        }
+
+        [Fact]
+        public async Task An_explicit_finish_reason_followed_by_EOF_without_usage_is_valid()
+        {
+            var body = "data: {\"choices\":[{\"delta\":{\"content\":\"complete\"},\"finish_reason\":\"stop\"}]}\n\n";
+            using var client = new OpenAiChatClient(new LlmOptions(), new FakeHttpHandler(body));
+            var response = await client.CompleteAsync(new ChatRequest { Messages = new[] { ChatMessage.User("hello") } }, new Recorder(), CancellationToken.None);
+            Assert.Equal("complete", response.Content);
+            Assert.Equal("stop", response.FinishReason);
+            Assert.Null(response.Usage);
+        }
+
+
+        [Fact]
+        public async Task Substantive_reasoning_keeps_a_slow_response_alive()
+        {
+            using var client = new OpenAiChatClient(new LlmOptions { IdleTimeoutSeconds = 5 }, new CommentHandler(withProgress: true));
+            var observer = new Recorder();
+            var result = await client.CompleteAsync(new ChatRequest { Messages = new[] { ChatMessage.User("slow") } }, observer, CancellationToken.None);
+            Assert.Equal("complete", result.Content);
+            Assert.Contains("reasoning progress", observer.Reasoning);
+        }
+
+        static readonly string[] Pieces = Enumerable.Range(0, 20).Select(i => $"data: {{\"choices\":[{{\"delta\":{{\"content\":\"w{i} \"}}}}]}}\n\n").ToArray();
+        static readonly string[] End = { "data: {\"choices\":[{\"delta\":{\"content\":\"end\"},\"finish_reason\":\"stop\"}]}\n\n" };
+
+        /// <summary>The server had finished the reply after 150 s, and NexaCoder waited another five minutes for the rest of it.</summary>
+        [Fact]
+        public async Task A_reply_that_stops_in_the_middle_is_given_up_soon()
+        {
+            using var client = new OpenAiChatClient(new LlmOptions { IdleTimeoutSeconds = 300 }, new SilentHandler(Pieces, silence: 60_000, End)) { LostAfter = TimeSpan.FromSeconds(1) };
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            var ex = await Assert.ThrowsAsync<LlmException>(() => client.CompleteAsync(new ChatRequest { Messages = new[] { ChatMessage.User("hello") } }, new Recorder(), CancellationToken.None));
+            Assert.Contains("stopped arriving in the middle: nothing came for 1s", ex.Message);
+            Assert.True(ex.PartialResponse);
+            Assert.True(ex.IsTransient);
+            Assert.InRange(watch.Elapsed.TotalSeconds, 0.9, 30);
+        }
+
+        [Theory]
+        [InlineData("tools")] // a tool call may be held back by the server until it is whole
+        [InlineData("few")] // it only began
+        [InlineData("comment")] // the server says that it is still there
+        public async Task A_pause_that_has_a_reason_is_waited_for(string why)
+        {
+            var before = why == "few" ? Pieces.Take(3).ToArray() : why == "comment" ? Pieces.Concat(new[] { ": keepalive\n\n" }).ToArray() : Pieces;
+            using var client = new OpenAiChatClient(new LlmOptions { IdleTimeoutSeconds = 60 }, new SilentHandler(before, silence: 2500, End)) { LostAfter = TimeSpan.FromSeconds(1) };
+            var request = new ChatRequest { Messages = new[] { ChatMessage.User("hello") }, Tools = why == "tools" ? new[] { ReadTool } : Array.Empty<ToolDefinition>() };
+            var response = await client.CompleteAsync(request, new Recorder(), CancellationToken.None);
+            Assert.EndsWith("end", response.Content);
+        }
+
+        /// <summary>Gives its lines at once, then nothing for a while, then the rest.</summary>
+        sealed class SilentHandler : HttpMessageHandler
+        {
+            readonly string[] _before, _after;
+            readonly int _silence;
+            public SilentHandler(string[] before, int silence, string[] after) { _before = before; _silence = silence; _after = after; }
+
+            protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            {
+                var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new SilentStream(this)) };
+                response.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("text/event-stream");
+                return Task.FromResult(response);
+            }
+
+            sealed class SilentStream : MemoryStream
+            {
+                readonly SilentHandler _owner;
+                readonly CancellationTokenSource _closed = new();
+                int _at;
+                public SilentStream(SilentHandler owner) => _owner = owner;
+
+                public override async Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken token)
+                {
+                    int at = _at++;
+                    if (at == _owner._before.Length) await Task.Delay(_owner._silence, _closed.Token);
+                    var line = at < _owner._before.Length ? _owner._before[at] : at - _owner._before.Length < _owner._after.Length ? _owner._after[at - _owner._before.Length] : "";
+                    var bytes = Encoding.UTF8.GetBytes(line);
+                    Array.Copy(bytes, 0, buffer, offset, bytes.Length);
+                    return bytes.Length;
+                }
+
+                protected override void Dispose(bool disposing) { _closed.Cancel(); base.Dispose(disposing); }
+            }
+        }
+
+        [Fact]
+        public async Task User_cancel_interrupts_a_comment_only_stream()
+        {
+            using var client = new OpenAiChatClient(new LlmOptions { IdleTimeoutSeconds = 5 }, new CommentHandler());
+            using var cancel = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => client.CompleteAsync(
+                new ChatRequest { Messages = new[] { ChatMessage.User("stop") } }, new Recorder(), cancel.Token));
+        }
+
+        sealed class CommentHandler : HttpMessageHandler
+        {
+            readonly bool _withProgress, _answers;
+            public CommentHandler(bool withProgress = false, bool answers = false) { _withProgress = withProgress; _answers = answers || withProgress; }
+            protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            {
+                var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new CommentStream(_withProgress, _answers)) };
+                response.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("text/event-stream");
+                return Task.FromResult(response);
+            }
+        }
+
+        sealed class CommentStream : Stream
+        {
+            int _count;
+            readonly bool _withProgress, _answers;
+            public CommentStream(bool withProgress, bool answers) { _withProgress = withProgress; _answers = answers; }
+            volatile bool _disposed;
+            public override bool CanRead => true;
+            public override bool CanSeek => false;
+            public override bool CanWrite => false;
+            public override long Length => throw new NotSupportedException();
+            public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+            public override void Flush() { }
+            public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+            public override void SetLength(long value) => throw new NotSupportedException();
+            public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+            public override int Read(byte[] buffer,int offset,int count) => ReadAsync(buffer,offset,count,CancellationToken.None).GetAwaiter().GetResult();
+            public override async Task<int> ReadAsync(byte[] buffer,int offset,int count,CancellationToken token)
+            {
+                await Task.Delay(250,token);
+                if (_disposed) throw new ObjectDisposedException(nameof(CommentStream));
+                if (++_count > 28) return 0;
+                string line = _withProgress && _count == 12
+                    ? "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"reasoning progress\"}}]}\n\n"
+                    : _answers && _count == 28
+                    ? "data: {\"choices\":[{\"delta\":{\"content\":\"complete\"},\"finish_reason\":\"stop\"}]}\n\n"
+                    : ": keepalive\n\n";
+                var bytes=Encoding.UTF8.GetBytes(line);
+                Array.Copy(bytes,0,buffer,offset,bytes.Length);
+                return bytes.Length;
+            }
+            protected override void Dispose(bool disposing) { _disposed = true; base.Dispose(disposing); }
         }
 
         [Fact]
@@ -468,9 +659,9 @@ namespace NexaCoder.Tests
 
             Assert.Equal("Done.", (await complete).Content);
             Assert.Equal("stop", (await complete).FinishReason);
-            Assert.Equal("The LLM server sent nothing for 5s (llm.streamPauseSeconds).", (await Assert.ThrowsAsync<LlmException>(() => begun)).Message);
-            Assert.Equal("The LLM server sent nothing for 7s (llm.idleTimeoutSeconds).", (await Assert.ThrowsAsync<LlmException>(() => notBegun)).Message);
-            Assert.Equal("The LLM server sent nothing for 6s (llm.idleTimeoutSeconds).", (await Assert.ThrowsAsync<LlmException>(() => asBefore)).Message);
+            Assert.Equal("The reply stopped arriving in the middle: nothing came for 5s after it had been flowing. The connection was probably lost on the way (llm.streamPauseSeconds).", (await Assert.ThrowsAsync<LlmException>(() => begun)).Message);
+            Assert.Equal("No progress from the LLM server for 7s (llm.idleTimeoutSeconds).", (await Assert.ThrowsAsync<LlmException>(() => notBegun)).Message);
+            Assert.Equal("No progress from the LLM server for 6s (llm.idleTimeoutSeconds).", (await Assert.ThrowsAsync<LlmException>(() => asBefore)).Message);
             Assert.True(clock.Elapsed < TimeSpan.FromSeconds(25), clock.Elapsed.ToString());
 
             static async Task<ChatResponse> AskAsync(string sent, LlmOptions options)

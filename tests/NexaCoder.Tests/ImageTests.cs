@@ -174,6 +174,91 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public async Task A_model_nothing_is_known_about_is_tried_once()
+        {
+            using var repo = new TempRepo();
+            Picture(repo, "shot.png", 100, 100);
+            Picture(repo, "second.png", 100, 100);
+            var llm = new ScriptedLlm().ThenAnswer("1").ThenAnswer("2").ThenAnswer("3").ThenAnswer("4").ThenAnswer("5");
+            var config = new NexaConfig { Llm = new LlmOptions { Model = "some-model" } };
+            var (agent, _) = CreateAgent(repo, llm, config);
+            var results = new Queue<PictureCheckResult>(new[]
+            {
+                new PictureCheckResult(null, "", "connection refused"),
+                new PictureCheckResult(false, "I see no picture.", null),
+                new PictureCheckResult(true, "4711", null),
+            });
+            agent.TryPictures = _ => Task.FromResult(results.Dequeue());
+
+            // No answer: said, and tried again with the next request, but not for each picture.
+            var observer = new Recorder();
+            await agent.RunAsync("Compare @shot.png and @second.png", observer, CancellationToken.None);
+            Assert.Equal(2, results.Count);
+            Assert.All(observer.Files, f => Assert.Contains("connection refused", f.Error));
+            await agent.RunAsync("Look at @shot.png", observer, CancellationToken.None);
+            Assert.Contains("I see no picture.", observer.Files.Last().Error);
+            Assert.Equal((false, true), (config.Llm.SeesImages, config.Llm.KnowsSight));
+
+            // Known now: not tried again.
+            await agent.RunAsync("Look at @shot.png", observer, CancellationToken.None);
+            Assert.Contains("some-model does not see pictures", observer.Files.Last().Error);
+            Assert.Single(results);
+
+            // Another model, or what was found is forgotten.
+            config.Llm.FoundSight(null);
+            await agent.RunAsync("Look at @shot.png", observer, CancellationToken.None);
+            Assert.Null(observer.Files.Last().Error);
+            Assert.NotNull(llm.Requests.Last().Messages.Last(m => m.Images is not null).Images);
+            Assert.True(config.Llm.SeesImages);
+            config.Llm.Model = "another-model";
+            Assert.False(config.Llm.KnowsSight);
+        }
+
+        [Theory]
+        [InlineData(System.Net.HttpStatusCode.OK, "The number is 4711.", true)]
+        [InlineData(System.Net.HttpStatusCode.OK, "I cannot see a picture.", false)]
+        [InlineData(System.Net.HttpStatusCode.OK, "", null)]
+        [InlineData(System.Net.HttpStatusCode.BadRequest, "this model does not support image input", false)]
+        [InlineData(System.Net.HttpStatusCode.Unauthorized, "invalid api key", null)]
+        public async Task A_test_picture_shows_whether_a_model_sees(System.Net.HttpStatusCode status, string answer, bool? sees)
+        {
+            var asked = new List<string>();
+            var listener = new System.Net.HttpListener();
+            var probe = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+            probe.Start();
+            var url = $"http://localhost:{((System.Net.IPEndPoint)probe.LocalEndpoint).Port}/";
+            probe.Stop();
+            listener.Prefixes.Add(url);
+            listener.Start();
+            using var closed = listener;
+            var served = Task.Run(async () =>
+            {
+                while (true)
+                {
+                    var c = await listener.GetContextAsync();
+                    using (var reader = new StreamReader(c.Request.InputStream)) asked.Add(await reader.ReadToEndAsync());
+                    var json = status == System.Net.HttpStatusCode.OK
+                        ? "{\"choices\":[{\"message\":{\"content\":\"" + answer + "\"},\"finish_reason\":\"" + (answer.Length == 0 ? "length" : "stop") + "\"}]}"
+                        : "{\"error\":{\"message\":\"" + answer + "\"}}";
+                    var bytes = System.Text.Encoding.UTF8.GetBytes(json);
+                    c.Response.StatusCode = (int)status;
+                    c.Response.ContentType = "application/json";
+                    c.Response.OutputStream.Write(bytes, 0, bytes.Length);
+                    c.Response.Close();
+                }
+            });
+            var llm = new LlmOptions { BaseUrl = url + "v1", Model = "m" };
+
+            var result = await PictureCheck.RunAsync(llm, "4711", CancellationToken.None);
+
+            Assert.Equal(sees, result.Sees);
+            Assert.Contains("data:image/png;base64,", asked[0]);
+            Assert.Null(llm.Vision);
+            if (sees != true) Assert.Contains(answer.Length == 0 ? "did not finish" : answer, result.Describe("m"));
+            GC.KeepAlive(served.ContinueWith(t => t.Exception, TaskScheduler.Default));
+        }
+
+        [Fact]
         public async Task Another_model_puts_the_picture_into_words()
         {
             using var repo = new TempRepo();

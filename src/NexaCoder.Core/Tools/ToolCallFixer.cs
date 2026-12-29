@@ -30,7 +30,7 @@ namespace NexaCoder.Core.Tools
         /// <summary>Other names for an argument, used only for tools that have the argument.</summary>
         static readonly Dictionary<string, string[]> ArgumentAliases = new(StringComparer.Ordinal)
         {
-            ["path"] = new[] { "file_path", "filepath", "file", "filename", "file_name", "target_file", "directory", "dir", "folder" },
+            ["path"] = new[] { "file_path", "filepath", "file", "filename", "file_name", "target_file", "directory", "dir", "folder", "database", "db", "db_path", "database_path" },
             ["old_string"] = new[] { "old_str", "old", "old_text", "search", "find", "original" },
             ["new_string"] = new[] { "new_str", "new", "new_text", "replacement", "replace" },
             ["content"] = new[] { "contents", "text", "file_text", "data", "body", "code" },
@@ -46,6 +46,7 @@ namespace NexaCoder.Core.Tools
             ["name"] = new[] { "symbol_name", "symbol" },
             ["query"] = new[] { "q", "search_query" },
             ["url"] = new[] { "link", "uri" },
+            ["sql"] = new[] { "query", "statement", "statements", "command", "script" },
         };
 
         /// <summary>The call with names put right where that is safe. A call that needs nothing comes back as it was.</summary>

@@ -351,11 +351,102 @@ namespace NexaCoder.Tests
 
             var result = await agent.RunAsync("hello?", observer, CancellationToken.None);
 
-            Assert.Equal(AgentStopReason.Completed, result.Reason);
-            Assert.Equal("", result.FinalText.Trim());
+            Assert.Equal(AgentStopReason.Error, result.Reason);
+            Assert.Contains("No answer", result.FinalText);
             Assert.Equal(3, llm.Requests.Count);
             Assert.Equal(Roles.Assistant, agent.Session.History.Last().Role);
             Assert.Contains(observer.Messages, m => m.Contains("also when asked again") && m.Contains("llm.reasoningEffort"));
+        }
+
+
+        [Fact]
+        public async Task Blank_recovery_after_a_write_never_executes_a_second_mutation()
+        {
+            using var repo=new TempRepo();
+            var llm=new ScriptedLlm()
+               .ThenCall("write",new {path="out.txt",content="first"})
+               .Then(new ChatResponse {Content=""})
+               .ThenCall("write",new {path="out.txt",content="second"})
+               .ThenAnswer("The first action completed.");
+            var agent=CreateAgent(repo,llm);
+            var observer=new Notices();
+            var result=await agent.RunAsync("Write out.txt with first.",observer,CancellationToken.None);
+            Assert.Equal("first",repo.Read("out.txt"));
+            Assert.Equal(AgentStopReason.Completed,result.Reason);
+            Assert.Equal(4,llm.Requests.Count);
+            Assert.Empty(llm.Requests[2].Tools);
+            Assert.Empty(llm.Requests[3].Tools);
+            Assert.Single(observer.Results.Where(r=>!r.IsError));
+        }
+
+        [Fact]
+        public async Task Blank_recovery_with_repeated_announcements_is_bounded_and_never_replays_tools()
+        {
+            using var repo = new TempRepo();
+            var llm = new ScriptedLlm()
+                .ThenCall("write", new { path = "out.txt", content = "first" })
+                .ThenAnswer("")
+                .ThenAnswer("Let me check the file.")
+                .ThenAnswer("Let me check the file.");
+            var agent = CreateAgent(repo, llm);
+            var observer = new Notices();
+            var result = await agent.RunAsync("Write out.txt with first.", observer, CancellationToken.None);
+            Assert.Equal("first", repo.Read("out.txt"));
+            Assert.Equal(AgentStopReason.Error, result.Reason);
+            Assert.Contains("No answer", result.FinalText);
+            Assert.Equal(4, llm.Requests.Count);
+            Assert.Empty(llm.Requests[2].Tools);
+            Assert.Empty(llm.Requests[3].Tools);
+            Assert.Single(observer.Results.Where(r => !r.IsError));
+        }
+
+        [Fact]
+        public async Task Blank_recovery_can_return_a_normal_answer_without_another_user_request()
+        {
+            using var repo=new TempRepo();
+            var llm=new ScriptedLlm().Then(new ChatResponse {Content=""}).ThenAnswer("Recovered.");
+            var agent=CreateAgent(repo,llm);
+            var result=await agent.RunAsync("hello?",new Notices(),CancellationToken.None);
+            Assert.Equal(AgentStopReason.Completed,result.Reason);
+            Assert.Equal("Recovered.",result.FinalText);
+            Assert.Equal(2,llm.Requests.Count);
+        }
+
+
+        [Fact]
+        public async Task No_answer_after_a_tool_keeps_evidence_and_warns_not_to_replay()
+        {
+            using var repo=new TempRepo();
+            var llm=new ScriptedLlm().ThenCall("write",new {path="out.txt",content="first"})
+                .Then(new ChatResponse {Content=""}).Then(new ChatResponse {Content=""}).Then(new ChatResponse {Content=""});
+            var agent=CreateAgent(repo,llm);
+            var result=await agent.RunAsync("Write out.txt with first.",new Notices(),CancellationToken.None);
+            Assert.Equal(AgentStopReason.Error,result.Reason);
+            Assert.Contains("earlier tool results",result.FinalText);
+            Assert.Contains("not replayed",result.FinalText);
+            Assert.Equal("first",repo.Read("out.txt"));
+            Assert.Equal(4,llm.Requests.Count);
+        }
+
+
+        [Fact]
+        public async Task A_call_in_a_reply_that_broke_off_is_not_run_and_the_model_is_asked_once_more()
+        {
+            using var repo=new TempRepo();
+            static string Write(string content) => "data: " + System.Text.Json.JsonSerializer.Serialize(new
+            {
+                choices=new[] {new {delta=new {tool_calls=new[] {new {index=0,id="call_"+content,
+                    function=new {name="write",arguments=System.Text.Json.JsonSerializer.Serialize(new {path="out.txt",content})}}}}}}
+            }) + "\n\n";
+            var handler=new SequenceHttpHandler(Write("first")+"data: [DONE]\n\n",Write("second"),
+                "data: {\"choices\":[{\"delta\":{\"content\":\"Written.\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n");
+            using var llm=new OpenAiChatClient(new LlmOptions(),handler);
+            var agent=CreateAgent(repo,llm);
+            var result=await agent.RunAsync("Write out.txt with first.",new Notices(),CancellationToken.None);
+            Assert.Equal(AgentStopReason.Completed,result.Reason);
+            Assert.Equal("Written.",result.FinalText);
+            Assert.Equal("first",repo.Read("out.txt"));
+            Assert.Equal(3,handler.RequestBodies.Count);
         }
 
         [Fact]
@@ -1175,6 +1266,23 @@ namespace NexaCoder.Tests
             Assert.Equal("There is no limit.", result.FinalText);
             Assert.Equal(1, agent.Context.Stats[AgentStats.NudgeUnseen]);
             Assert.Contains("an answer made from names is a guess", llm.Requests[1].Messages.Last().Content);
+        }
+
+        [Theory]
+        [InlineData("밴은 몇 km를 달리면 정비 대상이 되나요?", "MaintenancePlan의 GetInterval이 정하고, 10,000 km입니다.", true)]
+        [InlineData("What does StringBuilder do?", "StringBuilder builds a string piece by piece.", false)] // not of this repository
+        [InlineData("밴은 몇 km를 달리면 정비 대상이 되나요?", "MaintenancePlan을 볼까요?", false)] // it asks
+        [InlineData("안녕하세요", "안녕하세요. 무엇을 도와드릴까요", false)]
+        public async Task An_answer_that_names_a_class_nobody_opened_is_not_taken(string request, string answer, bool guess)
+        {
+            using var repo = new TempRepo();
+            repo.Write("src/MaintenancePlan.cs", "class MaintenancePlan { int Interval() => 15000; }\n");
+            var llm = new ScriptedLlm().ThenAnswer(answer);
+            if (guess) llm.ThenCall("read", new { path = "src/MaintenancePlan.cs" }).ThenAnswer("15,000 km.");
+            var agent = CreateAgent(repo, llm);
+
+            Assert.Equal(guess ? "15,000 km." : answer, (await agent.RunAsync(request, NullAgentObserver.Instance, CancellationToken.None)).FinalText);
+            Assert.Equal(guess ? 1 : 0, agent.Context.Stats[AgentStats.NudgeUnseen]);
         }
 
         [Fact]

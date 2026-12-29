@@ -17,7 +17,7 @@ namespace NexaCoder.Core.Llm
 
         // Complete calls that end the reasoning. An unfinished one, or one the model went on thinking after, is a draft.
         static readonly Regex LastCalls = new(
-            @"(?:(?:<tool_call>(?:(?!<tool_call>).)*?</tool_call>|<function=[^>\s]+>(?:(?!<function=).)*?</function>)\s*)+\z", Options);
+            @"(?:(?:<tool_call>(?:(?!<tool_call>).)*?</tool_call>|<function=[^>\s]+>(?:(?!<function=).)*?</function>|" + TextToolCallParser.DsmlBlock + "|" + TextToolCallParser.AtemBlock + @")\s*)+\z", Options);
 
         static readonly Regex AnswerHeading = new(
             @"^[ \t#*]*(?:final answer|최종 답변|최종 답)[ \t*]*[:：][ \t*]*",

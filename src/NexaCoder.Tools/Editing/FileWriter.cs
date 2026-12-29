@@ -5,9 +5,9 @@ using System.Linq;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
-using NexaCoder.Core.Agent;
 using NexaCoder.Core.Build;
 using NexaCoder.Core.Files;
+using NexaCoder.Core.Agent;
 using NexaCoder.Core.Text;
 using NexaCoder.Core.Tools;
 using NexaCoder.Tools.CSharp;
@@ -32,7 +32,7 @@ namespace NexaCoder.Tools.Editing
             SemanticEditCheck.Result? evidence = null;
             if (File.Exists(fullPath) && ChecksCompile(context, fullPath, semantic))
             {
-                evidence = await semantic!.AnalyzeAsync(context.Root, context.Walker, fullPath, before: null, cancellationToken);
+                evidence = await semantic!.AnalyzeAsync(context.Root, context.Walker, fullPath, before: null, cancellationToken, canReadSource: path => CanReadHint(context, path));
                 if (evidence.Errors is { } errors)
                 {
                     return ToolResult.Error($"{why}. Nothing was changed, and {context.Display(fullPath)} does not compile as it is:\n{errors}\n{Unasked.InErrors(context, fullPath, errors) ?? "The code has to be different at these lines."}" + EvidenceNotes(evidence));
@@ -211,10 +211,11 @@ namespace NexaCoder.Tools.Editing
             }
 
             if (newErrors.Count == 0 && ChecksCompile(context, fullPath, semantic) &&
-                string.Equals(context.Config.Agent.SemanticCheck?.Trim(), "reject", StringComparison.OrdinalIgnoreCase))
+                (string.Equals(context.Config.Agent.SemanticCheck?.Trim(), "reject", StringComparison.OrdinalIgnoreCase) || StatePreflight(context, fullPath)))
             {
-                var evidence = await semantic!.AnalyzeAsync(context.Root, context.Walker, fullPath, original.Text, cancellationToken, updated);
-                if (evidence.Errors is { } confirmed)
+                var evidence = await semantic!.AnalyzeAsync(context.Root, context.Walker, fullPath, original.Text, cancellationToken, updated, canReadSource: path => CanReadHint(context, path));
+                if (evidence.Errors is { } confirmed && (string.Equals(context.Config.Agent.SemanticCheck?.Trim(), "reject", StringComparison.OrdinalIgnoreCase) ||
+                    evidence.StateAssignmentError && evidence.Incomplete is null))
                 {
                     context.Stats.Count(AgentStats.EditCompileErrors);
                     return ToolResult.Error($"{display} was not changed: the edit adds confirmed compile errors:\n{confirmed}\nCorrect these exact lines using the actual declared members before retrying." +
@@ -305,6 +306,12 @@ namespace NexaCoder.Tools.Editing
             if (errors.Count == 0) (content, controls) = await WithControlsAsync(context, fullPath, content, semantic, cancellationToken);
             var kept = (IReadOnlyList<(int Line, string Name, string Code)>)Array.Empty<(int, string, string)>();
             if (errors.Count == 0) (content, kept) = await WithParametersAsync(context, fullPath, content, semantic, cancellationToken);
+            if (errors.Count == 0 && StatePreflight(context, fullPath) && ChecksCompile(context, fullPath, semantic))
+            {
+                var evidence = await semantic!.AnalyzeAsync(context.Root, context.Walker, fullPath, before: null, cancellationToken, content, canReadSource: path => CanReadHint(context, path));
+                if (evidence.StateAssignmentError && evidence.Incomplete is null)
+                    return ToolResult.Error($"{display} was not created: confirmed inaccessible or read-only property assignment:\n{evidence.Errors}\nUse the actual existing public API. Do not change production setters.");
+            }
             var lines = TextFile.SplitLines(content);
             var preview = new StringBuilder($"new file {display} ({lines.Count} lines)\n");
             foreach (var line in lines.Take(60)) preview.Append('+').Append(line).Append('\n');
@@ -418,6 +425,13 @@ namespace NexaCoder.Tools.Editing
             sb.Append($"\n[note] No project file has it yet, so {missing}. Add {item} to {(projects.Count == 1 ? names : "the one it belongs to: " + names)}.");
         }
 
+        static bool CanReadHint(ToolContext context, string path) =>
+            PathUtil.IsUnder(context.Root, path) && context.Permissions.CanProceedWithoutPrompt("read", context.Display(path));
+
+        static bool StatePreflight(ToolContext context, string path) =>
+            ModelProfile.For(context.Config) == ModelProfile.Small &&
+            context.IsScopedTestSource(path);
+
         static bool AddsUsings(ToolContext context, string fullPath, SemanticEditCheck? semantic) => context.Config.Agent.AutoUsing && ChecksCompile(context, fullPath, semantic);
 
         static bool ChecksCompile(ToolContext context, string fullPath, SemanticEditCheck? semantic) =>
@@ -485,6 +499,16 @@ namespace NexaCoder.Tools.Editing
             context.Stats.Count(AgentStats.EditQuotes);
             sb.Append("\nNexaCoder also put the quotes right: ").Append(quotes).Append('.');
         }
+        /// <summary>
+        /// The last build failed in this file. The model often corrects the first place and leaves the next one ("and 1 more place"): those errors were there
+        /// before its edit, so the edit itself does not show them.
+        /// </summary>
+        static bool BuildFailedIn(ToolContext context, string fullPath) =>
+            context.Verification.LastReport is { Outcome: CheckOutcome.Failed } report && report.Diagnostics.Any(d => d.IsError && d.File is not null && PathUtil.Comparer.Equals(PathUtil.Normalize(d.File), fullPath));
+
+        /// <summary>The errors a file has as it is now, or null when there are none or nothing can tell.</summary>
+        internal static async Task<string?> ErrorsNowAsync(ToolContext context, string fullPath, SemanticEditCheck? semantic, CancellationToken cancellationToken) =>
+            ChecksCompile(context, fullPath, semantic) ? await semantic!.RunAsync(context.Root, context.Walker, fullPath, before: null, cancellationToken) : null;
 
         /// <summary>Compiles the project in memory and adds the errors this change brought into the file.</summary>
         static async Task AppendCompileErrorsAsync(StringBuilder sb, ToolContext context, string fullPath, string? before, SemanticEditCheck? semantic, CancellationToken cancellationToken)
@@ -505,10 +529,10 @@ namespace NexaCoder.Tools.Editing
 
             if (!ChecksCompile(context, fullPath, semantic)) return;
             bool IsNew(string file) => FirstChange(context, file) is { Backup: null };
-            var evidence = await semantic!.AnalyzeAsync(context.Root, context.Walker, fullPath, before, cancellationToken, isNew: IsNew);
+            var evidence = await semantic!.AnalyzeAsync(context.Root, context.Walker, fullPath, before, cancellationToken, isNew: IsNew, canReadSource: path => CanReadHint(context, path));
             var errors = evidence.Errors;
             sb.Append(EvidenceNotes(evidence));
-            if (errors is null && context.DoNotCompile.Contains(fullPath) &&
+            if (errors is null && (context.DoNotCompile.Contains(fullPath) || BuildFailedIn(context, fullPath)) &&
                 await semantic.RunAsync(context.Root, context.Walker, fullPath, null, cancellationToken, isNew: IsNew) is { } still)
             {
                 context.Stats.Count(AgentStats.EditStillErrors);

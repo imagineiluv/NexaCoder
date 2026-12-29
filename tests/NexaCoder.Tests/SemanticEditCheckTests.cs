@@ -2,6 +2,7 @@
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
+using NexaCoder.Core.Build;
 using NexaCoder.Core.Agent;
 using NexaCoder.Core.Config;
 using NexaCoder.Core.Text;
@@ -32,6 +33,41 @@ namespace NexaCoder.Tests
 
         static Task<ToolResult> EditAsync(ToolContext context, string oldText, string newText, SemanticEditCheck? check = null) =>
             new EditTool(check ?? new SemanticEditCheck(new SemanticWorkspace())).Run(context, new { path = "Shop/User.cs", old_string = oldText, new_string = newText });
+
+        /// <summary>
+        /// Remove had become TryRemove, and the build named the first of two places in a file. An 8B model corrected that one, was not told of the other,
+        /// and sent the same edit six times until it was stopped.
+        /// </summary>
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task What_the_last_build_named_in_a_file_is_said_until_it_is_gone(bool built)
+        {
+            using var repo = new TempRepo();
+            repo.Write("Shop/Shop.csproj", Project);
+            repo.Write("Shop/Stock.cs", "class Stock\n{\n    public bool TryRemove(string name) => name.Length > 0;\n}\n");
+            var file = repo.Write("Shop/A.cs", "class A\n{\n    void One(Stock stock) => stock.Remove(\"Pen\");\n    void Two(Stock stock) => stock.Remove(\"Ink\");\n}\n");
+            var context = repo.Context();
+            await new ReadTool().Run(context, new { path = "Shop/A.cs" });
+            if (built)
+            {
+                var report = new CheckReport(CheckOutcome.Failed, "Build FAILED") { Diagnostics = new[] { new BuildDiagnostic("error", "CS1061", "no Remove", file, 3, 36, null, null) } };
+                context.Verification.Record(new CheckJob { Display = "fake", IsDefaultTarget = true }, report, context.Backups.Version);
+            }
+
+            object one = new { path = "Shop/A.cs", old_string = "stock.Remove(\"Pen\")", new_string = "stock.TryRemove(\"Pen\")" };
+            var edited = await new EditTool(new SemanticEditCheck(new SemanticWorkspace())).Run(context, one);
+            Assert.False(edited.IsError);
+            Assert.Equal(built, edited.Output.Contains("\nWARNING: this file still does not compile:\n  line 4: CS1061"));
+
+            var again = await new EditTool(new SemanticEditCheck(new SemanticWorkspace())).Run(context, one);
+            Assert.True(again.IsError);
+            Assert.Contains("This edit is made already", again.Output);
+            Assert.Contains("Shop/A.cs does not compile yet:\n  line 4: CS1061", again.Output);
+
+            var other = await new EditTool(new SemanticEditCheck(new SemanticWorkspace())).Run(context, new { path = "Shop/A.cs", old_string = "stock.Remove(\"Ink\")", new_string = "stock.TryRemove(\"Ink\")" });
+            Assert.DoesNotContain("WARNING", other.Output);
+        }
 
         [Fact]
         public async Task A_member_that_does_not_exist_is_reported_with_the_real_name()
@@ -605,19 +641,52 @@ namespace NexaCoder.Tests
             }
         }
 
-        [Fact]
-        public async Task Loose_source_location_votes_preserve_incomplete_compile_evidence()
+        [Theory]
+        [InlineData(false, 1)]
+        [InlineData(true, 0)]
+        public async Task Explicit_file_vote_bypass_distinguishes_complete_and_incomplete_semantic_previews(bool incomplete, int explicitVotes)
+        {
+            var project = incomplete ? PortableProject.Replace("</Project>", "<ItemGroup><Reference Include=\"Gone\"><HintPath>lib/Gone.dll</HintPath></Reference></ItemGroup></Project>") : PortableProject;
+            var (repo, context) = await OpenAsync(project: project);
+            using (repo)
+            {
+                context.Config.Agent.Profile = "small";
+                context.Config.Agent.EditVotes = null;
+                context.Config.Agent.AutoUsing = false;
+                context.Config.Build.Verify = "test";
+                var tools = new ToolRegistry().Add(new EditTool(new SemanticEditCheck(new SemanticWorkspace()))).Add(new TestTool());
+                var vote = EditVote.For("Fix the bug in User.cs only.", context.Config, tools, context);
+                Assert.NotNull(vote);
+                var first = new NexaCoder.Core.Llm.ChatResponse { ToolCalls = new[] { new NexaCoder.Core.Llm.ToolCall("id", "edit",
+                    "{\"path\":\"Shop/User.cs\",\"old_string\":\"return 0;\",\"new_string\":\"return order.TotalPrice;\"}") } };
+                int extra = 0;
+                var result = await vote!.ChooseAsync(first, () => { extra++; return Task.FromResult(first); }, false,
+                    NullAgentObserver.Instance, System.Threading.CancellationToken.None);
+                Assert.Same(first, result);
+                Assert.Equal(0, extra);
+                Assert.Equal(explicitVotes, context.Stats["edit.voteExplicitFile"]);
+                Assert.Equal(User, repo.Read("Shop/User.cs"));
+                Assert.Equal(0, context.Backups.Count);
+            }
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task Loose_source_location_votes_preserve_incomplete_compile_evidence(bool explicitlyNamed)
         {
             using var repo = new TempRepo();
             repo.Write("Shop/Order.cs", Order);
             repo.Write("Shop/User.cs", User);
             var config = new NexaConfig();
             config.Llm.Model = "qwen3-8b";
-            config.Agent.EditVotes = 3;
+            config.Agent.EditVotes = explicitlyNamed ? (int?)null : 3;
+            config.Build.Verify = "test";
+            config.Agent.Profile = "small";
             var context = repo.Context(config: config);
             await new ReadTool().Run(context, new { path = "Shop/User.cs" });
-            var tools = new ToolRegistry().Add(new EditTool(new SemanticEditCheck(new SemanticWorkspace())));
-            var vote = EditVote.For("Fix the bug in total price", config, tools, context);
+            var tools = new ToolRegistry().Add(new EditTool(new SemanticEditCheck(new SemanticWorkspace()))).Add(new TestTool());
+            var vote = EditVote.For(explicitlyNamed ? "Fix the bug in User.cs only." : "Fix the bug in total price", config, tools, context);
             Assert.NotNull(vote);
             var first = new NexaCoder.Core.Llm.ChatResponse { ToolCalls = new[] { new NexaCoder.Core.Llm.ToolCall("id", "edit",
                 "{\"path\":\"Shop/User.cs\",\"old_string\":\"return 0;\",\"new_string\":\"return order.TotalPrice;\"}") } };
@@ -625,6 +694,7 @@ namespace NexaCoder.Tests
             await vote!.ChooseAsync(first, () => { extra++; return Task.FromResult(first); }, false,
                 NullAgentObserver.Instance, System.Threading.CancellationToken.None);
             Assert.True(extra > 0);
+            Assert.Equal(0, context.Stats["edit.voteExplicitFile"]);
             Assert.Equal(User, repo.Read("Shop/User.cs"));
             var actual = await EditAsync(context, "return 0;", "return order.TotalPrice;");
             Assert.False(actual.IsError);

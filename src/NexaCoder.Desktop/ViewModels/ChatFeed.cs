@@ -2,6 +2,7 @@
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
+using System.Windows.Input;
 using NexaCoder.Core.Agent;
 using NexaCoder.Core.Llm;
 using NexaCoder.Core.Permissions;
@@ -172,6 +173,21 @@ namespace NexaCoder.Desktop.ViewModels
             Add(new NoticeItem(text, level, actionText, action));
         }
 
+        /// <summary>The MCP servers; those shown further up go, as they would show the same.</summary>
+        public void AddMcpStatus(McpStatusItem item)
+        {
+            EndStreaming();
+            foreach (var shown in Items.OfType<McpStatusItem>().ToList()) Items.Remove(shown);
+            Add(item);
+        }
+
+        public void AddPermissions(PermissionsItem item)
+        {
+            EndStreaming();
+            Items.Remove(item);
+            Add(item);
+        }
+
         public PermissionItem AddPermission(PermissionRequest request, Action<ApprovalDecision> answer)
         {
             EndStreaming();
@@ -187,10 +203,10 @@ namespace NexaCoder.Desktop.ViewModels
             Add(new FooterItem(isPlan, text, problem));
         }
 
-        public void AddDiff(string path, string stats, string diffText)
+        public void AddDiff(string path, string stats, string diffText, ICommand? revert = null)
         {
             EndStreaming();
-            Add(new DiffItem(path, stats, diffText));
+            Add(new DiffItem(path, stats, diffText, revert));
         }
 
         /// <summary>

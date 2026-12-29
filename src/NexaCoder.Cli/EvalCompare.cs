@@ -111,6 +111,7 @@ namespace NexaCoder.Cli
                    (report["skills"]?.ToString() is { Length: > 0 } skills && skills != "on" ? skills == "off" ? ", without skills" : $", skills {skills}" : "") +
                    (report["shortTools"]?.ToString() == "true" ? ", short tool texts" : "") +
                    (report["connectedCode"]?.ToString() == "true" ? ", connected code" : "") +
+                   (report["codeFlow"]?.ToString() == "false" ? ", no code flow" : "") +
                    (int.TryParse(report["editVotes"]?.ToString(), out int votes) && votes > 1 ? $", {votes} edit votes" : "") +
                    (report["router"]?.ToString() == "true" ? ", router on" : "") +
                    (report["similarExample"]?.ToString() == "true" ? ", similar example" : "") +

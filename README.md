@@ -121,6 +121,7 @@ cd NexaCoder
   - `find_symbol`, `outline`, `read`의 `symbol` 옵션, `replace_symbol`
   - `rename_symbol`: 컴파일러가 찾은 모든 사용처(재정의, 인터페이스 구현, 생성자, `nameof`, `cref`)의 이름을 한 번에 바꿉니다. 바꾼 뒤 컴파일되지 않거나 다른 이름과 겹치면 아무것도 바꾸지 않습니다. 문자열, 주석, XAML은 바꾸지 않고 위치만 알려 줍니다
   - `find_references`: 컴파일러의 의미 분석으로 참조를 찾습니다. 오버로드와 이름만 같은 다른 멤버를 구분하고, 재정의와 인터페이스 구현도 함께 보여줍니다.
+  - 코드를 설명하거나 분석해 달라는 요청에는 NexaCoder가 호출 흐름(인터페이스 뒤의 클래스, 이벤트, 리플렉션 포함)을 먼저 따라가서 그 코드와 함께 모델에게 줍니다([코드 분석](#코드-분석-호출-흐름)).
   - `changes`: 이번 요청(또는 세션 전체)에서 바꾼 파일과 diff를 모델이 스스로 확인합니다. git이 없어도 됩니다.
   - 수정할 때마다 문법을 검사하고, 새로 생긴 오류만 보고합니다.
   - WPF의 XAML은 빌드가 알려 주지 않는 것도 봅니다. 공개 속성이 없는 이름으로 가는 바인딩은 화면에 아무것도 나오지 않고, 찾을 수 없는 `StaticResource`는 창을 열 때 프로그램이 죽습니다. 수정 직후 비슷한 이름과 함께 짚어 줍니다. C#에서 지운 속성을 XAML이 아직 쓰면 끝내기 전에 알려 줍니다. `DataTable`처럼 이름이 실행 중에 정해지는 데이터나 외부 라이브러리의 리소스가 있으면 말하지 않습니다.
@@ -137,19 +138,21 @@ cd NexaCoder
   - 에이전트가 코드를 고치고 빌드하지 않은 채 끝내면 자동으로 빌드하고, 실패하면 오류를 돌려줘 같은 턴에서 고치게 합니다.
   - 워크플로우·YAML처럼 빌드가 읽지 않는 파일은 `build.checks`에 적은 검사 명령으로 같은 방식으로 확인합니다([자동 빌드와 테스트](#자동-빌드와-테스트)).
   - `run_command`로 git 같은 명령을 실행합니다. 명령마다 승인을 받습니다.
+- **SQLite 파일**: 표 구조와 행을 읽고(`read`, `sqlite_query`), SQL로 고칩니다(`sqlite_execute`). 바뀔 행을 먼저 보여 주고 승인을 받으며, `/undo`로 되돌립니다([SQLite 파일](#sqlite-파일)).
+- **Word 문서**: 설치된 Word로 열어서 본문, 표, 메모, 변경 내용을 읽습니다([Word 문서](#word-문서)).
 - **세션 저장과 이어하기**:
   - 대화는 단계마다 저장되고, `nexacoder -c`로 이어서 작업할 수 있습니다. `/undo` 목록도 함께 복원됩니다.
   - 컨텍스트가 차면 오래된 도구 출력을 먼저 지우고, 그래도 부족하면 모델이 이전 대화를 요약합니다. 원래 요청은 그대로 남깁니다.
 - **프로젝트 메모**: `/init`이 저장소를 살펴보고 `AGENTS.md`(빌드 방법, 구조, 규칙)를 씁니다. `/remember`로 한 줄씩 더할 수 있고, 모델은 요청마다 이 파일을 읽습니다. `~/.nexacoder/AGENTS.md`는 모든 저장소에 적용됩니다. `AGENTS.md`가 없으면 `/init`을 권합니다. 모델도 `remember` 도구로 다음 세션에 필요한 사실을 `.nexacoder/memory.md`에 직접 적습니다.
 - **웹 조회 (선택)**: 켜면 `web_fetch`, `web_search`로 문서를 찾아봅니다. 기본은 꺼져 있고, 페이지마다 승인을 받습니다([웹 조회](#웹-조회-선택)).
 - **프로젝트 위키 (선택)**: 팀이 코드 설명을 마크다운 위키(Obsidian 등)로 쓰고 있다면, 에이전트가 `index.md`를 먼저 보고 `wiki_search`, `wiki_read`로 페이지를 찾아 읽은 다음 코드를 봅니다([프로젝트 위키](#프로젝트-위키-선택)).
-- **MCP 서버 연결**: stdio와 Streamable HTTP 방식의 MCP 서버 도구(이슈 트래커, 사내 문서 검색 등)를 에이전트가 쓸 수 있습니다. 호출마다 승인을 받습니다.
+- **MCP 서버 연결**: stdio와 Streamable HTTP 방식의 MCP 서버 도구(이슈 트래커, 사내 문서 검색 등)를 에이전트가 쓸 수 있습니다. 호출마다 승인을 받습니다. NexaEmulator와 NexaSimulator는 이 PC에 있으면 설정 없이 붙습니다.
 - **권한 규칙**: 경로마다 allow/ask/deny를 지정합니다. `.env`와 키 파일 읽기는 확인을 받고, `.git` 수정은 차단합니다.
 - **데스크톱 앱**: `nexacoder-desktop.exe`는 같은 에이전트를 OpenCode 화면처럼 생긴 창(WPF)에서 씁니다. 수정 diff는 줄 번호와 함께 보여주고, 승인은 Enter 한 번으로 합니다. diff 줄을 누르면 Visual Studio나 VS Code의 그 줄이 열립니다. 자세한 내용은 [데스크톱 앱](#데스크톱-앱)을 보세요.
 - **모델 평가**: `nexacoder eval`이 모델에게 예제 작업을 맡기고 빌드와 숨은 테스트로 0~100점을 매깁니다.
 - **작은 모델 대응**:
   - 같은 호출을 반복하거나 두 호출을 번갈아 되풀이하면 막습니다. 같은 도구가 세 번 연달아 실패하거나 한 파일 수정이 두 번 실패하면 다시 읽고 다른 방법을 쓰라고 알려줍니다.
-  - 모델 이름을 보고 권장 샘플링 값을 보냅니다(Qwen3-Coder: temperature 0.7, top_p 0.8, top_k 20, repetition_penalty 1.05, gpt-oss: 1.0 등). 설정에 적은 값이 우선합니다. gpt-oss는 도구 호출 사이의 추론을 다시 보내 줍니다.
+  - 모델 이름을 보고 권장 샘플링 값을 보냅니다(Qwen3-Coder: temperature 0.7, top_p 0.8, top_k 20, repetition_penalty 1.05, gpt-oss: 1.0, DeepSeek-V4.1-Flash, GLM-5.3-Flash, Muse Glimmer 등). 설정에 적은 값이 우선합니다. gpt-oss와 Muse Glimmer는 도구 호출 사이의 추론을, DeepSeek V4.1과 GLM-5.3은 모든 답변의 추론을 다시 보내 줍니다.
   - "이제 파일을 읽겠습니다"처럼 할 일을 말만 하고 도구를 부르지 않고 멈추면 이어서 하라고 두 번까지 요청합니다.
   - 단계가 셋 이상인 작업은 `todo_write`로 할 일 목록을 먼저 쓰게 합니다. 끝나지 않은 항목이 있으면 목록을 매번 최신 도구 결과 뒤에 다시 보여주고(요청에만 붙이고 기록에는 남기지 않음), 열린 항목을 두고 끝내려 하면 이어서 하거나 목록을 정리하라고 요청합니다.
   - 시스템 프롬프트에 폴더별 C# 타입 지도(`# Types by folder`)를 넣어 어디를 볼지 먼저 압니다. 생성 코드와 private 타입은 빼고, 크기는 `agent.typeMapChars`(기본 3,000자, 0이면 끔)입니다. 테스트와 예제 폴더는 뒤로 밀립니다.
@@ -240,7 +243,7 @@ nexacoder help            # 전체 도움말
 | `--goal`, `--check <조건>` | `run`에서 조건이 모두 맞을 때까지 이어 감. 맞으면 종료 코드 0 ([목표 모드](#목표-모드-goal)) |
 | `--max-steps <n>` | 한 요청에서 모델을 부르는 최대 횟수 |
 
-서버 주소와 모델은 환경 변수 `NEXACODER_BASE_URL`, `NEXACODER_MODEL`, `NEXACODER_API_KEY`, `NEXACODER_CONTEXT_WINDOW`로도 줄 수 있습니다.
+서버 주소와 모델은 환경 변수 `NEXACODER_BASE_URL`, `NEXACODER_MODEL`, `NEXACODER_API_KEY`, `NEXACODER_CONTEXT_WINDOW`로도 줄 수 있습니다. 사용자 설정 폴더(`~/.nexacoder`)는 `NEXACODER_USER_DIR`로 바꿉니다.
 
 ### 데스크톱 앱 (`nexacoder-desktop`)
 ```powershell
@@ -263,6 +266,7 @@ nexacoder-desktop C:\src\MyApp -c    # 가장 최근 세션 이어하기
 | 저장소 테스트가 도는지 | `nexacoder check --test --filter OrderTests` | 없어도 됨 |
 | 참조 찾기가 프로젝트를 제대로 읽는지 | `nexacoder projects` | 없어도 됨 |
 | 참조 찾기 결과 | `nexacoder refs OrderService.Submit` (`src/Order.cs:42`도 가능) | 없어도 됨 |
+| 분석 요청에 어떤 코드가 같이 가는지 | `nexacoder flow OrderService.Submit` (질문 문장도 가능) | 없어도 됨 |
 | MCP 서버 연결과 도구 목록 | `nexacoder mcp` | 없어도 됨 |
 | eval 작업 자체가 맞는지 | `nexacoder eval --check-tasks` | 없어도 됨 |
 
@@ -289,6 +293,8 @@ Visual Studio에서는 **테스트 > 테스트 탐색기**에서 실행하고 �
 | `LlmClientTests` | 서버 응답(스트림, 도구 호출, 추론) 해석 |
 | `MentionTests`, `SessionTests`, `McpTests` | `@` 첨부, 세션 저장, MCP |
 | `ExcelTests` | 엑셀 파일 읽기 |
+| `SqliteTests` | SQLite 파일 읽기와 쓰기, 되돌리기 |
+| `WordTests` | Word 문서 읽기 (Word가 있으면 한 번 실제로 엽니다) |
 | `DesktopTests`, `EditorTests` | 데스크톱 화면 상태, 에디터로 열기 |
 | `EvalTaskTests` | eval 작업과 채점 |
 | `ProjectFileTests` | `.csproj`에 빠진 `.cs` 파일 |
@@ -305,11 +311,13 @@ Visual Studio에서는 **테스트 > 테스트 탐색기**에서 실행하고 �
 | 묻지 않고 진행 | `-y`, `/permissions auto on` | `/auto on`, 사이드바 스위치 |
 | 바뀐 것 보기 | `/changes`, `/diff` | 사이드바의 바뀐 파일, `/changes` |
 | 되돌리기 / 다시 적용 | `/undo` / `/redo` | 같음 |
+| 파일 하나만 되돌리기 | `/revert <파일>` | 오른쪽 **Modified Files**에서 파일에 마우스를 올리고 되돌리기 아이콘, 또는 `/revert <파일>` |
 | 바뀐 줄을 에디터에서 열기 | - | diff 줄 번호 클릭. `/editor`로 에디터 선택 |
 | 이어서 하기 | `nexacoder -c` | `nexacoder-desktop <폴더> -c`, `ctrl+l` |
 | 컨텍스트 비우기 / 새 세션 | `/compact` / `/new` | 같음 (`ctrl+n`) |
 | 저장소 설명 만들기 / 기억시키기 | `/init` / `/remember <메모>` | 같음 |
 | 모델 바꾸기 | `-m <이름>` | `/model` |
+| 답변의 최대 길이 | 설정 파일의 `llm.maxOutputTokens` | 같음 |
 
 **요청을 잘 쓰는 법**:
 - 클래스나 메서드 이름을 적으면 모델이 덜 헤맵니다: "`OrderService.Submit`에 null 체크 추가해줘".
@@ -334,15 +342,15 @@ Visual Studio에서는 **테스트 > 테스트 탐색기**에서 실행하고 �
 | `/skills` | 개발 스킬(C#, WPF, 윈폼, 직접 만든 것) 목록과 파일 위치 보기 ([개발 스킬](#개발-스킬)) |
 | `/new` (`/clear`) | 새 세션 시작. 이전 세션은 저장된 채로 남음 |
 | `/sessions`, `/resume <id>` | 저장된 세션 목록, 다른 세션으로 전환 |
-| `/permissions` | 권한 기본값과 규칙 보기, 바꾸기 ([권한](#권한)) |
+| `/permissions` | 권한 기본값과 "always"로 허용한 것 보기, `forget <번호>`로 지우기 ([권한](#권한)) |
 | `/web on`, `/web off` | 웹 조회(`web_fetch`, `web_search`) 켜기/끄기 ([웹 조회](#웹-조회-선택)) |
 | `/status` | 세션, 모드, 컨텍스트 사용량(대화 앞에 늘 붙는 규칙, 지침 파일, 도구 설명이 각각 몇 토큰인지도), 저장 파일 위치 |
-| `/mcp` | MCP 서버 상태와 도구 목록 |
+| `/mcp` | MCP 서버 상태와 도구 목록. `/mcp start\|stop\|restart <이름>`은 서버 하나를 켜기, 끄기, 다시 켜기 ([MCP 서버](#mcp-서버-외부-도구)) |
 | `/tools` | 마지막 요청에 보낸 도구와 보내지 않은 도구. `/tools all`이나 `/tools ask`(`change`, `run`, `research`, 묶음 이름)는 다음 요청 하나의 도구를 직접 고르고, `/tools auto`는 되돌림 |
 | `/goal <목표> --check <조건>` | 조건이 모두 맞을 때까지 요청을 이어 감 ([목표 모드](#목표-모드-goal)) |
 | `/exit` | 종료 |
 
-데스크톱 앱에는 `/auto`, `/model`, `/editor`, `/open`, `/attach`, `/settings`, `/reload`가 더 있습니다([데스크톱 앱](#데스크톱-앱)).
+데스크톱 앱에는 `/auto`, `/model`, `/output`, `/editor`, `/open`, `/attach`, `/settings`, `/reload`가 더 있습니다([데스크톱 앱](#데스크톱-앱)).
 
 Windows PowerShell 5.1은 파이프 출력 인코딩(`$OutputEncoding`)이 기본값 ASCII라서, 파이프로 프롬프트를 넘기면(`"..." | nexacoder run`) 한글이 `?`로 바뀝니다. 프롬프트는 인자로 넘기거나, 먼저 `$OutputEncoding = [Text.UTF8Encoding]::new($false)`를 실행하세요.
 
@@ -355,26 +363,33 @@ Windows PowerShell 5.1은 파이프 출력 인코딩(`$OutputEncoding`)이 기�
 | `@OrderService.cs` | 저장소에 그 이름의 파일이 하나뿐이면 그 파일 |
 | `@src/OrderService.cs:40-80`, `@src/OrderService.cs:40` | 그 줄부터 (끝 줄까지) |
 | `@docs/주문.xlsx`, `@docs/주문.xlsx:5-40` | 엑셀 파일의 첫 시트를 표로 (그 행부터 끝 행까지) |
+| `@docs/보고서.docx`, `@docs/보고서.docx:40-90` | Word 문서의 글 (그 줄부터 끝 줄까지) |
+| `@data/shop.db` | SQLite 파일의 표 구조, 행 수, 첫 행 몇 개 |
 | `@docs/화면.png` | 그림 (그림을 보는 모델일 때) |
 | `@src/Services` | 폴더의 파일 목록 |
 | `@"My Docs/설계 메모.md"` | 공백이 있는 경로 |
+| `C:\Work\주문.xlsx 요약해 줘` | `@` 없이 붙여 넣은 전체 경로. 요청이 그 경로로 시작하거나 읽기, 비교, 분석 등을 부탁할 때 첨부합니다 |
 
 - 경로 뒤에 붙은 조사나 문장 부호는 빼고 찾습니다: `@OrderService.cs를`, `(@A.cs)`.
 - 코드 블록(\`\`\`)이나 \`백틱\` 안의 `@`, 메일 주소, 파일이 아닌 단어(`@Override`)는 무시합니다.
 - 경로처럼 보이는데 없는 파일, 이름이 같은 파일이 여럿인 경우에는 보내지 않고 알려줍니다.
 - 첨부는 한 요청에 10개까지이고, 모두 합쳐 남은 컨텍스트의 절반까지만 보냅니다. 넘치는 부분은 잘라서 보내고, 나머지는 모델이 `offset`으로 읽을 수 있다고 알려줍니다.
-- 읽기 권한 규칙은 그대로 적용됩니다(`.env` 확인, 저장소 밖 폴더 확인 등).
+- 읽기 권한 규칙은 그대로 적용됩니다(`.env`와 키 파일 확인 등).
 - 데스크톱 앱에서는 파일을 창에 끌어다 놓거나, 탐색기에서 복사해 붙여 넣거나, `ctrl+u`로 골라도 됩니다. 커서 자리에 `@경로`가 들어갑니다. 이렇게 직접 고른 파일은 저장소 밖에 있어도 읽을 때 묻지 않습니다(수정할 때와 거부 규칙은 그대로).
+- 붙여 넣은 경로는 실제로 있는 파일이나 폴더일 때만 첨부합니다. 스택 추적이나 빌드 오류에 나온 경로, 코드 블록 안의 경로는 첨부하지 않습니다.
+- 데스크톱 앱에서는 프로젝트 폴더를 열지 않아도 파일을 첨부하고 물어볼 수 있습니다. 이때 대화와 설정은 `~/.nexacoder/file-requests`에 저장하므로 문서가 있는 폴더에는 아무것도 만들지 않습니다.
 - 컨텍스트가 차면 오래된 첨부부터 지웁니다. 도구 출력을 지울 때와 같은 방식입니다.
 
 **엑셀 파일** (`.xlsx`, `.xlsm`, `.xltx`, `.xltm`): 엑셀이 없어도 읽고, 엑셀에서 열어 둔 파일도 읽습니다(저장된 내용까지). `@`로 붙이거나 모델이 `read`로 읽습니다.
 - 행 번호와 열 이름은 엑셀과 같습니다. 날짜와 백분율은 보이는 대로, 수식은 저장된 값으로 보여 주고 수식 자체는 표 아래에 한 번씩 적습니다. 병합한 셀과 다른 시트(숨긴 시트 포함)도 알려 줍니다.
 - 다른 시트나 범위는 모델이 `sheet` 인자로 읽습니다(`"주문!C5:H40"`). 요청에 시트 이름을 적어 주면 됩니다.
-- 읽기만 합니다. 차트, 그림, 메모는 보이지 않고, `grep`은 엑셀 파일 안을 찾지 않습니다. 옛 형식(`.xls`, `.xlsb`)과 암호가 걸린 파일은 `.xlsx`나 `.csv`로 저장해야 합니다.
+- 시트에 그린 도형과 연결선도 글로 보여 줍니다(어느 도형에서 어느 도형으로 이어지는지). 연결선이 도형에 붙어 있으면 `verified`, 위치만 보고 짐작한 것이면 `candidate`로 나눕니다. 모델이 `view: "diagram"`으로 읽으면 표 없이 도형만 더 자세히 봅니다.
+- 시트 안의 그림(PNG, JPEG, 4장까지)은 그림을 보는 모델이 있을 때 설명으로 바꿔 줍니다. `@`로 붙인 파일이거나 대화 중인 서버로 보내는 그림이면 묻지 않습니다. 모델이 스스로 고른 파일의 그림을 다른 서버(`llm.visionModel`)로 보낼 때만 먼저 물어봅니다. 그림 자체는 세션에 저장하지 않습니다.
+- 읽기만 합니다. 차트와 메모는 보이지 않고, `grep`은 엑셀 파일 안을 찾지 않습니다. 옛 형식(`.xls`, `.xlsb`)과 암호가 걸린 파일은 `.xlsx`나 `.csv`로 저장해야 합니다.
 
 **그림** (`.png`, `.jpg`, `.gif`, `.bmp`, `.tif`): 그림을 보는 모델이면 `@`로 붙인 그림을 요청과 함께 보냅니다. 화면 캡처나 오류 창, 설계 그림을 보여 줄 때 씁니다.
-- 모델 이름에 `VL`이나 `vision` 같은 말이 있으면 저절로 보내고, 아니면 `llm.vision`을 `true`로 적어야 보냅니다. 서버의 모델이 그림을 보는지 모르면 `nexacoder imagecheck`로 확인하세요. 숫자를 그린 그림을 보내서 모델이 맞게 읽는지 봅니다.
-- 그림을 보지 못하는 모델이면 보내지 않고 알려 줍니다. 그림을 보는 모델이 서버에 따로 있으면 `llm.visionModel`에 적으세요. 그 모델이 요청에 비추어 그림을 글로 설명하고, 그 글이 원래 모델에게 갑니다.
+- 모델이 그림을 보는지 따로 설정하지 않아도 됩니다. 이름에 `VL`이나 `vision` 같은 말이 있으면 바로 보내고, 아니면 처음 그림을 붙일 때 숫자를 그린 그림을 한 번 보내서 맞게 읽는지 봅니다. `llm.vision`을 `true`나 `false`로 적으면 시험하지 않고 그대로 따릅니다. `nexacoder imagecheck`는 같은 시험을 직접 해 봅니다.
+- 그림을 보지 못하는 모델이면 보내지 않고 이유를 알려 줍니다. 그림을 보는 모델이 서버에 따로 있으면 `llm.visionModel`에 적으세요. 그 모델이 요청에 비추어 그림을 글로 설명하고, 그 글이 원래 모델에게 갑니다.
   ```jsonc
   { "llm": { "model": "qwen3-coder-30b", "visionModel": { "model": "qwen3-vl-8b" } } }
   ```
@@ -383,12 +398,14 @@ Windows PowerShell 5.1은 파이프 출력 인코딩(`$OutputEncoding`)이 기�
 - 긴 쪽이 1600픽셀(`limits.imageMaxSide`)을 넘으면 줄여서 보냅니다. 1600x900 그림은 컨텍스트를 2,000토큰쯤 씁니다. 컨텍스트가 차면 오래된 그림부터 지웁니다.
 - 그림은 대화에 남아 단계마다 다시 보내집니다. 오래된 vLLM은 요청 하나에 그림을 한 장만 받으므로, 여러 장을 쓰려면 서버를 `--limit-mm-per-prompt`로 띄우세요(지금 버전의 기본값은 999장).
 - 데스크톱 앱에서는 화면 캡처(`win+shift+s`)를 `ctrl+v`로 바로 붙일 수 있습니다. 그림은 `.nexacoder/pasted`에 저장되고(git에는 올라가지 않음, 저절로 지워지지 않음), 보낸 그림은 요청 아래에 작게 보입니다. 누르면 그림 보기 프로그램으로 열립니다.
+- 데스크톱 앱에서는 붙인 그림이 보내기 전에도 프롬프트 위에 작게 보이고, `×`로 뺄 수 있습니다. 모델이 그림을 보지 못하면 그 아래에 바로 이유가 나옵니다. 서버나 모델을 바꿨으면 `try again`을 누르세요. 그림을 본다고 확인한 모델은 기억해서 다음 실행부터 묻지 않습니다.
+- 데스크톱 앱은 `.webp`, `.heic`, `.avif`도 PNG로 바꿔서 붙입니다(Windows에 그 형식의 코덱이 있을 때).
 - 모델이 `read`로 그림을 직접 열지는 못합니다. MCP 도구가 돌려준 그림도 보내지 않습니다.
 
 ## 데스크톱 앱
 `nexacoder-desktop.exe`는 콘솔판과 같은 에이전트, 같은 설정 파일(`nexacoder.json`), 같은 세션 저장소를 씁니다. 화면 구성은 OpenCode를 참고했습니다. 실행 방법은 [실행하기](#데스크톱-앱-nexacoder-desktop)에 있습니다.
 
-폴더는 `ctrl+o`, 최근 폴더 목록(`ctrl+p` → "Open a recent folder")으로 바꾸거나, 폴더를 탐색기에서 창에 끌어다 놓아도 됩니다. 파일을 놓으면 요청에 붙습니다([파일 첨부](#파일-첨부-)). 아직 연 폴더가 없으면 그 파일이 있는 폴더를 엽니다.
+폴더는 `ctrl+o`, 최근 폴더 목록(`ctrl+p` → "Open a recent folder")으로 바꾸거나, 폴더를 탐색기에서 창에 끌어다 놓아도 됩니다. 파일을 놓으면 요청에 붙습니다([파일 첨부](#파일-첨부-)). 아직 연 폴더가 없을 때 솔루션이나 프로젝트 파일(`.sln`, `.csproj` 등)을 놓으면 그 폴더를 엽니다.
 
 **화면**:
 - 가운데: 대화. 요청 옆 막대는 에이전트 색입니다(Build 파랑, Plan 보라).
@@ -404,6 +421,7 @@ Windows PowerShell 5.1은 파이프 출력 인코딩(`$OutputEncoding`)이 기�
   - 에이전트가 일하는 중에 보낸 요청은 프롬프트 위에 "queued"로 보이고, 지금 작업이 끝나면 차례로 보내집니다. `edit`을 누르면 프롬프트로 돌아옵니다. 작업을 멈추거나 오류가 나면 대기 중인 요청은 보내지 않고 프롬프트로 돌려놓습니다.
   - 작업 중에는 프롬프트 아래에 걸린 시간이 나옵니다. 창이 뒤에 있을 때 작업이 끝나면 작업 표시줄 단추가 깜박입니다.
 - 오른쪽 사이드바(`ctrl+b`): 세션 제목, 컨텍스트 사용량, 모델과 서버, 자동 승인 스위치, 웹 조회 스위치([웹 조회](#웹-조회-선택)), MCP 서버 상태, 바뀐 파일(+/- 줄 수, 누르면 diff), 설정 파일 위치. 창 너비가 좁으면 저절로 숨고, `ctrl+b`로 잠깐 띄울 수 있습니다.
+- `/mcp`: MCP 서버마다 상태, 실행하는 명령, 문제가 있으면 그 이유, 도구 목록을 카드로 보여 줍니다. 카드의 버튼으로 서버를 켜고, 끄고, 다시 켭니다. 카드는 서버 상태가 바뀌면 저절로 바뀝니다.
 - 서버 확인: 폴더를 열면 서버에 모델 목록(`GET /models`)을 물어봅니다. 서버가 응답하지 않거나 설정한 모델 이름이 서버에 없으면 바로 알려주고, 사이드바에 상태(연결됨/모델 없음/응답 없음)를 표시합니다. `/model`(또는 사이드바의 "Change model")은 서버에 있는 모델 중에서 고릅니다. 이번 실행에만 적용되며, 계속 쓰려면 `llm.model`을 설정 파일에 적습니다.
 - 아래 상태 줄: 폴더와 git 브랜치.
 
@@ -415,12 +433,12 @@ Windows PowerShell 5.1은 파이프 출력 인코딩(`$OutputEncoding`)이 기�
 | `tab` | Build ↔ Plan 전환 |
 | `esc` | 작업 중지 (포커스가 어디에 있든) |
 | `↑` `↓` (빈 프롬프트에서) | 이전에 보낸 요청 |
-| `/` | 명령 목록이 뜸. `tab`으로 완성, `enter`로 실행 |
-| `@` | 파일 목록이 뜸. 이름이나 경로 일부를 치면 좁혀지고, `tab`/`enter`로 완성. 폴더를 고르면 그 안으로 이어짐 |
+| `/` | 명령 목록이 뜸. `tab`으로 완성, `enter`로 실행. 한글 입력 상태로 쳐도 알아들음(`/ㅡ체` → `/mcp`) |
+| `@` | 파일 목록이 뜸. 이름이나 경로 일부를 치면 좁혀지고, `tab`/`enter`로 완성. 폴더를 고르면 그 안으로 이어짐. 파일이 많으면 뒤에서 찾으므로 입력이 멈추지 않음 |
 | `ctrl+p` | 명령 팔레트 (검색해서 실행) |
 | `ctrl+n` / `ctrl+l` | 새 세션 / 저장된 세션 목록 |
 | `ctrl+o` | 다른 폴더 열기 |
-| `ctrl+u` | 요청에 붙일 파일 고르기 (여러 개 가능) |
+| `ctrl+u` | 요청에 붙일 파일이나 그림 고르기 (여러 개 가능) |
 | `ctrl+v` | 탐색기에서 복사한 파일이나 화면 캡처(`win+shift+s`)면 요청에 붙이기, 글자면 그대로 붙여 넣기 |
 | `ctrl+b` | 사이드바 보이기/숨기기 |
 | `ctrl+=` / `ctrl+-` / `ctrl+0`, `ctrl+휠` | 글자 크기 크게 / 작게 / 원래대로 |
@@ -449,21 +467,30 @@ Windows PowerShell 5.1은 파이프 출력 인코딩(`$OutputEncoding`)이 기�
 ```
 Visual Studio는 vswhere와 기본 설치 폴더(2017~2026)에서 찾고, 떠 있는 Visual Studio는 COM(실행 중 개체 테이블)으로 찾아 그 창에서 파일을 열고 줄로 옮깁니다. Visual Studio에 대화 상자가 떠 있으면 응답하지 않으므로 그렇다고 알려줍니다. 고른 에디터는 사용자별 `~/.nexacoder/desktop.txt`(`editor=`)에 저장됩니다. 실행할 프로그램을 정하는 값이라 저장소의 `nexacoder.json`에는 두지 않습니다.
 
-**명령**: 콘솔판의 명령에 더해 `/auto [on|off]`(자동 승인), `/web [on|off]`(웹 조회), `/model [이름]`(모델 바꾸기), `/editor [이름]`(파일을 열 에디터), `/open [폴더]`, `/settings`(프로그램 옆 `nexacoder.json` 열기), `/reload`(설정 다시 읽기), `/help`가 있습니다. `/undo`를 하면 되돌린 요청이 프롬프트에 다시 들어가서, 고쳐서 다시 보낼 수 있습니다.
+**명령**: 콘솔판의 명령에 더해 `/auto [on|off]`(자동 승인), `/web [on|off]`(웹 조회), `/model [이름]`(모델 바꾸기), `/output [토큰 수|default]`(이번 실행에서 쓸 답변의 최대 길이), `/editor [이름]`(파일을 열 에디터), `/open [폴더]`, `/settings`(프로그램 옆 `nexacoder.json` 열기), `/reload`(설정 다시 읽기), `/help`가 있습니다. `/undo`를 하면 되돌린 요청이 프롬프트에 다시 들어가서, 고쳐서 다시 보낼 수 있습니다.
 
 에이전트가 일하는 중에 창을 닫으면 먼저 묻고, 에이전트를 멈춘 뒤(실행 중인 빌드와 명령도 끝냄) 마지막 단계를 저장하고 닫습니다.
 
-최근 폴더, 사이드바 표시 여부, 창 크기와 위치, 글자 크기, 에디터는 `~/.nexacoder/desktop.txt`에 저장됩니다. 예상하지 못한 오류는 `~/.nexacoder/desktop-errors.log`에 기록됩니다.
+최근 폴더, 사이드바 표시 여부, 창 크기와 위치, 글자 크기, 에디터, 그림을 본다고 확인한 모델은 `~/.nexacoder/desktop.txt`에 저장됩니다. 예상하지 못한 오류는 `~/.nexacoder/desktop-errors.log`에 기록됩니다.
 
 ## 설정 파일
 아래 순서로 읽고, 뒤에 읽은 값이 앞의 값을 덮어씁니다.
 
 1. `nexacoder.exe`가 있는 폴더의 `nexacoder.json`: 이 PC의 모든 저장소에 쓰는 기본값. 서버 주소와 모델 이름은 여기에 두면 편합니다.
-2. `%USERPROFILE%\.nexacoder\config.json`: 사용자별 설정.
+2. `%USERPROFILE%\.nexacoder\config.json`: 사용자별 설정. 환경 변수 `NEXACODER_USER_DIR`로 폴더를 바꿀 수 있습니다(사용자 지침 파일도 그 폴더에서 읽습니다).
 3. 저장소의 `nexacoder.json`(`nexacoder init`으로 생성): 저장소별 설정.
 4. `--config <파일>`, 그다음 환경 변수 `NEXACODER_BASE_URL`, `NEXACODER_MODEL`, `NEXACODER_API_KEY`, `NEXACODER_CONTEXT_WINDOW`.
 
 설정이 어디에도 없으면 처음 실행할 때 `nexacoder.exe` 옆에 `nexacoder.json`을 만들어 줍니다. `baseUrl`과 `model`만 고치면 됩니다(서버가 키를 요구하면 `apiKey`도). 이 파일은 `"autoApprove": false`로 만들어집니다. 신뢰하는 저장소에서 일반 읽기·수정·빌드·테스트를 자동 승인하려면 직접 `true`를 선택할 수 있습니다. 명령·MCP·웹·외부 폴더와 민감 파일은 별도 권한이 필요합니다. 폴더에 쓸 권한이 없으면 만들지 않고 위치만 알려줍니다. 실제로 읽은 파일은 `nexacoder ping`과 대화 모드 시작 화면의 `Config:` 줄에 나옵니다. 전체 옵션과 기본값은 `nexacoder.example.json`에 있습니다.
+
+**YAML로 쓰기**: 같은 자리에 `nexacoder.yaml`(또는 `.yml`)을 두어도 됩니다. 예는 [nexacoder.example.yaml](nexacoder.example.yaml)에 있습니다.
+- 같은 폴더에 `.json`도 있으면 `.json`만 읽고, 읽지 않은 파일을 알려 줍니다. `--config 파일.yaml`로도 줄 수 있습니다.
+- 틀린 곳은 파일과 줄 번호로 알려 줍니다. 앵커(`&`), 별칭(`*`), 태그(`!`), 같은 키를 두 번 쓰는 것은 받지 않습니다.
+
+**모델별 프로필** (`agent.modelProfiles`): 모델 이름마다 프로필을 정합니다. 값은 `auto`, `small`, `full`, `gpt-oss`입니다.
+- 이름을 그대로 쓰거나 `"*qwen3-8b*"`처럼 `*`를 씁니다. 그대로 쓴 이름이 `*`보다 먼저이고, `agent.profile`에 `auto`가 아닌 값을 쓰면 그 값이 가장 먼저입니다.
+- `gpt-oss`(gpt-oss-20b의 기본)는 도구와 규칙을 모두 주면서, 작은 모델에게 주는 코드 위치와 실패 추적 힌트를 함께 줍니다. 서버 설정은 바꾸지 않습니다.
+- `agent.semanticRequestHints`(기본 `auto`: `small`과 `gpt-oss`에서만): 요청에 `형식.메서드`가 있으면 그 메서드를 부르는 곳을 컴파일러로 찾아 요청 앞에 붙입니다.
 
 **API 키**: 서버를 `--api-key`로 띄웠거나(vLLM, SGLang, llama-server) 게이트웨이를 거친다면 키가 필요합니다. `nexacoder.exe` 옆의 `nexacoder.json`(데스크톱 앱의 `/settings`가 여는 파일)이나 `~/.nexacoder/config.json`의 `llm`에 넣습니다.
 ```json
@@ -486,6 +513,7 @@ Visual Studio는 vswhere와 기본 설치 폴더(2017~2026)에서 찾고, 떠 �
 | Ollama | `OLLAMA_CONTEXT_LENGTH=32768 ollama serve` | `http://127.0.0.1:11434/v1` |
 | vLLM | `vllm serve <model> --enable-auto-tool-choice --tool-call-parser hermes` | `http://127.0.0.1:8000/v1` |
 | SGLang | `python -m sglang.launch_server --model-path <model> --context-length 32768 --tool-call-parser qwen3_coder` | `http://127.0.0.1:30000/v1` |
+| oMLX (Mac) | `omlx serve --model-dir ~/models` | `http://127.0.0.1:8000/v1` |
 
 tool calling을 학습한 코딩 모델(Qwen3-Coder, Qwen2.5-Coder, gpt-oss 등)을 권장합니다. `contextWindow`는 서버에 설정한 값과 반드시 같아야 합니다.
 
@@ -497,6 +525,11 @@ tool calling을 학습한 코딩 모델(Qwen3-Coder, Qwen2.5-Coder, gpt-oss 등)
 | Qwen3 (instruct) | 0.7 | 0.8 | 20 | |
 | Qwen3 (thinking), QwQ | 0.6 | 0.95 | 20 | |
 | gpt-oss | 1.0 | 1.0 | | |
+| DeepSeek-V4.1-Flash-1214 | 1.0 | 1.0 | | |
+| DeepSeek-V4.1 (날짜 없는 이름) | 1.0 | 0.95 | | |
+| GLM-5.3-Flash | 1.0 | 0.95 | | |
+| Muse Glimmer (1.0, 1.5) | 1.0 | 0.95 | 64 | |
+| Llama 3, Llama 4 | 0.6 | 0.9 | | |
 | Devstral | 0.15 | | | |
 | Gemma | 1.0 | 0.95 | 64 | |
 | Gemini | 보내지 않음 | | | |
@@ -505,9 +538,44 @@ tool calling을 학습한 코딩 모델(Qwen3-Coder, Qwen2.5-Coder, gpt-oss 등)
 - 적은 값이 우선하고, `null`로 적으면 그 값을 보내지 않습니다(서버 기본값). 지금 쓰는 값은 `nexacoder ping`의 `Sampling:` 줄로 확인합니다.
 - `top_k`, `repetition_penalty`를 모르는 서버가 400으로 거절하면 그 둘을 빼고 다시 보냅니다.
 - gpt-oss는 도구 호출 사이의 추론(`reasoning`)을 다음 요청에 돌려받아야 잘 이어갑니다. 모델 이름이 gpt-oss면 자동으로 보내고, `llm.sendReasoning`(`true`/`false`)으로 바꿀 수 있습니다.
+- 이 표와 아래 모델별 설정은 `model`에 적은 이름으로 정해집니다. 서버를 `--served-model-name my-model`처럼 띄우면 알아보지 못하니 `glm-5.3-flash`처럼 모델을 알 수 있는 이름을 쓰세요.
+
+**최대 출력 토큰**: 한 번에 받을 답변의 최대 길이입니다. 설정 파일(`nexacoder.yaml` 또는 `nexacoder.json`)의 `llm.maxOutputTokens`에 적고, 적지 않으면 25,000입니다. 파일을 고친 뒤 `/reload`를 하면 바뀝니다. `/output 8192`, `/output 16k`는 이번 실행에서만 바꾸며 저장하지 않습니다.
+- 실제로 요청하는 길이는 `contextWindow`에서 대화를 뺀 자리까지입니다. 대화를 위해 비워 두는 자리는 따로 있어서(`contextWindow`가 32,768 이하면 4,096, 32,768에서 생각하는 모델은 8,192, 그보다 크면 4분의 1까지) 25,000으로 두어도 대화 자리가 줄지 않습니다.
+- 서버가 자리가 없다고 거절하면 짧은 길이로 다시 요청합니다.
+
+**Seed**: 모든 요청에 `seed` 42를 보냅니다. 같은 질문에 되도록 같은 답이 나오게 하는 값입니다(서버가 여러 요청을 함께 처리하면 조금 다를 수 있습니다). 같은 요청을 다시 보낼 때는 43, 44로 올려 같은 실패가 되풀이되지 않게 합니다. `"seed": null`이면 보내지 않습니다. Google, DeepSeek, Z.ai의 공식 서버는 이 값을 안내하지 않아서 보내지 않습니다.
+
+**DeepSeek V4.1 Flash**: 이름에 `deepseek-v4.1`, `deepseek-4.1` 또는 `deepseek-flash`가 있으면 자동으로 맞춥니다.
+- 이전 답변의 생각 내용(`reasoning_content`)을 모두 돌려보냅니다. 공식 서버는 이것이 빠지면 400 오류를 냅니다. 대화 자리가 모자라면 오래된 생각부터 지웁니다.
+- 생각하는 정도는 DeepSeek 공식 서버의 기본값과 같은 75로 보냅니다. vLLM은 같은 `high`를 50으로 읽어서 숫자로 보냅니다. `reasoningEffort`에 `low`, `high`, `max`나 1~100을 적어 바꿉니다.
+- vLLM은 0.31.0 이상에서 `--tokenizer-mode deepseek_v41 --tool-call-parser deepseek_v41 --enable-auto-tool-choice --reasoning-parser deepseek_v41`로 띄웁니다. 도구 호출이 본문에 `<｜DSML｜ ...>`로 섞여 와도 읽습니다.
+- 공식 서버를 쓸 때는 `"baseUrl": "https://api.deepseek.com"`, `"model": "deepseek-flash"`이고 `contextWindow`는 1048576까지 됩니다. 코드와 대화가 DeepSeek으로 갑니다.
+
+**GLM-5.3-Flash (SGLang)**: 이름에 `glm-5.3`이나 `glm-5-3`이 있으면 자동으로 맞춥니다.
+```bash
+python -m sglang.launch_server --model-path zai-org/GLM-5.3-Flash --served-model-name glm-5.3-flash \
+  --tool-call-parser glm47 --reasoning-parser glm45 --host 0.0.0.0
+```
+- 이 모델은 생각을 끌 수 없습니다. 도구와 함께 `enable_thinking: false`를 받으면 SGLang이 답을 끝내지 못하고 최대 길이까지 씁니다([SGLang 이슈 48336](https://github.com/sgl-project/sglang/issues/48336)). 그래서 NexaCoder는 이 값을 보내지 않고, `extraBody`에 적혀 있어도 뺍니다.
+- 생각하는 정도는 `high`로 보냅니다. 모델의 기본값 `max`는 제작사가 답변 길이 65,536으로 측정한 설정이라, 25,000에서는 생각하다 끊길 수 있습니다. `reasoningEffort`를 `low`나 `max`로 적어 바꿉니다.
+- 코딩에 권장되는 대로 이전 답변의 생각 내용을 모두 돌려보냅니다(`clear_thinking: false`).
+- 이름만으로 그림을 보는 모델로 알고 첨부한 그림을 보냅니다. 끄려면 `"vision": false`입니다.
+- 답이 `!!!!`로만 나오면 서버 쪽 문제입니다. SGLang 0.5.23에서 알려진 오류([이슈 48964](https://github.com/sgl-project/sglang/issues/48964))이거나 받은 모델 파일이 깨진 경우입니다. NexaCoder는 이런 답을 받으면 바로 멈춥니다.
+
+**Muse Glimmer (Meta)**: 이름에 `muse-glimmer`가 있으면 1.0과 1.5 모두 자동으로 맞춥니다.
+- 이 모델은 생각을 끌 수 없습니다. 생각하는 정도는 Meta가 코딩에 권하는 `high`로 보냅니다. 1.5의 기본값 `xhigh`는 더 오래 생각해서 작은 컨텍스트에서는 답을 쓸 자리가 모자랄 수 있습니다. 느리면 `reasoningEffort`를 `medium`이나 `low`로 적으세요. 1.5가 모르는 값(`none`, `max` 등)은 오류가 나므로 가장 가까운 값으로 바꿔 보냅니다.
+- 한 요청 안에서는 이전 단계의 생각 내용을 돌려보냅니다. 끝난 요청의 생각은 자리만 차지하므로 보내지 않습니다.
+- vLLM은 1.5를 `--tool-call-parser muse --reasoning-parser muse --enable-auto-tool-choice`로 띄웁니다. 1.0은 두 이름이 `muse_glimmer`입니다. SGLang은 둘 다 `muse`입니다.
+- 이 옵션이 없으면 생각, 답, 도구 호출이 `to=self...assistant to=user...`처럼 한 덩어리로 옵니다. NexaCoder가 나눠서 읽지만, 옵션을 켜는 편이 정확합니다.
+- 그림을 보는지는 서버와 변환한 모델 파일에 따라 다릅니다. 첫 그림을 붙일 때 시험해서 알아내며, `nexacoder imagecheck`로 미리 확인할 수 있습니다.
+
+**oMLX**: Mac에서 MLX 형식 모델을 실행하는 서버입니다.
+- `model`에는 모델 폴더 이름이나 관리 화면에서 정한 별칭을 적습니다. 별칭을 쓸 때는 `muse-glimmer`처럼 모델을 알 수 있는 이름이어야 위의 설정이 자동으로 맞춰집니다.
+- 다른 PC에서 접속하려면 `omlx serve --model-dir ~/models --host 0.0.0.0 --api-key <키>`로 띄웁니다. 키가 없으면 oMLX가 시작하지 않습니다. 키는 NexaCoder를 쓰는 PC의 환경 변수에 넣고, 설정에는 `"apiKey": "${OMLX_API_KEY}"`처럼 변수 이름만 적으세요.
 
 **SGLang**:
-- `--tool-call-parser`는 모델에 맞춰 고릅니다. Qwen3-Coder는 `qwen3_coder`, Qwen2.5-Coder와 Qwen3는 `qwen25`, gpt-oss는 `gpt-oss`입니다. 이름은 SGLang 버전마다 다를 수 있으니 `--help`로 확인하세요.
+- `--tool-call-parser`는 모델에 맞춰 고릅니다. Qwen3-Coder는 `qwen3_coder`, Qwen2.5-Coder와 Qwen3는 `qwen25`, gpt-oss는 `gpt-oss`, GLM-5.3-Flash는 `glm47`입니다. 이름은 SGLang 버전마다 다를 수 있으니 `--help`로 확인하세요.
   - 이 옵션이 없으면 도구 호출이 본문 텍스트로 옵니다. NexaCoder가 그 텍스트도 읽지만, 옵션을 켜는 편이 정확합니다. `nexacoder toolcheck`가 어느 쪽이 맞는지 알려줍니다.
 - 생각(thinking) 모델은 `--reasoning-parser qwen3`(또는 `deepseek-r1`)을 붙이면 생각 내용이 답변과 분리돼서 옵니다.
 - `model`은 `--served-model-name`으로 정한 이름(없으면 `--model-path` 값)입니다. `nexacoder ping`이 서버의 모델 목록을 보여줍니다.
@@ -533,6 +601,44 @@ vLLM에서 gpt-oss를 쓸 때 나는 오류는 [문제 해결](#문제-해결)�
 - `temperature`는 Gemini 3 이후 모델이 기본값(1.0)을 권하므로 보내지 않습니다(모델 이름이 gemini면 적지 않아도 같음). 생각(thinking)도 출력 토큰을 쓰므로 `maxOutputTokens`를 넉넉히 둡니다.
 - 회사망처럼 프록시를 거쳐야 하면 `proxy`를 `"system"`이나 프록시 주소로 둡니다.
 
+### Word 문서
+
+`.docx`, `.docm`, `.dotx`, `.dotm`, `.doc`, `.dot`, `.odt`를 읽습니다. `@`로 붙이거나 모델이 `read`로 읽습니다. "보고서.docx에서 해결되지 않은 메모를 정리해 줘", "이 사양서와 코드가 맞는지 확인해 줘"처럼 쓰면 됩니다.
+
+- PC에 설치된 Word를 COM 자동화로 실행해서 엽니다. 창은 뜨지 않고, 읽기 전용으로 열며, 매크로는 실행하지 않습니다. 다 읽으면 닫습니다.
+- 보여 주는 것: 쪽수, 제목과 자동 번호, 표(병합한 셀 표시), 글상자, 머리글과 바닥글, 각주, 그림의 대체 텍스트, 메모(누가, 어디에, 답글, 해결 여부), 변경 내용 추적(`[+추가+]`, `[-삭제-]`).
+- 문서를 Word에서 열어 둔 채로도 읽습니다. 마지막으로 저장한 내용을 읽고, 열려 있는 창은 건드리지 않습니다.
+- 처음 읽을 때 Word를 켜느라 5~10초쯤 걸립니다. 같은 문서의 다음 부분은 바로 나옵니다.
+- Word가 없는 PC에서는 `.docx` 계열만 파일에서 직접 읽습니다. 이때는 쪽수가 나오지 않고 자동 번호는 `-`로 보입니다.
+- 암호가 걸린 문서는 열지 못하고 이유를 알려 줍니다. 100MB보다 큰 문서도 읽지 않습니다.
+- 읽기만 합니다. `grep`은 Word 문서 안을 찾지 않습니다.
+
+### SQLite 파일
+
+`.db`, `.db3`, `.sqlite`, `.sqlite3` 같은 SQLite 파일을 읽고 고칩니다. 이름이 달라도 내용이 SQLite면 알아봅니다. Windows 10과 Windows Server 2016부터 들어 있는 엔진(`winsqlite3.dll`)을 쓰므로 따로 설치할 것이 없고, 인터넷이 없는 PC에서도 됩니다.
+
+| 도구 | 하는 일 |
+|---|---|
+| `read` | 표, 뷰, 인덱스를 만든 SQL과 행 수, 첫 행 몇 개를 보여 줍니다. `sheet`에 표 이름을 주면 그 표의 행을 `offset`, `limit`으로 나눠 보여 줍니다. |
+| `sqlite_query` | SELECT를 실행합니다. 파일을 읽기 전용으로 열어서 아무것도 바꾸지 못합니다. 계획 모드에서도 쓸 수 있습니다. |
+| `sqlite_execute` | INSERT, UPDATE, DELETE, CREATE TABLE 등을 실행합니다. 없는 경로를 주면 새 파일을 만듭니다. |
+
+"shop.db에서 납기가 지난 주문을 늦음으로 표시해 줘"처럼 말하면 됩니다. SQL 도구 두 개는 요청에 SQLite 파일이 나오거나 모델이 그런 파일을 읽은 뒤에만 모델에게 보냅니다. 다른 요청의 컨텍스트를 쓰지 않게 하려는 것입니다.
+
+고칠 때는 다음 순서로 합니다.
+1. SQL을 메모리에 만든 사본에서 먼저 실행합니다. SQL이 틀렸거나 고유 키, 외래 키에 어긋나면 파일을 건드리지 않고 이유를 모델에게 돌려줍니다.
+2. 승인 창에 SQL과 함께 실제로 바뀌는 행을 표마다 전후로 보여 줍니다.
+3. 승인하면 파일을 복사해 두고 트랜잭션 하나로 실행합니다. 중간에 실패하면 전부 취소됩니다. 사본은 만든 직후 원본과 행을 비교하고, 다르면 고치지 않습니다.
+4. 저장을 확정하기 직전에 실제로 바뀐 행을 승인받은 내용과 비교합니다. 행의 키, 바뀌기 전 값, 새 값이 모두 같아야 확정하고, 하나라도 다르면 전부 취소하고 알려 줍니다. 승인을 기다리는 사이 다른 프로그램이 같은 수의 다른 행을 바꿔 놓은 경우도 여기서 걸립니다. 상관없는 행만 바뀌었으면 그대로 진행합니다.
+
+`datetime('now')`나 `random()`이 든 SQL은 새 값이 실행할 때마다 달라지므로 어느 행인지만 비교합니다. 행을 고르는 조건에 들어 있어 매번 다른 행이 걸리면 취소합니다. `/undo`는 사본이 깨져 있으면 되돌리지 않고 지금 파일을 그대로 둡니다.
+
+- `/undo`, `/redo`, `/diff`와 데스크톱의 변경 파일 목록은 다른 파일과 똑같이 동작하고, 바뀐 내용을 행으로 보여 줍니다.
+- 다른 프로그램이 열어 둔 파일(WAL 방식 포함)도 읽고 고칩니다. 그 프로그램이 쓰는 중이면 5초까지 기다립니다.
+- 64MB보다 큰 파일은 미리 실행해 보지 않고 SQL만 보여 줍니다. 200MB보다 큰 파일은 사본을 남기지 않아 `/undo`로 되돌릴 수 없고, 승인 창에 그렇게 적습니다.
+- SQL 하나는 30초까지 실행합니다. 다른 파일을 여는 `ATTACH`와 `VACUUM INTO`는 막습니다.
+- 암호화된 SQLite 파일(SQLCipher 등)은 열지 못합니다.
+
 ## 되돌리기
 `/undo`는 요청 단위로 되돌립니다. 한 요청에서 파일 여러 개를 고쳤다면 모두 요청 전 상태로 돌아가고, 새로 만든 파일은 지워집니다.
 - 어떤 파일을 어떻게 되돌릴지 먼저 보여줍니다.
@@ -542,6 +648,13 @@ vLLM에서 gpt-oss를 쓸 때 나는 오류는 [문제 해결](#문제-해결)�
 - `/redo`는 되돌리기 직전 상태를 그대로 다시 씌웁니다. 새 요청을 보내면 `/redo`는 더 이상 쓸 수 없습니다.
 - 세션을 이어가도(`-c`) `/undo`는 그대로 쓸 수 있습니다. `/redo`는 프로그램을 끄면 사라집니다.
 - 바뀐 파일의 원본은 `.nexacoder/backups`에 있습니다.
+
+**파일 하나만 되돌리기**: 나머지 수정은 그대로 두고 고른 파일만 NexaCoder가 처음 고치기 전으로 돌립니다. 여러 요청에서 고친 파일도 한 번에 돌아가고, SQLite 파일도 됩니다.
+- 창에서는 오른쪽 **Modified Files**의 파일에 마우스를 올리면 나오는 되돌리기 아이콘을 누릅니다. 파일을 눌러 diff를 본 뒤 그 위의 **Revert**를 눌러도 됩니다. **Revert all**은 목록의 파일을 모두 되돌리며, 먼저 확인을 받습니다.
+- 명령으로는 `/revert src/A.cs`입니다. 경로의 일부만 써도 되고, 여러 파일이 맞으면 어느 것인지 묻습니다. `/revert all`은 모두 되돌립니다.
+- 잘못 눌렀다면 바로 아래 나오는 **Put the changes back**을 누르거나 `/redo`를 씁니다. 다음 요청을 보내기 전까지 됩니다.
+- 대화는 그대로 남고, 모델에게는 어느 파일을 되돌렸는지 알려 줍니다. 그래서 다음 요청에서 같은 수정을 다시 하지 않습니다.
+- NexaCoder가 새로 만든 파일이면 지워집니다. NexaCoder가 쓴 뒤에 직접 고친 파일이면 먼저 확인을 받습니다.
 
 ## 세션과 컨텍스트
 **저장**: 세션은 단계마다 `.nexacoder/sessions/<id>.json`에 저장됩니다. 프로그램이 도중에 꺼져도 마지막 단계까지 남습니다.
@@ -587,8 +700,8 @@ vLLM에서 gpt-oss를 쓸 때 나는 오류는 [문제 해결](#문제-해결)�
 **자동 메모 (`.nexacoder/memory.md`)**: 모델은 `remember` 도구로 다음 세션에 필요한 사실을 직접 적습니다.
 - 적는 것: 빌드·테스트·실행 방법, 저장소의 규칙, 일하다 부딪힌 함정, 사용자가 늘 그렇게 하라고 한 것. 한 번에 한 줄(300자까지)입니다.
 - 적지 않는 것: `AGENTS.md`에 이미 있는 내용, 지금 하는 작업의 상태나 다음 할 일.
-- 같은 내용은 두 번 적지 않습니다. 틀린 메모는 모델이 `replaces`로 바꿉니다. 파일은 4000자까지이고, 차면 덜 쓸모 있는 메모를 바꾸라고 모델에게 알려줍니다.
-- 새 세션이 시작될 때 한 번 읽어서 프롬프트 맨 끝에 넣습니다. 세션 중에 적은 메모는 그 세션에서는 이미 대화에 있으므로 프롬프트를 바꾸지 않습니다(서버의 프롬프트 캐시가 그대로 쓰입니다).
+- 중복 메모는 저장하지 않습니다. `replaces`로 틀린 메모를 수정할 수 있습니다. 프로젝트별 로컬 저장 한도는 64,000자이고 한 메모는 300자입니다. 저장이 겹치면 실패를 알리고 기존 파일을 직접 덮어쓰지 않습니다.
+- 요청마다 관련 단어와 최근 메모를 기준으로 필요한 메모만 선택합니다. 별도 임베딩 서버나 외부 검색 서비스 없이 로컬에서 처리하며 프롬프트에는 최대 4,000자(작은 컨텍스트에서는 더 적게)만 포함합니다. 저장된 사실은 권한이나 최신 사용자 지시를 대신하지 않습니다.
 - 승인을 묻지 않고, Plan 모드에서도 씁니다. NexaCoder 자신의 폴더에만 쓰기 때문입니다.
 - `.nexacoder`는 git에 올라가지 않으므로 이 PC에서만 쓰는 메모입니다. 팀과 나눌 내용은 `AGENTS.md`(`/remember`)에 적으세요.
 - `/memory`가 메모를 보여주고, `/memory clear`가 지웁니다. 파일을 직접 고쳐도 됩니다. `/status`에 메모 수가 나옵니다.
@@ -660,6 +773,15 @@ files: Plc*.cs
 - NuGet 복원 실패처럼 빌드 환경 문제는 에이전트가 아니라 사용자에게 알립니다. 솔루션이나 빌드 도구가 없으면 한 번 알리고 그 세션에서는 끕니다.
 - `"test"`로 두면 테스트까지 실행하고, `"off"`로 두면 끕니다.
 
+**버그 수정의 확인** (작은 모델 프로필):
+- 실패하던 테스트가 사라지거나, 이름이 바뀌거나, 건너뛰게 되면 고친 것으로 보지 않습니다. 통과하던 테스트가 새로 실패해도 마찬가지입니다. 새로 쓴 테스트가 실제로 실행됐는지도 테스트 결과 파일로 확인합니다.
+- 실패한 테스트의 파일은 고치지 못합니다. 요청이 테스트를 고치라는 것이거나 그 파일에 컴파일 오류가 있으면 고칠 수 있습니다.
+- 원래부터 실패하던 테스트는 한 번 알리기만 하고, 확인할 수 없는 것(직접 정한 테스트 명령 등)은 막지 않습니다.
+
+**고칠 파일을 정한 요청**: `OrderService.cs만 수정해 줘`, `only change A.cs and B.cs`처럼 쓰면 그 파일만 고칩니다.
+- 다른 파일을 고치려는 도구와 명령 실행은 거절하고 모델에게 이유를 알립니다. 읽기, 빌드, 테스트는 그대로 됩니다.
+- 아직 없는 파일도 적을 수 있고, 같은 이름의 파일이 여럿이면 모두 고칠 수 있습니다.
+
 **빌드가 읽지 않는 파일의 확인** (`build.checks`):
 - 워크플로우(`.workflow`)나 YAML처럼 빌드가 읽지 않는 파일은 빌드로 확인되지 않습니다. 그런 파일을 검사하는 명령을 `build.checks`에 적으면, 에이전트가 그 파일을 고친 턴이 끝날 때 NexaCoder가 실행합니다. 종료 코드가 0이 아니면 출력을 빌드 오류처럼 에이전트에게 돌려줘 같은 턴에서 고치게 합니다(`build.maxFixAttempts`까지).
   ```jsonc
@@ -678,18 +800,27 @@ files: Plc*.cs
 **프로그램 실행**: "만들고 실행해줘"라고 하면 에이전트가 빌드한 뒤 `run_command`로 실행하고 출력을 보여줍니다. NexaCoder는 이 PC에 무엇으로 빌드할 수 있는지(.NET SDK, Visual Studio의 MSBuild)를 모델에게 알려줍니다. .NET SDK 없이 Visual Studio만 있으면 `dotnet new`/`dotnet run` 대신 옛 형식 csproj(.NET Framework)를 만들어 MSBuild로 빌드하고 `bin\*.exe`를 실행하게 합니다. 입력을 받는 프로그램은 입력 파일로 실행하고(`app.exe < input.txt`), 창을 띄우는 프로그램은 실행하지 않고 이유를 알려줍니다.
 
 ## 권한
-- 기본값: 일반 읽기는 허용하고, 수정(`edit`), 빌드(`build`), 테스트(`test`), 명령(`command`), MCP 도구(`mcp`), 웹 조회(`web`, [웹 조회](#웹-조회-선택)), 저장소 밖 폴더(`external_directory`)는 확인합니다. 처음 실행할 때 `autoApprove`는 `false`입니다.
+- 기본값: 일반 읽기는 허용하고, 수정(`edit`), 빌드(`build`), 테스트(`test`), 명령(`command`), MCP 도구(`mcp`), 웹 조회(`web`, [웹 조회](#웹-조회-선택)), 저장소 밖 폴더의 파일 수정과 명령 실행(`external_directory`)은 확인합니다. 처음 실행할 때 `autoApprove`는 `false`입니다.
+- 저장소 밖 폴더의 파일은 묻지 않고 읽습니다(`external_read`). 다른 프로젝트를 읽고, 찾고, 비교할 때 승인이 필요 없습니다. 수정은 그대로 묻습니다.
+  - 비밀번호나 로그인 정보가 있는 곳은 읽을 때도 묻습니다. `.ssh`, `.aws`, `.azure`, `.config`, `.nexacoder` 같은 폴더, `AppData`의 프로그램 데이터, `nexacoder.json`(API 키), `id_rsa`, `.git-credentials` 등입니다. 검색에서는 빼고, 뺐다고 알려 줍니다.
+  - 밖의 파일을 읽을 때마다 확인하려면 `"external_read": "ask"`, 아예 막으려면 `"external_directory": "deny"`로 두세요. `external_directory`에 폴더별 규칙을 적었다면 읽기에도 그 규칙이 적용됩니다.
+  - 이 버전 전에 만든 설정 파일에 `"external_directory": "ask"`가 있어도 읽기는 묻지 않습니다.
 - 기본값은 `defaultPermissions`로 바꿉니다. 값은 `allow`(묻지 않음), `ask`(매번 확인), `deny`(차단)입니다. 예를 들어 수정은 묻지 않고 명령만 확인받으려면:
   ```json
   "defaultPermissions": { "edit": "allow", "command": "ask" }
   ```
-- 대화 중에는 `/permissions`가 현재 기본값과 규칙을 보여줍니다. `/permissions edit allow`처럼 바꿀 수 있고, `/permissions auto on`은 `-y`와 같습니다. 이렇게 바꾼 값은 종료하면 사라지니, 계속 쓰려면 설정 파일에 넣으세요.
+- 대화 중에는 `/permissions`가 현재 기본값과 규칙을 보여줍니다. `/permissions edit allow`처럼 바꿀 수 있고, `/permissions auto on`은 `-y`와 같습니다. 이렇게 바꾼 기본값은 종료하면 사라지니, 계속 쓰려면 설정 파일에 넣으세요.
 - 사용자 기본값 또는 일치하는 규칙에 `deny`가 있으면 이후 `allow`보다 우선합니다. `.env`와 키 파일 읽기·수정은 매번 별도 확인하며 `.git` 수정은 차단합니다.
 - 저장소의 `nexacoder.json`은 함께 받은 파일이라 권한을 좁힐 수만 있습니다. `autoApprove`, `defaultPermissions`의 `allow`와 저장소의 모든 허용 규칙은 무시하고 경고를 보여줍니다. 저장소의 `ask`는 사용자 자동 승인·기존 허용보다 우선해 매번 확인하며 `deny`는 차단합니다. 권한을 넓히는 설정은 `nexacoder.exe` 옆의 `nexacoder.json`이나 `~/.nexacoder/config.json`에 두세요. API 키(`llm.apiKey`)도 저장소 파일에서는 무시합니다([API 키](#설정-파일)).
 - `run_command`는 기본으로 매번 승인을 받습니다. "always"는 그 명령줄에만 적용됩니다.
+- **"always"로 답한 승인은 저장됩니다.** 같은 프로젝트에서는 새 세션을 열거나 프로그램을 다시 켜도 묻지 않습니다. 다른 프로젝트에는 적용되지 않습니다.
+  - 명령은 그 명령줄과 실행 폴더, MCP는 그 도구, 웹은 그 사이트, 빌드와 테스트는 그 대상에만 적용됩니다. 수정(`edit`)은 그 프로젝트의 모든 수정에 적용됩니다.
+  - `/permissions`가 저장된 목록을 보여 줍니다. 창에서는 `Delete` 버튼으로, 콘솔에서는 `/permissions forget 2`나 `/permissions forget all`로 지웁니다. 지우면 다시 묻습니다. 창의 사이드바에는 "3 always allowed"처럼 개수가 나옵니다.
+  - 매번 묻는 것(`.env`와 키 파일, 로그인 정보가 있는 폴더, 명령을 잇거나 리디렉션하는 명령, 저장소의 `ask` 규칙, 웹 내용을 읽은 뒤의 명령)에는 "always" 버튼이 없습니다. 비밀번호나 토큰이 들어 있는 명령은 이번 세션에만 적용하고 파일에 쓰지 않습니다.
+  - 저장 위치는 `~/.nexacoder/approvals.json`입니다. 저장소 안에 두지 않으므로, 받은 저장소가 스스로 권한을 넓힐 수 없습니다. `deny` 규칙은 저장된 승인보다 우선합니다.
 - 규칙으로 허용할 수 있습니다: `{ "action": "command", "path": "git status*", "effect": "allow" }`. `*`는 아무 글자와 맞습니다.
 - `&`, `|`, `>`, `<`, `^`, `%` 등이 들어간 명령(연결, 파이프, 리디렉션, 변수)은 허용 규칙이 있어도 승인을 받습니다.
-- `-y`(`autoApprove`)는 일반 읽기·수정·빌드·테스트만 자동 승인합니다. 명령·MCP·웹·외부 폴더·민감 파일은 별도 승인 정책을 적용합니다. 승인된 프로세스 자체는 현재 OS 사용자 권한으로 실행됩니다. 이 정책은 OS 샌드박스가 아니며 빌드·테스트도 저장소 코드를 실행할 수 있으므로 신뢰한 저장소에서만 자동 승인하세요. 감사 기록은 메모리 내 제한된 기록이며 영구 보안 로그나 모든 세션 출력의 비밀정보 삭제를 보장하지 않습니다.
+- `-y`(`autoApprove`)는 일반 읽기·수정·빌드·테스트만 자동 승인합니다. 명령·MCP·웹·외부 폴더 수정·민감 파일은 별도 승인 정책을 적용합니다. 승인된 프로세스 자체는 현재 OS 사용자 권한으로 실행됩니다. 이 정책은 OS 샌드박스가 아니며 빌드·테스트도 저장소 코드를 실행할 수 있으므로 신뢰한 저장소에서만 자동 승인하세요. 감사 기록은 메모리 내 제한된 기록이며 영구 보안 로그나 모든 세션 출력의 비밀정보 삭제를 보장하지 않습니다.
 
 ## 웹 조회 (선택)
 인터넷이 되는 PC에서 에이전트가 문서, API 레퍼런스, 오류 메시지를 찾아보게 할 수 있습니다. 기본은 꺼져 있고, 폐쇄망에서는 그대로 두면 됩니다.
@@ -737,6 +868,30 @@ files: Plc*.cs
 ```json
 "wiki": { "enabled": true, "path": ".team-wiki/wiki", "indexChars": 3000 }
 ```
+
+## 코드 분석 (호출 흐름)
+"OrderService.Place가 어떻게 동작하는지 분석해 줘"처럼 코드를 설명하거나 분석해 달라고 하면, 모델에게 맡기기 전에 NexaCoder가 요청에 나온 코드에서 출발해 연결된 코드를 따라갑니다. 결과는 요청 앞에 메모로 붙습니다. 모델이 이름이 나온 파일 하나만 읽고 나머지를 짐작해서 답하는 일을 줄이려는 기능입니다. `nexacoder flow <이름>`으로 같은 내용을 직접 볼 수 있습니다(모델은 부르지 않습니다).
+
+**따라가는 것**
+
+| 연결 | 예 |
+|---|---|
+| 호출과 호출한 곳 | `_stock.Reserve(id)`, `Selector.For(kind).Charge()`, `foreach (var g in _gateways) g.Charge()` |
+| 인터페이스와 상위 클래스 뒤의 실제 클래스 | `IStock.Reserve` → `SqlStock.Reserve`. `AddSingleton<IStock, SqlStock>()`처럼 등록한 곳이 있으면 어느 클래스인지도 알려 줍니다 |
+| 이벤트와 메시지 | `Changed += OnChanged`, `Subscribe<OrderPlaced>(Take)`와 `Publish(new OrderPlaced(id))` |
+| 이름으로 찾아서 부르는 메서드(리플렉션) | `GetMethod("OnStart")`, `GetMethod(nameof(X.Run))`, `InvokeMember(...)`, `CreateDelegate(...)`, `GetMethod("On" + name)`(앞뒤가 맞는 메서드 모두) |
+| 특성으로 찾는 메서드 | `GetCustomAttribute<CommandAttribute>()`와 `[Command("LOAD")]`가 붙은 메서드 |
+| 스레드, 타이머, 대리자 | `new Thread(Loop)`, `new Timer(Tick, ...)`, `Task.Run(() => Work())` |
+| 화면 | XAML의 `Click="OnSave"`와 코드 비하인드의 `OnSave` |
+| 상태 변경과 설정값 | `Status = OrderStatus.Paid`, `config["Mail:Host"]`의 값이 있는 곳(비밀번호나 키의 값은 보여 주지 않습니다) |
+
+- 가까운 코드부터 컨텍스트의 1/5까지(최대 10,000토큰) 코드를 그대로 붙입니다. 90줄이 넘는 메서드는 분기와 호출만 추려서 보여 줍니다.
+- 그래도 자리가 없는 코드는 나눠 읽습니다. 부분마다 모델에게 짧게 물어 메모를 받고, 그 메모를 요청에 붙입니다. 최대 `agent.codeFlowParts`번(기본 4, 0이면 끔)이고, 그만큼 답이 늦어집니다.
+- 요청에 코드 이름이 없으면("주문 처리 흐름을 분석해 줘") 클래스 목록에서 관련된 것을 모델이 먼저 고르게 합니다.
+- 답이 읽지 않은 클래스의 동작을 이야기하면, 그 파일의 위치를 알려 주고 한 번 다시 답하게 합니다.
+- 컴파일하지 않고 코드 모양만 봅니다. 실행할 때 정해지는 이름(설정 파일이나 DB에서 읽은 메서드 이름)은 찾지 못합니다. 형식을 알 수 없어 이름만으로 이은 호출에는 `by its name only`라고 적습니다. 정확한 참조가 필요하면 `find_references`를 쓰세요.
+- 큰 저장소의 첫 질문에서는 파일을 읽느라 몇 초 걸립니다(C# 파일 3,200개에서 약 7초). 30초를 넘거나 C# 파일이 5,000개를 넘으면 건너뜁니다.
+- 끄려면 `"agent": { "codeFlow": false }`로 둡니다.
 
 ## 참조 찾기 (find_references)
 에이전트는 멤버 이름을 바꾸거나 시그니처를 고치기 전에 `find_references`로 쓰는 곳을 모두 찾습니다. grep과 달리 컴파일러가 이름을 해석하므로 다음을 구분합니다.
@@ -787,8 +942,19 @@ MSBuildWorkspace(Roslyn의 MSBuild 연동)는 쓰지 않았습니다. 별도 빌
 - 설정 값의 `${이름}`은 환경 변수 값으로 바뀝니다. 토큰은 설정 파일에 적지 말고 환경 변수에 두세요.
 - `command`가 경로 없는 이름이면 PATH에서 PATHEXT 확장자로 찾고, 저장소 폴더는 찾지 않습니다. `.cmd`/`.bat`(예: `npx.cmd`)는 `cmd.exe`로 실행합니다. 작업 폴더는 `cwd`(저장소 기준 상대 경로 가능)이고, 없으면 저장소 루트입니다.
 - 서버는 세션을 시작할 때 연결합니다. 연결에 실패해도 세션은 계속되고, `/mcp`나 `nexacoder mcp`로 이유를 볼 수 있습니다. 서버 프로세스가 죽으면 다음 호출 때 다시 시작합니다.
+- `/mcp start <이름>`, `/mcp stop <이름>`, `/mcp restart <이름>`으로 서버 하나를 켜고 끕니다. 끈 서버는 에이전트가 불러도 다시 켜지지 않습니다.
 - 도구가 많은 서버는 `"offer": "onRequest"`로 두면, 요청에 서버나 도구 이름이 나올 때만 도구 설명을 보냅니다. 평소에는 이름만 알려 주고, 모델이 부르면 실행합니다. 기본 `"auto"`는 도구 라우터(`agent.router`)가 켜져 있을 때만 이렇게 하고, `"always"`는 라우터와 상관없이 늘 보냅니다.
 - 시간 제한: `timeoutSeconds`(기본 120)는 도구 호출 하나, `startupTimeoutSeconds`(기본 30)는 연결과 도구 목록 받기입니다. `"enabled": false`로 끌 수 있습니다.
+
+**기본으로 있는 시뮬레이터 서버**: [NexaEmulator](https://github.com/imagineiluv/NexaOps.Simulator)(PLC)와 NexaSimulator(SECS/GEM)가 이 PC에 있으면 설정하지 않아도 `plc`와 `secs` 서버로 붙습니다.
+- 프로그램은 NexaCoder 폴더 옆에서 찾습니다(예: `NexaCoder`와 나란히 있는 `NexaEmulator` 폴더나 그 안의 `dist`). 다른 곳에 있으면 `simulators.folder`에 적으세요. MCP 도구가 없는 옛 버전이면 `/mcp`가 그렇게 알려 줍니다.
+- 필요할 때만 켜집니다. 요청에 시뮬레이터 이야기가 나오면 그때 프로그램을 켜고 도구를 모델에게 보냅니다. 관계없는 요청에는 도구 설명을 보내지 않으므로 컨텍스트를 쓰지 않습니다.
+  - `에뮬레이터`, `시뮬레이터`, `NexaEmulator`, `emu_check`, `*.scenario.yaml` 같은 말이면 켜집니다.
+  - `PLC`, `MAP`, `SECS`, `S6F11`, `*.workflow` 같은 말은 일반 코드 이야기일 수도 있어서, 연 폴더에 시뮬레이터 설정 파일이 있거나 서버가 이미 켜져 있을 때만 셉니다.
+  - 연 폴더에 시뮬레이터 설정 파일이 바로 들어 있으면(하위 폴더 말고) 세션과 함께 켜집니다.
+- 설정 파일은 연 폴더에서 찾습니다(네 단계 아래까지). 없으면 NexaEmulator 창에서 마지막에 연 파일을, 그것도 없으면 `emulator.yaml`과 `simulator.yaml`을 씁니다. 직접 정하려면 `simulators.plcSettings`와 `simulators.secsSettings`에 적으세요.
+- 읽고 검사하는 도구(`emu_tags`, `emu_check`, `sim_messages` 등)는 묻지 않고 쓰고, 장치를 켜거나 값을 쓰는 도구는 물어봅니다. 권한 규칙으로 바꿀 수 있습니다. 컨텍스트가 24,000토큰보다 작으면 파일을 쓰고 검사하는 도구만 보냅니다.
+- `mcpServers`에 같은 이름(`plc`, `secs`)이나 같은 프로그램을 적어 두었으면 그 설정을 씁니다. 끄려면 `"simulators": { "enabled": false }`입니다.
 
 **승인**:
 - MCP 도구 호출은 인자를 보여주고 승인을 받습니다. `[a]lways`는 그 도구 하나에만 적용됩니다. 규칙으로 허용할 수도 있습니다: `{ "action": "mcp", "path": "docs/*", "effect": "allow" }`. 경로는 `서버/도구`이고, 모든 서버는 `**`입니다.
@@ -825,6 +991,13 @@ nexacoder run --goal --check build --check "test OrderTests" "OrderService에 �
 - 목표가 끝날 때까지 모델의 할 일 목록이 라운드를 넘어 이어지고, 목표와 마지막 확인 결과가 매 단계 모델에게 한 줄로 보입니다.
 - 데스크톱 앱에서도 `/goal`을 씁니다. 도는 동안 입력창 위에 목표, 라운드, 마지막 확인 결과와 멈춤 버튼이 보입니다.
 - 권한은 넓어지지 않습니다. 계획 모드에서는 시작하지 않습니다.
+
+**Persistent goal (선택)**: 기존 `/goal` 동작을 유지하면서 누적 한도와 재실행 방지를 사용할 수 있습니다.
+- 데스크톱/대화형: `/goal --persistent <목표> --check <검증조건>`
+- CLI: `nexacoder run --goal --persistent --check "file done.txt" "작업 목표"`
+- 기본값으로 사용할 때는 `"agent": { "goal": { "cumulativeLimits": true } }`로 설정합니다. 명시적인 `--check` 조건, `attempts: 1`, 양수의 `maxRounds`, `maxTotalSteps`, `maxMinutes`(최대 7일)가 필요합니다.
+- 최초 목표의 라운드·단계·활동 시간 한도가 재개 시 초기화되지 않습니다. 동일한 검증 실패를 반복하며 파일만 변경하는 경우 제한된 횟수 후 중단합니다. 강제 종료·손상·누락·오래된 체크포인트는 자동으로 재실행하지 않습니다. 작업 파일과 기존 결과를 먼저 검토한 후 새 목표로 진행합니다.
+- 세션 단일 쓰기 잠금과 체크포인트 저장 실패 시 실행 거부를 사용합니다. 논리적인 에이전트 단계 한도이며 모든 HTTP 재시도·서브에이전트 호출에 대한 절대 API 호출 한도나 물리적 전원 장애 보장은 아닙니다. Persistent 목표가 남아 있으면 해당 기능을 모르는 구버전으로 세션을 재개하지 마세요.
 
 **여러 번 풀어서 고르기 (선택)**: `agent.goal.attempts`를 2~8로 하거나 `nexacoder run --goal --attempts 3`으로 실행하면, 같은 목표를 저장소 사본에서 각각 따로 풀고 조건을 모두 통과한 것 중 바꾼 줄이 가장 적은 것을 저장소에 적용합니다. 기본은 1(끔)입니다.
 ```powershell
@@ -939,7 +1112,7 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `edit.askedAgain`, `edit.askedAgainOther` | 파일이 그대로인 수정을 작은 모델이 보내, 그 답을 버리고 다시 물음(한 단계에 두 번까지), 새 답이 다른 일을 함 |
 | `edit.nothingAdded` | 모델이 테스트나 메서드를 추가하겠다고 했는데 수정에는 이미 있는 코드만 들어 있음. 파일 끝에 덧붙이는 수정 방법을 알려 줌 |
 | `edit.notAsSaid` | 모델이 설명에서는 어떤 코드를 넣겠다고 했는데 수정에는 옛 코드가 그대로 들어 있음. 빠진 이름을 알려 주고 메서드 전체를 새로 쓰게 함 |
-| `edit.alreadyMade` | 이미 한 수정을 똑같이 다시 보내, 그렇다고 모델에 알려 줌 |
+| `edit.alreadyMade` | 이미 한 수정을 똑같이 다시 보내, 그렇다고 모델에 알려 줌. 그 파일에 컴파일 오류가 남아 있으면 남은 줄도 보여 줌 |
 | `edit.otherFile` | old_string이 다른 파일에 있어, 어느 파일 몇 번째 줄인지 모델에 알려 줌 |
 | `edit.elided`, `edit.wouldDelete` | 코드 대신 생략 주석을 써서 거절, 멤버나 많은 줄이 사라져서 확인을 요구함 |
 | `edit.otherParameters` | 요청에 없는데 메서드의 매개변수가 바뀌어 다른 파일의 호출이 깨지게 되어서 한 번 거절함 (같은 호출을 다시 보내면 진행) |
@@ -957,7 +1130,7 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `edit.sentTwice` | 모델이 새 메서드를 `old_string`과 `new_string`에 똑같이 보냈고 파일의 같은 이름 메서드는 컴파일되지 않아서, 보낸 코드로 바꿔 줌 |
 | `edit.unasked` | 컴파일 오류가 요청에 없고 아무도 부르지 않는 새 메서드 안에 있어서, 고치지 말고 빼라고 알려 줌 |
 | `edit.shownFirst` | 읽지 않은(또는 읽은 뒤 바뀐) 파일을 고치려 해서 거절하고, 그 답에 파일 내용을 함께 보여 줌. 따로 읽는 한 단계가 줄어듦 |
-| `edit.stillErrors` | 새 오류는 없지만 앞선 수정이 만든 컴파일 오류가 그 파일에 아직 남아 있음. 남은 오류를 다시 보여 줌 |
+| `edit.stillErrors` | 새 오류는 없지만 앞선 수정이 만들었거나 마지막 빌드가 알린 컴파일 오류가 그 파일에 아직 남아 있음. 남은 오류를 다시 보여 줌 |
 | `build.hint` | 실패한 빌드의 오류에 고칠 방법을 붙임(값을 반환하지 않는 길이 어디인지 등) |
 | `command.build` | 예전 형식 프로젝트를 `run_command`의 `dotnet build`나 `msbuild`로 빌드하다 실패해서, `build` 도구를 쓰라고 알려 줌 |
 | `edit.newInterface` | 새로 만든 인터페이스(`IInventory`)의 멤버가 그 이름의 클래스(`Inventory`)와 다르게 생김. 다른 멤버와 맞는 선언을 알려 줌 |
@@ -976,6 +1149,7 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `edit.addedToProject` | 새 `.cs`, `.xaml`, `.resx` 파일을 예전 형식 `.csproj`에 자동으로 등록함(`agent.autoAddToProject`) |
 | `edit.usingAdded` | 빠진 `using`을 수정에 자동으로 더함(`agent.autoUsing`) |
 | `edit.reverted` | 빌드를 더 나쁘게 만든 수정을 되돌림 |
+| `tests.putBack` | 요청하지 않은 테스트가 컴파일되지 않아 다 된 기능까지 빌드되지 않게 해서, 요청이 끝날 때 그 테스트 파일을 되돌리고 답에 적어 줌 |
 | `calls.fromText` | 본문 글에서 살려 낸 도구 호출 |
 | `calls.badJson`, `calls.missingArgument`, `calls.unknownTool` | 잘못된 인자 JSON, 빠진 필수 인자, 없는 도구 이름 |
 | `edits.backAndForth` | 같은 파일을 두 모양 사이에서 바꿨다 되돌리기를 되풀이해서, 마지막 오류를 다시 보여 주고 옆의 값도 함께 고치라고 함 |
@@ -988,7 +1162,7 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `nudge.testsAgain` | 테스트가 실패해서 고친 뒤 다시 돌리지 않고 끝내려고 해서 돌리라고 함 |
 | `nudge.testsFail` | 테스트가 실패한 채로 끝내려고 해서, 고치거나 전부터 실패하던 것인지 밝히라고 함 |
 | `nudge.callFailed` | 찾는 도구가 오류를 냈는데 고쳐 부르지 않고 사용자에게 되물어서, 오류대로 고쳐 다시 부르라고 함 |
-| `nudge.unseen` | 요청에 나온 코드를 한 번도 보지 않고 답해서 먼저 읽으라고 함 |
+| `nudge.unseen` | 요청에 나온 코드를 한 번도 보지 않고 답하거나, 아무것도 열어 보지 않고 저장소의 클래스 이름을 들어 답해서 먼저 읽으라고 함 |
 | `nudge.steps` | 단계를 절반 넘게 쓰고도 고치지 않았거나 남은 단계가 적다고 알림 |
 | `calls.searchStopped` | 작은 모델이 단계의 4분의 3을 쓰고도 고친 것이 없어, 고칠 때까지 검색을 막음 |
 | `answer.empty`, `answer.cutOff` | 빈 답, 출력 한도에서 잘린 답 |
@@ -1009,6 +1183,8 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `goal.attempts`, `goal.attemptsPassed` | 목표를 사본에서 푼 횟수, 그중 통과한 횟수(`agent.goal.attempts`). 다른 카운터는 모든 시도의 합 |
 | `goal.reproduced` | 버그 목표에서 고치기 전에 실패하는 테스트가 나와 그 테스트를 조건에 더함(`agent.goal.reproduceFirst`) |
 | `request.map` | 요청과 가까운 파일 목록을 앞에 붙임(`agent.requestMapChars`) |
+| `request.flow`, `request.flowParts` | 설명·분석 요청에 연결된 코드를 따라가서 붙임, 자리가 없어 나눠 읽은 부분의 수(`agent.codeFlow`, `agent.codeFlowParts`) |
+| `answer.unread` | 읽지 않은 클래스의 동작을 이야기한 답을 모델에게 돌려보냄(`agent.codeFlow`) |
 | `read.beforeCheck` | 고친 뒤 한 번도 빌드하지 않고 파일만 여섯 번 봐서, 테스트부터 돌리라고 알려 줌 |
 | `read.afterCheck` | 고친 코드가 테스트를 통과한 뒤에도 파일만 계속 보고 있어서, 빠진 것이 없으면 답하라고 알려 줌 |
 | `read.again` | 그 사이 바뀐 것이 없는데 같은 부분을 세 번 넘게 읽음(시작 줄이 조금씩 달라도 셈). 아직 안 읽은 관련 파일을 알려 줌 |
@@ -1016,6 +1192,8 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `calls.changeForced` | 알려 준 뒤에도 같은 곳만 돌아가며 읽어 수정 도구만 남겼는데 다른 도구를 부름. 거절하고 수정을 하게 함 |
 | `read.connected` | 읽은 C# 파일 아래에, 그 속성을 바꾸는 다른 곳과 그 이벤트를 받는 메서드를 붙임. 버그 수정 요청이면 조건문이 쓰는 속성을 바꾸는 곳도 붙임(`agent.connectedCode`) |
 | `request.example` | 비슷한 성공 사례를 앞에 붙임(`agent.similarExample`) |
+| `edit.outsideRequest` | 요청이 정한 파일 밖을 고치려는 것을 거절 |
+| `repair.verified`, `repair.restored`, `repair.refused` | 버그 수정이 테스트로 확인됨, 통과하던 테스트를 깬 수정을 되돌림, 실패한 테스트를 고치려는 것을 거절 |
 | `picture.described` | 붙인 그림을 `llm.visionModel`의 모델이 글로 설명 |
 | `request.startedAgain` | 모델이 같은 자리를 맴돌아서, 바꾼 파일과 대화를 요청 전으로 되돌리고 처음부터 다시 시작함(`agent.freshStarts`) |
 | `request.recipe` | 요청 앞에 작업 레시피를 붙임(`agent.recipes`) |
@@ -1042,6 +1220,7 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `review.noOrder` | "이름순으로"처럼 순서를 정해 달라는 요청인데 바뀐 코드에 정렬이 없다고 짚어 줌 |
 | `review.rules` | 마지막 점검에, 프로젝트의 스킬에서 읽은 규칙 가운데 새 코드에 관한 줄을 다시 보여 줌 |
 | `review.notRemoved` | 없애거나 옮기라고 한 멤버나 형식이 그대로 남아 있다고 짚어 줌 |
+| `review.onlyTests` | 코드를 고치라는 요청인데 테스트 파일만 바뀌어서, 테스트가 요청대로 기대하게 하고 코드를 고치라고 함 |
 | `review.notMoved` | 옮기라는 요청인데 옮긴 형식이 원래 파일에도 남아 있다고 짚어 줌 |
 | `server.silent` | 서버가 답하지 않았거나 답이 중간에 끊겨 다시 물음 |
 | `review.noCharacter` | "큰따옴표로 감싸고"처럼 글자를 말하는 요청인데 바뀐 코드의 문자열에 그 글자가 없다고 짚어 줌 |
@@ -1146,7 +1325,7 @@ powershell -ExecutionPolicy Bypass -File evals\compare-options.ps1 -Options rout
 - `baseUrl`은 `/v1`까지 씁니다(예: `http://gpu01:8000/v1`).
 - 다른 PC의 서버라면 서버를 `--host 0.0.0.0`으로 띄웠는지 확인하세요.
 - 프록시를 거쳐야 하면 `llm.proxy`를 `"system"`이나 프록시 주소로 바꾸세요(기본 `"none"`).
-- 답이 나오다가 자주 멈추는 연결(VPN 등)이면 `llm.streamPauseSeconds`를 20 정도로 적으세요. 답이 시작된 뒤 그 시간 동안 아무것도 오지 않으면 바로 다시 요청합니다(기본은 `llm.idleTimeoutSeconds`와 같은 300초). 도구 호출을 다 만든 뒤에 한꺼번에 보내는 서버에서는 쓰지 마세요.
+- 답이 나오다가 끊기면 60초 뒤에 알아채고 다시 요청합니다(도구를 쓰는 요청은 남은 출력에 걸릴 시간까지 기다립니다). 자주 끊기는 연결(VPN 등)이면 `llm.streamPauseSeconds`를 20 정도로 적어 더 일찍 알아채게 하세요. 도구 호출을 다 만든 뒤에 한꺼번에 보내는 서버에서는 쓰지 마세요.
 
 **`HTTP 401` 또는 `HTTP 403` 오류가 납니다**: 서버가 키를 요구하거나 키가 틀린 경우입니다. `llm.apiKey`를 넣거나 고치세요([API 키](#설정-파일)). 데스크톱 앱에서는 `/settings`로 고친 뒤 `/reload`합니다.
 
@@ -1156,7 +1335,7 @@ powershell -ExecutionPolicy Bypass -File evals\compare-options.ps1 -Options rout
 
 **있는 클래스를 못 찾습니다(프로젝트 두 개를 비교할 때 등)**
 - 검색은 연 폴더 안에서만 합니다. 두 프로젝트를 비교하려면 둘을 모두 품은 상위 폴더를 여는 것이 가장 좋습니다.
-- 한 프로젝트만 열었다면 요청에 다른 프로젝트의 경로나 이름을 적으세요(예: `C:\work\ShopB의 OrderValidator와 비교해줘`, `ShopB와 비교해줘`). NexaCoder가 그 폴더를 찾아 모델에게 알려 주고, 연 폴더에서 못 찾은 이름은 검색 도구가 그 폴더에서도 찾습니다. 이름만으로 찾는 것은 연 폴더의 옆이나 한 단계 위에 있는, 솔루션이나 프로젝트가 든 폴더입니다. 자동 승인 상태와 무관하게 외부 폴더 접근은 별도 권한 정책에 따릅니다(`external_directory`).
+- 한 프로젝트만 열었다면 요청에 다른 프로젝트의 경로나 이름을 적으세요(예: `C:\work\ShopB의 OrderValidator와 비교해줘`, `ShopB와 비교해줘`). NexaCoder가 그 폴더를 찾아 모델에게 알려 주고, 연 폴더에서 못 찾은 이름은 검색 도구가 그 폴더에서도 찾습니다. 이름만으로 찾는 것은 연 폴더의 옆이나 한 단계 위에 있는, 솔루션이나 프로젝트가 든 폴더입니다. 밖의 폴더를 읽는 데는 승인이 필요 없습니다([권한](#권한)).
 - 다른 프로젝트를 계속 함께 볼 것이면 `/add-dir D:\old\ShopB`로 여세요(시작할 때는 `--add-dir`). 멀리 떨어진 폴더도 되고, 요청마다 경로를 적지 않아도 됩니다.
 - 두 프로젝트를 비교하는 요청이면 NexaCoder가 먼저 코드를 대조합니다. 한쪽에만 있는 클래스, 양쪽에 있지만 다른 멤버, 다른 설정 파일의 목록을 모델에게 주므로, 모델이 검색으로 짐작하지 않습니다(네임스페이스, 주석, 줄바꿈의 차이는 세지 않음). 모델은 `compare_projects` 도구로 한 클래스나 하위 폴더만 다시 비교할 수도 있습니다. 상위 폴더를 열고 "두 프로젝트를 비교해줘"라고만 해도 프로젝트 폴더가 둘이면 됩니다.
 - 답변이 "ShopB에는 OrderValidator가 없습니다"처럼 어떤 클래스나 파일이 없다고 하면, 끝내기 전에 NexaCoder가 직접 찾아봅니다(`agent.checkMissing`). 문장, 비교표의 "없음" 칸, "ShopA에만 있는 클래스" 목록을 봅니다. 실제로 있으면 위치를 화면에 알리고 모델에게 한 번 다시 답하게 합니다.
@@ -1170,9 +1349,9 @@ powershell -ExecutionPolicy Bypass -File evals\compare-options.ps1 -Options rout
 **컨텍스트 길이 오류가 나거나, 모델이 규칙과 요청을 잊은 듯이 답합니다**: `llm.contextWindow`를 서버 값과 같게 맞추세요(llama-server `-c`, Ollama `OLLAMA_CONTEXT_LENGTH`, vLLM `--max-model-len`, SGLang `--context-length`). 서버의 실제 값은 `nexacoder ping`의 `Context:` 줄에 나옵니다. Ollama는 기본값이 작고(4,096일 수 있음), 넘치는 요청의 앞부분을 오류 없이 잘라 낼 수 있습니다.
 
 **답이 안 나오거나 중간에 끊깁니다**
-- 모델이 답 없이 끝나면(생각만 하고 끝나거나 빈 답) NexaCoder가 답을 다시 요청합니다. 생각하다 출력 한도(`llm.maxOutputTokens`, 기본 4096, 생각하는 모델은 8192)를 다 쓴 경우에는 한도를 두 배, 그다음 네 배로 늘려 다시 묻고, 답이 한도에서 끊기면 이어서 쓰게 합니다. 도구를 부르지 않는 동안 두 번까지입니다.
-- 다시 물을 때는 생각을 끄거나 줄입니다: `chat_template_kwargs.enable_thinking=false`, gpt-oss와 Gemini는 `reasoning_effort=low`. 서버가 거부하면 그 값 없이 다시 보냅니다.
-- 그래도 `The model ended without an answer` 경고가 나오면, 생각이 긴 모델(gpt-oss 등)은 `llm.maxOutputTokens`를 8192~16384로 올리거나 `"reasoningEffort": "low"`로 생각을 줄이세요(`reasoning_effort`로 보냅니다). 이때 모델이 마지막으로 하던 생각의 끝부분을 답 대신 보여 주고, 서버가 보낸 원본은 `.nexacoder/sessions/<id>.empty-replies.log`에 남깁니다(요청 설정 포함, 대화 내용과 API 키는 제외). 대화에는 `contextWindow`에서 출력 한도를 뺀 만큼만 쓰입니다.
+- 모델이 답 없이 끝나면(생각만 하고 끝나거나 빈 답) NexaCoder가 답을 다시 요청합니다. 생각하다 출력 한도(`llm.maxOutputTokens`, 기본 25,000)를 다 쓴 경우에는 한도를 두 배, 그다음 네 배로 늘려 다시 묻고, 답이 한도에서 끊기면 이어서 쓰게 합니다. 도구를 부르지 않는 동안 두 번까지입니다.
+- 다시 물을 때는 생각을 끄거나 줄입니다: `chat_template_kwargs.enable_thinking=false`, gpt-oss와 Gemini, 생각을 끌 수 없는 GLM-5.3과 Muse Glimmer는 `reasoning_effort=low`. 서버가 거부하면 그 값 없이 다시 보냅니다.
+- 그래도 `The model ended without an answer` 경고가 나오면, 생각이 긴 모델(gpt-oss 등)은 `llm.maxOutputTokens`를 올리거나 `"reasoningEffort": "low"`로 생각을 줄이세요(`reasoning_effort`로 보냅니다). 이때 모델이 마지막으로 하던 생각의 끝부분을 답 대신 보여 주고, 서버가 보낸 원본은 `.nexacoder/sessions/<id>.empty-replies.log`에 남깁니다(요청 설정 포함, 대화 내용과 API 키는 제외). 대화에는 `contextWindow`에서 답변용으로 비워 두는 자리를 뺀 만큼만 쓰입니다([최대 출력 토큰](#llm-서버)).
 - 고쳐 달라는 요청에서 단계 한도(`agent.maxSteps`, 기본 40)의 절반을 쓰도록 바꾼 것이 없으면, 원인을 알면 이제 고치라고 도구 결과에 덧붙여 알립니다. 남은 단계가 적을 때도 알립니다.
 - 작은 모델이 고쳐 달라는 요청에서 같은 자리를 맴돌면(거절된 호출을 되풀이하거나, 단계의 절반을 쓴 뒤 같은 코드를 자꾸 다시 읽고 바뀌는 것 없는 수정을 보냄) 이번 요청에서 바꾼 파일과 대화를 요청 전으로 되돌리고 한 번 처음부터 다시 시작합니다(`agent.freshStarts`, 작은 모델 프로필은 1, 나머지는 0). 단계 한도는 두 번을 합쳐 셉니다. 명령을 실행했거나, 그 사이 다른 사람이 파일을 고쳤거나, 지금 코드가 빌드나 테스트를 통과한 상태면 되돌리지 않습니다.
 - 단계 한도(`agent.maxSteps`, 기본 40)에 닿거나 같은 호출을 반복해 멈추면, 도구 없이 한 번 더 물어 한 일과 남은 일을 정리하게 합니다. 이어서 시키려면 `-c`로 같은 세션을 엽니다.
@@ -1225,6 +1404,7 @@ NexaCoder 자체를 고칠 때 보는 내용입니다. **.NET Framework 4.8 + C#
 **폐쇄망 NuGet**: 사내 미러에 아래 패키지가 있어야 합니다.
 - 실행
   - `System.Text.Json` 10.0.16
+  - `YamlDotNet` 18.1.2 (YAML 설정 파일)
   - `Microsoft.CodeAnalysis.CSharp` 5.0.0과 의존성(`Microsoft.CodeAnalysis.Common`, `System.Collections.Immutable`, `System.Reflection.Metadata`, `System.Memory` 등)
   - `Microsoft.Web.WebView2` 1.0.3179.45 (데스크톱 앱. Edge WebView2 런타임은 Windows 10/11에 들어 있음)
 - 테스트: `Microsoft.NET.Test.Sdk` 16.11.0, `xunit` 2.4.2, `xunit.runner.visualstudio` 2.4.5
@@ -1236,7 +1416,7 @@ NexaCoder 자체를 고칠 때 보는 내용입니다. **.NET Framework 4.8 + C#
 - `src/NexaCoder.Core`: LLM 클라이언트, 에이전트 루프, 권한, 파일 처리, 설정
   - `Build/`: 프로세스 실행, dotnet/MSBuild/vstest 찾기, 빌드 출력과 TRX 결과 해석
   - `Mcp/`: MCP 클라이언트(JSON-RPC, stdio·HTTP 전송), MCP 도구와 서버 관리
-- `src/NexaCoder.Tools`: read/glob/grep/outline/find_symbol/find_references/edit/replace_symbol/write/rename_symbol/build/test/changes/run_command/remember, Roslyn
+- `src/NexaCoder.Tools`: read/glob/grep/outline/find_symbol/find_references/edit/replace_symbol/write/rename_symbol/build/test/changes/run_command/sqlite_query/sqlite_execute/remember, Roslyn
   - `CSharp/`: 구문 분석, `.csproj` 읽기와 참조 어셈블리 찾기, 메모리 컴파일과 참조 찾기
   - `Hosting/`: 설정 읽기와 에이전트·세션 준비 (콘솔과 데스크톱 앱이 함께 씀)
 - `src/NexaCoder.Cli`: 콘솔 UI와 명령 (실행 파일 `nexacoder`)

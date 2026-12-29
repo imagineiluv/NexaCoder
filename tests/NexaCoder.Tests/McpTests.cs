@@ -587,6 +587,7 @@ using System.Text.RegularExpressions;
 
 static class FakeMcp
 {
+    static readonly string Option = ""--mcp""; // as in a simulator's program
     static void Main(string[] args)
     {
         var input = new StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false), false); // a BOM stays in the text, as in Node
@@ -630,7 +631,8 @@ static class FakeMcp
 }
 ";
 
-        static readonly Lazy<string> Server = new(() =>
+        /// <summary>The program, compiled once for all tests.</summary>
+        internal static readonly Lazy<string> Server = new(() =>
         {
             var folder = Path.Combine(Path.GetTempPath(), "nexacoder-tests", "fake-mcp-" + Guid.NewGuid().ToString("N").Substring(0, 8));
             Directory.CreateDirectory(folder);

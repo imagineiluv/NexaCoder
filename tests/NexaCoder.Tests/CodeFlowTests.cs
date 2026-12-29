@@ -1,0 +1,466 @@
+﻿using System;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using NexaCoder.Core.Agent;
+using NexaCoder.Core.Config;
+using NexaCoder.Core.Files;
+using NexaCoder.Core.Llm;
+using NexaCoder.Core.Tools;
+using NexaCoder.Core.Tools.Routing;
+using NexaCoder.Tools;
+using NexaCoder.Tools.CSharp;
+using Xunit;
+using Xunit.Abstractions;
+
+namespace NexaCoder.Tests
+{
+    /// <summary>A request to explain code goes with how the code is connected, and an answer from names only goes back.</summary>
+    public class CodeFlowTests
+    {
+        readonly ITestOutputHelper _output;
+
+        public CodeFlowTests(ITestOutputHelper output) => _output = output;
+
+        static TempRepo Shop()
+        {
+            var repo = new TempRepo();
+            repo.Write("src/OrderService.cs", @"namespace Shop
+{
+    public class OrderService
+    {
+        readonly IStock _stock;
+        readonly Bus _bus;
+        public OrderService(IStock stock, Bus bus) { _stock = stock; _bus = bus; }
+
+        public void Place(string id)
+        {
+            Check(id);
+            _stock.Reserve(id);
+            _bus.Publish(new OrderPlaced(id));
+        }
+
+        void Check(string id)
+        {
+            if (id.Length > Settings.Number(""order.maxLength"")) throw new System.ArgumentException(id);
+        }
+    }
+}
+");
+            repo.Write("src/Stock.cs", @"namespace Shop
+{
+    public interface IStock { void Reserve(string id); }
+    public class MemoryStock : IStock
+    {
+        public void Reserve(string id) { Log.Write(id); }
+    }
+    public static class Log { public static void Write(string text) { } }
+}
+");
+            repo.Write("src/Bus.cs", @"namespace Shop
+{
+    public record OrderPlaced(string Id);
+    public class Bus
+    {
+        public void Subscribe<T>(System.Action<T> take) { }
+        public void Publish<T>(T sent) { }
+    }
+    public static class Settings
+    {
+        public static int Number(string key) => 1;
+    }
+}
+");
+            repo.Write("src/Mailer.cs", @"namespace Shop
+{
+    public class Mailer
+    {
+        public void Thank(OrderPlaced placed) { Send(placed.Id); }
+        void Send(string to) { Log.Write(to); }
+    }
+}
+");
+            repo.Write("src/Host.cs", @"namespace Shop
+{
+    public class Host
+    {
+        public void Start(Bus bus)
+        {
+            var mailer = new Mailer();
+            bus.Subscribe<OrderPlaced>(mailer.Thank);
+        }
+
+        public void Take(OrderService orders, string id) => orders.Place(id);
+    }
+}
+");
+            repo.Write("src/appsettings.json", "{\n  \"order\": {\n    \"maxLength\": 40\n  }\n}\n");
+            repo.Write("tests/OrderTests.cs", "class OrderTests { void T(Shop.OrderService orders) { orders.Place(\"a\"); } }\n");
+            return repo;
+        }
+
+        static async Task<string> NoteAsync(ToolContext context, string request) =>
+            (await new CodeFlow(context, new SymbolIndex()).FollowAsync(request, _ => { }, CancellationToken.None))?.Note ?? "";
+
+        [Fact]
+        public async Task The_note_follows_calls_interfaces_events_callers_and_settings()
+        {
+            using var repo = Shop();
+            var note = await NoteAsync(repo.Context(), "OrderService.Place가 어떻게 동작하는지 설명해 줘");
+            _output.WriteLine(note);
+
+            Assert.StartsWith(CodeFlow.Header, note);
+            Assert.Contains("- OrderService.Place (src/OrderService.cs:9)", note);
+            Assert.Contains("called by Host.Take (src/Host.cs:11)", note);
+            Assert.DoesNotContain("OrderTests", note);
+            Assert.Contains("which can be MemoryStock.Reserve (Stock.cs:6)", note);
+            Assert.Contains("sends OrderPlaced -> Mailer.Thank (src/Mailer.cs:5), connected in Host.Start (Host.cs:8)", note);
+            Assert.Contains("the setting \"order.maxLength\" is also in src/appsettings.json:3", note);
+
+            // The code itself, not only the names.
+            Assert.Contains("    9|         public void Place(string id)", note);
+            Assert.Contains("Send(placed.Id);", note);
+        }
+
+        [Theory]
+        [InlineData("typeof(Handlers).GetMethod(\"OnStart\").Invoke(new Handlers(), null);", "GetMethod")]
+        [InlineData("var type = target.GetType(); var method = type.GetMethod(nameof(Handlers.OnStart)); method.Invoke(target, null);", "GetMethod")]
+        [InlineData("target.GetType().InvokeMember(\"OnStart\", 0, null, target, null);", "InvokeMember")]
+        [InlineData("Type.GetType(\"App.Handlers, App\").GetMethod(\"On\" + name).Invoke(target, null);", "GetMethod")]
+        [InlineData("target.GetType().GetMethod($\"On{name}\").Invoke(target, null);", "GetMethod")]
+        [InlineData("CallMethod(target, \"OnStart\");", "CallMethod")]
+        [InlineData("var run = (Action)Delegate.CreateDelegate(typeof(Action), target, \"OnStart\"); run();", "CreateDelegate")]
+        public async Task A_method_called_by_reflection_is_followed(string code, string with)
+        {
+            using var repo = new TempRepo();
+            repo.Write("Handlers.cs", "namespace App\n{\n    class Handlers\n    {\n        public void OnStart() { Machine.Open(); }\n    }\n    static class Machine { public static void Open() { } }\n}\n");
+            repo.Write("Runner.cs", "using System;\nnamespace App\n{\n    class Runner\n    {\n        public void Run(Handlers target, string name)\n        {\n            " + code + "\n        }\n        void CallMethod(object on, string name) { }\n    }\n}\n");
+
+            var down = await NoteAsync(repo.Context(), "Runner.Run이 하는 일을 분석해 줘");
+            _output.WriteLine(down);
+            Assert.Contains($"calls Handlers.OnStart (Handlers.cs:5) (found by its name with {with})", down);
+            Assert.Contains("Machine.Open();", down);
+
+            var up = await NoteAsync(repo.Context(), "Handlers.OnStart는 어디서 어떻게 호출되나요?");
+            Assert.Contains($"called by Runner.Run (Runner.cs:8) found by its name with {with}", up);
+        }
+
+        [Fact]
+        public async Task Methods_found_by_their_attribute_or_from_xaml_are_followed()
+        {
+            using var repo = new TempRepo();
+            repo.Write("CommandAttribute.cs", "class CommandAttribute : System.Attribute { public CommandAttribute(string name) { } }\n");
+            repo.Write("Jobs.cs", "class Jobs\n{\n    [Command(\"LOAD\")]\n    public void Load() { }\n    [Command(\"UNLOAD\")]\n    public void Unload() { }\n    public void Other() { }\n}\n");
+            repo.Write("Router.cs", "class Router\n{\n    public void Route(object jobs)\n    {\n        foreach (var m in jobs.GetType().GetMethods())\n            if (m.GetCustomAttribute<CommandAttribute>() != null) m.Invoke(jobs, null);\n    }\n}\n");
+            repo.Write("Main.xaml", "<Window>\n  <Button Click=\"Save_Click\"/>\n</Window>\n");
+            repo.Write("Main.xaml.cs", "class Main\n{\n    void Save_Click(object sender, object e) { }\n}\n");
+
+            var note = await NoteAsync(repo.Context(), "Router.Route 흐름을 설명해 줘");
+            Assert.Contains("calls Jobs.Load (Jobs.cs:3) (found by its attribute [Command])", note);
+            Assert.Contains("calls Jobs.Unload (Jobs.cs:5) (found by its attribute [Command])", note);
+            Assert.DoesNotContain("Jobs.Other", note);
+
+            Assert.Contains("called by Click in Main.xaml:2", await NoteAsync(repo.Context(), "Main.Save_Click은 언제 호출되나요?"));
+        }
+
+        [Fact]
+        public async Task A_name_that_only_looks_the_same_is_no_call()
+        {
+            using var repo = new TempRepo();
+            repo.Write("A.cs", "class A\n{\n    readonly System.IO.Stream _file;\n    public void Run()\n    {\n        _file.Close();\n        Close();\n        void Close() { }\n        System.Console.WriteLine(\"Open\");\n    }\n}\n");
+            repo.Write("B.cs", "class B { public void Close() { } public void Open() { } }\n");
+
+            var note = await NoteAsync(repo.Context(), "A.Run을 분석해 줘");
+            Assert.Contains("- A.Run (A.cs:4)", note);
+            Assert.DoesNotContain("B.", note);
+        }
+
+        [Fact]
+        public async Task References_of_a_method_also_show_where_it_is_named_in_a_text()
+        {
+            using var repo = new TempRepo();
+            repo.Write("Handlers.cs", "class Handlers { public void OnStart() { } }\n");
+            repo.Write("Runner.cs", "class Runner\n{\n    void Run(object o)\n    {\n        o.GetType().GetMethod(\"OnStart\").Invoke(o, null); // not \"OnStart\" here\n    }\n}\n");
+
+            var result = await new FindReferencesTool(new SemanticWorkspace()).Run(repo.Context(), new { name = "Handlers.OnStart" });
+            Assert.False(result.IsError);
+            Assert.Contains("No references found", result.Output);
+            Assert.Contains("Named in a text (1)", result.Output);
+            Assert.Contains("Runner.cs:5  o.GetType().GetMethod(\"OnStart\")", result.Output);
+        }
+
+        /// <summary>A repository with one class to start from, and what it works with.</summary>
+        static TempRepo Repo(params (string File, string Text)[] files)
+        {
+            var repo = new TempRepo();
+            foreach (var (file, text) in files) repo.Write(file, text);
+            return repo;
+        }
+
+        [Fact]
+        public async Task A_strategy_is_found_through_what_a_method_gives_back_and_what_a_list_holds()
+        {
+            const string Gateways = "interface IGateway\n{\n    bool Fits(int kind);\n    void Charge();\n}\nclass Card : IGateway\n{\n    public bool Fits(int kind) => true;\n    public void Charge() { }\n}\nclass Cash : IGateway\n{\n    public bool Fits(int kind) => false;\n    public void Charge() { }\n}\n";
+            foreach (var code in new[]
+            {
+                "var g = _selector.For(1); g.Charge();",
+                "_selector.For(1).Charge();",
+                "foreach (var g in _all) g.Charge();",
+                "_all.First(g => g.Fits(1)).Charge();",
+                "_byKind[1].Charge();",
+                "if (_byKind.TryGetValue(1, out var g)) g.Charge();",
+                "_all.Where(x => x != null).ToList().ForEach(g => g.Charge());",
+            })
+            {
+                using var repo = Repo(("Gateways.cs", Gateways),
+                    ("Selector.cs", "class Selector { public IGateway For(int kind) => null; }\n"),
+                    ("Payment.cs", "using System.Collections.Generic;\nclass Payment\n{\n    readonly Selector _selector;\n    readonly List<IGateway> _all;\n    readonly Dictionary<int, IGateway> _byKind;\n    public void Pay()\n    {\n        " + code + "\n    }\n}\n"));
+                var note = await NoteAsync(repo.Context(), "Payment.Pay를 설명해 줘");
+                Assert.True(note.Contains("which can be Card.Charge (Gateways.cs:9)") && note.Contains("which can be Cash.Charge (Gateways.cs:14)"), code + "\n" + note);
+            }
+        }
+
+        [Fact]
+        public async Task The_class_that_is_registered_for_an_interface_is_said()
+        {
+            foreach (var code in new[] { "services.AddSingleton<IStock, SqlStock>();", "container.Register(typeof(IStock), typeof(SqlStock));" })
+            {
+                using var repo = Repo(("Stock.cs", "interface IStock { void Take(); }\nclass SqlStock : IStock { public void Take() { } }\nclass FakeStock : IStock { public void Take() { } }\n"),
+                    ("Shop.cs", "class Shop\n{\n    readonly IStock _stock;\n    public void Sell() { _stock.Take(); }\n}\n"),
+                    ("Startup.cs", "class Startup\n{\n    void Configure(dynamic services, dynamic container)\n    {\n        " + code + "\n    }\n}\n"));
+                var note = await NoteAsync(repo.Context(), "Shop.Sell 분석해 줘");
+                Assert.Contains("which is, as registered at Startup.cs:5, SqlStock.Take (Stock.cs:2)", note);
+                Assert.Contains("which can be FakeStock.Take (Stock.cs:3)", note);
+            }
+        }
+
+        [Fact]
+        public async Task Threads_timers_and_events_of_a_class_are_followed()
+        {
+            using var repo = Repo(("Machine.cs", @"using System;
+using System.Threading;
+enum State { Idle, Running }
+class Machine
+{
+    public event EventHandler Changed;
+    public Action<string> Done { get; set; }
+    State _state;
+    public void Start()
+    {
+        new Thread(Loop).Start();
+        var timer = new Timer(Tick, null, 0, 100);
+        System.Threading.Tasks.Task.Run(() => Watch());
+    }
+    void Loop() { _state = State.Running; Changed?.Invoke(this, EventArgs.Empty); }
+    void Tick(object o) { Done(""tick""); }
+    void Watch() { }
+}
+"), ("Panel.cs", @"using System;
+class Panel
+{
+    readonly Machine _machine;
+    public Panel() { _machine.Changed += OnChanged; _machine.Done = Show; }
+    void OnChanged(object sender, EventArgs e) { }
+    void Show(string text) { }
+}
+"), ("Other.cs", "using System;\nclass Door { public event EventHandler Changed; void Open() { Changed(this, null); } }\nclass Hall\n{\n    Door _door;\n    Hall() { _door.Changed += OnDoor; }\n    void OnDoor(object s, EventArgs e) { }\n}\n"));
+
+            var note = await NoteAsync(repo.Context(), "Machine.Start가 어떻게 동작하는지 설명해 줘");
+            _output.WriteLine(note);
+            Assert.Contains("hands on Machine.Loop (Machine.cs:15) [sets _state = State.Running] (handed to Thread)", note);
+            Assert.Contains("sends Changed -> Panel.OnChanged (Panel.cs:6), connected in new Panel (Panel.cs:5)", note);
+            Assert.Contains("hands on Machine.Tick (Machine.cs:16) (handed to Timer)", note);
+            Assert.Contains("sends Done -> Panel.Show (Panel.cs:7)", note);
+            Assert.Contains("Machine.Watch (Machine.cs:17)", note);
+            Assert.DoesNotContain("Hall.OnDoor", note); // the event of another class
+        }
+
+        static string LongMethod()
+        {
+            var body = string.Concat(Enumerable.Range(0, 60).Select(i => $"        x += {i};\n        y -= {i};\n"));
+            return "class Big\n{\n    public int Run(int x)\n    {\n        int y = 0;\n" + body + "        if (x > 10)\n        {\n            Save(x);\n        }\n" + body + "        return y;\n    }\n    void Save(int x) { System.Console.Write(x); }\n}\n";
+        }
+
+        [Fact]
+        public async Task A_long_method_is_shown_by_its_branches_and_read_in_parts()
+        {
+            using var repo = Repo(("Big.cs", LongMethod()));
+            var asked = new System.Collections.Generic.List<string>();
+            var notices = new System.Collections.Generic.List<string>();
+            var config = new NexaConfig();
+            config.Llm.ContextWindow = 8192;
+            var context = repo.Context(config: config);
+            var flow = new CodeFlow(context, new SymbolIndex())
+            {
+                Ask = (rules, question, ct) =>
+                {
+                    asked.Add(question);
+                    return Task.FromResult<string?>("Big.Run (Big.cs:3): note " + asked.Count);
+                },
+            };
+
+            var note = (await flow.FollowAsync("Big.Run 분석해 줘", notices.Add, CancellationToken.None))!;
+            Assert.Contains("only its branches and calls", note.Note);
+            Assert.Contains("  126|         if (x > 10)", note.Note);
+            Assert.Contains("  128|             Save(x);", note.Note);
+            Assert.DoesNotContain("x += 7;", note.Note);
+
+            Assert.InRange(asked.Count, 1, 4);
+            Assert.Contains("Part 1 of " + asked.Count, asked[0]);
+            Assert.Contains("x += 7;", asked[0]);
+            Assert.Contains("Big.Run (Big.cs:3): note 1", note.Note);
+            Assert.Contains(notices, n => n.Contains("does not fit into the context at once"));
+            Assert.Equal(asked.Count, context.Stats[AgentStats.RequestFlowParts]);
+
+            // The same question again: its code is in the conversation.
+            Assert.Null(await flow.FollowAsync("Big.Run 분석해 줘", notices.Add, CancellationToken.None));
+
+            config.Agent.CodeFlowParts = 0;
+            asked.Clear();
+            await new CodeFlow(context, new SymbolIndex()) { Ask = flow.Ask }.FollowAsync("Big.Run 분석해 줘", notices.Add, CancellationToken.None);
+            Assert.Empty(asked);
+        }
+
+        [Fact]
+        public async Task A_request_in_words_only_starts_at_the_classes_the_model_picks()
+        {
+            using var repo = Shop();
+            string? list = null;
+            var flow = new CodeFlow(repo.Context(), new SymbolIndex())
+            {
+                Ask = (rules, question, ct) =>
+                {
+                    list ??= question;
+                    return Task.FromResult<string?>("- OrderService\n- NoSuchThing\nnone");
+                },
+            };
+            var note = (await flow.FollowAsync("주문 처리 흐름을 분석해 줘", _ => { }, CancellationToken.None))!;
+            Assert.Contains("OrderService: Place", list);
+            Assert.Contains("- OrderService.Place (src/OrderService.cs:9)", note.Note);
+            Assert.True(note.HasCode);
+
+            flow = new CodeFlow(repo.Context(), new SymbolIndex()) { Ask = (_, _, _) => Task.FromResult<string?>("none") };
+            var steps = (await flow.FollowAsync("이 프로젝트 전체를 설명해 줘", _ => { }, CancellationToken.None))!;
+            Assert.False(steps.HasCode);
+            Assert.StartsWith("Steps that work well for explaining code", steps.Note);
+        }
+
+        [Fact]
+        public async Task Many_methods_of_one_event_are_named_on_one_line()
+        {
+            var names = Enumerable.Range(0, 20).Select(i => "OnBit" + i).ToList();
+            using var repo = Repo(("Signal.cs", "using System;\nclass Signal { public event Action Changed; }\n"),
+                ("Screen.cs", "class Screen\n{\n    readonly Signal[] _bits;\n    public void Open()\n    {\n" + string.Concat(names.Select((n, i) => $"        _bits[{i}].Changed += {n};\n")) + "        Refresh();\n    }\n    void Refresh() { }\n" + string.Concat(names.Select(n => $"    void {n}() {{ Refresh(); }}\n")) + "}\n"));
+            var note = await NoteAsync(repo.Context(), "Screen.Open 분석해 줘");
+            Assert.Contains("20 methods connected to Changed: Screen.OnBit0 (Screen.cs:29), Screen.OnBit1 (Screen.cs:30)", note);
+            Assert.Contains("Screen.OnBit11 (Screen.cs:40) and 8 more\n", note);
+            Assert.Contains("calls Screen.Refresh (Screen.cs:28)", note);
+        }
+
+        [Fact]
+        public async Task Values_of_settings_are_shown_but_never_those_of_passwords()
+        {
+            using var repo = Repo(("Mail.cs", "class Mail\n{\n    public void Open(dynamic config)\n    {\n        Connect(config[\"Mail:Host\"], config[\"Mail:Password\"]);\n    }\n    void Connect(string host, string password) { }\n}\n"),
+                ("appsettings.json", "{\n  \"Mail\": {\n    \"Host\": \"mail.local\",\n    \"Password\": \"hunter22\"\n  }\n}\n"));
+            var note = await NoteAsync(repo.Context(), "Mail.Open 분석해 줘");
+            Assert.Contains("the setting \"Mail:Host\" is also in appsettings.json:3 `\"Host\": \"mail.local\",`", note);
+            Assert.Contains("the setting \"Mail:Password\" is also in appsettings.json:4 `(its value is not shown here)`", note);
+            Assert.DoesNotContain("hunter22", note);
+        }
+
+        [Fact]
+        public async Task The_user_is_told_when_following_the_code_takes_long()
+        {
+            using var repo = Shop();
+            var notices = new System.Collections.Generic.List<string>();
+            var flow = new CodeFlow(repo.Context(), new SymbolIndex()) { NoticeAfter = TimeSpan.Zero };
+            Assert.True((await flow.FollowAsync("OrderService.Place 설명해 줘", notices.Add, CancellationToken.None))!.HasCode);
+            Assert.Contains(notices, n => n.StartsWith("Reading the C# files", StringComparison.Ordinal));
+
+            notices.Clear();
+            flow = new CodeFlow(repo.Context(), new SymbolIndex()) { TimeLimit = TimeSpan.Zero };
+            Assert.Null(await flow.FollowAsync("OrderService.Place 설명해 줘", notices.Add, CancellationToken.None));
+            Assert.Contains(notices, n => n.StartsWith("Following the code took longer", StringComparison.Ordinal));
+        }
+
+        [Fact]
+        public void It_is_switched_off_in_the_settings()
+        {
+            using var repo = Shop();
+            foreach (var on in new[] { true, false })
+            {
+                var config = new NexaConfig();
+                config.Agent.CodeFlow = on;
+                using var app = NexaCoder.Tools.Hosting.AppHost.Create(repo.Root, config, prompt: null);
+                Assert.Equal(on, app.Agent.Follow is not null);
+            }
+        }
+
+        [Theory]
+        [InlineData("OrderService 분석해 줘", true)]
+        [InlineData("버그 원인 분석해줘", true)]
+        [InlineData("OrderService.Place가 어떻게 동작하나요?", true)]
+        [InlineData("Explain how OrderService works", true)]
+        [InlineData("How is the total worked out?", true)]
+        [InlineData("Explain OrderService.Update", true)]
+        [InlineData("Explain it. Update the total.", false)]
+        [InlineData("분석해서 고쳐 줘", false)]
+        [InlineData("OrderService에 로그 추가해 줘", false)]
+        [InlineData("Fix the bug in OrderService", false)]
+        [InlineData("OrderService 파일을 찾아 줘", false)]
+        public void Requests_to_explain_are_told_from_the_others(string request, bool explain) => Assert.Equal(explain, RuleClassifier.AsksToExplain(request));
+
+        [Fact]
+        public async Task An_answer_about_classes_that_were_not_read_goes_back_once()
+        {
+            using var repo = Shop();
+            var context = repo.Context();
+            var index = new SymbolIndex();
+            var flow = new CodeFlow(context, index);
+            var check = new UnreadCode(context, index, flow);
+            Task<AnswerProblem?> CheckAsync(string answer, string request = "이 서비스를 분석해 줘") => check.CheckAsync(request, answer, Array.Empty<string>(), CancellationToken.None);
+
+            var problem = await CheckAsync("OrderService.Place가 IStock과 OrderPlaced를 쓰고, `Mailer.Thank`가 메일을 보냅니다.");
+            Assert.NotNull(problem);
+            Assert.Contains("- OrderService: src/OrderService.cs:3", problem!.Note);
+            Assert.Contains("- Mailer: src/Mailer.cs:3", problem.Note);
+            Assert.DoesNotContain("IStock:", problem.Note); // told by its name
+            Assert.DoesNotContain("OrderPlaced:", problem.Note);
+            Assert.Equal(AgentStats.AnswerUnread, problem.Statistic);
+
+            Assert.Null(await CheckAsync("OrderService가 있습니다.")); // only mentioned
+            Assert.Null(await CheckAsync("OrderService.Place, Mailer.Thank", "OrderService에 로그 추가해 줘"));
+
+            await flow.FollowAsync("OrderService.Place 설명해 줘", _ => { }, CancellationToken.None);
+            Assert.Null(await CheckAsync("OrderService.Place가 Mailer.Thank로 이어집니다."));
+            Assert.Contains("- Host:", (await CheckAsync("Host.Start가 연결합니다."))!.Note);
+            await new ReadTool().Run(context, new { path = "src/Host.cs" });
+            Assert.Null(await CheckAsync("Host.Start가 연결합니다."));
+        }
+
+        [Fact]
+        public async Task The_agent_answers_from_the_code_and_reads_what_it_only_named()
+        {
+            using var repo = Shop();
+            var config = new NexaConfig();
+            var context = repo.Context(config: config);
+            var index = new SymbolIndex();
+            var llm = new ScriptedLlm().ThenAnswer("OrderService.Place가 Host.Start에서 연결됩니다.").ThenCall("read", new { path = "src/Host.cs" }).ThenAnswer("Host.Start는 Mailer를 연결합니다.");
+            var flow = new CodeFlow(context, index);
+            var agent = new CodingAgent(llm, StandardTools.Create(), context, new SystemPromptBuilder(repo.Root, config, ""))
+            {
+                Follow = flow.FollowAsync,
+                CheckAnswer = new UnreadCode(context, index, flow).CheckAsync,
+            };
+
+            var result = await agent.RunAsync("OrderService.Place 분석해 줘", new NullAgentObserver(), CancellationToken.None);
+            Assert.Equal("Host.Start는 Mailer를 연결합니다.", result.FinalText);
+            var texts = llm.Requests[0].Messages.Select(m => m.Content).ToList();
+            Assert.Contains(texts, t => t.Contains(CodeFlow.Header));
+            Assert.EndsWith("OrderService.Place 분석해 줘", texts.Last());
+            Assert.Contains("- Host: src/Host.cs:3", llm.Requests[1].Messages.Last().Content);
+            Assert.Equal(1, context.Stats[AgentStats.RequestFlow]);
+            Assert.Equal(1, context.Stats[AgentStats.AnswerUnread]);
+        }
+    }
+}

@@ -50,8 +50,20 @@ namespace NexaCoder.Core.Tools
         IReadOnlyList<ITool> Tools { get; }
     }
 
+    /// <summary>A provider with tools that only come when a request needs them, such as those of a server that is not started before.</summary>
+    public interface IOnDemandToolProvider : IToolProvider
+    {
+        /// <param name="tell">Shown to the user: what is started, or why it could not be.</param>
+        Task PrepareAsync(string request, Action<string> tell, CancellationToken cancellationToken);
+    }
+
+    /// <summary>Bounded in-memory image evidence from an authorized workbook read; never persisted in tool output.</summary>
+    public sealed record WorkbookPicture(string Source, byte[] Bytes);
+
     public sealed record ToolResult(string Output, bool IsError = false)
     {
+        public IReadOnlyList<WorkbookPicture>? WorkbookPictures { get; init; }
+
         public static ToolResult Ok(string output) => new(output);
         public static ToolResult Error(string message) => new("ERROR: " + message, true);
     }
@@ -207,6 +219,11 @@ namespace NexaCoder.Core.Tools
         public string? Refused(string path) => _refused.TryGetValue(path, out var kept) && kept.Turn == Backups.CurrentTurn && !File.Exists(path) ? kept.Text : null;
 
         public ToolLimits Limits => Config.Limits;
+        public string CurrentRequest { get; set; } = "";
+
+        /// <summary>The files the request limits its changes to ("only Order.cs"); null: no limit.</summary>
+        internal FileMutationScope? MutationScope { get; set; }
+        public bool IsScopedTestSource(string path) => RepairEvidence.TestsOnly(CurrentRequest) && Agent.Goals.BugReproduction.IsTestFile(Display(path));
 
         /// <summary>Set: the edit tools only add here what they would write. Nothing is written, asked about or counted.</summary>
         public List<ChangePreview>? Previews { get; init; }
@@ -224,7 +241,7 @@ namespace NexaCoder.Core.Tools
         {
             OnlyCompares = onlyCompares,
             Root = Root, Config = Config, Permissions = Permissions, Tracker = Tracker, Backups = Backups, Walker = Walker,
-            Verification = Verification, Others = Others, Previews = previews, Request = Request, Said = Said,
+            Verification = Verification, Others = Others, Previews = previews, Request = Request, Said = Said, CurrentRequest = CurrentRequest, MutationScope = MutationScope,
         };
 
         readonly HashSet<string> _handedOver = new(PathUtil.Comparer);
@@ -295,13 +312,28 @@ namespace NexaCoder.Core.Tools
 
         public bool IsInsideRoot(string fullPath) => PathUtil.IsUnder(Root, fullPath);
 
-        /// <summary>Repository-relative path with '/' separators, or the full path for files outside the repository.</summary>
-        public string Display(string fullPath) =>
-            IsInsideRoot(fullPath) ? PathUtil.Relative(Root, fullPath) : PathUtil.ToSlash(fullPath);
+        /// <summary>
+        /// Repository-relative path with '/' separators, or the full path for files outside the repository. Only the text of a
+        /// path, for showing it and for permission rules, asked for every file of a search: it does not look at the disk. Whether
+        /// a file may be used is up to <see cref="AuthorizeAsync"/> and <see cref="IsInsideRoot"/>, which do.
+        /// </summary>
+        public string Display(string fullPath)
+        {
+            try
+            {
+                var full = PathUtil.Normalize(fullPath);
+                return PathUtil.IsBelow(Root, full) ? PathUtil.Below(Root, full) : full.Equals(Root, PathUtil.Comparison) ? "." : PathUtil.ToSlash(fullPath);
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or IOException or System.Security.SecurityException)
+            {
+                return PathUtil.ToSlash(fullPath); // not a path
+            }
+        }
 
         /// <summary>Checks external-directory and action permissions. Returns an error message, or null when allowed.</summary>
         public async Task<string?> AuthorizeAsync(string action, string fullPath, string title, string? preview, CancellationToken cancellationToken)
         {
+            if (action != "read" && MutationScope?.Refusal(this, fullPath) is { } outside) return outside;
             if (!PathUtil.IsSafePath(fullPath)) return "Unsafe path: links/reparse points and unverifiable paths are blocked.";
             if (Permissions.Evaluate(action, Display(fullPath)) == PermissionEffect.Deny)
             {
@@ -311,7 +343,9 @@ namespace NexaCoder.Core.Tools
             if (!IsInsideRoot(fullPath) && !(action == "read" && IsHandedOver(fullPath)))
             {
                 var external = await Permissions.RequestAsync(
-                    new PermissionRequest("external_directory", PathUtil.ToSlash(fullPath), $"Access outside the repository: {fullPath}", null),
+                    action == "read"
+                        ? new PermissionRequest(PermissionEngine.ExternalReadAction, PathUtil.ToSlash(fullPath), $"Read outside the repository: {fullPath}", null)
+                        : new PermissionRequest("external_directory", PathUtil.ToSlash(fullPath), $"Access outside the repository: {fullPath}", null),
                     cancellationToken);
                 if (!external.Allowed) return external.Reason;
             }
@@ -341,6 +375,8 @@ namespace NexaCoder.Core.Tools
             ["run_shell_command"] = "run_command", ["run_terminal_cmd"] = "run_command", ["exec"] = "run_command",
             ["save_memory"] = "remember", ["memorize"] = "remember", ["memory"] = "remember", ["add_memory"] = "remember",
             ["task"] = "subagent", ["delegate"] = "subagent", ["agent"] = "subagent", ["dispatch_agent"] = "subagent", ["spawn_agent"] = "subagent",
+            ["sqlite"] = "sqlite_query", ["sqlite3"] = "sqlite_query", ["sql"] = "sqlite_query", ["sql_query"] = "sqlite_query", ["run_sql"] = "sqlite_query",
+            ["query_database"] = "sqlite_query", ["sqlite_select"] = "sqlite_query", ["execute_sql"] = "sqlite_execute", ["sqlite_exec"] = "sqlite_execute", ["sqlite_update"] = "sqlite_execute",
         };
 
         readonly List<ITool> _tools = new();
@@ -384,6 +420,12 @@ namespace NexaCoder.Core.Tools
             return this;
         }
 
+        /// <summary>Lets the providers bring the tools this request needs, before its tools are chosen.</summary>
+        public async Task PrepareAsync(string request, Action<string> tell, CancellationToken cancellationToken)
+        {
+            foreach (var provider in _providers.OfType<IOnDemandToolProvider>()) await provider.PrepareAsync(request, tell, cancellationToken);
+        }
+
         public ITool? Find(string name)
         {
             var n = Strip(name);
@@ -400,10 +442,15 @@ namespace NexaCoder.Core.Tools
             return Aliases.TryGetValue(n, out var alias) ? alias : n.ToLowerInvariant();
         }
 
-        static string Strip(string name)
+        /// <summary>"read" for "functions.read", and for "read.read" or "read.", as Muse Glimmer 1.5 may write a name.</summary>
+        internal static string Strip(string name)
         {
             var n = name.Trim();
-            return n.StartsWith("functions.", StringComparison.OrdinalIgnoreCase) ? n.Substring("functions.".Length) : n;
+            if (n.StartsWith("functions.", StringComparison.OrdinalIgnoreCase)) n = n.Substring("functions.".Length);
+            int dot = n.IndexOf('.');
+            if (dot <= 0) return n;
+            var (first, rest) = (n.Substring(0, dot), n.Substring(dot + 1));
+            return rest.Length == 0 || rest.Equals(first, StringComparison.OrdinalIgnoreCase) ? first : n;
         }
 
         public IReadOnlyList<ITool> ForMode(AgentMode mode) =>

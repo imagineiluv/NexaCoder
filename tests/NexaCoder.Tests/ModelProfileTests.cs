@@ -4,6 +4,7 @@ using NexaCoder.Core.Agent;
 using NexaCoder.Core.Build;
 using NexaCoder.Core.Config;
 using NexaCoder.Core.Llm;
+using NexaCoder.Core.Permissions;
 using NexaCoder.Core.Tools;
 using NexaCoder.Tools;
 using Xunit;
@@ -18,7 +19,9 @@ namespace NexaCoder.Tests
         [InlineData("Qwen/Qwen2.5-Coder-14B-Instruct-AWQ", "auto", "small")]
         [InlineData("qwen2.5-coder:7b-instruct-q4_K_M", "auto", "small")]
         [InlineData("gemma-3n-e4b-it", "auto", "small")]
-        [InlineData("gpt-oss-20b", "auto", "full")]
+        [InlineData("gpt-oss-20b", "auto", "gpt-oss")]
+        [InlineData("openai/gpt-oss-120b", "auto", "full")]
+        [InlineData("openai/gpt-oss-20b", "full", "full")]
         [InlineData("Qwen3-Coder-30B-A3B-Instruct", "auto", "full")]
         [InlineData("mixtral-8x7b", "auto", "full")]
         [InlineData("some-model-4bit", "auto", "full")]
@@ -240,6 +243,44 @@ namespace NexaCoder.Tests
             Assert.Null(next.After("build", null, ToolResult.Ok("Build succeeded")));
         }
 
+        [Fact]
+        public void Failed_test_hint_prioritizes_shared_production_frames_over_first_test_and_deduplicates()
+        {
+            using var repo = new TempRepo();
+            repo.Write("src/Shared.cs", "class Shared { }\n");
+            repo.Write("src/First.cs", "class First { }\n");
+            repo.Write("tests/FailureTests.cs", "class FailureTests { }\n");
+            var context = repo.Context();
+            var run = new TestRunSummary { Failed = 2 };
+            string Frame(string path, int line) => $"   at Work.Run() in {repo.Path_(path)}:line {line}\r\n";
+            run.Failures.Add(new TestCaseResult("FailureTests.A", "Failed", "failure", Frame("src/First.cs", 15) + Frame("src/Shared.cs", 40) + Frame("src/Shared.cs", 40) + Frame("tests/FailureTests.cs", 50), null));
+            run.Failures.Add(new TestCaseResult("FailureTests.B", "Failed", "failure", Frame("src/Shared.cs", 40) + Frame("tests/FailureTests.cs", 80), null));
+            context.Verification.Record(new CheckJob { IsDefaultTarget = true, IsTest = true }, new CheckReport(CheckOutcome.Failed, "") { Tests = run }, 0);
+            var hint = new NextStep(context).Failure()!;
+            Assert.Contains("Shared stack evidence", hint);
+            Assert.Contains("src/Shared.cs:40 (2 failed tests)", hint);
+            Assert.Contains("not proof of the cause", hint);
+            Assert.DoesNotContain("3 failed tests", hint);
+            Assert.Contains("read src/Shared.cs with offset 30", hint);
+        }
+
+        [Fact]
+        public void Failed_test_hint_skips_malformed_and_restricted_frames_without_losing_valid_evidence()
+        {
+            using var repo = new TempRepo();
+            repo.Write("src/Private.cs", "class ForbiddenSentinel { }\n");
+            repo.Write("src/Allowed.cs", "class Allowed { }\n");
+            var context = repo.Context(rules: new[] { new PermissionRule("read", "src/Private.cs", PermissionEffect.Deny) });
+            var run = new TestRunSummary { Failed = 1 };
+            run.Failures.Add(new TestCaseResult("FailureTests.A", "Failed", "failure",
+                $"   at Work.Run() in {repo.Path_("src/Allowed.cs")}:line 99999999999999999999\r\n   at Work.Run() in {repo.Path_("src/Private.cs")}:line 4\r\n   at Work.Run() in {repo.Path_("src/Allowed.cs")}:line 10\r\n", null));
+            context.Verification.Record(new CheckJob { IsDefaultTarget = true, IsTest = true }, new CheckReport(CheckOutcome.Failed, "") { Tests = run }, 0);
+            var hint = new NextStep(context).Failure()!;
+            Assert.Contains("read src/Allowed.cs", hint);
+            Assert.DoesNotContain("Private.cs", hint);
+            Assert.DoesNotContain("ForbiddenSentinel", hint);
+        }
+
         [Theory]
         [InlineData("New_test", "System.ArgumentOutOfRangeException : Out of range.", 5, true)]
         [InlineData("New_test(size: 1)", "Test method threw exception:\nSystem.ArgumentOutOfRangeException: Out of range.", 6, true)] // the statement after the throw
@@ -406,16 +447,6 @@ namespace NexaCoder.Tests
             Assert.DoesNotContain(tools.ForMode(AgentMode.Plan), t => t.Name is "outline" or "edit");
             Assert.Contains(tools.ForMode(AgentMode.Build), t => t.Name == "edit");
             Assert.Equal("outline", tools.Find("outline")!.Name);
-        }
-
-        [Fact]
-        public void Models_that_think_get_more_room_unless_it_is_set_or_the_window_is_small()
-        {
-            Assert.Equal(4096, new LlmOptions { Model = "qwen3-coder" }.MaxOutputTokens);
-            Assert.Equal(8192, new LlmOptions { Model = "gpt-oss-20b" }.MaxOutputTokens);
-            Assert.Equal(8192, new LlmOptions { Model = "qwen3-8b" }.Clone().MaxOutputTokens);
-            Assert.Equal(4096, new LlmOptions { Model = "qwen3-8b", ContextWindow = 16384 }.MaxOutputTokens);
-            Assert.Equal(4096, new LlmOptions { Model = "gpt-oss-20b", MaxOutputTokens = 4096 }.MaxOutputTokens);
         }
     }
 }

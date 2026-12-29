@@ -32,7 +32,7 @@ namespace NexaCoder.Tools.CSharp
         {
             "on" => true,
             "off" => false,
-            _ => ModelProfile.For(config) == ModelProfile.Small,
+            _ => ModelProfile.For(config).GuidedHints,
         };
 
         /// <param name="first">Only for the declarations and statements in these lines: what the model was shown.</param>
@@ -43,6 +43,26 @@ namespace NexaCoder.Tools.CSharp
             var others = Others(context, sources, file);
             var root = CSharpStructure.Parse(text).GetRoot(cancellationToken);
             var lines = new List<string>();
+
+            foreach (var property in root.DescendantNodes().OfType<PropertyDeclarationSyntax>().Where(p => Shown(p) &&
+                p.Modifiers.Any(m => m.IsKind(SyntaxKind.PublicKeyword)) &&
+                (p.AccessorList is null || !p.AccessorList.Accessors.Any(a => a.IsKind(SyntaxKind.SetAccessorDeclaration) && a.Modifiers.Count == 0))))
+            {
+                var name = property.Identifier.ValueText;
+                if (Declarations(e => e.Name == name && e.Kind is "property" or "field") != 1) continue;
+                var owner = property.Ancestors().OfType<TypeDeclarationSyntax>().FirstOrDefault();
+                if (owner is null) continue;
+                var setters = property.AccessorList?.Accessors.Any(a => a.IsKind(SyntaxKind.InitAccessorDeclaration)) == true ? "init-only" : "no public setter";
+                var mutators = owner.Members.OfType<MethodDeclarationSyntax>().Where(m => m.Modifiers.Any(t => t.IsKind(SyntaxKind.PublicKeyword)) &&
+                    m.DescendantNodes().OfType<AssignmentExpressionSyntax>().Any(a => a.Left is IdentifierNameSyntax id && id.Identifier.ValueText == name ||
+                        a.Left is MemberAccessExpressionSyntax access && access.Expression is ThisExpressionSyntax && access.Name.Identifier.ValueText == name))
+                    .Take(2).Select(m => $"{owner.Identifier.ValueText}.{m.Identifier.ValueText}{m.ParameterList} ({context.Display(file)}:{m.GetLocation().GetLineSpan().StartLinePosition.Line+1})").ToList();
+                var sites = Places(f => index.Links(f).Sets, name);
+                if (mutators.Count == 0 && sites.Count == 0) continue;
+                lines.Add($"- {owner.Identifier.ValueText}.{name}: {setters}; do not invent a setter. " +
+                    (mutators.Count > 0 ? "Existing methods assigning this property: " + string.Join(", ", mutators) + ". " : "") +
+                    (sites.Count > 0 ? "Other same-name assignment sites (inspect, syntax-only): " + string.Join(", ", sites.Take(2)) + "." : ""));
+            }
 
             foreach (var name in Settable(root).Where(s => Shown(s.Node)).Select(s => s.Name).Distinct())
             {
@@ -147,7 +167,7 @@ namespace NexaCoder.Tools.CSharp
 
         static List<string>? Sources(SymbolIndex index, ToolContext context, string file, CancellationToken cancellationToken)
         {
-            var sources = context.Walker.EnumerateFiles(context.Root).Where(f => SyntaxChecker.IsCSharp(f) && !ProjectScanner.IsGenerated(f)).Take(MaxSources + 1).ToList();
+            var sources = context.Walker.EnumerateFiles(context.Root).Where(f => SyntaxChecker.IsCSharp(f) && !ProjectScanner.IsGenerated(f) && context.Permissions.Evaluate("read", context.Display(f)) == PermissionEffect.Allow).Take(MaxSources + 1).ToList();
             if (sources.Count > MaxSources || !sources.Contains(file, PathUtil.Comparer)) return null;
             index.Refresh(sources, context.Limits.MaxFileBytes, cancellationToken);
             return sources;

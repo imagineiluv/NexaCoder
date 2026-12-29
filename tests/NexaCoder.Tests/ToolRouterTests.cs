@@ -22,7 +22,7 @@ namespace NexaCoder.Tests
         {
             var tools = StandardTools.Create().Add(new TodoWriteTool(new AgentSession()));
             Assert.Equal(
-                "read glob grep outline find_symbol todo_write find_references compare_projects edit replace_symbol write rename_symbol move_symbol build test changes run_command",
+                "read glob grep outline find_symbol todo_write find_references compare_projects edit replace_symbol write rename_symbol move_symbol build test changes run_command sqlite_query sqlite_execute",
                 string.Join(" ", tools.Definitions(AgentMode.Build).Select(t => t.Name)));
             Assert.All(tools.All, t => Assert.NotEqual(ToolGroups.Other, ToolGroups.Of(t)));
         }
@@ -256,7 +256,7 @@ namespace NexaCoder.Tests
             agent.RunToolsCommand("all");
             Assert.Contains("The next request gets: all.", agent.RunToolsCommand(""));
             await agent.RunAsync("explain the settings", NullAgentObserver.Instance, CancellationToken.None);
-            Assert.Equal(AllTools, Sent(llm, 0));
+            Assert.Equal(AllTools + " sqlite_query sqlite_execute", Sent(llm, 0));
 
             // For one request only.
             await agent.RunAsync("explain the settings", NullAgentObserver.Instance, CancellationToken.None);

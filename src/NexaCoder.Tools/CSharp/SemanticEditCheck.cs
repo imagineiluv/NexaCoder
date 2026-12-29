@@ -9,6 +9,7 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Text;
+using Microsoft.CodeAnalysis.Operations;
 using NexaCoder.Core.Agent;
 using NexaCoder.Core.Files;
 using NexaCoder.Core.Text;
@@ -45,21 +46,21 @@ namespace NexaCoder.Tools.CSharp
         public async Task<string?> RunAsync(string root, FileWalker walker, string file, string? before, CancellationToken cancellationToken, string? updated = null, Func<string, bool>? isNew = null)
             => (await AnalyzeAsync(root, walker, file, before, cancellationToken, updated, isNew).ConfigureAwait(false)).Errors;
 
-        public sealed record Result(string? Errors, string? Incomplete, string? Advisory = null)
+        public sealed record Result(string? Errors, string? Incomplete, string? Advisory = null, bool StateAssignmentError = false)
         {
             // A synthetic loose-file workspace can support text-location voting, not a compile verdict.
             public bool LooseSourceOnly { get; init; }
         }
 
         /// <summary>Preserves the distinction between confirmed errors, partial diagnostics and incomplete evidence.</summary>
-        public async Task<Result> AnalyzeAsync(string root, FileWalker walker, string file, string? before, CancellationToken cancellationToken, string? updated = null, Func<string, bool>? isNew = null)
+        public async Task<Result> AnalyzeAsync(string root, FileWalker walker, string file, string? before, CancellationToken cancellationToken, string? updated = null, Func<string, bool>? isNew = null, Func<string, bool>? canReadSource = null)
         {
             if (_slowRuns >= MaxSlowRuns) return new Result(null, "the semantic check is suspended after repeated timeouts");
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             limit.CancelAfter(TimeLimit);
             try
             {
-                var result = await _workspace.UseAsync(root, walker, snapshot => Check(snapshot, root, file, before, updated, isNew), limit.Token).ConfigureAwait(false);
+                var result = await _workspace.UseAsync(root, walker, snapshot => Check(snapshot, root, file, before, updated, isNew, canReadSource), limit.Token).ConfigureAwait(false);
                 _slowRuns = 0;
                 return result;
             }
@@ -574,12 +575,18 @@ namespace NexaCoder.Tools.CSharp
             return (updated, added);
         }
 
-        static Result Check(SemanticWorkspace.Snapshot snapshot, string root, string file, string? before, string? updated, Func<string, bool>? isNew)
+        static Result Check(SemanticWorkspace.Snapshot snapshot, string root, string file, string? before, string? updated, Func<string, bool>? isNew, Func<string, bool>? canReadSource)
         {
             var projects = snapshot.ProjectsContaining(file);
+            if (projects.Count == 0 && before is null && updated is not null)
+            {
+                var owners = snapshot.Projects.Where(p => p.SdkStyle && PathUtil.IsUnder(p.Directory, file)).OrderByDescending(p => p.Directory.Length).ToList();
+                if (owners.Count == 1) projects = new[] { owners[0] };
+            }
             if (projects.Count == 0) return new Result(null, "no project compiling this file was found");
 
             var errors = new List<string>();
+            bool stateAssignmentError = false;
             var incomplete = new List<string>();
             var advisory = new List<string>();
             foreach (var project in projects)
@@ -589,7 +596,8 @@ namespace NexaCoder.Tools.CSharp
                 var why = IncompleteReason(snapshot, project);
                 if (why is not null) incomplete.Add(name + ": " + why);
 
-                var result = CheckProject(snapshot, project, root, file, before, updated, isNew, why is null);
+                var result = CheckProject(snapshot, project, root, file, before, updated, isNew, canReadSource, why is null);
+                stateAssignmentError |= result.StateAssignmentError;
                 var heading = projects.Count > 1 ? "Project " + name + ":\n" : "";
                 if (result.Errors is not null) (why is null ? errors : advisory).Add(heading + result.Errors);
                 if (result.Incomplete is not null) incomplete.Add(name + ": " + result.Incomplete);
@@ -597,18 +605,24 @@ namespace NexaCoder.Tools.CSharp
 
             return new Result(errors.Count == 0 ? null : string.Join("\n", errors),
                 incomplete.Count == 0 ? null : string.Join("; ", incomplete),
-                advisory.Count == 0 ? null : string.Join("\n", advisory))
+                advisory.Count == 0 ? null : string.Join("\n", advisory), stateAssignmentError)
             {
                 LooseSourceOnly = projects.Count == 1 && PathUtil.Comparer.Equals(projects[0].Path, Path.Combine(root, SemanticWorkspace.LooseFilesProject))
             };
         }
 
-        static Result CheckProject(SemanticWorkspace.Snapshot snapshot, ProjectInfo project, string root, string file, string? before, string? updated, Func<string, bool>? isNew, bool complete)
+        static Result CheckProject(SemanticWorkspace.Snapshot snapshot, ProjectInfo project, string root, string file, string? before, string? updated, Func<string, bool>? isNew, Func<string, bool>? canReadSource, bool complete)
         {
             var token = snapshot.CancellationToken;
             List<Diagnostic> ErrorsOf(SemanticModel m) => complete ? Errors(m, token) : Errors(m, token).Where(d => IsSure(m, d, token)).ToList();
             var compilation = snapshot.Compile(project);
             var tree = compilation.SyntaxTrees.FirstOrDefault(t => PathUtil.Comparer.Equals(t.FilePath, file));
+            if (tree is null && before is null && updated is not null && compilation.SyntaxTrees.FirstOrDefault() is { } sample)
+            {
+                tree = CSharpSyntaxTree.ParseText(SourceText.From(updated), (CSharpParseOptions)sample.Options, file, token);
+                compilation = compilation.AddSyntaxTrees(tree);
+                updated = null;
+            }
             if (tree is null) return new Result(null, "the source file was missing from the in-memory compilation");
             if (updated is not null)
             {
@@ -653,18 +667,18 @@ namespace NexaCoder.Tools.CSharp
                 sb.Append($"  line {line + 1}: {d.Id} {d.GetMessage()}\n");
                 var code = lines[line].ToString().Trim();
                 sb.Append("    > ").Append(code.Length > 160 ? code.Substring(0, 160) + "..." : code).Append('\n');
-                if (HintFor(snapshot, model, d, root, listed, isNew, token) is { } hint && listed.Add(hint)) sb.Append("    ").Append(hint).Append('\n');
+                if (HintFor(snapshot, model, d, root, listed, isNew, token, canReadSource) is { } hint && listed.Add(hint)) sb.Append("    ").Append(hint).Append('\n');
             }
 
             if (added.Count > MaxShown) sb.Append($"  ... and {added.Count - MaxShown} more\n");
-            return new Result(sb.ToString().TrimEnd(), unknown);
+            return new Result(sb.ToString().TrimEnd(), unknown, StateAssignmentError: added.Any(d => d.Id is "CS0200" or "CS0272" or "CS8852"));
         }
 
-        static string? HintFor(SemanticWorkspace.Snapshot snapshot, SemanticModel model, Diagnostic d, string root, ISet<string> listed, Func<string, bool>? isNew, CancellationToken token) =>
+        static string? HintFor(SemanticWorkspace.Snapshot snapshot, SemanticModel model, Diagnostic d, string root, ISet<string> listed, Func<string, bool>? isNew, CancellationToken token, Func<string, bool>? canReadSource = null) =>
             d.Id == "CS0101" ? DeclaredTwice(model, d, root, token)
             : InterfaceGaps.Explains(d) ? InterfaceGaps.Hint(model, d, NodeAt(model, d, token), isNew, token)
-            : WhoSets.Explains(d) ? string.Join(" ", new[] { WhoSets.Hint(snapshot, model, NodeAt(model, d, token), token), Suggestion(model, d, root, listed, token) }.Where(h => !string.IsNullOrEmpty(h)))
-            : Suggestion(model, d, root, listed, token);
+            : WhoSets.Explains(d) ? string.Join(" ", new[] { WhoSets.Hint(snapshot, model, NodeAt(model, d, token), token), Suggestion(model, d, root, listed, token, canReadSource) }.Where(h => !string.IsNullOrEmpty(h)))
+            : Suggestion(model, d, root, listed, token, canReadSource);
 
         /// <summary>What to do about errors that a build found, as "line 9: ...", or null when nothing is known about them. Never throws.</summary>
         /// <param name="errors">The line (from 1) and the code of each error in the file.</param>
@@ -797,10 +811,41 @@ namespace NexaCoder.Tools.CSharp
             return $"{symbol.Name} is also declared in {display}, lines {span.StartLinePosition.Line + 1}-{span.EndLinePosition.Line + 1}. If it was moved here, {MovedTypes.HowToDelete(symbol.Name, display)}. If they are two different types, rename the new one.";
         }
 
-        static string? Suggestion(SemanticModel model, Diagnostic d, string root, ISet<string> listed, CancellationToken token)
+        // Source-grounded API candidates; no claim that a method sets any particular value.
+        internal static string StateMutators(SemanticModel model, IPropertySymbol property, CancellationToken token, Func<string, bool>? canReadSource = null)
+        {
+            var compilations = new[] { model.Compilation }.Concat(model.Compilation.References.OfType<CompilationReference>().Select(r => r.Compilation));
+            var hints = new List<string>();
+            foreach (var compilation in compilations.Take(8))
+            {
+                foreach (var tree in compilation.SyntaxTrees.Take(100))
+                {
+                    if (tree != model.SyntaxTree && (canReadSource is null || !canReadSource(tree.FilePath))) continue;
+                    token.ThrowIfCancellationRequested();
+                    var semantic = compilation.GetSemanticModel(tree);
+                    foreach (var assignment in tree.GetRoot(token).DescendantNodes().OfType<AssignmentExpressionSyntax>())
+                    {
+                        var target = semantic.GetSymbolInfo(assignment.Left, token).Symbol as IPropertySymbol;
+                        if (target is null || target.ToDisplayString() != property.ToDisplayString() ||
+                            !target.ContainingAssembly.Identity.Equals(property.ContainingAssembly.Identity)) continue;
+                        var declaration = assignment.FirstAncestorOrSelf<MethodDeclarationSyntax>() as SyntaxNode ?? assignment.FirstAncestorOrSelf<ConstructorDeclarationSyntax>();
+                        if (declaration is null || semantic.GetDeclaredSymbol(declaration, token) is not IMethodSymbol method ||
+                            method.DeclaredAccessibility != Accessibility.Public || method.ContainingType.DeclaredAccessibility != Accessibility.Public) continue;
+                        var hint = method.ToDisplayString() + " (" + Path.GetFileName(tree.FilePath) + ":" +
+                            (declaration.GetLocation().GetLineSpan().StartLinePosition.Line + 1) + ")";
+                        if (!hints.Contains(hint)) hints.Add(hint);
+                        if (hints.Count == 3) return "Existing public methods assigning this property (inspect their contract): " + string.Join("; ", hints) + ".";
+                    }
+                }
+            }
+            return hints.Count == 0 ? "No direct public assigning method was found in the bounded source scan; inspect constructors and callers." :
+                "Existing public methods assigning this property (inspect their contract): " + string.Join("; ", hints) + ".";
+        }
+
+        static string? Suggestion(SemanticModel model, Diagnostic d, string root, ISet<string> listed, CancellationToken token, Func<string, bool>? canReadSource)
         {
             var node = NodeAt(model, d, token);
-            if (d.Id is "CS0200" or "CS0272")
+            if (d.Id is "CS0200" or "CS0272" or "CS8852")
             {
                 var access = node.AncestorsAndSelf().OfType<MemberAccessExpressionSyntax>().FirstOrDefault();
                 var symbol = model.GetSymbolInfo(access ?? node, token);
@@ -811,7 +856,8 @@ namespace NexaCoder.Tools.CSharp
                     var location = declaration is null ? property.ContainingType.Name : Path.GetFileName(declaration.SyntaxTree.FilePath) + ", line " +
                         (declaration.SyntaxTree.GetLineSpan(declaration.Span, token).StartLinePosition.Line + 1);
                     return property.ToDisplayString() + " is declared at " + location +
-                        ". Prefer an existing constructor or domain method to establish the value if one is available. Inspect the declaration and its existing callers. Do not make the setter public merely to satisfy this edit.";
+                        ". Prefer an existing constructor or domain method to establish the value if one is available. " +
+                        StateMutators(model, property, token, canReadSource) + " Do not make the setter public merely to satisfy this edit.";
                 }
 
                 return "Prefer an existing constructor or domain method to establish the value if one is available. Do not make the setter public merely to satisfy this edit.";

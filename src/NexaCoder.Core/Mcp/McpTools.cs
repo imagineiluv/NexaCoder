@@ -18,10 +18,20 @@ namespace NexaCoder.Core.Mcp
 {
     public enum McpServerState
     {
+        /// <summary>Off in the settings.</summary>
         Disabled,
+
+        /// <summary>A server NexaCoder knows, whose program is not on this PC (or too old).</summary>
+        Missing,
         NotApproved,
+
+        /// <summary>Starts when a request needs it.</summary>
+        Idle,
         Starting,
         Connected,
+
+        /// <summary>The user stopped it.</summary>
+        Stopped,
         Failed,
     }
 
@@ -43,14 +53,46 @@ namespace NexaCoder.Core.Mcp
             Options = options;
             _root = root;
             _transportFactory = transportFactory ?? (c => c.CreateTransport());
-            State = options.Enabled ? McpServerState.Starting : McpServerState.Disabled;
+            _onDemand = options.BuiltIn is not null && string.Equals(options.Offer, "onRequest", StringComparison.OrdinalIgnoreCase);
+            _state = !options.Enabled ? McpServerState.Disabled
+                : options.BuiltIn?.Missing is not null ? McpServerState.Missing
+                : _onDemand ? McpServerState.Idle
+                : McpServerState.Starting;
+            Problem = options.BuiltIn?.Missing;
         }
+
+        readonly bool _onDemand;
 
         public string Name { get; }
 
         public McpServerOptions Options { get; }
 
-        public McpServerState State { get; internal set; }
+        public McpServerState State
+        {
+            get => _state;
+            internal set
+            {
+                if (_state == value) return;
+                _state = value;
+                StateChanged?.Invoke();
+            }
+        }
+
+        McpServerState _state;
+
+        /// <summary>Raised, on any thread, when <see cref="State"/> changed; <see cref="Problem"/> and <see cref="Tools"/> are set by then.</summary>
+        public event Action? StateChanged;
+
+        /// <summary>The state in words, for the user.</summary>
+        public string StateText => State switch
+        {
+            McpServerState.Disabled => "off in the settings",
+            McpServerState.Missing => "not available",
+            McpServerState.NotApproved => "not approved",
+            McpServerState.Idle => "starts when needed",
+            McpServerState.Connected => IsConnected ? "connected" : "ended, starts again when it is called",
+            var state => state.ToString().ToLowerInvariant(),
+        };
 
         /// <summary>Why the server is not connected (failure message, or the reason it was not started).</summary>
         public string? Problem { get; internal set; }
@@ -114,8 +156,8 @@ namespace NexaCoder.Core.Mcp
                     client.ToolsChanged += () => _ = RefreshToolsAsync(client);
                     _client = client;
                     Volatile.Write(ref _tools, tools);
-                    State = McpServerState.Connected;
                     Problem = null;
+                    State = McpServerState.Connected;
                     return true;
                 }
                 catch (Exception ex) when (ex is McpException or IOException or InvalidOperationException or System.Net.Http.HttpRequestException
@@ -123,10 +165,38 @@ namespace NexaCoder.Core.Mcp
                 {
                     client?.Dispose();
                     Volatile.Write(ref _tools, Array.Empty<McpToolInfo>());
-                    State = McpServerState.Failed;
                     Problem = ex.Message;
+                    State = McpServerState.Failed;
                     return false;
                 }
+                catch
+                {
+                    // Stopped by the user while it started.
+                    client?.Dispose();
+                    Volatile.Write(ref _tools, Array.Empty<McpToolInfo>());
+                    Problem = null;
+                    State = _onDemand ? McpServerState.Idle : McpServerState.Stopped;
+                    throw;
+                }
+            }
+            finally
+            {
+                _connectLock.Release();
+            }
+        }
+
+        /// <summary>Ends the server; it stays off until it is started again.</summary>
+        public async Task StopAsync()
+        {
+            await _connectLock.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                var client = _client;
+                _client = null;
+                Volatile.Write(ref _tools, Array.Empty<McpToolInfo>());
+                Problem = null;
+                State = McpServerState.Stopped;
+                if (client is not null) await Task.Run(client.Dispose).ConfigureAwait(false); // waits for the program to end
             }
             finally
             {
@@ -156,6 +226,7 @@ namespace NexaCoder.Core.Mcp
         public async Task<McpCallResult> CallAsync(string tool, JsonObject arguments, CancellationToken cancellationToken)
         {
             var client = _client;
+            if (State == McpServerState.Stopped) throw new McpException("the user stopped this server");
             if (client is null || !client.IsConnected)
             {
                 var reason = client?.CloseReason ?? Problem;
@@ -216,6 +287,9 @@ namespace NexaCoder.Core.Mcp
         /// <summary>mcpServers.*.offer is "onRequest".</summary>
         public bool OnRequestOnly => OfferIs("onRequest");
 
+        /// <summary>Whether a request is about this server without naming it, for one that NexaCoder knows.</summary>
+        public bool IsWantedFor(string request) => _server.Options.BuiltIn?.IsWantedFor(request, inUse: true) == true;
+
         bool OfferIs(string value) => string.Equals(_server.Options.Offer?.Trim(), value, StringComparison.OrdinalIgnoreCase);
 
         public string Summarize(ToolArgs args)
@@ -256,12 +330,13 @@ namespace NexaCoder.Core.Mcp
     }
 
     /// <summary>Starts the configured MCP servers and offers their tools to the agent.</summary>
-    public sealed class McpManager : IToolProvider, IDisposable
+    public sealed class McpManager : IOnDemandToolProvider, IDisposable
     {
         readonly List<McpServerConnection> _servers;
         readonly NexaConfig _config;
         readonly string _root;
         IReadOnlyList<ITool> _tools = Array.Empty<ITool>();
+        IApprovalPrompt? _prompt;
 
         public McpManager(NexaConfig config, string root, Func<McpServerConnection, IMcpTransport>? transportFactory = null)
         {
@@ -271,8 +346,17 @@ namespace NexaCoder.Core.Mcp
                 .OrderBy(p => p.Key, StringComparer.OrdinalIgnoreCase)
                 .Select(p => new McpServerConnection(p.Key, p.Value, root, transportFactory))
                 .ToList();
-            foreach (var server in _servers) server.ToolsChanged += Rebuild;
+            foreach (var server in _servers)
+            {
+                server.ToolsChanged += Rebuild;
+                server.StateChanged += () => Changed?.Invoke();
+            }
         }
+
+        /// <summary>Raised, on any thread, when a server started, stopped or failed.</summary>
+        public event Action? Changed;
+
+        public McpServerConnection? Find(string name) => _servers.FirstOrDefault(s => s.Name.Equals(name.Trim(), StringComparison.OrdinalIgnoreCase));
 
         public IReadOnlyList<McpServerConnection> Servers => _servers;
 
@@ -289,21 +373,53 @@ namespace NexaCoder.Core.Mcp
         {
             // Before anything reads the console: changing its encoding later would drop input already buffered.
             StdioTransport.AvoidStdinPreamble();
-            var permissions = new PermissionEngine(_config.Permissions, prompt, _config.AutoApprove, _config.DefaultPermissions);
+            _prompt = prompt;
             var starting = new List<Task>();
-            foreach (var server in _servers)
+            foreach (var server in _servers.Where(s => s.State == McpServerState.Starting))
             {
-                if (server.State == McpServerState.Disabled) continue;
-                if (_config.RepositoryMcpServers.Contains(server.Name) && !await ApproveAsync(server, permissions, prompt, cancellationToken).ConfigureAwait(false)) continue;
-                starting.Add(server.ConnectAsync(cancellationToken));
+                if (await ApproveAsync(server, cancellationToken).ConfigureAwait(false)) starting.Add(server.ConnectAsync(cancellationToken));
             }
 
             await Task.WhenAll(starting).ConfigureAwait(false);
             Rebuild();
         }
 
-        async Task<bool> ApproveAsync(McpServerConnection server, PermissionEngine permissions, IApprovalPrompt? prompt, CancellationToken cancellationToken)
+        /// <summary>Starts one server, or starts it anew when it runs. False, with the reason in its Problem, when it did not start.</summary>
+        public async Task<bool> StartServerAsync(McpServerConnection server, CancellationToken cancellationToken)
         {
+            if (server.Options.BuiltIn?.Missing is not null) return false;
+            try
+            {
+                return await ApproveAsync(server, cancellationToken).ConfigureAwait(false) && await server.ConnectAsync(cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                Rebuild();
+            }
+        }
+
+        public async Task StopServerAsync(McpServerConnection server)
+        {
+            await server.StopAsync().ConfigureAwait(false);
+            Rebuild();
+        }
+
+        /// <summary>Starts the servers that wait for a request like this one.</summary>
+        public async Task PrepareAsync(string request, Action<string> tell, CancellationToken cancellationToken)
+        {
+            foreach (var server in _servers.Where(s => s.State == McpServerState.Idle && s.Options.BuiltIn?.IsWantedFor(request, inUse: false) == true).ToList())
+            {
+                tell($"Starting {server.Options.BuiltIn!.Title} (MCP server {server.Name}) for this request...");
+                if (!await StartServerAsync(server, cancellationToken).ConfigureAwait(false)) tell($"MCP server {server.Name} is not available: {server.Problem}");
+            }
+        }
+
+        /// <summary>True when the server may start: it is the user's own, or the user agrees to this one of the repository.</summary>
+        async Task<bool> ApproveAsync(McpServerConnection server, CancellationToken cancellationToken)
+        {
+            if (!_config.RepositoryMcpServers.Contains(server.Name)) return true;
+            var prompt = _prompt;
+            var permissions = new PermissionEngine(_config.Permissions, prompt, _config.AutoApprove, _config.DefaultPermissions);
             var effect = permissions.Evaluate(PermissionEngine.McpStartAction, server.Name);
             if (effect == PermissionEffect.Deny)
             {
@@ -314,13 +430,13 @@ namespace NexaCoder.Core.Mcp
             var fingerprint = Fingerprint(server);
             var trusted = ReadTrust();
             if (trusted.Contains(fingerprint) && !permissions.RequiresExplicitApproval(PermissionEngine.McpStartAction, server.Name)) return true;
-            if (prompt is null) return Refuse(server, "defined by this repository's nexacoder.json and not approved");
+            if (prompt is null) return Refuse(server, server.Options.BuiltIn is null ? "defined by this repository's nexacoder.json and not approved" : "its program is in the opened folder, and it was not approved");
 
             var decision = await prompt.AskAsync(
                 new PermissionRequest(
                     PermissionEngine.McpStartAction,
                     server.Name,
-                    $"Start MCP server '{server.Name}' defined in this repository's {NexaConfig.ProjectFileName}? It runs: {server.Describe()}",
+                    $"Start MCP server '{server.Name}' {(server.Options.BuiltIn is null ? $"defined in this repository's {NexaConfig.ProjectFileName}" : "from the opened folder")}? It runs: {server.Describe()}",
                     null),
                 cancellationToken).ConfigureAwait(false);
             switch (decision.Answer)
@@ -338,8 +454,8 @@ namespace NexaCoder.Core.Mcp
 
         static bool Refuse(McpServerConnection server, string reason)
         {
-            server.State = McpServerState.NotApproved;
             server.Problem = reason;
+            server.State = McpServerState.NotApproved;
             return false;
         }
 

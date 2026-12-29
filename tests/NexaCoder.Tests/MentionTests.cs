@@ -6,6 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using NexaCoder.Core.Agent;
 using NexaCoder.Core.Config;
+using NexaCoder.Core.Files;
 using NexaCoder.Core.Llm;
 using NexaCoder.Core.Permissions;
 using NexaCoder.Core.Tools;
@@ -35,7 +36,7 @@ namespace NexaCoder.Tests
             var file = other.Write("orders.txt", "one\n");
 
             // Nobody can be asked: what needs a question is refused.
-            var context = repo.Context(autoApprove: false);
+            var context = repo.Context(autoApprove: false, config: new NexaConfig { DefaultPermissions = { ["external_read"] = PermissionEffect.Ask } });
             Assert.NotNull(await context.AuthorizeAsync("read", file, "Read", null, CancellationToken.None));
             context.HandOver(file);
             Assert.Null(await context.AuthorizeAsync("read", file, "Read", null, CancellationToken.None));
@@ -49,6 +50,57 @@ namespace NexaCoder.Tests
             var denied = repo.Context(autoApprove: false, rules: new[] { new PermissionRule("external_directory", "**", PermissionEffect.Deny) });
             denied.HandOver(file);
             Assert.Contains("blocked", await denied.AuthorizeAsync("read", file, "Read", null, CancellationToken.None));
+        }
+
+        [Theory]
+        [InlineData("{0}\\주문 내역.txt를 요약해 줘", "주문 내역.txt")]
+        [InlineData("\"{0}\\주문 내역.txt\" 요약해 줘", "주문 내역.txt")]
+        [InlineData("이 파일 읽고 정리해 줘: {0}\\주문 내역.txt.", "주문 내역.txt")]
+        [InlineData("compare {0}\\a.txt with {0}\\sub\\b.txt, please", "a.txt|sub\\b.txt")]
+        [InlineData("{0}/a.txt와 {0}/sub/b.txt 비교해 줘", "a.txt|sub/b.txt")]
+        [InlineData("{0}\\a.txt:2-3 설명해 줘", "a.txt:2-3")]
+        [InlineData("{0}\\a.txt: 요약해 줘", "a.txt")]
+        [InlineData("{0}\\sub 폴더에 뭐가 있는지 봐 줘", "sub")]
+        [InlineData("{0}\\a.txt", "a.txt")]
+        [InlineData("@\"{0}\\a.txt\" 읽어 줘", "a.txt")]
+        [InlineData("{0}\\없는 파일.txt 읽어 줘", "")]
+        [InlineData("{0}\\sub\\gone.txt 읽어 줘", "")]
+        [InlineData("{0}\\sub folder\\b.txt 읽어 줘", "")]
+        [InlineData("이 파일 지워 줘: {0}\\a.txt", "")]
+        [InlineData("분석해 줘\n   at A.B() in {0}\\a.txt:line 5", "")]
+        [InlineData("분석해 줘\n{0}\\a.txt(12,5): error CS1002", "")]
+        [InlineData("```\n{0}\\a.txt\n``` 설명해 줘", "")]
+        [InlineData("file:///{0}/a.txt 열어 줘", "")]
+        [InlineData("http://example.com/a.txt 읽어 줘", "")]
+        public void A_pasted_path_counts_as_an_attached_file(string request, string expected)
+        {
+            using var other = new TempRepo();
+            other.Write("a.txt", "a");
+            other.Write("sub/b.txt", "b");
+            other.Write("주문 내역.txt", "c");
+            var found = Mentions.ForRequest(request.Replace("{0}", other.Root)).Select(m => m.Text.Substring(other.Root.Length + 1));
+            Assert.Equal(expected, string.Join("|", found));
+        }
+
+        [Fact]
+        public async Task A_file_whose_path_was_pasted_is_sent_with_the_request()
+        {
+            using var repo = new TempRepo();
+            using var other = new TempRepo();
+            var path = other.Write("자료 폴더/문서.txt", "remember the milk");
+            var observer = new Recorder();
+            var llm = new ScriptedLlm().ThenAnswer("done").ThenAnswer("done");
+            await CreateAgent(repo, llm).RunAsync(path + " 읽어 줘", observer, CancellationToken.None);
+            Assert.Equal(PathUtil.ToSlash(path), Assert.Single(observer.Files).Path);
+            Assert.Contains(llm.Requests[0].Messages, m => m.Kind == MessageKind.Attachment && m.Content!.Contains("remember the milk"));
+
+            // A rule that closes the place holds for it too.
+            var config = new NexaConfig();
+            config.Permissions.Add(new PermissionRule("external_directory", "**", PermissionEffect.Deny));
+            observer = new Recorder();
+            await CreateAgent(repo, llm, config).RunAsync($"read \"{path}\"", observer, CancellationToken.None);
+            Assert.Contains("blocked", Assert.Single(observer.Files).Error);
+            Assert.DoesNotContain(llm.Requests[1].Messages, m => m.Content?.Contains("remember the milk") == true);
         }
 
         static CodingAgent CreateAgent(TempRepo repo, ILlmClient llm, NexaConfig? config = null)
@@ -242,7 +294,7 @@ namespace NexaCoder.Tests
         public void Matches_rank_names_first_then_paths_then_letters_in_order()
         {
             var entries = Entries();
-            string[] Rank(string query) => FileMentions.Rank(entries, query).Select(e => e.Path).ToArray();
+            string[] Rank(string query) => new FileSearch(entries).Find(query).Select(e => e.Path).ToArray();
 
             Assert.Equal(
                 new[] { "src/Orders/Order.cs", "docs/order-notes.md", "src/Services/OrderService.cs", "tests/OrderServiceTests.cs", "src/Orders", "src/Models/PurchaseOrder.cs" },
@@ -253,6 +305,30 @@ namespace NexaCoder.Tests
 
             // Nothing typed yet: the files changed last.
             Assert.Equal(new[] { "src/Orders/Order.cs", "README.md", "src/Models/PurchaseOrder.cs" }, Rank("").Take(3));
+        }
+
+        [Fact]
+        public void A_search_that_goes_on_from_the_last_one_finds_what_a_new_one_finds()
+        {
+            var words = new[] { "Order", "Service", "View", "Model", "Main", "Repository", "주문", "Test", "Data" };
+            var random = new Random(7);
+            string Word() => words[random.Next(words.Length)];
+            var entries = Enumerable.Range(0, 1200)
+                .Select(i => new FileEntry($"src/{Word()}s/{Word()}{Word()}{i % 40}.cs", isDirectory: i % 9 == 0, Old.AddMinutes(random.Next(5000)))).ToList();
+            var search = new FileSearch(entries);
+            foreach (var typed in new[] { "", "o", "or", "ord", "ORDs", "ord", "or", "", "s", "sr", "src/", "src/o", "src\\orders/m", "src/", "주", "주문s", "zzz", "zzzz", "./src/v", "m" })
+            {
+                var expected = new FileSearch(entries).Find(typed);
+                Assert.Equal(expected, search.Find(typed));
+                Assert.Equal(0, search.Work(typed)); // known now
+            }
+
+            // Each letter more looks only at what matched before.
+            search.Find("ord");
+            int left = search.Work("orde");
+            Assert.InRange(left, 1, entries.Count / 2);
+            Assert.Equal(entries.Count, search.Work("x"));
+            Assert.Throws<OperationCanceledException>(() => search.Find("view", new System.Threading.CancellationToken(canceled: true)));
         }
 
         [Fact]
