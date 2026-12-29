@@ -67,6 +67,13 @@ namespace NexaCoder.Desktop.Controls
             }
         }
 
+        /// <summary>The document holds the colors it was made with: made again when the theme changes (high contrast).</summary>
+        protected override void OnPropertyChanged(DependencyPropertyChangedEventArgs e)
+        {
+            base.OnPropertyChanged(e);
+            if (e.Property == ForegroundProperty && IsLoaded) Render();
+        }
+
         void RenderSoon()
         {
             var wait = RenderInterval - (DateTime.UtcNow - _lastRender);

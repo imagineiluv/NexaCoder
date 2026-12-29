@@ -89,5 +89,53 @@ namespace NexaCoder.Tests
                 $"{project}: add <Compile Include=\"...\" /> for: {string.Join(", ", missing)}; " +
                 $"remove the entries of missing files: {string.Join(", ", gone)}; listed twice: {string.Join(", ", twice)}");
         }
+
+        [Fact]
+        public void Library_dlls_match_the_hashes_in_their_readme()
+        {
+            var lib = Path.Combine(EvalTaskTests.RepoRoot(), "lib");
+            var readme = File.ReadAllText(Path.Combine(lib, "README.md"));
+            var dlls = Directory.GetFiles(lib, "*.dll", SearchOption.AllDirectories);
+            Assert.NotEmpty(dlls);
+            foreach (var dll in dlls)
+            {
+                using var sha = System.Security.Cryptography.SHA256.Create();
+                using var stream = File.OpenRead(dll);
+                var hash = BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "").ToLowerInvariant();
+                Assert.True(readme.Contains(hash), $"lib/README.md does not have the SHA-256 of {Path.GetFileName(dll)}: {hash}");
+            }
+        }
+
+        [Fact]
+        public void Every_app_color_has_a_theme_color_for_high_contrast()
+        {
+            // AppColors takes Palette.xaml away while Windows high contrast is on: a color without an alias would be gone then.
+            var desktop = Path.Combine(EvalTaskTests.RepoRoot(), "src", "NexaCoder.Desktop");
+            XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
+            var colors = XDocument.Load(Path.Combine(desktop, "Palette.xaml")).Descendants()
+                .Where(e => e.Name.LocalName == "SolidColorBrush")
+                .Select(e => (string)e.Attribute(x + "Key")!)
+                .Where(k => !k.StartsWith("{", StringComparison.Ordinal))
+                .OrderBy(k => k, StringComparer.Ordinal).ToList();
+            var aliases = XDocument.Load(Path.Combine(desktop, "Theme.xaml")).Descendants()
+                .Where(e => e.Name.LocalName == "ThemeAlias")
+                .Select(e => (string)e.Attribute("Key")!)
+                .OrderBy(k => k, StringComparer.Ordinal).ToList();
+            Assert.NotEmpty(colors);
+            Assert.Equal(colors, aliases);
+        }
+
+        [Fact]
+        public void Screens_follow_the_theme_when_it_changes()
+        {
+            // {StaticResource XBrush} keeps the color it was made with: high contrast turned on later would not reach it.
+            var desktop = Path.Combine(EvalTaskTests.RepoRoot(), "src", "NexaCoder.Desktop");
+            var fixedColors = Directory.GetFiles(desktop, "*.xaml", SearchOption.AllDirectories)
+                .Where(f => !IsBuildOutput(desktop, f))
+                .SelectMany(f => File.ReadAllLines(f).Select((line, i) => (File: PathUtil.Relative(desktop, f), Line: i + 1, Text: line)))
+                .Where(l => System.Text.RegularExpressions.Regex.IsMatch(l.Text, @"\{StaticResource \w+Brush\}"))
+                .Select(l => $"{l.File}:{l.Line}");
+            Assert.Empty(fixedColors);
+        }
     }
 }

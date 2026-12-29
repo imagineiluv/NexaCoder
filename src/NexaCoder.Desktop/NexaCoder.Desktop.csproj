@@ -39,6 +39,15 @@
     <Reference Include="PresentationFramework" />
   </ItemGroup>
   <ItemGroup>
+    <!-- The look of the window: theme, controls and dialogs. The DLLs are in the repository, see lib\README.md. -->
+    <Reference Include="NexaFramework.Design.Core">
+      <HintPath>..\..\lib\NexaFramework\NexaFramework.Design.Core.dll</HintPath>
+    </Reference>
+    <Reference Include="NexaFramework.Design.Wpf">
+      <HintPath>..\..\lib\NexaFramework\NexaFramework.Design.Wpf.dll</HintPath>
+    </Reference>
+  </ItemGroup>
+  <ItemGroup>
     <!-- Edge (WebView2) for Google search: Google gives results only to a browser that runs JavaScript. The runtime is part of
          Windows 10/11; the package brings the .NET wrapper and WebView2Loader.dll. -->
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.3179.45" />
@@ -59,6 +68,10 @@
       <SubType>Designer</SubType>
     </ApplicationDefinition>
     <Page Include="MainWindow.xaml">
+      <Generator>MSBuild:Compile</Generator>
+      <SubType>Designer</SubType>
+    </Page>
+    <Page Include="Palette.xaml">
       <Generator>MSBuild:Compile</Generator>
       <SubType>Designer</SubType>
     </Page>
@@ -87,6 +100,7 @@
     </Compile>
     <Compile Include="Commands\PromptSuggestion.cs" />
     <Compile Include="Commands\SlashCommands.cs" />
+    <Compile Include="Controls\AppColors.cs" />
     <Compile Include="Controls\Converters.cs" />
     <Compile Include="Controls\EditorCommands.cs" />
     <Compile Include="Controls\Glyphs.cs" />
