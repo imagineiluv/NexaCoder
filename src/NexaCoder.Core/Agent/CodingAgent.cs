@@ -360,6 +360,8 @@ namespace NexaCoder.Core.Agent
 
             // Files named with @ go just before the request, so the request is the last thing the model reads.
             string? attachments;
+            _lostReads = 0;
+            _asked.Restart();
             var images = new List<ChatImage>();
             string? located;
             FollowedCode? followed;
@@ -525,7 +527,6 @@ namespace NexaCoder.Core.Agent
             // and nothing that was found stays. So the model writes down what it knows, and answers after a few rounds.
             bool mayEndReading = !made && !RuleClassifier.TellsToChange(input);
             bool mustAnswer = false, lossSaid = false;
-            _lostReads = 0;
             bool thinkLess = false;
             string? lastThoughts = null;
             bool rawLogged = false;
@@ -563,7 +564,7 @@ namespace NexaCoder.Core.Agent
 
                 if (mayEndReading && !mustAnswer && !answerOnlyRecovery && toolAttempted && _lostReads > 0 && !Changed() && ContextPruner.IsTight(RoomForHistory()))
                 {
-                    if (_lostReads >= MaxLostReads)
+                    if (_lostReads >= MaxLostReads || _asked.Elapsed > ReadingTime)
                     {
                         mustAnswer = noRoomSaid = true;
                         Stats.Count(AgentStats.AnswerReadEnough);
@@ -598,7 +599,7 @@ namespace NexaCoder.Core.Agent
                 ChatResponse response;
                 try
                 {
-                    await FitContextAsync(fixedTokens, observer, force: false, cancellationToken);
+                    await FitContextAsync(fixedTokens, observer, force: false, cancellationToken, sumUp: !mustAnswer);
                     int? maxTokens = (roomForAnswer ? LargerOutputLimit(fixedTokens, answerRetries) : null) ?? LongReply(fixedTokens);
                     _replyLimit = maxTokens ?? Config.Llm.ReservedOutputTokens;
                     roomForAnswer = false;
@@ -1025,6 +1026,10 @@ namespace NexaCoder.Core.Agent
                 answerRetries = 0; // the model works again
                 wentWrong = false;
                 var alongside = new Dictionary<int, Task<ToolResult>>();
+
+                // Several files at once can be more than a small window holds: then the first ones would be gone before the model has seen them.
+                int roomForResults = response.ToolCalls.Count > 1 ? RoomForResults() : 0, inRound = 0;
+                bool notShown = false;
                 for (int i = 0; i < response.ToolCalls.Count; i++)
                 {
                     var asSent = response.ToolCalls[i];
@@ -1111,6 +1116,18 @@ namespace NexaCoder.Core.Agent
                             AnswerRemaining(response.ToolCalls, i, "cancelled by the user.");
                             return new AgentRunResult("", step, AgentStopReason.Cancelled);
                         }
+                    }
+
+                    if (roomForResults > 0 && !result.IsError && _tools.Find(call.Name) is { IsReadOnly: true })
+                    {
+                        int size = TokenEstimator.Estimate(result.Output);
+                        if (inRound > 0 && inRound + size > roomForResults)
+                        {
+                            result = ToolResult.Ok(NotShown);
+                            Stats.Count(AgentStats.ResultNotShown);
+                            notShown = true;
+                        }
+                        else inRound += size;
                     }
 
                     wentWrong |= result.IsError;
@@ -1207,6 +1224,7 @@ namespace NexaCoder.Core.Agent
                     Append(ChatMessage.Tool(call.Id, asSent.Name, result.Output));
                 }
 
+                if (notShown) KeepShown();
                 if (evidence?.ShouldCheck == true)
                 {
                     try { await CheckEvidenceAsync(); }
@@ -1532,12 +1550,21 @@ namespace NexaCoder.Core.Agent
         /// <summary>So often tool output may be lost in a tight window before a question is answered with what is there.</summary>
         const int MaxLostReads = 3;
 
+        /// <summary>After this time the first loss is enough: with a slow model a round of reading takes minutes.</summary>
+        internal TimeSpan ReadingTime { get; set; } = TimeSpan.FromMinutes(10);
+
+        readonly System.Diagnostics.Stopwatch _asked = new();
+
         /// <summary>How often tool output was taken out of this request's conversation.</summary>
         int _lostReads;
 
         const string KeepFindings =
             "The context window is small: what you read before is gone already, and what you read now goes with the next results. So first write in two or three lines what you found so far, " +
             "with the names, files and lines; these lines stay. Then read only what is still missing, one method at a time (offset and limit), not whole files.";
+
+        const string NotShown =
+            "Not shown: the results above fill the context window already, and more would push them out before you have read them. " +
+            "First write down what you found in them. If you still need this one, call it again on its own.";
 
         const string ReadEnough =
             "What you read falls out of the context window again and again, so you cannot read more. Answer the request now, in full, from the code, the facts and the summary above, with the names, files and lines they give. " +
@@ -1578,6 +1605,15 @@ namespace NexaCoder.Core.Agent
         {
             var tools = OfferedTools();
             return ContextPruner.Budget(Config, TokenEstimator.Estimate(_prompt.Build(Session.Mode, tools)) + (Config.Llm.IsTextToolMode ? 0 : TokenEstimator.Estimate(tools)));
+        }
+
+        /// <summary>What the results of one round may take in a small window: half of it, or more when so much is free; 0 in a larger one.</summary>
+        int RoomForResults()
+        {
+            int room = RoomForHistory();
+            if (!ContextPruner.IsTight(room)) return 0;
+            int used = (int)(Session.History.Sum(m => TokenEstimator.Estimate(m)) * ContextPruner.Scale(Session));
+            return Math.Max(room / 2, (int)(room * 0.85) - used);
         }
 
         /// <summary>The last paragraphs of a text, about 800 characters.</summary>
@@ -1708,7 +1744,8 @@ namespace NexaCoder.Core.Agent
         /// enough, summarizes the older turns (or drops them with agent.compaction "drop", or when summarizing fails).
         /// Returns the estimated tokens freed.
         /// </summary>
-        async Task<int> FitContextAsync(int fixedTokens, IAgentObserver observer, bool force, CancellationToken cancellationToken)
+        /// <param name="sumUp">False before the last answer of a request: a summary would take a slow model minutes, and only a little has to go.</param>
+        async Task<int> FitContextAsync(int fixedTokens, IAgentObserver observer, bool force, CancellationToken cancellationToken, bool sumUp = true)
         {
             var pruned = ContextPruner.Prune(Session, Config, fixedTokens, observer, force);
             if (pruned.Freed > 0)
@@ -1720,6 +1757,7 @@ namespace NexaCoder.Core.Agent
 
             if (!pruned.OverLimit) return pruned.Freed;
 
+            if (!sumUp && ContextPruner.CutToolOutput(Session, Config, fixedTokens, pruned.Limit) is var cut && cut.Used <= cut.Limit) return pruned.Freed + cut.Freed;
             int freed = UseSummaries ? await CompactCoreAsync(fixedTokens, observer, force ? CompactMode.Forced : CompactMode.Auto, cancellationToken) : 0;
             if (freed == 0)
             {

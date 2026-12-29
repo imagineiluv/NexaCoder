@@ -148,6 +148,9 @@ namespace NexaCoder.Core.Tools
         /// <summary>A question was answered from the code that went with it, as the context window had no room to read more.</summary>
         public const string AnswerFromNote = "answer.fromNote";
 
+        /// <summary>A result of a round with several calls was held back, because it would have pushed out the others in a small window.</summary>
+        public const string ResultNotShown = "result.notShown";
+
         /// <summary>A question was answered after a small context window had lost what was read again and again.</summary>
         public const string AnswerReadEnough = "answer.readEnough";
 

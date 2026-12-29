@@ -478,6 +478,61 @@ namespace Bakery
             Assert.All(llm.Requests.Skip(last), r => Assert.Empty(r.Tools));
         }
 
+        /// <summary>Of three files read at once only the last was still there when the model got to see them.</summary>
+        [Theory]
+        [InlineData(8192, 1)]
+        [InlineData(65536, 3)]
+        public async Task Files_that_do_not_fit_together_are_shown_one_after_the_other(int window, int shown)
+        {
+            using var repo = new TempRepo();
+            for (int i = 0; i < 3; i++) repo.Write($"Part{i}.cs", $"class Part{i}\n{{\n" + string.Concat(Enumerable.Range(0, 160).Select(n => $"    public int Value{n}() => {n} + Other{i}.Value{n}();\n")) + "}\n");
+            var config = new NexaConfig();
+            config.Llm.ContextWindow = window;
+            config.Llm.MaxOutputTokens = 1024;
+            var context = repo.Context(config: config);
+            ToolCall Read(int i) => new($"r{i}", "read", $"{{\"path\":\"Part{i}.cs\"}}");
+            var llm = new ScriptedLlm().Then(new ChatResponse { Content = "", ToolCalls = new[] { Read(0), Read(1), Read(2) }, FinishReason = "tool_calls" })
+                .ThenCall("read", new { path = "Part1.cs" }).ThenAnswer("Part0 calls Other0, Part1 calls Other1.").ThenAnswer("Part0 calls Other0, Part1 calls Other1.");
+            var agent = new CodingAgent(llm, StandardTools.Create(), context, new SystemPromptBuilder(repo.Root, config, ""));
+
+            var results = new Results();
+            await agent.RunAsync("Oven의 흐름을 분석해 줘", results, CancellationToken.None);
+
+            Assert.Equal(3 - shown, context.Stats[AgentStats.ResultNotShown]);
+            if (shown == 3) return;
+            Assert.Contains("Not shown: the results above fill the context window already", string.Concat(agent.Session.History.Select(m => m.Content)));
+            Assert.Contains("Value120()", results.Last); // asked again on its own it is there, and whole
+        }
+
+        sealed class Results : NullAgentObserver
+        {
+            public string Last { get; private set; } = "";
+            public override void OnToolResult(ToolCall call, ToolResult result) => Last = result.Output;
+        }
+
+        /// <summary>With a slow model a summary before the last answer takes minutes: what is too much is cut off instead.</summary>
+        [Fact]
+        public void Tool_output_is_cut_only_as_far_as_it_has_to_be()
+        {
+            var config = new NexaConfig();
+            config.Llm.ContextWindow = 8192;
+            config.Llm.MaxOutputTokens = 1024;
+            var session = new AgentSession();
+            var lines = string.Concat(Enumerable.Range(0, 200).Select(n => $"line {n} of the file\n"));
+            session.History.Add(ChatMessage.User("question"));
+            foreach (var id in new[] { "a", "b" }) session.History.Add(ChatMessage.Tool(id, "read", lines));
+
+            int all = session.History.Sum(m => TokenEstimator.Estimate(m));
+            var result = ContextPruner.CutToolOutput(session, config, 0, all * 3 / 4);
+
+            Assert.InRange(result.Used, all / 2, all * 3 / 4);
+            Assert.StartsWith(ContextPruner.CutMarker + "line 0 of the file\nline 1", session.History[1].Content);
+            Assert.Equal(lines, session.History[2].Content);
+
+            ContextPruner.CutToolOutput(session, config, 0, all / 2);
+            Assert.True(session.History[1].Pruned);
+        }
+
         sealed class Notices : NullAgentObserver
         {
             public List<string> All { get; } = new();
@@ -709,9 +764,9 @@ class Quiet
             var config = new NexaConfig();
             config.Llm.ContextWindow = 8192;
             config.Llm.MaxOutputTokens = 1024;
+            config.Agent.Compaction = "drop"; // no answers of the script for summaries
             var context = repo.Context(config: config);
-            var read = new ChatResponse { ToolCalls = Enumerable.Range(0, 3).Select(f => new ToolCall("c" + f, "read", $"{{\"path\":\"Ids{f}.txt\"}}")).ToArray() };
-            var llm = new StrictLlm(new ScriptedLlm().Then(read).ThenAnswer("done"));
+            var llm = new StrictLlm(new ScriptedLlm().ThenCall("read", new { path = "Ids0.txt" }).ThenCall("read", new { path = "Ids1.txt" }).ThenCall("read", new { path = "Ids2.txt" }).ThenAnswer("done"));
             var agent = new CodingAgent(llm, new ToolRegistry().Add(new ReadTool()), context, new SystemPromptBuilder(repo.Root, config, ""));
 
             var result = await agent.RunAsync("Read the three files.", NullAgentObserver.Instance, CancellationToken.None);

@@ -197,6 +197,27 @@ namespace NexaCoder.Core.Agent
             new(history.Where(m => m.Role == Roles.Tool && !m.Pruned && m.Content is not null && m.ToolName is not null && ToolRegistry.CanonicalName(m.ToolName) == "read")
                 .Select(m => ReadHeader.Match(m.Content!)).Where(m => m.Success).Select(m => m.Groups["path"].Value), StringComparer.OrdinalIgnoreCase);
 
+        /// <summary>Takes away only as much of the tool output as is too much, the oldest first, also of the newest messages.</summary>
+        public static PruneResult CutToolOutput(AgentSession session, NexaConfig config, int fixedTokens, int limit)
+        {
+            var history = session.History;
+            double scale = Scale(session);
+            var sizes = history.Select(m => (int)(TokenEstimator.Estimate(m) * scale)).ToList();
+            int used = sizes.Sum(), before = used;
+            for (int i = 0; i < history.Count && used > limit; i++)
+            {
+                var m = history[i];
+                if (m.Role != Roles.Tool || m.Pruned || m.Content is not { } content || content.Length <= PrunedMarker.Length) continue;
+                double stays = (sizes[i] - (used - limit) - 50) / (double)Math.Max(1, sizes[i]);
+                bool whole = stays < 0.3;
+                m.Content = whole ? PrunedMarker : (content.StartsWith(CutMarker, StringComparison.Ordinal) ? "" : CutMarker) + content.Substring(0, (int)(content.Length * stays));
+                m.Pruned = whole;
+                used = Resize(history, sizes, i, used, scale);
+            }
+
+            return new PruneResult(before - used, used, limit);
+        }
+
         /// <summary>
         /// Drops whole old turns (a user message up to the next one, never the current turn) until the history is
         /// below <paramref name="limit"/>. Returns the estimated tokens freed.
