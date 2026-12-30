@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -62,6 +62,39 @@ namespace NexaCoder.Tests
             Assert.Contains("tb_run_retest", server.Tools);
             Assert.Contains("tb_create_draft", server.Tools);
             Assert.Equal("onRequest", server.Offer);
+        }
+
+        [Theory]
+        [InlineData("1.0", "TestBench scenario v1.0")]
+        [InlineData("invalid", "Scenario guide unavailable")]
+        public async Task Trusted_catalog_matches_only_installed_tools_and_disconnect_clears_status(string version, string expected)
+        {
+            using var pc = new TempRepo();
+            using var repo = new TempRepo();
+            var config = TestBenchConfig(Install(pc), repo.Root, false, false);
+            var transport = new FakeMcpTransport((method, parameters) =>
+            {
+                if (method == "tools/list") return new JsonObject
+                {
+                    ["tools"] = new JsonArray(FakeMcpTransport.Tool("authoring_catalog", readOnly: true),
+                        FakeMcpTransport.Tool("tb_authoring_guide", readOnly: true),
+                        FakeMcpTransport.Tool("tb_validate_draft", readOnly: true))
+                };
+                if (method != "tools/call") return FakeMcpTransport.DefaultHandler(method, parameters);
+                Assert.Equal("authoring_catalog", McpClient.Str(parameters!["name"]));
+                var catalog = System.Text.Json.JsonSerializer.Serialize(new { version = 1, skills = new[] {
+                    new { skillId = "testbench-scenario", version, artifactKind = "scenario", format = "nexa-scenario/0.1",
+                        guideTool = "tb_authoring_guide", checkTool = "tb_validate_draft" }
+                } });
+                return new JsonObject { ["content"] = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = catalog }) };
+            });
+            using var manager = new McpManager(config, repo.Root, _ => transport);
+            await manager.PrepareAsync("NexaTestBench 시나리오", _ => { }, CancellationToken.None);
+            var server = manager.Servers.Single(s => s.Name == BuiltInMcpRegistry.TestBench);
+            Assert.StartsWith(expected, server.AuthoringStatus);
+            Assert.Equal(1, Calls(transport));
+            await server.StopAsync();
+            Assert.Empty(server.AuthoringStatus);
         }
 
         static FakeMcpTransport RetestServer() => new((method, parameters) => method == "tools/list"

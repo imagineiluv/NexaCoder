@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -85,6 +85,7 @@ namespace NexaCoder.Cli
             var color = server.State == McpServerState.Connected ? ConsoleColor.Green : quiet ? ConsoleColor.DarkGray : ConsoleColor.Yellow;
             var info = server.ServerInfo ?? (server.Options.BuiltIn is { } known ? $"{known.Title}, {known.Purpose}" : null);
             ui.WriteLine($"{server.Name}: {server.StateText}{(info is null ? "" : $" ({info})")}  {server.Describe()}".TrimEnd(), color);
+            if (server.AuthoringStatus.Length > 0) ui.WriteLine("  " + server.AuthoringStatus, ConsoleColor.DarkGray);
             if (server.Problem is { } problem) ui.WriteLine("  " + problem, quiet ? ConsoleColor.DarkGray : ConsoleColor.Yellow);
 
             foreach (var tool in manager.Tools.OfType<McpTool>().Where(t => t.ServerName == server.Name))
