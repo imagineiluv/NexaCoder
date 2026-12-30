@@ -21,25 +21,43 @@ namespace NexaCoder.Desktop.Controls
     {
         static readonly TimeSpan CopiedFor = TimeSpan.FromSeconds(1.5);
 
-        /// <summary>The colors of the code blocks in the last render, so a render while an answer streams in colors only the block that changed.</summary>
-        Dictionary<string, IReadOnlyList<CodeToken>> _highlights = new();
+        /// <summary>
+        /// What is shown, block by block. An answer that streams in changes at its end, so only the blocks from the first difference on are
+        /// made again: a new document for each piece of a long answer kept the window from taking keys for a second and more.
+        /// </summary>
+        readonly List<ShownBlock> _shown = new();
+
+        sealed class ShownBlock
+        {
+            public ShownBlock(MdBlock source, Block? made)
+            {
+                Source = source;
+                Made = made;
+                Margin = made?.Margin ?? default;
+            }
+
+            public MdBlock Source { get; }
+
+            /// <summary>Null for a table without any text.</summary>
+            public Block? Made { get; }
+
+            /// <summary>The last block has no space under it, until another one follows.</summary>
+            public Thickness Margin { get; }
+
+            public bool Shows(MdBlock block) =>
+                Source.Kind == block.Kind && Source.Level == block.Level && Source.Marker == block.Marker && Source.Language == block.Language && Source.Text == block.Text;
+        }
 
         public static readonly DependencyProperty MarkdownProperty = DependencyProperty.Register(
-            nameof(Markdown), typeof(string), typeof(MarkdownBox), new PropertyMetadata("", (d, _) => ((MarkdownBox)d).RenderSoon()));
+            nameof(Markdown), typeof(string), typeof(MarkdownBox), new PropertyMetadata("", (d, _) => ((MarkdownBox)d)._pace.Request()));
 
-        /// <summary>
-        /// While an answer streams in, the text changes many times a second and every render rebuilds the whole document.
-        /// Renders run at most this often; the last change is always rendered.
-        /// </summary>
-        static readonly TimeSpan RenderInterval = TimeSpan.FromMilliseconds(120);
-
-        DispatcherTimer? _renderTimer;
-        DateTime _lastRender = DateTime.MinValue;
+        readonly RenderPace _pace;
 
         public MarkdownBox()
         {
             IsReadOnly = true;
             IsReadOnlyCaretVisible = false;
+            IsUndoEnabled = false; // or each piece of an answer is kept to be undone
 
             // The copy buttons of code blocks are part of the document; without this they would be disabled.
             IsDocumentEnabled = true;
@@ -50,6 +68,7 @@ namespace NexaCoder.Desktop.Controls
             VerticalScrollBarVisibility = ScrollBarVisibility.Disabled;
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
             Document = new FlowDocument { PagePadding = new Thickness(0) };
+            _pace = new RenderPace(Dispatcher, Render);
             SizeChanged += (_, e) =>
             {
                 if (e.WidthChanged) FitTables();
@@ -72,116 +91,121 @@ namespace NexaCoder.Desktop.Controls
             }
         }
 
-        void RenderSoon()
+        Brush Resource(string key, Brush fallback) => TryFindResource(key) as Brush ?? fallback;
+
+        internal void Render()
         {
-            var wait = RenderInterval - (DateTime.UtcNow - _lastRender);
-            if (wait <= TimeSpan.Zero)
-            {
-                Render();
-                return;
-            }
+            var blocks = MarkdownParser.Parse(Markdown);
+            int same = 0;
+            while (same < _shown.Count && same < blocks.Count && _shown[same].Shows(blocks[same])) same++;
+            if (same < _shown.Count || same < blocks.Count) Replace(same, blocks);
+            FitTables();
+        }
 
-            if (_renderTimer is null)
+        /// <summary>Shows <paramref name="blocks"/>, of which the first <paramref name="same"/> are shown already.</summary>
+        void Replace(int same, IReadOnlyList<MdBlock> blocks)
+        {
+            var doc = Document;
+            doc.FontFamily = FontFamily;
+            doc.FontSize = FontSize;
+            doc.Foreground = Resource("TextBrush", Brushes.Gainsboro);
+            doc.TextAlignment = TextAlignment.Left;
+
+            var brushes = new BlockBrushes(this);
+            using (DeclareChangeBlock())
             {
-                _renderTimer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher);
-                _renderTimer.Tick += (_, _) =>
+                if (same == 0) doc.Blocks.Clear();
+                foreach (var old in _shown.Skip(same).Reverse())
                 {
-                    _renderTimer!.Stop();
-                    Render();
-                };
-            }
+                    if (same > 0 && old.Made is not null) doc.Blocks.Remove(old.Made);
+                }
 
-            if (!_renderTimer.IsEnabled)
-            {
-                _renderTimer.Interval = wait;
-                _renderTimer.Start();
+                int kept = _shown.Take(same).Count(s => s.Made is not null);
+                _shown.RemoveRange(same, _shown.Count - same);
+                foreach (var block in blocks.Skip(same))
+                {
+                    var shown = new ShownBlock(block, Make(block, brushes));
+                    if (shown.Made is not null) doc.Blocks.Add(shown.Made);
+                    _shown.Add(shown);
+                }
+
+                // No space under the last block, so the answer lines up with what follows.
+                var made = _shown.Where(s => s.Made is not null).ToList();
+                for (int i = Math.Max(0, kept - 1); i < made.Count; i++)
+                {
+                    var margin = made[i].Margin;
+                    made[i].Made!.Margin = i == made.Count - 1 ? new Thickness(margin.Left, margin.Top, margin.Right, 0) : margin;
+                }
             }
         }
 
-        Brush Resource(string key, Brush fallback) => TryFindResource(key) as Brush ?? fallback;
-
-        void Render()
+        sealed class BlockBrushes
         {
-            _lastRender = DateTime.UtcNow;
-            var text = Resource("TextBrush", Brushes.Gainsboro);
-            var muted = Resource("MutedBrush", Brushes.Gray);
-            var element = Resource("ElementBrush", Brushes.DimGray);
-            var heading = Resource("AccentBrush", Brushes.MediumPurple);
-            var code = Resource("SuccessBrush", Brushes.LightGreen);
-            var marker = Resource("PrimaryBrush", Brushes.SandyBrown);
-            var border = Resource("BorderBrush", Brushes.Gray);
-
-            var doc = new FlowDocument
+            public BlockBrushes(MarkdownBox box)
             {
-                PagePadding = new Thickness(0),
-                FontFamily = FontFamily,
-                FontSize = FontSize,
-                Foreground = text,
-                TextAlignment = TextAlignment.Left,
-            };
-
-            var colors = CodeColors();
-            var highlights = new Dictionary<string, IReadOnlyList<CodeToken>>();
-            foreach (var block in MarkdownParser.Parse(Markdown))
-            {
-                switch (block.Kind)
-                {
-                    case MdBlockKind.Heading:
-                        var h = new Paragraph { Margin = new Thickness(0, 6, 0, 6), FontWeight = FontWeights.Bold, Foreground = heading };
-                        AddInlines(h, block.Text, element, code);
-                        doc.Blocks.Add(h);
-                        break;
-                    case MdBlockKind.Code:
-                        doc.Blocks.Add(CodeBlock(block, element, muted, colors, highlights));
-                        break;
-                    case MdBlockKind.Table when MarkdownParser.ParseTable(block.Text) is { } rows:
-                        if (TableBlock(rows, border, element, code) is { } made) doc.Blocks.Add(made);
-                        break;
-                    case MdBlockKind.Table:
-                        var table = new Paragraph
-                        {
-                            Margin = new Thickness(0, 2, 0, 10),
-                            Padding = new Thickness(12, 8, 12, 8),
-                            BorderBrush = border,
-                            BorderThickness = new Thickness(1, 0, 0, 0),
-                        };
-                        AddLines(table, block.Text);
-                        doc.Blocks.Add(table);
-                        break;
-                    case MdBlockKind.ListItem:
-                        var li = new Paragraph { Margin = new Thickness(16 * block.Level, 0, 0, 3), TextIndent = 0 };
-                        li.Inlines.Add(new Run(block.Marker + " ") { Foreground = marker });
-                        AddInlines(li, block.Text, element, code);
-                        doc.Blocks.Add(li);
-                        break;
-                    case MdBlockKind.Quote:
-                        var quote = new Paragraph
-                        {
-                            Margin = new Thickness(0, 0, 0, 8),
-                            Padding = new Thickness(10, 0, 0, 0),
-                            BorderBrush = border,
-                            BorderThickness = new Thickness(2, 0, 0, 0),
-                            Foreground = muted,
-                        };
-                        AddInlines(quote, block.Text, element, code);
-                        doc.Blocks.Add(quote);
-                        break;
-                    case MdBlockKind.Rule:
-                        doc.Blocks.Add(new Paragraph { Margin = new Thickness(0, 4, 0, 10), BorderBrush = border, BorderThickness = new Thickness(0, 0, 0, 1), FontSize = 2 });
-                        break;
-                    default:
-                        var p = new Paragraph { Margin = new Thickness(0, 0, 0, 8) };
-                        AddInlines(p, block.Text, element, code);
-                        doc.Blocks.Add(p);
-                        break;
-                }
+                Muted = box.Resource("MutedBrush", Brushes.Gray);
+                Element = box.Resource("ElementBrush", Brushes.DimGray);
+                Heading = box.Resource("AccentBrush", Brushes.MediumPurple);
+                Code = box.Resource("SuccessBrush", Brushes.LightGreen);
+                Marker = box.Resource("PrimaryBrush", Brushes.SandyBrown);
+                Border = box.Resource("BorderBrush", Brushes.Gray);
+                Colors = box.CodeColors();
             }
 
-            // No space under the last block, so the answer lines up with what follows.
-            if (doc.Blocks.LastBlock is Block last) last.Margin = new Thickness(last.Margin.Left, last.Margin.Top, last.Margin.Right, 0);
-            Document = doc;
-            FitTables();
-            _highlights = highlights;
+            public Brush Muted { get; }
+            public Brush Element { get; }
+            public Brush Heading { get; }
+            public Brush Code { get; }
+            public Brush Marker { get; }
+            public Brush Border { get; }
+            public Dictionary<CodeTokenKind, Brush> Colors { get; }
+        }
+
+        Block? Make(MdBlock block, BlockBrushes brushes)
+        {
+            switch (block.Kind)
+            {
+                case MdBlockKind.Heading:
+                    var h = new Paragraph { Margin = new Thickness(0, 6, 0, 6), FontWeight = FontWeights.Bold, Foreground = brushes.Heading };
+                    AddInlines(h, block.Text, brushes.Element, brushes.Code);
+                    return h;
+                case MdBlockKind.Code:
+                    return CodeBlock(block, brushes.Element, brushes.Muted, brushes.Colors);
+                case MdBlockKind.Table when MarkdownParser.ParseTable(block.Text) is { } rows:
+                    return TableBlock(rows, brushes.Border, brushes.Element, brushes.Code);
+                case MdBlockKind.Table:
+                    var table = new Paragraph
+                    {
+                        Margin = new Thickness(0, 2, 0, 10),
+                        Padding = new Thickness(12, 8, 12, 8),
+                        BorderBrush = brushes.Border,
+                        BorderThickness = new Thickness(1, 0, 0, 0),
+                    };
+                    AddLines(table, block.Text);
+                    return table;
+                case MdBlockKind.ListItem:
+                    var li = new Paragraph { Margin = new Thickness(16 * block.Level, 0, 0, 3), TextIndent = 0 };
+                    li.Inlines.Add(new Run(block.Marker + " ") { Foreground = brushes.Marker });
+                    AddInlines(li, block.Text, brushes.Element, brushes.Code);
+                    return li;
+                case MdBlockKind.Quote:
+                    var quote = new Paragraph
+                    {
+                        Margin = new Thickness(0, 0, 0, 8),
+                        Padding = new Thickness(10, 0, 0, 0),
+                        BorderBrush = brushes.Border,
+                        BorderThickness = new Thickness(2, 0, 0, 0),
+                        Foreground = brushes.Muted,
+                    };
+                    AddInlines(quote, block.Text, brushes.Element, brushes.Code);
+                    return quote;
+                case MdBlockKind.Rule:
+                    return new Paragraph { Margin = new Thickness(0, 4, 0, 10), BorderBrush = brushes.Border, BorderThickness = new Thickness(0, 0, 0, 1), FontSize = 2 };
+                default:
+                    var p = new Paragraph { Margin = new Thickness(0, 0, 0, 8) };
+                    AddInlines(p, block.Text, brushes.Element, brushes.Code);
+                    return p;
+            }
         }
 
         /// <summary>
@@ -321,8 +345,7 @@ namespace NexaCoder.Desktop.Controls
         }
 
         /// <summary>A code block: a line with its language and a copy button, then the code in color, on one background.</summary>
-        Block CodeBlock(MdBlock block, Brush background, Brush muted, Dictionary<CodeTokenKind, Brush> colors,
-            Dictionary<string, IReadOnlyList<CodeToken>> highlights)
+        Block CodeBlock(MdBlock block, Brush background, Brush muted, Dictionary<CodeTokenKind, Brush> colors)
         {
             var code = block.Text;
             var header = new DockPanel { LastChildFill = false, Margin = new Thickness(12, 4, 4, 0) };
@@ -338,12 +361,8 @@ namespace NexaCoder.Desktop.Controls
             var label = CodeHighlighter.Label(block.Language);
             if (label.Length > 0) header.Children.Add(new TextBlock { Text = label, Foreground = muted, VerticalAlignment = VerticalAlignment.Center });
 
-            var key = block.Language + "\n" + code;
-            if (!_highlights.TryGetValue(key, out var tokens)) tokens = CodeHighlighter.Highlight(block.Language, code);
-            highlights[key] = tokens;
-
             var pre = new Paragraph { Margin = new Thickness(0), Padding = new Thickness(12, 2, 12, 8) };
-            foreach (var token in tokens)
+            foreach (var token in CodeHighlighter.Highlight(block.Language, code))
             {
                 AddLines(pre, token.Text, colors.TryGetValue(token.Kind, out var brush) ? brush : null);
             }

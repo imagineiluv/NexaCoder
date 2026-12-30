@@ -121,6 +121,8 @@ namespace NexaCoder.Desktop.ViewModels
         bool _isStreaming = true;
         bool _isExpanded;
 
+        int _lines, _lineEnds; // counted as the text comes in: the header changes with every piece
+
         public ReasoningItem(bool expanded)
         {
             _isExpanded = expanded;
@@ -151,9 +153,8 @@ namespace NexaCoder.Desktop.ViewModels
         {
             get
             {
-                var lines = Text.Length == 0 ? 0 : Text.Split('\n').Length;
                 var state = IsStreaming ? "Thinking..." : "Thought";
-                return IsExpanded || lines == 0 ? state : $"{state} ({lines} line{(lines == 1 ? "" : "s")}, click to show)";
+                return IsExpanded || _lines == 0 ? state : $"{state} ({_lines} line{(_lines == 1 ? "" : "s")}, click to show)";
             }
         }
 
@@ -163,6 +164,20 @@ namespace NexaCoder.Desktop.ViewModels
         {
             if (text.Length == 0) return;
             _text.Append(text);
+            foreach (var c in text)
+            {
+                if (c == '\n')
+                {
+                    _lineEnds++;
+                }
+                else if (!char.IsWhiteSpace(c))
+                {
+                    // Empty lines before the first word and after the last one are not shown.
+                    _lines += _lines == 0 ? 1 : _lineEnds;
+                    _lineEnds = 0;
+                }
+            }
+
             OnPropertyChanged(nameof(Text));
             OnPropertyChanged(nameof(Header));
         }

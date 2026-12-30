@@ -137,7 +137,7 @@
                 </Button>
                 <Border BorderBrush="{StaticResource BorderBrush}" BorderThickness="1,0,0,0" Padding="10,0,0,0" Margin="2,4,0,0"
                         Visibility="{Binding IsExpanded, Converter={StaticResource Vis}}">
-                    <TextBox Style="{StaticResource PlainText}" Text="{Binding Text, Mode=OneWay}" Foreground="{StaticResource MutedBrush}" FontStyle="Italic" />
+                    <c:GrowingTextBox Style="{StaticResource PlainText}" GrowingText="{Binding Text, Mode=OneWay}" Foreground="{StaticResource MutedBrush}" FontStyle="Italic" />
                 </Border>
             </StackPanel>
         </DataTemplate>
