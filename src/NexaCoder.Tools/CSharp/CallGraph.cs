@@ -359,6 +359,13 @@ namespace NexaCoder.Tools.CSharp
                     Event = _index.Calls(f).Relays.Where(x => x.Line == r.Line && x.Event == r.Event).Select(x => ((string, string?)?)(x.From, OwnerOf(x.Owner))).FirstOrDefault(),
                 })).Where(p => p.In is not null);
 
+        /// <summary>The members that a file connects to events of other classes.</summary>
+        public IEnumerable<(Member To, string Event)> Connected(string file) => _index.Calls(file).Handlers.Where(h => h.Event is not null && h.To is null)
+            .SelectMany(h => Handles(h).Where(m => OwnerOf(h.Owner) != m.Type).Select(m => (m, h.Event!)));
+
+        /// <summary>A window or a part of one: it has a designer file or a view, or runs something when it opens.</summary>
+        public bool IsScreen(string type) => Opens(type).Count > 0 || Types(type).Any(t => _screens.Contains(t.File.Substring(0, t.File.Length - 3) + ".Designer.cs") || (t.File.EndsWith(".xaml.cs", StringComparison.OrdinalIgnoreCase) && _screens.Contains(t.File.Substring(0, t.File.Length - 3))));
+
         /// <summary>Whether so many members call it that it says nothing about one of them: a log, a repository's Get.</summary>
         public bool IsUsual(Member member, CancellationToken cancellationToken) => CallersOf(member, cancellationToken).Select(p => p.In).Distinct().Skip(UsualCallers - 1).Any();
 

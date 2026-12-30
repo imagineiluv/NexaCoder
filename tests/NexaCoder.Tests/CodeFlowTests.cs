@@ -802,6 +802,121 @@ class Panel
             Assert.Contains("- only one object of each, used all over: Store (Store.cs:3, by 3 files)", note);
             Assert.Contains("- chooses the class when the program runs: Machine.Create (Machine.cs:4) makes one of 3 classes of Machine (Press, Oven, Belt) by `kind`", note);
             Assert.Contains("- files it reads settings or data from: Settings\\<line>.json (Store.Load, Store.cs:4)", note);
+            Assert.EndsWith("The answer tells, with the names, files and lines from above: (1) where it starts, and what is set up in which order; (2) what the projects are for: one line for each important one, without its size and its classes; " +
+                "(3) the objects there is only one of; (4) where the class is chosen when the program runs; (5) which files the settings come from.", note);
+        }
+
+        const string Library = "<Project Sdk=\"Microsoft.NET.Sdk\"><ItemGroup><ProjectReference Include=\"..\\Core\\Core.csproj\" /></ItemGroup></Project>";
+
+        /// <summary>A line with a class that takes in the events, three drivers in projects of their own, and an old folder.</summary>
+        static TempRepo Plant()
+        {
+            var repo = Repo(("Core/Core.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\" />"),
+                ("Core/IDriver.cs", "public interface IDriver\n{\n    event System.Action Changed;\n    event System.Action Connected;\n    event System.Action<string> Received;\n}\n"),
+                ("App/App.csproj", "<Project ToolsVersion=\"15.0\" xmlns=\"http://schemas.microsoft.com/developer/msbuild/2003\"><PropertyGroup><OutputType>Exe</OutputType></PropertyGroup><ItemGroup><Compile Include=\"Program.cs\" /><Compile Include=\"Center.cs\" /></ItemGroup><ItemGroup><ProjectReference Include=\"..\\Core\\Core.csproj\" /></ItemGroup></Project>"),
+                ("App/Program.cs", "public class Program\n{\n    static void Main() { new Center().Start(new TcpDriver()); }\n}\n"),
+                ("App/Center.cs", "public class Center\n{\n    public void Start(IDriver driver)\n    {\n        driver.Changed += OnChanged;\n        driver.Connected += OnConnected;\n        driver.Received += OnReceived;\n    }\n    void OnChanged() { }\n    void OnConnected() { }\n    void OnReceived(string line)\n    {\n        System.Console.WriteLine(line);\n    }\n}\n"),
+                ("App/Old/Center.cs", "public class Center { public void Start() { } }\n"), ("App/Old/Line.cs", "public class Line { }\n"));
+            foreach (var name in new[] { "Tcp", "Serial", "Plc" })
+            {
+                repo.Write($"{name}/{name}.csproj", Library);
+                repo.Write($"{name}/{name}Driver.cs", $"public class {name}Driver : IDriver\n{{\n    public event System.Action Changed;\n    public event System.Action Connected;\n    public event System.Action<string> Received;\n{string.Concat(Enumerable.Range(0, name == "Plc" ? 24 : 0).Select(i => $"    void {(i % 2 == 0 ? "READ_" : "WRITE_")}Block{i}() {{ }}\n"))}}}\n");
+            }
+
+            return repo;
+        }
+
+        [Fact]
+        public async Task The_overview_names_the_center_the_projects_of_one_kind_and_what_is_left_out()
+        {
+            using var repo = Plant();
+            var note = await NoteOf(repo, "이 프로그램의 전체 구조를 설명해 줘");
+            Assert.Contains("- the events of the other parts come together in Center: OnReceived (Received, App/Center.cs:11), OnChanged (Changed, Center.cs:9), OnConnected (Connected, Center.cs:10)\n", note);
+            Assert.Contains("- projects of one kind, each with a class for IDriver (Core/IDriver.cs:1): Plc, Serial, Tcp\n", note);
+            Assert.Contains("- no part of the program, as no project compiles it: App/Old/ (2 files)\n", note);
+            Assert.Contains("; methods begin with READ_, WRITE_;", note);
+            Assert.DoesNotContain("(Not followed", note);
+        }
+
+        /// <summary>The note says where the events come together, and that an answer has to tell it: naming it is no claim about code that was not read.</summary>
+        [Fact]
+        public async Task What_the_overview_told_does_not_come_back_as_unread()
+        {
+            using var repo = Plant();
+            repo.Write("App/Report.cs", "public class Report\n{\n    public void Print() { System.Console.WriteLine(1); }\n}\n");
+            repo.Write("App/Program.cs", "public class Program\n{\n    static void Main() { }\n}\n"); // so neither the code of Center nor its calls go with the note
+            var project = repo.Read("App/App.csproj");
+            repo.Write("App/App.csproj", project.Replace("<Compile Include=\"Center.cs\" />", "<Compile Include=\"Center.cs\" /><Compile Include=\"Report.cs\" />"));
+            var context = repo.Context();
+            var index = new SymbolIndex();
+            const string request = "이 프로그램의 전체 구조를 설명해 줘";
+            async Task<string?> Unread(CodeFlow flow, string answer) => (await new UnreadCode(context, index, flow).CheckAsync(request, answer, Array.Empty<string>(), CancellationToken.None))?.Notice;
+
+            var before = new CodeFlow(context, index);
+            Assert.Contains("- Center: App/Center.cs:1", await Unread(before, "`Center.OnReceived`(`Center.cs:11`)가 받습니다."));
+            Assert.Null(await Unread(before, "`Report`(`App/Report.cs:1`, `Report.cs`)도 있습니다.")); // a file is no second time
+
+            var flow = new CodeFlow(context, index);
+            await flow.FollowAsync(request, _ => { }, CancellationToken.None);
+            Assert.Contains("OnReceived (Received, App/Center.cs:11)", flow.Facts[0].Line);
+            Assert.Null(await Unread(flow, "이벤트는 `Center`에 모입니다. `Center`가 중심입니다."));
+            Assert.Null(await Unread(flow, "`Center.OnReceived`와 `Center.OnChanged`가 받습니다."));
+            Assert.Contains("- Center: App/Center.cs:1", await Unread(flow, "`Center.Start`가 드라이버를 엽니다."));
+            Assert.Contains("- Report: App/Report.cs:1", await Unread(flow, "`Report.Print`가 출력합니다. `Report`는 보고서입니다."));
+
+            // What the list of calls shows is known too; for a question about one class its code has to be read.
+            repo.Write("App/Program.cs", "public class Program\n{\n    static void Main() { new Report().Print(); }\n}\n");
+            flow = new CodeFlow(context, index);
+            await flow.FollowAsync(request, _ => { }, CancellationToken.None);
+            Assert.Contains(flow.Named, words => words.Contains("Report") && words.Contains("Print"));
+            await flow.FollowAsync("Center.Start를 설명해 줘", _ => { }, CancellationToken.None);
+            Assert.Empty(flow.Named);
+        }
+
+        [Fact]
+        public async Task Libraries_without_a_program_have_an_overview_too()
+        {
+            using var repo = Repo(("Core/Core.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\" />"), ("Core/Oven.cs", "public class Oven\n{\n}\n"));
+            var flow = new CodeFlow(repo.Context(), new SymbolIndex());
+            var note = await flow.FollowAsync("이 저장소의 전체 구조를 설명해 줘", _ => { }, CancellationToken.None);
+            Assert.False(note!.HasCode);
+            Assert.Contains("- Core (Core/Core.csproj): library, 3 lines; largest classes: Oven", note.Note);
+            Assert.Equal("The answer tells, with the names, files and lines from above: (1) what the projects are for: one line for each important one, without its size and its classes.", note.Answer);
+        }
+
+        /// <summary>"if (a) list.Add(new A());" three times makes all of them, and chooses none.</summary>
+        [Theory]
+        [InlineData("if (kind == \"A\") return new Press(); if (kind == \"B\") return new Oven(); return new Belt();", true)]
+        [InlineData("if (kind == \"A\") one = new Press(); else if (kind == \"B\") one = new Oven(); else one = new Belt(); return one;", true)]
+        [InlineData("if (kind != \"A\") all.Add(new Press()); if (kind != \"B\") all.Add(new Oven()); if (kind != \"C\") all.Add(new Belt()); return null;", false)]
+        public async Task Only_one_of_several_is_a_choice(string code, bool chooses)
+        {
+            using var repo = Repo(("App.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><OutputType>Exe</OutputType></PropertyGroup></Project>"),
+                ("Program.cs", "public class Program\n{\n    static void Main(string[] args) { Machine.Create(args[0]); }\n}\n"),
+                ("Machine.cs", "public abstract class Machine\n{\n    static readonly List<Machine> all = new();\n    public static Machine Create(string kind) { Machine one = null; " + code + " }\n}\npublic class Press : Machine { }\npublic class Oven : Machine { }\npublic class Belt : Machine { }\n"));
+            Assert.Equal(chooses, (await NoteOf(repo, "이 프로그램의 전체 구조를 설명해 줘")).Contains("chooses the class when the program runs: Machine.Create"));
+        }
+
+        [Fact]
+        public async Task What_an_answer_about_the_whole_leaves_out_is_told_below_it()
+        {
+            using var repo = Plant();
+            var context = repo.Context();
+            var index = new SymbolIndex();
+            var flow = new CodeFlow(context, index);
+            var names = new AnswerNames(context, index) { Facts = () => flow.Facts };
+            const string request = "이 프로그램의 전체 구조를 설명해 줘";
+            var followed = await flow.FollowAsync(request, _ => { }, CancellationToken.None);
+            Assert.StartsWith("The answer tells, ", followed!.Answer);
+
+            var seen = await names.LookAsync(request, "Program.Main에서 시작하고 Center가 장비 이벤트를 받습니다. 드라이버는 IDriver를 구현합니다.", CancellationToken.None);
+            Assert.Equal("NexaCoder found this in the code too, and the answer does not tell it:\n- the events of the other parts come together in Center: OnReceived (Received, App/Center.cs:11), OnChanged (Changed, Center.cs:9), OnConnected (Connected, Center.cs:10)\n" +
+                "- no part of the program, as no project compiles it: App/Old/ (2 files)", seen);
+            Assert.Null(await names.LookAsync(request, "Center.OnReceived가 받고, IDriver가 셋이며, Old 폴더는 빌드되지 않습니다.", CancellationToken.None));
+
+            // The next question is about one class: nothing of the whole belongs to it.
+            Assert.Null((await flow.FollowAsync("Center.Start를 설명해 줘", _ => { }, CancellationToken.None))!.Answer);
+            Assert.Null(await names.LookAsync("Center.Start를 설명해 줘", "Start는 이벤트를 연결합니다.", CancellationToken.None));
         }
 
         /// <summary>An answer that named Log.Write went back to the model for the code of the log.</summary>

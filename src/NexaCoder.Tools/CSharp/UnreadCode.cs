@@ -22,7 +22,9 @@ namespace NexaCoder.Tools.CSharp
         const int MaxShown = 4;
         const int MaxMethods = 3; // of a class
         const int UsualCalls = 20;
-        static readonly Regex Name = new(@"(?<![A-Za-z0-9_.@/\\])(?<n>[A-Z][A-Za-z0-9_]*)(?:\.(?<m>[A-Z][A-Za-z0-9_]*))?(?![A-Za-z0-9_])", RegexOptions.CultureInvariant);
+
+        // A file ("Server.cs") is a place and says nothing about the class.
+        static readonly Regex Name = new(@"(?<![A-Za-z0-9_.@/\\])(?<n>[A-Z][A-Za-z0-9_]*)(?!(?:\.[A-Za-z0-9_]+)*\.cs\b)(?:\.(?<m>[A-Z][A-Za-z0-9_]*))?(?![A-Za-z0-9_])", RegexOptions.CultureInvariant);
 
         // "Server.cs:1177", also with folders before it
         static readonly Regex Place = new(@"(?<f>[\w.\-]+\.cs):(?<l>\d{1,6})", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
@@ -85,7 +87,15 @@ namespace NexaCoder.Tools.CSharp
                 var named = places.SelectMany(p => _index.Entries(p.File).Where(e => e.Kind == "method" && members.Contains(e.Name) && e.Line >= p.Entry.Line && e.EndLine <= p.Entry.EndLine && e.EndLine - e.Line > 2).Select(e => (p.File, Entry: e))).ToList();
                 if (places.Any(p => _flow.WasShown(p.File)) && (named.Count == 0 || named.Any(m => _flow.WasShown(m.File, m.Entry.Line)))) continue;
                 if (!places.Any(p => _index.Entries(p.File).Any(e => e.Kind == "method" && e.Line >= p.Entry.Line && e.EndLine <= p.Entry.EndLine))) continue;
-                if ((times > 1 || members.Count > 0) && !IsKnownByName(group.Key, members)) unread.Add((group.Key, places[0].File, places[0].Entry.Line, times, named));
+                if ((times > 1 || members.Count > 0) && !IsToldByNote(group.Key, members) && !IsKnownByName(group.Key, members)) unread.Add((group.Key, places[0].File, places[0].Entry.Line, times, named));
+            }
+
+            // An answer about the whole program shall name what the note lists: what holds it together, and what runs in which order. Asked
+            // again with a part of the code, a model took back an order that was right, as this part did not show it.
+            bool IsToldByNote(string type, List<string> members)
+            {
+                var lines = _flow.Named.Where(words => words.Contains(type)).ToList();
+                return lines.Count > 0 && members.All(m => lines.Any(words => words.Contains(m)));
             }
 
             // "Log.Write" says all there is to know: a method that is called all over the program is a helper, and its code answers no question.

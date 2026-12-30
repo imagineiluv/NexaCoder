@@ -736,6 +736,8 @@ namespace NexaCoder.Core.Agent
             bool adds = false; // to that answer, which stands
             int filesThen = 0;
 
+            string ToTell() => followed?.Answer is { } told ? " " + told : "";
+
             // With a slow model and a small window each round takes minutes: from here on the shortest way to an answer.
             bool TimeIsUp() => mayEndReading && _asked.Elapsed > ReadingTime && !Changed() && ContextPruner.IsTight(RoomForHistory());
 
@@ -761,7 +763,7 @@ namespace NexaCoder.Core.Agent
                         mustAnswer = noRoomSaid = roomForAnswer = true;
                         Stats.Count(AgentStats.AnswerReadEnough);
                         observer.OnNotice("The context window (llm.contextWindow) is too small to read on: what was read falls out again. Asking the model to answer with what it found.");
-                        Append(ChatMessage.User("[note] " + ReadEnough + HowLong(Config.Llm.MaxOutputTokens), MessageKind.Note));
+                        Append(ChatMessage.User("[note] " + ReadEnough + ToTell() + HowLong(Config.Llm.MaxOutputTokens), MessageKind.Note));
                     }
                     else if (!lossSaid && _lostReads > 0)
                     {
@@ -777,7 +779,7 @@ namespace NexaCoder.Core.Agent
                 {
                     noRoomSaid = true;
                     Stats.Count(AgentStats.AnswerFromNote);
-                    Append(ChatMessage.User("[note] " + NoRoomToRead + HowLong(Config.Llm.MaxOutputTokens), MessageKind.Note));
+                    Append(ChatMessage.User("[note] " + NoRoomToRead + ToTell() + HowLong(Config.Llm.MaxOutputTokens), MessageKind.Note));
                 }
 
                 var tools = answerOnlyRecovery || fromNote ? Array.Empty<ToolDefinition>() : OfferedTools();

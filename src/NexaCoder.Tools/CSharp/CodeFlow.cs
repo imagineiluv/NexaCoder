@@ -79,20 +79,30 @@ namespace NexaCoder.Tools.CSharp
         /// <summary>The tokens a small window has for the code of a question, or 0; more than its usual share then goes with the question (CodingAgent.RoomForAnswer).</summary>
         public Func<int>? RoomForAnswer { get; set; }
 
+        /// <summary>What holds the program of the last request together, when that asked about the whole of it.</summary>
+        internal IReadOnlyList<ProgramFact> Facts { get; private set; } = Array.Empty<ProgramFact>();
+
+        /// <summary>The names in each line of the overview and the list of calls that went with such a request.</summary>
+        internal IReadOnlyList<HashSet<string>> Named { get; private set; } = Array.Empty<HashSet<string>>();
+
         /// <summary>The note for the model, or null when the request is not one to explain code.</summary>
         /// <param name="notice">Tells the user what takes time.</param>
         public async Task<FollowedCode?> FollowAsync(string request, Action<string> notice, CancellationToken cancellationToken)
         {
+            Facts = Array.Empty<ProgramFact>();
+            Named = Array.Empty<HashSet<string>>();
             if (!RuleClassifier.AsksToExplain(request) || RuleClassifier.IsComparison(request) || _context.Permissions.Evaluate("read", ".") != PermissionEffect.Allow) return null;
             bool clearly = RuleClassifier.SaysToExplain(request);
             var work = await LimitedAsync(ct => Prepare(request, ct), notice, cancellationToken).ConfigureAwait(false);
             if (work is null) return clearly && _index.FileCount > 0 ? new FollowedCode(Steps, false) : null;
+            Facts = work.Facts;
             if (work.Starts.Count == 0 && work.Overview is null && Ask is not null && (clearly || request.Length >= 20)) await PickAsync(request, work, cancellationToken).ConfigureAwait(false);
             if (work.Starts.Count == 0 && work.Overview is null) return clearly ? new FollowedCode(Steps, false) : null;
 
             var written = await LimitedAsync(ct => Write(work, ct), null, cancellationToken).ConfigureAwait(false);
             if (written is null) return new FollowedCode(Steps, false);
             var (list, code, settings, parts) = written.Value;
+            if (work.Overview is not null) Named = (work.Overview + "\n" + list).Split('\n').Select(l => new HashSet<string>(Regex.Split(l, @"\W+"), StringComparer.Ordinal)).ToList();
             var text = new StringBuilder();
             if (work.Overview is not null) text.Append(OverviewHeader).Append(":\n").Append(work.Overview).Append("\n\n");
             if (list.Length > 0) text.Append(Header).Append(work.Overview is null ? "" : "; here from where the program starts").Append(":\n").Append(list);
@@ -106,8 +116,23 @@ namespace NexaCoder.Tools.CSharp
             var notes = await ReadPartsAsync(request, list, parts, notice, cancellationToken).ConfigureAwait(false);
             if (notes.Length > 0) text.Append("\n\nNotes from the code that had no room here, which you read before for this request:\n").Append(notes);
             text.Append("\n\nWhat has no code and no notes here is only named: read it before you say what it does.\n\n").Append(Steps);
+            var whole = work.Overview is null ? null : AboutWhole(work.Facts, work.Starts.Count > 0);
+            if (whole is not null) text.Append("\n\n").Append(whole);
             _context.Stats.Count(AgentStats.RequestFlow);
-            return new FollowedCode(text.ToString(), code.Length > 0);
+            return new FollowedCode(text.ToString(), code.Length > 0) { Answer = whole };
+        }
+
+        /// <summary>
+        /// What an answer about a whole program has in it. A small model else copies the list of projects with their sizes, and leaves out
+        /// what holds them together although it stands below.
+        /// </summary>
+        static string AboutWhole(IReadOnlyList<ProgramFact> facts, bool starts)
+        {
+            var parts = new List<string>();
+            if (starts) parts.Add("where it starts, and what is set up in which order");
+            parts.Add("what the projects are for: one line for each important one, without its size and its classes");
+            parts.AddRange(facts.Select(f => f.About).OfType<string>().Distinct());
+            return "The answer tells, with the names, files and lines from above: " + string.Join("; ", parts.Select((p, i) => $"({i + 1}) {p}")) + ".";
         }
 
         async Task<T?> LimitedAsync<T>(Func<CancellationToken, T?> work, Action<string>? notice, CancellationToken cancellationToken)
@@ -159,6 +184,7 @@ namespace NexaCoder.Tools.CSharp
 
             /// <summary>How the repository is built up, for a question about the whole of it.</summary>
             public string? Overview { get; set; }
+            public List<ProgramFact> Facts { get; set; } = new();
 
             /// <summary>What the request says in the letters of code, without the names it starts from.</summary>
             public List<string> Words { get; set; } = new();
@@ -199,8 +225,10 @@ namespace NexaCoder.Tools.CSharp
                 {
                     int window = _context.Config.Llm.ContextWindow;
                     work.Overview = overview.Write(Math.Max(500, Math.Min(4000, window / 10)));
-                    var facts = new ProgramFacts(work.Graph, _index, f => string.Join("\n", Lines(f)), _context.Display).Write(Math.Max(350, Math.Min(1500, window / 20)), cancellationToken);
-                    if (facts.Length > 0) work.Overview += "\n" + facts;
+                    var facts = new ProgramFacts(work.Graph, _index, f => string.Join("\n", Lines(f)), _context.Display, overview.ProjectOf);
+                    work.Facts = facts.Find(Math.Max(450, Math.Min(1500, window / 14)), leftOut.Count > 0 ? compiled.Describe(leftOut, _context.Display) : null, cancellationToken);
+                    if (work.Facts.Any(f => f.About == ProgramFacts.LeftOut)) work.Note = null;
+                    if (work.Facts.Count > 0) work.Overview += "\n" + string.Join("\n", work.Facts.Select(f => "- " + f.Line));
                     work.Starts = overview.MainStarts;
                     return work;
                 }

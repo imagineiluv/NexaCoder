@@ -345,7 +345,7 @@ namespace NexaCoder.Tools.Hosting
                 var flow = new CodeFlow(context, index) { Ask = agent.AskAsideAsync, RoomForAnswer = agent.RoomForAnswer };
                 agent.Follow = (request, notice, ct) => flow.FollowAsync(About(request), notice, ct);
                 checks.Add(new UnreadCode(context, index, flow).CheckAsync);
-                if (run is null) agent.LookAtAnswer = new AnswerNames(context, index).LookAsync;
+                if (run is null) agent.LookAtAnswer = new AnswerNames(context, index) { Facts = () => flow.Facts }.LookAsync;
             }
 
             if (checks.Count == 0) return;
