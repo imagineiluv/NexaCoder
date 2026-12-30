@@ -148,13 +148,18 @@ namespace NexaCoder.Tests
         }
 
         [Theory]
-        [InlineData("auto", true)]
-        [InlineData("off", false)]
-        public async Task The_agent_keeps_it_for_a_small_model(string setting, bool kept)
+        [InlineData("auto", null, 16_000, true)]
+        [InlineData("off", null, 16_000, false)]
+        [InlineData("auto", "some-model-30b", 20_000, false)]
+        [InlineData("auto", "some-model-30b", 9_000, true)]
+        [InlineData("off", "some-model-30b", 9_000, false)]
+        public async Task The_agent_keeps_it_for_a_small_model_and_in_a_small_window(string setting, string? model, int window, bool kept)
         {
             using var repo = new TempRepo();
             var config = Small();
-            config.Llm.ContextWindow = 16_000;
+            config.Llm.Model = model ?? config.Llm.Model;
+            config.Llm.ContextWindow = window;
+            config.Llm.MaxOutputTokens = 2_000;
             config.Agent.ReadDigest = setting;
             var filler = string.Concat(Enumerable.Repeat("    // a line of text that only takes room in the conversation\n", 220));
             foreach (var name in new[] { "A", "B", "C", "D", "E" }) repo.Write($"src/{name}.cs", $"class {name}\n{{\n    int _n;\n    void Go() => _n = 1;\n{filler}}}\n");
