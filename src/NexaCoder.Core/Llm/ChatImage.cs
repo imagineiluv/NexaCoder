@@ -27,6 +27,9 @@ namespace NexaCoder.Core.Llm
 
         public byte[] Data { get; }
 
+        /// <summary>False for a picture of the user's screen: it is not written into the saved session.</summary>
+        public bool Kept { get; set; } = true;
+
         /// <summary>
         /// About how much of the context window it takes: one token per 28x28 pixels, as Qwen2.5-VL counts (Qwen3-VL: 32x32).
         /// The estimates are corrected by what the server reports, like those of text.

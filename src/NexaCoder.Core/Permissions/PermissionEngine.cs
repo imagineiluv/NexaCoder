@@ -51,6 +51,9 @@ namespace NexaCoder.Core.Permissions
 
         /// <summary>It is about something that is gone afterwards, such as a copy of the project: "Always" is for the session.</summary>
         public bool Passing { get; init; }
+
+        /// <summary>It can do what cannot be taken back, such as starting a machine: the user is asked each time, whatever a rule or an "Always" says.</summary>
+        public bool EveryTime { get; init; }
     }
 
     /// <summary>Bounded redacted evidence: command text, preview, paths and tool output are not retained here.</summary>
@@ -96,6 +99,12 @@ namespace NexaCoder.Core.Permissions
         /// </summary>
         public const string WebAction = "web";
 
+        /// <summary>Reading a window of another program (/computer); the resource is the program's file name, or "windows" for the list of the open ones.</summary>
+        public const string ScreenAction = "screen";
+
+        /// <summary>Pressing and filling in the controls of a window of another program; the resource is the program's file name.</summary>
+        public const string ScreenActAction = "screen_act";
+
         /// <summary>
         /// Reading a file outside the opened folder: allowed unless something says otherwise. Rules for external_directory, which
         /// is about changing files and running commands there, hold for it as well; its default effect only when that is deny.
@@ -105,11 +114,14 @@ namespace NexaCoder.Core.Permissions
         /// <summary>Fresh per-workbook approval of the actual vision endpoint; never covered by auto-approve or Always.</summary>
         public const string WorkbookVisionAction = "workbook_vision";
 
+        /// <summary>The same for the picture of a window that goes to another server than the conversation.</summary>
+        public const string ScreenVisionAction = "screen_vision";
+
         static readonly ConcurrentDictionary<string, Regex> CommandPatterns = new(StringComparer.OrdinalIgnoreCase);
 
         /// <summary>The actions whose default effect can be changed, in display order.</summary>
         public static IReadOnlyList<string> ConfigurableActions { get; } =
-            new[] { "read", "edit", "command", "mcp", "external_directory", ExternalReadAction, "build", "test", "web" };
+            new[] { "read", "edit", "command", "mcp", "external_directory", ExternalReadAction, "build", "test", "web", ScreenAction, ScreenActAction };
 
         /// <summary>The default effect of each action when nothing changes it.</summary>
         public static IReadOnlyDictionary<string, PermissionEffect> BuiltInDefaults { get; } =
@@ -124,6 +136,8 @@ namespace NexaCoder.Core.Permissions
                 ["build"] = PermissionEffect.Ask,
                 ["test"] = PermissionEffect.Ask,
                 ["web"] = PermissionEffect.Ask,
+                [ScreenAction] = PermissionEffect.Ask,
+                [ScreenActAction] = PermissionEffect.Ask,
             };
 
         /// <summary>Where programs keep passwords, keys and sign-ins of the user: outside the opened folder these are not just other projects.</summary>
@@ -172,7 +186,8 @@ namespace NexaCoder.Core.Permissions
         {
             var action = ConfigurableActions.Contains(request.Action, StringComparer.OrdinalIgnoreCase) ? request.Action.ToLowerInvariant()
                 : request.Action.Equals(McpStartAction, StringComparison.OrdinalIgnoreCase) ? McpStartAction :
-                  request.Action.Equals(WorkbookVisionAction, StringComparison.OrdinalIgnoreCase) ? WorkbookVisionAction : "other";
+                  request.Action.Equals(WorkbookVisionAction, StringComparison.OrdinalIgnoreCase) ? WorkbookVisionAction :
+                  request.Action.Equals(ScreenVisionAction, StringComparison.OrdinalIgnoreCase) ? ScreenVisionAction : "other";
             var hash = BackupStore.HashBytes(System.Text.Encoding.UTF8.GetBytes(request.Resource + "\0" + request.Scope));
             lock (_audit)
             {
@@ -254,6 +269,16 @@ namespace NexaCoder.Core.Permissions
         /// </summary>
         public bool UntrustedInput { get; set; }
 
+        /// <summary>What it came from, for the question: the first of them, as one is enough.</summary>
+        string _distrusted = "web content";
+
+        /// <summary>Sets <see cref="UntrustedInput"/> for text that is not from the web, e.g. "another program's window".</summary>
+        public void DistrustFrom(string source)
+        {
+            if (!UntrustedInput) _distrusted = source;
+            UntrustedInput = true;
+        }
+
         /// <summary>The built-in rules with the built-in defaults.</summary>
         public static IReadOnlyList<PermissionRule> Defaults { get; } = BuildRules(BuiltInDefaults);
 
@@ -319,7 +344,7 @@ namespace NexaCoder.Core.Permissions
 
         /// <summary>These actions require a fresh, specific approval instead of a global auto-approve or cached Always.</summary>
         public bool RequiresExplicitApproval(string action, string resource) =>
-            action.Equals(WorkbookVisionAction, StringComparison.OrdinalIgnoreCase) ||
+            action.Equals(WorkbookVisionAction, StringComparison.OrdinalIgnoreCase) || action.Equals(ScreenVisionAction, StringComparison.OrdinalIgnoreCase) ||
             _customRules.Any(r => r.RestrictsOnly && r.Effect == PermissionEffect.Ask && Matches(r, action, resource))
             || Protections.Any(p => p.Effect == PermissionEffect.Ask && Matches(p, action, resource))
             || (action.Equals("edit", StringComparison.OrdinalIgnoreCase) && Protections.Any(p => p.Action == "read" && Matches(p, "read", resource)))
@@ -356,11 +381,11 @@ namespace NexaCoder.Core.Permissions
             var effect = Evaluate(request.Action, request.Resource);
             if (effect == PermissionEffect.Deny) return PermissionResult.Refused($"{request.Action} of {request.Resource} is blocked by a permission rule.");
             var approval = Approval.For(request, Saved?.Root);
-            bool explicitApproval = RequiresExplicitApproval(request.Action, request.Resource);
+            bool explicitApproval = request.EveryTime || RequiresExplicitApproval(request.Action, request.Resource);
             if (UntrustedInput && IsOutbound(request.Action, request.Resource))
             {
-                request = request with { Title = "After reading web content: " + request.Title };
-                if (_prompt is null) return PermissionResult.Refused($"{request.Action} of {request.Resource} needs approval because this request read web content, but nobody can be asked.");
+                request = request with { Title = $"After reading {_distrusted}: " + request.Title };
+                if (_prompt is null) return PermissionResult.Refused($"{request.Action} of {request.Resource} needs approval because this request read {_distrusted}, but nobody can be asked.");
             }
             else if (!explicitApproval && (CanProceedWithoutPrompt(request.Action, request.Resource) || IsAlwaysAllowed(approval)))
             {
@@ -376,11 +401,11 @@ namespace NexaCoder.Core.Permissions
             {
                 // "Always" may have been the answer to the question before this one.
                 if (Evaluate(request.Action, request.Resource) == PermissionEffect.Deny) return PermissionResult.Refused("Blocked by a permission rule.");
-                if (IsAlwaysAllowed(approval) && !RequiresExplicitApproval(request.Action, request.Resource)) return PermissionResult.Granted;
-                var remember = RequiresExplicitApproval(request.Action, request.Resource) ? RememberApproval.Never
+                if (IsAlwaysAllowed(approval) && !request.EveryTime && !RequiresExplicitApproval(request.Action, request.Resource)) return PermissionResult.Granted;
+                var remember = request.EveryTime || RequiresExplicitApproval(request.Action, request.Resource) ? RememberApproval.Never
                     : Saved is null || request.Passing || approval.MayHoldSecret ? RememberApproval.Session : RememberApproval.Project;
                 decision = await _prompt.AskAsync(request with { Remember = remember }, cancellationToken);
-                if (decision.Answer == ApprovalAnswer.Always && !RequiresExplicitApproval(request.Action, request.Resource)) Remember(approval, remember == RememberApproval.Project);
+                if (decision.Answer == ApprovalAnswer.Always && !request.EveryTime && !RequiresExplicitApproval(request.Action, request.Resource)) Remember(approval, remember == RememberApproval.Project);
             }
             finally
             {

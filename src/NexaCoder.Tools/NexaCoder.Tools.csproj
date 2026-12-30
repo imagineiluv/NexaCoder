@@ -109,6 +109,12 @@
     <Compile Include="Web\HtmlText.cs" />
     <Compile Include="Web\BrowserSearch.cs" />
     <Compile Include="Web\WebAccess.cs" />
+    <Compile Include="Screen\ScreenProcess.cs" />
+    <Compile Include="Screen\ScreenSteps.cs" />
+    <Compile Include="Screen\ScreenText.cs" />
+    <Compile Include="ScreenActTool.cs" />
+    <Compile Include="ScreenLookTool.cs" />
+    <Compile Include="ScreenTools.cs" />
     <Compile Include="WebTools.cs" />
     <Compile Include="PlanningTools.cs" />
   </ItemGroup>

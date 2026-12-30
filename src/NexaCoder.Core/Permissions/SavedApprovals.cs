@@ -82,6 +82,8 @@ namespace NexaCoder.Core.Permissions
             PermissionEngine.CommandAction => "this command",
             PermissionEngine.McpAction => "this tool",
             PermissionEngine.WebAction => request.Resource == "search" ? "web searches" : "this site",
+            PermissionEngine.ScreenAction => request.Resource == "windows" ? "the list of windows" : "the windows of this program",
+            PermissionEngine.ScreenActAction => "working in this program",
             "external_directory" or PermissionEngine.ExternalReadAction => "this path",
             "build" => "this build",
             "test" => "these tests",
@@ -103,6 +105,8 @@ namespace NexaCoder.Core.Permissions
                     PermissionEngine.McpAction => "MCP tool",
                     "external_directory" => "outside the project",
                     PermissionEngine.ExternalReadAction => "reading outside the project",
+                    PermissionEngine.ScreenAction => "reading its windows",
+                    PermissionEngine.ScreenActAction => "working in its windows",
                     WorkPlaceAction => "where it is done",
                     _ => Action,
                 };
