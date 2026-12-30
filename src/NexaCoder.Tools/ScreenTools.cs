@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using NexaCoder.Core.Config;
@@ -24,16 +25,42 @@ namespace NexaCoder.Tools
         readonly NexaConfig _config;
         readonly IScreen _screen;
         readonly ITool[] _tools;
+        readonly OpenWindows _windows;
 
         public ScreenTools(NexaConfig config, IScreen? screen = null)
         {
             _config = config;
             _screen = screen ?? new ScreenProcess(() => config.Computer.TimeoutSeconds);
-            var windows = new OpenWindows(_screen);
+            var windows = _windows = new OpenWindows(_screen);
             _tools = new ITool[] { new ScreenWindowsTool(windows), new ScreenReadTool(windows), new ScreenTableTool(windows), new ScreenLookTool(windows), new ScreenActTool(windows) };
         }
 
         public IReadOnlyList<ITool> Tools => _config.Computer.Enabled ? _tools : Array.Empty<ITool>();
+
+        static readonly Regex OfWindow = new(@"창|화면|윈도우|대화\s?상자|\b(?:window|screen|dialog)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+        /// <summary>
+        /// A note for a request that names a window which is open now. "Set Temp 1 to 305 in the Oven window" is else read as a change of the
+        /// code when the code of that program is in the repository. It tells the model no other titles, so nobody is asked.
+        /// </summary>
+        public async Task<string?> NamedAsync(string request, ToolContext context, CancellationToken cancellationToken)
+        {
+            if (!_config.Computer.Enabled || !OfWindow.IsMatch(request) || context.Permissions.Evaluate(PermissionEngine.ScreenAction, "windows") == PermissionEffect.Deny) return null;
+            try
+            {
+                var named = (await _windows.ListAsync(context, cancellationToken)).Where(w => Says(w.Title) || Says(System.IO.Path.GetFileNameWithoutExtension(w.Program))).Take(3).ToList();
+                if (named.Count == 0) return null;
+                return "Open on this PC now: " + string.Join("; ", named.Select(w => $"window {OpenWindows.Line(w)}")) + ". What the request says about a window is about " +
+                    (named.Count == 1 ? "this one" : "one of these") + ", as it runs now: read it with screen_read, and press, fill in and choose there with screen_act. " +
+                    "Its values and its state are in the window; the code only has those it starts with. Change files only when the request asks for a change of the program.";
+            }
+            catch (ScreenException)
+            {
+                return null;
+            }
+
+            bool Says(string name) => name.Trim().Length >= 3 && Regex.IsMatch(request, @"(?<![A-Za-z0-9_])" + Regex.Escape(name.Trim()) + @"(?![A-Za-z0-9_])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        }
 
         /// <summary>The names of these tools, for a session that goes on after a break.</summary>
         public static bool IsOne(string? tool) => tool is "screen_windows" or "screen_read" or "screen_table" or ScreenLookTool.ToolName or ScreenActTool.ToolName;
