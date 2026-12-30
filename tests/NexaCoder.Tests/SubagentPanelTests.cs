@@ -319,14 +319,65 @@ namespace NexaCoder.Tests
         public async Task A_review_needs_no_words_and_plan_mode_edits_nothing()
         {
             using var repo = new TempRepo();
-            var llm = new ScriptedLlm().ThenAnswer("Nothing wrong.");
-            var session = new Session(repo, llm);
+            repo.Write("a.txt", "one\ntwo\n");
+            var llm = new ScriptedLlm()
+                .ThenCall("read", new { path = "a.txt" })
+                .ThenCall("edit", new { path = "a.txt", old_string = "two", new_string = "2" })
+                .ThenAnswer("Done.")
+                .ThenAnswer("OK");
+            var session = new Session(repo, llm, autoApprove: true);
+            var none = await Assert.ThrowsAsync<InvalidOperationException>(() => session.Host.StartAsync(SubagentKind.Review, "", NullAgentObserver.Instance, CancellationToken.None));
+            Assert.Equal("NexaCoder changed no files in this session. Say what to check: /agent review <what>", none.Message);
+
+            await session.Agent.RunAsync("Write the numbers in a.txt as digits.", NullAgentObserver.Instance, CancellationToken.None);
             await session.Host.StartAsync(SubagentKind.Review, "", NullAgentObserver.Instance, CancellationToken.None);
-            Assert.StartsWith("Check the changes made in this session.", llm.Requests[0].Messages.Last().Content);
+            var given = llm.Requests.Last().Messages.Last().Content!;
+            Assert.StartsWith("[What the user asked for]\nWrite the numbers in a.txt as digits.\n\n[What was changed for it]\n", given);
+            Assert.Contains("\n-two\n+2", given);
+            Assert.EndsWith("\n\n[Your task]\nCheck the changes above against what the user asked for.", given);
             await Assert.ThrowsAsync<ArgumentException>(() => session.Host.StartAsync(SubagentKind.Explore, " ", NullAgentObserver.Instance, CancellationToken.None));
             session.Agent.Session.Mode = AgentMode.Plan;
             await Assert.ThrowsAsync<InvalidOperationException>(() => session.Host.StartAsync(SubagentKind.Edit, "Add a line.", NullAgentObserver.Instance, CancellationToken.None));
             Assert.Single(session.Host.Runs.All);
+        }
+
+        /// <summary>The code comes before the tests, and what has no room is named: a small window also has to hold the code around the changes.</summary>
+        [Fact]
+        public async Task A_review_gets_the_changes_of_every_request_as_far_as_they_fit()
+        {
+            using var repo = new TempRepo();
+            var llm = new ScriptedLlm()
+                .ThenCall("write", new { path = "tests/ShopTests.txt", content = "class ShopTests { }\n" })
+                .ThenAnswer("Done.")
+                .ThenCall("write", new { path = "src/Shop.txt", content = "class Shop { }\n" })
+                .ThenCall("write", new { path = "src/names.txt", content = string.Join("\n", Enumerable.Range(0, 380).Select(i => "the name of item " + i)) })
+                .ThenAnswer("Done.")
+                .ThenAnswer("WRONG\nsrc/Shop.txt:1");
+            var session = new Session(repo, llm, autoApprove: true);
+            await session.Agent.RunAsync("Add the list for later.", NullAgentObserver.Instance, CancellationToken.None);
+            await session.Agent.RunAsync("Add the shop.", NullAgentObserver.Instance, CancellationToken.None);
+            await session.Host.StartAsync(SubagentKind.Review, "Is the shop right?", NullAgentObserver.Instance, CancellationToken.None);
+
+            var given = llm.Requests.Last().Messages.Last().Content!;
+            Assert.StartsWith("[What the user asked for]\n1. Add the list for later.\n2. Add the shop.\n\n[What was changed for it]\n", given);
+            Assert.InRange(given.IndexOf("class Shop {", StringComparison.Ordinal), 0, given.IndexOf("class ShopTests", StringComparison.Ordinal));
+            Assert.DoesNotContain("the name of item", given);
+            Assert.EndsWith("\nChanged too, but not shown here: src/names.txt. Look at them with the changes tool (all: true, path).\n\n[Your task]\nIs the shop right?", given);
+        }
+
+        /// <summary>It has no tool for a change: the note only cost it steps.</summary>
+        [Fact]
+        public async Task A_subagent_that_only_reads_is_not_told_to_make_the_change()
+        {
+            using var repo = new TempRepo();
+            for (int i = 0; i < 9; i++) repo.Write($"src/a{i}.txt", "x" + i + "\n");
+            var llm = new ScriptedLlm();
+            for (int i = 0; i < 9; i++) llm.ThenCall("read", new { path = $"src/a{i}.txt" });
+            llm.ThenAnswer("It is in a3.");
+            var session = new Session(repo, llm, set: c => c.Agent.Subagent.MaxSteps.Explore = 12);
+            await session.Host.StartAsync(SubagentKind.Explore, "Fix the wrong total in src: find the place where it is added up twice.", NullAgentObserver.Instance, CancellationToken.None);
+            Assert.DoesNotContain(llm.Requests.Last().Messages, m => m.Content?.Contains("make the change now") == true || m.Content?.Contains("nothing is changed yet") == true);
+            Assert.Contains(llm.Requests.Last().Messages, m => m.Content?.Contains("steps are left") == true);
         }
 
         /// <summary>Gives the first answers; the request after them waits until it is cancelled, and "went on" comes after that.</summary>

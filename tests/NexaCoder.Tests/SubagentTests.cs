@@ -153,6 +153,28 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public async Task A_review_the_model_asks_for_gets_the_changes_of_this_request()
+        {
+            using var repo = new TempRepo();
+            var llm = new ScriptedLlm()
+                .ThenCall("write", new { path = "old.txt", content = "from before\n" })
+                .ThenAnswer("done")
+                .ThenCall("write", new { path = "new.txt", content = "of now\n" })
+                .ThenCall("subagent", new { task = "check it", kind = "review", paths = "new.txt" })
+                .ThenAnswer("OK")
+                .ThenAnswer("done");
+            var (agent, _) = Create(repo, llm, Config());
+            await agent.RunAsync("Write the first file.", NullAgentObserver.Instance, CancellationToken.None);
+            await agent.RunAsync("Write the second file.", NullAgentObserver.Instance, CancellationToken.None);
+
+            var given = llm.Requests[4].Messages.Last().Content!;
+            Assert.StartsWith("[What the user asked for]\nWrite the second file.\n\n[What was changed for it]\n", given);
+            Assert.Contains("+of now", given);
+            Assert.DoesNotContain("from before", given);
+            Assert.EndsWith("\n\n[Your task]\ncheck it\n\nLook here first: new.txt", given);
+        }
+
+        [Fact]
         public async Task An_architect_writes_the_instructions_and_the_main_model_carries_them_out()
         {
             using var repo = new TempRepo();

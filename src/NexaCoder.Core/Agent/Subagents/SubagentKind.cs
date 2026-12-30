@@ -17,7 +17,12 @@ namespace NexaCoder.Core.Agent.Subagents
             "You look things up; you change nothing and build nothing.");
 
         public static readonly SubagentKind Review = new("review", new[] { ToolGroups.Core, ToolGroups.Refs, ToolGroups.Knowledge, ToolGroups.Verify }, o => o.Review,
-            "You check work that was done: look at the changes with the changes tool and at the code around them, and build or test when that helps. You change nothing yourself.");
+            "You check a change that another agent made for the user. Find out whether it really does what the request says; you change nothing yourself.\n" +
+            "1. Read the methods and types that the new lines use: what do those do with exactly these values (negative, zero, empty, unknown, the same twice)?\n" +
+            "2. Go through the request sentence by sentence. For each one find the line that does it, and follow it with one concrete example.\n" +
+            "3. Look for what else has to change with it: other places that keep the same value, other callers. Build or test when reading does not settle it.\n" +
+            "Report only what gives a wrong result: file and line, the example values, what comes out, and what was asked for. Style, naming and what might be nicer are no mistakes: leave them out. " +
+            "Begin your report with one line: \"WRONG\" when you are sure that something gives a wrong result, or \"OK\".");
 
         /// <summary>Has to be named in agent.subagent.kinds: a change made from a short task is the riskiest thing to hand over.</summary>
         public static readonly SubagentKind Edit = new("edit", new[] { ToolGroups.Core, ToolGroups.Refs, ToolGroups.Knowledge, ToolGroups.Edit, ToolGroups.Verify, ToolGroups.Data }, o => o.Edit,
