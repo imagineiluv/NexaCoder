@@ -165,6 +165,33 @@ namespace NexaCoder.Tests
             Assert.All(Enumerable.Range(seen, 4), i => Assert.Equal(500, chat[i].LaidOutFor));
         });
 
+        /// <summary>The lines of a diff are in a panel of their own; one that takes its new height above the view must not move the view twice.</summary>
+        [Theory]
+        [InlineData(1500, true)]
+        [InlineData(4300, false)]
+        public void The_lines_of_a_diff_do_not_move_what_is_read(double offset, bool viewBeginsInTheDiff) => OnUiThread(() =>
+        {
+            using var chat = new Chat(20, followsEnd: false);
+            var diff = new ChatPanel();
+            for (int i = 0; i < 40; i++) diff.Children.Add(new Message());
+            chat.Panel.Children.Insert(0, diff); // 4,000 high
+            chat.Window.UpdateLayout();
+            WaitFor(() => chat.Panel.Waiting == 0 && diff.Waiting == 0);
+            chat.Viewer.ScrollToVerticalOffset(offset);
+            chat.Window.UpdateLayout();
+            var read = viewBeginsInTheDiff ? (Message)diff.Children[15] : chat[4];
+            double Where() => read.TranslatePoint(new Point(), chat.Viewer).Y;
+            Assert.Equal(0, Where(), 0);
+
+            chat.Resize(400);
+            Assert.Equal(0, Where(), 0);
+            Assert.Equal(400, read.LaidOutFor);
+            WaitFor(() => chat.Panel.Waiting == 0 && diff.Waiting == 0);
+            chat.Window.UpdateLayout();
+            Assert.Equal(8000, diff.ActualHeight, 0);
+            Assert.Equal(0, Where(), 0);
+        });
+
         [Fact]
         public void A_message_out_of_view_that_changes_gets_its_new_height() => OnUiThread(() =>
         {
