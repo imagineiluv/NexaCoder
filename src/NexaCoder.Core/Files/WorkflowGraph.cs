@@ -1,0 +1,155 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+namespace NexaCoder.Core.Files
+{
+    // Retain the entire document, including opaque equipment extensions.
+    public sealed class WorkflowGraph
+    {
+        public sealed record Vertex(string Id, string Caption, string Json);
+        public sealed record Link(string From, string To, string Caption, string Json);
+        static readonly JsonSerializerOptions Pretty = new() { WriteIndented = true,
+            Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+        public string Text { get; }
+        public IReadOnlyList<Vertex> Nodes { get; }
+        public IReadOnlyList<Link> Edges { get; }
+        public IReadOnlyList<string> Errors { get; }
+        public bool Sequence { get; }
+        public int Scenario { get; }
+        public IReadOnlyList<string> Scenarios { get; }
+        readonly JsonObject root;
+        readonly JsonArray nodes;
+        readonly JsonArray? edges;
+
+        static string Field(JsonNode? o, string key) => o?[key]?.GetValue<string>() ?? "";
+        static JsonArray ArrayOf(JsonNode? n) => n as JsonArray ?? throw new InvalidDataException("Expected a JSON array.");
+        static JsonObject ObjectOf(JsonNode? n) => n as JsonObject ?? throw new InvalidDataException("Expected a JSON object.");
+
+        public WorkflowGraph(string text, int scenario = 0)
+        {
+            Text = text;
+            root = ObjectOf(JsonNode.Parse(text));
+            Scenario = scenario;
+            Sequence = Field(root, "schema") == "nexa-scenario/0.1";
+            var scenarios = Sequence ? ArrayOf(root["scenarios"]) : new JsonArray();
+            Scenarios = scenarios.Select(s => Field(s,"id") + "  " + Field(s,"name")).ToList();
+            if (Sequence)
+            {
+                if (scenario < 0 || scenario >= scenarios.Count) throw new InvalidDataException("No scenario to display.");
+                nodes = ArrayOf(scenarios[scenario]?["steps"]);
+            }
+            else
+            {
+                var graph = ObjectOf(root["graph"] ?? root);
+                nodes = ArrayOf(graph["nodes"]);
+                edges = ArrayOf(graph["edges"]);
+            }
+            var errors = new List<string>();
+            var vertices = new List<Vertex>();
+            var links = new List<Link>();
+            var ids = new HashSet<string>();
+            var ports = new HashSet<(string,string,string)>();
+            var declared = new HashSet<string>();
+            foreach (var item in nodes)
+            {
+                var n = ObjectOf(item);
+                var id = Sequence ? (vertices.Count + 1).ToString() : Field(n,"id");
+                if (string.IsNullOrWhiteSpace(id) || !ids.Add(id)) errors.Add("Missing or duplicate node ID " + id);
+                var caption = Field(n,"typeId");
+                if (Sequence)
+                {
+                    var actor = Field(n,"at");
+                    var route = actor.Length > 0 ? actor : Field(n,"from") + " → " + Field(n,"to");
+                    caption = route + "  " + (n["msg"] ?? n["sig"] ?? n["label"] ?? n["text"]);
+                    if (n["t"] is not JsonValue time || !time.TryGetValue<double>(out var seconds) || seconds < 0 || double.IsInfinity(seconds))
+                        errors.Add(id + " invalid step time");
+                    if (actor.Length == 0 && (Field(n,"from") == "" || Field(n,"to") == ""))
+                        errors.Add(id + " missing step participants");
+                    if (vertices.Count > 0) links.Add(new Link(vertices.Last().Id,id,"",""));
+                }
+                else
+                {
+                    if (caption == "") caption = Field(n,"type");
+                    if (caption == "") errors.Add(id + " missing type");
+                    if (n["ports"] != null)
+                    {
+                        declared.Add(id);
+                        foreach (var p in ArrayOf(n["ports"]))
+                        {
+                            var direction = Field(p,"direction");
+                            var port = Field(p,"id");
+                            if (port == "" || (direction != "input" && direction != "output") || !ports.Add((id,port,direction)))
+                                errors.Add(id + " invalid port " + port);
+                        }
+                    }
+                }
+                vertices.Add(new Vertex(id,caption,n.ToJsonString(Pretty)));
+            }
+            var edgeIds = new HashSet<string>();
+            foreach (var item in edges ?? new JsonArray())
+            {
+                var e = ObjectOf(item);
+                var key = Field(e,"id");
+                if (key == "" || !edgeIds.Add(key)) errors.Add("Missing or duplicate edge ID " + key);
+                string Endpoint(string side,string direction)
+                {
+                    var end = ObjectOf(e[side]);
+                    var id = Field(end,"nodeId");
+                    var port = Field(end,"portId");
+                    if (!ids.Contains(id) || port == "" || (declared.Contains(id) && !ports.Contains((id,port,direction))))
+                        errors.Add(id + " invalid " + direction + " " + port + " on " + key);
+                    return id;
+                }
+                links.Add(new Link(Endpoint("from","output"),Endpoint("to","input"),
+                    Field(e["from"],"portId") + " → " + Field(e["to"],"portId"), e.ToJsonString(Pretty)));
+            }
+            Nodes = vertices;
+            Edges = links;
+            Errors = errors;
+        }
+
+        // Edits run on a fresh snapshot. Invalid drafts remain inspectable and undoable.
+        public WorkflowGraph Edit(bool edge, int index, string? json)
+        {
+            var copy = new WorkflowGraph(Text, Scenario);
+            var array = edge ? copy.edges ?? throw new InvalidOperationException("Step order defines connections.") : copy.nodes;
+            if (json != null)
+            {
+                var value = ObjectOf(JsonNode.Parse(json));
+                if (index == -1) array.Add(value);
+                else
+                {
+                    if (!Sequence && Field(array[index],"id") != Field(value,"id"))
+                        throw new InvalidOperationException("Keep the existing ID to preserve references.");
+                    array[index] = value;
+                }
+            }
+            else
+            {
+                if (!Sequence)
+                {
+                    var id = Field(array[index],"id");
+                    if (!edge)
+                    {
+                        for (int i = Edges.Count - 1; i >= 0; i--)
+                            if (Edges[i].From == id || Edges[i].To == id) copy.RemoveEdge(i);
+                        (copy.root["editor"]?["nodes"] as JsonObject)?.Remove(id);
+                    }
+                    else (copy.root["editor"]?["edges"] as JsonObject)?.Remove(id);
+                }
+                array.RemoveAt(index);
+            }
+            return new WorkflowGraph(copy.root.ToJsonString(Pretty),Scenario);
+        }
+
+        void RemoveEdge(int index)
+        {
+            (root["editor"]?["edges"] as JsonObject)?.Remove(Field(edges![index],"id"));
+            edges!.RemoveAt(index);
+        }
+    }
+}

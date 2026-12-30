@@ -1,0 +1,199 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using NexaCoder.Core.Files;
+
+namespace NexaCoder.Desktop
+{
+    public partial class MainWindow
+    {
+        void OpenWorkflow(object sender, RoutedEventArgs args)
+        {
+            var dialog = new Microsoft.Win32.OpenFileDialog { Filter = "Workflow or TestBench profile|*.workflow;*.json" };
+            if (dialog.ShowDialog(this) != true) return;
+            try { new WorkflowWindow(dialog.FileName) { Owner = this }.Show(); }
+            catch (Exception e) { MessageBox.Show(this,e.Message,"Cannot open graph"); }
+        }
+    }
+
+    internal sealed class WorkflowWindow : Window
+    {
+        readonly Canvas canvas = new();
+        readonly TextBox editor = new() { AcceptsReturn = true, AcceptsTab = true, FontFamily = new FontFamily("Consolas"),
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto };
+        readonly TextBlock status = new() { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(8), MaxHeight = 90 };
+        readonly Stack<string> undo = new(), redo = new();
+        readonly string path;
+        readonly TextFileFormat format;
+        readonly FileTracker tracker = new();
+        WorkflowGraph graph;
+        string saved, initial = "";
+        bool edge;
+        int index = -1;
+
+        public WorkflowWindow(string file)
+        {
+            path = file;
+            var bytes = File.ReadAllBytes(path);
+            tracker.Record(path,bytes);
+            var content = TextFile.Decode(bytes);
+            format = content.Format;
+            saved = content.Text;
+            graph = new WorkflowGraph(saved);
+            Title = "Graph • " + Path.GetFileName(path);
+            Width = 1060; Height = 760; MinWidth = 730; MinHeight = 450;
+            WindowStartupLocation = WindowStartupLocation.CenterOwner;
+            var layout = new DockPanel { Margin = new Thickness(12) };
+            Content = layout;
+            var bar = new WrapPanel();
+            DockPanel.SetDock(bar,Dock.Top);
+            layout.Children.Add(bar);
+            DockPanel.SetDock(status,Dock.Bottom);
+            layout.Children.Add(status);
+            var right = new DockPanel { Width = 330, Margin = new Thickness(10,0,0,0) };
+            DockPanel.SetDock(right,Dock.Right);
+            layout.Children.Add(right);
+            var actions = new WrapPanel();
+            DockPanel.SetDock(actions,Dock.Top);
+            right.Children.Add(actions);
+            right.Children.Add(editor);
+            layout.Children.Add(new ScrollViewer { Content = canvas, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto });
+            if (graph.Sequence)
+            {
+                var list = new ComboBox { ItemsSource = graph.Scenarios, SelectedIndex = 0, MaxWidth = 240 };
+                list.SelectionChanged += (_,__) =>
+                {
+                    if (list.SelectedIndex == graph.Scenario) return;
+                    try
+                    {
+                        if (Discard()) { graph = new WorkflowGraph(graph.Text,list.SelectedIndex); Draw(); }
+                    }
+                    catch (Exception ex) { status.Text = ex.Message; }
+                    list.SelectedIndex = graph.Scenario;
+                };
+                bar.Children.Add(list);
+            }
+            Add(bar,graph.Sequence ? "+ Step" : "+ Node",() => Select(false,-1,graph.Sequence ?
+                "{\"t\":0,\"at\":\"\",\"label\":\"\"}" :
+                "{\"id\":\"new\",\"typeId\":\"delay\",\"properties\":{\"ms\":1000},\"ports\":[{\"id\":\"in\",\"direction\":\"input\"},{\"id\":\"out\",\"direction\":\"output\"}]}"));
+            if (!graph.Sequence) Add(bar,"+ Connection",() => Select(true,-1,
+                "{\"id\":\"new-edge\",\"from\":{\"nodeId\":\"\",\"portId\":\"out\"},\"to\":{\"nodeId\":\"\",\"portId\":\"in\"}}"));
+            Add(bar,"Undo",() => History(undo,redo));
+            Add(bar,"Redo",() => History(redo,undo));
+            Add(bar,"Save",Save);
+            var zoom = new Slider { Minimum = .4, Maximum = 2, Value = 1, Width = 100, ToolTip = "Zoom" };
+            zoom.ValueChanged += (_,__) => canvas.LayoutTransform = new ScaleTransform(zoom.Value,zoom.Value);
+            bar.Children.Add(zoom);
+            Add(actions,"Apply & check",() => Change(editor.Text));
+            Add(actions,"Delete",() =>
+            {
+                if (index >= 0 && MessageBox.Show(this,"Delete selection and attached connections?","Graph",MessageBoxButton.YesNo) == MessageBoxResult.Yes)
+                    Change(null);
+            });
+            Closing += (_,args) => args.Cancel = (saved != graph.Text || editor.Text != initial) &&
+                MessageBox.Show(this,"Discard unsaved changes?","Graph",MessageBoxButton.YesNo) != MessageBoxResult.Yes;
+            Draw();
+        }
+
+        Button Add(Panel panel,string label,Action run)
+        {
+            var button = new Button { Content = label, Margin = new Thickness(3), Padding = new Thickness(8,5,8,5) };
+            button.Click += (_,__) => { try { run(); } catch (Exception e) { status.Text = e.Message; } };
+            panel.Children.Add(button);
+            return button;
+        }
+
+        bool Discard() => editor.Text == initial ||
+            MessageBox.Show(this,"Discard unapplied JSON?","Graph",MessageBoxButton.YesNo) == MessageBoxResult.Yes;
+
+        void Select(bool isEdge,int i,string json)
+        {
+            if (!Discard()) return;
+            edge = isEdge; index = i;
+            editor.Text = json;
+            initial = i < 0 ? "" : editor.Text;
+        }
+
+        void Change(string? value)
+        {
+            var next = graph.Edit(edge,index,value);
+            undo.Push(graph.Text); redo.Clear();
+            graph = next;
+            Draw();
+        }
+
+        void History(Stack<string> source,Stack<string> target)
+        {
+            if (source.Count == 0 || !Discard()) return;
+            var next = new WorkflowGraph(source.Peek(),graph.Scenario);
+            target.Push(graph.Text); source.Pop();
+            graph = next;
+            Draw();
+        }
+
+        void Save()
+        {
+            if (editor.Text != initial) throw new InvalidOperationException("Apply the pending edit first.");
+            if (graph.Errors.Count > 0) throw new InvalidOperationException(string.Join("\n",graph.Errors));
+            if (saved == graph.Text) return;
+            for (int i = 0; i < graph.Scenarios.Count; i++)
+            {
+                var scenario = new WorkflowGraph(graph.Text,i);
+                if (scenario.Errors.Count > 0)
+                    throw new InvalidOperationException(graph.Scenarios[i] + " • " + scenario.Errors[0]);
+            }
+            var folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "NexaCoder","GraphBackups",Guid.NewGuid().ToString("N"));
+            if (!TextFile.WriteIfUnchanged(path,TextFile.NormalizeNewLines(graph.Text),format,tracker.RecordedHash(path),new BackupStore(folder),tracker))
+                throw new IOException("File changed or unavailable. Reopen before saving.");
+            saved = graph.Text;
+            status.Text = "Saved • backup in " + folder;
+        }
+
+        void Draw()
+        {
+            canvas.Children.Clear();
+            index = -1; edge = false; editor.Text = initial = "";
+            status.Text = graph.Errors.Count == 0 ? "Local structure check passed • select a node or connection to edit JSON" :
+                string.Join("\n",graph.Errors);
+            var rows = new Dictionary<string,int>();
+            for (int i = 0; i < graph.Nodes.Count; i++) rows[graph.Nodes[i].Id] = i;
+            canvas.Width = 530 + graph.Edges.Count * 14;
+            canvas.Height = 110 * Math.Max(graph.Nodes.Count,graph.Edges.Count) + 60;
+            for (int i = 0; i < graph.Edges.Count; i++)
+            {
+                int k = i;
+                var e = graph.Edges[i];
+                bool valid = rows.TryGetValue(e.From,out var a);
+                valid &= rows.TryGetValue(e.To,out var b);
+                double x = 262 + 14*i, start = 38 + 110*a, end = 56 + 110*b;
+                if (valid)
+                {
+                    var line = new System.Windows.Shapes.Polyline { Stroke = Brushes.SteelBlue, StrokeThickness = 2,
+                        Points = new PointCollection { new(232,start),new(x,start),new(x,end),new(234,end),
+                            new(242,end-5),new(234,end),new(242,end+5) } };
+                    canvas.Children.Add(line);
+                }
+                if (graph.Sequence) continue;
+                var link = Add(canvas,e.From + " → " + e.To + "   " + e.Caption,() => Select(true,k,e.Json));
+                Canvas.SetLeft(link,canvas.Width-240); Canvas.SetTop(link,110*i+20);
+                if (!valid) link.BorderBrush = Brushes.OrangeRed;
+            }
+            for (int i = 0; i < graph.Nodes.Count; i++)
+            {
+                int k = i;
+                var n = graph.Nodes[i];
+                var button = Add(canvas,n.Id + "\n" + n.Caption,() => Select(false,k,n.Json));
+                button.Width = 216; button.Height = 62;
+                button.ToolTip = n.Caption;
+                Canvas.SetLeft(button,10); Canvas.SetTop(button,110*i+12);
+                if (graph.Errors.Any(s => s.StartsWith(n.Id+" ",StringComparison.Ordinal)))
+                { button.BorderBrush = Brushes.OrangeRed; button.BorderThickness = new Thickness(3); }
+            }
+        }
+    }
+}
