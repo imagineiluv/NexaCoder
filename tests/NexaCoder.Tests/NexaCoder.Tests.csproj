@@ -151,6 +151,7 @@
     <Compile Include="LargeCodeTests.cs" />
     <Compile Include="LlmClientTests.cs" />
     <Compile Include="McpTests.cs" />
+    <Compile Include="McpSettingsEditorTests.cs" />
     <Compile Include="ExcelTests.cs" />
     <Compile Include="EmptyEditTests.cs" />
     <Compile Include="FreshStartTests.cs" />

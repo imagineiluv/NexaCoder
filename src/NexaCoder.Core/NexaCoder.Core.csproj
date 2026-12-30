@@ -127,6 +127,7 @@
     <Compile Include="Config\CompanyPolicy.cs" />
     <Compile Include="Config\NexaConfig.cs" />
     <Compile Include="Config\YamlConfig.cs" />
+    <Compile Include="Config\McpSettingsEditor.cs" />
     <Compile Include="Files\FileState.cs" />
     <Compile Include="Files\FileWalker.cs" />
     <Compile Include="Files\Glob.cs" />

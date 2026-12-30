@@ -103,6 +103,13 @@ namespace NexaCoder.Core.Config
         /// Objects merge deeply; "permissions" lists are concatenated. A file is read once even when two of these name it.
         /// </summary>
         public static NexaConfig Load(string root, string? explicitPath = null, List<string>? sources = null, string? appConfigPath = null, string? baseUrl = null)
+            => LoadCore(root, explicitPath, sources, appConfigPath, baseUrl, UserConfigPath, null, null);
+
+        internal static NexaConfig LoadDraft(string root, string? appConfigPath, string userPath, string? draftPath, JsonObject? draft)
+            => LoadCore(root, null, null, appConfigPath, null, userPath, draftPath, draft);
+
+        static NexaConfig LoadCore(string root, string? explicitPath, List<string>? sources, string? appConfigPath, string? baseUrl,
+            string userPath, string? draftPath, JsonObject? draft)
         {
             var policy = CompanyPolicy.Current;
             if (policy.RefuseRoot(root) is { } refused) throw new InvalidDataException(refused);
@@ -116,11 +123,12 @@ namespace NexaCoder.Core.Config
 
             JsonObject? MergeFile(string path, bool repository = false)
             {
-                if (!File.Exists(path) || !loaded.Add(Path.GetFullPath(path))) return null;
+                var isDraft = draftPath is not null && Path.GetFullPath(path).Equals(Path.GetFullPath(draftPath), StringComparison.OrdinalIgnoreCase);
+                if ((!File.Exists(path) && !isDraft) || !loaded.Add(Path.GetFullPath(path))) return null;
                 JsonNode? node;
                 try
                 {
-                    node = IsYaml(path) ? YamlConfig.Read(path) : JsonNode.Parse(File.ReadAllText(path), documentOptions: DocumentOptions);
+                    node = isDraft ? draft!.DeepClone() : IsYaml(path) ? YamlConfig.Read(path) : JsonNode.Parse(File.ReadAllText(path), documentOptions: DocumentOptions);
                 }
                 catch (Exception ex) when (ex is JsonException or InvalidDataException)
                 {
@@ -142,7 +150,7 @@ namespace NexaCoder.Core.Config
             }
 
             if (appConfigPath is not null) MergeFile(ExistingFile(appConfigPath));
-            MergeFile(ExistingFile(UserConfigPath));
+            MergeFile(ExistingFile(userPath));
             // Null when it is also the application's file (NexaCoder run in its own folder): then it is not the repository's.
             var repositoryPath = ExistingFile(Path.Combine(root, ProjectFileName));
             var repository = MergeFile(repositoryPath, repository: true);

@@ -36,7 +36,7 @@ namespace NexaCoder.Desktop.ViewModels
         IReadOnlyList<McpToolEntry> _tools = Array.Empty<McpToolEntry>();
 
         /// <param name="start">Starts the server, or starts it anew.</param>
-        public McpEntry(McpServerConnection server, Action<McpEntry> start, Action<McpEntry> stop)
+        public McpEntry(McpServerConnection server, Action<McpEntry> start, Action<McpEntry> stop, Action<McpEntry>? edit = null)
         {
             _server = server;
             Name = server.Name;
@@ -47,17 +47,19 @@ namespace NexaCoder.Desktop.ViewModels
             RestartCommand = new RelayCommand(() => start(this), () => CanStop);
             StopCommand = new RelayCommand(() => stop(this), () => CanStop);
             ToggleToolsCommand = new RelayCommand(() => ShowTools = !ShowTools);
+            EditSettingsCommand = new RelayCommand(() => edit?.Invoke(this), () => edit is not null);
             Refresh();
         }
 
         /// <summary>A display-only built-in that is not registered. Its buttons never start or stop anything.</summary>
-        internal McpEntry(string name, string state, string detail)
+        internal McpEntry(string name, string state, string detail, Action<McpEntry>? edit = null)
         {
             Name = name;
             Command = Target = "";
             State = state;
             Detail = detail;
             StartCommand = RestartCommand = StopCommand = ToggleToolsCommand = new RelayCommand(() => { }, () => false);
+            EditSettingsCommand = new RelayCommand(() => edit?.Invoke(this), () => edit is not null);
         }
 
         public McpServerConnection? Server => _server;
@@ -124,6 +126,7 @@ namespace NexaCoder.Desktop.ViewModels
         public ICommand RestartCommand { get; }
         public ICommand StopCommand { get; }
         public ICommand ToggleToolsCommand { get; }
+        public ICommand EditSettingsCommand { get; }
 
         /// <summary>Reads the server's state again.</summary>
         public void Refresh()

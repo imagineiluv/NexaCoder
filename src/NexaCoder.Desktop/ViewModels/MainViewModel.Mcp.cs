@@ -8,6 +8,7 @@ using System.Windows.Input;
 using System.Windows.Threading;
 using NexaCoder.Core.Config;
 using NexaCoder.Core.Mcp;
+using NexaCoder.Tools.Hosting;
 
 namespace NexaCoder.Desktop.ViewModels
 {
@@ -20,6 +21,7 @@ namespace NexaCoder.Desktop.ViewModels
         readonly ObservableCollection<McpEntry> _mcpEntries = new();
 
         McpStatusItem? _mcpStatus;
+        bool _mcpSettingsPending;
 
         // Status-only rows never enter McpManager or become callable tools.
         readonly List<McpEntry> _mcpPlaceholders = new();
@@ -28,7 +30,7 @@ namespace NexaCoder.Desktop.ViewModels
         /// <summary>All registered servers and display-only built-in availability in the sidebar.</summary>
         public ObservableCollection<McpEntry> McpServers { get; } = new();
         public string McpSidebarSummary => McpServers.Count == 0 ? (_root is null ? "Open a project to check MCP servers" : "No MCP status yet. Check settings or reload.") :
-            $"{McpServers.Count(e => e.IsConnected)} connected / {McpServers.Count} shown";
+            $"{McpServers.Count(e => e.IsConnected)} connected / {McpServers.Count} shown" + (_mcpSettingsPending ? " — saved settings pending reload" : "");
         public ICommand McpDetailsCommand => new RelayCommand(() => RunSafely(() => RunMcpCommandAsync("")), () => HasFolder);
 
         /// <summary>Where the simulators are looked for from (SimulatorServers); null: NexaCoder's own folder.</summary>
@@ -72,6 +74,7 @@ namespace NexaCoder.Desktop.ViewModels
         {
             var mcp = _mcp;
             _mcp = null;
+            _mcpSettingsPending = false;
             _mcpTimer.Stop();
             _mcpEntries.Clear();
             _mcpPlaceholders.Clear();
@@ -102,8 +105,8 @@ namespace NexaCoder.Desktop.ViewModels
                 if (actual is not null) continue; // an explicit alias is already shown under its real name
                 var enabled = name == BuiltInMcpRegistry.Svn ? config.Svn?.Enabled == true : config.Simulators.Enabled;
                 _mcpPlaceholders.Add(enabled
-                    ? new McpEntry(name, "not applicable", name == BuiltInMcpRegistry.Svn ? "Open the SVN working-copy root (with .svn/wc.db)." : "No server registered for this project. Reload to check again.")
-                    : new McpEntry(name, "off in the settings", name == BuiltInMcpRegistry.Svn ? "svn.enabled is false." : "simulators.enabled is false."));
+                    ? new McpEntry(name, "not applicable", name == BuiltInMcpRegistry.Svn ? "Open the SVN working-copy root (with .svn/wc.db)." : "No server registered for this project. Reload to check again.", OpenMcpSettings)
+                    : new McpEntry(name, "off in the settings", name == BuiltInMcpRegistry.Svn ? "svn.enabled is false." : "simulators.enabled is false.", OpenMcpSettings));
             }
         }
 
@@ -118,7 +121,7 @@ namespace NexaCoder.Desktop.ViewModels
             if (!_mcpEntries.Select(e => e.Server).SequenceEqual(servers))
             {
                 _mcpEntries.Clear();
-                foreach (var server in servers) _mcpEntries.Add(new McpEntry(server, StartServer, StopServer));
+                foreach (var server in servers) _mcpEntries.Add(new McpEntry(server, StartServer, StopServer, OpenMcpSettings));
             }
 
             foreach (var entry in _mcpEntries) entry.Refresh();
@@ -158,6 +161,27 @@ namespace NexaCoder.Desktop.ViewModels
             if (entry is null) return;
             if (action == "stop") await StopServerAsync(entry);
             else await StartServerAsync(entry);
+        }
+
+        void OpenMcpSettings(McpEntry entry)
+        {
+            if (_root is not { } root || _config is null || BusyGuard() || !McpServers.Contains(entry)) return;
+            try
+            {
+                var builtIn = entry.Server is null || entry.Server.Options.BuiltIn is not null;
+                var window = new McpSettingsWindow(entry, root, project =>
+                    McpSettingsEditor.Open(root, AppHost.AppConfigPath, entry.Name, builtIn, project), _mcpSettingsPending);
+                if (System.Windows.Application.Current?.MainWindow is { IsLoaded: true } owner) window.Owner = owner;
+                window.ShowDialog();
+                if (window.Saved)
+                {
+                    _mcpSettingsPending = true;
+                    OnPropertyChanged(nameof(McpSidebarSummary));
+                    Feed.AddNotice("MCP settings saved. The live connection is unchanged until project reload.", NoticeLevel.Success);
+                }
+                if (window.ReloadRequested) RunSafely(ReloadAsync);
+            }
+            catch (Exception ex) { Feed.AddNotice("MCP settings: " + ex.Message, NoticeLevel.Error); }
         }
 
         void StartServer(McpEntry entry) => RunSafely(() => StartServerAsync(entry));

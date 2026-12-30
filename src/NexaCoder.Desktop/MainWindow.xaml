@@ -279,7 +279,7 @@
                                         <Ellipse x:Name="Dot" Width="8" Height="8" Fill="{StaticResource MutedBrush}" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="3,5,0,0" />
                                         <StackPanel Grid.Column="1" Margin="0,0,16,0">
                                             <WrapPanel>
-                                                <TextBlock Text="{Binding Name}" FontWeight="Bold" Margin="0,0,10,0" />
+                                                <Button Style="{StaticResource Link}" Command="{Binding EditSettingsCommand}" Content="{Binding Name}" FontWeight="Bold" Margin="0,0,10,0" Padding="0" ToolTip="Open MCP settings" />
                                                 <TextBlock x:Name="State" Text="{Binding State}" Foreground="{StaticResource MutedBrush}" Margin="0,0,10,0" />
                                                 <TextBlock Text="{Binding Title}" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" />
                                             </WrapPanel>
@@ -1039,7 +1039,8 @@
                                 <StackPanel Margin="0,2">
                                     <DockPanel LastChildFill="True">
                                         <Ellipse DockPanel.Dock="Left" x:Name="Dot" Width="7" Height="7" Fill="{StaticResource MutedBrush}" VerticalAlignment="Top" Margin="0,5,8,0" />
-                                        <TextBlock DockPanel.Dock="Left" Text="{Binding Name}" FontWeight="SemiBold" ToolTip="{Binding Title}" MaxWidth="115" TextTrimming="CharacterEllipsis" />
+                                        <Button DockPanel.Dock="Right" Style="{StaticResource Link}" Command="{Binding EditSettingsCommand}" Content="Settings" Padding="3,0" ToolTip="Edit this MCP server settings" />
+                                        <Button DockPanel.Dock="Left" Style="{StaticResource Link}" Command="{Binding EditSettingsCommand}" Content="{Binding Name}" FontWeight="SemiBold" ToolTip="Open MCP settings" MaxWidth="115" Padding="0" />
                                         <TextBlock x:Name="StateLabel" Text="{Binding SidebarState}" ToolTip="{Binding State}" TextWrapping="Wrap" Foreground="{StaticResource MutedBrush}" Margin="8,0,0,0" />
                                     </DockPanel>
                                     <TextBlock Text="{Binding Detail}" Foreground="{StaticResource MutedBrush}" Margin="15,0,0,0" TextWrapping="Wrap"

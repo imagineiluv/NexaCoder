@@ -118,6 +118,7 @@
     <Compile Include="ViewModels\MainViewModel.Permissions.cs" />
     <Compile Include="ViewModels\MainViewModel.Subagents.cs" />
     <Compile Include="ViewModels\McpItems.cs" />
+    <Compile Include="ViewModels\McpSettingsWindow.cs" />
     <Compile Include="ViewModels\PermissionsItem.cs" />
     <Compile Include="Services\Thumbnail.cs" />
     <Compile Include="ViewModels\ObservableObject.cs" />
