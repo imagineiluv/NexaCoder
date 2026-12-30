@@ -646,6 +646,164 @@ class Panel
             Assert.DoesNotContain("a time limit", await Note("Commands.Run이 START를 처리하는 순서를 설명해 줘"));
         }
 
+        // Host asks the device to load a lot and waits: the request goes out through a name that is put together, the answer comes in by another method.
+        static TempRepo Loader() => Repo(
+            ("Host.cs", "using System.Threading;\npublic class Host\n{\n    readonly Link _link = new NetLink();\n    public void Begin(string lot)\n    {\n        Prepare(lot);\n        Timer timer = Timers.Get(Names.LOAD);\n        if (timer == null)\n        {\n            timer = new Timer(Refuse);\n" +
+                "            timer.Change(30 * 1000, 0);\n            Timers.Add(Names.LOAD, timer);\n        }\n    }\n    void Prepare(string lot) { _link.Execute(\"Load\", lot); }\n    void Refuse(object state)\n    {\n        Timers.Remove(Names.LOAD);\n        Reply(\"NACK\");\n    }\n    public void Reply(string code) { SendMessage(code); }\n    void SendMessage(string text) { }\n}\n"),
+            ("Names.cs", "public static class Names\n{\n    public const string LOAD = \"LOAD\";\n    public const string LOAD_WAIT = \"LOAD_WAIT\";\n}\n"),
+            ("Timers.cs", "using System.Threading;\npublic static class Timers\n{\n    public static Timer Get(string name) => null;\n    public static void Add(string name, Timer timer) { }\n    public static void Remove(string name) { }\n}\n"),
+            ("Link.cs", "public class Link\n{\n    public virtual void Execute(string name, string lot) { }\n}\n"),
+            ("NetLink.cs", "public class NetLink : Link\n{\n    string _kind;\n    public override void Execute(string name, string lot)\n    {\n        object target = null;\n        string prefix = null;\n        if (_kind == \"NET\") { prefix = \"NET_\"; target = new Device(); }\n        else if (_kind.StartsWith(\"COM\")) prefix = \"COM_\";\n" +
+                "        if (prefix == null) throw new System.InvalidOperationException();\n        var method = target.GetType().GetMethod(prefix + name);\n        method.Invoke(target, new object[] { lot });\n    }\n}\n"),
+            ("Device.cs", "public class Device\n{\n    readonly Host _host = new Host();\n    public void NET_Load(string lot)\n    {\n        if (lot == null) NET_CANCEL(lot);\n        else NET_LOAD(lot);\n    }\n    void NET_CANCEL(string lot) { WriteBlock(lot); }\n    void NET_LOAD(string lot) { WriteBlock(lot); }\n    public void COM_Load(string lot) { }\n    public void NET_LOAD_RESULT(string value)\n    {\n        if (value == \"1\") Loaded(value);\n    }\n" +
+                "    void Loaded(string value)\n    {\n        Timers.Remove(Names.LOAD);\n        _host.Reply(\"ACK\");\n    }\n    void WriteBlock(string lot) { }\n    void Idle() { Timers.Remove(Names.LOAD_WAIT); }\n}\n"));
+
+        /// <summary>"What happens when START comes" ended where the wait begins: no call leads from there to the code that takes the answer.</summary>
+        [Fact]
+        public async Task Tells_where_the_request_goes_and_where_the_answer_comes_in()
+        {
+            using var repo = Loader();
+            var note = await NoteOf(repo, "Host.Begin이 LOAD를 처리하는 순서와 설비가 응답하지 않으면 어떻게 되는지 설명해 줘");
+            Assert.Contains("- a time limit in Host.Begin (Host.cs:5): line 11 starts a timer of 30 s; when that time is over, Host.Refuse (Host.cs:17) runs, which calls Timers.Remove, Host.Reply\n" +
+                "  the request goes out by Host.Begin -> Host.Prepare (Host.cs:16) -> Device.NET_Load (Device.cs:4) -> Device.NET_LOAD (Device.cs:10) -> Device.WriteBlock (Device.cs:21)\n" +
+                "  when the answer comes in time, Device.Loaded (Device.cs:16), called by Device.NET_LOAD_RESULT (Device.cs:12), ends that wait and calls Timers.Remove, Host.Reply\n", note);
+            Assert.Contains("|     void Refuse(object state)", note);
+            Assert.Contains("|     void Loaded(string value)", note);
+
+            // The flow goes on where the answer comes in, also when nobody asked for the time limit.
+            note = await NoteOf(repo, "Host.Begin이 LOAD를 처리하는 순서를 설명해 줘");
+            Assert.Contains("  when the answer comes in time, Device.Loaded (Device.cs:16)", note);
+            Assert.Contains("|     void Loaded(string value)", note);
+        }
+
+        [Fact]
+        public async Task A_wait_for_an_event_ends_where_it_is_set()
+        {
+            using var repo = Repo(("Reader.cs", "using System.Threading;\npublic class Reader\n{\n    readonly ManualResetEvent _done = new ManualResetEvent(false);\n    readonly Port _port = new Port();\n    Timer _late;\n    public string Read()\n    {\n        _port.Send(\"READ\");\n        return _done.WaitOne(2 * 1000) ? \"ok\" : null;\n    }\n" +
+                    "    void OnReceived(string text) { _done.Set(); }\n    public void Watch() { _late = new Timer(Warn, null, 5000, Timeout.Infinite); }\n    void Warn(object state) { }\n    void OnAlive() { _late?.Dispose(); }\n    public void Dispose() { _done.Set(); _late.Dispose(); }\n}\n"),
+                ("Port.cs", "public class Port\n{\n    public void Send(string text) { }\n}\n"),
+                ("Other.cs", "using System.Threading;\npublic class Other\n{\n    readonly ManualResetEvent _done = new ManualResetEvent(false);\n    void OnReceived() { _done.Set(); }\n}\n"));
+            Assert.Contains("- a time limit in Reader.Read (Reader.cs:7): line 10 waits at most 2 s (_done.WaitOne(2 * 1000))\n  the request goes out by Reader.Read -> Port.Send (Port.cs:3)\n" +
+                "  when the answer comes in time, Reader.OnReceived (Reader.cs:12) ends that wait\n", await NoteOf(repo, "Reader.Read가 어떻게 동작하는지 설명해 줘"));
+            Assert.Contains("- a time limit in Reader.Watch (Reader.cs:13): line 13 starts a timer of 5 s; when that time is over, Reader.Warn (Reader.cs:14) runs\n  when the answer comes in time, Reader.OnAlive (Reader.cs:15) ends that wait\n",
+                await NoteOf(repo, "Reader.Watch가 어떻게 동작하는지 설명해 줘"));
+        }
+
+        // The same with tasks: who asks waits for a source that lies in a dictionary, who reads from the line takes it out there.
+        static TempRepo Asking() => Repo(
+            ("Client.cs", "using System;\nusing System.Threading.Tasks;\npublic class Client\n{\n    readonly Requests _requests = new Requests();\n    readonly Line _line = new Line();\n    public async Task<string> AskAsync(int id, string text)\n    {\n        var reply = _requests.WaitAsync(id, TimeSpan.FromSeconds(45));\n" +
+                "        await _line.SendAsync(text);\n        return await reply;\n    }\n    public void OnFrame(int id, string text) { _requests.Complete(id, text); }\n}\n"),
+            ("Line.cs", "using System.Threading.Tasks;\npublic class Line\n{\n    public Task SendAsync(string text) => Task.CompletedTask;\n}\n"),
+            ("Requests.cs", "using System;\nusing System.Collections.Concurrent;\nusing System.Threading.Tasks;\npublic class Requests\n{\n    readonly ConcurrentDictionary<int, TaskCompletionSource<string>> _open = new();\n    public async Task<string> WaitAsync(int id, TimeSpan limit)\n    {\n" +
+                "        var source = new TaskCompletionSource<string>();\n        _open[id] = source;\n        var timer = Task.Delay(limit);\n        if (await Task.WhenAny(source.Task, timer) == timer) throw new TimeoutException();\n        return await source.Task;\n    }\n" +
+                "    public void Complete(int id, string text)\n    {\n        if (_open.TryRemove(id, out var source)) source.TrySetResult(text);\n    }\n    public void Dispose()\n    {\n        foreach (var one in _open) one.Value.TrySetResult(null);\n    }\n}\n"));
+
+        /// <summary>Only the timers of older code were known: in code with tasks nothing was said about either end.</summary>
+        [Fact]
+        public async Task An_answer_that_completes_a_task_ends_the_wait_too()
+        {
+            using var repo = Asking();
+            Assert.Contains("- a time limit on the way Client.AskAsync (Client.cs:7) -> Requests.WaitAsync (Requests.cs:7): line 12 waits at most `limit` for source.Task; when that time is over, it throws TimeoutException\n" +
+                "  the request goes out by Client.AskAsync -> Line.SendAsync (Line.cs:4)\n" +
+                "  when the answer comes in time, Requests.Complete (Requests.cs:15), called by Client.OnFrame (Client.cs:13), ends that wait\n", await NoteOf(repo, "Client.AskAsync는 어떻게 동작하고 답이 오지 않으면 어떻게 돼?"));
+        }
+
+        /// <summary>Each way to wait with an end, and what is no such wait.</summary>
+        [Theory]
+        [InlineData("await _done.Task.WaitAsync(TimeSpan.FromSeconds(3));", "waits at most 3 s (_done.Task.WaitAsync(TimeSpan.FromSeconds(3))); when that time is over, it throws TimeoutException", true)]
+        [InlineData("await Task.WhenAny(Task.Delay(2000), _done.Task);", "waits at most 2 s for _done.Task", true)]
+        [InlineData("var wake = _done; await Task.WhenAny(wake.Task, _clock.DelayAsync(_limit, default));", "waits at most `_limit` for wake.Task", true)]
+        [InlineData("await Task.Delay(_ms); _done.TrySetException(new LateException());", "lets the wait fail after `_ms` ms (_done.TrySetException); when that time is over, it throws LateException", true)]
+        [InlineData("using var stop = new CancellationTokenSource(_limit); await RunAsync(stop.Token);", "cancels after `_limit` (new CancellationTokenSource(_limit))", false)]
+        [InlineData("await _done.Task.WaitAsync(token);", null, false)]
+        [InlineData("await Task.WhenAny(_done.Task, Task.Delay(Timeout.Infinite, token));", null, false)]
+        [InlineData("while (true) { await Task.Delay(500); } _done.TrySetException(new LateException());", null, false)]
+        [InlineData("await _gate.WaitAsync(_limit); _gate.Release();", "waits at most `_limit` (_gate.WaitAsync(_limit))", false)]
+        public async Task Knows_the_ways_to_wait_with_a_time(string wait, string? said, bool ends)
+        {
+            using var repo = Repo(("Job.cs", "using System;\nusing System.Threading;\nusing System.Threading.Tasks;\npublic class Job\n{\n    TaskCompletionSource<bool> _done = new();\n    readonly SemaphoreSlim _gate = new(1, 1);\n    readonly Clock _clock = new Clock();\n    readonly TimeSpan _limit;\n    readonly int _ms;\n" +
+                "    public async Task StartAsync(CancellationToken token)\n    {\n        " + wait + "\n    }\n    void OnReady() { _done.TrySetResult(true); }\n    void Other() { _gate.Release(); }\n    Task RunAsync(CancellationToken token) => Task.CompletedTask;\n}\n"),
+                ("Clock.cs", "using System;\nusing System.Threading;\nusing System.Threading.Tasks;\npublic class Clock\n{\n    public Task DelayAsync(TimeSpan time, CancellationToken token) => Task.Delay(time, token);\n}\n"));
+            var note = await NoteOf(repo, "Job.StartAsync는 답이 오지 않으면 어떻게 돼?");
+            if (said is null) Assert.DoesNotContain("a time limit", note);
+            else Assert.Contains($"- a time limit in Job.StartAsync (Job.cs:11): line 13 {said}\n", note);
+            Assert.Equal(ends, note.Contains("  when the answer comes in time, Job.OnReady (Job.cs:15) ends that wait\n"));
+        }
+
+        /// <summary>Long names in what was told about the time left no room for the calls, and then nothing at all was said about the code.</summary>
+        [Fact]
+        public async Task What_is_told_about_the_time_leaves_room_for_the_calls()
+        {
+            string Long(string name) => name + new string('x', 450);
+            var steps = Enumerable.Range(1, 3).Select(i => $"    void {Long("Ask" + i)}()\n    {{\n        Timers.Add(\"K{i}\", new System.Threading.Timer({Long("Late" + i)}, null, {i}000, -1));\n        Send{Long("" + i)}();\n    }}\n    void Send{Long("" + i)}() {{ }}\n" +
+                $"    void {Long("Late" + i)}(object state) {{ }}\n    void {Long("Answer" + i)}() {{ Timers.Remove(\"K{i}\"); }}\n");
+            using var repo = Repo(("Host.cs", "public class Host\n{\n    public void Begin() { " + string.Concat(Enumerable.Range(1, 3).Select(i => Long("Ask" + i) + "(); ")) + "}\n" + string.Concat(steps) + "}\n"),
+                ("Timers.cs", "public static class Timers\n{\n    public static void Add(string name, object timer) { }\n    public static void Remove(string name) { }\n}\n"));
+            var config = new NexaConfig();
+            config.Llm.ContextWindow = 8192;
+            var note = (await new CodeFlow(repo.Context(config: config), new SymbolIndex()).FollowAsync("Host.Begin은 답이 오지 않으면 어떻게 돼?", _ => { }, CancellationToken.None))!.Note;
+            Assert.Contains("starts a timer of 1 s", note);
+            Assert.Contains("\n- Host.Begin (Host.cs:3)", note);
+            Assert.Contains("The code of these places", note);
+        }
+
+        static async Task<string> NoteOf(TempRepo repo, string request) => (await new CodeFlow(repo.Context(), new SymbolIndex()).FollowAsync(request, _ => { }, CancellationToken.None))!.Note;
+
+        const string Forgets = "using System;\npublic class Batch { public string[] Items; public string[] Rows; public Batch[] Children; }\npublic class Log { public static void Error(string text) { } public static void Error(Exception error) { } }\npublic class Intake\n{\n";
+
+        /// <summary>What only shows when the whole class is read: values nobody looks at, methods nobody calls, errors without their place.</summary>
+        [Theory]
+        [InlineData("public void Take(Batch batch) { Use(batch.Items[0]); }", "Intake.Take (Intake.cs:6): only the first of batch.Items is used: when several come at once, nobody looks at the others")]
+        [InlineData("public void Take(Batch batch) { if (batch.Children[0] == null) return; Use(batch.Children[0].Items); }", "Intake.Take (Intake.cs:6): only the first of batch.Children is used")]
+        [InlineData("public void Take(Batch batch) { foreach (var one in batch.Items) Use(one); Use(batch.Items[0]); }", null)]
+        [InlineData("public void Take(Batch batch) { if (batch.Items.Length != 1) throw new Exception(); Use(batch.Items[0]); }", null)]
+        [InlineData("public void Take(Batch batch) { Use(batch.Items[0]); Use(batch.Items[1]); }", null)]
+        [InlineData("public void Take(Batch batch) { Use(batch.Rows[0]); }", null)]
+        [InlineData("public void Take(Batch batch) { batch.Items[0] = \"a\"; Use(batch); }", null)]
+        [InlineData("public void Take(string text) { Use(text.Split(',')[0]); }", null)]
+        [InlineData("public void Take(string text) { try { Use(text); } catch (Exception ex) { Log.Error(ex.Message); } }", "Intake.Take (Intake.cs:6): of an error only the message is kept, not where it came from")]
+        [InlineData("public void Take(string text) { try { Use(text); } catch (Exception ex) { Log.Error(ex); } }", null)]
+        [InlineData("public void Take(string text) { try { Use(text); } catch (Exception ex) { Log.Error(ex.Message); throw; } }", null)]
+        [InlineData("public void Take(string text) { Use(text); }\n    void Replay(string text) { Use(text); }", "nothing in the code (tests left out) calls or names Intake.Replay (Intake.cs:7): what it does never happens")]
+        [InlineData("public void Take(string text) { Use(text); }\n    public void Replay(string text) { Use(text); }", null)]
+        [InlineData("public void Take(string text) { Use(text); }\n    [Obsolete] void Replay(string text) { Use(text); }", null)]
+        [InlineData("public void Take(string text) { Use(text); Call(\"Replay\"); }\n    void Call(string name) { Use(name); }\n    void Replay(string text) { Use(text); }", null)]
+        public async Task Finds_what_was_forgotten(string code, string? said)
+        {
+            using var repo = Repo(("Intake.cs", Forgets + "    " + code + "\n    void Use(object value) { }\n}\n"), ("Program.cs", "public class Program\n{\n    static void Main() { new Intake().Take(null); }\n}\n"));
+            var note = await NoteOf(repo, "Intake 클래스의 문제점을 찾아 줘");
+            if (said is null) Assert.DoesNotContain("What stands out", note);
+            else Assert.Contains("- " + said, note);
+        }
+
+        /// <summary>A library calls it through its interface, or the running program finds it by its name: then nobody can say that it is never called.</summary>
+        [Fact]
+        public async Task A_method_that_may_be_called_from_outside_is_not_called_forgotten()
+        {
+            using var repo = Repo(("Worker.cs", "using System.Collections;\nclass Worker : IEnumerator\n{\n    public object Current => null;\n    public bool MoveNext() => false;\n    public void Reset() { }\n}\n"),
+                ("Tags.cs", "public class Tags\n{\n    public void NET_LOAD() { }\n    public void Raise(string tag) { GetType().GetMethod(tag).Invoke(this, null); }\n    void Lost() { }\n}\n"));
+            Assert.DoesNotContain("nothing in the code", await NoteOf(repo, "Worker 클래스의 문제점을 찾아 줘"));
+            var note = await NoteOf(repo, "Tags 클래스의 문제점을 찾아 줘");
+            Assert.Contains("nothing in the code (tests left out) calls or names Tags.Lost (Tags.cs:5): what it does never happens", note);
+        }
+
+        /// <summary>What no project file says: the one object of a class, the place that chooses a class, the files with settings.</summary>
+        [Fact]
+        public async Task The_overview_names_what_holds_the_program_together()
+        {
+            using var repo = Repo(("App.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><OutputType>Exe</OutputType></PropertyGroup></Project>"),
+                ("Program.cs", "public class Program\n{\n    static void Main(string[] args) { Store.Instance.Load(\"a\"); Machine.Create(args[0]).Run(); }\n}\n"),
+                ("Store.cs", "public class Store\n{\n    public static readonly Store Instance = new Store();\n    public void Load(string line) { Read($\"Settings\\\\{line}.json\"); }\n    void Read(string file) { }\n}\n"),
+                ("Machine.cs", "public abstract class Machine\n{\n    public abstract void Run();\n    public static Machine Create(string kind)\n    {\n        switch (kind)\n        {\n            case \"A\": return new Press();\n            case \"B\": return new Oven();\n            default: return new Belt();\n        }\n    }\n}\n"),
+                ("Press.cs", "public class Press : Machine { public override void Run() { Store.Instance.Load(\"p\"); } }\n"),
+                ("Oven.cs", "public class Oven : Machine { public override void Run() { Store.Instance.Load(\"o\"); } }\n"),
+                ("Belt.cs", "public class Belt : Machine { public override void Run() { } }\n"));
+            var note = await NoteOf(repo, "이 프로그램의 전체 구조를 설명해 줘");
+            Assert.Contains("- only one object of each, used all over: Store (Store.cs:3, by 3 files)", note);
+            Assert.Contains("- chooses the class when the program runs: Machine.Create (Machine.cs:4) makes one of 3 classes of Machine (Press, Oven, Belt) by `kind`", note);
+            Assert.Contains("- files it reads settings or data from: Settings\\<line>.json (Store.Load, Store.cs:4)", note);
+        }
+
         /// <summary>An answer that named Log.Write went back to the model for the code of the log.</summary>
         [Theory]
         [InlineData(25, false)]

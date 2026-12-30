@@ -12,9 +12,10 @@ using NexaCoder.Core.Agent;
 namespace NexaCoder.Tools.CSharp
 {
     /// <summary>
-    /// What a question about threads or speed has to know of the code it names: the locks and what happens while they are held, work that
-    /// nobody waits for, waiting, and fields that several threads use. A model that reads a class of ten thousand lines in pieces
-    /// does not see that a lock in one part waits for a device in another. Only the syntax is read: facts, no verdicts.
+    /// What a question about threads, speed or faults has to know of the code it names: the locks and what happens while they are held,
+    /// work that nobody waits for, waiting, and fields that several threads use; values that nobody looks at, methods that nobody calls and
+    /// errors of which only the message is kept. A model that reads a class of ten thousand lines in pieces does not see that a lock in
+    /// one part waits for a device in another. Only the syntax is read: facts, no verdicts.
     /// </summary>
     internal sealed class ThreadFacts
     {
@@ -33,6 +34,8 @@ namespace NexaCoder.Tools.CSharp
             AsyncVoid,
             Loop,
             Swallowed,
+            OnlyFirst,
+            OnlyMessage,
         }
 
         sealed class Fact
@@ -90,7 +93,8 @@ namespace NexaCoder.Tools.CSharp
 
         /// <summary>The facts about some members, or "" when there are none.</summary>
         /// <param name="types">Classes that are asked about as a whole: their fields are looked at too.</param>
-        public string Write(IReadOnlyList<CallGraph.Member> members, IReadOnlyList<string> types, int maxTokens, CancellationToken cancellationToken)
+        /// <param name="faults">The question is about faults: they come before the threads.</param>
+        public string Write(IReadOnlyList<CallGraph.Member> members, IReadOnlyList<string> types, int maxTokens, CancellationToken cancellationToken, bool faults = false)
         {
             _named.Clear();
             var found = members.Distinct().Where(m => !_graph.IsSingleton(m)).SelectMany(m => FactsOf(m).Select(f => (Member: m, f.File, f.Fact))).ToList();
@@ -98,17 +102,20 @@ namespace NexaCoder.Tools.CSharp
 
             // The classes the question names come before what they call.
             var locks = found.Where(f => f.Fact.Kind == Kind.Lock).OrderByDescending(f => types.Contains(f.Member.Type)).ThenByDescending(f => f.Fact.EndLine - f.Fact.Line).ToList();
-            AddLocks(locks.Take(FirstLocks));
+            if (!faults) AddLocks(locks.Take(FirstLocks));
+            AddUncalled();
 
-            foreach (var kind in new[] { Kind.Lost, Kind.Wait, Kind.AsyncVoid, Kind.Loop, Kind.Swallowed })
+            foreach (var kind in faults ? new[] { Kind.OnlyFirst, Kind.OnlyMessage, Kind.Swallowed, Kind.AsyncVoid, Kind.Lost, Kind.Loop, Kind.Wait }
+                : new[] { Kind.Lost, Kind.Wait, Kind.AsyncVoid, Kind.Loop, Kind.OnlyFirst, Kind.OnlyMessage, Kind.Swallowed })
             {
                 var some = found.Where(f => f.Fact.Kind == kind).ToList();
-                foreach (var same in some.GroupBy(f => f.Fact.Text).OrderByDescending(g => g.Any(f => types.Contains(f.Member.Type))).ThenByDescending(g => g.Count()).Take(kind == Kind.Swallowed ? 1 : MaxPerKind / 2))
+                foreach (var same in some.GroupBy(f => f.Fact.Text).OrderByDescending(g => g.Any(f => types.Contains(f.Member.Type))).ThenByDescending(g => g.Count()).Take(kind is Kind.Swallowed or Kind.OnlyMessage ? 1 : MaxPerKind / 2))
                 {
                     lines.Add($"{string.Join(", ", same.Take(3).Select(f => $"{f.Member} ({At(f.File, f.Fact.Line)})"))}{(same.Count() > 3 ? $" and {same.Count() - 3} more places" : "")}: {same.Key}");
                 }
             }
 
+            if (faults) AddLocks(locks.Take(FirstLocks));
             foreach (var type in types) lines.AddRange(SharedFields(type).Take(MaxPerKind));
             AddLocks(locks.Skip(FirstLocks).Take(MaxPerKind));
 
@@ -129,6 +136,12 @@ namespace NexaCoder.Tools.CSharp
 
             if (left > 0) text.Append($"- ... and {left} more\n");
             return text.ToString().TrimEnd();
+
+            void AddUncalled()
+            {
+                var none = Uncalled(types, cancellationToken);
+                if (none.Count > 0) lines.Add($"nothing in the code (tests left out) calls or names {string.Join(", ", none.Take(MaxPerKind).Select(m => $"{m} ({At(m.Parts[0].File, m.Parts[0].Entry.Line)})"))}{(none.Count > MaxPerKind ? $" and {none.Count - MaxPerKind} more" : "")}: what {(none.Count == 1 ? "it does" : "they do")} never happens");
+            }
 
             void AddLocks(IEnumerable<(CallGraph.Member Member, string File, Fact Fact)> some)
             {
@@ -183,6 +196,50 @@ namespace NexaCoder.Tools.CSharp
                 .Select(r => $"{r.Fact.Text} in {r.In} ({At(r.File, r.Fact.Line)})").ToList();
             if (far.Count > 0) said.Append("; these calls can lead to ").Append(string.Join(", ", far));
             return said.ToString();
+        }
+
+        /// <summary>
+        /// Methods of some classes whose name stands nowhere but where they are written. One that another program can use, that a library
+        /// calls through an interface, or that is found by a name made when the program runs, is left out: only what is sure is said.
+        /// </summary>
+        internal List<CallGraph.Member> Uncalled(IReadOnlyList<string> types, CancellationToken cancellationToken)
+        {
+            var may = new Dictionary<string, List<CallGraph.Member>>(StringComparer.Ordinal);
+            foreach (var type in types)
+            {
+                foreach (var member in _graph.MembersOf(type).Where(m => m.Parts.Count == 1 && m.Parts[0].Entry.Kind == "method" && m.Name is not ("Main" or "Dispose" or "InitializeComponent")))
+                {
+                    if (Root(member.Parts[0].File).DescendantNodes().OfType<MethodDeclarationSyntax>().FirstOrDefault(m => m.Identifier.ValueText == member.Name && LineOf(m.Identifier) >= member.Parts[0].Entry.Line && LineOf(m.Identifier) <= member.Parts[0].Entry.EndLine) is not { } method) continue;
+                    if (method.AttributeLists.Count > 0 || method.ExplicitInterfaceSpecifier is not null || method.Modifiers.Any(m => m.IsKind(SyntaxKind.OverrideKeyword) || m.IsKind(SyntaxKind.PartialKeyword) || m.IsKind(SyntaxKind.AbstractKeyword) || m.IsKind(SyntaxKind.VirtualKeyword))) continue;
+                    if (method.Modifiers.Any(m => m.IsKind(SyntaxKind.PublicKeyword) || m.IsKind(SyntaxKind.ProtectedKeyword)) && (IsOpen(method) || _graph.HasForeignBase(type) || _graph.FindsUnknownNames)) continue;
+                    if (_graph.CallersOf(member, cancellationToken).Count > 0) continue;
+                    if (!may.TryGetValue(member.Name, out var same)) may[member.Name] = same = new List<CallGraph.Member>();
+                    same.Add(member);
+                }
+            }
+
+            foreach (var name in may.Where(m => m.Value.Count > 1).Select(m => m.Key).ToList()) may.Remove(name);
+            if (may.Count == 0) return new List<CallGraph.Member>();
+            var times = may.Keys.ToDictionary(n => n, _ => 0, StringComparer.Ordinal);
+            foreach (var file in _graph.Sources.Concat(_graph.Screens).Distinct())
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var text = _read(file);
+                foreach (var name in may.Keys.Where(n => times[n] < 2))
+                {
+                    for (int at = text.IndexOf(name, StringComparison.Ordinal); at >= 0 && times[name] < 2; at = text.IndexOf(name, at + name.Length, StringComparison.Ordinal))
+                    {
+                        if ((at == 0 || !IsWord(text[at - 1])) && (at + name.Length == text.Length || !IsWord(text[at + name.Length]))) times[name]++;
+                    }
+                }
+            }
+
+            return may.Where(m => times[m.Key] < 2).Select(m => m.Value[0]).OrderByDescending(m => m.Parts[0].Entry.EndLine - m.Parts[0].Entry.Line).ToList();
+
+            static bool IsWord(char c) => char.IsLetterOrDigit(c) || c == '_';
+
+            // Another program may use this one as a library.
+            static bool IsOpen(MethodDeclarationSyntax method) => method.Ancestors().OfType<TypeDeclarationSyntax>().All(t => t.Modifiers.Any(m => m.IsKind(SyntaxKind.PublicKeyword)));
         }
 
         /// <summary>Fields of a class that one part sets without a lock while another thread, or code with a lock, uses them.</summary>
@@ -261,6 +318,9 @@ namespace NexaCoder.Tools.CSharp
                     MethodDeclarationSyntax m when m.Modifiers.Any(x => x.IsKind(SyntaxKind.AsyncKeyword)) && m.ReturnType.ToString() == "void" && !m.DescendantNodes().OfType<TryStatementSyntax>().Any() =>
                         new Fact(Kind.AsyncVoid, "async void without try: an exception in it ends the program", LineOf(m.Identifier), LineOf(m.Identifier)),
                     WhileStatementSyntax { Condition: LiteralExpressionSyntax { Token: { ValueText: "true" } } } loop when !Rests(loop) => new Fact(Kind.Loop, "endless loop without waiting", LineOf(loop), LineOf(loop)),
+                    CatchClauseSyntax { Declaration: { } caught } handler when KeepsOnlyMessage(handler, caught.Identifier.ValueText) =>
+                        new Fact(Kind.OnlyMessage, "of an error only the message is kept, not where it came from (use the whole exception)", LineOf(handler), LineOf(handler)),
+                    ElementAccessExpressionSyntax first when OnlyFirst(first) is { } several => new Fact(Kind.OnlyFirst, $"only the first of {several} is used: when several come at once, nobody looks at the others", LineOf(first), LineOf(first)),
                     CatchClauseSyntax { Block: { Statements: { Count: 0 } } } empty => new Fact(Kind.Swallowed, "empty catch: the error is not seen", LineOf(empty), LineOf(empty)),
                     _ => null,
                 };
@@ -270,6 +330,37 @@ namespace NexaCoder.Tools.CSharp
             }
 
             return _facts[file] = found;
+        }
+
+        /// <summary>catch (Exception ex) { Log(ex.Message); }: not one that throws again, and not a message for the user.</summary>
+        static bool KeepsOnlyMessage(CatchClauseSyntax handler, string name)
+        {
+            if (name.Length == 0 || handler.Block.DescendantNodes().Any(n => n is ThrowStatementSyntax or ThrowExpressionSyntax)) return false;
+            var uses = handler.Block.DescendantNodes().OfType<IdentifierNameSyntax>().Where(n => n.Identifier.ValueText == name).ToList();
+            return uses.Count > 0 && uses.All(u => u.Parent is MemberAccessExpressionSyntax { Name: { Identifier: { ValueText: "Message" } } } message && message.Expression == u &&
+                message.Ancestors().OfType<InvocationExpressionSyntax>().Any(i => i.Expression is MemberAccessExpressionSyntax log && Logs.IsMatch(log.ToString())));
+        }
+
+        static readonly Regex Logs = new(@"(?:^|[._])(?:[Ll]og\w*|LOG|Trace|Debug)\b.*\.\w+$|\.(?:Write)?(?:Log|Error|Warn)\w*$", RegexOptions.CultureInvariant);
+
+        // The one row of a query, the head of a grid, the bytes of a message: the first is meant.
+        static readonly Regex Single = new(@"^(?:Rows|Columns|Tables|Cells|Bytes|Groups|Selected\w*|Controls|Series|ChartAreas|Args|Arguments|InnerExceptions|\w*Address\w*|\w*Lines|\w*Args|\w*Styles)$", RegexOptions.CultureInvariant);
+
+        /// <summary>
+        /// "data.Children[0]" of a parameter, in a method that uses the collection in no other way: no loop, no count, no other index.
+        /// Not "message.Items[0][2]", a way through a tree.
+        /// </summary>
+        static string? OnlyFirst(ElementAccessExpressionSyntax first)
+        {
+            if (first.ArgumentList.Arguments.Count != 1 || first.ArgumentList.Arguments[0].Expression is not LiteralExpressionSyntax { Token: { ValueText: "0" } } || first.Parent is ElementAccessExpressionSyntax) return null;
+            if (first.Expression is not MemberAccessExpressionSyntax several || Single.IsMatch(several.Name.Identifier.ValueText) || !Regex.IsMatch(several.Name.Identifier.ValueText, "(?:s|List|Children|Data)$", RegexOptions.CultureInvariant)) return null;
+            ExpressionSyntax root = several;
+            while (root is MemberAccessExpressionSyntax part) root = part.Expression;
+            if (root is not IdentifierNameSyntax { Identifier: { ValueText: var name } } || first.Ancestors().OfType<MethodDeclarationSyntax>().FirstOrDefault() is not { } method || method.ParameterList.Parameters.All(p => p.Identifier.ValueText != name)) return null;
+            if (first.Ancestors().TakeWhile(a => a is ExpressionSyntax).OfType<AssignmentExpressionSyntax>().Any(a => a.Left.Span.Contains(first.Span))) return null; // set, not read
+            var text = several.ToString();
+            var all = method.DescendantNodes().OfType<MemberAccessExpressionSyntax>().Where(m => m.ToString() == text).ToList();
+            return all[0] == several && all.All(m => m.Parent is ElementAccessExpressionSyntax { ArgumentList: { Arguments: { Count: 1 } index } } at && at.Expression == m && index[0].ToString() == "0") ? text : null;
         }
 
         static Fact? OfCall(InvocationExpressionSyntax call)

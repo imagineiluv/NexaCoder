@@ -47,6 +47,8 @@ namespace NexaCoder.Tools.CSharp
             "Where", "OrderBy", "OrderByDescending", "ThenBy", "ThenByDescending", "ToList", "ToArray", "Reverse", "Concat", "Distinct", "Skip", "Take", "AsEnumerable", "GetConsumingEnumerable", "FindAll", "AsReadOnly",
         };
 
+        const int MaxTexts = 8; // a variable can have
+
         readonly List<Call> _calls = new();
         readonly List<Lookup> _lookups = new();
         readonly List<(string Attribute, string Type, string Name)> _marked = new();
@@ -366,7 +368,9 @@ namespace NexaCoder.Tools.CSharp
                 foreach (var value in call.ArgumentList.Arguments.Select(a => a.Expression))
                 {
                     if (NameIn(value) is not { } name) continue;
-                    _found._lookups.Add(new Lookup(name.Type ?? on, name.Start, name.End, name.Whole, with, Line(call)) { Parts = name.Whole ? null : ByCallers(value) });
+                    var lookup = new Lookup(name.Type ?? on, name.Start, name.End, name.Whole, with, Line(call));
+                    if (!name.Whole && ByCallers(value) is { } pieces) _found._lookups.AddRange(EachOf(pieces).Select(p => lookup with { Parts = p }));
+                    else _found._lookups.Add(lookup);
                     return;
                 }
 
@@ -374,9 +378,37 @@ namespace NexaCoder.Tools.CSharp
                 foreach (var value in call.ArgumentList.Arguments.Select(a => a.Expression))
                 {
                     if (ByCallers(value) is not { } parts) continue;
-                    _found._lookups.Add(new Lookup(on, "", "", false, with, Line(call)) { Parts = parts });
+                    foreach (var one in EachOf(parts)) _found._lookups.Add(new Lookup(on, "", "", false, with, Line(call)) { Parts = one });
                     return;
                 }
+            }
+
+            /// <summary>One list for each text a piece can be: "|=PLC_|=OPC_" and "#0" give "=PLC_", "#0" and "=OPC_", "#0".</summary>
+            static List<List<string>> EachOf(List<string> parts)
+            {
+                var all = new List<List<string>> { new() };
+                foreach (var part in parts)
+                {
+                    var texts = part[0] == '|' ? part.Substring(1).Split('|') : new[] { part };
+                    all = all.SelectMany(a => texts.Select(t => a.Append(t).ToList())).ToList();
+                    if (all.Count > MaxTexts * 2) return new List<List<string>> { parts.Select(p => p[0] == '|' ? "*" : p).ToList() };
+                }
+
+                return all;
+            }
+
+            /// <summary>The texts a variable of the method can have, or a condition can give, as one piece; null when one of them is not known.</summary>
+            static string? TextsOf(IEnumerable<ExpressionSyntax> values)
+            {
+                var texts = new List<string>();
+                foreach (var value in values)
+                {
+                    if (value.IsKind(SyntaxKind.NullLiteralExpression) || value is ThrowExpressionSyntax) continue;
+                    if (value is not LiteralExpressionSyntax { Token: { Value: string text } } || !text.All(c => char.IsLetterOrDigit(c) || c == '_')) return null;
+                    if (text.Length > 0 && !texts.Contains("=" + text)) texts.Add("=" + text);
+                }
+
+                return texts.Count is 0 or > MaxTexts ? null : texts.Count == 1 ? texts[0] : "|" + string.Join("|", texts);
             }
 
             /// <summary>The pieces of a name that a text parameter of the method around it is a part of; null for any other value.</summary>
@@ -412,11 +444,23 @@ namespace NexaCoder.Tools.CSharp
                         }
 
                         return pieces;
+                    case ConditionalExpressionSyntax either:
+                        return new List<string> { TextsOf(new[] { either.WhenTrue, either.WhenFalse }) ?? "*" };
+                    case SwitchExpressionSyntax arms:
+                        return new List<string> { TextsOf(arms.Arms.Select(a => a.Expression)) ?? "*" };
                     case InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax { Name: { Identifier: { ValueText: "ToString" or "Trim" } } } of }:
                         return PartsOf(of.Expression, depth);
                     case IdentifierNameSyntax name:
                         int at = Parameters.IndexOf(name.Identifier.ValueText);
                         if (at >= 0) return new List<string> { "#" + at };
+                        // string prefix = null; if (type == "PLC") prefix = "PLC_"; else if ...
+                        var set = _member.DescendantNodes().OfType<AssignmentExpressionSyntax>().Where(a => a.IsKind(SyntaxKind.SimpleAssignmentExpression) && a.Left is IdentifierNameSyntax to && to.Identifier.ValueText == name.Identifier.ValueText).Select(a => a.Right).ToList();
+                        if (set.Count > 0 && (_locals.ContainsKey(name.Identifier.ValueText) || _hidden.Contains(name.Identifier.ValueText)))
+                        {
+                            if (_values.TryGetValue(name.Identifier.ValueText, out var first)) set.Insert(0, first);
+                            return new List<string> { TextsOf(set) ?? "*" };
+                        }
+
                         if (depth < 3 && _values.TryGetValue(name.Identifier.ValueText, out var given)) return PartsOf(given, depth + 1);
                         return new List<string> { TextOf(name) ?? "*" };
                     default:

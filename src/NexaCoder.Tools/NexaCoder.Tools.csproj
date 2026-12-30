@@ -65,6 +65,7 @@
     <Compile Include="CSharp\WayTo.cs" />
     <Compile Include="CSharp\TimeLimits.cs" />
     <Compile Include="CSharp\ProjectDiff.cs" />
+    <Compile Include="CSharp\ProgramFacts.cs" />
     <Compile Include="CSharp\ProgramOverview.cs" />
     <Compile Include="CSharp\ProjectFile.cs" />
     <Compile Include="CSharp\ProjectPlaces.cs" />

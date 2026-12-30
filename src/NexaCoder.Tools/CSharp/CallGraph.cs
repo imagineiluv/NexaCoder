@@ -153,6 +153,20 @@ namespace NexaCoder.Tools.CSharp
 
         public IReadOnlyList<string> Sources => _sources;
 
+        /// <summary>Designer files and XAML, which only connect events.</summary>
+        public IReadOnlyCollection<string> Screens => _screens;
+
+        /// <summary>What a type derives from, near and far.</summary>
+        public IEnumerable<string> BasesOf(string type) => UpFrom(type).Skip(1);
+
+        /// <summary>It derives from a class or an interface of a library, which may call what the code itself never does.</summary>
+        public bool HasForeignBase(string type) => UpFrom(type).Any(t => _bases.TryGetValue(t, out var up) && up.Any(b => !_types.ContainsKey(b)));
+
+        /// <summary>Somewhere a method is found by a name that only the running program knows: GetMethod(tag.Name).</summary>
+        public bool FindsUnknownNames => _findsUnknown ??= _sources.Any(f => _index.Calls(f).Lookups.Any(l => !l.Whole && l.Start.Length + l.End.Length < 2));
+
+        bool? _findsUnknown;
+
         public IEnumerable<Member> Methods => _members.Values.Where(m => m.Parts[0].Entry.Kind == "method");
 
         public Member? Find(string type, string name) => _members.TryGetValue((type, name), out var member) ? member : null;
