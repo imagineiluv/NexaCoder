@@ -17,17 +17,60 @@ namespace NexaCoder.Core.Mcp
         public HashSet<int> Breakpoints { get; } = new();
         public int PauseId { get; private set; }
         string? pending;
+        bool changed;
+        internal int Target { get; private set; }
+        public string? Problem { get; internal set; }
+
+        public void ReplaceBreakpoints(IEnumerable<int> indices)
+        {
+            var replacement = indices.ToArray();
+            Breakpoints.Clear();
+            Breakpoints.UnionWith(replacement);
+            changed = true;
+            Problem = null;
+        }
+
+        public bool RunTo(int index)
+        {
+            if (index < 0 || pending != null || PauseId == 0) return false;
+            Target = index;
+            pending = "runTo";
+            Problem = null;
+            return true;
+        }
+
+        internal JsonArray Points()
+        {
+            var points = new JsonArray();
+            foreach (int index in Breakpoints.OrderBy(i => i)) points.Add(index.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            return points;
+        }
+
+        internal void Reject(string error)
+        {
+            pending = null;
+            Problem = error;
+        }
+
+        internal void Reconcile(JsonArray points)
+        {
+            if (changed) return;
+            Breakpoints.Clear();
+            foreach (var point in points) Breakpoints.Add(point!.GetValue<int>());
+        }
 
         public bool Request(string action)
         {
             if (pending != null || (action == "pause" ? PauseId != 0 :
                 (action != "step" && action != "continue") || PauseId == 0)) return false;
+            Problem = null;
             pending = action;
             return true;
         }
 
         internal string? Take()
         {
+            if (changed) { changed = false; return "breakpoints"; }
             var action = pending;
             pending = null;
             return action;
@@ -70,13 +113,18 @@ namespace NexaCoder.Core.Mcp
             {
                 if (!server.IsConnected) throw new IOException("Connection lost. Check run state before restarting.");
                 var response = await server.CallAsync(name,args,CancellationToken.None);
+                if (response.IsError && name == "tb_debug_control")
+                {
+                    debug!.Reject(response.Text);
+                    response = await server.CallAsync("tb_run_status",new JsonObject { ["runId"] = args["runId"]!.GetValue<string>() },CancellationToken.None);
+                }
                 if (response.IsError) throw new IOException(response.Text);
                 var data = JsonNode.Parse(response.Text)?.AsObject() ?? throw new IOException("Missing run report.");
                 if (data["profileRevision"]?.GetValue<string>() != revision || data["scenario"]?.GetValue<string>() != scenario)
                     throw new IOException("Run does not match this scenario revision.");
                 return data;
             }
-            if (debug != null && !server.Tools.Any(t => t.Name == "tb_debug_control"))
+            if (debug != null && !server.Tools.Any(t => t.Name == "tb_debug_control" && t.InputSchema["properties"]?["targetIndex"] != null))
                 throw new InvalidOperationException("Update TestBench to enable step debugging.");
             var args = new JsonObject { ["profile"] = relative, ["profileRevision"] = revision,
                 ["mode"] = mode, ["scenario"] = scenario, ["confirm"] = true };
@@ -99,7 +147,9 @@ namespace NexaCoder.Core.Mcp
                 if (action != null)
                 {
                     request["action"] = action;
-                    if (action != "pause") request["pauseId"] = debug!.PauseId;
+                    if (action == "breakpoints") request["breakpoints"] = debug!.Points();
+                    else if (action != "pause") request["pauseId"] = debug!.PauseId;
+                    if (action == "runTo") request["targetIndex"] = debug!.Target;
                 }
                 var report = await Call(cancel ? "tb_run_cancel" : action != null ? "tb_debug_control" : "tb_run_status",request);
                 if (report["runId"]?.GetValue<string>() != id) throw new IOException("Unexpected run ID.");
@@ -109,6 +159,7 @@ namespace NexaCoder.Core.Mcp
                 if (current < 0 || current >= count || results.Keys.Any(k => k < 0 || k >= count))
                     throw new IOException("Invalid step index.");
                 bool paused = report["paused"]?.GetValue<bool>() == true;
+                if (report["breakpoints"] is JsonArray activePoints) debug?.Reconcile(activePoints);
                 debug?.Update(paused ? report["pauseId"]!.GetValue<int>() : 0);
                 show(new ScenarioProgress(id,paused ? "paused" : state,current,results,report["output"]?.GetValue<string>() ?? ""));
                 if (state != "running" && state != "cancelling") return;

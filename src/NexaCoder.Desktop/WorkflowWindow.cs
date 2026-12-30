@@ -136,16 +136,26 @@ namespace NexaCoder.Desktop
                 var resume = Add(commands,"Continue  F5",() => debugger?.Request("continue"));
                 var step = Add(commands,"Step  F10 / F11",() => debugger?.Request("step"));
                 var pause = Add(commands,"Pause at next step",() => debugger?.Request("pause"));
-                var toggle = Add(bar,"Breakpoint  F9",() =>
+                void ToggleBreakpoint()
                 {
                     if (index < 0 || edge) throw new InvalidOperationException("Select a step first.");
                     if (!breakpoints.Remove(index)) breakpoints.Add(index);
+                    debugger?.ReplaceBreakpoints(breakpoints);
                     vertices[index].Content = Mark(index) + graph.Nodes[index].Id + "\n" + graph.Nodes[index].Caption;
-                });
-                var clear = Add(bar,"Clear breakpoints",() =>
+                }
+                void ClearBreakpoints()
                 {
                     breakpoints.Clear();
+                    debugger?.ReplaceBreakpoints(breakpoints);
                     for (int i = 0; i < vertices.Count; i++) vertices[i].Content = graph.Nodes[i].Id + "\n" + graph.Nodes[i].Caption;
+                }
+                var toggle = Add(bar,"Breakpoint  F9",ToggleBreakpoint);
+                var clear = Add(bar,"Clear breakpoints",ClearBreakpoints);
+                var liveToggle = Add(commands,"Breakpoint  F9",ToggleBreakpoint);
+                var liveClear = Add(commands,"Clear breakpoints",ClearBreakpoints);
+                var runTo = Add(commands,"Run to selection  Ctrl+F10",() =>
+                {
+                    if (debugger?.RunTo(index) != true) throw new InvalidOperationException("Pause and select a later step first.");
                 });
                 var start = Add(bar,"Run locally",() => Launch(false));
                 var debugStart = Add(bar,"Debug  F5",() => Launch(true));
@@ -162,17 +172,24 @@ namespace NexaCoder.Desktop
                         debugger = debug ? new ScenarioDebugger() : null;
                         debugger?.Breakpoints.UnionWith(breakpoints);
                         if (debug) commands.Visibility = Visibility.Visible;
-                        resume.IsEnabled = step.IsEnabled = false;
+                        resume.IsEnabled = runTo.IsEnabled = step.IsEnabled = false;
                         running = true; stopRequested = false;
-                        bar.IsEnabled = right.IsEnabled = canvas.IsHitTestVisible = false;
+                        bar.IsEnabled = right.IsEnabled = false;
+                        canvas.IsHitTestVisible = debug;
                         stop.Visibility = Visibility.Visible; stop.IsEnabled = true;
                         status.Text = "Validating saved profile…";
                         await ScenarioExecution.RunAsync(server,path,tracker.RecordedHash(path)!,mode,graph.ScenarioId,
                             prompt => CurrentServer() == server && MessageBox.Show(this,prompt,"TestBench",MessageBoxButton.YesNo) == MessageBoxResult.Yes,
                             progress =>
                             {
+                                if (debugger != null)
+                                {
+                                    breakpoints.Clear();
+                                    breakpoints.UnionWith(debugger.Breakpoints);
+                                }
                                 ShowProgress(progress);
-                                resume.IsEnabled = step.IsEnabled = progress.State == "paused";
+                                if (debugger?.Problem != null) status.Text = debugger.Problem;
+                                resume.IsEnabled = runTo.IsEnabled = step.IsEnabled = progress.State == "paused";
                                 pause.IsEnabled = progress.State == "running";
                             },() => stopRequested,debugger);
                     }
@@ -196,6 +213,9 @@ namespace NexaCoder.Desktop
                     {
                         (Key.F5,ModifierKeys.None) when !running => debugStart,
                         (Key.F5,ModifierKeys.None) when debugger != null => resume,
+                        (Key.F9,ModifierKeys.None) when debugger != null => liveToggle,
+                        (Key.F9,ModifierKeys.Control | ModifierKeys.Shift) when debugger != null => liveClear,
+                        (Key.F10,ModifierKeys.Control) when debugger != null => runTo,
                         (Key.F9,ModifierKeys.None) when !running => toggle,
                         (Key.F9,ModifierKeys.Control | ModifierKeys.Shift) when !running => clear,
                         (Key.F10 or Key.F11,ModifierKeys.None) when debugger != null => step,
@@ -415,13 +435,13 @@ namespace NexaCoder.Desktop
                 bool active = progress.Current == i;
                 progress.Results.TryGetValue(i,out string? result);
                 button.Content = Mark(i) + graph.Nodes[i].Id + "   " + (active ? progress.State == "paused" ? "Ⅱ Paused" : "▶ Running" : result) + "\n" + graph.Nodes[i].Caption;
-                button.BorderThickness = new Thickness(active ? 4 : 2);
-                button.BorderBrush = active ? Brushes.DodgerBlue : result switch
+                button.BorderThickness = new Thickness(active || i == index ? 4 : 2);
+                button.BorderBrush = active ? Brushes.DodgerBlue : i == index ? Brushes.MediumPurple : result switch
                 {
                     "Pass" => Brushes.SeaGreen, "Fail" or "Stopped" => Brushes.OrangeRed,
                     "Unchecked" => Brushes.DarkOrange, "Done" => Brushes.Teal, _ => Brushes.Gray
                 };
-                if (active) button.BringIntoView();
+                if (active && progress.State != "paused") button.BringIntoView();
             }
         }
 
