@@ -37,6 +37,9 @@ namespace NexaCoder.Core.Agent.Subagents
 
         public WorkPlaces Places { get; }
 
+        /// <summary>The agents that files describe.</summary>
+        public OwnAgents Own { get; set; } = new("");
+
         /// <summary>Runs a request where the user wants it: asks for one that a subagent can do as well, without filling the conversation.</summary>
         public async Task<DelegatedResult> RunAsync(string input, IAgentObserver observer, CancellationToken cancellationToken)
         {
@@ -70,7 +73,8 @@ namespace NexaCoder.Core.Agent.Subagents
         public Task<DelegatedResult> StartAsync(SubagentKind kind, string task, IAgentObserver observer, CancellationToken cancellationToken)
         {
             if (kind.ChangesFiles && _agent.Session.Mode == AgentMode.Plan) throw new InvalidOperationException("Plan mode changes no files: /build first.");
-            if (task.Trim().Length == 0) task = kind == SubagentKind.Review ? ReviewTask : throw new ArgumentException("A subagent needs a task.");
+            if (task.Trim().Length == 0) task = kind.Base == SubagentKind.Review ? ReviewTask : throw new ArgumentException("A subagent needs a task.");
+            _runner.Check(kind);
             var before = Before();
             var run = new SubagentRun(kind, task, byUser: true);
             return DoAsync(run, task, observer, (watched, ct) => _runner.RunForUserAsync(run, before, _agent.Context, watched, ct), cancellationToken);

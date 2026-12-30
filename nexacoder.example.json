@@ -111,7 +111,7 @@
     // read does not fill this conversation. Compare with 'nexacoder eval' before you turn it on.
     "subagent": {
       "enabled": false,
-      "kinds": ["explore", "review"], // explore: search and read; review: also build and test; "edit" (not on by default): also change files. Models of 14B or less only get explore
+      "kinds": ["explore", "review"], // explore: search and read; review: also build and test; "edit" (not on by default): also change files. Models of 14B or less only get explore. Own agents (.agents/agents/<name>.md) are offered when their kind or their name is here
       "maxSteps": { "explore": 15, "review": 20, "edit": 25, "architect": 15 }, // architect: see agent.architect
       "maxPerTurn": 4,              // per request (at most 2 with a small model)
       "maxParallel": 1,             // explore subagents at the same time when one reply asks for several; more for a server that handles requests in parallel (vLLM)

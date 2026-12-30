@@ -1,6 +1,8 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.RegularExpressions;
+using NexaCoder.Core.Agent.Subagents;
 using NexaCoder.Desktop.Controls;
 using NexaCoder.Desktop.Text;
 
@@ -67,7 +69,7 @@ namespace NexaCoder.Desktop.Commands
             new SlashCommand("/mcp", "MCP servers: their state and tools; start, stop or restart one", argument: "[restart <name>]"),
             new SlashCommand("/tools", "Which tools the last request got; all, ask, change, run or research chooses for the next one", argument: "[kind]"),
             new SlashCommand("/goal", "Go on until every check passes; alone: how far it came", argument: "<what> --check <check> | resume | undo | clear"),
-            new SlashCommand("/agent", "Have a subagent look something up or review the changes; only its report comes back. A number shows one", argument: "[review] <task> | <number> [question]"),
+            new SlashCommand("/agent", "Have a subagent look something up or review the changes; only its report comes back. A number shows one", argument: "[review | your own] <task> | <number> [question]"),
             new SlashCommand("/help", "Keys and commands"),
             new SlashCommand("/exit", "Quit (the session stays saved)"),
         };
@@ -88,6 +90,26 @@ namespace NexaCoder.Desktop.Commands
             if (KoreanKeys.HasHangul(input)) input = KoreanKeys.ToLatin(input);
             return All.Where(c => c.Name.StartsWith(input, StringComparison.OrdinalIgnoreCase)).ToList();
         }
+
+        /// <summary>"/agent " and at most a part of one more word: the kind of subagent is being chosen.</summary>
+        public static bool IsForAgent(string input) => AgentWord.IsMatch(input);
+
+        static readonly Regex AgentWord = new(@"\A/agents? (?<word>\S*)\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+        /// <summary>The subagents that can stand after "/agent ": the own ones first, for nothing else shows their names.</summary>
+        public static IReadOnlyList<SlashCommand> SuggestAgents(string input, IReadOnlyList<SubagentKind> own)
+        {
+            var word = AgentWord.Match(input).Groups["word"].Value;
+            return own.Select(a => new SlashCommand("/agent " + a.Name, a.Description.Length > 0 ? a.Description : "Your own agent", argument: "<task>"))
+                .Concat(AgentKinds).Where(c => c.Name.StartsWith("/agent " + word, StringComparison.OrdinalIgnoreCase)).ToList();
+        }
+
+        static readonly SlashCommand[] AgentKinds =
+        {
+            new SlashCommand("/agent review", "Checks the changes made so far, with build and test", argument: "[what]"),
+            new SlashCommand("/agent edit", "Makes one change that is fully described", argument: "<change>"),
+            new SlashCommand("/agent new", "Writes a file for an agent of your own", argument: "<name>"),
+        };
 
         /// <summary>"/diff src/A.cs" → ("/diff", "src/A.cs"); aliases become their command; names are lower case.</summary>
         public static (string Name, string Argument) Split(string input)

@@ -46,6 +46,9 @@ namespace NexaCoder.Core.Agent.Subagents
         public Task<(ToolResult Result, bool Finished)> RunAsync(SubagentKind kind, string task, string? paths, ToolContext context, IAgentObserver observer, CancellationToken cancellationToken) =>
             StartAsync(new SubagentRun(kind, task, byUser: false), kind == SubagentKind.Architect ? task : Request(task, paths), context, observer, cancellationToken);
 
+        /// <summary>Throws <see cref="InvalidOperationException"/> when an own agent would have no tools.</summary>
+        internal void Check(SubagentKind kind) => kind.Tools(_tools);
+
         /// <summary>Starts a subagent for the user.</summary>
         /// <param name="before">What the conversation was about until now, for a task such as "and who calls that?"; or null.</param>
         internal Task<(ToolResult Result, bool Finished)> RunForUserAsync(SubagentRun run, string? before, ToolContext context, IAgentObserver observer, CancellationToken cancellationToken) =>
@@ -71,7 +74,7 @@ namespace NexaCoder.Core.Agent.Subagents
                 Tracker = new FileTracker(),
             };
             var tools = kind.Tools(_tools).Hide(ModelProfile.For(config).WithoutTools);
-            run.Agent = new CodingAgent(_llm, tools, childContext, _prompt.ForSubagent(kind.Rules, config), new AgentSession { Mode = _parent.Mode }, _newLog?.Invoke(),
+            run.Agent = new CodingAgent(_llm, tools, childContext, _prompt.ForSubagent(kind.RulesFor(config, out var cut), config), new AgentSession { Mode = _parent.Mode }, _newLog?.Invoke(),
                 childSteps: kind.MaxSteps(context.Config.Agent.Subagent));
             run.Context = childContext;
             Prepare?.Invoke(run.Agent, childContext, run);
@@ -85,7 +88,8 @@ namespace NexaCoder.Core.Agent.Subagents
                 };
             }
 
-            context.Stats.Count("subagent." + kind.Name);
+            if (cut) observer.OnNotice($"Only the beginning of {kind.Path} fits this model.");
+            context.Stats.Count("subagent." + kind.Base.Name);
             run.Shown = Runs.Add(run);
             return AskAsync(run, run.Task, request, context, observer, cancellationToken);
         }

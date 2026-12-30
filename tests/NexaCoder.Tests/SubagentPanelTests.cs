@@ -467,6 +467,32 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public async Task The_window_offers_and_starts_an_own_agent()
+        {
+            using var repo = new TempRepo();
+            repo.Write("a.txt", "x\n");
+            repo.Write(".agents/agents/map-check.md", "---\ndescription: Compares the map\n---\nSay OK for each row that fits.\n");
+            using var server = new DesktopTests.LocalServer(ToolCall("{\"name\": \"read\", \"arguments\": {\"path\": \"a.txt\"}}"), "OK (a.txt:1).");
+            var model = await OpenAsync(repo, server);
+            model.Prompt = "/agent m";
+            Assert.Equal("/agent map-check <task>", Assert.Single(model.Suggestions).Usage);
+            Assert.True(model.AcceptSuggestion(run: true));
+            Assert.Equal("/agent map-check ", model.Prompt); // the task is still missing
+            Assert.Empty(model.Suggestions);
+
+            await model.ExecuteCommandAsync("/agent map-check Is a.txt right?");
+            var entry = Assert.Single(model.Subagents);
+            Assert.Equal(("map-check 1", "Is a.txt right?"), (entry.Name, entry.Run.Task));
+
+            await model.ExecuteCommandAsync("/agent new review");
+            Assert.Equal("The name \"review\" is taken by NexaCoder itself.", model.Feed.Items.OfType<NoticeItem>().Last().Text);
+            await model.ExecuteCommandAsync("/agent map-check");
+            Assert.Equal("Say what it has to do: /agent map-check <task>\nmap-check: Compares the map", model.Feed.Items.OfType<NoticeItem>().Last().Text);
+            await model.ExecuteCommandAsync("/agent new");
+            Assert.EndsWith("\nYour own agents:\n  map-check: Compares the map (explore, .agents/agents/map-check.md)", model.Feed.Items.OfType<NoticeItem>().Last().Text);
+        }
+
+        [Fact]
         public async Task The_window_lists_a_subagent_shows_its_conversation_and_asks_it_more()
         {
             using var repo = new TempRepo();

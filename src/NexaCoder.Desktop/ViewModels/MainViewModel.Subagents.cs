@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.Linq;
@@ -6,6 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Input;
 using NexaCoder.Core.Agent.Subagents;
+using NexaCoder.Desktop.Text;
 using NexaCoder.Tools.Hosting;
 
 namespace NexaCoder.Desktop.ViewModels
@@ -96,6 +98,23 @@ namespace NexaCoder.Desktop.ViewModels
             };
         }
 
+        // Read again after a while: every key in "/agent plc" asks for them.
+        static readonly TimeSpan AgentsMaxAge = TimeSpan.FromSeconds(3);
+        IReadOnlyList<SubagentKind> _agents = Array.Empty<SubagentKind>();
+        DateTime _agentsRead;
+
+        IReadOnlyList<SubagentKind> OwnAgentsNow()
+        {
+            if (_app is null) return Array.Empty<SubagentKind>();
+            if (DateTime.UtcNow - _agentsRead > AgentsMaxAge)
+            {
+                _agents = _app.Subagents.Own.All;
+                _agentsRead = DateTime.UtcNow;
+            }
+
+            return _agents;
+        }
+
         /// <summary>As many as the session keeps.</summary>
         const int SubagentRunsShown = 30;
 
@@ -141,30 +160,48 @@ namespace NexaCoder.Desktop.ViewModels
                 run.State != SubagentState.Done);
 
         /// <summary>
-        /// "/agent [explore|review|edit] what to do" starts one; "/agent 2" shows the conversation of the second one, and "/agent 2
+        /// "/agent [explore|review|edit|name of an own one] what to do" starts one; "/agent 2" shows the conversation of the second one, and "/agent 2
         /// what else" asks it more. Alone it shows the newest.
         /// </summary>
         async Task RunAgentCommandAsync(string argument)
         {
             if (!Ready()) return;
-            var command = AgentCommand.Read(argument, _app!.Subagents.Runs);
+            var own = _app!.Subagents.Own;
+            var command = AgentCommand.Read(argument, _app.Subagents.Runs, own);
+            if (command.LacksTask)
+            {
+                Feed.AddNotice(command.MissingTask(own), NoticeLevel.Warning);
+                return;
+            }
+
+            if (command.Action == AgentAction.New)
+            {
+                try
+                {
+                    var path = own.Create(command.Text);
+                    _agentsRead = default;
+                    Feed.AddNotice(OwnAgents.Written(command.Text, path));
+                    OpenInEditor(new FileLocation(path));
+                }
+                catch (InvalidOperationException ex)
+                {
+                    Feed.AddNotice(ex.Message, NoticeLevel.Warning);
+                }
+
+                return;
+            }
+
             if (command.Action != AgentAction.Start)
             {
                 var entry = command.Number is { } number ? Subagents.FirstOrDefault(s => s.Run.Number == number) : Subagents.FirstOrDefault();
                 if (entry is null)
                 {
-                    Feed.AddNotice((Subagents.Count == 0 ? "No subagent has worked in this session yet." : $"There is no subagent {command.Number} in this session.") + "\n" + AgentCommand.Usage);
+                    Feed.AddNotice((Subagents.Count == 0 ? "No subagent has worked in this session yet." : $"There is no subagent {command.Number} in this session.") + "\n" + AgentCommand.UsageWith(own));
                     return;
                 }
 
                 OpenSubagent(entry);
                 if (command.Action == AgentAction.AskMore) await AskSubagentAsync(entry, command.Text, fromPrompt: false);
-                return;
-            }
-
-            if (command.LacksTask)
-            {
-                Feed.AddNotice(AgentCommand.Usage, NoticeLevel.Warning);
                 return;
             }
 
