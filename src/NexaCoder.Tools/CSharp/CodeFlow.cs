@@ -111,7 +111,7 @@ namespace NexaCoder.Tools.CSharp
             var notes = await ReadPartsAsync(request, list, parts, notice, cancellationToken).ConfigureAwait(false);
             if (notes.Length > 0) text.Append("\n\nNotes from the code that had no room here, which you read before for this request:\n").Append(notes);
             text.Append("\n\nWhat has no code and no notes here is only named: read it before you say what it does.\n\n").Append(Steps);
-            var whole = work.Overview is null ? null : AboutWhole(work.Facts);
+            var whole = work.Overview is null ? null : AboutWhole(work.Facts, work.Starts.Count > 0);
             if (whole is not null) text.Append("\n\n").Append(whole);
             _context.Stats.Count(AgentStats.RequestFlow);
             return new FollowedCode(text.ToString(), code.Length > 0) { Answer = whole };
@@ -121,13 +121,11 @@ namespace NexaCoder.Tools.CSharp
         /// What an answer about a whole program has in it. A small model else copies the list of projects with their sizes, and leaves out
         /// what holds them together although it stands below.
         /// </summary>
-        static string AboutWhole(IReadOnlyList<ProgramFact> facts)
+        static string AboutWhole(IReadOnlyList<ProgramFact> facts, bool starts)
         {
-            var parts = new List<string>
-            {
-                "where it starts, and what is set up in which order",
-                "what the projects are for: one line for each important one, without its size and its classes",
-            };
+            var parts = new List<string>();
+            if (starts) parts.Add("where it starts, and what is set up in which order");
+            parts.Add("what the projects are for: one line for each important one, without its size and its classes");
             parts.AddRange(facts.Select(f => f.About).OfType<string>().Distinct());
             return "The answer tells, with the names, files and lines from above: " + string.Join("; ", parts.Select((p, i) => $"({i + 1}) {p}")) + ".";
         }

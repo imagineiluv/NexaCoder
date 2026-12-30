@@ -838,6 +838,17 @@ class Panel
             Assert.DoesNotContain("(Not followed", note);
         }
 
+        [Fact]
+        public async Task Libraries_without_a_program_have_an_overview_too()
+        {
+            using var repo = Repo(("Core/Core.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\" />"), ("Core/Oven.cs", "public class Oven\n{\n}\n"));
+            var flow = new CodeFlow(repo.Context(), new SymbolIndex());
+            var note = await flow.FollowAsync("이 저장소의 전체 구조를 설명해 줘", _ => { }, CancellationToken.None);
+            Assert.False(note!.HasCode);
+            Assert.Contains("- Core (Core/Core.csproj): library, 3 lines; largest classes: Oven", note.Note);
+            Assert.Equal("The answer tells, with the names, files and lines from above: (1) what the projects are for: one line for each important one, without its size and its classes.", note.Answer);
+        }
+
         /// <summary>"if (a) list.Add(new A());" three times makes all of them, and chooses none.</summary>
         [Theory]
         [InlineData("if (kind == \"A\") return new Press(); if (kind == \"B\") return new Oven(); return new Belt();", true)]

@@ -136,7 +136,7 @@ namespace NexaCoder.Cli
             {
                 var flow = new CodeFlow(ContextFor(root, config, ui), new SymbolIndex()) { TimeLimit = TimeSpan.FromMinutes(5) };
                 var found = await flow.FollowAsync("explain " + request, text => ui.WriteLine(text, ConsoleColor.DarkGray), cts.Token);
-                bool any = found is { HasCode: true };
+                bool any = found is { HasCode: true } or { Answer: not null }; // of a repository of libraries there is an overview without code
                 ui.WriteLine(any ? found!.Note : "No code of this repository is named in it.", any ? null : ConsoleColor.Yellow);
                 ui.WriteLine($"({watch.Elapsed.TotalSeconds:0.0} s{(any ? $", about {NexaCoder.Core.Agent.TokenEstimator.Estimate(found!.Note):N0} tokens" : "")})", ConsoleColor.DarkGray);
                 return any ? 0 : 1;
