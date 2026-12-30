@@ -265,6 +265,7 @@ namespace NexaCoder.Core.Mcp
             var description = info.Description.Trim().Length > 0 ? info.Description.Trim() : info.Title ?? info.Name;
             if (description.Length > MaxDescription) description = description.Substring(0, MaxDescription) + "...";
             Description = $"[MCP server {server.Name}] {description}";
+            if (IsTestBenchRetest) Description += " Separate operator confirmation and reset acknowledgement are required. Never resend on unknown state.";
             Parameters = CleanSchema(info.InputSchema);
         }
 
@@ -275,9 +276,16 @@ namespace NexaCoder.Core.Mcp
         public JsonObject Parameters { get; }
 
         /// <summary>The server's readOnlyHint: such tools are offered in plan mode too (and still ask before running).</summary>
-        public bool IsReadOnly => _info.ReadOnlyHint && !(_server.Options.BuiltIn is not null &&
-            _server.Name.Equals(BuiltInMcpRegistry.TestBench, StringComparison.OrdinalIgnoreCase) &&
-            _info.Name is "tb_create_draft" or "tb_run_start" or "tb_run_cancel");
+        public bool IsReadOnly => _info.ReadOnlyHint && !(IsBuiltInTestBench &&
+            (_info.Name is "tb_create_draft" or "tb_run_start" or "tb_run_cancel" || IsTestBenchRetest));
+
+        bool IsBuiltInTestBench => _server.Options.BuiltIn is not null &&
+            _server.Name.Equals(BuiltInMcpRegistry.TestBench, StringComparison.OrdinalIgnoreCase);
+
+        bool IsTestBenchRetest => IsBuiltInTestBench && _info.Name.Equals("tb_run_retest", StringComparison.OrdinalIgnoreCase);
+
+        static bool TrueFlag(JsonObject arguments, string name) =>
+            arguments[name] is JsonValue value && value.TryGetValue<bool>(out var flag) && flag;
 
         public string ServerName => _server.Name;
 
@@ -312,10 +320,23 @@ namespace NexaCoder.Core.Mcp
 
         public async Task<ToolResult> ExecuteAsync(ToolArgs args, ToolContext context, CancellationToken cancellationToken)
         {
+            // The local-run opt-in is separate from approval of this particular new run.
+            // Do not trust a server's readOnlyHint, an old tool instance or model-generated flags as human consent.
+            var retest = IsTestBenchRetest;
+            if (retest && (!_server.Options.Args.Contains("--allow-local-run", StringComparer.Ordinal) ||
+                           !_server.Options.Tools.Contains(_info.Name, StringComparer.OrdinalIgnoreCase)))
+                return ToolResult.Error("Local TestBench runs are not enabled in the owner's settings.");
+            if (retest && (!TrueFlag(args.Raw, "confirm") || !TrueFlag(args.Raw, "resetConfirmed")))
+                return ToolResult.Error("Retest requires confirm=true and resetConfirmed=true after the operator confirms the local test state was reset.");
+
             var preview = args.Raw.ToJsonString(new JsonSerializerOptions { WriteIndented = true }).Replace("\r\n", "\n");
+            if (retest && preview.Length > 2000)
+                return ToolResult.Error("Retest arguments are too long for complete approval. Shorten the arguments.");
             if (preview.Length > 2000) preview = preview.Substring(0, 2000) + "\n...";
+            var title = retest ? "Start a new local TestBench retest after confirming the test state was reset"
+                : $"Call {_info.Name} of MCP server {_server.Name}";
             var permission = await context.Permissions.RequestAsync(
-                new PermissionRequest(PermissionEngine.McpAction, $"{_server.Name}/{_info.Name}", $"Call {_info.Name} of MCP server {_server.Name}", preview),
+                new PermissionRequest(PermissionEngine.McpAction, $"{_server.Name}/{_info.Name}", title, preview) { EveryTime = retest },
                 cancellationToken).ConfigureAwait(false);
             if (!permission.Allowed) return ToolResult.Error(permission.Reason ?? "Not allowed.");
 
