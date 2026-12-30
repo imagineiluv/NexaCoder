@@ -29,9 +29,15 @@ namespace NexaCoder.Tests
             using var server = new LocalServer("Done.");
             repo.Write("nexacoder.json", "{ \"llm\": { \"baseUrl\": \"" + server.Url + "\", \"model\": \"m\" }, \"agent\": { \"typeMapChars\": 0 } }");
             foreach (var name in new[] { "Order", "OrderLine", "Origin", "Main" }) repo.Write("src/" + name + ".cs", "class A { }\n");
-            var model = new MainViewModel(a => a(), new DesktopSettings(), repo.Path_("desktop.json")) { SearchedAtOnce = -1 };
+            // The app does this on its window's thread. Here the search changes the list from its own, also while the test reads it.
+            var oneAtATime = new object();
+            var model = new MainViewModel(a => { lock (oneAtATime) a(); }, new DesktopSettings(), repo.Path_("desktop.json")) { SearchedAtOnce = -1 };
             await model.OpenFolderAsync(repo.Root);
-            string Shown() => string.Join(" ", model.Suggestions.Select(s => s.Usage));
+            string Shown()
+            {
+                lock (oneAtATime) return string.Join(" ", model.Suggestions.Select(s => s.Usage));
+            }
+
             async Task Wait(Func<bool> until)
             {
                 for (int i = 0; i < 200 && !until(); i++) await Task.Delay(25);
@@ -40,8 +46,11 @@ namespace NexaCoder.Tests
 
             void Type(string text)
             {
-                model.Prompt = text;
-                model.PromptCaret = text.Length;
+                lock (oneAtATime)
+                {
+                    model.Prompt = text;
+                    model.PromptCaret = text.Length;
+                }
             }
 
             Type("see @");
