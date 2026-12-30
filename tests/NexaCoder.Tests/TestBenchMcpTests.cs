@@ -30,6 +30,7 @@ namespace NexaCoder.Tests
             Assert.Equal(new[] { "mcp", "--root", repo.Root }, server.Args);
             Assert.Equal("onRequest", server.Offer);
             Assert.Contains("tb_plan", server.Tools);
+            Assert.Contains("tb_workflow_export", server.Tools);
             Assert.DoesNotContain("tb_run_start", server.Tools);
             Assert.DoesNotContain("tb_create_draft", server.Tools);
             Assert.True(server.BuiltIn!.IsWantedFor("NexaOps.Work scenario", false));
