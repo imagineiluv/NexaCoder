@@ -40,7 +40,8 @@ namespace NexaCoder.Core.Agent
         /// <summary>
         /// Up to about this many tokens a small model follows a conversation as well as a larger one does. The lower threshold of
         /// its profile is for more than that: with a budget of 4,000 tokens, half of it is one file and what goes with it, and a
-        /// model that has to see two files at once reads them in turn until its steps are used up.
+        /// model that has to see two files at once reads them in turn until its steps are used up. So does a larger model when
+        /// half of so little is taken away at once: a 30B lost the method it was about to change and made up what it says.
         /// </summary>
         const int FollowedTokens = 8000;
 
@@ -249,9 +250,8 @@ namespace NexaCoder.Core.Agent
         /// <summary>The share of the budget from which on old tool output goes, and the share that may stay then.</summary>
         internal static (double Threshold, double Keep) Shares(NexaConfig config, int budget)
         {
-            var profile = ModelProfile.For(config);
-            if (config.Agent.PruneThreshold is null && profile == ModelProfile.Small && budget < FollowedTokens) return (0.85, 0.75);
-            return (config.Agent.PruneThreshold ?? profile.PruneThreshold, 0.5);
+            if (config.Agent.PruneThreshold is null && IsTight(budget)) return (0.85, 0.75);
+            return (config.Agent.PruneThreshold ?? ModelProfile.For(config).PruneThreshold, 0.5);
         }
 
         public static string OutdatedMarker(string path) => $"[outdated: {path} was edited after this read; read it again if you need it]";

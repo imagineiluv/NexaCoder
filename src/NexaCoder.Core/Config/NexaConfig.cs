@@ -622,7 +622,8 @@ namespace NexaCoder.Core.Config
 
         /// <summary>
         /// When the text of a file that was read has to leave the conversation, say in its place what the file has: its members with their lines, what they set and
-        /// call. And take all earlier reads out before a summary is written. "auto": with a small model. "on", "off".
+        /// call. And take all earlier reads out before a summary is written. "auto": with a small model, or when less than 8,000 tokens
+        /// are left for the conversation. "on", "off".
         /// </summary>
         public string ReadDigest { get; set; } = "auto";
 

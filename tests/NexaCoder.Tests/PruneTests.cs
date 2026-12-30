@@ -35,11 +35,14 @@ namespace NexaCoder.Tests
 
         static int Tokens(AgentSession session) => TokenEstimator.Estimate(session.History);
 
-        [Fact]
-        public void In_a_small_window_two_files_stay_together()
+        /// <summary>The window decides, not the size of the model.</summary>
+        [Theory]
+        [InlineData("qwen3-8b", 0.5)]
+        [InlineData("some-model-30b", 0.8)]
+        public void In_a_small_window_two_files_stay_together(string model, double withRoom)
         {
             var config = new NexaConfig();
-            config.Llm.Model = "qwen3-8b";
+            config.Llm.Model = model;
             config.Llm.ContextWindow = 5_500;
             config.Llm.MaxOutputTokens = 1_500; // 4,000 tokens for the conversation
             var session = new AgentSession();
@@ -59,7 +62,8 @@ namespace NexaCoder.Tests
             Assert.True(ContextPruner.Prune(session, config, 0, NullAgentObserver.Instance).Freed > 0);
             Assert.Equal(new[] { true, false, false }, session.History.Where(m => m.Role == Roles.Tool).Select(m => m.Pruned));
 
-            Assert.Equal((0.5, 0.5), ContextPruner.Shares(config, 20_000));
+            Assert.Equal((0.85, 0.75), ContextPruner.Shares(config, 4_000));
+            Assert.Equal((withRoom, 0.5), ContextPruner.Shares(config, 20_000));
             config.Agent.PruneThreshold = 0.6;
             Assert.Equal((0.6, 0.5), ContextPruner.Shares(config, 4_000));
         }
