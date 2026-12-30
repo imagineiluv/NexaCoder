@@ -48,6 +48,25 @@ namespace NexaCoder.Tests
         public async Task What_is_there_or_was_there_is_not_named(string request, string content, string before) => Assert.Equal(0, (await Run(request, content, before)).Count);
 
         [Theory]
+        [InlineData("칸마다 이름표(Label)를 둡니다. 수량은 NumericUpDown, 확인은 Button입니다.", "The request asks for Label, NumericUpDown, and the new window has none (src/OrderForm.cs): \"칸마다 이름표(Label)를 둡니다. 수량은 NumericUpDown, 확인은 Button입니다.\". Add what is missing, and make room for it.")]
+        [InlineData("Button 하나만 둡니다. Label은 두지 말고 TextBox 없이 만들어 주세요.", null)]
+        [InlineData("src/MainForm.cs(3,4): error CS0103: Label\nerror CS0246: Slider", null)]
+        [InlineData("Add a button and a label.", null)]
+        public void The_controls_of_a_new_window_are_looked_for_in_it(string request, string? expected)
+        {
+            using var repo = new TempRepo();
+            repo.Write("src/MainForm.cs", "class MainForm : Form { Label total = new Label(); }\n");
+            repo.Write("src/OrderForm.cs", "class OrderForm : Form { System.Windows.Forms.Button ok = new System.Windows.Forms.Button(); }\n");
+            var context = repo.Context();
+            string? Missing(string? original, string file = "src/OrderForm.cs") => AskedNames.MissingControls(request, new[] { new ChangedFile(repo.Path_(file), original, new[] { 1 }) }, context);
+
+            Assert.Equal(expected, Missing(null));
+            Assert.Null(Missing(repo.Path_("src/MainForm.cs"))); // a window that was there before
+            repo.Write("src/Order.cs", "class Order { }\n");
+            Assert.Null(Missing(null, "src/Order.cs")); // no window
+        }
+
+        [Theory]
         [InlineData("`OrderCsv` 클래스에 `string Write(IEnumerable<OrderLine> lines)`", "OrderCsv,OrderLine")]
         [InlineData("Inventory.TryRemove로 바꿔 주세요", "TryRemove")]
         [InlineData("배경을 LightYellow로, 글씨는 DarkRed로", "LightYellow,DarkRed")]

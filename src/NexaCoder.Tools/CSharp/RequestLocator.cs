@@ -56,7 +56,7 @@ namespace NexaCoder.Tools.CSharp
         }
 
         /// <summary>Longer than this and the request goes without the note (the index is then partly filled for the next one).</summary>
-        public TimeSpan TimeLimit { get; set; } = TimeSpan.FromSeconds(10);
+        public TimeSpan TimeLimit { get; set; } = HintTime.Seconds(10);
 
         /// <summary>The calls come from the compiler, whose first use takes a few seconds; the note goes without them after this.</summary>
         public TimeSpan CallsTimeLimit { get; set; } = TimeSpan.FromSeconds(5);

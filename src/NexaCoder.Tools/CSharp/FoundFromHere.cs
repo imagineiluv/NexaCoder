@@ -4,6 +4,7 @@ using System.Linq;
 using System.Threading;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace NexaCoder.Tools.CSharp
 {
@@ -45,8 +46,35 @@ namespace NexaCoder.Tools.CSharp
                 .Where(t => !holders.Contains(t) && !SymbolEqualityComparer.Default.Equals(t, owner) && !SymbolEqualityComparer.Default.Equals(t, model.GetEnclosingSymbol(position, token)?.ContainingType))
                 .SelectMany(t => Takers(t, owner, model, position).Where(m => IsNamed(Element(m.ReturnType), name)).Select(m => Text(t.Name, m))).ToList();
             if (elsewhere.Count > 0) text = (text is null ? "" : text + " ") + $"{name} of a {owner.Name} come from {Join(elsewhere)}, which this code does not have yet.";
+            if (HaveIt(model, position, owner, name, token) is { } have) text = (text is null ? "" : text + " ") + have;
             return text;
         }
+
+        /// <summary>
+        /// The types that do have the property, and how to get from one to the other: "DueDate is a property of Invoice. An Order has InvoiceId." An 8B model wrote order.DueDate, was
+        /// told what an Order has, and set out to add a DueDate to it, which nothing would ever have set.
+        /// </summary>
+        static string? HaveIt(SemanticModel model, int position, INamedTypeSymbol owner, string name, CancellationToken token)
+        {
+            var types = Types(model.Compilation, token).Take(MaxTypes).Where(t => t.TypeKind is TypeKind.Class or TypeKind.Struct or TypeKind.Interface && !t.IsStatic && !SymbolEqualityComparer.Default.Equals(t, owner))
+                .Where(t => t.GetMembers(name).Any(m => !m.IsStatic && m is IPropertySymbol or IFieldSymbol && model.IsAccessible(position, m))).Take(MaxTypes).ToList();
+            // A name that many have, such as Name, says nothing.
+            if (types.Count is 0 or > 3) return null;
+            var text = $"{name} is a property of {string.Join(", ", types.Select(t => $"{t.Name} ({System.IO.Path.GetFileName(t.DeclaringSyntaxReferences[0].SyntaxTree.FilePath)})"))}, not of {owner.Name}.";
+            foreach (var type in types)
+            {
+                if (Link(owner, type) is { } there) return $"{text} {A(owner)} has {there}: get the {type.Name} with it.";
+                if (Link(type, owner) is { } back) return $"{text} {A(type)} has {back}: look for the {type.Name} of the {owner.Name} with it.";
+            }
+
+            return text;
+        }
+
+        /// <summary>The property of one type that leads to another: order.Invoice or order.InvoiceId.</summary>
+        static string? Link(INamedTypeSymbol from, INamedTypeSymbol to) => from.GetMembers().OfType<IPropertySymbol>()
+            .FirstOrDefault(p => !p.IsStatic && p.DeclaredAccessibility == Accessibility.Public && (SymbolEqualityComparer.Default.Equals(p.Type, to) || p.Name.Equals(to.Name + "Id", StringComparison.OrdinalIgnoreCase)))?.Name;
+
+        static string A(INamedTypeSymbol type) => (IsVowel(type.Name) ? "An " : "A ") + type.Name;
 
         /// <summary>
         /// Another object in reach that has the member: "line.Customer" in a loop over the lines of an order, where order.Customer is meant. An 8B model was told what a
@@ -77,6 +105,54 @@ namespace NexaCoder.Tools.CSharp
             var found = has.Where(h => h.Rank == best).Select(h => h.Text).ToList();
             return found.Count == 1 ? found[0] : null;
         }
+
+        /// <summary>
+        /// The object that the call itself is given has the member: "service.Total(order)" after Total became a property of Order. An 8B model was told that the service has
+        /// Pay(order), wrote service.Pay(order).Total, then service.Pay(order).Customer.Total, and ended with a test that no longer checked the total.
+        /// </summary>
+        /// <param name="on">The expression that has no such member, as it is written.</param>
+        public static string? Given(SemanticModel model, int position, SyntaxNode on, string name, CancellationToken token)
+        {
+            if (on.Parent is not MemberAccessExpressionSyntax { Parent: InvocationExpressionSyntax { ArgumentList: { Arguments: { Count: 1 } arguments } } call } access || access.Expression != on || call.Expression != access) return null;
+            var argument = arguments[0].Expression;
+            if (argument is not (IdentifierNameSyntax or MemberAccessExpressionSyntax) || model.GetTypeInfo(argument, token).Type is not INamedTypeSymbol { DeclaringSyntaxReferences: { Length: > 0 } } type) return null;
+            return Member(type, name) is { } member && model.IsAccessible(position, member) ? $"{argument} has {member.Name} itself: write {argument}.{member.Name}, not {call}." : null;
+        }
+
+        /// <summary>
+        /// The object keeps what it was given in a private field: "service.Inventory.StockOf(...)" in a test, where OrderService has a private _inventory. An 8B model read the same
+        /// lines again until it gave up, and the tests it wrote never compiled.
+        /// </summary>
+        /// <param name="on">The expression that has no such member, as it is written.</param>
+        public static string? Kept(SemanticModel model, int position, INamedTypeSymbol owner, SyntaxNode on, string name, CancellationToken token)
+        {
+            if (owner.DeclaringSyntaxReferences.Length == 0) return null;
+            var kept = owner.GetMembers().FirstOrDefault(m => !m.IsStatic && !m.IsImplicitlyDeclared && m is IFieldSymbol or IPropertySymbol && !model.IsAccessible(position, m) &&
+                Bare(m.Name).Equals(Bare(name), StringComparison.OrdinalIgnoreCase));
+            var type = kept is IFieldSymbol field ? field.Type : (kept as IPropertySymbol)?.Type;
+            if (type is not INamedTypeSymbol { DeclaringSyntaxReferences: { Length: > 0 } }) return null;
+            if (!owner.InstanceConstructors.Any(c => model.IsAccessible(position, c) && c.Parameters.Any(p => SymbolEqualityComparer.Default.Equals(p.Type, type)))) return null;
+
+            var text = $"{owner.Name} keeps its {type.Name} to itself ({kept!.Name} is private); it is the one that {owner.Name} was given.";
+            var made = model.GetSymbolInfo(on, token).Symbol is ILocalSymbol { DeclaringSyntaxReferences: { Length: 1 } } local ? (local.DeclaringSyntaxReferences[0].GetSyntax(token) as VariableDeclaratorSyntax)?.Initializer?.Value : null;
+            var given = (made switch
+            {
+                InvocationExpressionSyntax call => call.ArgumentList,
+                BaseObjectCreationExpressionSyntax creation => creation.ArgumentList,
+                _ => null,
+            })?.Arguments.Select(a => a.Expression).Where(a => SymbolEqualityComparer.Default.Equals(model.GetTypeInfo(a, token).Type, type)).ToList();
+            if (given is not { Count: 1 } && on is IdentifierNameSyntax && InReach(model, position, owner, on, name, token) is { } near) return near;
+            if (given is not { Count: 1 }) return $"{text} Keep that {type.Name} in a variable before you give it, and use the variable, not {on}.{name}.";
+            if (given[0] is IdentifierNameSyntax) return $"{text} Here that is {given[0]}: write {given[0]}, not {on}.{name}.";
+
+            var variable = char.ToLowerInvariant(type.Name[0]) + type.Name.Substring(1);
+            if (model.LookupSymbols(position, name: variable).Length > 0) variable = "given" + type.Name;
+            int line = given[0].GetLocation().GetLineSpan().StartLinePosition.Line + 1;
+            return $"{text} Before line {line} add: var {variable} = {given[0]}; then in line {line} write {variable} for {given[0]}, and here {variable}, not {on}.{name}.";
+        }
+
+        /// <summary>"inventory" for _inventory, m_inventory and Inventory.</summary>
+        static string Bare(string name) => (name.StartsWith("m_", StringComparison.Ordinal) ? name.Substring(2) : name).TrimStart('_');
 
         static ISymbol? Member(INamedTypeSymbol type, string name)
         {

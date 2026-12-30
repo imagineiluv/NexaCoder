@@ -66,6 +66,7 @@ namespace NexaCoder.Tools
                 hints = "\nWARNING: " + gaps;
             }
 
+            if (test && job.Problem is null) hints += Editing.TookOut.Describe(context, report);
             return new ToolResult(report.Text + (job.Problem is null ? note : "") + hints, report.Outcome != CheckOutcome.Passed);
         }
 
@@ -91,10 +92,12 @@ namespace NexaCoder.Tools
             return sb.Length == 0 ? null : sb.ToString();
         }
 
-        static async Task<IReadOnlyList<string>> RelatedAsync(SemanticWorkspace workspace, ToolContext context, CancellationToken cancellationToken)
+        /// <summary>The test classes that use the code the session changed; empty when there are none, too many, or it cannot tell.</summary>
+        internal static async Task<IReadOnlyList<string>> RelatedAsync(SemanticWorkspace workspace, ToolContext context, CancellationToken cancellationToken)
         {
-            // Of the whole session, not of this request alone: a goal changes files over several requests.
-            var sources = context.Backups.ChangedSince(0).Where(f => f.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)).ToList();
+            // Of the whole session, not of this request alone: a goal changes files over several requests. A window's XAML counts as the class behind it.
+            var sources = context.Backups.ChangedSince(0).Select(f => f.EndsWith(".xaml", StringComparison.OrdinalIgnoreCase) && File.Exists(f + ".cs") ? f + ".cs" : f)
+                .Where(f => f.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)).Distinct(PathUtil.Comparer).ToList();
             if (sources.Count == 0) return Array.Empty<string>();
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             limit.CancelAfter(RelatedLimit);

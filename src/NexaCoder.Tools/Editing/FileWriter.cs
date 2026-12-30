@@ -138,6 +138,17 @@ namespace NexaCoder.Tools.Editing
             given ??= Array.Empty<string>();
             var quotes = await QuotesAsync(context, fullPath, updated, original.Text, semantic, cancellationToken);
             if (quotes is { } written) updated = written.Text;
+            var missing = (IReadOnlyList<string>)Array.Empty<string>();
+            if (context.Config.Agent.AutoAddToProject && fullPath.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase))
+            {
+                (updated, missing) = ProjectItems.WithoutMissing(original.Text, updated, fullPath);
+                if (missing.Count > 0) context.Stats.Count(AgentStats.EditNoSuchFile);
+                if (missing.Count > 0 && SameLines(original.Text, updated)) return ToolResult.Error($"{display} was not changed: {NotThere(missing)} The rest is in it already.");
+            }
+
+            var asSent = updated;
+            var spaces = await SpacesAsync(context, fullPath, updated, original.Text, semantic, cancellationToken);
+            if (spaces is { } declared) updated = declared.Text;
             var twice = SyntaxChecker.IsCSharp(fullPath) ? DesignerGaps.Once(original.Text, updated) : null;
             if (twice is { } once) updated = once.Text;
             if (updated == original.Text && given.Count > 0)
@@ -194,13 +205,14 @@ namespace NexaCoder.Tools.Editing
             }
 
             // Where the model's own change is, for the snippet; directives added above it only move it down.
-            var own = LineDiff.Unified(original.Text, updated, display);
-            int ownLines = TextFile.SplitLines(updated).Count;
+            var sent = spaces is null ? updated : asSent;
+            var own = LineDiff.Unified(original.Text, sent, display);
+            int ownLines = TextFile.SplitLines(sent).Count;
             var usings = (IReadOnlyList<string>)Array.Empty<string>();
             updated = MissingUsings.InsertAll(updated, given);
             if (newErrors.Count == 0 && AddsUsings(context, fullPath, semantic)) (updated, usings) = await semantic!.AddUsingsAsync(context.Root, context.Walker, fullPath, original.Text, updated, cancellationToken);
             if (given.Count > 0) usings = given.Concat(usings).ToList();
-            int above = usings.Count == 0 ? 0 : TextFile.SplitLines(updated).Count - ownLines;
+            int above = usings.Count == 0 && spaces is null ? 0 : TextFile.SplitLines(updated).Count - ownLines;
             var kept = (IReadOnlyList<(int Line, string Name, string Code)>)Array.Empty<(int, string, string)>();
             if (newErrors.Count == 0) (updated, kept) = await WithParametersAsync(context, fullPath, updated, semantic, cancellationToken);
             var controls = (IReadOnlyList<(int Line, string Name, string Code)>)Array.Empty<(int, string, string)>();
@@ -222,7 +234,7 @@ namespace NexaCoder.Tools.Editing
                         EvidenceNotes(evidence));
                 }
             }
-            var diff = usings.Count + kept.Count + controls.Count == 0 ? own : LineDiff.Unified(original.Text, updated, display);
+            var diff = usings.Count + kept.Count + controls.Count == 0 && spaces is null ? own : LineDiff.Unified(original.Text, updated, display);
             var denied = await context.AuthorizeAsync("edit", fullPath, $"Edit {display}", diff.Text, cancellationToken);
             if (denied is not null) return ToolResult.Error(denied);
             if (context.Tracker.CheckBeforeWrite(fullPath, display) is { } stale) return ToolResult.Error(stale);
@@ -235,9 +247,11 @@ namespace NexaCoder.Tools.Editing
             var sb = new StringBuilder($"Edited {display} (+{diff.Added} -{diff.Removed} lines");
             if (detail is not null) sb.Append("; ").Append(detail);
             sb.Append(").");
+            if (missing.Count > 0) sb.Append("\nNexaCoder left out the items of files that do not exist: ").Append(NotThere(missing));
             AppendUsings(sb, context, usings);
             AppendBraces(sb, context, braces);
             AppendQuotes(sb, context, quotes?.What);
+            AppendSpaces(sb, context, spaces?.What);
             if (twice is { } again)
             {
                 context.Stats.Count(AgentStats.EditControlsTwice);
@@ -273,6 +287,8 @@ namespace NexaCoder.Tools.Editing
             string? braces = null;
             var quotes = await QuotesAsync(context, fullPath, content, null, semantic, cancellationToken);
             if (quotes is { } written) content = written.Text;
+            var spaces = await SpacesAsync(context, fullPath, content, null, semantic, cancellationToken);
+            if (spaces is { } declared) content = declared.Text;
             IReadOnlyList<SyntaxProblem> errors = Array.Empty<SyntaxProblem>();
             if (syntaxMode != "off" && SyntaxChecker.Checks(fullPath, null))
             {
@@ -334,6 +350,7 @@ namespace NexaCoder.Tools.Editing
             AppendParameters(sb, context, kept);
             AppendBraces(sb, context, braces);
             AppendQuotes(sb, context, quotes?.What);
+            AppendSpaces(sb, context, spaces?.What);
             AppendSyntaxWarning(sb, errors, SyntaxChecker.Language(fullPath));
             if (errors.Count == 0) await AppendCompileErrorsAsync(sb, context, fullPath, null, semantic, cancellationToken);
             await AppendSolvedAsync(sb, context, fullPath, semantic, cancellationToken);
@@ -510,15 +527,37 @@ namespace NexaCoder.Tools.Editing
         internal static async Task<string?> ErrorsNowAsync(ToolContext context, string fullPath, SemanticEditCheck? semantic, CancellationToken cancellationToken) =>
             ChecksCompile(context, fullPath, semantic) ? await semantic!.RunAsync(context.Root, context.Walker, fullPath, before: null, cancellationToken) : null;
 
+        /// <summary>New text of a XAML file with its xmlns declarations put right (see XamlSpaces); null when there is nothing to do.</summary>
+        static async Task<(string Text, string What)?> SpacesAsync(ToolContext context, string fullPath, string text, string? before, SemanticEditCheck? semantic, CancellationToken cancellationToken) =>
+            !context.Config.Agent.AutoUsing || semantic is null || IsOff(context) || !XamlNames.IsXaml(fullPath) || !context.IsInsideRoot(fullPath) || !XamlSpaces.MayNeed(text) ? null
+                : await semantic.XamlSpacesAsync(context.Root, context.Walker, fullPath, before, text, cancellationToken);
+
+        static string NotThere(IReadOnlyList<string> files) =>
+            $"{string.Join(", ", files.Take(6))}{(files.Count > 6 ? ", ..." : "")} {(files.Count == 1 ? "is" : "are")} not in the folder of the project. If you need such a file, create it with write: it is added to the project then.";
+
+        /// <summary>Whether two texts differ at most in the space around their lines.</summary>
+        static bool SameLines(string a, string b) => TextFile.SplitLines(a).Select(l => l.Trim()).Where(l => l.Length > 0).SequenceEqual(TextFile.SplitLines(b).Select(l => l.Trim()).Where(l => l.Length > 0));
+
+        static void AppendSpaces(StringBuilder sb, ToolContext context, string? spaces)
+        {
+            if (spaces is null) return;
+            context.Stats.Count(AgentStats.EditXamlSpaces);
+            sb.Append("\nNexaCoder also put the namespaces of the XAML right: ").Append(spaces).Append('.');
+        }
+
         /// <summary>Compiles the project in memory and adds the errors this change brought into the file.</summary>
         static async Task AppendCompileErrorsAsync(StringBuilder sb, ToolContext context, string fullPath, string? before, SemanticEditCheck? semantic, CancellationToken cancellationToken)
         {
             if (XamlNames.IsXaml(fullPath) && semantic is not null && context.IsInsideRoot(fullPath) && !IsOff(context))
             {
-                if (XamlEmpty.Find(TextFile.Read(fullPath).Text, before) is { } empty)
+                var now = TextFile.Read(fullPath).Text;
+                var empty = XamlEmpty.Find(now, before);
+                var tooMany = XamlChildren.Find(now, before);
+                if (empty is not null) context.Stats.Count(AgentStats.EditXamlEmpty);
+                if (tooMany is not null) context.Stats.Count(AgentStats.EditXamlChildren);
+                if (empty is not null || tooMany is not null)
                 {
-                    context.Stats.Count(AgentStats.EditXamlEmpty);
-                    sb.Append("\nWARNING: the project does not build with this:\n").Append(empty);
+                    sb.Append("\nWARNING: the project does not build with this:\n").Append(string.Join("\n", new[] { empty, tooMany }.Where(t => t is not null)));
                 }
 
                 if (await semantic.XamlNamesAsync(context.Root, context.Walker, fullPath, before, cancellationToken) is not { } names) return;

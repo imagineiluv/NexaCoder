@@ -80,8 +80,12 @@
     <Compile Include="AutoCheckTests.cs" />
     <Compile Include="ProjectItemsTests.cs" />
     <Compile Include="AskedCaseTests.cs" />
+    <Compile Include="AskedLayoutTests.cs" />
     <Compile Include="AskedLookTests.cs" />
     <Compile Include="AskedNamesTests.cs" />
+    <Compile Include="CodeDigestTests.cs" />
+    <Compile Include="NumberRangeTests.cs" />
+    <Compile Include="TimeOfDayTests.cs" />
     <Compile Include="CompileStateTests.cs" />
     <Compile Include="AskedOrderTests.cs" />
     <Compile Include="MoveSymbolTests.cs" />
@@ -105,6 +109,7 @@
     <Compile Include="KeptParametersTests.cs" />
     <Compile Include="KeptTestsTests.cs" />
     <Compile Include="SentTwiceTests.cs" />
+    <Compile Include="TookOutTests.cs" />
     <Compile Include="UnaskedTests.cs" />
     <Compile Include="EveryPathTests.cs" />
     <Compile Include="DeclaredElsewhereTests.cs" />
@@ -120,6 +125,7 @@
     <Compile Include="SkillToolTests.cs" />
     <Compile Include="XamlFilesTests.cs" />
     <Compile Include="XamlNamesTests.cs" />
+    <Compile Include="XamlSpacesTests.cs" />
     <Compile Include="WeakenedChecksTests.cs" />
     <Compile Include="MovedTypesTests.cs" />
     <Compile Include="CodeInReachTests.cs" />
@@ -154,12 +160,17 @@
     <Compile Include="KeyComparerTests.cs" />
     <Compile Include="EmptyBodyTests.cs" />
     <Compile Include="FilterRefreshTests.cs" />
+    <Compile Include="SilentPropertyTests.cs" />
+    <Compile Include="FormattedNumberTests.cs" />
+    <Compile Include="AskedTogetherTests.cs" />
+    <Compile Include="MoreTimeForHints.cs" />
     <Compile Include="InReachTests.cs" />
     <Compile Include="UnaskedDigitsTests.cs" />
     <Compile Include="UnboundRowTests.cs" />
     <Compile Include="NeverCalledTests.cs" />
     <Compile Include="QuoteRunsTests.cs" />
     <Compile Include="RefusedFileTests.cs" />
+    <Compile Include="XamlChildrenTests.cs" />
     <Compile Include="XamlEmptyTests.cs" />
     <Compile Include="RaisedNameTests.cs" />
     <Compile Include="TakenOutTests.cs" />
@@ -167,6 +178,7 @@
     <Compile Include="ControlFieldsTests.cs" />
     <Compile Include="FolderNamespaceTests.cs" />
     <Compile Include="ControlPlacesTests.cs" />
+    <Compile Include="MemberTwiceTests.cs" />
     <Compile Include="MeantCodeTests.cs" />
     <Compile Include="WorkbookDrawingTests.cs" />
     <Compile Include="MentionTests.cs" />

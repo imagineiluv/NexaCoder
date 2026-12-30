@@ -24,6 +24,10 @@ namespace NexaCoder.Tools.CSharp
             @"따옴표[^.\n]{0,20}(?:두\s*번|두\s*개|2\s*번|2\s*개|겹쳐)|\bquot(?:e|es|ation marks?)\b[^.\n]{0,40}\b(?:doubl(?:ed|ing)|twice)\b|\bdoubl(?:e|ing) (?:the |any |every |each )?quot",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
+        // "값에 쉼표나 줄바꿈이 있으면 큰따옴표로 감쌉니다", "values with a comma are quoted"
+        static readonly Regex Quoted = new(@"따옴표[^.\n]{0,20}(?:감싸|감쌉|묶|두르|넣)|\b(?:quoted|(?:in|with) (?:double )?quot(?:es|ation marks))\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        static readonly Regex LineBreak = new(@"줄\s?바꿈|개행|\bline ?breaks?\b|\bnew ?lines?\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
         static readonly Regex Quotes = new(@"Quot|Escap|Csv", RegexOptions.CultureInvariant);
 
         /// <summary>What is wrong with the rows that the changed code writes, with the name each is counted by.</summary>
@@ -41,6 +45,12 @@ namespace NexaCoder.Tools.CSharp
                     {
                         found.Add((AgentStats.ReviewQuotes, $"{display(file.Target)}: the request says that a quote inside a value is written twice, and no code does that: value.Replace(\"\\\"\", \"\\\"\\\"\")."));
                     }
+
+                    if (Quoted.IsMatch(request) && root.ToString() != before.Replace("\r\n", "\n"))
+                    {
+                        if (OneValue(root) is { } one) found.Add((AgentStats.ReviewQuotes, $"{display(file.Target)}: {one}"));
+                        if (LineBreak.IsMatch(request) && PairOnly(root) is { } pair) found.Add((AgentStats.ReviewQuotes, $"{display(file.Target)}: {pair}"));
+                    }
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
@@ -49,6 +59,53 @@ namespace NexaCoder.Tools.CSharp
             }
 
             return found;
+        }
+
+        /// <summary>
+        /// Code that looks for a comma in one value of a row and writes the others as they are: an 8B model did so for the customer, and wrote the product next to it without a look.
+        /// A method with the value as its parameter, or a loop over the values, is for all of them.
+        /// </summary>
+        static string? OneValue(SyntaxNode root)
+        {
+            if (root.DescendantNodes().OfType<ExpressionSyntax>().Select(Read).OfType<Row>().Where(r => r.IsHeader).ToList() is not { Count: 1 } headers) return null;
+            var looks = Looks(root).Where(l => l.For.Any(t => t.Length == 1 && t[0] == headers[0].Separator)).ToList();
+            var places = looks.Select(l => l.Call.FirstAncestorOrSelf<StatementSyntax>()).Distinct().ToList();
+            if (looks.Count == 0 || places.Count != 1 || looks.Select(l => l.On.ToString()).Distinct().Count() != 1) return null;
+            var (call, on, _) = looks[0];
+            var name = on.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>().FirstOrDefault()?.Identifier.ValueText;
+            if (on is IdentifierNameSyntax && call.Ancestors().Any(a => a switch
+            {
+                MethodDeclarationSyntax m => m.ParameterList.Parameters.Any(p => p.Identifier.ValueText == name),
+                LocalFunctionStatementSyntax f => f.ParameterList.Parameters.Any(p => p.Identifier.ValueText == name),
+                SimpleLambdaExpressionSyntax l => l.Parameter.Identifier.ValueText == name,
+                ParenthesizedLambdaExpressionSyntax l => l.ParameterList.Parameters.Any(p => p.Identifier.ValueText == name),
+                ForEachStatementSyntax e => e.Identifier.ValueText == name,
+                ForStatementSyntax => true, // values[i]
+                _ => false,
+            }) || on is ElementAccessExpressionSyntax) return null;
+            return $"line {LineOf(call)} looks for a comma or a quote in {on} only. Any other text of the row can have them too: move this into a method, static string Quote(string value), and call it for every text in the row.";
+        }
+
+        /// <summary>"\r\n" is looked for in a value, and "\n" is not.</summary>
+        static string? PairOnly(SyntaxNode root)
+        {
+            var looks = Looks(root).ToList();
+            if (looks.FirstOrDefault(l => l.For.Contains("\r\n")) is not { Call: { } call } || looks.SelectMany(l => l.For).Any(t => t is "\n" or "\r")) return null;
+            return $"line {LineOf(call)} finds a line break in a value only when it is \\r\\n. It can be \\n alone too: look for '\\n' and '\\r'.";
+        }
+
+        /// <summary>value.Contains(','), value.IndexOfAny(new[] { ',', '"' }): where, in what, and for which texts. A variable or field with a text counts as the text.</summary>
+        static IEnumerable<(InvocationExpressionSyntax Call, ExpressionSyntax On, IReadOnlyList<string> For)> Looks(SyntaxNode root)
+        {
+            var named = root.DescendantNodes().OfType<VariableDeclaratorSyntax>().Where(v => v.Initializer is not null).GroupBy(v => v.Identifier.ValueText, StringComparer.Ordinal)
+                .ToDictionary(g => g.Key, g => g.First().Initializer!.Value, StringComparer.Ordinal);
+            foreach (var call in root.DescendantNodes().OfType<InvocationExpressionSyntax>())
+            {
+                if (call.Expression is not MemberAccessExpressionSyntax { Name: { Identifier: { ValueText: "Contains" or "IndexOf" or "IndexOfAny" } } } member || call.ArgumentList.Arguments.Count == 0) continue;
+                var given = call.ArgumentList.Arguments[0].Expression;
+                if (given is IdentifierNameSyntax { Identifier: { ValueText: var name } } && named.TryGetValue(name, out var value)) given = value;
+                yield return (call, member.Expression, given.DescendantTokens().Where(t => t.IsKind(SyntaxKind.StringLiteralToken) || t.IsKind(SyntaxKind.CharacterLiteralToken)).Select(t => t.ValueText).ToList());
+            }
         }
 
         /// <param name="Text">As it is in the code, for the model.</param>

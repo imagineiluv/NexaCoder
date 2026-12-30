@@ -35,7 +35,7 @@ namespace NexaCoder.Tools.CSharp
         public SemanticEditCheck(SemanticWorkspace workspace) => _workspace = workspace;
 
         /// <summary>A check that takes longer is given up; after two of them the check stays off for the session.</summary>
-        public TimeSpan TimeLimit { get; set; } = TimeSpan.FromSeconds(15);
+        public TimeSpan TimeLimit { get; set; } = HintTime.Seconds(15);
 
         /// <summary>
         /// The new errors of a file just written, as text for the model, or null when there are none or the check could
@@ -154,6 +154,32 @@ namespace NexaCoder.Tools.CSharp
             }
         }
 
+        /// <summary>The text of a XAML file that is about to be written, with its xmlns declarations put right (see XamlSpaces); null when there is nothing to do. Never throws.</summary>
+        internal async Task<(string Text, string What)?> XamlSpacesAsync(string root, FileWalker walker, string file, string? before, string text, CancellationToken cancellationToken)
+        {
+            if (_slowXamlRuns >= MaxSlowRuns) return null;
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            limit.CancelAfter(TimeLimit);
+            try
+            {
+                return await _workspace.UseAsync(root, walker, snapshot =>
+                {
+                    var project = snapshot.Projects.Where(p => PathUtil.IsUnder(p.Directory, file)).OrderByDescending(p => p.Directory.Length).FirstOrDefault();
+                    return XamlSpaces.Repair(text, before, project is not null && XamlNames.IsWpf(project), type => project is null ? null : XamlSpaces.SpaceOf(snapshot, project, type));
+                }, limit.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                _slowXamlRuns++;
+                return null;
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
         /// <summary>The lines of a file just written that still depend on the language of the PC, where the request made the rest independent of it (see CultureLeft). Never throws.</summary>
         /// <param name="original">The file before the request, empty for a new one.</param>
         public Task<string?> CultureLeftAsync(string root, FileWalker walker, string file, string original, CancellationToken cancellationToken) =>
@@ -264,6 +290,50 @@ namespace NexaCoder.Tools.CSharp
         /// <summary>For the review: a filter of a list that is not asked again when what it looks for changes (see FilterRefresh). Never throws.</summary>
         public Task<string?> FilterRefreshAsync(ToolContext context, IReadOnlyList<ChangedFile> files, CancellationToken cancellationToken) =>
             InAsync(context, files, (file, before) => AskAsync(context.Root, context.Walker, file, (model, token) => FilterRefresh.Find(model, before, token), cancellationToken));
+
+        /// <summary>For the review: properties that a window shows now, and that change without telling it (see SilentProperty). Never throws.</summary>
+        public async Task<string?> SilentPropertiesAsync(ToolContext context, IReadOnlyList<ChangedFile> files, CancellationToken cancellationToken)
+        {
+            var names = new HashSet<string>(StringComparer.Ordinal);
+            var asked = new List<string>();
+            try
+            {
+                var now = files.Where(f => f.Exists && context.IsInsideRoot(f.Target) && !CodingAgent.IsTestFile(context.Display(f.Target))).ToList();
+                foreach (var file in now.Where(f => XamlNames.IsXaml(f.Target)))
+                {
+                    var shown = SilentProperty.Bound(TextFile.Read(file.Target).Text);
+                    shown.ExceptWith(SilentProperty.Bound(Before(file)));
+                    names.UnionWith(shown);
+                    if (File.Exists(file.Target + ".cs")) asked.Add(file.Target + ".cs");
+                }
+
+                var computed = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var file in now.Where(f => SyntaxChecker.IsCSharp(f.Target)))
+                {
+                    var added = SilentProperty.Computed(TextFile.Read(file.Target).Text);
+                    added.ExceptWith(SilentProperty.Computed(Before(file)));
+                    computed.UnionWith(added);
+                    asked.Add(file.Target);
+                }
+
+                if (computed.Count > 0) names.UnionWith(context.Walker.EnumerateFiles(context.Root).Where(XamlNames.IsXaml).SelectMany(p => SilentProperty.Bound(TextFile.Read(p).Text)).Where(computed.Contains).ToList());
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return null; // only a hint
+            }
+
+            if (names.Count == 0) return null;
+            var found = new List<string>();
+            foreach (var file in asked.Distinct(PathUtil.Comparer))
+            {
+                if (await AskAsync(context.Root, context.Walker, file, (model, token) => SilentProperty.Find(model, names, context.Display, token), cancellationToken).ConfigureAwait(false) is { } text) found.AddRange(text.Split('\n'));
+            }
+
+            return found.Count == 0 ? null : string.Join("\n", found.Distinct());
+
+            static string Before(ChangedFile file) => file.Original is null || !File.Exists(file.Original) ? "" : TextFile.Read(file.Original).Text;
+        }
 
         /// <summary>For the review: keys that changed code tells apart, and that are one where they are looked up (see KeyComparer). Never throws.</summary>
         public Task<string?> OtherComparerAsync(ToolContext context, IReadOnlyList<ChangedFile> files, CancellationToken cancellationToken) =>
@@ -676,6 +746,7 @@ namespace NexaCoder.Tools.CSharp
 
         static string? HintFor(SemanticWorkspace.Snapshot snapshot, SemanticModel model, Diagnostic d, string root, ISet<string> listed, Func<string, bool>? isNew, CancellationToken token, Func<string, bool>? canReadSource = null) =>
             d.Id == "CS0101" ? DeclaredTwice(model, d, root, token)
+            : MemberTwice.Explains(d) && MemberTwice.Hint(model, d, NodeAt(model, d, token), root, token) is { } twice ? twice
             : InterfaceGaps.Explains(d) ? InterfaceGaps.Hint(model, d, NodeAt(model, d, token), isNew, token)
             : WhoSets.Explains(d) ? string.Join(" ", new[] { WhoSets.Hint(snapshot, model, NodeAt(model, d, token), token), Suggestion(model, d, root, listed, token, canReadSource) }.Where(h => !string.IsNullOrEmpty(h)))
             : Suggestion(model, d, root, listed, token, canReadSource);
@@ -691,12 +762,23 @@ namespace NexaCoder.Tools.CSharp
                 foreach (var d in Errors(model, token))
                 {
                     int line = d.Location.GetLineSpan().StartLinePosition.Line + 1;
-                    if (hints.Count == MaxHints || !errors.Contains((line, d.Id)) || HintFor(snapshot, model, d, root, listed, isNew, token) is not { } hint || !listed.Add(hint)) continue;
+                    if (hints.Count == MaxHints || !errors.Any(e => e.Line == line && IsSameError(e.Code, d.Id)) || HintFor(snapshot, model, d, root, listed, isNew, token) is not { } hint || !listed.Add(hint)) continue;
                     hints.Add($"line {line}: {hint}");
                 }
 
                 return hints.Count == 0 ? null : string.Join("\n", hints);
             }, cancellationToken);
+
+        /// <summary>
+        /// Whether a build and this check mean the same error. A build sees another project as its DLL, without the internal members: a setter that is internal
+        /// is one that is not there (CS0200), and an internal method does not exist (CS1061, CS0117). From the source they are there and out of reach.
+        /// </summary>
+        static bool IsSameError(string ofBuild, string ofCheck) => ofBuild == ofCheck || ofCheck switch
+        {
+            "CS0272" => ofBuild == "CS0200",
+            "CS0122" => ofBuild is "CS1061" or "CS0117",
+            _ => false,
+        };
 
         /// <summary>Whether everything the project needs was found; otherwise every use of a missing package looks like an error.</summary>
         static bool IsComplete(SemanticWorkspace.Snapshot snapshot, ProjectInfo project) => IncompleteReason(snapshot, project) is null;
@@ -883,7 +965,9 @@ namespace NexaCoder.Tools.CSharp
             var close = NameSimilarity.Closest(name!, members);
             var on = node.AncestorsAndSelf().OfType<MemberAccessExpressionSyntax>().FirstOrDefault(m => m.Name.Span.Contains(node.Span))?.Expression;
             if (on is null && node.AncestorsAndSelf().OfType<MemberBindingExpressionSyntax>().FirstOrDefault() is { } binding) on = binding.Ancestors().OfType<ConditionalAccessExpressionSyntax>().FirstOrDefault()?.Expression;
-            var hint = on is IdentifierNameSyntax && FoundFromHere.InReach(model, d.Location.SourceSpan.Start, receiver, on, name!, token) is { } there ? there
+            var hint = on is not null && FoundFromHere.Given(model, d.Location.SourceSpan.Start, on, name!, token) is { } given ? given
+                : on is not null && receiver is INamedTypeSymbol keeper && FoundFromHere.Kept(model, d.Location.SourceSpan.Start, keeper, on, name!, token) is { } kept ? kept
+                : on is IdentifierNameSyntax && FoundFromHere.InReach(model, d.Location.SourceSpan.Start, receiver, on, name!, token) is { } there ? there
                 : close.Count > 0 ? "Did you mean " + string.Join(", ", close) + "?" : null;
             var found = hint is null && receiver is INamedTypeSymbol owner ? FoundFromHere.Hint(model, d.Location.SourceSpan.Start, owner, name!, token) : null;
 

@@ -84,6 +84,18 @@ namespace NexaCoder.Tools.CSharp
                    (count == given && count > 0 ? $"Add one to {type.Name}, in a call of its own: {code}." : $"Add one with {given} parameter{(given == 1 ? "" : "s")} to {type.Name}, or set its properties in braces.");
         }
 
+        /// <summary>For a call of a method that cannot be called there, as a private one in a test: the public ones that call it.</summary>
+        public static string? Reach(SemanticModel model, SyntaxNode node, CancellationToken token)
+        {
+            var info = model.GetSymbolInfo(node, token);
+            if ((info.Symbol ?? info.CandidateSymbols.FirstOrDefault()) is not IMethodSymbol { MethodKind: MethodKind.Ordinary } method ||
+                method.OriginalDefinition.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax(token) is not MethodDeclarationSyntax declaration || IsPublic(declaration)) return null;
+            var ways = Ways(declaration, false, 0).Distinct(StringComparer.Ordinal).Take(MaxShown).ToList();
+            if (ways.Count == 0) return null;
+            var who = method.DeclaredAccessibility == Accessibility.Internal ? $"code of the project {method.ContainingAssembly?.Name}" : method.ContainingType.Name + " itself";
+            return $"Only {who} can call {method.Name}. It is called by: {string.Join("; ", ways)}. Call {(ways.Count == 1 ? "that" : "one of them")} here, and leave {method.Name} as it is.";
+        }
+
         static bool HasConstructor(TypeDeclarationSyntax owner) => owner.Members.OfType<ConstructorDeclarationSyntax>().Any(c => !c.Modifiers.Any(m => m.IsKind(SyntaxKind.StaticKeyword)));
 
         /// <summary>The constructor that sets all read-only properties of a type, and how many they are.</summary>

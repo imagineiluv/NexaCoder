@@ -16,7 +16,7 @@ namespace NexaCoder.Core.Agent
     public static class AskedNames
     {
         const int MaxShown = 5, MaxFiles = 20000, MaxBytes = 1_000_000;
-        static readonly TimeSpan TimeLimit = TimeSpan.FromSeconds(3);
+        static readonly TimeSpan TimeLimit = HintTime.Seconds(3);
 
         // Two words in one: LightYellow, OrderCsv, SearchText. One word alone ("Total") is in every text.
         static readonly Regex Name = new(@"(?<![A-Za-z0-9_])[A-Z][a-z0-9]+(?:[A-Z][a-z0-9]*)+(?![A-Za-z0-9_])", RegexOptions.CultureInvariant);
@@ -76,6 +76,37 @@ namespace NexaCoder.Core.Agent
             var part = request.Split('\n').FirstOrDefault(l => Has(l, left[0]))?.Trim() ?? "";
             return $"The request names {names}, and no file has {(left.Count == 1 ? "it" : "them")}: that part is not in the code, whatever was said about it" +
                    (part.Length is > 0 and <= 200 ? $" (\"{part}\")" : "") + ". Code that stands in an answer is in no file. Make that change with edit or replace_symbol.";
+        }
+
+        // Controls of Windows Forms and WPF, written as in code. "button" and "표" are no names.
+        static readonly Regex Control = new(@"(?<![A-Za-z0-9_.])(?:Label|TextBlock|TextBox|Button|CheckBox|RadioButton|ComboBox|ListBox|ListView|TreeView|DataGridView|DataGrid|NumericUpDown|DateTimePicker|DatePicker|ProgressBar|TrackBar|Slider|TabControl|GroupBox|StatusStrip|ToolStrip|MenuStrip|ToolTip|ErrorProvider)(?![A-Za-z0-9_])", RegexOptions.CultureInvariant);
+
+        static readonly Regex Window = new(@"\bInitializeComponent\b|:\s*(?:System\.Windows\.(?:Forms\.|Controls\.)?)?(?:Form|UserControl|Window|Page)\b", RegexOptions.CultureInvariant);
+
+        /// <summary>
+        /// The kinds of controls that a request for a new window names and that the new window has none of; else null. An 8B model was asked for a window with four controls and a Label
+        /// for each field, and made the controls. Other windows have labels, so <see cref="Missing"/> says nothing.
+        /// </summary>
+        public static string? MissingControls(string request, IReadOnlyList<ChangedFile> files, ToolContext context)
+        {
+            try
+            {
+                var made = files.Where(f => f.Exists && f.Original is null && !CodingAgent.IsTestFile(context.Display(f.Target))).Select(f => (Path: f.Target, Text: TextFile.Read(f.Target).Text))
+                    .Where(f => f.Path.EndsWith(".xaml", StringComparison.OrdinalIgnoreCase) || f.Path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase) && Window.IsMatch(f.Text)).ToList();
+                if (made.Count == 0) return null;
+                var left = request.Split('\n').Where(l => !Report.IsMatch(l)).SelectMany(line => Control.Matches(line).Cast<Match>()
+                    .Where(m => !NotAfter.IsMatch(line.Substring(m.Index + m.Length)) && !NotBefore.IsMatch(line.Substring(0, m.Index)))
+                    .Select(m => (Name: m.Value, Line: line.Trim()))).GroupBy(m => m.Name).Select(g => g.First()).ToList();
+                // In WPF a TextBlock is a label too, and the other way around.
+                left.RemoveAll(c => made.Any(f => Has(f.Text, c.Name) || c.Name is "Label" or "TextBlock" && (Has(f.Text, "Label") || Has(f.Text, "TextBlock"))));
+                if (left.Count == 0) return null;
+                return $"The request asks for {string.Join(", ", left.Take(MaxShown).Select(c => c.Name))}, and the new window has none ({string.Join(", ", made.Take(3).Select(f => context.Display(f.Path)))})" +
+                       (left[0].Line.Length <= 200 ? $": \"{left[0].Line}\"" : "") + ". Add what is missing, and make room for it.";
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return null;
+            }
         }
 
         /// <summary>Takes the names out that the text has; true when none is left.</summary>

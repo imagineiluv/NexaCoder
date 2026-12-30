@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using NexaCoder.Core.Build;
@@ -386,6 +387,28 @@ Actual:   (No exception was thrown)</Message>
             Assert.Contains("at App.Tests.CalcTests.Divide_by_zero_throws() in tests/CalcTests.cs:line 21", report.Text);
             Assert.DoesNotContain("RuntimeMethodHandle", report.Text);
             Assert.False(Directory.Exists(job.ResultsDirectory), "the results folder is removed afterwards");
+        }
+
+        [Theory] // the .NET Framework says it in the language of Windows
+        [InlineData("'Add value to collection of type 'UIElementCollection' threw an exception.' Line number '3' and line position '6'.", " in ", "line")]
+        [InlineData("''UIElementCollection' 형식의 컬렉션에 대한 값 추가에서 예외가 throw되었습니다.' 줄 번호 '3' 및 줄 위치 '6'", " 파일 ", "줄")]
+        public async Task A_window_that_does_not_open_is_told_with_the_line_of_its_XAML_and_once(string problem, string inFile, string line)
+        {
+            using var repo = new TempRepo();
+            repo.Write("App/Main.xaml", "<Window>\n  <StackPanel>\n    <Style TargetType=\"Button\" />\n  </StackPanel>\n</Window>\n");
+            string Result(string name) => $"<UnitTestResult testName=\"{name}\" outcome=\"Failed\"><Output><ErrorInfo><Message>System.Windows.Markup.XamlParseException : {problem}\n---- System.ArgumentException : no control</Message>" +
+                $"<StackTrace>   at System.Windows.Markup.XamlReader.Load()\n   at App.Main.InitializeComponent(){inFile}{repo.Root}\\App\\Main.xaml:{line} 1\n   at App.Main..ctor(){inFile}{repo.Root}\\App\\Main.xaml.cs:{line} 9</StackTrace></ErrorInfo></Output></UnitTestResult>";
+            repo.Write("sample.trx", "<TestRun xmlns=\"http://microsoft.com/schemas/VisualStudio/TeamTest/2010\"><Results>" + Result("T.Shows") + Result("T.Closes") +
+                "</Results><ResultSummary outcome=\"Failed\"><Counters total=\"2\" executed=\"2\" passed=\"0\" failed=\"2\" /></ResultSummary></TestRun>");
+            var options = new BuildOptions { TestCommand = "copy sample.trx \"{results}\\run.trx\" > nul & exit /b 1" };
+            var runner = new BuildRunner(repo.Root, options, new FileWalker(repo.Root));
+
+            var report = await runner.RunAsync(await runner.PlanAsync(true, null, null, CancellationToken.None), Array.Empty<string>(), CancellationToken.None);
+
+            Assert.Contains("\n  The line it means: App/Main.xaml(3): <Style TargetType=\"Button\" />\n", report.Text);
+            Assert.Contains("App/Main.xaml.cs:line 9", report.Text);
+            Assert.Contains("FAILED T.Closes\n  The same message as T.Shows.\n", report.Text);
+            Assert.Single(Regex.Matches(report.Text, "ArgumentException").Cast<Match>());
         }
 
         [Fact]

@@ -123,6 +123,12 @@ namespace NexaCoder.Core.Tools
         /// <summary>A property element of XAML without a value, which the build refuses, was named in the result of the edit.</summary>
         public const string EditXamlEmpty = "edit.xamlEmpty";
 
+        /// <summary>A XAML element that takes one element got a second one, and the result of the edit said what to do.</summary>
+        public const string EditXamlChildren = "edit.xamlChildren";
+
+        /// <summary>A xmlns declaration that was missing or wrong in a XAML file was put right.</summary>
+        public const string EditXamlSpaces = "edit.xamlSpaces";
+
         /// <summary>An edit writes an object as text that has no text of its own: "Shop.Customer".</summary>
         public const string EditObjectAsText = "edit.objectAsText";
 
@@ -185,6 +191,9 @@ namespace NexaCoder.Core.Tools
 
         /// <summary>A new .cs file was added to the classic project file it belongs to.</summary>
         public const string EditAddedToProject = "edit.addedToProject";
+
+        /// <summary>A change of a project file listed files that do not exist: their items were left out (agent.autoAddToProject).</summary>
+        public const string EditNoSuchFile = "edit.noSuchFile";
 
         /// <summary>Refused: the request limits its changes to other files.</summary>
         public const string EditOutsideRequest = "edit.outsideRequest";
@@ -286,6 +295,9 @@ namespace NexaCoder.Core.Tools
         /// <summary>The answer came right after a failed test run, with nothing changed since; the model was told to look at it again.</summary>
         public const string NudgeTestsFail = "nudge.testsFail";
 
+        /// <summary>The model finished, and the files it changed do not build.</summary>
+        public const string NudgeBuildFails = "nudge.buildFails";
+
         /// <summary>A search in the last quarter of the steps, with nothing changed yet (see StepBudget).</summary>
         public const string CallsSearchStopped = "calls.searchStopped";
 
@@ -312,6 +324,15 @@ namespace NexaCoder.Core.Tools
         /// <summary>The answer named something that is nowhere in the code, or a method nothing calls, and the user was told.</summary>
         public const string AnswerNames = "answer.names";
         public const string CheckFixRounds = "check.fixRounds";
+
+        /// <summary>A test the request did not change failed, and the result named the lines the request took out of the code it tests.</summary>
+        public const string TestTookOut = "test.tookOut";
+
+        /// <summary>The automatic check ran the tests that use the changed code (build.relatedTests).</summary>
+        public const string CheckRelated = "check.related";
+
+        /// <summary>They failed, and that went back to the model.</summary>
+        public const string CheckRelatedFailed = "check.relatedFailed";
 
         /// <summary>The request named code that was found and pointed out to the model.</summary>
         public const string RequestLocated = "request.located";
@@ -392,6 +413,24 @@ namespace NexaCoder.Core.Tools
         public const string SubagentReportChars = "subagent.reportChars";
         public const string ReviewAsked = "review.asked";
 
+        /// <summary>After half of the steps, or in a circle, a small model was told what its changes lack so far.</summary>
+        public const string ReviewEarly = "review.early";
+
+        /// <summary>A NumericUpDown, ProgressBar or TrackBar gets a value that is outside of its range: that throws.</summary>
+        public const string ReviewNumberRange = "review.numberRange";
+
+        /// <summary>A window shows a computed property now, and code changes what it reads without telling the window.</summary>
+        public const string ReviewSilentProperty = "review.silentProperty";
+
+        /// <summary>The request names two things on the screen together, and the change is about one of them.</summary>
+        public const string ReviewLeftOut = "review.leftOut";
+
+        /// <summary>A text with commas ("45,000") is read with Convert.ToInt32 or int.Parse, which throws.</summary>
+        public const string ReviewFormattedNumber = "review.formattedNumber";
+
+        /// <summary>The request says that the time of day does not count, and a changed method gives a date back with it.</summary>
+        public const string ReviewTimeOfDay = "review.timeOfDay";
+
         /// <summary>The review pointed at a comparison that puts a number of the request on the wrong side ("5 or more" and "> 5").</summary>
         public const string ReviewBoundary = "review.boundary";
 
@@ -407,8 +446,14 @@ namespace NexaCoder.Core.Tools
         /// <summary>The request says how something has to look in a window, and nothing about the look of anything was changed.</summary>
         public const string ReviewNoLook = "review.noLook";
 
+        /// <summary>The request asks for sizes or gaps in a window, and the change sets a property that does not make them.</summary>
+        public const string ReviewLayout = "review.layout";
+
         /// <summary>The request names something, and no file has it.</summary>
         public const string ReviewNoName = "review.noName";
+
+        /// <summary>The request names a kind of control for a new window, and the window has none.</summary>
+        public const string ReviewNoControl = "review.noControl";
 
         /// <summary>The request asks for an order, and no changed code sorts.</summary>
         public const string ReviewNoOrder = "review.noOrder";
@@ -487,6 +532,12 @@ namespace NexaCoder.Core.Tools
         /// <summary>The model went on working after the review instead of confirming.</summary>
         public const string ReviewContinued = "review.continued";
         public const string ContextPruned = "context.pruned";
+
+        /// <summary>Said what a file has, in short, because its text had to leave the conversation (agent.readDigest).</summary>
+        public const string ContextDigest = "context.digest";
+
+        /// <summary>Taking out all earlier reads made enough room, so no summary had to be written (agent.readDigest).</summary>
+        public const string ContextNoSummary = "context.noSummary";
         public const string ContextSummarized = "context.summarized";
 
         /// <summary>A summary in the middle of a request said what its changes leave open, because the results that said so went away.</summary>

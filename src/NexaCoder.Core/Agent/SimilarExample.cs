@@ -9,6 +9,7 @@ using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using NexaCoder.Core.Files;
 using NexaCoder.Core.Llm;
+using NexaCoder.Core.Tools;
 
 namespace NexaCoder.Core.Agent
 {
@@ -34,7 +35,7 @@ namespace NexaCoder.Core.Agent
         const int MinSteps = 2;
         const double MinScore = 0.12;
 
-        static readonly TimeSpan TimeLimit = TimeSpan.FromSeconds(3);
+        static readonly TimeSpan TimeLimit = HintTime.Seconds(3);
         static readonly Regex Latin = new(@"[A-Z]+(?![a-z])|[A-Z]?[a-z]+", RegexOptions.CultureInvariant);
         static readonly Regex Hangul = new(@"[가-힣]{2,}", RegexOptions.CultureInvariant);
         static readonly string[] MainArguments = { "path", "name", "pattern", "filter", "command", "project", "query" };

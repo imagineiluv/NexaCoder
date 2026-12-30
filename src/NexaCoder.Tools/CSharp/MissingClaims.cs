@@ -86,7 +86,7 @@ namespace NexaCoder.Tools.CSharp
         }
 
         /// <summary>Longer than this and the answer goes out unchecked.</summary>
-        public TimeSpan TimeLimit { get; set; } = TimeSpan.FromSeconds(15);
+        public TimeSpan TimeLimit { get; set; } = HintTime.Seconds(15);
 
         /// <summary>One statement of an answer: a name that is missing in a place (null: anywhere), or that is only there.</summary>
         internal sealed record Claim(string Name, string? Place, bool OnlyThere = false);

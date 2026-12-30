@@ -573,6 +573,12 @@ namespace NexaCoder.Core.Config
         public string SemanticCheck { get; set; } = "warn";
 
         /// <summary>
+        /// When the text of a file that was read has to leave the conversation, say in its place what the file has: its members with their lines, what they set and
+        /// call. And take all earlier reads out before a summary is written. "auto": with a small model. "on", "off".
+        /// </summary>
+        public string ReadDigest { get; set; } = "auto";
+
+        /// <summary>
         /// When C# code the model writes uses a type without its using directive, and only one namespace has a type of that name,
         /// add the directive to the edit. Needs <see cref="SemanticCheck"/>.
         /// </summary>
@@ -834,6 +840,12 @@ namespace NexaCoder.Core.Config
         /// Failures are sent back to the agent to fix, up to MaxFixAttempts times per turn.
         /// </summary>
         public string Verify { get; set; } = "build";
+
+        /// <summary>
+        /// With verify "build": when the build passes, also run the tests that use the changed code, unless the agent ran tests after its last
+        /// change. "auto": with the small profile (see agent.profile). "on", "off". When no test uses the code, nothing runs.
+        /// </summary>
+        public string RelatedTests { get; set; } = "auto";
 
         public int MaxFixAttempts { get; set; } = 3;
 

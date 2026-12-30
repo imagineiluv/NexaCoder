@@ -24,6 +24,9 @@ namespace NexaCoder.Tests
             readonly Queue<(CheckOutcome Outcome, bool Permanent, bool SetupOnly)> _outcomes = new();
 
             public int Runs { get; private set; }
+
+            /// <summary>Say on which files it ran, as the real tool does; the record of a build and a test run fit together only then.</summary>
+            public bool SaysInputs { get; set; }
             public List<bool> AutomaticRuns { get; } = new();
 
             public FakeBuildTool Then(CheckOutcome outcome, bool permanent = false, bool setupOnly = false)
@@ -49,8 +52,8 @@ namespace NexaCoder.Tests
                     CheckOutcome.Failed => "Build FAILED: fake (0.1s). 1 error, 0 warnings.\nsrc/Calc.cs(1,20): error CS0103: The name 'c' does not exist in the current context",
                     _ => "No solution or project file in the repository, so there is nothing to build.",
                 };
-                var job = new CheckJob { IsDefaultTarget = outcome != CheckOutcome.Unavailable || !permanent, Display = "fake" };
-                var report = new CheckReport(outcome, text) { ProblemIsPermanent = permanent, OnlySetupErrors = setupOnly };
+                var job = new CheckJob { IsDefaultTarget = outcome != CheckOutcome.Unavailable || !permanent, Display = "fake", WorkingDirectory = SaysInputs ? context.Root : "" };
+                var report = new CheckReport(outcome, text) { ProblemIsPermanent = permanent, OnlySetupErrors = setupOnly, InputFingerprint = SaysInputs ? VerificationInputs.Capture(context.Root) : null };
                 context.Verification.Record(job, report, context.Backups.Version);
                 return Task.FromResult(new ToolResult(text, outcome != CheckOutcome.Passed));
             }
@@ -98,8 +101,88 @@ namespace NexaCoder.Tests
                     Tests = cases, InputFingerprint = VerificationInputs.Capture(context.Root),
                 };
                 report = context.Verification.Record(job, report, context.Backups.Version);
+                return Task.FromResult(new ToolResult(report.Text + (passed ? "" : "\n[note] What to look at."), report.Outcome != CheckOutcome.Passed));
+            }
+        }
+
+        /// <summary>Stands in for the build tool: gives these errors until the text is in no file any more.</summary>
+        sealed class BrokenBuildTool : ITool
+        {
+            readonly string _file, _wrong;
+            readonly Func<ToolContext, BuildDiagnostic> _error;
+
+            public BrokenBuildTool(string file, string wrong, Func<ToolContext, BuildDiagnostic> error) => (_file, _wrong, _error) = (file, wrong, error);
+
+            public string Name => "build";
+            public string Description => "fake build";
+            public JsonObject Parameters { get; } = Schema.Object();
+            public bool IsReadOnly => true;
+            public string Summarize(ToolArgs args) => "build";
+
+            public Task<ToolResult> ExecuteAsync(ToolArgs args, ToolContext context, CancellationToken cancellationToken)
+            {
+                bool passed = !System.IO.File.ReadAllText(context.ResolvePath(_file)).Contains(_wrong);
+                var job = new CheckJob { IsTest = false, IsDefaultTarget = true, Tool = "dotnet", WorkingDirectory = context.Root, Display = "fake" };
+                var report = new CheckReport(passed ? CheckOutcome.Passed : CheckOutcome.Failed, passed ? "Build passed: fake." : "Build FAILED: fake.")
+                {
+                    Diagnostics = passed ? Array.Empty<BuildDiagnostic>() : new[] { _error(context) }, InputFingerprint = VerificationInputs.Capture(context.Root),
+                };
+                report = context.Verification.Record(job, report, context.Backups.Version);
                 return Task.FromResult(new ToolResult(report.Text, report.Outcome != CheckOutcome.Passed));
             }
+        }
+
+        [Theory]
+        [InlineData("src/Calc.cs", "The error is not from my change. Done.", true)]
+        [InlineData("src/Other.cs", "The error is not from my change. Done.", false)]
+        [InlineData("src/Calc.cs", "It does not build. Shall I go on?", false)]
+        public async Task An_answer_right_after_a_build_that_the_change_broke_is_not_the_end(string errorIn, string answer, bool asked)
+        {
+            using var repo = RepoWithCalc();
+            var config = new NexaConfig();
+            config.Agent.SelfReview = false;
+            config.Build.Verify = "off";
+            var llm = new ScriptedLlm()
+                .ThenCall("read", new { path = "src/Calc.cs" })
+                .ThenCall("edit", new { path = "src/Calc.cs", old_string = "a + b", new_string = "a - c" })
+                .ThenCall("build", new { })
+                .ThenAnswer(answer);
+            if (asked) llm.ThenCall("edit", new { path = "src/Calc.cs", old_string = "a - c", new_string = "a - b" }).ThenCall("build", new { }).ThenAnswer("Fixed.");
+            var context = repo.Context(config: config);
+            var tools = new ToolRegistry().Add(new ReadTool()).Add(new EditTool()).Add(new BrokenBuildTool("src/Calc.cs", "a - c", c => new BuildDiagnostic("error", "CS0103", "The name 'c' does not exist", c.ResolvePath(errorIn), 3, 5, null, null)));
+            var agent = new CodingAgent(llm, tools, context, new SystemPromptBuilder(repo.Root, config, ""));
+
+            var result = await agent.RunAsync("change Add", new Recorder(), CancellationToken.None);
+
+            Assert.Equal(asked ? "Fixed." : answer, result.FinalText);
+            Assert.Equal(asked ? 1 : 0, context.Stats[AgentStats.NudgeBuildFails]);
+            if (asked) Assert.StartsWith("[note] The code does not build, and these errors are in what you changed:\nsrc/Calc.cs(3): CS0103: The name 'c' does not exist\nThey come from the change", llm.Requests[4].Messages.Last().Content);
+        }
+
+        [Fact]
+        public async Task A_file_that_was_added_to_the_project_and_does_not_exist_is_from_the_change_too()
+        {
+            using var repo = RepoWithCalc();
+            repo.Write("src/Calc.xml.csproj", "<Project>\n  <Compile Include=\"Calc.cs\" />\n</Project>\n");
+            var config = new NexaConfig();
+            config.Agent.SelfReview = false;
+            config.Build.Verify = "off";
+            const string line = "<Compile Include=\"Calc.cs\" />", more = line + "\n  <!-- OrderLine.cs -->";
+            var llm = new ScriptedLlm()
+                .ThenCall("read", new { path = "src/Calc.xml.csproj" })
+                .ThenCall("edit", new { path = "src/Calc.xml.csproj", old_string = line, new_string = more })
+                .ThenCall("build", new { })
+                .ThenAnswer("These errors are likely due to a build system issue.")
+                .ThenCall("edit", new { path = "src/Calc.xml.csproj", old_string = more, new_string = line })
+                .ThenCall("build", new { })
+                .ThenAnswer("Fixed.");
+            var context = repo.Context(config: config);
+            var tools = new ToolRegistry().Add(new ReadTool()).Add(new EditTool()).Add(new BrokenBuildTool("src/Calc.xml.csproj", "OrderLine.cs",
+                c => new BuildDiagnostic("error", "CS2001", $"'{c.ResolvePath("src/OrderLine.cs")}' 소스 파일을 찾을 수 없습니다.", null, 0, 0, null, "CSC")));
+            var agent = new CodingAgent(llm, tools, context, new SystemPromptBuilder(repo.Root, config, ""));
+
+            Assert.Equal("Fixed.", (await agent.RunAsync("add a class", new Recorder(), CancellationToken.None)).FinalText);
+            Assert.Contains("src/Calc.xml.csproj: you added OrderLine.cs there, and no such file exists. Take that line out, or write the file.", llm.Requests[4].Messages.Last().Content);
         }
 
         [Theory]
@@ -517,6 +600,67 @@ namespace NexaCoder.Tests
             Assert.Equal(AgentStopReason.Completed, result.Reason);
             Assert.Equal(1, build.Runs);
             Assert.False(build.AutomaticRuns.Single());
+        }
+
+        [Theory]
+        [InlineData("qwen3-8b", "auto", true, 1)] // a window that throws builds: only a test that opens it tells
+        [InlineData("qwen3-235b", "auto", true, 0)]
+        [InlineData("qwen3-235b", "on", true, 1)]
+        [InlineData("qwen3-8b", "off", true, 0)]
+        [InlineData("qwen3-8b", "auto", false, 0)] // no test uses the code
+        public async Task After_a_build_that_passes_the_tests_of_the_changed_code_run(string model, string setting, bool hasTests, int failures)
+        {
+            using var repo = new TempRepo();
+            repo.Write("src/Calc.cs", "class Calc { int Add(int a, int b) => a - b; }\n");
+            var config = new NexaConfig();
+            config.Llm.Model = model;
+            config.Build.RelatedTests = setting;
+            config.Agent.SelfReview = false;
+            var context = repo.Context(config: config);
+            var llm = new ScriptedLlm()
+                .ThenCall("read", new { path = "src/Calc.cs" })
+                .ThenCall("edit", new { path = "src/Calc.cs", old_string = "a - b", new_string = "a * b" })
+                .ThenAnswer("Done.");
+            if (failures > 0) llm.ThenCall("edit", new { path = "src/Calc.cs", old_string = "a * b", new_string = "a + b" }).ThenAnswer("Now it adds.");
+            for (int i = 0; i < 3; i++) llm.ThenAnswer("Done.");
+            var build = new FakeBuildTool { SaysInputs = true };
+            var agent = new CodingAgent(llm, new ToolRegistry().Add(new ReadTool()).Add(new EditTool()).Add(build).Add(new FakeTestTool(failures: 1)), context, new SystemPromptBuilder(repo.Root, config, ""))
+            {
+                RelatedTests = _ => Task.FromResult<IReadOnlyList<string>>(hasTests ? new[] { "CalcTests" } : Array.Empty<string>()),
+            };
+
+            var result = await agent.RunAsync("Make Add add.", NullAgentObserver.Instance, CancellationToken.None);
+
+            Assert.Equal(AgentStopReason.Completed, result.Reason);
+            Assert.Equal(failures, agent.Session.History.Count(m => m.Content?.StartsWith("[automatic check] You changed code, so the tests ran automatically and failed:\nTests FAILED") == true));
+            Assert.Equal(failures, agent.Session.History.Count(m => m.Content?.StartsWith("[automatic check]") == true && m.Content.Contains("\n[note] What to look at.")));
+            Assert.Equal(failures * 2, context.Stats[AgentStats.CheckRelated]); // once more after the correction
+            Assert.Equal(failures, context.Stats[AgentStats.CheckRelatedFailed]);
+            Assert.Equal(1 + failures, build.Runs);
+        }
+
+        [Fact]
+        public async Task Tests_the_model_ran_after_its_change_do_not_run_again()
+        {
+            using var repo = new TempRepo();
+            repo.Write("src/Calc.cs", "class Calc { int Add(int a, int b) => a - b; }\n");
+            var config = new NexaConfig();
+            config.Llm.Model = "qwen3-8b";
+            config.Agent.SelfReview = false;
+            var context = repo.Context(config: config);
+            var llm = new ScriptedLlm()
+                .ThenCall("read", new { path = "src/Calc.cs" })
+                .ThenCall("edit", new { path = "src/Calc.cs", old_string = "a - b", new_string = "a + b" })
+                .ThenCall("test", new { filter = "related" });
+            for (int i = 0; i < 4; i++) llm.ThenAnswer("Done.");
+            var agent = new CodingAgent(llm, new ToolRegistry().Add(new ReadTool()).Add(new EditTool()).Add(new FakeBuildTool()).Add(new FakeTestTool(failures: 0)), context, new SystemPromptBuilder(repo.Root, config, ""))
+            {
+                RelatedTests = _ => Task.FromResult<IReadOnlyList<string>>(new[] { "CalcTests" }),
+            };
+
+            await agent.RunAsync("Make Add add.", NullAgentObserver.Instance, CancellationToken.None);
+
+            Assert.Equal(0, context.Stats[AgentStats.CheckRelated]);
         }
 
         [Fact]

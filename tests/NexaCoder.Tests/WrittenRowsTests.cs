@@ -75,6 +75,36 @@ namespace NexaCoder.Tests
             if (expected) Assert.EndsWith("no code does that: value.Replace(\"\\\"\", \"\\\"\\\"\").", found[0].Text);
         }
 
+        const string Wrap = "값에 쉼표, 큰따옴표, 줄바꿈이 있으면 값을 큰따옴표로 감쌉니다.";
+
+        [Theory]
+        [InlineData("var value = o.Customer; if (value.Contains(',') || value.Contains('\"') || value.Contains('\\n')) value = '\"' + value + '\"'; sb.Append(value).Append(',').Append(o.Product);", "value")]
+        [InlineData("sb.Append(o.Product.IndexOfAny(new[] { ',', '\"', '\\n' }) >= 0 ? '\"' + o.Product + '\"' : o.Product).Append(',').Append(o.Name);", "o.Product")]
+        [InlineData("foreach (var field in fields) { if (field.Contains(\",\") || field.Contains(\"\\n\")) sb.Append('\"'); }", null)]
+        [InlineData("for (int i = 0; i < 3; i++) if (values[i].Contains(\",\")) sb.Append('\"');", null)]
+        [InlineData("string Quote(string value) => value.Contains(\",\") ? '\"' + value + '\"' : value; sb.Append(Quote(o.Customer));", null)]
+        [InlineData("var all = fields.Select(f => f.Contains(\",\") ? '\"' + f + '\"' : f);", null)]
+        [InlineData("if (a.Contains(\",\")) a = '\"' + a + '\"'; if (b.Contains(\",\")) b = '\"' + b + '\"';", null)] // each on its own
+        public void One_value_is_looked_at_and_the_others_are_not(string code, string? on)
+        {
+            var found = In(Wrap, Header + code);
+            if (on is null) Assert.Empty(found);
+            else Assert.Equal($"src/OrderCsv.cs: line 6 looks for a comma or a quote in {on} only. Any other text of the row can have them too: move this into a method, static string Quote(string value), and call it for every text in the row.", Assert.Single(found).Text);
+        }
+
+        [Theory]
+        [InlineData("var end = \"\\r\\n\"; foreach (var f in fields) if (f.Contains(',') || f.Contains(end)) sb.Append('\"');", Wrap, true)]
+        [InlineData("foreach (var f in fields) if (f.Contains(\"\\r\\n\")) sb.Append('\"');", Wrap, true)]
+        [InlineData("foreach (var f in fields) if (f.Contains(\"\\r\\n\") || f.Contains(\"\\n\")) sb.Append('\"');", Wrap, false)]
+        [InlineData("foreach (var f in fields) if (f.IndexOfAny(new[] { '\\r', '\\n' }) >= 0) sb.Append('\"');", Wrap, false)]
+        [InlineData("foreach (var f in fields) if (f.Contains(\"\\r\\n\")) sb.Append('\"');", "Values with a comma are quoted.", false)]
+        public void A_line_break_can_be_one_character(string code, string request, bool told)
+        {
+            var found = In(request, Header + code);
+            if (told) Assert.Equal(@"src/OrderCsv.cs: line 6 finds a line break in a value only when it is \r\n. It can be \n alone too: look for '\n' and '\r'.", Assert.Single(found).Text);
+            else Assert.Empty(found);
+        }
+
         [Fact]
         public async Task The_review_names_it()
         {

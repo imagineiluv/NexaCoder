@@ -74,7 +74,7 @@ namespace NexaCoder.Tools.CSharp
             return string.Join("\n", lines);
         }
 
-        static bool IsWpf(ProjectInfo project)
+        internal static bool IsWpf(ProjectInfo project)
         {
             try
             {
@@ -174,6 +174,7 @@ namespace NexaCoder.Tools.CSharp
 
             foreach (var problem in resources.Order(document)) yield return problem;
             foreach (var problem in Overruled(elements)) yield return problem;
+            foreach (var (key, line, text) in XamlChildren.Misplaced(document.Root)) yield return new Problem(key, line, text);
 
             Problem? OfBinding(Markup binding, int line)
             {

@@ -23,6 +23,7 @@ namespace NexaCoder.Tools.CSharp
             "CS0103" => Elsewhere(model, node, token),
             "CS0246" => Nowhere(model, node, root, token),
             "CS1729" => WhoSets.Constructors(model, node, token),
+            "CS0122" => WhoSets.Reach(model, node, token),
             _ when EveryPath.Explains(error.Id) => EveryPath.Hint(model, node),
             _ when WhatItTakes.Explains(error.Id) => WhatItTakes.Hint(model, error.Id, node, token),
             _ => null,

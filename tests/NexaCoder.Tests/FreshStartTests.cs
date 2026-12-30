@@ -73,6 +73,51 @@ namespace NexaCoder.Tests
             Assert.Contains("=> 4;", repo.Read("Order.cs")); // what the last attempt made stays, as without a second one
         }
 
+        const string Yellow = "Change the total of Order to 3 and use LightYellow for its line.";
+
+        [Fact]
+        public async Task What_is_missing_is_said_before_the_request_begins_again()
+        {
+            using var repo = new TempRepo();
+            var llm = Circle(Change(new ScriptedLlm(), "3")).ThenCall("edit", new { path = "Order.cs", old_string = "=> 3;", new_string = "=> 3; // LightYellow" }).ThenAnswer("done").ThenAnswer("OK");
+            var (agent, context) = Agent(repo, llm);
+
+            await agent.RunAsync(Yellow, NullAgentObserver.Instance, CancellationToken.None);
+
+            Assert.Equal((1, 0), (context.Stats[AgentStats.ReviewEarly], context.Stats[AgentStats.RequestStartedAgain]));
+            var note = llm.Requests[7].Messages.Last().Content!;
+            Assert.StartsWith("[note] NexaCoder looked at your changes so far. This is not done yet:\nThe request names LightYellow, and no file has it", note);
+            Assert.EndsWith("Make the change for the first point now with edit or replace_symbol, then build and test.", note);
+            Assert.Contains("// LightYellow", repo.Read("Order.cs"));
+        }
+
+        [Fact]
+        public async Task It_is_said_once_and_a_second_circle_begins_again()
+        {
+            using var repo = new TempRepo();
+            var (agent, context) = Agent(repo, Change(Circle(Circle(Change(new ScriptedLlm(), "3"))), "3").ThenAnswer("done").ThenAnswer("OK").ThenAnswer("OK").ThenAnswer("OK"));
+
+            await agent.RunAsync(Yellow, NullAgentObserver.Instance, CancellationToken.None);
+
+            Assert.Equal((1, 1), (context.Stats[AgentStats.ReviewEarly], context.Stats[AgentStats.RequestStartedAgain]));
+        }
+
+        [Theory]
+        [InlineData("qwen3-8b", 8, Yellow, 1)] // half of the steps are used
+        [InlineData("qwen3-8b", 40, Yellow, 0)]
+        [InlineData("qwen3-8b", 8, Request, 0)] // nothing is missing
+        [InlineData("big-model-400b", 8, Yellow, 0)]
+        public async Task After_half_of_the_steps_it_is_said_too(string model, int maxSteps, string request, int expected)
+        {
+            using var repo = new TempRepo();
+            var llm = Change(new ScriptedLlm(), "3").ThenCall("glob", new { pattern = "*.cs" }).ThenCall("grep", new { pattern = "Order" }).ThenCall("glob", new { pattern = "*.xaml" });
+            var (agent, context) = Agent(repo, llm.ThenAnswer("done").ThenAnswer("OK").ThenAnswer("OK"), model, c => c.Agent.MaxSteps = maxSteps);
+
+            await agent.RunAsync(request, NullAgentObserver.Instance, CancellationToken.None);
+
+            Assert.Equal(expected, context.Stats[AgentStats.ReviewEarly]);
+        }
+
         [Theory]
         [InlineData("big-model-400b", null, Request, 0)] // a large model finds back more often, and its way there costs more
         [InlineData("big-model-400b", 1, Request, 1)]

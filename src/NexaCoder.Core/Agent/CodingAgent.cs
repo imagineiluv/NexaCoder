@@ -56,6 +56,9 @@ namespace NexaCoder.Core.Agent
         // The build check could not run (refused, or nothing to build): it stays off; build.checks go on.
         bool _buildCheckOff;
 
+        /// <summary>Tests cannot run here, or the user does not want them: only the build is checked.</summary>
+        bool _relatedCheckOff;
+
         // build.checks: the change version when each last ran, and those that cannot run in this session.
         readonly Dictionary<string, int> _fileCheckVersions = new(StringComparer.Ordinal);
         readonly HashSet<string> _fileChecksOff = new(StringComparer.Ordinal);
@@ -232,6 +235,12 @@ namespace NexaCoder.Core.Agent
         /// MissingClaims and UnreadCode). What it finds wrong goes back to the model once. Null: no check.
         /// </summary>
         public Func<string, string, IReadOnlyCollection<string>, CancellationToken, Task<AnswerProblem?>>? CheckAnswer { get; set; }
+
+        /// <summary>What the lines of a file have, in short: its members, what they set and call (path, first and last line). It stays when the text of a read has to go. Null: nothing stays.</summary>
+        public Func<string, int, int, string?>? DescribeCode { get; set; }
+
+        /// <summary>The test classes that use the code this session changed, for the automatic check (build.relatedTests). Null: it only builds.</summary>
+        public Func<CancellationToken, Task<IReadOnlyList<string>>>? RelatedTests { get; set; }
 
         /// <summary>
         /// Looks at the last answer of a request (the request, the answer): what it returns is told to the user below the answer, and to
@@ -640,6 +649,16 @@ namespace NexaCoder.Core.Agent
             var values = next is not null && _childSteps is null && HideValue is { } hide && ExpectedValue.Fits(ChangeRequest(input) ?? input, Config) ? new ExpectedValue(_llm, Session, _context, hide) : null;
             int askedAgain = 0;
             var fresh = _freshStarts > 0 && _childSteps is null && pipeline is null && toldToChange && Session.Mode == AgentMode.Build ? new FreshStart(Stats, maxSteps) : null;
+
+            // An 8B model that still works after half of its steps rarely gets to the review: it runs out of steps before, or begins again. So what the review
+            // sees without a model is said now, once: which name of the request no file has, which control is not in the window.
+            bool lookedOver = !Config.Agent.SelfReview || _childSteps is not null || pipeline is not null || !toldToChange || Session.Mode != AgentMode.Build || ModelProfile.For(Config) != ModelProfile.Small;
+            async Task<string?> MissingSoFarAsync(int step, bool blocked)
+            {
+                if (lookedOver || step >= maxSteps || !blocked && step * 2 < maxSteps || !Changed()) return null;
+                lookedOver = true;
+                return await FoundNowAsync(input, cancellationToken);
+            }
             bool byItself = false; // a command or another tool ran whose changes cannot be taken back
             var vote = _childSteps is null ? EditVote.For(ChangeRequest(input), Config, _tools, _context) : null;
             async Task<bool> JudgedAsync() => values is not null && next!.NewFailure() is { } own && await values.JudgeAsync(ChangeRequest(input) ?? input, own, cancellationToken);
@@ -672,6 +691,7 @@ namespace NexaCoder.Core.Agent
             bool guessSaid = false; // told that an answer without a look at the code is a guess
             bool hasLooked = false; // a tool showed something; a summary may have taken its result out of the conversation since
             bool ranTests = false; // in this loop: agent.pipeline says itself what still fails
+            int brokenSaid = 0;
             bool fewTestsSaid = false, notRunSaid = false, failSaid = false, notMadeSaid = false, nothingWrongSaid = false, acted = false; // acted: a command or another tool ran that may have changed files itself
             var again = new ReadAgain(Session.History, _context, toldToChange);
             var worse = Config.Agent.RevertWorseEdits && Session.Mode == AgentMode.Build ? new WorseEdits(_context) : null;
@@ -1197,6 +1217,21 @@ namespace NexaCoder.Core.Agent
                         continue;
                     }
 
+                    if (!empty && !cutOff && brokenSaid < (ModelProfile.For(Config) == ModelProfile.Small ? 2 : 1) && Session.Mode == AgentMode.Build && _childSteps is null && Changed() &&
+                        !response.Content.TrimEnd().EndsWith("?", StringComparison.Ordinal) && _context.Verification.LastJob is { IsTest: false } && _context.Verification.Fails(_context.Backups) is { } broken &&
+                        OwnErrors(broken) is { } own)
+                    {
+                        // "The build errors are likely due to a build system issue": an 8B model had added three files to the project that do not exist.
+                        brokenSaid++;
+                        Stats.Count(AgentStats.NudgeBuildFails);
+                        requireTool = ModelProfile.For(Config) == ModelProfile.Small;
+                        Append(reply);
+                        observer.OnNotice("The model finished although what it changed does not build; asking it to fix that.");
+                        Append(ChatMessage.User("[note] The code does not build, and these errors are in what you changed:\n" + own + "\n" +
+                            "They come from the change, not from the build system or this PC. Fix them with edit, then call build.", MessageKind.Note));
+                        continue;
+                    }
+
                     var final = response.Content;
                     if (empty)
                     {
@@ -1638,6 +1673,16 @@ namespace NexaCoder.Core.Agent
                     stuck = new StuckDetector();
                     Append(ChatMessage.User("[note] " + TakeOverNote, MessageKind.Note));
                 }
+                else if (!byItself && await MissingSoFarAsync(step, blockedRepeats >= 3) is { } missing)
+                {
+                    Stats.Count(AgentStats.ReviewEarly);
+                    blockedRepeats = 0;
+                    stuck = new StuckDetector();
+                    if (fresh is not null) fresh = new FreshStart(Stats, maxSteps);
+                    observer.OnNotice("The request is not done yet, and many steps are used: the model is told what its changes lack so far.");
+                    Append(ChatMessage.User("[note] NexaCoder looked at your changes so far. This is not done yet:\n" + missing +
+                                            "\nDo not read everything again. Make the change for the first point now with edit or replace_symbol, then build and test.", MessageKind.Note));
+                }
                 else if (fresh?.IsDue(step, blockedRepeats >= 3) == true && !byItself && _escalated is null &&
                          (!Changed() || _context.Verification.Verified(_context.Backups) is null || _context.Verification.TestsOpen(_context.Backups)) && Undo.ConflictsSince(Session.Turns).Count == 0)
                 {
@@ -2034,9 +2079,24 @@ namespace NexaCoder.Core.Agent
                 found.Add((AgentStats.ReviewNoName, name));
             }
 
+            if (AskedNames.MissingControls(input, files, _context) is { } controls)
+            {
+                found.Add((AgentStats.ReviewNoControl, controls));
+            }
+
             if (AskedLook.Missing(input, files, _context) is { } look)
             {
                 found.Add((AgentStats.ReviewNoLook, look));
+            }
+
+            if (AskedTogether.Missing(input, files, _context) is { } other)
+            {
+                found.Add((AgentStats.ReviewLeftOut, other));
+            }
+
+            if (AskedLayout.Missing(input, files, _context) is { } layout)
+            {
+                found.Add((AgentStats.ReviewLayout, layout));
             }
 
             if (AskedCharacters.Missing(input, files, _context.Display) is { } character)
@@ -2365,10 +2425,11 @@ namespace NexaCoder.Core.Agent
         /// <param name="sumUp">False before the last answer of a request: a summary would take a slow model minutes, and only a little has to go.</param>
         async Task<int> FitContextAsync(int fixedTokens, IAgentObserver observer, bool force, CancellationToken cancellationToken, bool sumUp = true)
         {
-            var pruned = ContextPruner.Prune(Session, Config, fixedTokens, observer, force);
+            var pruned = ContextPruner.Prune(Session, Config, fixedTokens, observer, force, Digests);
             if (pruned.Freed > 0)
             {
                 Stats.Count(AgentStats.ContextPruned);
+                if (pruned.UptoNewest) Stats.Count(AgentStats.ContextNoSummary);
                 _lostReads++;
                 KeepShown();
             }
@@ -2387,6 +2448,29 @@ namespace NexaCoder.Core.Agent
             return pruned.Freed + freed;
         }
 
+        /// <summary>What the lines of a file have, in short, for when their text has to go (agent.readDigest); null when that is off.</summary>
+        Func<string, int, int, string?>? Digests
+        {
+            get
+            {
+                bool on = (Config.Agent.ReadDigest ?? "").Trim().ToLowerInvariant() switch { "on" => true, "off" => false, _ => ModelProfile.For(Config) == ModelProfile.Small };
+                if (!on || DescribeCode is not { } describe) return null;
+                return (path, from, to) =>
+                {
+                    try
+                    {
+                        if (describe(_context.ResolvePath(path), from, to) is not { } has) return null;
+                        Stats.Count(AgentStats.ContextDigest);
+                        return has;
+                    }
+                    catch (Exception ex) when (ex is ArgumentException or NotSupportedException or IOException)
+                    {
+                        return null; // a path that is not one of the repository
+                    }
+                };
+            }
+        }
+
         /// <summary>A short file whose text left the conversation is shown whole again at the next read, not only the lines asked for.</summary>
         void KeepShown()
         {
@@ -2402,7 +2486,8 @@ namespace NexaCoder.Core.Agent
         {
             int summaries = Session.Summaries;
             int freed = await Compactor.CompactAsync(Session, _llm, Config, fixedTokens, observer, mode, cancellationToken,
-                _childSteps is null ? async summary => mode == CompactMode.Manual ? SessionFacts.Build(Session, _context, Undo) : SessionFacts.Build(Session, _context, Undo, await OpenAsync(cancellationToken), await CompilesAsync(summary, cancellationToken)) : null);
+                _childSteps is null ? async (summary, end) => mode == CompactMode.Manual ? SessionFacts.Build(Session, _context, Undo)
+                    : SessionFacts.Build(Session, _context, Undo, await OpenAsync(cancellationToken), await CompilesAsync(summary, cancellationToken), Digests is { } digest ? ContextPruner.FilesRead(Session.History, end, digest) : null) : null);
 
             // Saved whenever the history was replaced, also when the summary came out no smaller (freed is then 0).
             if (Session.Summaries != summaries)
@@ -2684,6 +2769,36 @@ namespace NexaCoder.Core.Agent
             return result;
         }
 
+        /// <summary>The errors of a build that are in the files this request changed, a few of them; null when all are somewhere else.</summary>
+        string? OwnErrors(CheckReport report)
+        {
+            var own = new List<string>();
+            try
+            {
+                var changed = Undo.ChangedFiles(Session.Turns).Where(f => f.Exists).ToList();
+                foreach (var error in report.Diagnostics.Where(d => d.IsError))
+                {
+                    if (error.File is not null && changed.FirstOrDefault(f => PathUtil.Comparer.Equals(PathUtil.Normalize(error.File), f.Target)) is { } file)
+                    {
+                        own.Add($"{_context.Display(file.Target)}({error.Line}): {error.Code}: {error.Message}");
+                    }
+                    else if (error.Code == "CS2001" && Regex.Match(error.Message, "'(?<path>[^']+)'") is { Success: true } missing)
+                    {
+                        // The project names a file that is not there.
+                        var name = missing.Groups["path"].Value.Split('\\', '/').Last();
+                        var project = changed.FirstOrDefault(f => VerificationState.IsProjectFile(f.Target) && TextFile.Read(f.Target).Text.Contains(name) && !(f.Original is not null && File.Exists(f.Original) && TextFile.Read(f.Original).Text.Contains(name)));
+                        if (project is not null) own.Add($"{_context.Display(project.Target)}: you added {name} there, and no such file exists. Take that line out, or write the file.");
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return null; // only a reminder
+            }
+
+            return own.Count == 0 ? null : string.Join("\n", own.Distinct().Take(5));
+        }
+
         const string FixRequest =
             "Fix the problems your change caused, then reply again. If a problem was there before your change and is " +
             "unrelated to the task, leave it and say so in your reply.";
@@ -2702,6 +2817,7 @@ namespace NexaCoder.Core.Agent
 
             var failures = new List<string>();
             if ((mode == "build" || mode == "test") && !_buildCheckOff && await BuildCheckAsync(mode == "test", observer, cancellationToken) is { } build) failures.Add(build);
+            else if (mode == "build" && await RelatedCheckAsync(observer, cancellationToken) is { } tests) failures.Add(tests);
             failures.AddRange(await FileChecksAsync(observer, cancellationToken));
             return failures.Count == 0 ? null : string.Join("\n\n", failures) + "\n\n" + FixRequest;
         }
@@ -2820,12 +2936,45 @@ namespace NexaCoder.Core.Agent
         async Task<string?> BuildCheckAsync(bool test, IAgentObserver observer, CancellationToken cancellationToken)
         {
             var state = _context.Verification;
-            var changed = _context.Backups.ChangedSince(test ? state.TestedVersion : state.BuiltVersion);
             if (!state.NeedsCheck(test, _context.Backups)) return null;
+            return await RunCheckAsync(test, new JsonObject { ["automatic"] = true }, _context.Backups.ChangedSince(test ? state.TestedVersion : state.BuiltVersion),
+                () => _buildCheckOff = true, observer, cancellationToken);
+        }
+
+        /// <summary>
+        /// The tests that use the changed code, when it builds and no test ran since the last change. A window that a change broke builds: an 8B model finished
+        /// three times with one that threw an exception as soon as it opened, and the repository had tests that open it.
+        /// </summary>
+        async Task<string?> RelatedCheckAsync(IAgentObserver observer, CancellationToken cancellationToken)
+        {
+            var state = _context.Verification;
+            if (RelatedTests is null || _relatedCheckOff || !IsOn(Config.Build.RelatedTests) || _tools.Find("test") is null) return null;
+            var changed = _context.Backups.ChangedSince(state.TestRunVersion);
+            if (!changed.Any(VerificationState.IsBuildInput) || state.Verified(_context.Backups) != "build") return null;
+            if ((await RelatedTests(cancellationToken)).Count == 0) return null;
+
+            Stats.Count(AgentStats.CheckRelated);
+            var failure = await RunCheckAsync(test: true, new JsonObject { ["filter"] = "related", ["automatic"] = true }, changed, () => _relatedCheckOff = true, observer, cancellationToken);
+            if (failure is not null) Stats.Count(AgentStats.CheckRelatedFailed);
+            return failure;
+
+            bool IsOn(string? setting) => (setting ?? "").Trim().ToLowerInvariant() switch
+            {
+                "on" => true,
+                "off" => false,
+                _ => ModelProfile.For(Config) == ModelProfile.Small,
+            };
+        }
+
+        /// <summary>Runs the build or test tool as the automatic check; returns its failure for the model.</summary>
+        /// <param name="switchOff">Called when it cannot run here at all.</param>
+        async Task<string?> RunCheckAsync(bool test, JsonObject arguments, IReadOnlyCollection<string> changed, Action switchOff, IAgentObserver observer, CancellationToken cancellationToken)
+        {
+            var state = _context.Verification;
             var tool = _tools.Find(test ? "test" : "build");
             if (tool is null) return null;
 
-            var args = new ToolArgs(new JsonObject { ["automatic"] = true });
+            var args = new ToolArgs(arguments);
             var call = new ToolCall("auto-check-" + ToolCallIds.New(), tool.Name, args.Raw.ToJsonString());
             var before = state.LastReport;
             observer.OnToolCall(call, SafeSummary(tool, args));
@@ -2854,7 +3003,7 @@ namespace NexaCoder.Core.Agent
             if (!ran)
             {
                 // Refused by the user or a rule, or the tool failed before running: do not ask again this session.
-                _buildCheckOff = true;
+                switchOff();
                 observer.OnNotice("The automatic check did not run, and is off for this session: " + FirstLine(result.Output));
                 return null;
             }
@@ -2864,7 +3013,7 @@ namespace NexaCoder.Core.Agent
                 case CheckOutcome.Passed:
                     return null;
                 case CheckOutcome.Unavailable:
-                    if (report.ProblemIsPermanent) _buildCheckOff = true;
+                    if (report.ProblemIsPermanent) switchOff();
                     observer.OnNotice("Automatic check skipped: " + FirstLine(report.Text) + (report.ProblemIsPermanent ? " (off for this session)" : ""));
                     return null;
             }
@@ -2875,7 +3024,8 @@ namespace NexaCoder.Core.Agent
                 return null;
             }
 
-            var text = report.Text;
+            // With the hints of the tool, which are not in the report.
+            var text = result.Output;
             int max = Math.Max(1000, Config.Limits.ToolOutputMaxChars);
             if (text.Length > max) text = text.Substring(0, max) + "\n...[truncated]";
             return $"[automatic check] You changed code, so the {(test ? "tests" : "build")} ran automatically and failed:\n{text}";
