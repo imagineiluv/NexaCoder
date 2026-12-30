@@ -338,7 +338,7 @@ namespace NexaCoder.Cli
         static async Task RunAgentAsync(AppHost app, ConsoleUi ui, string argument, CancellationToken cancellationToken)
         {
             var runs = app.Subagents.Runs;
-            var command = AgentCommand.Read(argument, runs);
+            var command = AgentCommand.Read(argument, runs, app.Subagents.Own);
             var asked = command.Number is { } number ? runs.Find(number) : null;
             if (command.Action == AgentAction.Show && command.Number is not null)
             {
@@ -353,10 +353,16 @@ namespace NexaCoder.Cli
                 return;
             }
 
-            if (command.Action == AgentAction.Show || command.LacksTask)
+            if (command.LacksTask)
+            {
+                ui.WriteLine(command.MissingTask(app.Subagents.Own), ConsoleColor.Yellow);
+                return;
+            }
+
+            if (command.Action == AgentAction.Show)
             {
                 foreach (var one in runs.All) PrintSubagent(ui, one, OneLine(one.Task, 80));
-                ui.WriteLine(AgentCommand.Usage, ConsoleColor.DarkGray);
+                ui.WriteLine(AgentCommand.UsageWith(app.Subagents.Own), ConsoleColor.DarkGray);
                 return;
             }
 
@@ -368,6 +374,12 @@ namespace NexaCoder.Cli
 
             try
             {
+                if (command.Action == AgentAction.New)
+                {
+                    ui.WriteLine(OwnAgents.Written(command.Text, app.Subagents.Own.Create(command.Text)), null);
+                    return;
+                }
+
                 var done = command.Action == AgentAction.AskMore
                     ? await app.Subagents.AskAsync(asked!, command.Text, ui, cancellationToken)
                     : await app.Subagents.StartAsync(command.Kind, command.Text, ui, cancellationToken);

@@ -427,6 +427,7 @@ namespace NexaCoder.Desktop.ViewModels
         void UpdateSuggestions()
         {
             var commands = SlashCommands.Suggest(_prompt);
+            if (commands.Count == 0 && SlashCommands.IsForAgent(_prompt)) commands = SlashCommands.SuggestAgents(_prompt, OwnAgentsNow());
             var token = commands.Count > 0 || _app is null ? null : FileMentions.TokenAt(_prompt, _caret);
             if (token is null)
             {

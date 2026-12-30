@@ -716,7 +716,7 @@
                                 <Grid>
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="26" />
-                                        <ColumnDefinition Width="190" />
+                                        <ColumnDefinition Width="230" />
                                         <ColumnDefinition Width="*" />
                                     </Grid.ColumnDefinitions>
                                     <TextBlock Text="{Binding Icon}" Style="{StaticResource Icon}" />

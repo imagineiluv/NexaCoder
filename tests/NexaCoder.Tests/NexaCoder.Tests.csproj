@@ -213,6 +213,7 @@
     <Compile Include="ToolCallFixerTests.cs" />
     <Compile Include="UnescapedQuotesTests.cs" />
     <Compile Include="SqliteTests.cs" />
+    <Compile Include="OwnAgentTests.cs" />
     <Compile Include="SubagentPanelTests.cs" />
     <Compile Include="SubagentTests.cs" />
     <Compile Include="FixPipelineTests.cs" />

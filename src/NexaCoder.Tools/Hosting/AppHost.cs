@@ -232,7 +232,8 @@ namespace NexaCoder.Tools.Hosting
             var runs = new SubagentRuns();
             var subagents = new SubagentRunner(subagentLlm ?? llm, tools, promptBuilder, session, newLog, subagentLlm?.Options) { Runs = runs };
             var places = new WorkPlaces(config, context.Permissions, prompt as ISubagentChooser);
-            var subagentNotices = AddSubagents(tools, config, subagents, session, places);
+            var ownAgents = new OwnAgents(root, OwnAgents.UserFolder);
+            var subagentNotices = AddSubagents(tools, config, subagents, session, places, ownAgents);
             var agent = new CodingAgent(llm, tools, context, promptBuilder, session, log, store) { TestNamesForFile = TestWriter.MethodNames, TestSourceProof = TestWriter.ProvesTestSource };
             var escalationLlm = config.Llm.Escalation is { } stronger ? new OpenAiChatClient(config.Llm.With(stronger)) : null;
             if (escalationLlm is not null) agent.EscalateTo(escalationLlm, escalationLlm.Options);
@@ -299,7 +300,7 @@ namespace NexaCoder.Tools.Hosting
             Equip(agent, context, index, workspace, null);
             subagents.Prepare = (child, childContext, run) =>
             {
-                if (run.Kind == SubagentKind.Explore) Equip(child, childContext, index, workspace, run);
+                if (run.Kind.Base == SubagentKind.Explore) Equip(child, childContext, index, workspace, run);
             };
 
             // Web content read before the break is still in the conversation, and so is what a window of another program said.
@@ -318,7 +319,7 @@ namespace NexaCoder.Tools.Hosting
                 }
             }
 
-            var host = new AppHost(root, config, llm, context, agent, log, store, resumed, mcp, instructions, memory, web) { Wiki = wiki, Screen = screen, Subagents = new SubagentHost(agent, subagents, places), SubagentLlm = subagentLlm, EscalationLlm = escalationLlm, VisionLlm = visionLlm };
+            var host = new AppHost(root, config, llm, context, agent, log, store, resumed, mcp, instructions, memory, web) { Wiki = wiki, Screen = screen, Subagents = new SubagentHost(agent, subagents, places) { Own = ownAgents }, SubagentLlm = subagentLlm, EscalationLlm = escalationLlm, VisionLlm = visionLlm };
             if (context.Permissions.Saved is { } saved && saved.All.Count == 0 && saved.Problem is { } unread) host.Notices.Add(unread + ". What you allowed always is asked about again.");
             host.Notices.AddRange(wikiNotices);
             host.Notices.AddRange(subagentNotices);
@@ -376,20 +377,21 @@ namespace NexaCoder.Tools.Hosting
         }
 
         /// <summary>Adds the subagent tool when it is turned on. Returns what is wrong with its settings.</summary>
-        static List<string> AddSubagents(ToolRegistry tools, NexaConfig config, SubagentRunner runner, AgentSession session, WorkPlaces places)
+        static List<string> AddSubagents(ToolRegistry tools, NexaConfig config, SubagentRunner runner, AgentSession session, WorkPlaces places, OwnAgents ownAgents)
         {
-            var notices = new List<string>();
+            var own = ownAgents.Read(out var problems);
+            var notices = problems.ToList();
             var options = config.Agent.Subagent;
             if (WorkPlaces.Setting(options.Offer) is null) notices.Add($"agent.subagent.offer: '{options.Offer}' is not {WorkPlaces.Ask}, {WorkPlaces.Here} or {WorkPlaces.Subagent}; you are asked.");
             if (!options.Enabled || WorkPlaces.Setting(options.Offer) == WorkPlaces.Here) return notices;
-            foreach (var name in SubagentKind.Unknown(options)) notices.Add($"agent.subagent.kinds: there is no kind '{name}' ({SubagentKind.Names}).");
-            if (SubagentKind.Allowed(config).Count == 0)
+            foreach (var name in SubagentKind.Unknown(options, own)) notices.Add($"agent.subagent.kinds: there is no kind '{name}' ({SubagentKind.Names}).");
+            if (SubagentKind.Allowed(config, own).Count == 0)
             {
                 notices.Add("agent.subagent is on, but no kind in agent.subagent.kinds can be used with this model; the subagent tool is off.");
                 return notices;
             }
 
-            tools.Add(new SubagentTool(runner, session, config, places));
+            tools.Add(new SubagentTool(runner, session, config, places, own));
             return notices;
         }
 

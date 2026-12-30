@@ -79,7 +79,7 @@ namespace NexaCoder.Desktop.Controls
         };
 
         /// <summary>A command of the palette and of the list after '/'; <see cref="Commands"/> for one without its own icon.</summary>
-        public static string ForCommand(string name) => name switch
+        public static string ForCommand(string name) => name.Split(' ')[0] switch
         {
             "/new" => Add,
             "/sessions" => History,

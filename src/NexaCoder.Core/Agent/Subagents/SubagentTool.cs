@@ -20,6 +20,10 @@ namespace NexaCoder.Core.Agent.Subagents
 
         const int SmallModelPerTurn = 2;
 
+        // Every request carries what the own agents are for.
+        const int MaxOwn = 8;
+        const int MaxOwnDescription = 120;
+
         readonly SubagentRunner _runner;
         readonly AgentSession _session;
         readonly IReadOnlyList<SubagentKind> _kinds;
@@ -33,12 +37,13 @@ namespace NexaCoder.Core.Agent.Subagents
         readonly Dictionary<string, ToolResult> _done = new(StringComparer.Ordinal);
 
         /// <param name="places">Asks the user whether the work goes to a subagent; null: it does.</param>
-        public SubagentTool(SubagentRunner runner, AgentSession session, NexaConfig config, WorkPlaces? places = null)
+        /// <param name="own">Agents from files. The model may call those that <see cref="SubagentKind.Allowed"/> leaves.</param>
+        public SubagentTool(SubagentRunner runner, AgentSession session, NexaConfig config, WorkPlaces? places = null, IReadOnlyList<SubagentKind>? own = null)
         {
             _runner = runner;
             _session = session;
             _places = places;
-            _kinds = SubagentKind.Allowed(config);
+            _kinds = SubagentKind.Allowed(config, own?.Take(MaxOwn).ToList());
             _perTurn = Math.Max(1, config.Agent.Subagent.MaxPerTurn);
             if (ModelProfile.For(config).ShortRules) _perTurn = Math.Min(_perTurn, SmallModelPerTurn);
             Parameters = Schema.Object(
@@ -63,7 +68,8 @@ namespace NexaCoder.Core.Agent.Subagents
             _kinds.Contains(SubagentKind.Explore) ? "explore (default): search and read." : "",
             _kinds.Contains(SubagentKind.Review) ? "review: check the changes made so far, with build and test." : "",
             _kinds.Contains(SubagentKind.Edit) ? "edit: make one change that is fully described in task." : "",
-        }.Where(s => s.Length > 0));
+        }.Concat(_kinds.Where(k => k.Path is not null).Select(k => $"{k.Name}: {(k.Description.Length == 0 ? "an agent of this project" : k.Description.Length > MaxOwnDescription ? k.Description.Substring(0, MaxOwnDescription) + "..." : k.Description).TrimEnd('.')}."))
+            .Where(s => s.Length > 0));
 
         public string Summarize(ToolArgs args)
         {
@@ -80,8 +86,11 @@ namespace NexaCoder.Core.Agent.Subagents
         }
 
         /// <summary>Only explorations: a review builds, and two builds in one folder disturb each other.</summary>
-        public bool CanRunAlongside(ToolArgs args) =>
-            (args.GetString("kind") is { Length: > 0 } given ? given.Trim() : _kinds[0].Name).Equals(SubagentKind.Explore.Name, StringComparison.OrdinalIgnoreCase);
+        public bool CanRunAlongside(ToolArgs args) => KindOf(args)?.Base == SubagentKind.Explore;
+
+        /// <summary>The first one when the call names none; null when there is no such kind.</summary>
+        SubagentKind? KindOf(ToolArgs args) =>
+            args.GetString("kind") is { Length: > 0 } given ? _kinds.FirstOrDefault(k => k.Name.Equals(given.Trim(), StringComparison.OrdinalIgnoreCase)) : _kinds[0];
 
         /// <summary>
         /// One question for all subagents of a request. None while a goal runs or edits are approved without asking: nobody may be
@@ -103,14 +112,22 @@ namespace NexaCoder.Core.Agent.Subagents
         public async Task<ToolResult> ExecuteAsync(ToolArgs args, ToolContext context, IAgentObserver observer, CancellationToken cancellationToken)
         {
             var task = args.RequireString("task");
-            var name = args.GetString("kind") is { Length: > 0 } given ? given.Trim() : _kinds[0].Name;
-            var kind = _kinds.FirstOrDefault(k => k.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
-            if (kind is null) return ToolResult.Error($"There is no subagent of kind '{name}'. Use one of: {string.Join(", ", _kinds.Select(k => k.Name))}.");
-            if (kind.ChangesFiles && _session.Mode == AgentMode.Plan) return ToolResult.Error("A subagent of kind edit is disabled in plan mode. Describe the change in your plan instead.");
+            var kind = KindOf(args);
+            if (kind is null) return ToolResult.Error($"There is no subagent of kind '{args.GetString("kind")}'. Use one of: {string.Join(", ", _kinds.Select(k => k.Name))}.");
+            if (kind.ChangesFiles && _session.Mode == AgentMode.Plan) return ToolResult.Error($"A subagent of kind {kind.Name} is disabled in plan mode. Describe the change in your plan instead.");
+
+            try
+            {
+                _runner.Check(kind);
+            }
+            catch (InvalidOperationException ex)
+            {
+                return ToolResult.Error(ex.Message);
+            }
 
             // A review looks at what changed, also by building, so it is always run again.
             var paths = args.GetString("paths");
-            var key = kind == SubagentKind.Explore ? $"{context.Backups.Version}\n{paths?.Trim()}\n{task.Trim()}" : null;
+            var key = kind.Base == SubagentKind.Explore ? $"{kind.Name}\n{context.Backups.Version}\n{paths?.Trim()}\n{task.Trim()}" : null;
             lock (_done)
             {
                 if (_turn != _session.Turns)

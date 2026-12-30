@@ -64,6 +64,7 @@
     <Compile Include="Agent\SessionFacts.cs" />
     <Compile Include="Agent\Subagents\AgentCommand.cs" />
     <Compile Include="Agent\Subagents\Architect.cs" />
+    <Compile Include="Agent\Subagents\OwnAgents.cs" />
     <Compile Include="Agent\Subagents\SubagentKind.cs" />
     <Compile Include="Agent\Subagents\SubagentRun.cs" />
     <Compile Include="Agent\Subagents\SubagentRunner.cs" />
