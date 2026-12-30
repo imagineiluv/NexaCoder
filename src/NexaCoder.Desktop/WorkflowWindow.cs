@@ -6,6 +6,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using NexaCoder.Core.Files;
+using NexaCoder.Core.Llm;
 
 namespace NexaCoder.Desktop
 {
@@ -15,13 +16,15 @@ namespace NexaCoder.Desktop
         {
             var dialog = new Microsoft.Win32.OpenFileDialog { Filter = "Workflow or TestBench profile|*.workflow;*.json" };
             if (dialog.ShowDialog(this) != true) return;
-            try { new WorkflowWindow(dialog.FileName) { Owner = this }.Show(); }
+            try { new WorkflowWindow(dialog.FileName) { Owner = this, Model = () => _vm.Settings?.Llm }.Show(); }
             catch (Exception e) { MessageBox.Show(this,e.Message,"Cannot open graph"); }
         }
     }
 
     internal sealed class WorkflowWindow : Window
     {
+        public Func<LlmOptions?>? Model { get; set; }
+        readonly HashSet<int> selected = new();
         readonly Canvas canvas = new();
         readonly TextBox editor = new() { AcceptsReturn = true, AcceptsTab = true, FontFamily = new FontFamily("Consolas"),
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto };
@@ -84,7 +87,7 @@ namespace NexaCoder.Desktop
                 "{\"id\":\"new-edge\",\"from\":{\"nodeId\":\"\",\"portId\":\"out\"},\"to\":{\"nodeId\":\"\",\"portId\":\"in\"}}"));
             Add(bar,"Undo",() => History(undo,redo));
             Add(bar,"Redo",() => History(redo,undo));
-            Add(bar,"Save",Save);
+            Add(bar,"Save",Save); Add(bar,"AI edit selection",AskAI);
             var zoom = new Slider { Minimum = .4, Maximum = 2, Value = 1, Width = 100, ToolTip = "Zoom" };
             zoom.ValueChanged += (_,__) => canvas.LayoutTransform = new ScaleTransform(zoom.Value,zoom.Value);
             bar.Children.Add(zoom);
@@ -135,6 +138,71 @@ namespace NexaCoder.Desktop
             Draw();
         }
 
+        void AskAI()
+        {
+            if (editor.Text != initial) throw new InvalidOperationException("Apply pending edits first.");
+            var options = Model?.Invoke() ?? throw new InvalidOperationException("Open a project folder to configure the model.");
+            var revision = new GraphRevision(graph,selected.Count > 0 ? selected.ToArray() :
+                !edge && index >= 0 ? new[] { index } : Array.Empty<int>());
+            var panel = new DockPanel { Margin = new Thickness(12) };
+            var dialog = new Window { Title = "Review AI edits", Owner = this, Content = panel,
+                Width = 900, Height = 650, WindowStartupLocation = WindowStartupLocation.CenterOwner };
+            var info = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(4),
+                Text = "Send the left-hand JSON and your request to " + options.Model + " at " + options.BaseUrl };
+            var prompt = new TextBox { AcceptsReturn = true, Height = 72, TextWrapping = TextWrapping.Wrap,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+            var tools = new WrapPanel();
+            foreach (FrameworkElement control in new FrameworkElement[] { info,prompt,tools })
+            {
+                DockPanel.SetDock(control,Dock.Top);
+                panel.Children.Add(control);
+            }
+            var split = new System.Windows.Controls.Primitives.UniformGrid { Columns = 2 };
+            panel.Children.Add(split);
+            TextBox Preview(string text)
+            {
+                var box = new TextBox { IsReadOnly = true, Text = text, FontFamily = editor.FontFamily,
+                    Margin = new Thickness(3), VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                    HorizontalScrollBarVisibility = ScrollBarVisibility.Auto };
+                split.Children.Add(box);
+                return box;
+            }
+            Preview(revision.Preview(graph));
+            var after = Preview("");
+            WorkflowGraph? proposal = null;
+            using var cancel = new System.Threading.CancellationTokenSource();
+            dialog.Closed += (_,__) => cancel.Cancel();
+            var request = new Button { Content = "Send & check", Margin = new Thickness(3), Padding = new Thickness(8,5,8,5) };
+            tools.Children.Add(request);
+            var accept = Add(tools,"Apply to draft",() => dialog.DialogResult = true);
+            accept.IsEnabled = false;
+            Add(tools,"Cancel",dialog.Close);
+            prompt.TextChanged += (_,__) => { accept.IsEnabled = false; after.Clear(); };
+            request.Click += async (_,__) =>
+            {
+                request.IsEnabled = accept.IsEnabled = prompt.IsEnabled = false;
+                after.Clear();
+                info.Text = "Generating and checking selected items…";
+                try
+                {
+                    using var client = new OpenAiChatClient(options,null,true);
+                    proposal = await revision.SuggestAsync(client,prompt.Text,cancel.Token);
+                    if (cancel.IsCancellationRequested) return;
+                    after.Text = revision.Preview(proposal);
+                    accept.IsEnabled = true;
+                    info.Text = "Local structure check passed. Review changes on the right before applying.";
+                }
+                catch (Exception ex) { if (!cancel.IsCancellationRequested) info.Text = ex.Message; }
+                finally { request.IsEnabled = prompt.IsEnabled = true; }
+            };
+            if (dialog.ShowDialog() == true && proposal != null)
+            {
+                undo.Push(graph.Text); redo.Clear();
+                graph = proposal;
+                Draw();
+            }
+        }
+
         void Save()
         {
             if (editor.Text != initial) throw new InvalidOperationException("Apply the pending edit first.");
@@ -156,7 +224,7 @@ namespace NexaCoder.Desktop
 
         void Draw()
         {
-            canvas.Children.Clear();
+            canvas.Children.Clear(); selected.Clear();
             index = -1; edge = false; editor.Text = initial = "";
             status.Text = graph.Errors.Count == 0 ? "Local structure check passed • select a node or connection to edit JSON" :
                 string.Join("\n",graph.Errors);
@@ -188,9 +256,14 @@ namespace NexaCoder.Desktop
                 int k = i;
                 var n = graph.Nodes[i];
                 var button = Add(canvas,n.Id + "\n" + n.Caption,() => Select(false,k,n.Json));
-                button.Width = 216; button.Height = 62;
+                var check = new CheckBox { ToolTip = "Include in AI selection" };
+                check.Checked += (_,__) => selected.Add(k);
+                check.Unchecked += (_,__) => selected.Remove(k);
+                Canvas.SetLeft(check,4); Canvas.SetTop(check,110*i+40);
+                canvas.Children.Add(check);
+                button.Width = 202; button.Height = 62;
                 button.ToolTip = n.Caption;
-                Canvas.SetLeft(button,10); Canvas.SetTop(button,110*i+12);
+                Canvas.SetLeft(button,24); Canvas.SetTop(button,110*i+12);
                 if (graph.Errors.Any(s => s.StartsWith(n.Id+" ",StringComparison.Ordinal)))
                 { button.BorderBrush = Brushes.OrangeRed; button.BorderThickness = new Thickness(3); }
             }

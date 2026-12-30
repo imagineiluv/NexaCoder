@@ -1,3 +1,4 @@
+using System.Linq;
 using NexaCoder.Core.Files;
 using Xunit;
 
@@ -6,6 +7,63 @@ namespace NexaCoder.Tests
     public class WorkflowGraphTests
     {
         static WorkflowGraph Read(string json) => new(json.Replace('\'', '"'));
+        [Fact]
+        public async System.Threading.Tasks.Task RepairsInvalidProposalWithoutSharingUnselectedData()
+        {
+            var graph = Read(Graph);
+            var llm = new ScriptedLlm().ThenAnswer("{}").ThenAnswer(
+                "{'1':{'id':'a','typeId':'delay','ports':[{'id':'out','direction':'output'}],'properties':{'ms':80}}}".Replace('\'','"'));
+            var result = await new GraphRevision(graph,new[]{0}).SuggestAsync(llm,"Delay 80ms",default);
+            Assert.Equal(2,llm.Requests.Count);
+            foreach (var request in llm.Requests)
+            {
+                Assert.DoesNotContain("opaque",request.Messages.Last().Content);
+                Assert.DoesNotContain("end",request.Messages.Last().Content);
+            }
+            Assert.Contains("80",result.Nodes[0].Json);
+            Assert.Equal(graph.Nodes[1],result.Nodes[1]);
+            Assert.Equal(graph.Edges[0],result.Edges[0]);
+        }
+
+        [Fact]
+        public async System.Threading.Tasks.Task OutOfScopeResponseRejectedAfterOneRetry()
+        {
+            var graph = Read(Graph);
+            var llm = new ScriptedLlm().ThenAnswer("{\"2\":{}}").ThenAnswer("{\"1\":{\"id\":\"b\"}}");
+            await Assert.ThrowsAsync<System.IO.InvalidDataException>(() =>
+                new GraphRevision(graph,new[]{0}).SuggestAsync(llm,"change",default));
+            Assert.Equal("a",graph.Nodes[0].Id);
+            Assert.Equal(2,llm.Requests.Count);
+        }
+
+        [Fact]
+        public async System.Threading.Tasks.Task SelectedStepsAreValidatedTogetherAndKeepTheirPositions()
+        {
+            var graph = Read(@"{'schema':'nexa-scenario/0.1','scenarios':[{'id':'first','steps':[
+                {'t':0,'at':'a'},{'t':1,'at':'private'},{'t':2,'at':'b'}]}]}");
+            var edit = new GraphRevision(graph,new[]{2,0});
+            var llm = new ScriptedLlm()
+                .ThenAnswer("{'1':{'t':0,'at':'a'},'3':{'t':-1,'at':'b'}}".Replace('\'','"'))
+                .ThenAnswer("{'3':{'t':3,'at':'b'},'1':{'t':0.5,'at':'a'}}".Replace('\'','"'));
+            var changed = await edit.SuggestAsync(llm,"adjust timing",default);
+            Assert.Empty(changed.Errors);
+            Assert.Contains("0.5",changed.Nodes[0].Json);
+            Assert.Equal(graph.Nodes[1],changed.Nodes[1]);
+            Assert.Contains("3",changed.Nodes[2].Json);
+            Assert.DoesNotContain("private",edit.Preview(changed));
+            Assert.All(llm.Requests,r => Assert.DoesNotContain("private",r.Messages.Last().Content));
+        }
+
+        [Fact]
+        public async System.Threading.Tasks.Task CancellationBeforeGenerationSendsNothing()
+        {
+            var llm = new ScriptedLlm();
+            var edit = new GraphRevision(Read(Graph),new[]{0});
+            await Assert.ThrowsAnyAsync<System.OperationCanceledException>(() =>
+                edit.SuggestAsync(llm,"change",new System.Threading.CancellationToken(true)));
+            Assert.Empty(llm.Requests);
+        }
+
         const string Graph = @"{'metadata':{'opaque':42},'graph':{'nodes':[
             {'id':'a','typeId':'delay','ports':[{'id':'out','direction':'output'}]},
             {'id':'b','typeId':'end','ports':[{'id':'in','direction':'input'}]}],
