@@ -1337,11 +1337,29 @@ namespace NexaCoder.Core.Agent
                     if (failure is null && !answerOnlyRecovery && !reviewed && !empty && !cutOff && step < maxSteps && await ReviewRequestAsync(input, cancellationToken) is { } request)
                     {
                         reviewed = true;
+                        bool apart = _reviewApart is not null && NoRoomFor(request);
+                        if (apart)
+                        {
+                            observer.OnNotice("Checking the changes against the request in one reply of its own: the conversation has little room left (agent.selfReview).");
+                            string? wrong;
+                            try
+                            {
+                                wrong = await ReviewApartAsync(_reviewApart!, observer, cancellationToken);
+                            }
+                            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                            {
+                                return new AgentRunResult(text, step, AgentStopReason.Cancelled);
+                            }
+
+                            if (wrong is null) return new AgentRunResult(text, step, AgentStopReason.Completed);
+                            request = ReviewInOneReply.Note(wrong);
+                        }
+
                         reviewedAnswer = text;
                         review = ChatMessage.User(request, MessageKind.Note);
                         answer.Clear();
                         Stats.Count(AgentStats.ReviewAsked);
-                        observer.OnNotice("Checking the changes against the request once before finishing (agent.selfReview).");
+                        observer.OnNotice(apart ? "It says that something is wrong; the model looks into it." : "Checking the changes against the request once before finishing (agent.selfReview).");
                         Append(review);
                         continue;
                     }
@@ -1991,6 +2009,7 @@ namespace NexaCoder.Core.Agent
         /// </summary>
         async Task<string?> ReviewRequestAsync(string input, CancellationToken cancellationToken)
         {
+            _reviewApart = null;
             if (!Config.Agent.SelfReview || Session.Mode != AgentMode.Build || _childSteps is not null) return null;
             var files = Undo.ChangedFiles(Session.Turns);
             if (files.Count == 0) return null;
@@ -2020,6 +2039,9 @@ namespace NexaCoder.Core.Agent
             if (rules is not null) Stats.Count(AgentStats.ReviewRules);
             if (found.Count == 0 && rules is null && (diffs.Length == 0 || (files.Count < MinReviewedFiles && lines < MinReviewedLines))) return null;
             if (omitted > 0) diffs.Append($"... and {omitted} more changed file{(omitted == 1 ? "" : "s")}, too long to show\n");
+
+            // What was found by looking at the code is told to the model that has it before it; and changes that are not all here cannot be judged by themselves.
+            _reviewApart = found.Count == 0 && omitted == 0 ? ReviewInOneReply.Prompt(input, diffs.ToString(), rules) : null;
             return "[review] Before you finish, check your changes against the request.\nThe request:\n" + input.Trim() +
                    "\n\nYour changes:\n" + diffs +
                    (found.Count == 0 ? "" : "\nThis was found in them and has to be put right:\n" + string.Join("\n", found.Select(f => f.Text)) + "\n") +
@@ -2055,6 +2077,38 @@ namespace NexaCoder.Core.Agent
             var found = await FindAsync(input, files, DiffText(files), cancellationToken);
             return found.Count == 0 ? null : string.Join("\n", found.Select(f => f.Text));
         }
+
+        /// <summary>What <see cref="ReviewInOneReply"/> finds wrong; null when that is nothing, or when it came to no result.</summary>
+        async Task<string?> ReviewApartAsync(string prompt, IAgentObserver observer, CancellationToken cancellationToken)
+        {
+            Stats.Count(AgentStats.ReviewApart);
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            try
+            {
+                var wrong = await ReviewInOneReply.FindAsync(_llm, Session, prompt, observer, cancellationToken);
+                if (wrong is not null) Stats.Count(AgentStats.ReviewApartWrong);
+                return wrong;
+            }
+            catch (LlmException ex)
+            {
+                if (ex.IsTransient) (observer as IServerSilenceObserver)?.OnServerSilent(watch.Elapsed);
+                observer.OnNotice("The check came to no result: " + ex.Message);
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// To read one more file for the review (half of the room, see <see cref="RoomForResults"/>) would push out what was read before, and then that is read again, too.
+        /// </summary>
+        bool NoRoomFor(string review)
+        {
+            int room = RoomForHistory();
+            int used = (int)((Session.History.Sum(m => TokenEstimator.Estimate(m)) + TokenEstimator.Estimate(review)) * ContextPruner.Scale(Session));
+            return ContextPruner.IsTight(room) && used + room / 2 > (int)(room * 0.85);
+        }
+
+        /// <summary>The review of this request for <see cref="ReviewInOneReply"/>; null when it has to be done in the conversation.</summary>
+        string? _reviewApart;
 
         /// <summary>The review of this request named something that has to be put right.</summary>
         bool _reviewNamed;

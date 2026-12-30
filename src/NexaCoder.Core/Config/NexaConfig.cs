@@ -640,7 +640,8 @@ namespace NexaCoder.Core.Config
 
         /// <summary>
         /// Before a request that changed 10 or more lines, or three or more files, ends: show the model its changes next to the
-        /// request once, so it can fix what it forgot. Costs one more reply.
+        /// request once, so it can fix what it forgot. Costs one more reply. In a small window that is full, only the request and the
+        /// changes are sent for it, and the conversation goes on only when something is wrong.
         /// </summary>
         public bool SelfReview { get; set; } = true;
 
