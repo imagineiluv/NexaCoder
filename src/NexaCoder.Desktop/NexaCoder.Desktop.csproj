@@ -91,6 +91,7 @@
     </Compile>
     <Compile Include="Commands\PromptSuggestion.cs" />
     <Compile Include="Commands\SlashCommands.cs" />
+    <Compile Include="Controls\ChatPanel.cs" />
     <Compile Include="Controls\Converters.cs" />
     <Compile Include="Controls\EditorCommands.cs" />
     <Compile Include="Controls\Glyphs.cs" />
