@@ -5,24 +5,25 @@
 ## 2026-12-31: 읽은 내용을 얼마나 지울지 남은 자리로 정하기
 
 - **전**: [PR 291](https://github.com/imagineiluv/NexaCoder/pull/291)까지의 코드(5123ab2). 80%가 차면 절반까지 지움
-- **후**: `main` 081a07e에 이 변경을 더한 코드(07e8093). `/agent review`를 고친 [PR 302](https://github.com/imagineiluv/NexaCoder/pull/302)도 들어 있지만 이 과제들에서는 쓰이지 않음. 남은 자리가 8,000토큰보다 적으면 85%가 찼을 때 75%까지만 지우고, 지운 파일은 요지를 남김
+- **후 1**: `main` 081a07e에 이 변경을 더한 코드(07e8093). 남은 자리가 8,000토큰보다 적으면 85%가 찼을 때 75%까지만 지우고, 지운 파일은 요지를 남김
+- **후 2**: 후 1에 끊긴 응답을 빨리 알아채는 [PR 304](https://github.com/imagineiluv/NexaCoder/pull/304)를 더한 코드
 
-| 과제 | 전 | 후 |
-|---|---|---|
-| [feature-cancel-order](../../evals/tasks/feature-cancel-order) | 실패(시간 초과), 900초 | 통과, 637초 |
-| [feature-csv-export](../../evals/tasks/feature-csv-export) | 통과, 680초 | 통과, 575초 |
-| [bugfix-partial-pay](../../evals/tasks/bugfix-partial-pay) | 실패(시간 초과), 900초 | 통과, 786초 |
-| [feature-discount](../../evals/tasks/feature-discount) | 통과, 395초 | 통과, 562초 |
-| [feature-stock-import](../../evals/tasks/feature-stock-import) | 통과, 428초 | 통과, 598초 |
-| [feature-business-days](../../evals/tasks/feature-business-days) | 통과, 693초 | 통과, 715초 |
-| [depot-bugfix-waiting-order](../../evals/tasks/depot-bugfix-waiting-order) | 통과, 761초 | 통과, 678초 |
-| **합계** | **5/7**, 4,757초 | **7/7**, 4,551초 |
+| 과제 | 전 | 후 1 | 후 2 |
+|---|---|---|---|
+| [feature-cancel-order](../../evals/tasks/feature-cancel-order) | 시간 초과, 900초 | 통과, 637초 | 통과, 381초 |
+| [feature-csv-export](../../evals/tasks/feature-csv-export) | 통과, 680초 | 통과, 575초 | 통과, 611초 |
+| [bugfix-partial-pay](../../evals/tasks/bugfix-partial-pay) | 시간 초과, 900초 | 통과, 786초 | 시간 초과, 900초 |
+| [feature-discount](../../evals/tasks/feature-discount) | 통과, 395초 | 통과, 562초 | 통과, 453초 |
+| [feature-stock-import](../../evals/tasks/feature-stock-import) | 통과, 428초 | 통과, 598초 | 시간 초과, 900초 |
+| [feature-business-days](../../evals/tasks/feature-business-days) | 통과, 693초 | 통과, 715초 | 통과, 558초 |
+| [depot-bugfix-waiting-order](../../evals/tasks/depot-bugfix-waiting-order) | 통과, 761초 | 통과, 678초 | 통과, 595초 |
+| **합계** | **5/7**, 4,757초 | **7/7**, 4,551초 | **5/7**, 4,398초 |
 
-시간은 서버가 응답하지 않은 시간(전 354초, 후 1,014초)을 뺀 값입니다.
+시간은 서버가 응답하지 않은 시간(전 354초, 후 1 1,014초, 후 2 96초)을 뺀 값입니다.
 
-- 과제마다 한 번씩만 돌렸으므로 과제 하나의 통과와 실패는 우연일 수 있습니다.
-- '전'의 실패 두 번은 모두 시간 초과이고, 고친 코드는 숨은 테스트를 통과했습니다.
-- '전'의 `bugfix-partial-pay`에서는 고칠 메서드의 원문이 지워진 뒤 모델이 없는 코드를 고치려다 두 번 실패했습니다. '후'에도 한 번 있었습니다.
+- **통과 수가 늘었다고 할 수는 없습니다.** 후 1의 7/7은 후 2에서 되풀이되지 않았습니다. 과제마다 한 번씩만 돌렸으므로 과제 하나의 결과는 우연일 수 있습니다.
+- 실패 4번은 모두 시간 초과이고, 고친 코드는 네 번 다 숨은 테스트를 통과했습니다. 4번 중 3번은 고치기를 끝낸 뒤 자체 검토(`agent.selfReview`)를 하다가 시간을 넘겼습니다.
+- `edit`가 원문을 찾지 못한 실패는 전 3번, 후 1 2번, 후 2 0번입니다. '전'의 `bugfix-partial-pay`에서는 고칠 메서드의 원문이 지워진 뒤 모델이 없는 코드를 고치려 했습니다.
 
 ## 넣지 않은 것: 끝내기 전 검토를 서브에이전트에 맡기기
 
