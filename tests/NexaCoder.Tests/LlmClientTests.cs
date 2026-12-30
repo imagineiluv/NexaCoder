@@ -362,6 +362,29 @@ namespace NexaCoder.Tests
             Assert.Equal(new[] { expected, "qwen3" }, models);
         }
 
+        /// <summary>A small model wrote soft hyphens into long names: nothing is seen, and the copied name is found nowhere.</summary>
+        [Fact]
+        public async Task An_answer_has_no_soft_hyphens_and_a_call_keeps_its_own()
+        {
+            var body = Sse(
+                "{\"choices\":[{\"delta\":{\"content\":\"`PLC\\u00ad\"}}]}",
+                "{\"choices\":[{\"delta\":{\"content\":\"\\u00ad\"}}]}",
+                "{\"choices\":[{\"delta\":{\"content\":\"V_Common`\",\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"a\\u00adb.cs\\\"}\"}}]}}]}");
+            using var client = new OpenAiChatClient(new LlmOptions(), new FakeHttpHandler(body));
+            var recorder = new Recorder();
+            var request = new ChatRequest { Messages = new[] { ChatMessage.User("hi") }, Tools = new[] { ReadTool } };
+            var response = await client.CompleteAsync(request, recorder, CancellationToken.None);
+            Assert.Equal("`PLCV_Common`", response.Content);
+            Assert.Equal("`PLCV_Common`", recorder.Text);
+            Assert.Equal("a\u00ADb.cs", JsonNode.Parse(Assert.Single(response.ToolCalls).Arguments)!["path"]!.ToString());
+
+            // A call written as text
+            using var texts = new OpenAiChatClient(new LlmOptions(), new FakeHttpHandler(Sse("{\"choices\":[{\"delta\":{\"content\":\"See Ord\\u00ader. <tool_call>{\\\"name\\\":\\\"read\\\",\\\"arguments\\\":{\\\"path\\\":\\\"a\\u00adb.cs\\\"}}</tool_call>\"}}]}")));
+            response = await texts.CompleteAsync(request, null, CancellationToken.None);
+            Assert.Equal("See Order.", response.Content);
+            Assert.Equal("a\u00ADb.cs", JsonNode.Parse(Assert.Single(response.ToolCalls).Arguments)!["path"]!.ToString());
+        }
+
         [Fact]
         public async Task Handles_non_streaming_json_response()
         {
