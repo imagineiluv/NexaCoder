@@ -20,6 +20,9 @@ namespace NexaCoder.Core.Files
         public IReadOnlyList<string> Errors { get; }
         public bool Sequence { get; }
         public int Scenario { get; }
+        public string ScenarioId => Sequence ? Field(root["scenarios"]![Scenario],"id") : "";
+        public IEnumerable<string> Modes => root["modes"] is JsonArray modes
+            ? modes.Select(m => Field(m,"id")) : Enumerable.Empty<string>();
         public IReadOnlyList<string> Scenarios { get; }
         readonly JsonObject root;
         readonly JsonArray nodes;

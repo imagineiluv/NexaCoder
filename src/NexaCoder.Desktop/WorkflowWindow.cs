@@ -5,6 +5,7 @@ using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using System.Windows.Input;
 using NexaCoder.Core.Files;
 using NexaCoder.Core.Llm;
 using NexaCoder.Core.Mcp;
@@ -18,7 +19,8 @@ namespace NexaCoder.Desktop
         {
             var dialog = new Microsoft.Win32.OpenFileDialog { Filter = "Workflow or TestBench profile|*.workflow;*.json" };
             if (dialog.ShowDialog(this) != true) return;
-            try { new WorkflowWindow(dialog.FileName) { Owner = this, Model = () => _vm.Settings?.Llm, Server = () => _vm.ScenarioServer }.Show(); }
+            try { new WorkflowWindow(dialog.FileName) { Owner = this, Model = () => _vm.Settings?.Llm, Server = () => _vm.GraphToolsAllowed("tb_validate_all") ? _vm.ScenarioServer : null,
+                RunAllowed = () => _vm.GraphToolsAllowed("tb_run_start","tb_run_status","tb_run_cancel") }.Show(); }
             catch (Exception e) { MessageBox.Show(this,e.Message,"Cannot open graph"); }
         }
     }
@@ -27,6 +29,10 @@ namespace NexaCoder.Desktop
     {
         public Func<LlmOptions?>? Model { get; set; }
         public Func<McpServerConnection?>? Server { get; set; }
+        public Func<bool>? RunAllowed { get; set; }
+        readonly List<System.Windows.Shapes.Polyline> transitions = new();
+        readonly List<Button> vertices = new();
+        bool running, stopRequested;
         readonly CheckBox autoCheck = new() { Content = "Auto-check via TestBench MCP", VerticalAlignment = VerticalAlignment.Center,
             ToolTip = "Validate the entire profile on the local TestBench server after each edit. No save or run." };
         CancellationTokenSource? checking;
@@ -114,6 +120,53 @@ namespace NexaCoder.Desktop
                 };
                 Add(bar,"Recheck",() => { if (autoCheck.IsChecked == true) CheckDraft(); else autoCheck.IsChecked = true; });
                 Closed += (_,__) => checking?.Cancel();
+                var modes = new ComboBox { ItemsSource = graph.Modes.ToList(), SelectedIndex = 0, MaxWidth = 140, ToolTip = "Test mode" };
+                bar.Children.Add(modes);
+                var stop = new Button { Content = "Stop run", Visibility = Visibility.Collapsed, Padding = new Thickness(8) };
+                DockPanel.SetDock(stop,Dock.Top);
+                layout.Children.Insert(1,stop);
+                stop.Click += (_,__) => { stopRequested = true; stop.IsEnabled = false; status.Text = "Stopping…"; };
+                var start = Add(bar,"Run locally",async () =>
+                {
+                    try
+                    {
+                        if (running || saved != graph.Text || editor.Text != initial || validated != graph.Text)
+                            throw new InvalidOperationException("Apply, save and validate this profile via TestBench MCP first.");
+                        if (RunAllowed?.Invoke() != true || modes.SelectedItem is not string mode)
+                            throw new InvalidOperationException("Check the selected mode and MCP permissions.");
+                        var server = CurrentServer();
+                        running = true; stopRequested = false;
+                        bar.IsEnabled = right.IsEnabled = canvas.IsHitTestVisible = false;
+                        stop.Visibility = Visibility.Visible; stop.IsEnabled = true;
+                        status.Text = "Validating saved profile…";
+                        await ScenarioExecution.RunAsync(server,path,tracker.RecordedHash(path)!,mode,graph.ScenarioId,
+                            prompt => CurrentServer() == server && MessageBox.Show(this,prompt,"TestBench",MessageBoxButton.YesNo) == MessageBoxResult.Yes,
+                            ShowProgress,() => stopRequested);
+                    }
+                    catch (Exception ex) { status.Text = ex.Message; }
+                    finally
+                    {
+                        running = false;
+                        bar.IsEnabled = right.IsEnabled = canvas.IsHitTestVisible = true;
+                        stop.Visibility = Visibility.Collapsed;
+                    }
+                });
+                start.ToolTip = "Run without debugging (Ctrl+F5)";
+                stop.ToolTip = "Stop run (Shift+F5)";
+                PreviewKeyDown += (_,key) =>
+                {
+                    if (key.Key != Key.F5 || key.IsRepeat) return;
+                    Button? target = Keyboard.Modifiers switch
+                    {
+                        ModifierKeys.Control when !running => start,
+                        ModifierKeys.Shift when running => stop,
+                        _ => null
+                    };
+                    if (target == null || !target.IsEnabled) return;
+                    key.Handled = true;
+                    target.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                };
+                Closing += (_,args) => { if (running) { args.Cancel = true; stopRequested = true; } };
             }
             Add(bar,graph.Sequence ? "+ Step" : "+ Node",() => Select(false,-1,graph.Sequence ?
                 "{\"t\":0,\"at\":\"\",\"label\":\"\"}" :
@@ -132,7 +185,7 @@ namespace NexaCoder.Desktop
                 if (index >= 0 && MessageBox.Show(this,"Delete selection and attached connections?","Graph",MessageBoxButton.YesNo) == MessageBoxResult.Yes)
                     Change(null);
             });
-            Closing += (_,args) => args.Cancel = (saved != graph.Text || editor.Text != initial) &&
+            Closing += (_,args) => args.Cancel = args.Cancel || (saved != graph.Text || editor.Text != initial) &&
                 MessageBox.Show(this,"Discard unsaved changes?","Graph",MessageBoxButton.YesNo) != MessageBoxResult.Yes;
             Draw();
         }
@@ -301,9 +354,36 @@ namespace NexaCoder.Desktop
             status.Text = "Saved • backup in " + folder;
         }
 
+        void ShowProgress(ScenarioProgress progress)
+        {
+            status.Text = $"{progress.State}  •  {progress.Results.Count} completed  •  {progress.RunId}  •  {progress.Output}";
+            for (int i = 0; i < transitions.Count; i++)
+            {
+                bool reached = progress.Results.ContainsKey(i);
+                bool entering = reached && progress.Current == i+1;
+                transitions[i].Stroke = entering ? Brushes.DodgerBlue :
+                    reached && progress.Results.ContainsKey(i+1) ? Brushes.Teal : Brushes.Gray;
+                transitions[i].StrokeThickness = entering ? 4 : 2;
+            }
+            for (int i = 0; i < vertices.Count; i++)
+            {
+                var button = vertices[i];
+                bool active = progress.Current == i;
+                progress.Results.TryGetValue(i,out string? result);
+                button.Content = graph.Nodes[i].Id + "   " + (active ? "▶ Running" : result) + "\n" + graph.Nodes[i].Caption;
+                button.BorderThickness = new Thickness(active ? 4 : 2);
+                button.BorderBrush = active ? Brushes.DodgerBlue : result switch
+                {
+                    "Pass" => Brushes.SeaGreen, "Fail" or "Stopped" => Brushes.OrangeRed,
+                    "Unchecked" => Brushes.DarkOrange, "Done" => Brushes.Teal, _ => Brushes.Gray
+                };
+                if (active) button.BringIntoView();
+            }
+        }
+
         void Draw()
         {
-            canvas.Children.Clear(); selected.Clear();
+            canvas.Children.Clear(); selected.Clear(); vertices.Clear(); transitions.Clear();
             index = -1; edge = false; editor.Text = initial = "";
             status.Text = graph.Errors.Count == 0 ? "Local structure check passed • select a node or connection to edit JSON" :
                 string.Join("\n",graph.Errors);
@@ -325,6 +405,7 @@ namespace NexaCoder.Desktop
                         Points = new PointCollection { new(232,start),new(x,start),new(x,end),new(234,end),
                             new(242,end-5),new(234,end),new(242,end+5) } };
                     canvas.Children.Add(line);
+                    if (graph.Sequence) transitions.Add(line);
                 }
                 if (graph.Sequence) continue;
                 var link = Add(canvas,e.From + " → " + e.To + "   " + e.Caption,() => Select(true,k,e.Json));
@@ -341,6 +422,7 @@ namespace NexaCoder.Desktop
                 check.Unchecked += (_,__) => selected.Remove(k);
                 Canvas.SetLeft(check,4); Canvas.SetTop(check,110*i+40);
                 canvas.Children.Add(check);
+                vertices.Add(button);
                 button.Width = 202; button.Height = 62;
                 button.ToolTip = n.Caption;
                 Canvas.SetLeft(button,24); Canvas.SetTop(button,110*i+12);

@@ -8,6 +8,7 @@ using System.Windows.Input;
 using System.Windows.Threading;
 using NexaCoder.Core.Config;
 using NexaCoder.Core.Mcp;
+using NexaCoder.Core.Permissions;
 using NexaCoder.Tools.Hosting;
 
 namespace NexaCoder.Desktop.ViewModels
@@ -16,6 +17,14 @@ namespace NexaCoder.Desktop.ViewModels
     public sealed partial class MainViewModel
     {
         McpManager? _mcp;
+
+        internal bool GraphToolsAllowed(params string[] names)
+        {
+            if (_config == null) return false;
+            var rules = new PermissionEngine(_config.Permissions,null,_config.AutoApprove,_config.DefaultPermissions);
+            return rules.Evaluate(PermissionEngine.McpStartAction,BuiltInMcpRegistry.TestBench) != PermissionEffect.Deny &&
+                names.All(n => rules.Evaluate(PermissionEngine.McpAction,BuiltInMcpRegistry.TestBench + "/" + n) != PermissionEffect.Deny);
+        }
 
         internal McpServerConnection? ScenarioServer => _mcp?.Servers.FirstOrDefault(s =>
             s.Name == BuiltInMcpRegistry.TestBench && s.Options.Enabled && s.Options.BuiltIn != null &&
