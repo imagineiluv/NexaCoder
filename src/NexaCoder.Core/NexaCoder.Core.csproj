@@ -128,6 +128,8 @@
     <Compile Include="Config\NexaConfig.cs" />
     <Compile Include="Config\YamlConfig.cs" />
     <Compile Include="Config\McpSettingsEditor.cs" />
+    <Compile Include="Config\GeneralSettingsEditor.cs" />
+    <Compile Include="Config\ModelPresetRegistry.cs" />
     <Compile Include="Files\FileState.cs" />
     <Compile Include="Files\FileWalker.cs" />
     <Compile Include="Files\Glob.cs" />

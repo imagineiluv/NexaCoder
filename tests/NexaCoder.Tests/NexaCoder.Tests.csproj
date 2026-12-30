@@ -153,6 +153,8 @@
     <Compile Include="LlmClientTests.cs" />
     <Compile Include="McpTests.cs" />
     <Compile Include="McpSettingsEditorTests.cs" />
+    <Compile Include="GeneralSettingsTests.cs" />
+    <Compile Include="GeneralSettingsWindowTests.cs" />
     <Compile Include="TestBenchMcpTests.cs" />
     <Compile Include="ExcelTests.cs" />
     <Compile Include="EmptyEditTests.cs" />
