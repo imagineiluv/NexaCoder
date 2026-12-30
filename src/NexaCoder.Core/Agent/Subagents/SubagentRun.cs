@@ -88,7 +88,7 @@ namespace NexaCoder.Core.Agent.Subagents
         internal IAgentObserver? Shown { get; set; }
 
         /// <summary>Real code went with the question, so an answer without a tool call is no guess.</summary>
-        internal bool HasSeenCode { get; set; }
+        public bool HasSeenCode { get; internal set; }
 
         internal bool IsStopping { get; private set; }
 
