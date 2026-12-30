@@ -83,6 +83,7 @@
     <Compile Include="AskedLayoutTests.cs" />
     <Compile Include="AskedLookTests.cs" />
     <Compile Include="AskedNamesTests.cs" />
+    <Compile Include="ChatLayoutTests.cs" />
     <Compile Include="CodeDigestTests.cs" />
     <Compile Include="NumberRangeTests.cs" />
     <Compile Include="TimeOfDayTests.cs" />
