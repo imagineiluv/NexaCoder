@@ -89,6 +89,7 @@ namespace NexaCoder.Core.Config
         public SimulatorOptions Simulators { get; set; } = new();
 
         public SvnOptions Svn { get; set; } = new();
+        public TestBenchOptions TestBench { get; set; } = new();
 
         /// <summary>The user's own settings and instructions: ~/.nexacoder, or the folder NEXACODER_USER_DIR names.</summary>
         public static string UserFolder => EnvironmentValue("NEXACODER_USER_DIR") ??
@@ -243,6 +244,21 @@ namespace NexaCoder.Core.Config
                         if (exe.Value is not null) notices.Add($"{path}: svn.executable is ignored in a repository's file; {Where}.");
                     }
                 }
+
+                else if (property.Key.Equals("testBench", StringComparison.OrdinalIgnoreCase) && property.Value is JsonObject bench)
+                {
+                    KeepBuiltInDisabled(bench, "testBench");
+                    foreach (var member in bench.ToList())
+                    {
+                        bool execution = member.Key.Equals("allowLocalRun", StringComparison.OrdinalIgnoreCase) ||
+                            member.Key.Equals("allowDraftWrite", StringComparison.OrdinalIgnoreCase);
+                        if (execution && member.Value is JsonValue v && v.TryGetValue<bool>(out var allowed) && !allowed) continue;
+                        if (!execution && !member.Key.Equals("executable", StringComparison.OrdinalIgnoreCase)) continue;
+                        bench.Remove(member.Key);
+                        notices.Add($"{path}: testBench.{member.Key} is owner-controlled; {Where}.");
+                    }
+                }
+
                 else if (property.Key.Equals("simulators", StringComparison.OrdinalIgnoreCase) && property.Value is JsonObject simulators)
                 {
                     KeepBuiltInDisabled(simulators, "simulators");
@@ -1027,6 +1043,16 @@ namespace NexaCoder.Core.Config
 
         /// <summary>Attached pictures are scaled down to this many pixels on their longer side. Larger ones show more and take more context.</summary>
         public int ImageMaxSide { get; set; } = 1600;
+    }
+
+
+    /// <summary>Local NexaTestBench stdio host. Inspection only unless the owner explicitly opts in.</summary>
+    public sealed class TestBenchOptions
+    {
+        public bool Enabled { get; set; } = true;
+        public string? Executable { get; set; }
+        public bool AllowLocalRun { get; set; }
+        public bool AllowDraftWrite { get; set; }
     }
 
     /// <summary>Built-in local SVN MCP, enabled by default. Only personal settings can specify an executable.</summary>

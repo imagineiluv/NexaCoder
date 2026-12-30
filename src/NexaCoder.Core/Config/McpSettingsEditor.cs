@@ -63,8 +63,8 @@ namespace NexaCoder.Core.Config
                         _snapshots[Path.GetFullPath(candidate)] = ReadBytes(candidate);
             }
             _initial = NexaConfig.LoadDraft(_root, _app, _user, null, null);
-            _section = builtIn ? name == BuiltInMcpRegistry.Svn ? "svn" : "simulators" : "mcpServers";
-            if (builtIn && name != BuiltInMcpRegistry.Svn && name != SimulatorServers.Plc && name != SimulatorServers.Secs)
+            _section = builtIn ? name == BuiltInMcpRegistry.Svn ? "svn" : name == BuiltInMcpRegistry.TestBench ? "testBench" : "simulators" : "mcpServers";
+            if (builtIn && name != BuiltInMcpRegistry.Svn && name != BuiltInMcpRegistry.TestBench && name != SimulatorServers.Plc && name != SimulatorServers.Secs)
                 throw new InvalidDataException("Unknown built-in MCP.");
             var projectDoc = distinctProject && File.Exists(repository) ? ReadDocument(repository) : new JsonObject();
             // Keep a repository-specified command in the repository trust boundary.
@@ -81,6 +81,15 @@ namespace NexaCoder.Core.Config
                 Add("enabled", "Enable SVN", Bool(_initial.Svn.Enabled), "true or false");
                 Add("executable", "SVN executable", _initial.Svn.Executable, "Absolute local svn.exe outside the project; blank = automatic discovery.");
             }
+
+            else if (builtIn && name == BuiltInMcpRegistry.TestBench)
+            {
+                Add("enabled", "Enable NexaOps.Work TestBench", Bool(_initial.TestBench.Enabled), "true or false");
+                Add("executable", "TestBench CLI executable", _initial.TestBench.Executable, "Local NexaTestBench.Cli.exe with NexaTestBench.Mcp.v1 beside it, outside the opened project; blank = automatic discovery.");
+                Add("allowDraftWrite", "Allow validated local draft creation", Bool(_initial.TestBench.AllowDraftWrite), "Off by default. The agent still needs permission for tool calls.");
+                Add("allowLocalRun", "Allow local simulator scenario runs", Bool(_initial.TestBench.AllowLocalRun), "Off by default. Loopback only; no physical equipment. Tool calls still require permission.");
+            }
+
             else if (builtIn)
             {
                 if (!_project)
@@ -141,7 +150,7 @@ namespace NexaCoder.Core.Config
 
         JsonNode? Value(McpSettingsField field, string text)
         {
-            if (field.Key == "enabled")
+            if (field.Key == "enabled" || field.Key == "allowLocalRun" || field.Key == "allowDraftWrite")
             {
                 if (!bool.TryParse(text, out var b)) throw new InvalidDataException("Enable must be true or false.");
                 return JsonValue.Create(b);
@@ -169,9 +178,17 @@ namespace NexaCoder.Core.Config
                 var volume = Path.GetPathRoot(text);
                 if (volume is not { Length: 3 } || volume[1] != ':' || !PathUtil.IsSafePath(text) || text.Contains("${"))
                     throw new InvalidDataException("Use a safe absolute local path.");
-                if (field.Key == "executable" && (!Path.GetFileName(text).Equals("svn.exe", StringComparison.OrdinalIgnoreCase) ||
-                    !File.Exists(text) || PathUtil.IsAtOrBelow(_root, PathUtil.Normalize(text))))
-                    throw new InvalidDataException("Select an existing svn.exe outside the opened project.");
+                if (field.Key == "executable")
+                {
+                    if (_name == BuiltInMcpRegistry.TestBench)
+                    {
+                        if (!BuiltInMcpRegistry.IsTestBenchExecutable(text, _root))
+                            throw new InvalidDataException("Select an existing NexaTestBench.Cli.exe outside the opened project with NexaTestBench.Mcp.v1 beside it.");
+                    }
+                    else if (!Path.GetFileName(text).Equals("svn.exe", StringComparison.OrdinalIgnoreCase) ||
+                        !File.Exists(text) || PathUtil.IsAtOrBelow(_root, PathUtil.Normalize(text)))
+                        throw new InvalidDataException("Select an existing svn.exe outside the opened project.");
+                }
                 if (field.Key == "folder" && (!Directory.Exists(text) || PathUtil.IsAtOrBelow(_root, PathUtil.Normalize(text))))
                     throw new InvalidDataException("Choose an existing installation folder outside the opened project.");
             }
@@ -203,7 +220,7 @@ namespace NexaCoder.Core.Config
             var next = NexaConfig.LoadDraft(_root, _app, _user, TargetPath, draft);
             JsonObject effective;
             if (_builtIn)
-                effective = JsonSerializer.SerializeToNode(_name == BuiltInMcpRegistry.Svn ? (object)next.Svn : next.Simulators, NexaConfig.JsonOptions)!.AsObject();
+                effective = JsonSerializer.SerializeToNode(_name == BuiltInMcpRegistry.Svn ? (object)next.Svn : _name == BuiltInMcpRegistry.TestBench ? next.TestBench : (object)next.Simulators, NexaConfig.JsonOptions)!.AsObject();
             else
             {
                 if (!next.McpServers.TryGetValue(_name, out var proposed)) throw new InvalidDataException("Server definition is missing.");

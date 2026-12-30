@@ -275,7 +275,9 @@ namespace NexaCoder.Core.Mcp
         public JsonObject Parameters { get; }
 
         /// <summary>The server's readOnlyHint: such tools are offered in plan mode too (and still ask before running).</summary>
-        public bool IsReadOnly => _info.ReadOnlyHint;
+        public bool IsReadOnly => _info.ReadOnlyHint && !(_server.Options.BuiltIn is not null &&
+            _server.Name.Equals(BuiltInMcpRegistry.TestBench, StringComparison.OrdinalIgnoreCase) &&
+            _info.Name is "tb_create_draft" or "tb_run_start" or "tb_run_cancel");
 
         public string ServerName => _server.Name;
 

@@ -95,9 +95,9 @@ namespace NexaCoder.Desktop.ViewModels
             foreach (var field in _editor.Fields)
             {
                 _fields.Children.Add(new TextBlock { Text = field.Label, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 12, 0, 3) });
-                if (field.Key == "enabled")
+                if (field.Key == "enabled" || field.Key == "allowLocalRun" || field.Key == "allowDraftWrite")
                 {
-                    var check = new CheckBox { Content = "Enabled", IsChecked = field.Value == "true" };
+                    var check = new CheckBox { Content = field.Key == "enabled" ? "Enabled" : "Explicitly allow", IsChecked = field.Value == "true" };
                     _fields.Children.Add(check);
                     _read[field.Key] = () => check.IsChecked == true ? "true" : "false";
                 }
@@ -120,7 +120,7 @@ namespace NexaCoder.Desktop.ViewModels
                                 return;
                             }
                             var picker = new Microsoft.Win32.OpenFileDialog { CheckFileExists = true,
-                                Filter = field.Key == "executable" ? "SVN executable|svn.exe" : "YAML files|*.yaml;*.yml" };
+                                Filter = field.Key == "executable" ? "Local executable|*.exe" : "YAML files|*.yaml;*.yml" };
                             if (picker.ShowDialog(this) == true) box.Text = picker.FileName;
                         };
                         _fields.Children.Add(line);

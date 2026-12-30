@@ -99,14 +99,14 @@ namespace NexaCoder.Desktop.ViewModels
         void UpdateMcpPlaceholders(NexaConfig config)
         {
             _mcpPlaceholders.Clear();
-            foreach (var name in new[] { BuiltInMcpRegistry.Svn, SimulatorServers.Plc, SimulatorServers.Secs })
+            foreach (var name in new[] { BuiltInMcpRegistry.Svn, SimulatorServers.Plc, SimulatorServers.Secs, BuiltInMcpRegistry.TestBench })
             {
                 var actual = BuiltInMcpRegistry.FindConfiguredName(config, name);
                 if (actual is not null) continue; // an explicit alias is already shown under its real name
-                var enabled = name == BuiltInMcpRegistry.Svn ? config.Svn?.Enabled == true : config.Simulators.Enabled;
+                var enabled = name == BuiltInMcpRegistry.Svn ? config.Svn?.Enabled == true : name == BuiltInMcpRegistry.TestBench ? config.TestBench?.Enabled == true : config.Simulators.Enabled;
                 _mcpPlaceholders.Add(enabled
-                    ? new McpEntry(name, "not applicable", name == BuiltInMcpRegistry.Svn ? "Open the SVN working-copy root (with .svn/wc.db)." : "No server registered for this project. Reload to check again.", OpenMcpSettings)
-                    : new McpEntry(name, "off in the settings", name == BuiltInMcpRegistry.Svn ? "svn.enabled is false." : "simulators.enabled is false.", OpenMcpSettings));
+                    ? new McpEntry(name, name == BuiltInMcpRegistry.TestBench ? "not installed" : "not applicable", name == BuiltInMcpRegistry.Svn ? "Open the SVN working-copy root (with .svn/wc.db)." : name == BuiltInMcpRegistry.TestBench ? "Install a MCP-enabled NexaTestBench package or choose its CLI in Settings." : "No server registered for this project. Reload to check again.", OpenMcpSettings)
+                    : new McpEntry(name, "off in the settings", name == BuiltInMcpRegistry.Svn ? "svn.enabled is false." : name == BuiltInMcpRegistry.TestBench ? "testBench.enabled is false." : "simulators.enabled is false.", OpenMcpSettings));
             }
         }
 

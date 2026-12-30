@@ -838,7 +838,7 @@ namespace NexaCoder.Tests
 
             // The sidebar includes missing and non-applicable built-ins; nothing was started.
             var side = Assert.Single(model.McpServers.Where(s => s.Name == "plc"));
-            Assert.Equal(3, model.McpServers.Count);
+            Assert.Equal(4, model.McpServers.Count);
             var missing = Assert.Single(model.McpServers.Where(s => s.Name == "secs"));
             Assert.True(missing.IsMissing);
             Assert.False(missing.CanStart);
@@ -848,7 +848,7 @@ namespace NexaCoder.Tests
             Assert.False(absent.StartCommand.CanExecute(null));
             Assert.Contains("current project", side.Target);
             Assert.Contains("emulator.yaml", side.Target);
-            Assert.Equal("0 connected / 3 shown", model.McpSidebarSummary);
+            Assert.Equal("0 connected / 4 shown", model.McpSidebarSummary);
             Assert.Equal(("plc", "starts when needed", "", true, false), (side.Name, side.State, side.Detail, side.CanStart, side.CanStop));
 
             model.McpDetailsCommand.Execute(null);
@@ -865,7 +865,7 @@ namespace NexaCoder.Tests
             Assert.Equal(("connected", "2 tools", "2 tools  show"), (side.State, side.Detail, side.ToolsText));
             Assert.Equal(new[] { "echo", "crash" }, side.Tools.Select(t => t.Name));
             Assert.Equal("1 connected, 1 not available", card.Summary);
-            Assert.Equal("1 connected / 3 shown", model.McpSidebarSummary);
+            Assert.Equal("1 connected / 4 shown", model.McpSidebarSummary);
 
             // Shown once; with a name something is done.
             await model.ExecuteCommandAsync("/mcp stop PLC");
@@ -882,7 +882,7 @@ namespace NexaCoder.Tests
             Assert.Equal("disconnected", side.SidebarState);
             Assert.True(side.CanStop);
             Assert.Empty(side.Tools);
-            Assert.Equal("0 connected / 3 shown", model.McpSidebarSummary);
+            Assert.Equal("0 connected / 4 shown", model.McpSidebarSummary);
             Assert.Equal("1 ended, starts again when it is called, 1 not available", card.Summary);
             await model.ExecuteCommandAsync("/mcp restart plc");
             Assert.True(side.IsConnected);
@@ -927,8 +927,9 @@ namespace NexaCoder.Tests
             using var model = new MainViewModel(a => a(), new DesktopSettings(), repo.Path_("desktop.json"));
             Assert.Contains("Open a project", model.McpSidebarSummary);
             await model.OpenFolderAsync(repo.Root);
-            Assert.Equal(new[] { "eqp", "my-svn", "plc" }, model.McpServers.Select(s => s.Name));
-            Assert.All(model.McpServers, s => Assert.Equal("disabled", s.SidebarState));
+            Assert.Equal(new[] { "eqp", "my-svn", "plc", "testbench" }, model.McpServers.Select(s => s.Name));
+            Assert.All(model.McpServers.Where(s => s.Name != "testbench"), s => Assert.Equal("disabled", s.SidebarState));
+            Assert.Equal("not installed", model.McpServers.Single(s => s.Name == "testbench").SidebarState);
             Assert.All(model.McpServers, s => Assert.False(s.IsConnected));
             Assert.False(model.McpServers.Single(s => s.Name == "plc").StartCommand.CanExecute(null));
         }
@@ -945,7 +946,7 @@ namespace NexaCoder.Tests
             model.Prompt = "/ㅡ체";
             await model.SubmitAsync();
             var card = Assert.IsType<McpStatusItem>(model.Feed.Items.Last());
-            Assert.Equal(("none", 3), (card.Summary, model.McpServers.Count));
+            Assert.Equal(("none", 4), (card.Summary, model.McpServers.Count));
             Assert.All(model.McpServers, s => Assert.False(s.CanStart));
             Assert.Contains("mcpServers", card.Hint);
         }
