@@ -14,6 +14,7 @@ namespace NexaCoder.Desktop.Controls
     /// done: until then they keep the height they had at the last width, or get a guessed one. Laying out a whole long conversation for
     /// each new width of the window, or when it is opened, takes seconds.
     /// The scroll position moves along when a message above the view turns out higher or lower, so what is read stays where it is.
+    /// The steps of a message and the lines of a diff are in such a panel too, inside that of the conversation.
     /// </summary>
     public sealed class ChatPanel : Panel
     {
@@ -40,6 +41,7 @@ namespace NexaCoder.Desktop.Controls
 
         readonly DispatcherTimer _timer;
         ScrollViewer? _viewer;
+        bool _isInner; // in a message
         double _width = double.NaN;
         bool _continue;
 
@@ -67,8 +69,10 @@ namespace NexaCoder.Desktop.Controls
         void Attach()
         {
             if (_viewer is not null) return;
-            for (DependencyObject? parent = this; parent is not null; parent = VisualTreeHelper.GetParent(parent))
+            _isInner = false;
+            for (var parent = VisualTreeHelper.GetParent(this); parent is not null; parent = VisualTreeHelper.GetParent(parent))
             {
+                if (parent is ChatPanel) _isInner = true;
                 if (parent is not ScrollViewer viewer) continue;
                 _viewer = viewer;
                 viewer.ScrollChanged += OnScrolled;
@@ -167,6 +171,8 @@ namespace NexaCoder.Desktop.Controls
                 if (old <= top) moved += slots[i].Height - before[i];
             }
 
+            // When all of a message is above the view, the panel around it sees to that.
+            if (_isInner && old <= top) moved = 0;
             if (moved != 0 && !follows) _viewer?.ScrollToVerticalOffset(_viewer.VerticalOffset + moved);
             if (Waiting > 0 && (isNew || !_timer.IsEnabled))
             {
