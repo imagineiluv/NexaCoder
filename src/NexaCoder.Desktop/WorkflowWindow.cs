@@ -20,7 +20,7 @@ namespace NexaCoder.Desktop
             var dialog = new Microsoft.Win32.OpenFileDialog { Filter = "Workflow or TestBench profile|*.workflow;*.json" };
             if (dialog.ShowDialog(this) != true) return;
             try { new WorkflowWindow(dialog.FileName) { Owner = this, Model = () => _vm.Settings?.Llm, Server = () => _vm.GraphToolsAllowed("tb_validate_all") ? _vm.ScenarioServer : null,
-                RunAllowed = () => _vm.GraphToolsAllowed("tb_run_start","tb_run_status","tb_run_cancel") }.Show(); }
+                DebugAllowed = () => _vm.GraphToolsAllowed("tb_debug_control"), RunAllowed = () => _vm.GraphToolsAllowed("tb_run_start","tb_run_status","tb_run_cancel") }.Show(); }
             catch (Exception e) { MessageBox.Show(this,e.Message,"Cannot open graph"); }
         }
     }
@@ -33,6 +33,10 @@ namespace NexaCoder.Desktop
         readonly List<System.Windows.Shapes.Polyline> transitions = new();
         readonly List<Button> vertices = new();
         bool running, stopRequested;
+        public Func<bool>? DebugAllowed { get; set; }
+        readonly HashSet<int> breakpoints = new();
+        ScenarioDebugger? debugger;
+        string Mark(int i) => breakpoints.Contains(i) ? "● " : "";
         readonly CheckBox autoCheck = new() { Content = "Auto-check via TestBench MCP", VerticalAlignment = VerticalAlignment.Center,
             ToolTip = "Validate the entire profile on the local TestBench server after each edit. No save or run." };
         CancellationTokenSource? checking;
@@ -87,7 +91,7 @@ namespace NexaCoder.Desktop
                     if (list.SelectedIndex == graph.Scenario) return;
                     try
                     {
-                        if (Discard()) { graph = new WorkflowGraph(graph.Text,list.SelectedIndex); Draw(); }
+                        if (Discard()) { graph = new WorkflowGraph(graph.Text,list.SelectedIndex); breakpoints.Clear(); Draw(); }
                     }
                     catch (Exception ex) { status.Text = ex.Message; }
                     list.SelectedIndex = graph.Scenario;
@@ -126,7 +130,26 @@ namespace NexaCoder.Desktop
                 DockPanel.SetDock(stop,Dock.Top);
                 layout.Children.Insert(1,stop);
                 stop.Click += (_,__) => { stopRequested = true; stop.IsEnabled = false; status.Text = "Stopping…"; };
-                var start = Add(bar,"Run locally",async () =>
+                var commands = new WrapPanel { Visibility = Visibility.Collapsed };
+                DockPanel.SetDock(commands,Dock.Top);
+                layout.Children.Insert(1,commands);
+                var resume = Add(commands,"Continue  F5",() => debugger?.Request("continue"));
+                var step = Add(commands,"Step  F10 / F11",() => debugger?.Request("step"));
+                var pause = Add(commands,"Pause at next step",() => debugger?.Request("pause"));
+                var toggle = Add(bar,"Breakpoint  F9",() =>
+                {
+                    if (index < 0 || edge) throw new InvalidOperationException("Select a step first.");
+                    if (!breakpoints.Remove(index)) breakpoints.Add(index);
+                    vertices[index].Content = Mark(index) + graph.Nodes[index].Id + "\n" + graph.Nodes[index].Caption;
+                });
+                var clear = Add(bar,"Clear breakpoints",() =>
+                {
+                    breakpoints.Clear();
+                    for (int i = 0; i < vertices.Count; i++) vertices[i].Content = graph.Nodes[i].Id + "\n" + graph.Nodes[i].Caption;
+                });
+                var start = Add(bar,"Run locally",() => Launch(false));
+                var debugStart = Add(bar,"Debug  F5",() => Launch(true));
+                async void Launch(bool debug)
                 {
                     try
                     {
@@ -135,31 +158,50 @@ namespace NexaCoder.Desktop
                         if (RunAllowed?.Invoke() != true || modes.SelectedItem is not string mode)
                             throw new InvalidOperationException("Check the selected mode and MCP permissions.");
                         var server = CurrentServer();
+                        if (debug && DebugAllowed?.Invoke() != true) throw new InvalidOperationException("Check MCP debugger permissions.");
+                        debugger = debug ? new ScenarioDebugger() : null;
+                        debugger?.Breakpoints.UnionWith(breakpoints);
+                        if (debug) commands.Visibility = Visibility.Visible;
+                        resume.IsEnabled = step.IsEnabled = false;
                         running = true; stopRequested = false;
                         bar.IsEnabled = right.IsEnabled = canvas.IsHitTestVisible = false;
                         stop.Visibility = Visibility.Visible; stop.IsEnabled = true;
                         status.Text = "Validating saved profile…";
                         await ScenarioExecution.RunAsync(server,path,tracker.RecordedHash(path)!,mode,graph.ScenarioId,
                             prompt => CurrentServer() == server && MessageBox.Show(this,prompt,"TestBench",MessageBoxButton.YesNo) == MessageBoxResult.Yes,
-                            ShowProgress,() => stopRequested);
+                            progress =>
+                            {
+                                ShowProgress(progress);
+                                resume.IsEnabled = step.IsEnabled = progress.State == "paused";
+                                pause.IsEnabled = progress.State == "running";
+                            },() => stopRequested,debugger);
                     }
                     catch (Exception ex) { status.Text = ex.Message; }
                     finally
                     {
                         running = false;
+                        debugger = null;
+                        commands.Visibility = Visibility.Collapsed;
                         bar.IsEnabled = right.IsEnabled = canvas.IsHitTestVisible = true;
                         stop.Visibility = Visibility.Collapsed;
                     }
-                });
+                }
                 start.ToolTip = "Run without debugging (Ctrl+F5)";
                 stop.ToolTip = "Stop run (Shift+F5)";
                 PreviewKeyDown += (_,key) =>
                 {
-                    if (key.Key != Key.F5 || key.IsRepeat) return;
-                    Button? target = Keyboard.Modifiers switch
+                    if (key.IsRepeat) return;
+                    var pressed = key.Key == Key.System ? key.SystemKey : key.Key;
+                    Button? target = (pressed,Keyboard.Modifiers) switch
                     {
-                        ModifierKeys.Control when !running => start,
-                        ModifierKeys.Shift when running => stop,
+                        (Key.F5,ModifierKeys.None) when !running => debugStart,
+                        (Key.F5,ModifierKeys.None) when debugger != null => resume,
+                        (Key.F9,ModifierKeys.None) when !running => toggle,
+                        (Key.F9,ModifierKeys.Control | ModifierKeys.Shift) when !running => clear,
+                        (Key.F10 or Key.F11,ModifierKeys.None) when debugger != null => step,
+                        (Key.Pause or Key.Cancel,ModifierKeys.Control | ModifierKeys.Alt) when debugger != null => pause,
+                        (Key.F5,ModifierKeys.Control) when !running => start,
+                        (Key.F5,ModifierKeys.Shift) when running => stop,
                         _ => null
                     };
                     if (target == null || !target.IsEnabled) return;
@@ -213,6 +255,7 @@ namespace NexaCoder.Desktop
         {
             var next = graph.Edit(edge,index,value);
             undo.Push(graph.Text); redo.Clear();
+            if (graph.Nodes.Count != next.Nodes.Count) breakpoints.Clear();
             graph = next;
             Draw();
         }
@@ -222,6 +265,7 @@ namespace NexaCoder.Desktop
             if (source.Count == 0 || !Discard()) return;
             var next = new WorkflowGraph(source.Peek(),graph.Scenario);
             target.Push(graph.Text); source.Pop();
+            if (graph.Nodes.Count != next.Nodes.Count) breakpoints.Clear();
             graph = next;
             Draw();
         }
@@ -370,7 +414,7 @@ namespace NexaCoder.Desktop
                 var button = vertices[i];
                 bool active = progress.Current == i;
                 progress.Results.TryGetValue(i,out string? result);
-                button.Content = graph.Nodes[i].Id + "   " + (active ? "▶ Running" : result) + "\n" + graph.Nodes[i].Caption;
+                button.Content = Mark(i) + graph.Nodes[i].Id + "   " + (active ? progress.State == "paused" ? "Ⅱ Paused" : "▶ Running" : result) + "\n" + graph.Nodes[i].Caption;
                 button.BorderThickness = new Thickness(active ? 4 : 2);
                 button.BorderBrush = active ? Brushes.DodgerBlue : result switch
                 {
@@ -416,7 +460,7 @@ namespace NexaCoder.Desktop
             {
                 int k = i;
                 var n = graph.Nodes[i];
-                var button = Add(canvas,n.Id + "\n" + n.Caption,() => Select(false,k,n.Json));
+                var button = Add(canvas,Mark(k) + n.Id + "\n" + n.Caption,() => Select(false,k,n.Json));
                 var check = new CheckBox { ToolTip = "Include in AI selection" };
                 check.Checked += (_,__) => selected.Add(k);
                 check.Unchecked += (_,__) => selected.Remove(k);

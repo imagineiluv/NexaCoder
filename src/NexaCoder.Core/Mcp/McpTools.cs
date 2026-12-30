@@ -324,7 +324,7 @@ namespace NexaCoder.Core.Mcp
 
         /// <summary>The server's readOnlyHint: such tools are offered in plan mode too (and still ask before running).</summary>
         public bool IsReadOnly => _info.ReadOnlyHint && !(IsBuiltInTestBench &&
-            (_info.Name is "tb_create_draft" or "tb_run_cancel" || IsTestBenchRunStart || IsTestBenchRetest));
+            (_info.Name is "tb_create_draft" or "tb_run_cancel" or "tb_debug_control" || IsTestBenchRunStart || IsTestBenchRetest));
 
         bool IsBuiltInTestBench => _server.Options.BuiltIn is not null &&
             _server.Name.Equals(BuiltInMcpRegistry.TestBench, StringComparison.OrdinalIgnoreCase);

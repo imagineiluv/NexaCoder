@@ -12,10 +12,38 @@ namespace NexaCoder.Core.Mcp
 {
     public sealed record ScenarioProgress(string RunId,string State,int? Current,IReadOnlyDictionary<int,string> Results,string Output);
 
+    public sealed class ScenarioDebugger
+    {
+        public HashSet<int> Breakpoints { get; } = new();
+        public int PauseId { get; private set; }
+        string? pending;
+
+        public bool Request(string action)
+        {
+            if (pending != null || (action == "pause" ? PauseId != 0 :
+                (action != "step" && action != "continue") || PauseId == 0)) return false;
+            pending = action;
+            return true;
+        }
+
+        internal string? Take()
+        {
+            var action = pending;
+            pending = null;
+            return action;
+        }
+
+        internal void Update(int id)
+        {
+            if (id != PauseId) pending = null;
+            PauseId = id;
+        }
+    }
+
     public static class ScenarioExecution
     {
         public static async Task RunAsync(McpServerConnection server,string path,string savedHash,string mode,string scenario,
-            Func<string,bool> approve,Action<ScenarioProgress> show,Func<bool> stop)
+            Func<string,bool> approve,Action<ScenarioProgress> show,Func<bool> stop, ScenarioDebugger? debug = null)
         {
             if (server.Options.BuiltIn == null || server.Name != BuiltInMcpRegistry.TestBench ||
                 !server.IsConnected || !server.Options.Args.Contains("--allow-local-run") ||
@@ -48,22 +76,41 @@ namespace NexaCoder.Core.Mcp
                     throw new IOException("Run does not match this scenario revision.");
                 return data;
             }
-            var start = await Call("tb_run_start",new JsonObject { ["profile"] = relative, ["profileRevision"] = revision,
-                ["mode"] = mode, ["scenario"] = scenario, ["confirm"] = true });
+            if (debug != null && !server.Tools.Any(t => t.Name == "tb_debug_control"))
+                throw new InvalidOperationException("Update TestBench to enable step debugging.");
+            var args = new JsonObject { ["profile"] = relative, ["profileRevision"] = revision,
+                ["mode"] = mode, ["scenario"] = scenario, ["confirm"] = true };
+            if (debug != null)
+            {
+                var points = new JsonArray();
+                foreach (int index in debug.Breakpoints) points.Add(index.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                args["breakpoints"] = points;
+                args["timeoutSeconds"] = 300;
+            }
+            var start = await Call("tb_run_start",args);
             string id = start["runId"]?.GetValue<string>() ?? throw new IOException("Missing run ID.");
             bool cancelled = false;
             while (true)
             {
                 bool cancel = !cancelled && stop();
                 cancelled |= cancel;
-                var report = await Call(cancel ? "tb_run_cancel" : "tb_run_status",new JsonObject { ["runId"] = id });
+                var request = new JsonObject { ["runId"] = id };
+                var action = cancelled ? null : debug?.Take();
+                if (action != null)
+                {
+                    request["action"] = action;
+                    if (action != "pause") request["pauseId"] = debug!.PauseId;
+                }
+                var report = await Call(cancel ? "tb_run_cancel" : action != null ? "tb_debug_control" : "tb_run_status",request);
                 if (report["runId"]?.GetValue<string>() != id) throw new IOException("Unexpected run ID.");
                 var state = report["state"]?.GetValue<string>() ?? throw new IOException("Missing run state.");
                 var current = report["currentStepIndex"]?.GetValue<int>();
                 var results = report["steps"]!.AsArray().ToDictionary(s => s!["index"]!.GetValue<int>(),s => s!["result"]!.GetValue<string>());
                 if (current < 0 || current >= count || results.Keys.Any(k => k < 0 || k >= count))
                     throw new IOException("Invalid step index.");
-                show(new ScenarioProgress(id,state,current,results,report["output"]?.GetValue<string>() ?? ""));
+                bool paused = report["paused"]?.GetValue<bool>() == true;
+                debug?.Update(paused ? report["pauseId"]!.GetValue<int>() : 0);
+                show(new ScenarioProgress(id,paused ? "paused" : state,current,results,report["output"]?.GetValue<string>() ?? ""));
                 if (state != "running" && state != "cancelling") return;
                 await Task.Delay(200);
             }
