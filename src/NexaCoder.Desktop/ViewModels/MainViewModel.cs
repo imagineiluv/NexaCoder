@@ -683,6 +683,27 @@ namespace NexaCoder.Desktop.ViewModels
             Attach(paths);
         }
 
+        bool _preparingClipboardTable;
+
+        /// <summary>Only user-pasted large text is examined. Never save a clipboard file or replace the current draft during parsing.</summary>
+        public async Task<string?> PrepareClipboardTableAsync(string text)
+        {
+            if (!ClipboardTable.IsLargeCandidate(text)) return null;
+            if (text.Length > ClipboardTable.MaxInputChars)
+                throw new InvalidOperationException("Clipboard selection is too large. Paste smaller scenario ranges.");
+            var app = _app ?? throw new InvalidOperationException("Open the project folder before pasting a large spreadsheet table.");
+            if (_preparingClipboardTable) throw new InvalidOperationException("A clipboard table is already being prepared.");
+            _preparingClipboardTable = true;
+            try
+            {
+                var table = await Task.Run(() => ClipboardTable.TryParse(text));
+                if (!ReferenceEquals(app, _app))
+                    throw new InvalidOperationException("The project or session changed during paste. Paste the same cells again.");
+                return table is null ? null : app.ClipboardTables.Add(table);
+            }
+            finally { _preparingClipboardTable = false; }
+        }
+
         /// <summary>A picture pasted from the clipboard: saved in .nexacoder/pasted, then attached like any other file.</summary>
         public async Task AttachPictureAsync(byte[] png)
         {
@@ -1166,6 +1187,7 @@ namespace NexaCoder.Desktop.ViewModels
         /// <summary>Enter in the prompt: a /command, or a request for the agent.</summary>
         public async Task SubmitAsync()
         {
+            if (_preparingClipboardTable) { Feed.AddNotice("Wait until the clipboard table is ready.", NoticeLevel.Warning); return; }
             var input = Prompt.Trim();
             if (input.Length == 0) return;
             if (PromptInput.IsSlashCommand(input))

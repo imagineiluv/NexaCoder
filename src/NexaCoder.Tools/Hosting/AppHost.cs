@@ -56,6 +56,7 @@ namespace NexaCoder.Tools.Hosting
         /// <summary>The model of llm.visionModel, or null.</summary>
         OpenAiChatClient? VisionLlm { get; set; }
         public ToolContext Context { get; }
+        public ClipboardTables ClipboardTables { get; private set; } = null!;
         public CodingAgent Agent { get; }
         public TranscriptLog Log { get; }
         public SessionStore Store { get; }
@@ -216,6 +217,8 @@ namespace NexaCoder.Tools.Hosting
             var index = new SymbolIndex();
             var workspace = new SemanticWorkspace();
             var tools = StandardTools.Create(index, workspace);
+            var clipboardTables = new ClipboardTables();
+            tools.AddProvider(clipboardTables);
             if (config.Agent.Memory) tools.Add(new RememberTool(memory));
             tools.Add(new TodoWriteTool(session));
             if (wiki is not null) tools.Add(new WikiSearchTool(wiki)).Add(new WikiReadTool(wiki));
@@ -319,7 +322,7 @@ namespace NexaCoder.Tools.Hosting
                 }
             }
 
-            var host = new AppHost(root, config, llm, context, agent, log, store, resumed, mcp, instructions, memory, web) { Wiki = wiki, Screen = screen, Subagents = new SubagentHost(agent, subagents, places) { Own = ownAgents }, SubagentLlm = subagentLlm, EscalationLlm = escalationLlm, VisionLlm = visionLlm };
+            var host = new AppHost(root, config, llm, context, agent, log, store, resumed, mcp, instructions, memory, web) { ClipboardTables = clipboardTables, Wiki = wiki, Screen = screen, Subagents = new SubagentHost(agent, subagents, places) { Own = ownAgents }, SubagentLlm = subagentLlm, EscalationLlm = escalationLlm, VisionLlm = visionLlm };
             if (context.Permissions.Saved is { } saved && saved.All.Count == 0 && saved.Problem is { } unread) host.Notices.Add(unread + ". What you allowed always is asked about again.");
             host.Notices.AddRange(wikiNotices);
             host.Notices.AddRange(subagentNotices);
@@ -510,6 +513,7 @@ namespace NexaCoder.Tools.Hosting
 
         public void Dispose()
         {
+            ClipboardTables.Close();
             Llm.Dispose();
             SubagentLlm?.Dispose();
             EscalationLlm?.Dispose();
