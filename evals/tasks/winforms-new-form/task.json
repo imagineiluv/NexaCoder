@@ -1,0 +1,12 @@
+{
+  // Two new files with a partial class; both have to be in Desk.WinForms.csproj, or the build fails.
+  "category": "winforms",
+  "base": "desk",
+  "prompt": "새 주문을 입력하는 윈폼 `OrderForm`을 Desk.WinForms 프로젝트에 추가해 주세요. 파일은 OrderForm.cs와 OrderForm.Designer.cs로 나눕니다(MainForm과 같은 방식).\n- 생성자: `OrderForm(string id, decimal unitPrice)`\n- 컨트롤: TextBox `customerBox`, NumericUpDown `quantityBox`(최소 1, 최대 999), Button `okButton`(확인), Button `cancelButton`(취소). 칸마다 이름표(Label)를 둡니다.\n- 고객 이름이 비어 있거나 공백뿐이면 확인 버튼을 누를 수 없습니다.\n- 확인을 누르면 DialogResult가 OK가 되고, `Order? Result` 속성에 입력한 주문이 들어갑니다(고객 이름의 앞뒤 공백은 뺌). 취소하면 Result는 null입니다.\nMainForm은 고치지 않습니다.",
+  "checks": [
+    { "type": "changedFiles", "allow": ["src/Desk.WinForms/**", "tests/**"] },
+    { "type": "fileContains", "path": "src/Desk.WinForms/OrderForm.Designer.cs", "value": "partial class OrderForm" },
+    { "type": "build" },
+    { "type": "test", "minPassed": 10 }
+  ]
+}

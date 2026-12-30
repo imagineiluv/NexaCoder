@@ -1,0 +1,10 @@
+{
+  "category": "bugfix",
+  "base": "shop",
+  "prompt": "재고가 모자란 주문을 결제하면 실패하는 것은 맞는데, 실패한 뒤에 보면 앞쪽 상품의 재고가 이미 줄어 있습니다. 결제가 실패하면 재고가 하나도 바뀌지 않게 고쳐 주세요. 같은 상품이 여러 줄에 있는 주문도 맞게 처리되어야 합니다.",
+  "checks": [
+    { "type": "changedFiles", "allow": ["src/**", "tests/**"] },
+    { "type": "build" },
+    { "type": "test", "minPassed": 10 }
+  ]
+}

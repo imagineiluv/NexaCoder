@@ -3,12 +3,15 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using NexaCoder.Cli;
 using NexaCoder.Core.Agent;
+using NexaCoder.Core.Build;
 using NexaCoder.Core.Config;
 using NexaCoder.Core.Llm;
+using NexaCoder.Core.Permissions;
 using NexaCoder.Core.Tools;
 using NexaCoder.Tools;
 using Xunit;
@@ -25,12 +28,12 @@ namespace NexaCoder.Tests
             public override void OnToolResult(ToolCall call, ToolResult result) => Results.Add(result);
         }
 
-        static CodingAgent CreateAgent(TempRepo repo, ILlmClient llm, NexaConfig? config = null)
+        static CodingAgent CreateAgent(TempRepo repo, ILlmClient llm, NexaConfig? config = null, ToolRegistry? tools = null)
         {
             config ??= new NexaConfig();
             var ctx = repo.Context(config: config);
             var prompt = new SystemPromptBuilder(repo.Root, config, ProjectScanner.BuildContext(repo.Root, ctx.Walker));
-            return new CodingAgent(llm, StandardTools.Create(), ctx, prompt);
+            return new CodingAgent(llm, tools ?? StandardTools.Create(), ctx, prompt);
         }
 
         [Fact]
@@ -615,6 +618,28 @@ namespace NexaCoder.Tests
             Assert.Equal("one\ntwo\n", repo.Read("a.txt"));
         }
 
+        [Fact]
+        public async Task The_log_has_all_of_a_call_that_was_cut_off()
+        {
+            using var repo = new TempRepo();
+            repo.Write("a.txt", "one\n");
+            var config = new NexaConfig();
+            config.Llm.MaxOutputTokens = 200;
+            var arguments = "{\"path\": \"a.txt\", \"content\": \"" + string.Concat(Enumerable.Repeat("one more line\\n", 200));
+            var llm = new ScriptedLlm()
+                .Then(new ChatResponse { ToolCalls = new[] { new ToolCall("c1", "write", arguments) }, FinishReason = "length", Usage = new TokenUsage(10, 200) })
+                .ThenAnswer("Too long.");
+            var path = repo.Path_("log/s.jsonl");
+            var context = repo.Context(config: config);
+            var agent = new CodingAgent(llm, new ToolRegistry().Add(new WriteTool()), context, new SystemPromptBuilder(repo.Root, config, ""), log: new TranscriptLog(path));
+
+            await agent.RunAsync("Make a.txt longer.", NullAgentObserver.Instance, CancellationToken.None);
+
+            var entry = Assert.Single(System.IO.File.ReadAllLines(path).Select(l => System.Text.Json.Nodes.JsonNode.Parse(l)!).Where(o => o["cutOff"] is not null));
+            Assert.Equal(("write", "c1", arguments), ((string?)entry["cutOff"], (string?)entry["tool_call_id"], (string?)entry["arguments"]));
+            Assert.Equal(400, agent.Session.History.First(m => m.ToolCalls?.Count > 0).ToolCalls![0].Arguments.Length);
+        }
+
         [Theory]
         [InlineData("{\"path\": \"a.cs\", \"new_string\": \"int a;\\n", true)]
         [InlineData("{\"path\": \"a.cs\", \"new_string\": \"int a;\n int b", true)]
@@ -623,6 +648,27 @@ namespace NexaCoder.Tests
         [InlineData("{\"path\": a.cs", false)]
         [InlineData("", false)]
         public void An_unfinished_object_is_known(string json, bool unfinished) => Assert.Equal(unfinished, LenientJson.IsUnfinished(json));
+
+        /// <summary>A check before the loop or a change in it: the model knew the place, and was told that it did not.</summary>
+        [Fact]
+        public async Task Answers_that_change_neighbouring_lines_keep_to_one_place()
+        {
+            using var repo = new TempRepo();
+            repo.Write("Cart.cs", "class Cart\n{\n    void Pay()\n    {\n        foreach (var line in Lines)\n        {\n            Remove(line);\n        }\n    }\n}\n");
+            var config = new NexaConfig();
+            config.Llm.Model = "qwen3-8b";
+            config.Agent.SelfReview = false;
+            var llm = new ScriptedLlm().ThenCall("read", new { path = "Cart.cs" });
+            for (int i = 0; i < 2; i++) ThenEdit(llm, "Cart.cs", "            Remove(line);", "            if (Has(line)) Remove(line);");
+            for (int i = 0; i < 2; i++) ThenEdit(llm, "Cart.cs", "foreach (var line in Lines)", "foreach (var line in Checked(Lines))");
+            llm.ThenCall("read", new { path = "Cart.cs" }).ThenAnswer("Fixed.");
+            var agent = CreateAgent(repo, llm, config);
+            await agent.RunAsync("Cart의 버그를 고쳐 주세요.", new CallRecorder(), CancellationToken.None);
+
+            Assert.Contains("if (Has(line)) Remove(line);", repo.Read("Cart.cs"));
+            Assert.Equal(1, agent.Context.Stats[AgentStats.EditVoted]);
+            Assert.Equal(0, agent.Context.Stats[AgentStats.EditUndecided]);
+        }
 
         [Theory]
         [InlineData(2, false)] // two for one place and none for another: that is the place
@@ -754,7 +800,8 @@ namespace NexaCoder.Tests
             Assert.All(searches.Take(6), s => Assert.Contains("Shelf.cs", s));
             Assert.StartsWith("ERROR: You have made this grep call before", searches[6]);
             Assert.Contains("call test now", searches[6]);
-            Assert.Equal(new[] { "test" }, llm.Requests.Select(r => r.RequiredToolName).Where(n => n is not null));
+            Assert.Contains("nothing was built or tested since", searches[5]);
+            Assert.Equal(new[] { "test", "test" }, llm.Requests.Select(r => r.RequiredToolName).Where(n => n is not null)); // after the sixth look, and when the seventh was refused
             Assert.StartsWith("ERROR: You have made this grep call before", searches[7]);
             Assert.DoesNotContain("call test now", searches[7]);
             Assert.Equal(2, agent.Context.Stats[AgentStats.SearchAgain]);
@@ -767,6 +814,99 @@ namespace NexaCoder.Tests
             Assert.EndsWith("make the change at the most likely place now.", again.Refusal("grep", "x"));
             again.Ran(check: false);
             Assert.Null(again.Refusal("grep", "x"));
+        }
+
+        [Theory]
+        [InlineData("Shelf.cs", true)]
+        [InlineData("README.md", false)] // nothing to build
+        public async Task A_change_that_nothing_has_built_is_tested_before_the_model_looks_on_and_on(string path, bool told)
+        {
+            using var repo = new TempRepo();
+            repo.Write("Shelf.cs", Shelf);
+            repo.Write("README.md", "return a == b;\n");
+            foreach (var name in new[] { "A", "B", "C", "D", "E", "F", "G" }) repo.Write(name + ".cs", $"class {name} {{ }}\n");
+            repo.Write("test.cmd", "@exit /b 0\r\n");
+            var config = new NexaConfig();
+            config.Agent.SelfReview = false;
+            config.Build.TestCommand = ".\test.cmd";
+            var llm = new ScriptedLlm().ThenCall("read", new { path });
+            ThenEdit(llm, path, "return a == b;", "return b == a;");
+            foreach (var name in new[] { "A", "B", "C", "D", "E", "F" }) llm.ThenCall("read", new { path = name + ".cs" });
+            llm.ThenCall("test", new { });
+            llm.ThenCall("read", new { path = "G.cs" });
+            for (int i = 0; i < 3; i++) llm.ThenAnswer("Fixed.");
+            var agent = CreateAgent(repo, llm, config);
+
+            await agent.RunAsync("Fix the comparison in " + path + ".", NullAgentObserver.Instance, CancellationToken.None);
+
+            var reads = agent.Session.History.Where(m => m.ToolName == "read").Select(m => m.Content!).ToList();
+            Assert.Equal(told ? new[] { 6 } : new int[0], Enumerable.Range(0, reads.Count).Where(i => reads[i].Contains("nothing was built or tested since")));
+            Assert.Equal(told ? 1 : 0, agent.Context.Stats[AgentStats.ReadBeforeCheck]);
+            Assert.Equal(told ? new[] { "test" } : new string[0], llm.Requests.Select(r => r.RequiredToolName).Where(n => n is not null));
+            if (told) Assert.EndsWith("\n\n[note] You changed Shelf.cs, and nothing was built or tested since. Looking at more files does not show whether it works. Call test now, it builds too, and correct what it finds.", reads[6]);
+        }
+
+        // The look-on hint is tested independently from the process runner. A custom command
+        // exiting zero is not full-suite evidence, so model a default test tool with a real-shaped receipt.
+        sealed class FullSuiteReceiptTool : ITool
+        {
+            public string Name => "test";
+            public string Description => "fake test suite receipt";
+            public JsonObject Parameters { get; } = Schema.Object();
+            public bool IsReadOnly => true;
+            public string Summarize(ToolArgs args) => "test";
+
+            public Task<ToolResult> ExecuteAsync(ToolArgs args, ToolContext context, CancellationToken cancellationToken)
+            {
+                var job = new CheckJob { IsTest = true, IsDefaultTarget = args.GetString("project") is null,
+                    Filter = args.GetString("filter"), Tool = "dotnet", WorkingDirectory = context.Root, Display = "fake suite" };
+                var cases = new TestRunSummary { Total = 1, Passed = 1 };
+                cases.Cases.Add(new TestCaseResult("ShelfTests.Equal", "Passed", null, null, null)
+                    { FullName = "ShelfTests.Equal", Source = context.ResolvePath("tests/bin/Debug/Shelf.Tests.dll") });
+                var report = new CheckReport(CheckOutcome.Passed, "Tests passed: fake suite.")
+                    { Tests = cases, InputFingerprint = VerificationInputs.Capture(context.Root) };
+                report = context.Verification.Record(job, report, context.Backups.Version);
+                return Task.FromResult(new ToolResult(report.Text, report.Outcome != CheckOutcome.Passed));
+            }
+        }
+
+        [Fact]
+        public async Task A_change_that_passed_its_tests_is_named_when_the_model_looks_on()
+        {
+            const string done = "You changed Shelf.cs for this request, and the tests passed on the code as it is now. If something the request asks for is still missing, make that change now. " +
+                                "If nothing is, give your answer: what you did, in a few sentences.";
+            using var repo = new TempRepo();
+            repo.Write("Shelf.cs", Shelf);
+            foreach (var name in new[] { "A", "B", "C", "D", "E", "F" }) repo.Write(name + ".cs", $"class {name} {{ }}\n");
+            var config = new NexaConfig();
+            config.Agent.SelfReview = false;
+            var llm = new ScriptedLlm().ThenCall("read", new { path = "Shelf.cs" });
+            ThenEdit(llm, "Shelf.cs", "return a == b;", "return b == a;");
+            llm.ThenCall("test", new { });
+            foreach (var name in new[] { "A", "B", "C", "D", "Missing", "F" }) llm.ThenCall("read", new { path = name + ".cs" });
+            llm.Then(new ChatResponse { Content = "But the test expects 13. ", FinishReason = RepeatedText.FinishReason });
+            llm.ThenAnswer("Fixed.");
+            var tools = new ToolRegistry();
+            foreach (var tool in StandardTools.Create().All.Where(t => t.Name != "test")) tools.Add(tool);
+            tools.Add(new FullSuiteReceiptTool());
+            var agent = CreateAgent(repo, llm, config, tools);
+            var result = await agent.RunAsync("Fix the bug in Shelf.", NullAgentObserver.Instance, CancellationToken.None);
+
+            var reads = agent.Session.History.Where(m => m.ToolName == "read").Select(m => m.Content!).ToList();
+            Assert.Equal(new[] { 5 }, Enumerable.Range(0, reads.Count).Where(i => reads[i].Contains("tests passed")));
+            Assert.StartsWith("ERROR: Missing.cs does not exist", reads[5]);
+            Assert.EndsWith("\n\n[note] " + done, reads[5]);
+            Assert.Equal(1, agent.Context.Stats[AgentStats.ReadAfterCheck]);
+            Assert.EndsWith("give your answer in a few sentences.\n" + done, agent.Session.History.Last(m => m.Kind == MessageKind.Note).Content);
+            Assert.Equal("Fixed.", result.FinalText);
+
+            // Reading in circles: no word of the most likely place, where right code would be changed.
+            var again = new ReadAgain(agent.Session.History, agent.Context, change: true);
+            for (int i = 0; i < 2; i++) Assert.Null(again.Refusal("grep", "x"));
+            Assert.EndsWith("its result is the same. " + done, again.Refusal("grep", "x"));
+            Assert.Null(new ReadAgain(agent.Session.History, agent.Context, change: false).Done);
+            agent.Context.Backups.Save(repo.Path_("Shelf.cs")); // changed again: not tested
+            Assert.Null(again.Done);
         }
 
         [Fact]
@@ -873,6 +1013,23 @@ namespace NexaCoder.Tests
             Assert.Equal(2, agent.Context.Stats[AgentStats.ReadAgain]);
         }
 
+        [Theory]
+        // The same lines, from a little further up each time.
+        [InlineData("1-60 60-63 59-63 54-63 50-63 45-63 40-63", "3 3 4 4")]
+        // What is new is read for the first time, whatever stands around it.
+        [InlineData("1-60 30-90 60-120 90-150 1-150", "")]
+        // Parts of a long file, each once more.
+        [InlineData("1-200 201-400 401-600 1-200 201-400 401-600", "")]
+        [InlineData("1-200 201-400 1-200 201-400 1-200", "3")]
+        [InlineData("1-300 10-20 100-110 200-210 10-20 12-20", "3 4")]
+        public void Lines_are_known_again_when_the_read_begins_elsewhere(string reads, string noted)
+        {
+            using var repo = new TempRepo();
+            var again = new ReadAgain(Array.Empty<ChatMessage>(), repo.Context(), change: true);
+            var notes = reads.Split(' ').Select(r => again.After($"A.cs (lines {r} of 1000)\n    1| x")).Where(n => n is not null);
+            Assert.Equal(noted, string.Join(" ", notes.Select(n => Regex.Match(n!, @"part of A\.cs (\d+) times").Groups[1].Value)));
+        }
+
         [Fact]
         public void The_changed_lines_are_those_of_the_code()
         {
@@ -912,6 +1069,60 @@ namespace NexaCoder.Tests
         }
 
         [Theory]
+        [InlineData("The current implementation already ensures that no stock is deducted. Therefore, no changes are needed.", true)]
+        [InlineData("No further code changes are required.", true)]
+        [InlineData("The code does not need to be changed.", true)]
+        [InlineData("This is not a bug.", true)]
+        [InlineData("코드를 확인했습니다. 수정할 필요가 없습니다.", true)]
+        [InlineData("이미 그렇게 처리되어 있습니다.", true)]
+        [InlineData("변경할 것은 없습니다.", true)]
+        [InlineData("I changed the method; the test passes.", false)]
+        [InlineData("Order.Pay has to be changed, for the check is missing.", false)]
+        [InlineData("재고를 먼저 확인하도록 수정했습니다.", false)]
+        public void An_answer_that_says_nothing_is_wrong(string answer, bool expected) => Assert.Equal(expected, CodingAgent.NothingWrong.IsMatch(answer));
+
+        [Theory]
+        [InlineData("Fix the bug in Shelf.", "qwen3-8b", true)]
+        [InlineData("Fix the bug in Shelf.", "big-model-400b", false)]
+        [InlineData("What is the bug in Shelf?", "qwen3-8b", false)]
+        public async Task A_small_model_that_finds_nothing_wrong_looks_once_more(string request, string model, bool asked)
+        {
+            using var repo = new TempRepo();
+            repo.Write("Shelf.cs", Shelf);
+            var config = new NexaConfig();
+            config.Agent.SelfReview = false;
+            config.Llm.Model = model;
+            var llm = new ScriptedLlm().ThenCall("read", new { path = "Shelf.cs" }).ThenAnswer("Shelf already does that. No changes are needed.");
+            if (asked) llm.ThenCall("read", new { path = "Shelf.cs", offset = 2 }).ThenAnswer("It is right: no changes are needed.");
+            var agent = CreateAgent(repo, llm, config);
+            var result = await agent.RunAsync(request, NullAgentObserver.Instance, CancellationToken.None);
+
+            Assert.Equal(AgentStopReason.Completed, result.Reason); // the second time it is believed
+            Assert.Equal(asked ? 4 : 2, llm.Requests.Count);
+            Assert.Equal(asked ? 1 : 0, agent.Context.Stats[AgentStats.NudgeNothingWrong]);
+            if (!asked) return;
+            Assert.True(llm.Requests[2].RequireTool);
+            Assert.Contains("take that as a fact", llm.Requests[2].Messages.Last().Content);
+        }
+
+        [Theory]
+        [InlineData("Inventory.Remove의 문제를 해결했습니다. 이제 재고가 부족하면 예외를 던지도록 수정했습니다.", true)]
+        [InlineData("재고 확인이 추가되었습니다.", true)]
+        [InlineData("비교하는 부분을 고쳤습니다.", true)]
+        [InlineData("I've fixed the comparison in Shelf.", true)]
+        [InlineData("The bug has been fixed.", true)]
+        [InlineData("- Added a check for the stock", true)]
+        [InlineData("I have not changed anything.", false)]
+        [InlineData("코드는 수정하지 않았습니다.", false)]
+        [InlineData("수정했다가 되돌렸습니다.", false)]
+        [InlineData("The check has to be added.", false)]
+        [InlineData("재고를 확인하도록 수정해야 합니다.", false)]
+        public void An_answer_that_says_a_change_was_made(string answer, bool expected) => Assert.Equal(expected, CodingAgent.ClaimsChange.IsMatch(answer));
+
+        [Theory]
+        [InlineData("Fix the bug in Shelf.", "I have fixed the comparison, and all tests pass.", true)]
+        [InlineData("Shelf의 버그를 고쳐 주세요.", "Shelf의 비교를 수정했습니다.", true)]
+        [InlineData("What did you change in Shelf?", "I have fixed the comparison.", false)]
         [InlineData("Fix the bug in Shelf.", "The fix:\n```csharp\nreturn b == a;\n```\nThis solves it.", true)]
         [InlineData("Fix the bug in Shelf.", "The code is right as it is; no change is needed.", false)]
         [InlineData("Fix the bug in Shelf.", "This would do:\n```csharp\nreturn b == a;\n```\nShould null be equal to null?", false)]
@@ -933,6 +1144,114 @@ namespace NexaCoder.Tests
             if (asked) Assert.Contains("No file is changed", llm.Requests[2].Messages.Last().Content);
             Assert.Equal(asked, repo.Read("Shelf.cs").Contains("return b == a;"));
         }
+
+        [Fact]
+        public async Task A_value_changed_to_and_fro_is_noticed()
+        {
+            using var repo = new TempRepo();
+            repo.Write("a.txt", "tag: start\nitem: STATE\n");
+            var llm = new ScriptedLlm().ThenCall("read", new { path = "a.txt" });
+            var values = new[] { "start", "PORT", "PORT.PORT", "PORT", "PORT.PORT", "PORT_BLOCK" };
+            for (int i = 1; i < values.Length; i++) ThenEdit(llm, "a.txt", "tag: " + values[i - 1] + "\n", "tag: " + values[i] + "\n");
+            llm.ThenAnswer("Done.");
+            var agent = CreateAgent(repo, llm);
+            await agent.RunAsync("Correct a.txt", NullAgentObserver.Instance, CancellationToken.None);
+
+            var results = llm.Requests.Last().Messages.Where(m => m.Role == Roles.Tool).Select(m => m.Content.Contains("to and fro between the same versions")).ToList();
+            Assert.Equal(new[] { false, false, false, false, true, false }, results); // going back once can be right
+            Assert.Equal(1, agent.Context.Stats[AgentStats.EditsBackAndForth]);
+        }
+
+        /// <summary>Told to read the last error again, an 8B model could not: with a window of 8K it had gone from the conversation.</summary>
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)] // the check passed since
+        public async Task The_last_error_is_shown_again_with_the_word_about_changing_to_and_fro(bool passed)
+        {
+            const string Error = "오류: a.txt: 되돌아가는 연결: \"b -> a\". 새 노드를 만들어 그리로 잇는다.";
+            using var repo = new TempRepo();
+            repo.Write("a.txt", "tag: start\nitem: STATE\n");
+            var llm = new ScriptedLlm().ThenCall("read", new { path = "a.txt" }).ThenCall("flow_check", new { });
+            if (passed) llm.ThenCall("flow_check", new { again = true });
+            var values = new[] { "start", "A", "B", "A", "B" };
+            for (int i = 1; i < values.Length; i++) ThenEdit(llm, "a.txt", "tag: " + values[i - 1] + "\n", "tag: " + values[i] + "\n");
+            llm.ThenAnswer("Done.");
+            var agent = CreateAgent(repo, llm, tools: StandardTools.Create().Add(new FlowCheckTool("검사 a.txt\n[A] " + Error + "\n오류 1개, 경고 0개.", passed ? "오류 0개, 경고 0개." : null)));
+            await agent.RunAsync("Correct a.txt", NullAgentObserver.Instance, CancellationToken.None);
+
+            var note = llm.Requests.Last().Messages.Last(m => m.Role == Roles.Tool).Content;
+            Assert.Contains("to and fro between the same versions", note);
+            Assert.Equal(!passed, note.EndsWith("\nThe last error, from flow_check: [A] " + Error));
+        }
+
+        sealed class FlowCheckTool : ITool
+        {
+            readonly Queue<string?> _outputs;
+
+            public FlowCheckTool(params string?[] outputs) => _outputs = new Queue<string?>(outputs.Where(o => o is not null));
+
+            public string Name => "flow_check";
+
+            public string Description => "Checks the flows.";
+
+            public JsonObject Parameters { get; } = Schema.Object(("again", Schema.Boolean("Once more."), false));
+
+            public bool IsReadOnly => true;
+
+            public string Summarize(ToolArgs args) => "flow_check";
+
+            public Task<ToolResult> ExecuteAsync(ToolArgs args, ToolContext context, CancellationToken cancellationToken) => Task.FromResult(ToolResult.Ok(_outputs.Dequeue()!));
+        }
+
+        sealed class PartsTool : ITool
+        {
+            public string Name => "find_part";
+
+            public string Description => "Finds a part.";
+
+            public JsonObject Parameters { get; } = Schema.Object(("line", Schema.String("The line."), false));
+
+            public bool IsReadOnly => true;
+
+            public string Summarize(ToolArgs args) => "find_part";
+
+            public async Task<ToolResult> ExecuteAsync(ToolArgs args, ToolContext context, CancellationToken cancellationToken)
+            {
+                var permission = await context.Permissions.RequestAsync(new PermissionRequest("parts", "parts", "Find a part", null), cancellationToken);
+                if (!permission.Allowed) return ToolResult.Error(permission.Reason!);
+                return args.GetString("line") is { } line ? ToolResult.Ok("Found on line " + line) : ToolResult.Error("There are several lines, name one: A, B.");
+            }
+        }
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)] // the user or a rule said no: that is not for the model to work around
+        public async Task A_failed_look_up_is_corrected_instead_of_asking_the_user(bool allowed)
+        {
+            using var repo = new TempRepo();
+            var config = new NexaConfig();
+            if (allowed) config.Permissions.Add(new PermissionRule("parts", "parts", PermissionEffect.Allow));
+            else config.Permissions.Add(new PermissionRule("parts", "**", PermissionEffect.Deny));
+            var llm = new ScriptedLlm().ThenCall("find_part", new { }).ThenAnswer("Which line do you mean, A or B?");
+            if (allowed) llm.ThenCall("find_part", new { line = "A" }).ThenCall("find_part", new { }).ThenAnswer("It is on line A.");
+            var context = repo.Context(config: config);
+            var agent = new CodingAgent(llm, new ToolRegistry().Add(new PartsTool()), context, new SystemPromptBuilder(repo.Root, config, ProjectScanner.BuildContext(repo.Root, context.Walker)));
+            var result = await agent.RunAsync("Where is the part?", NullAgentObserver.Instance, CancellationToken.None);
+
+            Assert.Equal(allowed ? "It is on line A." : "Which line do you mean, A or B?", result.FinalText);
+            Assert.Equal(allowed ? 5 : 2, llm.Requests.Count); // the second failure comes after the tool worked: nothing is said
+            Assert.Equal(allowed ? 1 : 0, agent.Context.Stats[AgentStats.NudgeCallFailed]);
+            if (allowed) Assert.StartsWith("[note] Your last call of find_part failed", llm.Requests[2].Messages.Last().Content);
+        }
+
+        [Theory]
+        [InlineData("장치를 선택해 주세요: LOADER, MAIN, UNLOADER 중 하나를 입력해 주세요.", true)]
+        [InlineData("어느 장치인지 알려 주세요.", true)]
+        [InlineData("Which line do you mean?", true)]
+        [InlineData("There are two lines. Please specify one.", true)]
+        [InlineData("gone.txt does not exist. Let me know if you need anything else.", false)]
+        [InlineData("블록은 REQUEST_PORT_STATE_BLOCK이고 주소는 D1021입니다.", false)]
+        public void Asking_the_user_back_is_recognised(string answer, bool asks) => Assert.Equal(asks, CodingAgent.AsksBack(answer));
 
         [Fact]
         public async Task An_answer_from_a_list_of_files_alone_is_not_taken()

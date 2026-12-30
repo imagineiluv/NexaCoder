@@ -12,7 +12,8 @@ namespace NexaCoder.Core.Llm
     /// The first such quote opens a text of that code and the next one closes it; a quote outside of these texts that is followed
     /// by the next argument, or by the end of the arguments, ends the string. What can be read in more than one way is refused,
     /// because the result is written to a file: an escape inside such a text ("\n" may be the code's or JSON's), a text that
-    /// stays open, or one that seems to end where another argument begins.
+    /// stays open, or one that seems to end where another argument begins. A text with only one of its two quotes escaped is
+    /// read when there is no other quote on its line, and so is one of quotes only, as the code writes it: "\"".
     /// </summary>
     sealed class UnescapedQuotes
     {
@@ -121,6 +122,7 @@ namespace NexaCoder.Core.Llm
         bool Text()
         {
             var literal = Literal.None;
+            bool verbatim = false; // @"...", where a backslash is one and a line break does not end the text
             _out.Append('"');
             for (_i++; _i < _json.Length; _i++)
             {
@@ -134,10 +136,36 @@ namespace NexaCoder.Core.Llm
                         continue;
                     }
 
-                    bool character = At(_i - 1, '\'') && At(_i + length, '\'') && _json[_i + 1] != '"'; // '\n', which has to be '\\n'
+                    bool character = At(_i - 1, '\'') && At(_i + length, '\''); // '\n', which has to be '\\n'
+                    if (character && _json[_i + 1] == '"')
+                    {
+                        character = false;
+                        if (literal == Literal.None)
+                        {
+                            // c == '"': the quote is a character of the code and opens no text.
+                            _out.Append(_json, _i, length);
+                            _i += length - 1;
+                            continue;
+                        }
+                    }
+
+                    if (literal == Literal.Open && _json[_i + 1] == '"' && !verbatim && LastOfLine(_i + length, escapedToo: false))
+                    {
+                        // $"No {name}\"; - it was opened without a backslash and closed with one.
+                        literal = Literal.None;
+                        _out.Append(_json, _i, length);
+                        _i += length - 1;
+                        continue;
+                    }
+
                     if (literal == Literal.Open || character) return false;
                     if (literal == Literal.Escaped && string.CompareOrdinal(_json, _i, @"\\\""", 0, 4) == 0) length = 4; // a quote inside that text
-                    else if (_json[_i + 1] == '"') literal = literal == Literal.None ? Literal.Escaped : Literal.None;
+                    else if (_json[_i + 1] == '"')
+                    {
+                        literal = literal == Literal.None ? Literal.Escaped : Literal.None;
+                        verbatim = At(_i - 1, '@') || (At(_i - 1, '$') && At(_i - 2, '@'));
+                    }
+
                     _out.Append(_json, _i, length);
                     _i += length - 1;
                 }
@@ -155,13 +183,33 @@ namespace NexaCoder.Core.Llm
                         _out.Append('"');
                         return true;
                     }
+                    else if (literal == Literal.Escaped && !verbatim && LastOfLine(_i + 1, escapedToo: true))
+                    {
+                        literal = Literal.None; // the other way round
+                        _repaired = true;
+                        _out.Append("\\\"");
+                    }
                     else if (literal == Literal.Escaped || _open[_open.Count - 1] == '[')
                     {
                         return false;
                     }
+                    else if (At(_i - 1, '\'') && At(_i + 1, '\''))
+                    {
+                        _repaired = true; // c == '"'
+                        _out.Append("\\\"");
+                    }
+                    else if (OnlyQuotes(_i) is { } end)
+                    {
+                        // Contains("\""): written as in the code. Two texts cannot stand side by side in C#, so the quotes inside belong to one.
+                        _repaired = true;
+                        _out.Append("\\\"");
+                        for (_i++; _i < end; _i += 2) _out.Append(@"\\\""");
+                        _out.Append("\\\"");
+                    }
                     else
                     {
                         literal = Literal.Open;
+                        verbatim = At(_i - 1, '@') || (At(_i - 1, '$') && At(_i - 2, '@'));
                         _repaired = true;
                         _out.Append("\\\"");
                     }
@@ -178,6 +226,37 @@ namespace NexaCoder.Core.Llm
             }
 
             return false;
+        }
+
+        /// <summary>
+        /// Where the text of code that starts at <paramref name="i"/> ends, when it holds nothing but quotes, as the code writes them: "\"" or "\"\"".
+        /// Null when it is another text, or when its last quote may be the end of the argument.
+        /// </summary>
+        int? OnlyQuotes(int i)
+        {
+            if (At(i - 1, '@') || (At(i - 1, '$') && At(i - 2, '@'))) return null; // @"\"" has a backslash in it
+            int end = i + 1;
+            while (At(end, '\\') && At(end + 1, '"')) end += 2;
+            return end > i + 1 && At(end, '"') && !Ends(end + 1, _open.Count - 1, anyName: true) ? end : null;
+        }
+
+        /// <summary>
+        /// Whether no other quote stands between <paramref name="i"/> and the end of the line of code. A text of C# ends on its line, so the quote before
+        /// it is the one that closes the text.
+        /// </summary>
+        /// <param name="escapedToo">Whether an escaped quote is one as well.</param>
+        bool LastOfLine(int i, bool escapedToo)
+        {
+            for (; i < _json.Length && _json[i] >= ' '; i++)
+            {
+                if (_json[i] == '"') return Ends(i + 1, _open.Count - 1, anyName: true);
+                if (_json[i] != '\\') continue;
+                if (At(i + 1, 'n') || At(i + 1, 'r')) return true;
+                if (escapedToo && At(i + 1, '"')) return false;
+                i++;
+            }
+
+            return i < _json.Length;
         }
 
         /// <summary>

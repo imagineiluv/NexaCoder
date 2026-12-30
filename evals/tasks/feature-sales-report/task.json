@@ -1,0 +1,10 @@
+{
+  "category": "feature",
+  "base": "shop",
+  "prompt": "상품별 매출을 계산하는 클래스를 새 파일로 추가해 주세요: Shop 네임스페이스의 `SalesReport` 클래스에 `static IReadOnlyList<ProductSales> ByProduct(IEnumerable<Order> orders)`. `ProductSales`는 읽기 전용 속성 `string Product`, `int Quantity`, `decimal Amount`를 가진 클래스입니다.\n- 결제된(Paid) 주문만 셉니다.\n- 상품 이름은 대소문자를 구분하지 않고 합치며, 이름은 처음 나온 대로 씁니다.\n- 매출(Amount)이 큰 것부터, 같으면 상품 이름순(대소문자 무시)입니다.",
+  "checks": [
+    { "type": "changedFiles", "allow": ["src/**", "tests/**"] },
+    { "type": "build" },
+    { "type": "test", "minPassed": 9 }
+  ]
+}

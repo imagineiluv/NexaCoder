@@ -110,6 +110,11 @@ namespace NexaCoder.Core.Agent
 
             public double Like(Place other) =>
                 PathUtil.Comparer.Equals(Path, other.Path) ? (double)Lines.Count(other.Lines.Contains) / Lines.Union(other.Lines).Count() : 0;
+
+            /// <summary>
+            /// The same lines, or the next ones: a check before the loop and a change in its first line are two ways to change one place, with at most a brace between them.
+            /// </summary>
+            public bool IsNear(Place other) => Like(other) >= SamePlace || PathUtil.Comparer.Equals(Path, other.Path) && Lines.Any(l => other.Lines.Any(o => Math.Abs(l - o) <= 2));
         }
 
         /// <summary>The answer to go on with: the given one, unless more of the others want to change another place.</summary>
@@ -169,6 +174,9 @@ namespace NexaCoder.Core.Agent
             if (chosen.Where is { } place) observer.OnNotice($"{agree} of {answers.Count} answers change {Name(place)}{(others.Count == 0 ? "" : "; others " + string.Join(", ", others))}.");
 
             // Answers without a vote (a test first, one more read, code that does not compile) speak for no other place.
+            // Whether the model guesses is another question than which answer is the best: here the line next to it is no other place.
+            others = answers.Where(a => a.Where is not null && chosen.Where is not null && !a.Where.IsNear(chosen.Where)).Select(a => Name(a.Where!)).Distinct().ToList();
+            if (chosen.Where is not null) agree = answers.Count(a => a.Where is not null && a.Where.IsNear(chosen.Where));
             bool split = others.Count > 0 ? agree * 2 <= answers.Count : agree < 2;
             if (Open && time && split)
             {
@@ -224,7 +232,7 @@ namespace NexaCoder.Core.Agent
         {
             try
             {
-                return Arguments(call).GetString("path") is { Length: > 0 } path ? _context.ResolvePath(path) : null;
+                return Arguments(call, _tools, _context).GetString("path") is { Length: > 0 } path ? _context.ResolvePath(path) : null;
             }
             catch (Exception ex) when (ex is JsonException or ArgumentException or IOException or NotSupportedException)
             {
@@ -232,8 +240,8 @@ namespace NexaCoder.Core.Agent
             }
         }
 
-        ToolArgs Arguments(ToolCall call) =>
-            new(CodingAgent.ParseArguments((_context.Config.Agent.FixToolCalls ? ToolCallFixer.Fix(call, _tools).Call : call).Arguments));
+        internal static ToolArgs Arguments(ToolCall call, ToolRegistry tools, ToolContext context) =>
+            new(CodingAgent.ParseArguments((context.Config.Agent.FixToolCalls ? ToolCallFixer.Fix(call, tools).Call : call).Arguments));
 
         async Task<Answer> JudgeAsync(ChatResponse response, CancellationToken cancellationToken)
         {
@@ -241,7 +249,7 @@ namespace NexaCoder.Core.Agent
             var previews = new List<ChangePreview>();
             try
             {
-                await _tools.Find(call.Name)!.ExecuteAsync(Arguments(call), _context.ForPreview(previews), cancellationToken).ConfigureAwait(false);
+                await _tools.Find(call.Name)!.ExecuteAsync(Arguments(call, _tools, _context), _context.ForPreview(previews), cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is JsonException or ToolArgException or ArgumentException or IOException or UnauthorizedAccessException or NotSupportedException)
             {

@@ -85,7 +85,12 @@ namespace NexaCoder.Tools.Editing
                 if (match is not null) return match;
             }
 
-            return new EditMatch { Error = NotFoundMessage(content, oldText) };
+            match = TryOtherLines(content, oldText, newText);
+            if (match is not null) return match;
+
+            // "item": "STATE" as the last line of old_string, and "item": "STATE", in the file: found when the spaces are the same, so also when they are not.
+            match = TryLines(content, oldText, newText, TrimLine, "trimmed lines, the end of the last one kept", openEnd: true);
+            return match ?? new EditMatch { Error = NotFoundMessage(content, oldText) };
         }
 
         public static string Apply(string content, EditMatch match)
@@ -145,7 +150,32 @@ namespace NexaCoder.Tools.Editing
             }
         }
 
-        const int MaxRepeatedLines = 6;
+        const int MaxClosingLines = 3;
+
+        /// <summary>
+        /// The other way round: old_string goes on to the brace that closes the class, and new_string, with a method more, ends before it. Told that a } is
+        /// missing, an 8B model looked for one too many and did not send the edit again. The text with the last lines of old_string that only close
+        /// something kept after new_string, when <paramref name="valid"/> holds for it; else null.
+        /// </summary>
+        public static string? WithClosingLines(string content, EditMatch match, Func<string, bool> valid)
+        {
+            if (match.Spans.Count != 1) return null;
+            var (start, length) = match.Spans[0];
+            var old = content.Substring(start, length);
+            var lines = old.TrimEnd('\n').Split('\n');
+            for (int count = 1; count <= MaxClosingLines && count < lines.Length && Closes(lines[lines.Length - count]); count++)
+            {
+                var closing = "\n" + string.Join("\n", lines.Skip(lines.Length - count)) + (old.EndsWith('\n') ? "\n" : "");
+                var updated = content.Substring(0, start) + match.Replacement.TrimEnd('\n') + closing + content.Substring(start + length);
+                if (valid(updated)) return updated;
+            }
+
+            return null;
+
+            static bool Closes(string line) => line.Trim() is { Length: > 0 } text && text.All(c => c is '}' or ')' or ']' or ';' or ',');
+        }
+
+        const int MaxRepeatedLines = 60;
         const int MaxBrackets = 2;
 
         /// <summary>
@@ -229,10 +259,12 @@ namespace NexaCoder.Tools.Editing
             return match.Spans.Count > 0 ? match : null;
         }
 
-        static EditMatch? TryLines(string content, string oldText, string newText, Func<string, string> normalize, string strategy)
+        /// <param name="openEnd">The last line may go on in the file with a comma, a semicolon or closing brackets, which stay; for a <paramref name="normalize"/> that only trims.</param>
+        static EditMatch? TryLines(string content, string oldText, string newText, Func<string, string> normalize, string strategy, bool openEnd = false)
         {
             var oldLines = TrimBlankEdges(oldText.Split('\n'));
             if (oldLines.Length == 0 || oldLines.All(l => normalize(l).Length == 0)) return null;
+            if (openEnd && (oldLines.Length < 2 || newText.Trim().Length == 0)) return null;
 
             var lines = content.Split('\n');
             var starts = new int[lines.Length];
@@ -251,10 +283,17 @@ namespace NexaCoder.Tools.Editing
             for (int i = 0; i + target.Length <= lines.Length; i++)
             {
                 bool ok = true;
-                for (int k = 0; k < target.Length && ok; k++) ok = Norm(i + k) == target[k];
-                if (!ok) continue;
                 int last = i + target.Length - 1;
-                match.Spans.Add((starts[i], starts[last] + lines[last].Length - starts[i]));
+                for (int k = 0; k < target.Length && ok; k++) ok = Norm(i + k) == target[k] || (openEnd && i + k == last && GoesOn(Norm(last), target[k]));
+                if (!ok) continue;
+                int end = lines[last].Length;
+                if (openEnd)
+                {
+                    var more = Norm(last).Substring(target[target.Length - 1].Length);
+                    end = lines[last].TrimEnd().Length - (newText.TrimEnd().EndsWith(more, StringComparison.Ordinal) ? 0 : more.Length);
+                }
+
+                match.Spans.Add((starts[i], starts[last] + end - starts[i]));
                 if (firstLine < 0) firstLine = i;
                 i = last;
             }
@@ -266,6 +305,52 @@ namespace NexaCoder.Tools.Editing
                 string.Join("\n", replacementLines),
                 LeadingWhitespace(oldLines),
                 LeadingWhitespace(lines.SubArray(firstLine, (firstLine + oldLines.Length))));
+            return match;
+        }
+
+        /// <summary>
+        /// The same text with other line breaks: "this.amountColumn\n});" for "this.amountColumn});" of a designer file. The refusal said that it is not there "even ignoring whitespace
+        /// differences", and showed the model the lines it had sent. Whole lines only, in one place only, and what the edit does not change stays as the file has it.
+        /// </summary>
+        static EditMatch? TryOtherLines(string content, string oldText, string newText)
+        {
+            const int MinLength = 20;
+            var wanted = RemoveSpaces(oldText);
+            if (wanted.Length < MinLength || !oldText.Trim().Contains('\n')) return null;
+            var bare = new StringBuilder(content.Length);
+            var places = new List<int>(content.Length); // where each character that is no space is in the file
+            for (int i = 0; i < content.Length; i++)
+            {
+                if (char.IsWhiteSpace(content[i])) continue;
+                bare.Append(content[i]);
+                places.Add(i);
+            }
+
+            var all = bare.ToString();
+            int at = all.IndexOf(wanted, StringComparison.Ordinal);
+            if (at < 0 || all.IndexOf(wanted, at + 1, StringComparison.Ordinal) >= 0) return null;
+            int first = places[at], last = places[at + wanted.Length - 1];
+            int start = first == 0 ? 0 : content.LastIndexOf('\n', first - 1) + 1, end = content.IndexOf('\n', last);
+            if (end < 0) end = content.Length;
+            if (content.Substring(start, first - start).Trim().Length > 0 || content.Substring(last + 1, end - last - 1).Trim().Length > 0) return null;
+
+            // Only the lines that differ between old_string and new_string are written; those around them have a counterpart in the file.
+            string[] old = TrimBlankEdges(oldText.Split('\n')), now = TrimBlankEdges(newText.Split('\n'));
+            int same = 0, shorter = Math.Min(old.Length, now.Length), tail = 0;
+            while (same < shorter && RemoveSpaces(old[same]) == RemoveSpaces(now[same])) same++;
+            while (tail < shorter - same && RemoveSpaces(old[old.Length - 1 - tail]) == RemoveSpaces(now[now.Length - 1 - tail])) tail++;
+            int before = old.Take(same).Sum(l => RemoveSpaces(l).Length), after = old.Skip(old.Length - tail).Sum(l => RemoveSpaces(l).Length);
+
+            int from = before == 0 ? start : content.IndexOf('\n', places[at + before - 1]) + 1;
+            int to = after == 0 ? end + 1 : content.LastIndexOf('\n', places[at + wanted.Length - after]) + 1;
+            var written = now.Skip(same).Take(now.Length - same - tail).ToArray();
+            if (from == 0 && before > 0 || to < from || content.Substring(from, Math.Max(0, Math.Min(to, content.Length) - from)) is var region && RemoveSpaces(region) != RemoveSpaces(string.Concat(old.Skip(same).Take(old.Length - same - tail)))) return null;
+
+            var match = new EditMatch { Strategy = "other line breaks" };
+            var text = Reindent(string.Join("\n", written), LeadingWhitespace(old), LeadingWhitespace(new[] { content.Substring(start, end - start) }));
+            bool isLast = to > content.Length;
+            match.Spans.Add((from, Math.Min(to, content.Length) - from));
+            match.Replacement = written.Length == 0 ? "" : text + (isLast ? "" : "\n");
             return match;
         }
 
@@ -300,6 +385,8 @@ namespace NexaCoder.Tools.Editing
             return lines.SubArray(start, end);
         }
 
+        static bool GoesOn(string line, string start) => line.StartsWith(start, StringComparison.Ordinal) && line.Skip(start.Length).All(c => c is ',' or ';' or ')' or ']' or '}');
+
         static string TrimLine(string line) => line.Trim();
 
         static string CollapseSpaces(string line) => Spaces.Replace(line, " ").Trim();
@@ -315,12 +402,12 @@ namespace NexaCoder.Tools.Editing
         static string StripLineNumbers(string text) =>
             string.Join("\n", text.Split('\n').Select(l => LineNumberPrefix.Replace(l, "", 1)));
 
-        static bool LooksOverEscaped(string oldText, string content) =>
+        internal static bool LooksOverEscaped(string oldText, string content) =>
             (oldText.Contains("\\n") && !content.Contains("\\n"))
             || (oldText.Contains("\\t") && !content.Contains("\\t"))
             || (oldText.Contains("\\\"") && !content.Contains("\\\""));
 
-        static string Unescape(string s) => s.Replace("\\n", "\n").Replace("\\t", "\t").Replace("\\\"", "\"");
+        internal static string Unescape(string s) => s.Replace("\\n", "\n").Replace("\\t", "\t").Replace("\\\"", "\"");
 
         internal static int LineNumberAt(string content, int index)
         {
@@ -358,6 +445,9 @@ namespace NexaCoder.Tools.Editing
                 }
             }
 
+            // The first line alone does not tell: every test begins with [Fact].
+            if (best >= 0 && bestScore >= 0.5) best = Closest(lines, oldLines, bestScore);
+
             var sb = new StringBuilder("old_string was not found in the file, even ignoring whitespace differences.");
             if (best >= 0 && bestScore >= 0.5)
             {
@@ -374,6 +464,25 @@ namespace NexaCoder.Tools.Editing
             sb.Append("Read the file again and copy old_string exactly as it appears, without the line-number prefix.");
             return sb.ToString();
         }
+
+        /// <summary>Of the places whose first line is as close as the best one, the one where most of the other lines are.</summary>
+        static int Closest(string[] lines, string[] oldLines, double score)
+        {
+            var anchor = Bigrams(oldLines[0]);
+            int best = -1, most = -1;
+            for (int i = 0; i < lines.Length; i++)
+            {
+                if (Dice(anchor, Bigrams(lines[i].Trim())) < score) continue;
+                var near = new HashSet<string>(lines.Skip(i + 1).Take(oldLines.Length + 3).Select(l => l.Trim()));
+                int found = oldLines.Skip(1).Count(near.Contains);
+                if (found > most) (best, most) = (i, found);
+            }
+
+            return best;
+        }
+
+        /// <summary>How alike two lines are, from 0 to 1.</summary>
+        internal static double Alike(string a, string b) => Dice(Bigrams(a), Bigrams(b));
 
         static HashSet<int> Bigrams(string s)
         {

@@ -126,6 +126,7 @@ cd NexaCoder
   - 코드를 설명하거나 분석해 달라는 요청에는 NexaCoder가 호출 흐름(인터페이스 뒤의 클래스, 이벤트, 리플렉션 포함)을 먼저 따라가서 그 코드와 함께 모델에게 줍니다([코드 분석](#코드-분석-호출-흐름)).
   - `changes`: 이번 요청(또는 세션 전체)에서 바꾼 파일과 diff를 모델이 스스로 확인합니다. git이 없어도 됩니다.
   - 수정할 때마다 문법을 검사하고, 새로 생긴 오류만 보고합니다.
+  - WPF의 XAML은 빌드가 알려 주지 않는 것도 봅니다. 공개 속성이 없는 이름으로 가는 바인딩은 화면에 아무것도 나오지 않고, 찾을 수 없는 `StaticResource`는 창을 열 때 프로그램이 죽습니다. 수정 직후 비슷한 이름과 함께 짚어 줍니다. C#에서 지운 속성을 XAML이 아직 쓰면 끝내기 전에 알려 줍니다. `DataTable`처럼 이름이 실행 중에 정해지는 데이터나 외부 라이브러리의 리소스가 있으면 말하지 않습니다.
   - 200줄 이하인 파일은 모델이 일부만 달라고 해도 처음에는 통째로 보여 줍니다. 나눠 읽느라 단계를 쓰지 않게 합니다. 두 번째부터는 달라는 줄만 보여 줍니다.
   - C# 14 구문을 파싱합니다.
 - **안전한 편집**:
@@ -342,12 +343,13 @@ Visual Studio에서는 **테스트 > 테스트 탐색기**에서 실행하고 �
 | `/add-dir <폴더>` | 다른 폴더도 함께 엶(비교할 두 번째 프로젝트 등). 읽기, 검색, 비교는 묻지 않고, 그곳의 파일을 고칠 때는 평소처럼 물음. 혼자 쓰면 연 폴더 목록(데스크톱은 폴더 고르기), `/add-dir remove <폴더>`는 닫기. 세션과 함께 저장됨 |
 | `/remember <메모>` | `AGENTS.md`의 `## Notes`에 한 줄 추가. `--user`를 붙이면 모든 저장소에 적용되는 `~/.nexacoder/AGENTS.md`에 추가 |
 | `/memory` | 모델이 `remember` 도구로 적은 메모(`.nexacoder/memory.md`) 보기. `/memory clear`는 지움 |
+| `/skills` | 개발 스킬(C#, WPF, 윈폼, 직접 만든 것) 목록과 파일 위치 보기 ([개발 스킬](#개발-스킬)) |
 | `/new` (`/clear`) | 새 세션 시작. 이전 세션은 저장된 채로 남음 |
 | `/sessions`, `/resume <id>` | 저장된 세션 목록, 다른 세션으로 전환 |
 | `/permissions` | 권한 기본값과 "always"로 허용한 것 보기, `forget <번호>`로 지우기 ([권한](#권한)) |
 | `/web on`, `/web off` | 웹 조회(`web_fetch`, `web_search`) 켜기/끄기 ([웹 조회](#웹-조회-선택)) |
 | `/computer on`, `/computer off` | 다른 프로그램의 창 읽기와 조작 켜기/끄기 ([창 읽기와 조작](#다른-프로그램의-창-읽기와-조작-선택)) |
-| `/status` | 세션, 모드, 컨텍스트 사용량, 저장 파일 위치 |
+| `/status` | 세션, 모드, 컨텍스트 사용량(대화 앞에 늘 붙는 규칙, 지침 파일, 도구 설명이 각각 몇 토큰인지도), 저장 파일 위치 |
 | `/mcp` | MCP 서버 상태와 도구 목록. `/mcp start\|stop\|restart <이름>`은 서버 하나를 켜기, 끄기, 다시 켜기 ([MCP 서버](#mcp-서버-외부-도구)) |
 | `/tools` | 마지막 요청에 보낸 도구와 보내지 않은 도구. `/tools all`이나 `/tools ask`(`change`, `run`, `research`, 묶음 이름)는 다음 요청 하나의 도구를 직접 고르고, `/tools auto`는 되돌림 |
 | `/agent <찾을 내용>` | 서브에이전트에게 맡기고 보고만 받음. `review`, `edit`, 번호도 됨 ([서브에이전트](#서브에이전트-선택)) |
@@ -662,7 +664,7 @@ vLLM에서 gpt-oss를 쓸 때 나는 오류는 [문제 해결](#문제-해결)�
 
 ## 세션과 컨텍스트
 **저장**: 세션은 단계마다 `.nexacoder/sessions/<id>.json`에 저장됩니다. 프로그램이 도중에 꺼져도 마지막 단계까지 남습니다.
-- 같은 폴더의 `<id>.jsonl`에는 모델에 보낸 모든 메시지가 기록됩니다(디버깅용).
+- 같은 폴더의 `<id>.jsonl`에는 모델에 보낸 모든 메시지가 기록됩니다(디버깅용). 답변 길이를 넘어 잘린 도구 호출은 받은 데까지 `cutOff`로 남습니다.
 - `.nexacoder` 폴더는 자체 `.gitignore`가 있어서 git에 올라가지 않습니다. 오래된 세션은 이 폴더에서 직접 지우면 됩니다.
 
 **이어하기**:
@@ -725,6 +727,34 @@ vLLM에서 gpt-oss를 쓸 때 나는 오류는 [문제 해결](#문제-해결)�
 위키에 적기: `tags: recipe, 새 화면, 새 창`처럼 `recipe` 태그를 단 페이지가 레시피가 되고, 나머지 태그가 낱말입니다. `AGENTS.md`는 늘 시스템 프롬프트에 들어가지만 위키 페이지는 맞는 요청에만 붙으므로, 레시피가 여럿이면 위키가 낫습니다. 레시피는 1500자까지, 요청마다 하나만 붙습니다.
 
 검증 우선 개발 레시피와 선택형 UI 레시피, 외부 스킬 도입·평가 기준은 [스킬 도입 검토](docs/skill-adoption.md)를 참조하세요.
+### 개발 스킬
+C#, WPF, 윈폼 코드를 짤 때 자주 틀리는 점을 모은 짧은 안내입니다. NexaCoder에 들어 있고 설정 없이 쓰입니다. 수정 요청에만 붙습니다.
+
+| 스킬 | 주제 |
+|---|---|
+| `csharp` | 스레드, async와 취소, 숫자·날짜와 언어 설정, 파일과 CSV, 중간에 실패할 수 있는 변경, LINQ, 인터페이스, .NET Framework 4.x의 새 파일, 테스트, 이벤트와 해제 |
+| `wpf` | 배치, 스타일과 리소스, 변경 알림, 명령과 버튼, 트리거, 입력 검사, 찾기, 새 창과 UserControl, UI 스레드 |
+| `winforms` | 디자이너 파일, 앵커와 도킹, 다른 스레드에서 온 이벤트, DataGridView, 새 폼 |
+
+- 고르는 것은 모델이 아니라 NexaCoder입니다. 요청에 "WPF"나 `MainWindow.xaml`이 있으면 `wpf`를 붙입니다. `MainForm`처럼 이름만 있으면 저장소에 `MainForm.Designer.cs`와 `MainForm.xaml` 중 어느 것이 있는지 봅니다. 주제의 낱말("스레드", "CSV")이 있으면 그 주제를 붙입니다. 요청에 없어도 모델이 `.xaml`이나 `.Designer.cs` 파일을 열면 그 파일 아래에 붙습니다. 같은 내용을 한 대화에서 두 번 붙이지 않습니다.
+- 컨텍스트가 16,384토큰보다 작으면 요청에 맞는 주제만 1500자까지, 그보다 크면 스킬 전체를 6000자까지 붙입니다. 붙은 스킬은 화면에 `Skills: wpf (Layout)`처럼 나옵니다.
+- 붙은 것으로 모자라면 모델이 `skill` 도구로 엽니다. 도구 설명에는 스킬 이름과 한 줄 설명만 있고, 본문은 `name`, 주제나 딸린 파일은 `part`, 긴 글의 나머지는 `offset`으로 부를 때만 읽습니다. 16,384토큰보다 작은 컨텍스트에서는 직접 만든 스킬이 있을 때만 이 도구를 보냅니다.
+- `agent.skills`: `"on"`(기본), `"off"`, 또는 쓸 이름(`"wpf, csharp"`). `/skills`가 있는 스킬과 그 파일 위치를 보여 줍니다.
+
+직접 만들기: 저장소의 `.agents/skills/<이름>/SKILL.md`(git에 올려 팀과 나눔), `.nexacoder/skills/<이름>/SKILL.md`(이 PC에서만), 또는 모든 저장소에 쓸 `~/.nexacoder/skills/<이름>/SKILL.md`에 적습니다. 이름이 기본 스킬과 같으면 그것을 대신합니다.
+```markdown
+---
+name: plc
+description: PLC 통신 코드
+words: PLC, 설비 통신
+files: Plc*.cs
+---
+- 주소는 PlcMap.cs에만 적는다.
+
+## 재연결 (재연결, 끊김, timeout)
+- 다시 연결하기 전에 읽던 값을 버린다.
+```
+`words`는 요청에서 찾을 낱말, `files`는 그 종류의 파일, `projects`는 csproj에 있어야 하는 글자입니다. `needs`에는 폴더에 있어야 하는 파일(`*.cs`처럼 `*`를 넣어)과 요청의 낱말을 적습니다. 둘 중 하나도 없으면 붙지 않습니다(빈 폴더에는 붙음). `csharp`가 이것을 써서, C# 코드가 없는 폴더에서는 요청이 C#을 말할 때만 붙습니다. 첫 제목 앞의 글은 늘 붙고, 제목 아래의 글은 괄호 안의 낱말이 요청에 있을 때 붙습니다. 자리가 모자라면 낱말이 많이 맞는 제목부터, 같으면 파일에서 앞에 있는 제목부터 붙습니다. 낱말은 요청에 있는 단어의 첫머리와 비교하고(`표를`은 "목표를"에 맞지 않음), 영어는 단어 전체가 같아야 합니다. 다른 에이전트용 스킬처럼 `name`과 `description`만 있으면 요청을 설명과 비교합니다. 이름의 낱말이 하나 있거나 설명의 낱말이 둘 이상 있으면 붙습니다("추가", "파일", "use"처럼 어디에나 있는 말은 세지 않음). 한국어 요청과 영어 설명처럼 겹치는 낱말이 없으면, 작은 컨텍스트에서는 어느 스킬이 맞는지 모델에게 짧게 한 번 묻습니다(`agent.askForSkills: false`로 끔). 큰 컨텍스트에서는 모델이 `skill` 도구의 설명을 보고 스스로 엽니다. 본문이 길어 다 붙지 않으면 앞부분과 함께 나머지를 여는 방법이 적힙니다. `references/naming.md`처럼 같은 폴더에 둔 파일도 이름만 알려 주고 부를 때 읽습니다.
 
 ### 비슷한 성공 사례 (선택)
 `"agent": { "similarExample": true }`로 켜면, 수정 요청을 받을 때 이 저장소의 저장된 세션에서 같은 종류이고 낱말이 비슷한 요청을 하나 찾아 그때의 도구 호출 순서를 12단계까지 요청 앞에 붙입니다. 마지막 수정 뒤에 빌드·테스트·목표 조건 중 하나가 통과했고 되돌리지 않은 요청만 씁니다. 코드와 답은 넣지 않습니다. 비슷한 것이 없으면 아무것도 붙이지 않습니다.
@@ -1180,6 +1210,7 @@ nexacoder eval --compare a.json b.json   # 보고서 두 개 비교 (작업별 �
 3. 채점은 이 순서로 합니다. 바꾼 파일, 텍스트 검사, 빌드, 테스트(모델이 보지 못한 숨은 테스트를 넣고 실행), 뮤턴트.
 4. 작업별 결과표, 점수(작업별 통과율의 평균), 분야별 점수를 보여주고 `evals/results/<날짜>.json`에 보고서를 저장합니다. 보고서에는 단계 수, 시간, 토큰, 도구 호출과 오류 수, 자동 빌드 실패 수, 실패 유형별 횟수(`counters`), 바꾼 파일이 들어갑니다. 실패한 작업은 작업 폴더를 남깁니다.
 5. 도중에 서버가 요청을 더 받지 않으면(HTTP 401, 402, 403: 크레딧이 떨어졌거나 권한이 없음) 거기서 멈춥니다. 끊긴 실행은 실패로 세지 않고 빼며, 그 전에 끝난 실행만으로 보고서를 만듭니다. 보고서의 `stopped`에 이유가, `missingRuns`에 빠진 실행 수가 남습니다. 종료 코드는 3입니다(모두 통과하면 0, 실패가 있으면 1, 시작하지 못하면 2).
+6. 서버가 가끔 답하지 않으면(`llm.idleTimeoutSeconds` 동안 침묵, 끊긴 연결, HTTP 5xx·429) 그 시간만큼 제한 시간을 늘려 줍니다(최대 두 배). 다시 물어도 답이 없어 끊긴 실행은 한 번 더 돌리고, 또 끊기면 빼고 `missingRuns`에 셉니다. 점수에 모델이 아니라 네트워크가 나타나지 않게 하려는 것입니다. 늘려 준 시간은 보고서의 `silentSeconds`에 있습니다.
 
 ```
 Summary
@@ -1199,25 +1230,62 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `edit.match.<방식>` | `edit`가 old_string을 찾은 방식. `exact`가 아니면 느슨하게 맞춘 것 |
 | `edit.notFound`, `edit.ambiguous` | old_string을 못 찾음, 여러 곳에서 찾음 |
 | `edit.voted`, `edit.votedOther`, `edit.undecided` | 버그의 첫 수정 위치를 여러 번 물어 정함, 그중 첫 답이 아닌 다른 답을 택함, 답이 갈려 고치지 않고 코드를 더 읽게 함(`agent.editVotes`) |
+| `test.valueWrong`, `test.valueKept`, `test.valueOther` | 모델이 새로 쓴 테스트가 실패했을 때, 기대값을 가리고 다시 계산하게 한 답이 코드가 낸 값과 같음(테스트가 틀렸다고 알림), 테스트의 값과 같음, 둘 다 아님(`agent.testVotes`) |
 | `edit.unchanged`, `edit.onlyComments` | 파일이 그대로인 수정(거절), 주석이나 줄 맞춤만 바뀐 C# 수정. 둘 다 모델에 알려 줌 |
+| `edit.unchangedStillFound` | 마지막 검토 뒤에 파일이 그대로인 수정을 보내서, 검토가 짚은 것 가운데 남은 것을 답으로 알려 줌 |
+| `edit.askedAgain`, `edit.askedAgainOther` | 파일이 그대로인 수정을 작은 모델이 보내, 그 답을 버리고 다시 물음(한 단계에 두 번까지), 새 답이 다른 일을 함 |
+| `edit.nothingAdded` | 모델이 테스트나 메서드를 추가하겠다고 했는데 수정에는 이미 있는 코드만 들어 있음. 파일 끝에 덧붙이는 수정 방법을 알려 줌 |
+| `edit.notAsSaid` | 모델이 설명에서는 어떤 코드를 넣겠다고 했는데 수정에는 옛 코드가 그대로 들어 있음. 빠진 이름을 알려 주고 메서드 전체를 새로 쓰게 함 |
 | `edit.alreadyMade` | 이미 한 수정을 똑같이 다시 보내, 그렇다고 모델에 알려 줌. 그 파일에 컴파일 오류가 남아 있으면 남은 줄도 보여 줌 |
-| `edit.stillErrors` | 새 오류는 없지만 마지막 빌드가 알린 컴파일 오류가 그 파일에 아직 남아 있음. 남은 오류를 보여 줌 |
 | `edit.otherFile` | old_string이 다른 파일에 있어, 어느 파일 몇 번째 줄인지 모델에 알려 줌 |
 | `edit.elided`, `edit.wouldDelete` | 코드 대신 생략 주석을 써서 거절, 멤버나 많은 줄이 사라져서 확인을 요구함 |
-| `edit.brokenSyntax` | C# 문법 오류가 새로 생기는 수정이라 거절함(`agent.syntaxCheck`) |
-| `edit.unwrapped` | `replace_symbol`에 클래스나 파일 전체, 이미 있는 멤버까지 보내서 필요한 선언만 씀 |
+| `edit.otherParameters` | 요청에 없는데 메서드의 매개변수가 바뀌어 다른 파일의 호출이 깨지게 되어서 한 번 거절함 (같은 호출을 다시 보내면 진행) |
+| `edit.overwritten` | 요청에 없는데 새 멤버가 있던 멤버를 덮어써서 한 번 거절함 (같은 호출을 다시 보내면 진행) |
+| `edit.stillUsed` | 다른 파일이 쓰는 멤버가 수정으로 사라져서 한 번 거절함 (같은 호출을 다시 보내면 진행) |
+| `edit.brokenSyntax` | C# 문법 오류가 새로 생기거나 XML 파일(XAML, resx, csproj, config)이나 JSON 파일이 깨지는 수정이라 거절함(`agent.syntaxCheck`) |
+| `edit.unwrapped` | `replace_symbol`에 클래스나 파일 전체, 이미 있는 멤버까지 보내서 필요한 선언만 씀. 그 코드가 부르는 다른 클래스의 새 생성자와 메서드는 함께 넣고, 쓰지 않은 것은 이름을 알려 줌 |
+| `edit.memberAdded` | `replace_symbol`이 클래스에 없는 멤버를 가리킴. 새 코드가 그 멤버 하나뿐이면 클래스 끝에 추가함 |
+| `read.elsewhere` | `read`가 다른 파일에 있는 심볼을 찾음(예: `MainForm.Designer.cs`의 컨트롤). 그 파일에서 읽어 줌 |
+| `edit.needlessUsing` | 이미 있는 `using`이나 자기 네임스페이스의 `using`만 더하는 수정을 막음 |
+| `edit.setElsewhere` | 버그를 고치면서 속성 값을 바꾸는 줄을 고쳤는데, 같은 속성을 바꾸는 다른 곳을 아직 읽지 않아 그곳을 알려 줌(`agent.connectedCode`) |
+| `edit.closingKept` | `old_string` 끝의 닫는 중괄호를 `new_string`이 빠뜨려 문법이 깨짐. 그 줄은 그대로 두고 고침 |
+| `edit.fileLines` | 모델이 한 줄을 잘못 기억해 `old_string`과 `new_string`에 똑같이 적음. 그 줄은 파일에 있는 대로 두고 나머지만 고침 |
+| `edit.testKept` | 테스트를 추가하라는 요청인데 모델이 기존 테스트를 새 테스트로 덮어써서, 기존 테스트는 두고 새 테스트를 그 뒤에 넣음 |
+| `edit.sentTwice` | 모델이 새 메서드를 `old_string`과 `new_string`에 똑같이 보냈고 파일의 같은 이름 메서드는 컴파일되지 않아서, 보낸 코드로 바꿔 줌 |
+| `edit.unasked` | 컴파일 오류가 요청에 없고 아무도 부르지 않는 새 메서드 안에 있어서, 고치지 말고 빼라고 알려 줌 |
+| `edit.shownFirst` | 읽지 않은(또는 읽은 뒤 바뀐) 파일을 고치려 해서 거절하고, 그 답에 파일 내용을 함께 보여 줌. 따로 읽는 한 단계가 줄어듦 |
+| `edit.stillErrors` | 새 오류는 없지만 앞선 수정이 만들었거나 마지막 빌드가 알린 컴파일 오류가 그 파일에 아직 남아 있음. 남은 오류를 다시 보여 줌 |
+| `build.hint` | 실패한 빌드의 오류에 고칠 방법을 붙임(값을 반환하지 않는 길이 어디인지 등) |
+| `command.build` | 예전 형식 프로젝트를 `run_command`의 `dotnet build`나 `msbuild`로 빌드하다 실패해서, `build` 도구를 쓰라고 알려 줌 |
+| `edit.newInterface` | 새로 만든 인터페이스(`IInventory`)의 멤버가 그 이름의 클래스(`Inventory`)와 다르게 생김. 다른 멤버와 맞는 선언을 알려 줌 |
+| `edit.cultureLeft` | 클래스를 PC의 언어 설정과 관계없게(`CultureInfo.InvariantCulture`) 고치는 중인데, 숫자나 날짜를 아직 언어 설정대로 읽거나 쓰는 줄이 같은 클래스에 남아 있음 |
+| `edit.castBack`, `review.castBack` | 인터페이스로 받은 값을 원래 클래스로 다시 형 변환함(`_inventory = inventory as Inventory`, 다른 구현을 넣으면 null): 필드의 형식도 인터페이스로 바꾸라고 알림 |
+| `edit.refusedFile` | 문법 오류로 만들지 않은 새 파일의 내용을 기억해 두었다가, 이어진 `edit`로 틀린 줄만 고쳐 파일을 만듦 |
+| `edit.quotes` | 새 C# 코드에 `"\""` 대신 `"""`를 써서, 앞뒤를 보고 뜻한 대로 고쳐 씀 |
+| `edit.unboundRow`, `review.unboundRow` | `DataSource` 없이 `Rows.Add`로 채우는 표에서 `DataBoundItem`을 읽어 늘 null이라고, 값이 있는 셀과 함께 짚어 줌 |
+| `edit.digits`, `review.digits` | 요청에 자릿수 이야기가 없는데 `decimal` 값을 `ToString("F2", InvariantCulture)`처럼 고정 자릿수로 저장해 값이 달라진다고 짚어 줌 |
+| `edit.emptyBody`, `review.emptyBody` | 새 명령이나 메서드의 본문에 `/* Save logic */` 같은 주석만 있어 아무 일도 하지 않는다고 짚어 줌 |
+| `edit.xamlEmpty` | XAML의 `<UserControl.DataContext>` 같은 속성 요소가 비어 있어 빌드가 안 된다고 고친 직후에 알려 줌 |
+| `edit.raisedName`, `review.raisedName` | 생성자나 메서드 안에서 `Raise()`를 이름 없이 부름(`[CallerMemberName]`이라 속성이 아니라 `.ctor`가 바뀌었다고 알려서 화면이 그대로임): 넣을 속성 이름을 알려 줌 |
+| `edit.objectAsText`, `review.objectAsText` | `ToString()`이 없는 객체를 그대로 글자로 씀(`$"{order.Customer}"`은 고객 이름이 아니라 `Shop.Customer`가 됨): 수정 직후와 마지막 검토에서 알림 |
+| `edit.textAsNumber` | 글자를 숫자로 바꿨다가 다시 글자로만 쓰는 코드를 짚어 줌 (`A-002` 같은 ID에서 실행 중 오류) |
 | `edit.compileErrors` | 수정 직후 메모리 컴파일에서 새 오류를 찾음 |
-| `edit.addedToProject` | 새 `.cs` 파일을 예전 형식 `.csproj`에 자동으로 등록함(`agent.autoAddToProject`) |
+| `edit.addedToProject` | 새 `.cs`, `.xaml`, `.resx` 파일을 예전 형식 `.csproj`에 자동으로 등록함(`agent.autoAddToProject`) |
 | `edit.usingAdded` | 빠진 `using`을 수정에 자동으로 더함(`agent.autoUsing`) |
 | `edit.reverted` | 빌드를 더 나쁘게 만든 수정을 되돌림 |
 | `tests.putBack` | 요청하지 않은 테스트가 컴파일되지 않아 다 된 기능까지 빌드되지 않게 해서, 요청이 끝날 때 그 테스트 파일을 되돌리고 답에 적어 줌 |
 | `calls.fromText` | 본문 글에서 살려 낸 도구 호출 |
 | `calls.badJson`, `calls.missingArgument`, `calls.unknownTool` | 잘못된 인자 JSON, 빠진 필수 인자, 없는 도구 이름 |
+| `edits.backAndForth` | 같은 파일을 두 모양 사이에서 바꿨다 되돌리기를 되풀이해서, 마지막 오류를 다시 보여 주고 옆의 값도 함께 고치라고 함 |
 | `calls.repeatBlocked` | 같은 호출 반복을 막음 |
 | `nudge.todos`, `nudge.announced` | 할 일이 남았거나 말만 하고 멈춰서 계속하라고 함 |
-| `nudge.notMade` | 고치라고 한 요청인데 고칠 코드를 답에 적기만 해서, 실제로 고치라고 함 |
+| `nudge.notMade` | 고치라고 한 요청인데 고칠 코드를 답에 적기만 했거나, 바뀐 파일이 없는데 고쳤다고 답해서, 실제로 고치라고 함 |
+| `nudge.nothingWrong` | 고치라고 한 요청인데 아무것도 바꾸지 않고 "고칠 것이 없다"고 답해서, 요청에 적힌 경우를 따라가며 다시 찾으라고 함 (작은 모델만, 요청마다 한 번) |
+| `nudge.fewTests` | "두 가지를 확인하는 테스트"처럼 요청에 개수가 있는데 추가한 테스트가 더 적음. 빠진 것을 쓰라고 함 |
 | `nudge.testsNotRun` | 쓰거나 고친 테스트를 한 번도 돌리지 않고 끝내려고 해서 돌리라고 함 |
+| `nudge.testsAgain` | 테스트가 실패해서 고친 뒤 다시 돌리지 않고 끝내려고 해서 돌리라고 함 |
 | `nudge.testsFail` | 테스트가 실패한 채로 끝내려고 해서, 고치거나 전부터 실패하던 것인지 밝히라고 함 |
+| `nudge.callFailed` | 찾는 도구가 오류를 냈는데 고쳐 부르지 않고 사용자에게 되물어서, 오류대로 고쳐 다시 부르라고 함 |
 | `nudge.unseen` | 요청에 나온 코드를 한 번도 보지 않고 답하거나, 아무것도 열어 보지 않고 저장소의 클래스 이름을 들어 답해서 먼저 읽으라고 함 |
 | `nudge.steps` | 단계를 절반 넘게 쓰고도 고치지 않았거나 남은 단계가 적다고 알림 |
 | `calls.searchStopped` | 작은 모델이 단계의 4분의 3을 쓰고도 고친 것이 없어, 고칠 때까지 검색을 막음 |
@@ -1226,6 +1294,7 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `check.fixRounds` | 자동 빌드 실패를 모델에게 돌려보낸 횟수 |
 | `calls.nameFixed`, `calls.argumentsFixed`, `calls.unknownArgument` | 조금 틀린 도구 이름·인자 이름을 고쳐서 실행함, 도구에 없는 인자를 보냄 |
 | `calls.cutOff` | 한 번에 낼 수 있는 길이(`llm.maxOutputTokens`)를 넘어 잘린 호출. 실행하지 않고, 더 짧게 나눠 보내라고 알려 줌 |
+| `calls.codeAsText` | 인자 JSON이 깨진 `write`, `edit`, `replace_symbol`의 코드를 ``` 블록으로 다시 받아서 실행함. 작은 모델은 첫 실패부터, 다른 모델은 두 번째부터 |
 | `calls.quotesFixed` | 인자의 글 안에 있는 따옴표를 `\"`로 쓰지 않아 깨진 JSON을, 뜻이 하나로 정해질 때만 고쳐서 실행함 |
 | `calls.fixed.<도구>: <쓴 이름> as <맞는 이름>` | 무엇을 고쳤는지. 도구 이름은 `calls.fixed.tool: ...`. 어떤 별칭이 실제로 쓰이는지 볼 때 |
 | `calls.toolForced` | 없는 도구를 같은 이름으로 다시 불러서, 다음 답에서 맞는 도구를 부르게 강제함(`llm.forceToolOnNudge`) |
@@ -1233,7 +1302,7 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `router.widened`, `router.hiddenCall` | 라우터가 도구를 더 보여 줌, 그중 모델이 숨긴 도구를 부른 경우 |
 | `subagent.explore`, `subagent.review`, `subagent.edit`, `subagent.steps`, `subagent.unfinished`, `subagent.unseen`, `subagent.reportChars` | 서브에이전트를 부른 횟수(종류별), 그 단계 수의 합, 한도에 걸려 끝내지 못한 횟수, 코드를 보지 않고 보고한 횟수(보고에 "추측"이라고 표시됨), 보고 길이의 합 |
 | `escalated` | 막혀서 `llm.escalation`의 모델로 넘어감 |
-| `request.located` | 요청에 나온 코드 이름을 찾아 위치를 알려 줌 |
+| `request.located` | 요청에 나온 코드 이름을 찾아 위치를 알려 줌. 테스트를 추가하라는 요청이면 그 클래스의 테스트가 있는 파일이나 새로 만들 파일도 |
 | `pipeline.started`, `pipeline.reproduced`, `pipeline.finished`, `pipeline.tries` | 정해진 단계로 시작한 버그 수정, 그중 실패하는 테스트로 재현한 것, 그대로 끝난 것, 시도한 수정의 수(`agent.pipeline`) |
 | `goal.attempts`, `goal.attemptsPassed` | 목표를 사본에서 푼 횟수, 그중 통과한 횟수(`agent.goal.attempts`). 다른 카운터는 모든 시도의 합 |
 | `goal.reproduced` | 버그 목표에서 고치기 전에 실패하는 테스트가 나와 그 테스트를 조건에 더함(`agent.goal.reproduceFirst`) |
@@ -1241,23 +1310,61 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `request.flow`, `request.flowParts` | 설명·분석 요청에 연결된 코드를 따라가서 붙임, 자리가 없어 나눠 읽은 부분의 수(`agent.codeFlow`, `agent.codeFlowParts`) |
 | `answer.unread` | 읽지 않은 클래스의 동작을 이야기한 답을 모델에게 돌려보냄(`agent.codeFlow`) |
 | `answer.names` | 답에 나온 이름이 코드에 없거나, 답에 나온 메서드를 아무도 부르지 않아 답 아래에 알림(`agent.codeFlow`) |
-| `read.again` | 그 사이 바뀐 것이 없는데 같은 부분을 세 번 넘게 읽음. 아직 안 읽은 관련 파일을 알려 줌 |
+| `read.beforeCheck` | 고친 뒤 한 번도 빌드하지 않고 파일만 여섯 번 봐서, 테스트부터 돌리라고 알려 줌 |
+| `read.afterCheck` | 고친 코드가 테스트를 통과한 뒤에도 파일만 계속 보고 있어서, 빠진 것이 없으면 답하라고 알려 줌 |
+| `read.again` | 그 사이 바뀐 것이 없는데 같은 부분을 세 번 넘게 읽음(시작 줄이 조금씩 달라도 셈). 아직 안 읽은 관련 파일을 알려 줌 |
 | `search.again` | 그 사이 바뀐 것이 없는데 같은 검색을 세 번 넘게 부름. 다시 하지 않고, 확인하지 않은 수정이 있으면 테스트를 하게 함 |
 | `calls.changeForced` | 알려 준 뒤에도 같은 곳만 돌아가며 읽어 수정 도구만 남겼는데 다른 도구를 부름. 거절하고 수정을 하게 함 |
-| `read.connected` | 읽은 C# 파일 아래에, 그 속성을 바꾸는 다른 곳과 그 이벤트를 받는 메서드를 붙임(`agent.connectedCode`) |
+| `read.connected` | 읽은 C# 파일 아래에, 그 속성을 바꾸는 다른 곳과 그 이벤트를 받는 메서드를 붙임. 버그 수정 요청이면 조건문이 쓰는 속성을 바꾸는 곳도 붙임(`agent.connectedCode`) |
 | `request.example` | 비슷한 성공 사례를 앞에 붙임(`agent.similarExample`) |
 | `edit.outsideRequest` | 요청이 정한 파일 밖을 고치려는 것을 거절 |
 | `repair.verified`, `repair.restored`, `repair.refused` | 버그 수정이 테스트로 확인됨, 통과하던 테스트를 깬 수정을 되돌림, 실패한 테스트를 고치려는 것을 거절 |
 | `picture.described` | 붙인 그림을 `llm.visionModel`의 모델이 글로 설명 |
+| `request.startedAgain` | 모델이 같은 자리를 맴돌아서, 바꾼 파일과 대화를 요청 전으로 되돌리고 처음부터 다시 시작함(`agent.freshStarts`) |
 | `request.recipe` | 요청 앞에 작업 레시피를 붙임(`agent.recipes`) |
+| `request.skillAsked` | 요청에 맞는 직접 만든 스킬을 모델에게 물어봄(`agent.askForSkills`) |
+| `request.skill`, `file.skill` | 요청 앞에, 또는 모델이 연 파일 아래에 개발 스킬을 붙임(`agent.skills`) |
 | `request.compared` | 요청이 비교하는 두 프로젝트를 NexaCoder가 미리 비교해 모델에게 줌 |
 | `answer.missingClaim` | 있는 것을 없다고 한 답을 모델에게 돌려보냄 (`agent.checkMissing`) |
-| `review.boundary` | 요청의 "5개 이상"을 코드에서 `> 5`로 쓴 것처럼, 경계값이 반대쪽에 들어간 비교를 짚어 줌 |
+| `edit.designerLines` | 디자이너 파일의 `old_string`을 기억으로 적어 파일과 다른데, 바꾸려던 것은 속성이나 이벤트 몇 줄뿐이라 그 줄만 NexaCoder가 제자리에 씀(작은 모델, `agent.autoUsing`) |
+| `edit.parametersKept` | 생성자의 매개변수를 다른 메서드에서 쓰는데 필드가 없어, 필드와 대입을 NexaCoder가 넣음(작은 모델, `agent.autoUsing`) |
+| `edit.controlsMade` | 새 컨트롤을 `InitializeComponent`에서 쓰면서 만드는 줄이나 창에 올리는 줄을 빠뜨려 NexaCoder가 넣음(`agent.autoUsing`) |
+| `edit.controlsTwice` | 이미 있는, 컨트롤을 만들거나 창에 올리는 줄을 한 번 더 써서 뺌 |
+| `edit.controlsDeclared` | 윈폼 디자이너 파일을 통째로 쓰면서 `InitializeComponent`에서 만들기만 하고 선언하지 않은 컨트롤의 필드를 클래스 끝에 넣음(`agent.autoUsing`) |
+| `edit.namespace` | 네임스페이스 없이 쓴 새 `.cs` 파일을 같은 폴더의 파일들이 쓰는 네임스페이스에 넣음. `X.Designer.cs`처럼 나뉜 클래스는 다른 쪽 파일의 네임스페이스를 따름(`agent.autoUsing`) |
+| `edit.braces` | 새 내용이 파일 맨 끝의 `}`만 빠졌거나 남아서, 거절하지 않고 맞춰서 저장함. 들여쓰기로 보아 중간의 `}`가 빠졌으면 고치지 않고 그 자리를 알려 줌 |
+| `edit.designer`, `build.designer`, `review.designer` | 윈폼 디자이너 파일에서 선언만 하고 만들지 않은 컨트롤, 창에 넣지 않은 컨트롤, 연결하지 않은 이벤트 메서드를 넣을 줄과 함께, 다른 컨트롤을 덮는 컨트롤을 빈자리와 함께, `Anchor`가 `None`이거나 두 번 이상 설정한 속성을 알려 줌 |
+| `edit.xamlNames`, `review.xamlNames` | XAML에 없는 속성으로 가는 바인딩이나 찾을 수 없는 리소스, 쓰는 쪽보다 뒤에 합친 리소스 사전, 요소에 직접 적은 값 때문에 듣지 않는 트리거가 있다고, 수정 결과에서 또는 마지막 검토에서 짚어 줌(빌드는 알려 주지 않음) |
+| `edit.wrongLimit` | 요청의 "5개 이상"을 코드에서 `> 5`로 쓴 수정이라, 수정 결과에서 바로 짚어 줌 |
+| `review.boundary` | 위와 같은 비교가 마지막 검토 때까지 남아 있어 다시 짚어 줌 |
 | `review.noTests` | 테스트도 추가하라는 요청인데 바뀐 테스트 파일이 없다고 짚어 줌 |
+| `review.limits` | 경계값을 확인하는 테스트를 추가하라는 요청인데, 코드가 비교하는 값 중 새 테스트에 없는 것을 짚어 줌 |
+| `review.noIgnoreCase` | "대소문자 무시"라는 요청인데 새 코드의 `Contains`나 `Equals`가 대소문자를 구분한다고 짚어 줌 |
+| `review.noLook` | "MainWindow에 빨간 글씨로"처럼 보이는 모양을 정한 요청인데 창 파일도 글꼴도 색도 바뀌지 않았다고 짚어 줌 |
+| `review.noName` | "줄 배경을 LightYellow로"처럼 요청에 적힌 코드 이름이 어느 파일에도 없다고 짚어 줌(글로만 쓰고 고치지 않은 코드) |
+| `review.noOrder` | "이름순으로"처럼 순서를 정해 달라는 요청인데 바뀐 코드에 정렬이 없다고 짚어 줌 |
+| `review.rules` | 마지막 점검에, 프로젝트의 스킬에서 읽은 규칙 가운데 새 코드에 관한 줄을 다시 보여 줌 |
+| `review.notRemoved` | 없애거나 옮기라고 한 멤버나 형식이 그대로 남아 있다고 짚어 줌 |
 | `review.onlyTests` | 코드를 고치라는 요청인데 테스트 파일만 바뀌어서, 테스트가 요청대로 기대하게 하고 코드를 고치라고 함 |
 | `review.notMoved` | 옮기라는 요청인데 옮긴 형식이 원래 파일에도 남아 있다고 짚어 줌 |
+| `server.silent` | 서버가 답하지 않았거나 답이 중간에 끊겨 다시 물음 |
+| `review.noCharacter` | "큰따옴표로 감싸고"처럼 글자를 말하는 요청인데 바뀐 코드의 문자열에 그 글자가 없다고 짚어 줌 |
+| `review.saidAgain` | 검토가 짚은 것이 그대로 남아 있는데 모델이 끝났다고 답해서 한 번 더 알림. 남은 것이 달라지는 동안에는 세 번까지(작은 모델 프로필) |
+| `review.halfWay` | 실패하면 아무것도 바뀌지 않아야 한다는 요청인데, 값을 먼저 바꾸고 그 뒤에 예외가 날 수 있는 코드(확인과 변경을 같은 반복문에서 함), 같은 항목이 여러 번 나올 때 합계가 아니라 하나씩만 확인하는 코드 |
+| `review.notTakenOut` | 요청이 어떤 클래스에서 지우라고 했는데(`OrderBook에서 지우고`) 바뀐 코드가 그 클래스의 `Remove` 같은 메서드를 부르지 않음 |
+| `review.neverCalled` | 이번 요청으로 추가한 메서드를 아무도 부르지 않음(요청에 이름이 있는 메서드는 빼고): 필요한 곳에서 부르거나 지우라고 알려 줌 |
+| `review.noRefresh` | WPF 목록에 건 `Filter`가 속성(`SearchText`)을 보는데 `Refresh()`를 부르는 곳이 없음: 값을 바꿔도 목록이 그대로임 |
+| `review.otherComparer` | 새 코드는 키의 대소문자를 구분하는데(`GroupBy(l => l.Product)`), 그 키로 찾는 쪽은 구분하지 않음(`StringComparer.OrdinalIgnoreCase`) |
+| `review.columns` | CSV처럼 칸을 나눠 쓰는 코드에서 데이터 줄의 칸 수가 머리글과 다름 |
+| `review.quotes` | 값 안의 따옴표를 두 번 쓰라는 요청인데 그렇게 하는 코드가 없음 |
+| `review.textParts` | 줄을 나눠 읽는 코드의 실수를 짚어 줌: 공백을 떼기 전에 `StartsWith`나 빈 줄을 검사함, `RemoveEmptyEntries`로 빈 칸을 버린 뒤 칸 수를 셈, 공백을 무시하라는데 칸을 그대로 씀 |
+| `review.rounding` | 파일로 내보내는 수를 `F2`처럼 정해진 자릿수로 적었는데 요청에는 자릿수가 없다고 짚어 줌 |
+| `review.commentedOut` | 지우지 않고 주석으로 바꿔 둔 코드가 있다고 짚어 줌 |
+| `review.weakened` | 요청하지 않았는데 테스트를 끄거나 지웠다고, 또는 경고를 숨겼다고 짚어 줌 |
 | `review.asked`, `review.continued` | 끝내기 전에 바꾼 내용을 다시 보게 함, 그 결과 모델이 작업을 더 함 |
 | `context.pruned`, `context.summarized`, `context.dropped` | 오래된 도구 결과 비우기, 대화 요약, 오래된 턴 버리기 |
+| `summary.open` | 작업 도중의 요약에, 지금까지 바꾼 코드에서 아직 빠졌거나 틀린 것으로 보이는 점을 함께 적음 |
+| `summary.solved` | 작업 도중의 요약이 이미 고친 컴파일 오류를 남아 있다고 적어, 바꾼 파일에 그 오류가 없다고 함께 적음 |
 
 **여러 번 풀기 비교**: `eval --goal-rounds 3`과 `eval --goal-rounds 3 --attempts 3`의 보고서를 견줍니다. `goal.attemptsPassed / goal.attempts`가 한 번에 통과하는 비율이고, 점수가 그보다 얼마나 높은지가 이득입니다. 대가는 토큰입니다. 작업 시간 제한(`timeoutMinutes`)은 시도 전체에 걸립니다.
 
@@ -1268,6 +1375,8 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 **모델별로 재 볼 설정**: `agent.editStyle`(`"auto"`, `"edit"`, `"symbol"`, `"write"`)은 규칙이 권하는 수정 방식입니다. 모델마다 잘 맞는 방식이 달라서 `edit.*` 카운터와 통과율로 고르세요. 생각하는 모델이면 `"thinking": "adaptive"`(요청의 첫 단계와 실패 직후에만 생각)가 시간과 토큰을 줄이면서 통과율을 지키는지 보세요.
 
 `"revertWorseEdits": true`는 빌드가 실패한 뒤의 수정이 기존 오류를 하나도 못 고치고 새 오류만 더하면 그 수정을 되돌립니다. 요청마다 두 번까지이고, 그 사이 다른 프로그램이 파일을 바꿨으면 되돌리지 않습니다. 기본은 꺼짐이니 `edit.reverted`와 통과율을 보고 켜세요.
+
+`"testVotes": 3`은 모델이 이번 요청에서 새로 쓴 테스트가 실패했을 때, 틀린 쪽이 테스트인지 모델에 따로 물어봅니다. 테스트가 기대한 값과 코드가 낸 값은 보여 주지 않고, 요청과 바꾸기 전 코드만으로 기대값을 다시 계산하게 합니다. 과반의 답이 코드가 낸 값과 같으면 코드는 그대로 두고 테스트의 어느 줄을 고칠지 알려 줍니다. 그 밖에는 아무것도 덧붙이지 않습니다. 버그 수정 요청에는 묻지 않습니다. 바꾸기 전 코드가 틀린 코드라서 옛 값을 답하기 쉽기 때문입니다. 기본은 0(꺼짐)이니 `test.valueWrong`과 통과율을 보고 켜세요.
 
 **선택 기능을 한 번에 비교**: `evals\compare-options.ps1`이 선택 기능을 모두 끈 eval을 한 번 돌리고, 하나씩만 켜서 다시 돌린 뒤 `--compare` 결과와 전체 표를 보여 줍니다. 서버와 모델은 평소 설정을 쓰고, 설정 파일은 바꾸지 않습니다. 배포 폴더(`dist\evals`)에도 들어 있습니다.
 ```powershell
@@ -1288,23 +1397,32 @@ powershell -ExecutionPolicy Bypass -File evals\compare-options.ps1 -Options rout
 - 학습은 NexaCoder 밖에서 합니다. 어댑터는 vLLM에 `--enable-lora --lora-modules nexa=<경로>`로 올리고 `llm.model`에 `nexa`를 적습니다.
 - eval 기록으로 학습한 모델을 같은 eval 작업으로 재면 점수가 부풀려집니다. 비교할 때는 `nexacoder.task`가 있는 줄을 빼고 학습하세요.
 
-**기본 작업**: `explore` 분야와 `run-program` 말고는 `evals/repos/shop`(.NET Framework 4.8, C# 9, 예전 형식 csproj, xUnit)에서 시작합니다.
+**기본 작업**: `explore`, `wpf`, `winforms` 분야와 `run-program` 말고는 `evals/repos/shop`(.NET Framework 4.8, C# 9, 예전 형식 csproj, xUnit)에서 시작합니다.
 
 | 분야 | 작업 | 보는 것 |
 |---|---|---|
 | bugfix | bugfix-total, bugfix-negative-stock | 실패하는 테스트나 증상에서 원인을 찾아 고치기 |
-| compile | compile-errors | 세 파일의 빌드 오류를 동작을 바꾸지 않고 고치기 |
+| bugfix | bugfix-partial-pay, bugfix-culture, bugfix-threads | 중간에 실패해도 아무것도 바뀌지 않기, 언어 설정과 관계없는 숫자·날짜, 여러 스레드에서 안전하기 |
+| compile | compile-errors, compile-api-change | 빌드 오류를 동작을 바꾸지 않고 고치기, 바뀐 메서드에 나머지 코드와 테스트 맞추기 |
 | feature | feature-discount, feature-low-stock, feature-cancel-order | 요구사항대로 구현하기, 경계값 |
+| feature | feature-csv-export, feature-stock-import, feature-sales-report | CSV 쓰기와 따옴표, 잘못된 줄이 있는 파일 읽기, LINQ 집계와 정렬 |
+| feature | feature-retry-async, feature-lru-cache, feature-business-days | async와 취소, 제네릭 자료 구조, 날짜 계산 |
 | refactor | refactor-rename, refactor-move-class | 호출하는 곳까지 이름 바꾸기, 새 파일을 csproj에 추가하기 |
+| refactor | refactor-interface, refactor-order-total | 인터페이스 뽑기, 메서드를 다른 클래스로 옮기고 테스트까지 고치기 |
 | constraints | constraints-shipping | C# 9(VS 2019)와 예전 형식 csproj 안에서 새 클래스 만들기 |
 | understand | understand-grade, understand-callers-en | 코드를 고치지 않고 질문에 답하기(한국어, 영어) |
 | run | run-program | 콘솔 프로그램을 빌드하고 실행해 출력을 답하기(자체 저장소 사용) |
-| tests | tests-customer | 경계값 테스트 쓰기. 일부러 망가뜨린 코드(뮤턴트)에서 실패해야 통과 |
+| tests | tests-customer, tests-order-service | 경계값과 실패할 때의 테스트 쓰기. 일부러 망가뜨린 코드(뮤턴트)에서 실패해야 통과 |
+| wpf | wpf-layout-resize, wpf-button-style, wpf-empty-message, wpf-unsaved-bold, wpf-user-control, wpf-bugfix-resource | XAML: 창 크기에 맞는 배치, 공통 스타일, 트리거, 새 UserControl, 리소스 사전 |
+| wpf | wpf-bugfix-total, wpf-delete-order, wpf-quantity-check, wpf-search-box | XAML과 뷰모델을 함께 고치기: 변경 알림, 명령, 입력 검사, 찾기 |
+| winforms | winforms-refresh-thread, winforms-resize, winforms-delete-button, winforms-grid-look, winforms-new-form | 다른 스레드에서 온 이벤트, 앵커, 디자이너 파일에 컨트롤 넣기, 표 모양, 새 폼 |
 | explore | depot-understand-flow, depot-understand-credit, depot-understand-reorder-en | 여러 프로젝트를 거치는 흐름과 값의 출처를 찾아 답하기 |
 | explore | depot-bugfix-waiting-order, depot-bugfix-due-date | 증상에서 멀리 떨어진 원인 찾기 |
 | explore | depot-feature-cancel-reason, depot-feature-carrier-email, depot-refactor-ledger-take | 여러 프로젝트에 걸친 수정, 이름만 같은 메서드 구분하기 |
 
 `explore` 작업은 `evals/repos/depot`(프로젝트 9개, C# 약 6,100줄, 창고 관리)에서 시작합니다. 넓게 찾아야 하는 작업이라 도구 라우터, 서브에이전트, 대화 요약의 효과를 볼 때 씁니다. 이것만 돌리려면 `nexacoder eval --filter depot --repeat 3`.
+
+`wpf`와 `winforms` 작업은 `evals/repos/desk`(같은 주문 목록을 보여 주는 WPF 창과 윈폼 창)에서 시작합니다. 숨은 테스트가 창을 화면 밖에 실제로 띄워서 배치, 스타일, 바인딩, 버튼 동작을 확인하므로 로그인한 Windows 세션에서 돌려야 합니다. 이것만 돌리려면 `--filter wpf`, `--filter winforms`.
 
 **작업 만들기**: `evals/tasks/<이름>/task.json` (주석 사용 가능)
 ```jsonc
@@ -1332,6 +1450,7 @@ powershell -ExecutionPolicy Bypass -File evals\compare-options.ps1 -Options rout
 - `baseUrl`은 `/v1`까지 씁니다(예: `http://gpu01:8000/v1`).
 - 다른 PC의 서버라면 서버를 `--host 0.0.0.0`으로 띄웠는지 확인하세요.
 - 프록시를 거쳐야 하면 `llm.proxy`를 `"system"`이나 프록시 주소로 바꾸세요(기본 `"none"`).
+- 답이 나오다가 끊기면 60초 뒤에 알아채고 다시 요청합니다(도구를 쓰는 요청은 남은 출력에 걸릴 시간까지 기다립니다). 자주 끊기는 연결(VPN 등)이면 `llm.streamPauseSeconds`를 20 정도로 적어 더 일찍 알아채게 하세요. 도구 호출을 다 만든 뒤에 한꺼번에 보내는 서버에서는 쓰지 마세요.
 
 **`HTTP 401` 또는 `HTTP 403` 오류가 납니다**: 서버가 키를 요구하거나 키가 틀린 경우입니다. `llm.apiKey`를 넣거나 고치세요([API 키](#설정-파일)). 데스크톱 앱에서는 `/settings`로 고친 뒤 `/reload`합니다.
 
@@ -1364,6 +1483,7 @@ powershell -ExecutionPolicy Bypass -File evals\compare-options.ps1 -Options rout
 - 다시 물을 때는 생각을 끄거나 줄입니다: `chat_template_kwargs.enable_thinking=false`, gpt-oss와 Gemini, 생각을 끌 수 없는 GLM-5.3과 Muse Glimmer는 `reasoning_effort=low`. 서버가 거부하면 그 값 없이 다시 보냅니다.
 - 그래도 `The model ended without an answer` 경고가 나오면, 생각이 긴 모델(gpt-oss 등)은 `llm.maxOutputTokens`를 올리거나 `"reasoningEffort": "low"`로 생각을 줄이세요(`reasoning_effort`로 보냅니다). 이때 모델이 마지막으로 하던 생각의 끝부분을 답 대신 보여 주고, 서버가 보낸 원본은 `.nexacoder/sessions/<id>.empty-replies.log`에 남깁니다(요청 설정 포함, 대화 내용과 API 키는 제외). 대화에는 `contextWindow`에서 답변용으로 비워 두는 자리를 뺀 만큼만 쓰입니다([최대 출력 토큰](#llm-서버)).
 - 고쳐 달라는 요청에서 단계 한도(`agent.maxSteps`, 기본 40)의 절반을 쓰도록 바꾼 것이 없으면, 원인을 알면 이제 고치라고 도구 결과에 덧붙여 알립니다. 남은 단계가 적을 때도 알립니다.
+- 작은 모델이 고쳐 달라는 요청에서 같은 자리를 맴돌면(거절된 호출을 되풀이하거나, 단계의 절반을 쓴 뒤 같은 코드를 자꾸 다시 읽고 바뀌는 것 없는 수정을 보냄) 이번 요청에서 바꾼 파일과 대화를 요청 전으로 되돌리고 한 번 처음부터 다시 시작합니다(`agent.freshStarts`, 작은 모델 프로필은 1, 나머지는 0). 단계 한도는 두 번을 합쳐 셉니다. 명령을 실행했거나, 그 사이 다른 사람이 파일을 고쳤거나, 지금 코드가 빌드나 테스트를 통과한 상태면 되돌리지 않습니다.
 - 단계 한도(`agent.maxSteps`, 기본 40)에 닿거나 같은 호출을 반복해 멈추면, 도구 없이 한 번 더 물어 한 일과 남은 일을 정리하게 합니다. 이어서 시키려면 `-c`로 같은 세션을 엽니다.
 
 **vLLM + gpt-oss에서 `Unexpected token 200012 while expecting start token 200006` 오류가 납니다**

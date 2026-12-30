@@ -47,10 +47,15 @@
     <Compile Include="Agent\CodingAgent.cs" />
     <Compile Include="Agent\Compactor.cs" />
     <Compile Include="Agent\ContextPruner.cs" />
+    <Compile Include="Agent\AskedCharacters.cs" />
+    <Compile Include="Agent\TextParts.cs" />
+    <Compile Include="Agent\AskedTests.cs" />
+    <Compile Include="Agent\MeantCode.cs" />
     <Compile Include="Agent\WindowPictures.cs" />
     <Compile Include="Agent\Mentions.cs" />
     <Compile Include="Agent\PictureReader.cs" />
     <Compile Include="Agent\ProjectInstructions.cs" />
+    <Compile Include="Agent\PromptCost.cs" />
     <Compile Include="Agent\ProjectMemory.cs" />
     <Compile Include="Agent\ProjectScanner.cs" />
     <Compile Include="Agent\SessionStore.cs" />
@@ -66,6 +71,9 @@
     <Compile Include="Agent\Subagents\SubagentTool.cs" />
     <Compile Include="Agent\Subagents\WorkPlaces.cs" />
     <Compile Include="Agent\EditVote.cs" />
+    <Compile Include="Agent\EmptyEdit.cs" />
+    <Compile Include="Agent\FreshStart.cs" />
+    <Compile Include="Agent\ExpectedValue.cs" />
     <Compile Include="Agent\FixPipeline.cs" />
     <Compile Include="Agent\FixPipeline.Reproduction.cs" />
     <Compile Include="Agent\InternalQuery.cs" />
@@ -80,14 +88,28 @@
     <Compile Include="Agent\ProjectWiki.cs" />
     <Compile Include="Agent\TodoList.cs" />
     <Compile Include="Agent\SystemPromptBuilder.cs" />
+    <Compile Include="Agent\AskedCase.cs" />
+    <Compile Include="Agent\AskedLook.cs" />
+    <Compile Include="Agent\AskedNames.cs" />
+    <Compile Include="Agent\CompileState.cs" />
+    <Compile Include="Agent\AskedOrder.cs" />
     <Compile Include="Agent\Boundaries.cs" />
+    <Compile Include="Agent\LeftInComments.cs" />
+    <Compile Include="Agent\WeakenedChecks.cs" />
     <Compile Include="Agent\MovedTypes.cs" />
+    <Compile Include="Agent\CodeAsText.cs" />
     <Compile Include="Agent\CodeInReach.cs" />
     <Compile Include="Agent\ReadAgain.cs" />
     <Compile Include="Agent\RepairEvidence.cs" />
     <Compile Include="Agent\FileMutationScope.cs" />
     <Compile Include="Agent\Recipes.cs" />
     <Compile Include="Agent\SimilarExample.cs" />
+    <Compile Include="Agent\SkillChoice.cs" />
+    <Compile Include="Agent\SkillDescription.cs" />
+    <Compile Include="Agent\SkillReader.cs" />
+    <Compile Include="Agent\SkillRules.cs" />
+    <Compile Include="Agent\Skills.cs" />
+    <Compile Include="Agent\ToolGist.cs" />
     <Compile Include="Agent\Trajectories.cs" />
     <Compile Include="Agent\UndoManager.cs" />
     <Compile Include="Agent\WorseEdits.cs" />
@@ -146,6 +168,17 @@
     <Compile Include="Tools\Routing\ToolRouter.cs" />
     <Compile Include="Tools\OtherFolders.cs" />
     <Compile Include="Tools\ToolAbstractions.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="Skills\csharp.md">
+      <LogicalName>NexaCoder.Skills.csharp.md</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="Skills\winforms.md">
+      <LogicalName>NexaCoder.Skills.winforms.md</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="Skills\wpf.md">
+      <LogicalName>NexaCoder.Skills.wpf.md</LogicalName>
+    </EmbeddedResource>
   </ItemGroup>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
 </Project>

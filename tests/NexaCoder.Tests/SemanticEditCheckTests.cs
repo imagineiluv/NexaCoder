@@ -108,6 +108,175 @@ namespace NexaCoder.Tests
             }
         }
 
+        const string Service = "namespace Shop\n{\n    public class Service\n    {\n        int _paid;\n\n        public void Pay(int amount)\n        {\n            if (amount < 0) return;\n            _paid += amount;\n        }\n\n        public int Left() => 0;\n    }\n}\n";
+        const string Pay = "        public void Pay(int amount)\n        {\n            if (amount < 0) return;\n            _paid += amount;\n        }\n";
+        const string Cancel = "        public void Cancel(int amount)\n        {\n            if (amount < 0) return;\n            _paid -= amount;\n        }\n";
+
+        static async Task<ToolContext> WithServiceAsync(TempRepo repo, ToolContext context)
+        {
+            repo.Write("Shop/Service.cs", Service);
+            await new ReadTool().Run(context, new { path = "Shop/Service.cs" });
+            return context;
+        }
+
+        /// <summary>Asked for an interface, an 8B model wrote the class again with fewer parameters. The file compiled, and the calls in other files failed.</summary>
+        [Theory]
+        [InlineData("public void Pay()", true)] // fewer
+        [InlineData("public void Pay(int amount, string currency)", true)] // more
+        [InlineData("public void Pay(int amount, string currency = \"\")", false)] // the calls still fit
+        [InlineData("public void Pay(long amount)", false)] // as many: the compiler has to say
+        [InlineData("public void Pay(params int[] amounts)", false)]
+        [InlineData("public void Pay(int sum)", false)] // only the name
+        [InlineData("public void Pay() { Pay(1); }\n        public void Pay(int amount)", false)] // an overload more
+        public async Task Parameters_that_other_files_give_stay_unless_sent_again(string head, bool refuses)
+        {
+            var (repo, context) = await OpenAsync(User.Replace("return 0;", "new Service().Pay(1); return 0;"));
+            using (repo)
+            {
+                await WithServiceAsync(repo, context);
+                var check = new SemanticEditCheck(new SemanticWorkspace());
+                context.Request = "Service를 정리해 주세요.";
+                var code = Service.Replace("public void Pay(int amount)", head).Replace("if (amount < 0) return;", "").Replace("_paid += amount;", "_paid++;");
+                foreach (bool whole in new[] { true, false })
+                {
+                    Task<ToolResult> Send() => whole
+                        ? new WriteTool(check).Run(context, new { path = "Shop/Service.cs", content = code })
+                        : new ReplaceSymbolTool(check).Run(context, new { path = "Shop/Service.cs", symbol = "Service", new_code = code });
+                    var result = await Send();
+                    Assert.Equal(refuses, result.IsError);
+                    if (!refuses) return;
+                    Assert.Contains("This would change what Pay in Shop/Service.cs takes, and the request does not ask for that:\n  Pay(int amount) would become " + head.Substring(12) + ", but Shop/User.cs (line 7) calls it as it is now.\nNothing was written.", result.Output);
+                    Assert.Equal(Service, repo.Read("Shop/Service.cs"));
+                    if (!whole) Assert.False((await Send()).IsError);
+                }
+
+                Assert.Equal(2, context.Stats[AgentStats.EditOtherParameters]);
+            }
+        }
+
+        [Fact]
+        public async Task A_request_that_speaks_of_parameters_may_change_them()
+        {
+            var (repo, context) = await OpenAsync(User.Replace("return 0;", "new Service().Pay(1); return 0;"));
+            using (repo)
+            {
+                await WithServiceAsync(repo, context);
+                context.Request = "Service.Pay에 통화 매개변수를 추가해 주세요.";
+                var result = await new EditTool(new SemanticEditCheck(new SemanticWorkspace())).Run(context, new { path = "Shop/Service.cs", old_string = "Pay(int amount)", new_string = "Pay(int amount, string currency)" });
+                Assert.False(result.IsError, result.Output);
+            }
+        }
+
+        /// <summary>Asked to add Cancel, an 8B model wrote it over Pay. The file compiled, and it took the error in the tests for a missing Pay it could not find.</summary>
+        [Theory]
+        [InlineData("edit")]
+        [InlineData("replace_symbol")]
+        public async Task A_member_that_another_file_uses_is_not_overwritten_unless_sent_again(string tool)
+        {
+            var (repo, context) = await OpenAsync(User.Replace("return 0;", "new Service().Pay(1); return 0;"));
+            using (repo)
+            {
+                await WithServiceAsync(repo, context);
+                var check = new SemanticEditCheck(new SemanticWorkspace());
+                Task<ToolResult> Send(string code) => tool == "edit"
+                    ? new EditTool(check).Run(context, new { path = "Shop/Service.cs", old_string = Pay, new_string = code })
+                    : new ReplaceSymbolTool(check).Run(context, new { path = "Shop/Service.cs", symbol = "Service.Pay", new_code = code });
+
+                var refused = await Send(Cancel);
+                Assert.True(refused.IsError);
+                Assert.Contains("This would take method Pay out of Shop/Service.cs, but Shop/User.cs (line 7) still uses it. Nothing was written. To add Cancel, keep Pay:", refused.Output);
+                Assert.Contains("rename_symbol", refused.Output);
+                Assert.Equal(Service, repo.Read("Shop/Service.cs"));
+                Assert.Equal(1, context.Stats[AgentStats.EditStillUsed]);
+
+                Assert.False((await Send(Cancel)).IsError);
+                Assert.DoesNotContain("Pay", repo.Read("Shop/Service.cs"));
+                Assert.Equal(1, context.Stats[AgentStats.EditStillUsed]);
+            }
+        }
+
+        [Theory]
+        [InlineData("both")] // Pay stays
+        [InlineData("unused")]
+        [InlineData("moved")] // another file has it already
+        [InlineData("signature")]
+        public async Task Other_changes_of_members_are_made_at_once(string change)
+        {
+            var (repo, context) = await OpenAsync(change == "unused" ? User : User.Replace("return 0;", "new Service().Pay(1); return 0;"));
+            using (repo)
+            {
+                await WithServiceAsync(repo, context);
+                if (change == "moved") repo.Write("Shop/Payments.cs", "namespace Shop\n{\n    public class Payments\n    {\n        public void Pay(int amount) { }\n    }\n}\n");
+                var code = change switch { "both" => Pay + "\n" + Cancel, "signature" => Pay.Replace("int amount", "long amount"), _ => Cancel };
+                var result = await new EditTool(new SemanticEditCheck(new SemanticWorkspace())).Run(context, new { path = "Shop/Service.cs", old_string = Pay, new_string = code });
+                Assert.False(result.IsError, result.Output);
+                Assert.Equal(0, context.Stats[AgentStats.EditStillUsed]);
+            }
+        }
+
+        /// <summary>Asked to add Temperature, an 8B model wrote it over Pressure, which nothing in the repository used.</summary>
+        [Theory]
+        [InlineData("주문 취소 기능을 추가해 주세요", "", true)]
+        [InlineData("Add a way to cancel a payment.", "", true)]
+        [InlineData("Pay 대신 쓸 Cancel을 만들어 주세요", "", false)] // named
+        [InlineData("결제 메서드를 없애고 취소를 추가해 주세요", "", false)]
+        [InlineData("주문 취소 기능을 추가해 주세요", "both", false)]
+        [InlineData("주문 취소 기능을 추가해 주세요", "rename", false)]
+        [InlineData("주문 취소 기능을 추가해 주세요", "private", false)]
+        [InlineData("주문 취소 기능을 추가해 주세요", "own", false)] // this request has added it
+        [InlineData("", "", false)]
+        public async Task A_member_is_not_overwritten_by_another_one_unless_sent_again(string request, string how, bool refused)
+        {
+            var (repo, context) = await OpenAsync(User);
+            using (repo)
+            {
+                await WithServiceAsync(repo, context);
+                var tool = new EditTool(new SemanticEditCheck(new SemanticWorkspace()));
+                var pay = Pay;
+                if (how == "private")
+                {
+                    pay = Pay.Replace("public void", "void");
+                    repo.Write("Shop/Service.cs", Service.Replace(Pay, pay));
+                    await new ReadTool().Run(context, new { path = "Shop/Service.cs" });
+                }
+
+                if (how == "own")
+                {
+                    pay = Pay.Replace("Pay(", "Refund(").Replace("+=", "*=");
+                    Assert.False((await tool.Run(context, new { path = "Shop/Service.cs", old_string = Pay, new_string = Pay + "\n" + pay })).IsError);
+                }
+
+                context.Request = request;
+                var code = how switch { "both" => Pay + "\n" + Cancel, "rename" => Pay.Replace("Pay(", "Settle("), _ => Cancel.Replace("if (amount < 0) return;", "_paid = 0;") };
+                var call = new { path = "Shop/Service.cs", old_string = pay, new_string = code };
+                var result = await tool.Run(context, call);
+
+                Assert.Equal(refused, result.IsError);
+                Assert.Equal(refused ? 1 : 0, context.Stats[AgentStats.EditOverwritten]);
+                if (!refused) return;
+                Assert.Contains("This would write Cancel over method Pay in Shop/Service.cs, and the request does not say that Pay goes. Nothing was written. To add Cancel, keep Pay:", result.Output);
+                Assert.Equal(Service, repo.Read("Shop/Service.cs"));
+                Assert.False((await tool.Run(context, call)).IsError);
+            }
+        }
+
+        [Fact]
+        public async Task A_preview_of_such_an_edit_is_no_candidate_and_does_not_count_as_refused()
+        {
+            var (repo, context) = await OpenAsync(User.Replace("return 0;", "new Service().Pay(1); return 0;"));
+            using (repo)
+            {
+                await WithServiceAsync(repo, context);
+                var tool = new EditTool(new SemanticEditCheck(new SemanticWorkspace()));
+                var call = new { path = "Shop/Service.cs", old_string = Pay, new_string = Cancel };
+                var previews = new List<ChangePreview>();
+                Assert.True((await tool.Run(context.ForPreview(previews), call)).IsError);
+                Assert.Empty(previews);
+                Assert.True((await tool.Run(context, call)).IsError);
+                Assert.Equal(1, context.Stats[AgentStats.EditStillUsed]);
+            }
+        }
+
         [Fact]
         public async Task An_edit_that_changes_nothing_shows_why_the_file_does_not_compile()
         {
@@ -125,7 +294,7 @@ namespace NexaCoder.Tests
                 Assert.Contains("has exactly this code already. Nothing was changed, and Shop/User.cs does not compile as it is", symbol.Output);
 
                 Assert.False((await EditAsync(context, "order.Totalprice", "order.TotalPrice")).IsError);
-                Assert.Contains("its cause is in other code", (await EditAsync(context, "int Get(Order order)", "int Get(Order order)")).Output);
+                Assert.Contains("Nothing was built since you changed Shop/User.cs", (await EditAsync(context, "int Get(Order order)", "int Get(Order order)")).Output);
             }
         }
 
@@ -295,13 +464,8 @@ namespace NexaCoder.Tests
         [Fact]
         public async Task It_is_silent_when_it_cannot_tell()
         {
-            // A reference that is not there.
-            var broken = Project.Replace("</PropertyGroup>", "</PropertyGroup><ItemGroup><Reference Include=\"Gone\"><HintPath>lib\\Gone.dll</HintPath></Reference></ItemGroup>");
-            var (repo, context) = await OpenAsync(project: broken);
-            using (repo) Assert.DoesNotContain("compile errors", (await EditAsync(context, "return 0;", "return order.Nope;")).Output);
-
             // The other part of a partial class may be generated from XAML.
-            (repo, context) = await OpenAsync(User.Replace("class User", "partial class User"));
+            var (repo, context) = await OpenAsync(User.Replace("class User", "partial class User"));
             using (repo) Assert.DoesNotContain("compile errors", (await EditAsync(context, "return 0;", "InitializeComponent();\n            return this.Button;")).Output);
 
             var off = new NexaConfig();
@@ -363,6 +527,93 @@ namespace NexaCoder.Tests
             Assert.False(valid.IsError);
             Assert.Contains("B/B.csproj", valid.Output.Replace('\\', '/'));
             Assert.Contains("Semantic check incomplete", valid.Output);
+        }
+
+        [Fact]
+        public async Task Missing_reference_requires_a_build_but_does_not_refuse_the_edit()
+        {
+            var broken = PortableProject.Replace("</Project>", "<ItemGroup><Reference Include=\"Gone\"><HintPath>lib/Gone.dll</HintPath></Reference></ItemGroup></Project>");
+            var (repo, context) = await OpenAsync(project: broken);
+            using (repo)
+            {
+                context.Config.Agent.SemanticCheck = "reject";
+                var edit = await EditAsync(context, "return 0;", "return order.TotalPrice;");
+                Assert.False(edit.IsError);
+                Assert.Contains("Semantic check incomplete", edit.Output);
+                Assert.Contains("build", edit.Output);
+                Assert.Null(new NextStep(context).After("edit", "Shop/User.cs", edit));
+                Assert.Contains("return order.TotalPrice;", repo.Read("Shop/User.cs"));
+            }
+        }
+
+        [Theory]
+        [InlineData("public int TotalPrice { get; }", "CS0200")]
+        [InlineData("public int TotalPrice { get; private set; }", "CS0272")]
+        public async Task Invalid_property_assignment_points_to_real_member_and_does_not_suggest_changing_the_setter(string property, string diagnostic)
+        {
+            var (repo, context) = await OpenAsync(project: PortableProject);
+            using (repo)
+            {
+                repo.Write("Shop/Order.cs", Order.Replace("public int TotalPrice { get; set; }", property));
+                var edit = await EditAsync(context, "return 0;", "order.TotalPrice = 1; return 0;");
+                Assert.Contains(diagnostic, edit.Output);
+                Assert.Contains("Order.cs", edit.Output);
+                Assert.Contains("existing constructor or domain method", edit.Output);
+                Assert.Contains("Do not make the setter public", edit.Output);
+            }
+        }
+
+        [Fact]
+        public async Task Reject_mode_refuses_a_known_invented_member_without_writing()
+        {
+            var (repo, context) = await OpenAsync(project: PortableProject);
+            using (repo)
+            {
+                context.Config.Agent.SemanticCheck = "reject";
+                var edit = await EditAsync(context, "return 0;", "return order.Invented;");
+                Assert.True(edit.IsError);
+                Assert.Contains("CS1061", edit.Output);
+                Assert.Contains("TotalPrice", edit.Output);
+                Assert.Equal(User, repo.Read("Shop/User.cs"));
+                Assert.Equal(0, context.Backups.Count);
+            }
+        }
+
+        /// <summary>
+        /// Before the first build of a new checkout no package is there, and a closed network may lack a library for good. The check said nothing then,
+        /// so a model wrote a test with an error in it and heard of it from the build.
+        /// </summary>
+        [Theory]
+        [InlineData("return order.Nope;", "CS1061")]
+        [InlineData("return new Order { Nope = 1 }.TotalPrice;", "CS0117")]
+        [InlineData("return Order.Nope();", "CS0117")]
+        [InlineData("return new Order(5).TotalPrice;", "CS1729")]
+        [InlineData("order.Submit(1); return 0;", "CS1501")]
+        [InlineData("order.Fixed = 1; return 0;", "CS0200")]
+        [InlineData("return order.Nope();", null)] // may be an extension method of what is missing
+        [InlineData("return Gone.Count(order);", null)]
+        [InlineData("return new Late().Nope;", null)] // its base type is missing
+        [InlineData("return \"\";", null)]
+        public async Task With_a_reference_missing_only_what_is_certain_is_said(string code, string? error)
+        {
+            var broken = Project.Replace("</PropertyGroup>", "</PropertyGroup><ItemGroup><Reference Include=\"Gone\"><HintPath>lib\\Gone.dll</HintPath></Reference></ItemGroup>");
+            var (repo, context) = await OpenAsync(project: broken);
+            using (repo)
+            {
+                repo.Write("Shop/Order.cs", Order.Replace("public void Submit() { }", "public void Submit() { }\n        public int Fixed { get; }"));
+                repo.Write("Shop/Late.cs", "namespace Shop\n{\n    class Late : Gone.Base { }\n}\n");
+                var output = (await EditAsync(context, "return 0;", code)).Output;
+                if (error is null) Assert.DoesNotContain("compile errors", output);
+                else Assert.Contains("line 7: " + error, output);
+            }
+        }
+
+        [Fact]
+        public void The_closest_names_come_first()
+        {
+            Assert.Equal(new[] { "SubmitAsync" }, NameSimilarity.Closest("Submit", new[] { "Cancel", "SubmitAsync", "Total" }));
+            Assert.Equal("file_path", NameSimilarity.Closest("filePath", new[] { "path", "file_path" })[0]);
+            Assert.Empty(NameSimilarity.Closest("Zebra", new[] { "Cancel", "Total" }));
         }
 
         [Fact]
@@ -464,64 +715,6 @@ namespace NexaCoder.Tests
                 Assert.Contains("Semantic check incomplete", result.Output);
                 Assert.Contains("target", result.Output);
             }
-        }
-
-        [Fact]
-        public async Task Missing_reference_requires_a_build_but_does_not_refuse_the_edit()
-        {
-            var broken = PortableProject.Replace("</Project>", "<ItemGroup><Reference Include=\"Gone\"><HintPath>lib/Gone.dll</HintPath></Reference></ItemGroup></Project>");
-            var (repo, context) = await OpenAsync(project: broken);
-            using (repo)
-            {
-                context.Config.Agent.SemanticCheck = "reject";
-                var edit = await EditAsync(context, "return 0;", "return order.TotalPrice;");
-                Assert.False(edit.IsError);
-                Assert.Contains("Semantic check incomplete", edit.Output);
-                Assert.Contains("build", edit.Output);
-                Assert.Null(new NextStep(context).After("edit", "Shop/User.cs", edit));
-                Assert.Contains("return order.TotalPrice;", repo.Read("Shop/User.cs"));
-            }
-        }
-
-        [Theory]
-        [InlineData("public int TotalPrice { get; }", "CS0200")]
-        [InlineData("public int TotalPrice { get; private set; }", "CS0272")]
-        public async Task Invalid_property_assignment_points_to_real_member_and_does_not_suggest_changing_the_setter(string property, string diagnostic)
-        {
-            var (repo, context) = await OpenAsync(project: PortableProject);
-            using (repo)
-            {
-                repo.Write("Shop/Order.cs", Order.Replace("public int TotalPrice { get; set; }", property));
-                var edit = await EditAsync(context, "return 0;", "order.TotalPrice = 1; return 0;");
-                Assert.Contains(diagnostic, edit.Output);
-                Assert.Contains("Order.cs", edit.Output);
-                Assert.Contains("existing constructor or domain method", edit.Output);
-                Assert.Contains("Do not make the setter public", edit.Output);
-            }
-        }
-
-        [Fact]
-        public async Task Reject_mode_refuses_a_known_invented_member_without_writing()
-        {
-            var (repo, context) = await OpenAsync(project: PortableProject);
-            using (repo)
-            {
-                context.Config.Agent.SemanticCheck = "reject";
-                var edit = await EditAsync(context, "return 0;", "return order.Invented;");
-                Assert.True(edit.IsError);
-                Assert.Contains("CS1061", edit.Output);
-                Assert.Contains("TotalPrice", edit.Output);
-                Assert.Equal(User, repo.Read("Shop/User.cs"));
-                Assert.Equal(0, context.Backups.Count);
-            }
-        }
-
-        [Fact]
-        public void The_closest_names_come_first()
-        {
-            Assert.Equal(new[] { "SubmitAsync" }, NameSimilarity.Closest("Submit", new[] { "Cancel", "SubmitAsync", "Total" }));
-            Assert.Equal("file_path", NameSimilarity.Closest("filePath", new[] { "path", "file_path" })[0]);
-            Assert.Empty(NameSimilarity.Closest("Zebra", new[] { "Cancel", "Total" }));
         }
     }
 }

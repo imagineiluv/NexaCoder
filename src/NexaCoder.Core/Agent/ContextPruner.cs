@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Text.RegularExpressions;
 using NexaCoder.Core.Config;
@@ -23,6 +24,8 @@ namespace NexaCoder.Core.Agent
     {
         public const string PrunedMarker = "[old tool output removed to save context; run the tool again if you need it]";
 
+        /// <summary>Between the marker and the line that said what was wrong.</summary>
+        public const string GistLabel = "\nIt said: ";
         /// <summary>Before a new result of which only the beginning fits; the file of a read then does not count as shown.</summary>
         public const string CutMarker = "[only the beginning: all of it does not fit into the context] ";
         const string CutNote = "\n[cut here; ask for the part you need: read with offset and limit, or a narrower search]";
@@ -111,7 +114,7 @@ namespace NexaCoder.Core.Agent
                 bool attached = m.Role == Roles.User && m.Kind == MessageKind.Attachment;
                 bool window = WindowPictures.Is(m);
                 if ((m.Role != Roles.Tool && !attached && !window) || m.Pruned) continue;
-                var marker = attached ? Mentions.PrunedMarker(m.Content) : window ? WindowPictures.Gone : PrunedMarker;
+                var marker = attached ? Mentions.PrunedMarker(m.Content) : window ? WindowPictures.Gone : Marker(history, i);
                 if ((m.Content?.Length ?? 0) <= marker.Length && m.Images is null) continue;
                 m.Content = marker;
                 m.Images = null;
@@ -167,7 +170,7 @@ namespace NexaCoder.Core.Agent
         public static string OutdatedMarker(string path) => $"[outdated: {path} was edited after this read; read it again if you need it]";
 
         // The first line of a read result, and of the result of a tool that changed a file.
-        static readonly Regex ReadHeader = new(@"^(?<path>.+?) \(lines \d+-\d+ of \d+\)", RegexOptions.CultureInvariant);
+        static readonly Regex ReadHeader = new(@"^(?<path>.+?) \(lines (?<from>\d{1,9})-(?<to>\d{1,9}) of \d+\)", RegexOptions.CultureInvariant);
         static readonly Regex ChangeHeader = new(@"^(?:Edited|Created) (?<path>.+?) \([+\d]", RegexOptions.CultureInvariant);
         static readonly HashSet<string> ChangeTools = new(StringComparer.Ordinal) { "edit", "write", "replace_symbol" };
 
@@ -197,13 +200,16 @@ namespace NexaCoder.Core.Agent
         }
 
         /// <summary>The file and the lines ("src/A.cs (lines 1-20 of 80)") that the result of a read shows; null when it shows none.</summary>
-        internal static (string Path, string Lines)? ReadLines(string result) =>
-            ReadHeader.Match(result) is { Success: true } read ? (read.Groups["path"].Value, read.Value) : null;
+        internal static (string Path, int From, int To)? ReadLines(string result) =>
+            ReadHeader.Match(result) is { Success: true } read ? (read.Groups["path"].Value, int.Parse(read.Groups["from"].Value, CultureInfo.InvariantCulture), int.Parse(read.Groups["to"].Value, CultureInfo.InvariantCulture)) : null;
 
         /// <summary>The files, as shown to the model, that a read in the history still has the text of.</summary>
         internal static HashSet<string> FilesShown(IReadOnlyList<ChatMessage> history) =>
             new(history.Where(m => m.Role == Roles.Tool && !m.Pruned && m.Content is not null && m.ToolName is not null && ToolRegistry.CanonicalName(m.ToolName) == "read")
                 .Select(m => ReadHeader.Match(m.Content!)).Where(m => m.Success).Select(m => m.Groups["path"].Value), StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>What stays of a result that leaves the conversation: that it was there and, of a build or a test, the first line that said what was wrong.</summary>
+        static string Marker(IReadOnlyList<ChatMessage> history, int index) => PrunedMarker + (ToolGist.Of(history, index) is { } gist ? GistLabel + gist : "");
 
         /// <summary>Takes away only as much of the tool output as is too much, the oldest first, also of the newest messages.</summary>
         public static PruneResult CutToolOutput(AgentSession session, NexaConfig config, int fixedTokens, int limit)
@@ -218,7 +224,7 @@ namespace NexaCoder.Core.Agent
                 if (m.Role != Roles.Tool || m.Pruned || m.Content is not { } content || content.Length <= PrunedMarker.Length) continue;
                 double stays = (sizes[i] - (used - limit) - 50) / (double)Math.Max(1, sizes[i]);
                 bool whole = stays < 0.3;
-                m.Content = whole ? PrunedMarker : (content.StartsWith(CutMarker, StringComparison.Ordinal) ? "" : CutMarker) + content.Substring(0, (int)(content.Length * stays));
+                m.Content = whole ? Marker(history, i) : (content.StartsWith(CutMarker, StringComparison.Ordinal) ? "" : CutMarker) + content.Substring(0, (int)(content.Length * stays));
                 m.Pruned = whole;
                 used = Resize(history, sizes, i, used, scale);
             }

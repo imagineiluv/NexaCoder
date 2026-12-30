@@ -41,6 +41,18 @@ namespace NexaCoder.Tests
         [InlineData("Explain how to redesign the dashboard", false)]
         [InlineData("Find the cause and fix it", true)]
         [InlineData("The total is wrong. Can you fix that?", true)]
+        // What a window has to show; not what the answer has to show.
+        [InlineData("주문이 없을 때 안내를 창에 보여 주세요.", true)]
+        [InlineData("저장하지 않은 줄을 굵은 글씨(Bold)로 보여 주세요", true)]
+        [InlineData("음수는 빨간 색으로 표시해 줘", true)]
+        [InlineData("저장하면 안내가 사라지게 해 주세요", true)]
+        [InlineData("Show the unsaved rows in bold", true)]
+        [InlineData("Display the total in the status bar", true)]
+        [InlineData("Total을 부르는 곳을 표로 보여 주세요", false)]
+        [InlineData("화면에 있는 버튼 목록을 보여 주세요", false)]
+        [InlineData("창에 보여 주는 합계는 어디서 계산하나요?", false)]
+        [InlineData("프로그램을 실행해서 결과를 화면에 보여 주세요", false)]
+        [InlineData("Show me where the total in the window comes from", false)]
         [InlineData("Shelf의 버그 원인만 찾아줘. 고치지는 마.", false)]
         [InlineData("이 버그는 왜 생기나요?", false)]
         [InlineData("값을 바꿔 주는 클래스를 찾아줘", false)]
@@ -51,6 +63,21 @@ namespace NexaCoder.Tests
         [InlineData("How does it read the lines, add them and write the result?", false)]
         [InlineData("Explain the bug. Do not fix it.", false)]
         public void Only_an_instruction_tells_to_change_code(string request, bool tells) => Assert.Equal(tells, RuleClassifier.TellsToChange(request));
+
+        [Theory]
+        [InlineData("CustomerService에 대한 단위 테스트를 tests/Shop.Tests에 추가해 주세요. 제품 코드는 고치지 마세요.", true)]
+        [InlineData("OrderService 테스트를 추가해줘", true)]
+        [InlineData("OrderService 테스트 코드 작성해줘. 코드는 절대 건드리지 말고.", true)]
+        [InlineData("Add unit tests for OrderService", true)]
+        [InlineData("Add tests for the discount and don't change the product code.", true)]
+        [InlineData("할인 기능을 추가하고 테스트도 추가해줘", false)]
+        [InlineData("주문 취소 메서드와 테스트를 추가해줘", false)]
+        [InlineData("Total이 틀려. 고치고 테스트를 추가해줘", false)]
+        [InlineData("Add a Cancel method with unit tests", false)]
+        [InlineData("테스트 코드는 고치지 말고 버그를 고친 뒤 테스트를 추가해줘", false)]
+        [InlineData("Shelf의 버그를 고쳐줘. 다른 코드는 바꾸지 마.", false)] // no tests asked for
+        public void A_request_for_tests_alone_leaves_the_code_as_it_is(string request, bool stays) =>
+            Assert.Equal(stays, CodingAgent.AsksForTests(request) && RuleClassifier.KeepsCode(request));
 
         const string AskGroups = "core knowledge refs";
         const string ChangeGroups = "core edit refs verify";

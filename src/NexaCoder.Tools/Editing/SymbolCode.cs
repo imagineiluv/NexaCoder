@@ -46,6 +46,68 @@ namespace NexaCoder.Tools.Editing
             return (code, note.TrimEnd(), null);
         }
 
+        /// <summary>
+        /// What the new code has for the other types of the file, when it is a whole file. The constructors and methods that <paramref name="taken"/> calls and the file does not
+        /// have are to be added; the rest is only named. An 8B model sent the file with the new constructor of the class below, got only its method written, without a word
+        /// about the constructor, and sent the same file five more times.
+        /// </summary>
+        /// <param name="taken">The code that is written in the place of the target.</param>
+        public static (List<(string Type, string Name, string Code)> Add, List<string> Left) ForOtherTypes(string newCode, CodeSymbol target, string taken, IReadOnlyList<CodeSymbol> file)
+        {
+            var add = new List<(string Type, string Name, string Code)>();
+            var left = new List<string>();
+            var given = CSharpStructure.Collect(CSharpStructure.Parse(newCode));
+            var own = target.IsType ? target : file.FirstOrDefault(s => s.IsType && s.QualifiedName == target.Container);
+            if (own is null || !given.Any(s => s.IsType && s.Name == own.Name)) return (add, left);
+            var used = CSharpStructure.Parse(taken.Contains("class ") ? taken : $"class {Holder}\n{{\n{taken}\n}}").GetRoot().DescendantNodes().ToList();
+            foreach (var type in given.Where(s => s.IsType && s.Name != own.Name && s.Node.Parent is not TypeDeclarationSyntax))
+            {
+                var there = file.Where(s => s.IsType && s.Name == type.Name && s.Node.Parent is not TypeDeclarationSyntax).ToList();
+                if (there.Count == 0) left.Add($"{type.Kind} {type.Name} (the file has none)");
+                if (there.Count != 1 || Plain(type.Node) == Plain(there[0].Node)) continue;
+                var members = file.Where(s => s.Container == there[0].QualifiedName).ToList();
+                foreach (var member in given.Where(s => s.Container == type.QualifiedName).GroupBy(s => s.Node).Select(g => g.First()))
+                {
+                    var same = members.FirstOrDefault(m => Key(m) == Key(member));
+                    if (same is not null && Plain(same.Node) == Plain(member.Node)) continue;
+                    var name = member.Node is ConstructorDeclarationSyntax ? "the constructor of " + type.Name : type.Name + "." + member.Name;
+                    if (same is null && IsUsed(member, type.Name)) add.Add((there[0].QualifiedName, name, Text(member.Node)));
+                    else left.Add(name);
+                }
+            }
+
+            return (add, left);
+
+            bool IsUsed(CodeSymbol member, string type) => member.Node switch
+            {
+                ConstructorDeclarationSyntax c => used.OfType<ObjectCreationExpressionSyntax>().Any(n => (n.Type as SimpleNameSyntax ?? (n.Type as QualifiedNameSyntax)?.Right)?.Identifier.ValueText == type && n.ArgumentList?.Arguments.Count == c.ParameterList.Parameters.Count),
+                MethodDeclarationSyntax m => used.OfType<InvocationExpressionSyntax>().Any(n => (n.Expression as MemberAccessExpressionSyntax)?.Name.Identifier.ValueText == m.Identifier.ValueText && n.ArgumentList.Arguments.Count == m.ParameterList.Parameters.Count),
+                _ => false,
+            };
+        }
+
+        /// <summary>
+        /// The code of a member that <paramref name="symbol"/> names and the file does not have, with the type it goes into. Null when it is not clear that it is a new one:
+        /// the code declares something else, or a member of the type has nearly this name.
+        /// </summary>
+        /// <returns>IsPart: new_code has more than this member, all of it there already.</returns>
+        public static (string Code, string Name, CodeSymbol Type, bool IsPart)? New(string newCode, string symbol, IReadOnlyList<CodeSymbol> file)
+        {
+            var (container, name) = CSharpStructure.SplitQuery(symbol);
+            var types = file.Where(s => s.IsType && s.Kind is not ("enum" or "delegate" or "extension")).ToList();
+            if (container is not null) types = CSharpStructure.FindSymbols(types, container);
+            else if (types.Count > 1) types = types.Where(t => !types.Any(o => o.QualifiedName == t.Container)).ToList();
+            if (name.Length == 0 || types.Count != 1) return null;
+            var type = types[0];
+            bool IsNear(string other) => Math.Min(other.Length, name.Length) >= 4 && (other.Contains(name, StringComparison.OrdinalIgnoreCase) || name.Contains(other, StringComparison.OrdinalIgnoreCase));
+            var (given, _) = Given(ref newCode, new CodeSymbol("method", name, type.QualifiedName, "", 0, 0, 0, type.Node), file);
+            var own = given.Where(s => s.Name == name && !s.IsType).ToList();
+            var there = new HashSet<string>(file.Where(s => s.Container == type.QualifiedName).Select(s => s.Name), StringComparer.Ordinal);
+            if (own.Count == 0 || given.Any(s => s.Name != name && !there.Contains(s.Name))) return null; // more than one new member: which of them is meant?
+            if (file.Any(s => s.Container == type.QualifiedName && s.Kind == own[0].Kind && IsNear(s.Name))) return null;
+            return (string.Join("\n\n", own.Select(s => Text(s.Node))), name, type, given.Count > own.Count);
+        }
+
         /// <summary>The declarations in the new code on the level of the target, and what is written around them, when there is something.</summary>
         static (List<CodeSymbol> Symbols, string? Around) Given(ref string newCode, CodeSymbol target, IReadOnlyList<CodeSymbol> file)
         {
@@ -71,6 +133,15 @@ namespace NexaCoder.Tools.Editing
             var held = CSharpStructure.Parse($"class {Holder}\n{{\n{newCode}\n}}");
             if (held.GetDiagnostics().Any(d => d.Severity == DiagnosticSeverity.Error)) return (new List<CodeSymbol>(), null);
             return (CSharpStructure.Collect(held).Where(s => s.Container == Holder).ToList(), null);
+        }
+
+        /// <summary>The member that the code is, all of it, when it is one member of a type and not a type itself.</summary>
+        public static CodeSymbol? Single(string code)
+        {
+            var held = CSharpStructure.Parse($"class {Holder}\n{{\n{code}\n}}");
+            if (held.GetDiagnostics().Any(d => d.Severity == DiagnosticSeverity.Error)) return null;
+            var members = CSharpStructure.Collect(held).Where(s => s.Container == Holder).ToList();
+            return members.Count == 1 && !members[0].IsType ? members[0] : null;
         }
 
         static CodeSymbol? Counterpart(CodeSymbol given, CodeSymbol target, IReadOnlyList<CodeSymbol> file) =>

@@ -1697,6 +1697,9 @@ namespace NexaCoder.Desktop.ViewModels
                 case "/goal":
                     await GoalAsync(argument.Trim());
                     break;
+                case "/skills":
+                    if (Ready()) Feed.AddNotice(_app!.Agent.Skills?.Describe(_app.Config) ?? "No skills.");
+                    break;
                 case "/agent":
                     await RunAgentCommandAsync(argument);
                     break;
@@ -2131,6 +2134,7 @@ namespace NexaCoder.Desktop.ViewModels
                 $"{session.Summaries} summar{(session.Summaries == 1 ? "y" : "ies")}, {app.Agent.Undo.ChangedFiles().Count} changed file(s).\n" +
                 $"Model {app.Config.Llm.Model} at {app.Config.Llm.BaseUrl}, context {app.Config.Llm.ContextWindow:N0} tokens, replies up to {OutputLimit.Format(app.Config.Llm.MaxOutputTokens)}, " +
                 $"last prompt {session.LastUsage?.PromptTokens.ToString("N0") ?? "?"} tokens.\n" +
+                app.Agent.DescribePromptCost() + "\n" +
                 $"Automatic check: {app.Config.Build.Verify}. Compaction: {app.Config.Agent.Compaction}. Auto-approve: {(AutoApprove ? "on" : "off")}.\n" +
                 $"Instructions: {InstructionFiles(app)}\n" +
                 $"Memory: {app.Memory.Describe(app.Config.Agent.Memory)}\n" +

@@ -57,7 +57,7 @@ namespace NexaCoder.Core.Agent
             IAgentObserver observer,
             CompactMode mode,
             CancellationToken cancellationToken,
-            Func<string?>? facts = null)
+            Func<string, Task<string?>>? facts = null)
         {
             var history = session.History;
             double scale = Compat.Clamp(session.EstimateScale, 0.5, 3.0);
@@ -122,7 +122,7 @@ namespace NexaCoder.Core.Agent
             if (summary.Length > MaxSummaryChars) summary = summary.Substring(0, MaxSummaryChars) + "\n...[summary truncated]";
 
             var text = new StringBuilder(SummaryHeader).Append('\n').Append(summary);
-            if (facts?.Invoke() is { Length: > 0 } known) text.Append("\n\n").Append(FactsHeader).Append('\n').Append(known);
+            if (facts is not null && await facts(summary) is { Length: > 0 } known) text.Append("\n\n").Append(FactsHeader).Append('\n').Append(known);
             bool requestKept = history.Skip(split).Any(m => m.Role == Roles.User && m.Kind == MessageKind.Normal);
             if (mode != CompactMode.Manual && !requestKept && !string.IsNullOrWhiteSpace(session.CurrentRequest))
             {
@@ -239,9 +239,18 @@ namespace NexaCoder.Core.Agent
 
                     case Roles.Tool:
                         sb.Append("RESULT OF ").Append(m.ToolName ?? "tool").Append(": ");
-                        if (m.Pruned) sb.Append("(removed earlier to save context)");
-                        else if (toolChars > 0) sb.Append(Clip(m.Content, toolChars));
-                        else sb.Append(Clip(FirstLine(m.Content), 150));
+                        if (m.Pruned)
+                        {
+                            int said = m.Content?.IndexOf(ContextPruner.GistLabel, StringComparison.Ordinal) ?? -1;
+                            sb.Append("(removed earlier to save context").Append(said < 0 ? ")" : "; it said: " + m.Content!.Substring(said + ContextPruner.GistLabel.Length) + ")");
+                        }
+                        else
+                        {
+                            var shown = toolChars > 0 ? Clip(m.Content, toolChars) : Clip(FirstLine(m.Content), 150);
+                            sb.Append(shown);
+                            if (ToolGist.Of(m.ToolName, m.Content) is { } gist && shown.IndexOf(gist, StringComparison.Ordinal) < 0) sb.Append("\n(it said: ").Append(gist).Append(')');
+                        }
+
                         sb.Append("\n\n");
                         break;
                 }

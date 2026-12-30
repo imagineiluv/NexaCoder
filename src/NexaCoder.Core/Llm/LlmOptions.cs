@@ -166,6 +166,12 @@ namespace NexaCoder.Core.Llm
         public int IdleTimeoutSeconds { get; set; } = 300;
 
         /// <summary>
+        /// The same for a reply that has begun; 0: found out from the speed of the reply (60 s, longer where tools are offered). Only for a server that sends a reply bit by bit: some hold
+        /// a tool call back until it is complete, and are silent for as long as they write it.
+        /// </summary>
+        public int StreamPauseSeconds { get; set; }
+
+        /// <summary>
         /// Send the model's reasoning back with its tool calls (as reasoning and reasoning_content), for the steps of the
         /// current request; earlier requests go without it. null (default): for gpt-oss, which OpenAI says needs it between
         /// tool calls, for Muse Glimmer, whose chat template takes it, and for DeepSeek V4 and GLM-5.3 (see
@@ -216,6 +222,7 @@ namespace NexaCoder.Core.Llm
                     ForceToolOnNudge = ForceToolOnNudge,
                     Proxy = Proxy,
                     IdleTimeoutSeconds = IdleTimeoutSeconds,
+                    StreamPauseSeconds = StreamPauseSeconds,
                 };
             foreach (var property in typeof(LlmOptions).GetProperties().Where(p => p.CanWrite && Has(p.Name))) property.SetValue(result, property.GetValue(given));
             if (!Has(nameof(ApiKey)) && !Config.NexaConfig.SameServer(BaseUrl, result.BaseUrl)) result.ApiKey = null;

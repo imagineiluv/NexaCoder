@@ -28,7 +28,7 @@ namespace NexaCoder.Tools
         const int ShortFileLines = 200;
 
         /// <summary>A read does not wait longer than this for what the code is connected with; a large repository is indexed the first time.</summary>
-        static readonly TimeSpan ConnectedTimeLimit = TimeSpan.FromSeconds(5);
+        internal static readonly TimeSpan ConnectedTimeLimit = TimeSpan.FromSeconds(5);
 
         readonly SymbolIndex? _index;
 
@@ -72,6 +72,7 @@ namespace NexaCoder.Tools
                 return deniedDir is not null ? ToolResult.Error(deniedDir) : ToolResult.Ok(ListDirectory(full, context));
             }
 
+            if (context.Refused(full) is { } refused) return ToolResult.Ok(Editing.FileWriter.ShowRefused(display, refused, args.GetInt("offset"), args.GetInt("limit"), MaxChars(context)));
             if (!File.Exists(full)) return ToolResult.Error($"{display} does not exist.{ToolHelpers.SuggestSimilar(full, context)}");
 
             var denied = await context.AuthorizeAsync("read", full, $"Read {display}", null, cancellationToken);
@@ -124,7 +125,17 @@ namespace NexaCoder.Tools
                 var matches = CSharpStructure.FindSymbols(symbols, symbol);
                 if (matches.Count == 0)
                 {
-                    return ToolResult.Error($"No declaration named '{symbol}' in {display}. Declared: {CSharpStructure.Brief(symbols)}");
+                    var elsewhere = await DeclaredElsewhere.FindAsync(_index, context, full, symbol, symbols, cancellationToken);
+                    if (elsewhere.Count > 0 && elsewhere.All(h => PathUtil.Comparer.Equals(h.File, elsewhere[0].File)))
+                    {
+                        var there = await ExecuteAsync(new ToolArgs(new JsonObject { ["path"] = elsewhere[0].File, ["symbol"] = symbol }), context, cancellationToken);
+                        if (there.IsError) return there;
+                        context.Stats.Count(AgentStats.ReadElsewhere);
+                        return there with { Output = $"[{symbol} is not in {display}, but in {context.Display(elsewhere[0].File)}]\n{there.Output}" };
+                    }
+
+                    var where = await DeclaredElsewhere.DescribeAsync(_index, context, full, symbol, elsewhere, cancellationToken);
+                    return ToolResult.Error($"No declaration named '{symbol}' in {display}. {(where is null ? "" : where + " ")}Declared: {CSharpStructure.Brief(symbols)}");
                 }
 
                 var target = matches[0];
@@ -733,6 +744,23 @@ namespace NexaCoder.Tools
 
     internal static class ToolHelpers
     {
+        /// <summary>The result of a change with the places that set the same property and were not read yet (see <see cref="ConnectedCode.SetElsewhere"/>).</summary>
+        public static async Task<ToolResult> WithSettersAsync(ToolResult result, SymbolIndex? index, ToolContext context, string full, string before, string after, CancellationToken cancellationToken)
+        {
+            if (result.IsError || index is null || context.Previews is not null || !SyntaxChecker.IsCSharp(full) || !ConnectedCode.IsOn(context.Config)) return result;
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            limit.CancelAfter(ReadTool.ConnectedTimeLimit);
+            try
+            {
+                var places = await Task.Run(() => ConnectedCode.SetElsewhere(index, context, full, before, after, limit.Token), limit.Token).ConfigureAwait(false);
+                return places is null ? result : result with { Output = result.Output.TrimEnd('\n') + "\n[note] " + places };
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or AggregateException || ex is OperationCanceledException && !cancellationToken.IsCancellationRequested)
+            {
+                return result; // a help only
+            }
+        }
+
         /// <summary>How many of the files that searches leave out are looked at after a search without a hit.</summary>
         public const int MaxSkippedFiles = 50_000;
 

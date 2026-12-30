@@ -1,0 +1,10 @@
+{
+  "category": "wpf",
+  "base": "desk",
+  "prompt": "WPF 창에서 주문 수량을 바꾸면 목록의 금액은 바뀌는데 아래쪽 \"합계\"는 그대로입니다. 수량을 바꾸거나 되돌리면 합계도 바로 바뀌게 고쳐 주세요.",
+  "checks": [
+    { "type": "changedFiles", "allow": ["src/Desk.Wpf/**", "tests/**"] },
+    { "type": "build" },
+    { "type": "test", "minPassed": 8 }
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "category": "refactor",
+  "base": "shop",
+  "prompt": "주문 합계를 계산하는 OrderService.Total(order) 메서드를 없애고, Order 클래스의 읽기 전용 속성 `decimal Total`로 옮겨 주세요. 부르는 곳은 테스트까지 모두 새 속성을 쓰게 고치고, 동작은 그대로 두세요.",
+  "checks": [
+    { "type": "changedFiles", "allow": ["src/**", "tests/**"] },
+    { "type": "noMatch", "files": "**/*.cs", "pattern": "\\bTotal\\s*\\(" },
+    { "type": "build" },
+    { "type": "test", "minPassed": 8 }
+  ]
+}
