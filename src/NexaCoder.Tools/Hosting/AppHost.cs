@@ -328,7 +328,7 @@ namespace NexaCoder.Tools.Hosting
         /// Gives an agent what NexaCoder finds out itself for a question about code: where the names in it are, the code it is
         /// about, and a check of the answer. A subagent gets the same for its task, without the words that come with it.
         /// </summary>
-        static void Equip(CodingAgent agent, ToolContext context, SymbolIndex index, SemanticWorkspace workspace, SubagentRun? run)
+        internal static void Equip(CodingAgent agent, ToolContext context, SymbolIndex index, SemanticWorkspace workspace, SubagentRun? run)
         {
             var config = context.Config;
             string About(string request) => run?.Question ?? request;
@@ -343,7 +343,11 @@ namespace NexaCoder.Tools.Hosting
             if (config.Agent.CodeFlow)
             {
                 var flow = new CodeFlow(context, index) { Ask = agent.AskAsideAsync, RoomForAnswer = agent.RoomForAnswer };
-                agent.Follow = (request, notice, ct) => flow.FollowAsync(About(request), notice, ct);
+
+                // Asked more, a subagent goes on from the code it read; following it again takes minutes on a slow server.
+                agent.Follow = (request, notice, ct) => run is { HasSeenCode: true } && RequestLocator.IsSpokenOf(About(request), agent.Session.History)
+                    ? Task.FromResult<FollowedCode?>(null)
+                    : flow.FollowAsync(About(request), notice, ct);
                 checks.Add(new UnreadCode(context, index, flow).CheckAsync);
                 if (run is null) agent.LookAtAnswer = new AnswerNames(context, index) { Facts = () => flow.Facts }.LookAsync;
             }
