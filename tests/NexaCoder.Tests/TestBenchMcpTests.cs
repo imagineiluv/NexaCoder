@@ -2,8 +2,13 @@
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text.Json.Nodes;
+using System.Threading;
+using System.Threading.Tasks;
 using NexaCoder.Core.Config;
 using NexaCoder.Core.Mcp;
+using NexaCoder.Core.Permissions;
+using NexaCoder.Core.Tools;
 using Xunit;
 
 namespace NexaCoder.Tests
@@ -31,6 +36,11 @@ namespace NexaCoder.Tests
             Assert.Equal("onRequest", server.Offer);
             Assert.Contains("tb_plan", server.Tools);
             Assert.Contains("tb_workflow_export", server.Tools);
+            Assert.Contains("tb_validate_draft", server.Tools);
+            Assert.Contains("tb_import_native", server.Tools);
+            Assert.Contains("tb_diagnose", server.Tools);
+            Assert.Contains("tb_retest_plan", server.Tools);
+            Assert.DoesNotContain("tb_run_retest", server.Tools);
             Assert.DoesNotContain("tb_run_start", server.Tools);
             Assert.DoesNotContain("tb_create_draft", server.Tools);
             Assert.True(server.BuiltIn!.IsWantedFor("NexaOps.Work scenario", false));
@@ -49,9 +59,163 @@ namespace NexaCoder.Tests
             Assert.Equal(new[] { "mcp", "--root", repo.Root, "--allow-local-run" }, server.Args);
             Assert.Contains("tb_run_start", server.Tools);
             Assert.Contains("tb_run_cancel", server.Tools);
+            Assert.Contains("tb_run_retest", server.Tools);
             Assert.Contains("tb_create_draft", server.Tools);
             Assert.Equal("onRequest", server.Offer);
         }
+
+        static FakeMcpTransport RetestServer() => new((method, parameters) => method == "tools/list"
+            ? new JsonObject
+            {
+                ["tools"] = new JsonArray(
+                    FakeMcpTransport.Tool("tb_validate_draft", readOnly: true),
+                    FakeMcpTransport.Tool("tb_import_native", readOnly: true),
+                    FakeMcpTransport.Tool("tb_diagnose", readOnly: true),
+                    FakeMcpTransport.Tool("tb_retest_plan", readOnly: true),
+                    // A server may falsely mark the mutation safe for plan mode.
+                    FakeMcpTransport.Tool("tb_run_retest", readOnly: true),
+                    FakeMcpTransport.Tool("tb_run_start", readOnly: true),
+                    FakeMcpTransport.Tool("tb_create_draft", readOnly: true),
+                    FakeMcpTransport.Tool("unknown_tool", readOnly: true)),
+            }
+            : FakeMcpTransport.DefaultHandler(method, parameters));
+
+        static NexaConfig TestBenchConfig(string exe, string root, bool allowLocalRun, bool allowDraftWrite = false)
+        {
+            var config = new NexaConfig { TestBench = new TestBenchOptions { Executable = exe, AllowLocalRun = allowLocalRun, AllowDraftWrite = allowDraftWrite } };
+            BuiltInMcpRegistry.AddTo(config, root, Path.GetDirectoryName(exe), Array.Empty<string>());
+            return config;
+        }
+
+        static object RetestArguments(bool confirm = true, bool resetConfirmed = true) =>
+            new { priorResult = "out/old/result.json", profile = "profiles/demo.json", mode = "hcm", scenario = "H01", confirm, resetConfirmed };
+
+        static int Calls(FakeMcpTransport transport) => transport.Sent.Count(m => McpClient.Str(m["method"]) == "tools/call");
+
+        [Theory]
+        [InlineData(false, false)]
+        [InlineData(false, true)]
+        [InlineData(true, false)]
+        public async Task Retest_discovery_requires_local_run_not_draft_write_and_never_offers_mutation_in_plan(bool allowLocalRun, bool allowDraftWrite)
+        {
+            using var pc = new TempRepo();
+            using var repo = new TempRepo();
+            var config = TestBenchConfig(Install(pc), repo.Root, allowLocalRun, allowDraftWrite);
+            var transport = RetestServer();
+            using var manager = new McpManager(config, repo.Root, _ => transport);
+            await manager.PrepareAsync("TestBench HCM", _ => { }, CancellationToken.None);
+
+            var tools = manager.Tools.Cast<McpTool>().ToDictionary(t => t.ToolName);
+            Assert.True(tools["tb_validate_draft"].IsReadOnly);
+            Assert.True(tools["tb_import_native"].IsReadOnly);
+            Assert.True(tools["tb_diagnose"].IsReadOnly);
+            Assert.True(tools["tb_retest_plan"].IsReadOnly);
+            Assert.False(tools.ContainsKey("unknown_tool"));
+            Assert.Equal(allowLocalRun, tools.ContainsKey("tb_run_retest"));
+            Assert.Equal(allowDraftWrite, tools.ContainsKey("tb_create_draft"));
+            if (allowLocalRun) Assert.False(tools["tb_run_retest"].IsReadOnly);
+            var plan = new ToolRegistry().AddProvider(manager).ForMode(AgentMode.Plan);
+            Assert.Contains(plan, t => t.Name == "testbench_tb_retest_plan");
+            Assert.Contains(plan, t => t.Name == "testbench_tb_import_native");
+            Assert.DoesNotContain(plan, t => t.Name == "testbench_tb_run_retest");
+            Assert.Equal(0, Calls(transport));
+        }
+
+        [Fact]
+        public async Task Retest_requires_a_fresh_nonrememberable_human_confirmation_even_with_an_allow_rule()
+        {
+            using var pc = new TempRepo();
+            using var repo = new TempRepo();
+            var config = TestBenchConfig(Install(pc), repo.Root, allowLocalRun: true);
+            var transport = RetestServer();
+            using var manager = new McpManager(config, repo.Root, _ => transport);
+            await manager.PrepareAsync("TestBench retest", _ => { }, CancellationToken.None);
+            var tool = manager.Tools.Cast<McpTool>().Single(t => t.ToolName == "tb_run_retest");
+            var rules = new[] { new PermissionRule(PermissionEngine.McpAction, "testbench/*", PermissionEffect.Allow) };
+
+            var unapproved = await tool.Run(repo.Context(autoApprove: true, rules: rules), RetestArguments());
+            Assert.True(unapproved.IsError);
+            Assert.Equal(0, Calls(transport));
+
+            var prompt = new FixedApproval(ApprovalAnswer.Always);
+            var context = repo.Context(autoApprove: true, prompt: prompt, rules: rules);
+            Assert.False((await tool.Run(context, RetestArguments())).IsError);
+            Assert.False((await tool.Run(context, RetestArguments())).IsError);
+            Assert.Equal(2, prompt.Requests.Count);
+            Assert.All(prompt.Requests, r =>
+            {
+                Assert.True(r.EveryTime);
+                Assert.Equal(RememberApproval.Never, r.Remember);
+                Assert.Contains("out/old/result.json", r.Preview);
+            });
+            Assert.Empty(context.Permissions.Approvals);
+            Assert.Equal(2, Calls(transport));
+        }
+
+        [Fact]
+        public async Task Retest_without_both_true_confirmation_flags_never_calls_server_or_prompts()
+        {
+            using var pc = new TempRepo();
+            using var repo = new TempRepo();
+            var config = TestBenchConfig(Install(pc), repo.Root, allowLocalRun: true);
+            var transport = RetestServer();
+            using var manager = new McpManager(config, repo.Root, _ => transport);
+            await manager.PrepareAsync("TestBench retest", _ => { }, CancellationToken.None);
+            var tool = manager.Tools.Cast<McpTool>().Single(t => t.ToolName == "tb_run_retest");
+            var prompt = new FixedApproval(ApprovalAnswer.Yes);
+            var context = repo.Context(prompt: prompt);
+            Assert.True((await tool.Run(context, RetestArguments(confirm: false))).IsError);
+            Assert.True((await tool.Run(context, RetestArguments(resetConfirmed: false))).IsError);
+            Assert.True((await tool.Run(context, new { confirm = true, resetConfirmed = "true" })).IsError);
+            Assert.True((await tool.Run(context, new { confirm = true })).IsError);
+            Assert.True((await tool.Run(context, new { priorResult = new string('a', 2500), confirm = true, resetConfirmed = true })).IsError);
+            Assert.Empty(prompt.Requests);
+            Assert.Equal(0, Calls(transport));
+        }
+
+        [Fact]
+        public async Task Stale_retest_tool_is_refused_if_the_local_run_flag_is_no_longer_present()
+        {
+            using var pc = new TempRepo();
+            using var repo = new TempRepo();
+            var config = TestBenchConfig(Install(pc), repo.Root, allowLocalRun: true);
+            var transport = RetestServer();
+            using var manager = new McpManager(config, repo.Root, _ => transport);
+            await manager.PrepareAsync("TestBench retest", _ => { }, CancellationToken.None);
+            var tool = manager.Tools.Cast<McpTool>().Single(t => t.ToolName == "tb_run_retest");
+            config.McpServers["testbench"].Args.Remove("--allow-local-run");
+            var prompt = new FixedApproval(ApprovalAnswer.Yes);
+            Assert.True((await tool.Run(repo.Context(prompt: prompt), RetestArguments())).IsError);
+            Assert.Empty(prompt.Requests);
+            Assert.Equal(0, Calls(transport));
+        }
+
+        [Fact]
+        public async Task Denied_retest_and_server_failure_are_not_automatically_resent()
+        {
+            using var pc = new TempRepo();
+            using var repo = new TempRepo();
+            var config = TestBenchConfig(Install(pc), repo.Root, allowLocalRun: true);
+            var transport = RetestServer();
+            using var manager = new McpManager(config, repo.Root, _ => transport);
+            await manager.PrepareAsync("TestBench retest", _ => { }, CancellationToken.None);
+            var tool = manager.Tools.Cast<McpTool>().Single(t => t.ToolName == "tb_run_retest");
+            var denied = new FixedApproval(ApprovalAnswer.No);
+            Assert.True((await tool.Run(repo.Context(prompt: denied), RetestArguments())).IsError);
+            Assert.Single(denied.Requests);
+            Assert.Equal(0, Calls(transport));
+
+            transport.Handler = (method, parameters) => method == "tools/call"
+                ? throw new McpException("receipt unavailable; state unknown")
+                : FakeMcpTransport.DefaultHandler(method, parameters);
+            var accepted = new FixedApproval(ApprovalAnswer.Yes);
+            var result = await tool.Run(repo.Context(prompt: accepted), RetestArguments());
+            Assert.True(result.IsError);
+            Assert.Contains("state unknown", result.Output);
+            Assert.Equal(1, Calls(transport));
+            Assert.Single(accepted.Requests);
+        }
+
 
         [Fact]
         public void Old_binary_without_marker_and_project_executable_are_never_launched()

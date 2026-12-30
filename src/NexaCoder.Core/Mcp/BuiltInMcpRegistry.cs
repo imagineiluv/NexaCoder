@@ -96,9 +96,9 @@ namespace NexaCoder.Core.Mcp
                 "SECS/PLC testbench (explicit local run opt-in)" : "SECS/PLC testbench (local inspection)",
                 (request, inUse) => TestBenchRequest.IsMatch(request))
                 { SettingsFile = root, SettingsSource = "opened project (MCP root)" };
-            var tools = new List<string> { "tb_profiles", "tb_validate", "tb_plan", "tb_workflow_export", "tb_result", "tb_trace_compare", "tb_replay_preview" };
+            var tools = new List<string> { "tb_profiles", "tb_validate", "tb_plan", "tb_workflow_export", "tb_import_native", "tb_validate_draft", "tb_diagnose", "tb_retest_plan", "tb_result", "tb_trace_compare", "tb_replay_preview" };
             if (settings.AllowDraftWrite) tools.Add("tb_create_draft");
-            if (settings.AllowLocalRun) tools.AddRange(new[] { "tb_run_start", "tb_run_status", "tb_run_cancel" });
+            if (settings.AllowLocalRun) tools.AddRange(new[] { "tb_run_start", "tb_run_status", "tb_run_cancel", "tb_run_retest" });
             var options = new McpServerOptions
             {
                 BuiltIn = builtIn, Offer = "onRequest", TimeoutSeconds = 120, Tools = tools
