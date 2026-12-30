@@ -124,7 +124,7 @@ namespace NexaCoder.Desktop.ViewModels
             StopCommand = new RelayCommand(Stop, () => IsBusy);
             ToggleSidebarCommand = new RelayCommand(ToggleSidebar);
             ToggleModeCommand = new RelayCommand(ToggleMode, () => HasFolder && !IsBusy);
-            SettingsCommand = new RelayCommand(OpenSettingsFile);
+            SettingsCommand = new RelayCommand(OpenGeneralSettings);
             PermissionsCommand = new RelayCommand(() => RunPermissions(""));
             ModelCommand = new RelayCommand(() => RunSafely(ShowModelsAsync), () => HasFolder);
             AttachCommand = new RelayCommand(PickAndAttach);
@@ -1615,7 +1615,10 @@ namespace NexaCoder.Desktop.ViewModels
                     else await AttachFilesAsync(new[] { _app is null ? argument.Trim('"') : _app.Context.ResolvePath(argument) });
                     break;
                 case "/settings":
-                    OpenSettingsFile();
+                    if (argument.Equals("raw", StringComparison.OrdinalIgnoreCase)) OpenRawSettings("");
+                    else if (argument.Equals("raw personal", StringComparison.OrdinalIgnoreCase)) OpenRawSettings(NexaConfig.ExistingFile(NexaConfig.UserConfigPath));
+                    else if (argument.Equals("raw models", StringComparison.OrdinalIgnoreCase)) OpenRawSettings(Path.Combine(NexaConfig.UserFolder,"models.json"));
+                    else OpenGeneralSettings();
                     break;
                 case "/reload":
                     await ReloadAsync();
