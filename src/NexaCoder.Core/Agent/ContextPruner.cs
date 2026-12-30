@@ -324,7 +324,8 @@ namespace NexaCoder.Core.Agent
 
         /// <summary>
         /// Drops whole old turns (a user message up to the next one, never the current turn) until the history is
-        /// below <paramref name="limit"/>. Returns the estimated tokens freed.
+        /// below <paramref name="limit"/>. Returns the estimated tokens freed. The notes of the request in progress are user
+        /// messages, too: what belongs to it, and the request itself, stays.
         /// </summary>
         public static int DropOldTurns(AgentSession session, NexaConfig config, int fixedTokens, int limit, IAgentObserver observer, bool force = false)
         {
@@ -341,6 +342,7 @@ namespace NexaCoder.Core.Agent
             {
                 int nextUser = history.FindIndex(1, m => m.Role == Roles.User);
                 if (nextUser < 0 || nextUser >= protectFrom) break;
+                if (session.Turns > 0 && history.Take(nextUser).Any(m => m.Turn >= session.Turns)) break;
                 for (int i = 0; i < nextUser; i++) used -= sizes[i];
                 history.RemoveRange(0, nextUser);
                 sizes.RemoveRange(0, nextUser);

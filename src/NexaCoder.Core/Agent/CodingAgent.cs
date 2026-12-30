@@ -317,6 +317,20 @@ namespace NexaCoder.Core.Agent
 
         bool UseSummaries => !string.Equals((Config.Agent.Compaction ?? "").Trim(), "drop", StringComparison.OrdinalIgnoreCase);
 
+        /// <summary>A request to change something, or one that did: what counts is in the files.</summary>
+        bool FactsTellAll => RuleClassifier.TellsToChange(Session.CurrentRequest ?? "") || _context.Backups.Changes.Any(c => c.Turn == _context.Backups.CurrentTurn);
+
+        /// <summary>
+        /// What was done so far for a request is not summed up by the model, but told from what is known (agent.compaction). Only for a request to change something: what the
+        /// model found out for a question is nowhere but in the conversation.
+        /// </summary>
+        bool FactsAlone(int fixedTokens) => FactsTellAll && (Config.Agent.Compaction ?? "").Trim().ToLowerInvariant() switch
+        {
+            "facts" => true,
+            "summary" or "drop" => false,
+            _ => ContextPruner.IsTight(ContextPruner.Budget(Config, fixedTokens)),
+        };
+
         void BeginTurn(string input)
         {
             Session.Turns++;
@@ -2464,6 +2478,9 @@ namespace NexaCoder.Core.Agent
                 KeepShown();
             }
 
+            // Only the request in progress is left, and the model could not sum it up or was not to. A question gets its answer before that (see mayEndReading), as long as the prompt goes through.
+            if (freed == 0 && !FactsAlone(fixedTokens) && (force || FactsTellAll)) freed = await CompactCoreAsync(fixedTokens, observer, force ? CompactMode.Forced : CompactMode.Auto, cancellationToken, neverAsk: true);
+
             return pruned.Freed + freed;
         }
 
@@ -2472,7 +2489,7 @@ namespace NexaCoder.Core.Agent
         {
             get
             {
-                bool on = (Config.Agent.ReadDigest ?? "").Trim().ToLowerInvariant() switch { "on" => true, "off" => false, _ => ModelProfile.For(Config) == ModelProfile.Small || ContextPruner.IsTight(RoomForHistory()) };
+                bool on = (Config.Agent.ReadDigest ?? "").Trim().ToLowerInvariant() switch { "on" => true, "off" => false, _ => ModelProfile.For(Config) == ModelProfile.Small || ContextPruner.IsTight(RoomForHistory()) || (Config.Agent.Compaction ?? "").Trim().ToLowerInvariant() == "facts" };
                 if (!on || DescribeCode is not { } describe) return null;
                 return (path, from, to) =>
                 {
@@ -2501,17 +2518,18 @@ namespace NexaCoder.Core.Agent
         public Task<int> CompactAsync(IAgentObserver observer, CancellationToken cancellationToken) =>
             CompactCoreAsync(0, observer, CompactMode.Manual, cancellationToken);
 
-        async Task<int> CompactCoreAsync(int fixedTokens, IAgentObserver observer, CompactMode mode, CancellationToken cancellationToken)
+        async Task<int> CompactCoreAsync(int fixedTokens, IAgentObserver observer, CompactMode mode, CancellationToken cancellationToken, bool neverAsk = false)
         {
             int summaries = Session.Summaries;
+            bool asked = false;
             int freed = await Compactor.CompactAsync(Session, _llm, Config, fixedTokens, observer, mode, cancellationToken,
-                _childSteps is null ? async (summary, end) => mode == CompactMode.Manual ? SessionFacts.Build(Session, _context, Undo)
-                    : SessionFacts.Build(Session, _context, Undo, await OpenAsync(cancellationToken), await CompilesAsync(summary, cancellationToken), Digests is { } digest ? ContextPruner.FilesRead(Session.History, end, digest) : null) : null);
+                _childSteps is null ? async (summary, end) => (asked = summary.Length > 0) && mode == CompactMode.Manual ? SessionFacts.Build(Session, _context, Undo)
+                    : SessionFacts.Build(Session, _context, Undo, await OpenAsync(cancellationToken), await CompilesAsync(summary, cancellationToken), Digests is { } digest ? ContextPruner.FilesRead(Session.History, end, digest) : null) : null, FactsAlone(fixedTokens), neverAsk);
 
             // Saved whenever the history was replaced, also when the summary came out no smaller (freed is then 0).
             if (Session.Summaries != summaries)
             {
-                Stats.Count(AgentStats.ContextSummarized);
+                Stats.Count(asked || (_childSteps is not null && !neverAsk) ? AgentStats.ContextSummarized : AgentStats.ContextRecorded);
                 KeepShown();
                 _log?.Write(Session.History[0]);
                 Checkpoint(observer);

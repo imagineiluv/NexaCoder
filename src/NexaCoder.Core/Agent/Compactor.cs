@@ -34,7 +34,13 @@ namespace NexaCoder.Core.Agent
 
         public const string FactsHeader = "[Recorded by NexaCoder; when the summary says otherwise, this is right]";
 
+        /// <summary>Over the facts that took the place of a summary (see <see cref="Kept"/>).</summary>
+        internal const string RecordHeader = "[What was done so far for this request, recorded by NexaCoder]";
+
         const int MaxSummaryChars = 12_000;
+        const int MaxCalls = 8;
+        const int MinSummarized = 1500;
+        const int MinRecorded = 500; // it takes no time
 
         const string SystemText = "You summarize coding sessions between a user and a coding assistant. You never call tools.";
 
@@ -50,6 +56,8 @@ namespace NexaCoder.Core.Agent
 
         /// <summary>Returns the estimated number of tokens freed, or 0 when nothing was summarized (the user gets a notice why).</summary>
         /// <param name="facts">What is known for sure, for the summary and the number of messages it takes the place of.</param>
+        /// <param name="factsAlone">Not to ask the model when all that goes away belongs to the request in progress: the facts and the request say what a summary would.</param>
+        /// <param name="neverAsk">The same, and 0 when that is not so: the model was asked and gave nothing, or is not to be asked.</param>
         public static async Task<int> CompactAsync(
             AgentSession session,
             ILlmClient llm,
@@ -58,7 +66,9 @@ namespace NexaCoder.Core.Agent
             IAgentObserver observer,
             CompactMode mode,
             CancellationToken cancellationToken,
-            Func<string, int, Task<string?>>? facts = null)
+            Func<string, int, Task<string?>>? facts = null,
+            bool factsAlone = false,
+            bool neverAsk = false)
         {
             var history = session.History;
             double scale = Compat.Clamp(session.EstimateScale, 0.5, 3.0);
@@ -75,13 +85,21 @@ namespace NexaCoder.Core.Agent
             // Re-summarizing a lone summary, or a part too small to matter, frees nothing.
             int partTokens = sizes.Take(split).Sum();
             bool onlySummary = split == 1 && history[0].Kind == MessageKind.Summary;
-            if (split < 1 || onlySummary || (mode != CompactMode.Manual && partTokens < 1500))
+            factsAlone = ((factsAlone && facts is not null) || neverAsk) && mode != CompactMode.Manual && Kept(history.Take(split).ToList(), session.Turns) is not null;
+            if (split < 1 || (neverAsk && !factsAlone) || (onlySummary && !factsAlone) || (mode != CompactMode.Manual && partTokens < (factsAlone ? MinRecorded : MinSummarized)))
             {
                 if (mode == CompactMode.Manual) observer.OnNotice("Nothing to summarize yet.");
                 return 0;
             }
 
             var part = history.GetRange(0, split);
+            if (factsAlone)
+            {
+                var record = new StringBuilder(SummaryHeader).Append('\n').Append(Kept(part, session.Turns)).Append(RecordHeader).Append('\n');
+                if (facts is not null && await facts("", split) is { Length: > 0 } has) record.Append(has).Append('\n');
+                return Replace(record.Append(Calls(part, all: facts is null)).ToString().TrimEnd(), onlyWhenSmaller: true);
+            }
+
             int window = config.Llm.ContextWindow - config.Llm.ReservedOutputTokens - TokenEstimator.Estimate(SystemText + Instructions) - 200;
             if (mode == CompactMode.Forced) window /= 2; // the server's real limit is evidently lower than configured
             var transcript = RenderTranscript(part, Math.Max(512, (int)(window / scale)));
@@ -124,23 +142,101 @@ namespace NexaCoder.Core.Agent
 
             var text = new StringBuilder(SummaryHeader).Append('\n').Append(summary);
             if (facts is not null && await facts(summary, split) is { Length: > 0 } known) text.Append("\n\n").Append(FactsHeader).Append('\n').Append(known);
-            bool requestKept = history.Skip(split).Any(m => m.Role == Roles.User && m.Kind == MessageKind.Normal);
-            if (mode != CompactMode.Manual && !requestKept && !string.IsNullOrWhiteSpace(session.CurrentRequest))
+            return Replace(text.ToString(), onlyWhenSmaller: false);
+
+            int Replace(string with, bool onlyWhenSmaller)
             {
-                // The turn in progress started in the summarized part: keep the request word for word.
-                text.Append("\n\n").Append(CurrentRequestHeader).Append('\n').Append(session.CurrentRequest!.Trim());
+                bool requestKept = history.Skip(split).Any(m => m.Role == Roles.User && m.Kind == MessageKind.Normal);
+                if (mode != CompactMode.Manual && !requestKept && !string.IsNullOrWhiteSpace(session.CurrentRequest))
+                {
+                    // The turn in progress started in the summarized part: keep the request word for word.
+                    with += "\n\n" + CurrentRequestHeader + "\n" + session.CurrentRequest!.Trim();
+                }
+
+                var message = ChatMessage.User(with, MessageKind.Summary);
+                message.Turn = part.Max(m => m.Turn); // /undo cannot take back the conversation of a turn that was summarized
+                int summaryTokens = (int)(TokenEstimator.Estimate(message) * scale);
+                if (onlyWhenSmaller && summaryTokens >= (neverAsk || mode == CompactMode.Forced ? partTokens : partTokens * 3 / 4)) return 0; // the server reads all of it again
+                history.RemoveRange(0, split);
+                history.Insert(0, message);
+                session.Summaries++;
+
+                int freed = Math.Max(0, partTokens - summaryTokens);
+                observer.OnNotice(onlyWhenSmaller
+                    ? $"Replaced {split} earlier message{(split == 1 ? "" : "s")} by what NexaCoder recorded of them: ~{partTokens:N0} tokens became ~{summaryTokens:N0}."
+                    : $"Summarized {split} message{(split == 1 ? "" : "s")}: ~{partTokens:N0} tokens became ~{summaryTokens:N0}.");
+                return freed;
+            }
+        }
+
+        /// <summary>
+        /// What of the messages has to stay besides the facts: what came with the request (the rules of a skill, where its names are) and an earlier summary, without the record in
+        /// it. Null when they are not all of the request in progress: what was asked and answered before it only the model can sum up.
+        /// </summary>
+        internal static string? Kept(IReadOnlyList<ChatMessage> part, int turn)
+        {
+            var kept = new StringBuilder();
+            bool asked = false;
+            foreach (var m in part)
+            {
+                if (m.Kind == MessageKind.Summary)
+                {
+                    var text = m.Content ?? "";
+                    foreach (var header in new[] { RecordHeader, FactsHeader, CurrentRequestHeader })
+                    {
+                        int at = text.IndexOf(header, StringComparison.Ordinal);
+                        if (at >= 0) text = text.Substring(0, at);
+                    }
+
+                    if (text.StartsWith(SummaryHeader, StringComparison.Ordinal)) text = text.Substring(SummaryHeader.Length);
+                    if (!string.IsNullOrWhiteSpace(text)) kept.Append(text.Trim()).Append("\n\n");
+                    asked |= m.Turn == turn;
+                    continue;
+                }
+
+                if (m.Turn != turn) return null;
+                if (m.Role != Roles.User) continue;
+                if (m.Kind == MessageKind.Normal) asked = true;
+                else if (!asked) kept.Append(Clip(m.Content, m.Kind == MessageKind.Attachment ? 300 : 3000)).Append("\n\n");
             }
 
-            var message = ChatMessage.User(text.ToString(), MessageKind.Summary);
-            message.Turn = part.Max(m => m.Turn); // /undo cannot take back the conversation of a turn that was summarized
-            history.RemoveRange(0, split);
-            history.Insert(0, message);
-            session.Summaries++;
+            return kept.ToString();
+        }
 
-            int summaryTokens = (int)(TokenEstimator.Estimate(message) * scale);
-            int freed = Math.Max(0, partTokens - summaryTokens);
-            observer.OnNotice($"Summarized {split} message{(split == 1 ? "" : "s")}: ~{partTokens:N0} tokens became ~{summaryTokens:N0}.");
-            return freed;
+        /// <summary>The newest calls, <paramref name="all"/> or those that the facts say nothing about, with the first line of their result, and the last words of the model.</summary>
+        static string Calls(IReadOnlyList<ChatMessage> part, bool all)
+        {
+            var lines = new List<string>();
+            string? said = null;
+            for (int i = 0; i < part.Count; i++)
+            {
+                var m = part[i];
+                if (m.Role != Roles.Assistant) continue;
+                if (!string.IsNullOrWhiteSpace(m.Content)) said = m.Content;
+                foreach (var call in m.ToolCalls ?? Array.Empty<ToolCall>())
+                {
+                    if (!all && InFacts.Contains(call.Name)) continue;
+                    var result = part.Skip(i + 1).TakeWhile(r => r.Role == Roles.Tool).FirstOrDefault(r => r.ToolCallId == call.Id)?.Content ?? ""; // ids can come again
+                    lines.Add($"- {call.Name} {OneLine(call.Arguments, 150)}: {OneLine(result.TrimStart().Split('\n')[0], 150)}");
+                }
+            }
+
+            var sb = new StringBuilder();
+            if (lines.Count > 0) sb.Append(all ? "Calls and how" : "Other calls and how").Append(" their results began:\n").Append(string.Join("\n", lines.Skip(lines.Count - MaxCalls))).Append('\n');
+            if (said is not null) sb.Append("You said last: ").Append(OneLine(said, 300)).Append('\n');
+            return sb.ToString();
+        }
+
+        /// <summary>Files read and changed, the last build and test, the todo list (see SessionFacts).</summary>
+        static readonly HashSet<string> InFacts = new(StringComparer.Ordinal) 
+        {
+            "read", "edit", "write", "replace_symbol", "rename_symbol", "move_symbol", "changes", "build", "test", "todo_write",
+        };
+
+        static string OneLine(string? text, int most)
+        {
+            var line = string.Join(" ", (text ?? "").Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+            return line.Length <= most ? line : line.Substring(0, most) + "...";
         }
 
         /// <summary>

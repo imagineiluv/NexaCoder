@@ -81,6 +81,7 @@ namespace NexaCoder.Tests
             config.Llm.Model = "qwen3-8b";
             config.Llm.ContextWindow = 6_000;
             config.Llm.MaxOutputTokens = 500;
+            config.Agent.Compaction = "summary";
             var context = repo.Context(config: config);
             var llm = new ScriptedLlm()
                 .ThenCall("read", new { path = "Shop/B.cs" })

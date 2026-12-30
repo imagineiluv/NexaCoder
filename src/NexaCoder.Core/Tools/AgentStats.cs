@@ -540,6 +540,9 @@ namespace NexaCoder.Core.Tools
         public const string ContextNoSummary = "context.noSummary";
         public const string ContextSummarized = "context.summarized";
 
+        /// <summary>What NexaCoder knows itself took the place of a summary, without a request to the model (agent.compaction).</summary>
+        public const string ContextRecorded = "context.recorded";
+
         /// <summary>A summary in the middle of a request said what its changes leave open, because the results that said so went away.</summary>
         public const string SummaryOpen = "summary.open";
 
