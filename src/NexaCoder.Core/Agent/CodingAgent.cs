@@ -617,9 +617,12 @@ namespace NexaCoder.Core.Agent
             // Only then may anything push the model to a change: a question that is about a bug must not end with changed code.
             _context.CodeStays = AsksForTests(input) && RuleClassifier.KeepsCode(input);
             _context.Request = input;
-            bool toldToChange = ChangeRequest(input) is { } told && Subagents.Architect.Fits(told) && RuleClassifier.TellsToChange(told);
-            var budget = new StepBudget(maxSteps, ChangeRequest(input) is { } asked && Subagents.Architect.Fits(asked),
-                stopsSearch: toldToChange && ModelProfile.For(Config) == ModelProfile.Small && OfferedTools().Any(t => t.Name is "edit" or "write" or "replace_symbol"));
+            bool canEdit = OfferedTools().Any(t => t.Name is "edit" or "write" or "replace_symbol");
+            // A subagent that only reads was told to "make the change now", when its task spoke of one.
+            var toChange = _childSteps is null || canEdit ? ChangeRequest(input) : null;
+            bool toldToChange = toChange is { } told && Subagents.Architect.Fits(told) && RuleClassifier.TellsToChange(told);
+            var budget = new StepBudget(maxSteps, toChange is { } asked && Subagents.Architect.Fits(asked),
+                stopsSearch: toldToChange && ModelProfile.For(Config) == ModelProfile.Small && canEdit);
             var requoted = new HashSet<string>(StringComparer.Ordinal);
             int sameAgain = 0;
             CodeAsText? asText = null; // the code for a call that could not be read is asked for as text

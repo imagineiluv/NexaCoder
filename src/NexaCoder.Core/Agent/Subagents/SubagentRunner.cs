@@ -43,16 +43,19 @@ namespace NexaCoder.Core.Agent.Subagents
         public Action<CodingAgent, ToolContext, SubagentRun>? Prepare { get; set; }
 
         /// <returns>The tool result, and whether the subagent finished its task.</returns>
-        public Task<(ToolResult Result, bool Finished)> RunAsync(SubagentKind kind, string task, string? paths, ToolContext context, IAgentObserver observer, CancellationToken cancellationToken) =>
-            StartAsync(new SubagentRun(kind, task, byUser: false), kind == SubagentKind.Architect ? task : Request(task, paths), context, observer, cancellationToken);
+        public async Task<(ToolResult Result, bool Finished)> RunAsync(SubagentKind kind, string task, string? paths, ToolContext context, IAgentObserver observer, CancellationToken cancellationToken)
+        {
+            var changes = kind.Base == SubagentKind.Review ? await ReviewedChanges.OfRequestAsync(context, _parent.CurrentRequest, cancellationToken) : null;
+            return await StartAsync(new SubagentRun(kind, task, byUser: false), kind == SubagentKind.Architect ? task : Request(task, paths, changes), context, observer, cancellationToken);
+        }
 
         /// <summary>Throws <see cref="InvalidOperationException"/> when an own agent would have no tools.</summary>
         internal void Check(SubagentKind kind) => kind.Tools(_tools);
 
         /// <summary>Starts a subagent for the user.</summary>
-        /// <param name="before">What the conversation was about until now, for a task such as "and who calls that?"; or null.</param>
+        /// <param name="before">What stands before the task: what the conversation was about until now, for a task such as "and who calls that?", or the changes to review; or null.</param>
         internal Task<(ToolResult Result, bool Finished)> RunForUserAsync(SubagentRun run, string? before, ToolContext context, IAgentObserver observer, CancellationToken cancellationToken) =>
-            StartAsync(run, before is null ? run.Task : $"[For context only, the conversation before your task]\n{before}\n\n[Your task]\n{run.Task}", context, observer, cancellationToken);
+            StartAsync(run, before is null ? run.Task : $"{before}\n\n[Your task]\n{run.Task}", context, observer, cancellationToken);
 
         Task<(ToolResult Result, bool Finished)> StartAsync(SubagentRun run, string request, ToolContext context, IAgentObserver observer, CancellationToken cancellationToken)
         {
@@ -191,13 +194,13 @@ namespace NexaCoder.Core.Agent.Subagents
             }
         }
 
-        /// <summary>The task, with what the user asked for: small models leave out why they want to know.</summary>
-        string Request(string task, string? paths)
+        /// <summary>The task, with what the user asked for: small models leave out why they want to know. A review gets the changes with it.</summary>
+        string Request(string task, string? paths, string? changes)
         {
             const int MaxGoal = 500;
             var goal = (_parent.CurrentRequest ?? "").Trim();
             if (goal.Length > MaxGoal) goal = goal.Substring(0, MaxGoal) + "...";
-            return (goal.Length == 0 ? "" : $"[For context only, what the user asked the other agent for]\n{goal}\n\n[Your task]\n") + task.Trim() +
+            return (changes is not null ? changes + "\n\n[Your task]\n" : goal.Length == 0 ? "" : $"[For context only, what the user asked the other agent for]\n{goal}\n\n[Your task]\n") + task.Trim() +
                    (paths is null || paths.Trim().Length == 0 ? "" : $"\n\nLook here first: {paths.Trim()}");
         }
 

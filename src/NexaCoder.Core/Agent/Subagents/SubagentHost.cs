@@ -20,8 +20,7 @@ namespace NexaCoder.Core.Agent.Subagents
     public sealed class SubagentHost
     {
         /// <summary>"/agent review" without anything to look at in particular.</summary>
-        const string ReviewTask = "Check the changes made in this session. Look for mistakes, cases that were left out, and callers that no longer fit. " +
-            "For each problem give path:line and what goes wrong. Say so if there is none.";
+        const string ReviewTask = "Check the changes above against what the user asked for.";
 
         readonly CodingAgent _agent;
         readonly SubagentRunner _runner;
@@ -73,11 +72,21 @@ namespace NexaCoder.Core.Agent.Subagents
         public Task<DelegatedResult> StartAsync(SubagentKind kind, string task, IAgentObserver observer, CancellationToken cancellationToken)
         {
             if (kind.ChangesFiles && _agent.Session.Mode == AgentMode.Plan) throw new InvalidOperationException("Plan mode changes no files: /build first.");
-            if (task.Trim().Length == 0) task = kind.Base == SubagentKind.Review ? ReviewTask : throw new ArgumentException("A subagent needs a task.");
+            if (task.Trim().Length == 0)
+            {
+                if (kind.Base != SubagentKind.Review) throw new ArgumentException("A subagent needs a task.");
+                if (_agent.Undo.ChangedFiles().Count == 0) throw new InvalidOperationException($"NexaCoder changed no files in this session. Say what to check: /agent {kind.Name} <what>");
+                task = ReviewTask;
+            }
+
             _runner.Check(kind);
             var before = Before();
             var run = new SubagentRun(kind, task, byUser: true);
-            return DoAsync(run, task, observer, (watched, ct) => _runner.RunForUserAsync(run, before, _agent.Context, watched, ct), cancellationToken);
+            return DoAsync(run, task, observer, async (watched, ct) =>
+            {
+                var changes = kind.Base == SubagentKind.Review ? await ReviewedChanges.OfSessionAsync(_agent.Context, _agent.Undo.RequestOf, ct) : null;
+                return await _runner.RunForUserAsync(run, changes ?? before, _agent.Context, watched, ct);
+            }, cancellationToken);
         }
 
         /// <summary>Asks a subagent that is done something more.</summary>
@@ -117,7 +126,7 @@ namespace NexaCoder.Core.Agent.Subagents
             var request = history.LastOrDefault(m => m.Role == Roles.User && m.Kind == MessageKind.Normal)?.Content;
             var answer = history.LastOrDefault(m => m.Role == Roles.Assistant && !string.IsNullOrWhiteSpace(m.Content))?.Content;
             if (string.IsNullOrWhiteSpace(request)) return null;
-            return "The user asked: " + Short(request!, 300) + (string.IsNullOrWhiteSpace(answer) ? "" : "\nThe answer was: " + Short(answer!, 900));
+            return "[For context only, the conversation before your task]\nThe user asked: " + Short(request!, 300) + (string.IsNullOrWhiteSpace(answer) ? "" : "\nThe answer was: " + Short(answer!, 900));
         }
 
         static string Short(string text, int max)
