@@ -60,6 +60,32 @@ namespace NexaCoder.Tests
             return config;
         }
 
+        [Theory]
+        [InlineData("Equipment 창에서 Temp 1을 305로 바꾸고 저장해 줘", true)]
+        [InlineData("EqpControl 화면의 온도를 알려 줘", true)]
+        [InlineData("Set Temp 1 to 305 in the equipment window", true)]
+        [InlineData("Equipment 클래스에 메서드를 추가해 줘", false)] // no window is spoken of
+        [InlineData("EquipmentLog 창을 고쳐 줘", false)]
+        [InlineData("주문 창에서 저장이 안 돼", false)]
+        public async Task A_window_that_the_request_names_is_told_to_the_model(string request, bool told)
+        {
+            using var repo = new TempRepo();
+            var config = On();
+            using var tools = new ScreenTools(config, new FakeScreen());
+            var context = repo.Context(config: config);
+            var note = await tools.NamedAsync(request, context, CancellationToken.None);
+            Assert.Equal(told, note is not null);
+            if (!told) return;
+            Assert.StartsWith("Open on this PC now: window 1. EqpControl.exe \"Equipment\"", note);
+            Assert.DoesNotContain("Inbox", note); // the other windows are nobody's business
+
+            config.Permissions.Add(new PermissionRule { Action = "screen", Path = "EqpControl.exe", Effect = PermissionEffect.Deny });
+            Assert.Null(await tools.NamedAsync(request, repo.Context(config: config), CancellationToken.None));
+            config.Permissions.Clear();
+            config.Computer.Enabled = false;
+            Assert.Null(await tools.NamedAsync(request, context, CancellationToken.None));
+        }
+
         internal static ITool Tool(ScreenTools tools, string name) => tools.Tools.Single(t => t.Name == name);
 
         internal const string Main = "[{\"kind\":\"tab\",\"in\":[{\"kind\":\"tabitem\",\"name\":\"Main\",\"selected\":true,\"n\":1},{\"kind\":\"tabitem\",\"name\":\"Alarm\",\"n\":2}," +

@@ -251,6 +251,7 @@ namespace NexaCoder.Tools.Hosting
             });
             agent.Recipes = new Recipes(instructions, wiki);
             agent.Skills = skills;
+            agent.NamedWindow = (request, token) => screen.NamedAsync(request, context, token);
             agent.CheckRemoved = (request, files, token) => AskedRemoval.FindAsync(context, request, files, token);
             agent.CheckLimits = (request, files, token) => CodeLimits.MissingAsync(context, index, request, files, token);
             agent.CheckCode = (request, files, token) => Task.Run(() => WrittenRows.Wrong(request, files, context.Display), token);
