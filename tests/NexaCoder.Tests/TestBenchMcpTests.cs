@@ -217,6 +217,172 @@ namespace NexaCoder.Tests
         }
 
 
+        const string GroupFingerprint = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
+
+        static object GroupRunArguments(bool ungrouped) => ungrouped
+            ? (object)new { profile = "profiles/demo.json", mode = "hcm", scenario = "H01", ungrouped = true, planFingerprint = GroupFingerprint, confirm = true, resetConfirmed = true }
+            : new { profile = "profiles/demo.json", mode = "hcm", scenario = "H01", group = "Smoke", planFingerprint = GroupFingerprint, confirm = true, resetConfirmed = true };
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task Group_derived_start_requires_fresh_nonrememberable_human_confirmation_even_with_a_broad_allow_rule(bool ungrouped)
+        {
+            using var pc = new TempRepo();
+            using var repo = new TempRepo();
+            var config = TestBenchConfig(Install(pc), repo.Root, allowLocalRun: true);
+            var transport = RetestServer();
+            using var manager = new McpManager(config, repo.Root, _ => transport);
+            await manager.PrepareAsync("TestBench group", _ => { }, CancellationToken.None);
+            var tool = manager.Tools.Cast<McpTool>().Single(t => t.ToolName == "tb_run_start");
+            Assert.False(tool.IsReadOnly);
+            Assert.DoesNotContain(new ToolRegistry().AddProvider(manager).ForMode(AgentMode.Plan), t => t.Name == tool.Name);
+            var rules = new[] { new PermissionRule(PermissionEngine.McpAction, "testbench/*", PermissionEffect.Allow) };
+
+            var unapproved = await tool.Run(repo.Context(autoApprove: true, rules: rules), GroupRunArguments(ungrouped));
+            Assert.True(unapproved.IsError);
+            Assert.Equal(0, Calls(transport));
+
+            var prompt = new FixedApproval(ApprovalAnswer.Always);
+            var context = repo.Context(autoApprove: true, prompt: prompt, rules: rules);
+            Assert.False((await tool.Run(context, GroupRunArguments(ungrouped))).IsError);
+            Assert.False((await tool.Run(context, GroupRunArguments(ungrouped))).IsError);
+            Assert.Equal(2, prompt.Requests.Count);
+            Assert.All(prompt.Requests, r =>
+            {
+                Assert.True(r.EveryTime);
+                Assert.Equal(RememberApproval.Never, r.Remember);
+                Assert.Contains(GroupFingerprint, r.Preview);
+                Assert.Contains("H01", r.Preview);
+                Assert.Contains(ungrouped ? "ungrouped" : "Smoke", r.Preview);
+            });
+            Assert.Empty(context.Permissions.Approvals);
+            Assert.Equal(2, Calls(transport));
+        }
+
+        [Fact]
+        public async Task Partial_or_malformed_group_run_fields_are_refused_before_approval_or_server_call()
+        {
+            using var pc = new TempRepo();
+            using var repo = new TempRepo();
+            var config = TestBenchConfig(Install(pc), repo.Root, allowLocalRun: true);
+            var transport = RetestServer();
+            using var manager = new McpManager(config, repo.Root, _ => transport);
+            await manager.PrepareAsync("TestBench group", _ => { }, CancellationToken.None);
+            var tool = manager.Tools.Cast<McpTool>().Single(t => t.ToolName == "tb_run_start");
+            var prompt = new FixedApproval(ApprovalAnswer.Yes);
+            var context = repo.Context(prompt: prompt);
+            object[] invalid =
+            {
+                new { scenario = "H01", group = "Smoke", confirm = true, resetConfirmed = true },
+                new { scenario = "H01", planFingerprint = GroupFingerprint, confirm = true, resetConfirmed = true },
+                new { scenario = "H01", group = "", planFingerprint = GroupFingerprint, confirm = true, resetConfirmed = true },
+                new { scenario = "H01", group = "Smoke", ungrouped = true, planFingerprint = GroupFingerprint, confirm = true, resetConfirmed = true },
+                new { scenario = "H01", ungrouped = false, planFingerprint = GroupFingerprint, confirm = true, resetConfirmed = true },
+                new { scenario = "H01", ungrouped = "true", planFingerprint = GroupFingerprint, confirm = true, resetConfirmed = true },
+                new { scenario = "H01", group = (string?)null, planFingerprint = GroupFingerprint, confirm = true, resetConfirmed = true },
+                new { scenario = "H01", Group = "Smoke", planFingerprint = GroupFingerprint, confirm = true, resetConfirmed = true },
+                new { scenario = "H01", group = "Smoke", planFingerprint = GroupFingerprint, confirm = true, resetConfirmed = "true" },
+                new { scenario = "H01", group = "Smoke", planFingerprint = GroupFingerprint, confirm = false, resetConfirmed = true },
+                new { scenario = "H01", group = "Smoke", planFingerprint = GroupFingerprint, confirm = true },
+                new { group = "Smoke", planFingerprint = GroupFingerprint, confirm = true, resetConfirmed = true },
+                new { scenario = "H01", group = "Smoke", planFingerprint = "short", confirm = true, resetConfirmed = true },
+                new { scenario = "H01", group = "Smoke", planFingerprint = new string('F', 64), confirm = true, resetConfirmed = true },
+                new { scenario = "H01", group = "Smoke", planFingerprint = GroupFingerprint, skipScenarioIds = "H02", confirm = true, resetConfirmed = true },
+                new { scenario = "H01", skipScenarioIds = new[] { "H02" }, confirm = true, resetConfirmed = true },
+                new { scenario = "H01", group = "Smoke", planFingerprint = GroupFingerprint, skipScenarioIds = new[] { "" }, confirm = true, resetConfirmed = true },
+                new { profile = new string('a', 2500), scenario = "H01", group = "Smoke", planFingerprint = GroupFingerprint, confirm = true, resetConfirmed = true },
+            };
+            foreach (var args in invalid) Assert.True((await tool.Run(context, args)).IsError);
+            Assert.Empty(prompt.Requests);
+            Assert.Equal(0, Calls(transport));
+        }
+
+        [Fact]
+        public async Task Group_run_is_refused_if_local_run_opt_in_was_removed()
+        {
+            using var pc = new TempRepo();
+            using var repo = new TempRepo();
+            var config = TestBenchConfig(Install(pc), repo.Root, allowLocalRun: true);
+            var transport = RetestServer();
+            using var manager = new McpManager(config, repo.Root, _ => transport);
+            await manager.PrepareAsync("TestBench group", _ => { }, CancellationToken.None);
+            var tool = manager.Tools.Cast<McpTool>().Single(t => t.ToolName == "tb_run_start");
+            config.McpServers["testbench"].Args.Remove("--allow-local-run");
+            var prompt = new FixedApproval(ApprovalAnswer.Yes);
+            Assert.True((await tool.Run(repo.Context(prompt: prompt), GroupRunArguments(false))).IsError);
+            Assert.Empty(prompt.Requests);
+            Assert.Equal(0, Calls(transport));
+        }
+
+        [Fact]
+        public async Task Group_run_denial_or_unknown_server_state_is_not_automatically_resent()
+        {
+            using var pc = new TempRepo();
+            using var repo = new TempRepo();
+            var config = TestBenchConfig(Install(pc), repo.Root, allowLocalRun: true);
+            var transport = RetestServer();
+            using var manager = new McpManager(config, repo.Root, _ => transport);
+            await manager.PrepareAsync("TestBench group", _ => { }, CancellationToken.None);
+            var tool = manager.Tools.Cast<McpTool>().Single(t => t.ToolName == "tb_run_start");
+            var denied = new FixedApproval(ApprovalAnswer.No);
+            Assert.True((await tool.Run(repo.Context(prompt: denied), GroupRunArguments(false))).IsError);
+            Assert.Single(denied.Requests);
+            Assert.Equal(0, Calls(transport));
+
+            transport.Handler = (method, parameters) => method == "tools/call"
+                ? throw new McpException("receipt unavailable; state unknown")
+                : FakeMcpTransport.DefaultHandler(method, parameters);
+            var accepted = new FixedApproval(ApprovalAnswer.Yes);
+            var result = await tool.Run(repo.Context(prompt: accepted), GroupRunArguments(false));
+            Assert.True(result.IsError);
+            Assert.Contains("state unknown", result.Output);
+            Assert.Equal(1, Calls(transport));
+            Assert.Single(accepted.Requests);
+        }
+
+        [Fact]
+        public async Task Legacy_single_case_start_without_group_fields_keeps_its_existing_permission_path()
+        {
+            using var pc = new TempRepo();
+            using var repo = new TempRepo();
+            var config = TestBenchConfig(Install(pc), repo.Root, allowLocalRun: true);
+            var transport = RetestServer();
+            using var manager = new McpManager(config, repo.Root, _ => transport);
+            await manager.PrepareAsync("TestBench single case", _ => { }, CancellationToken.None);
+            var tool = manager.Tools.Cast<McpTool>().Single(t => t.ToolName == "tb_run_start");
+            var rules = new[] { new PermissionRule(PermissionEngine.McpAction, "testbench/*", PermissionEffect.Allow) };
+            var result = await tool.Run(repo.Context(rules: rules), new { profile = "profiles/demo.json", mode = "hcm", scenario = "H01", confirm = true });
+            Assert.False(result.IsError);
+            Assert.False((await tool.Run(repo.Context(rules: rules), new { profile = "profiles/demo.json", mode = "hcm", scenario = "H01", confirm = true, resetConfirmed = true })).IsError);
+            Assert.Equal(2, Calls(transport));
+        }
+
+
+        [Fact]
+        public async Task Group_retest_with_incomplete_or_malformed_group_plan_fields_does_not_dispatch()
+        {
+            using var pc = new TempRepo();
+            using var repo = new TempRepo();
+            var config = TestBenchConfig(Install(pc), repo.Root, allowLocalRun: true);
+            var transport = RetestServer();
+            using var manager = new McpManager(config, repo.Root, _ => transport);
+            await manager.PrepareAsync("TestBench group retest", _ => { }, CancellationToken.None);
+            var tool = manager.Tools.Cast<McpTool>().Single(t => t.ToolName == "tb_run_retest");
+            var prompt = new FixedApproval(ApprovalAnswer.Yes);
+            var context = repo.Context(prompt: prompt);
+            Assert.True((await tool.Run(context, new { priorResult = "out/old/result.json", scenario = "H01", skipScenarioIds = new[] { "H02" }, confirm = true, resetConfirmed = true })).IsError);
+            Assert.True((await tool.Run(context, new { priorResult = "out/old/result.json", scenario = "H01", group = "Smoke", planFingerprint = GroupFingerprint, skipScenarioIds = "H02", confirm = true, resetConfirmed = true })).IsError);
+            Assert.Empty(prompt.Requests);
+            Assert.Equal(0, Calls(transport));
+
+            var accepted = await tool.Run(context, new { priorResult = "out/old/result.json", scenario = "H01", group = "Smoke", planFingerprint = GroupFingerprint, skipScenarioIds = new[] { "H02" }, confirm = true, resetConfirmed = true });
+            Assert.False(accepted.IsError);
+            Assert.True(Assert.Single(prompt.Requests).EveryTime);
+            Assert.Equal(1, Calls(transport));
+        }
+
+
         [Fact]
         public void Old_binary_without_marker_and_project_executable_are_never_launched()
         {
