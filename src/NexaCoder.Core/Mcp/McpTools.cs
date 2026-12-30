@@ -266,6 +266,7 @@ namespace NexaCoder.Core.Mcp
             if (description.Length > MaxDescription) description = description.Substring(0, MaxDescription) + "...";
             Description = $"[MCP server {server.Name}] {description}";
             if (IsTestBenchRetest) Description += " Separate operator confirmation and reset acknowledgement are required. Never resend on unknown state.";
+            if (IsTestBenchRunStart) Description += " A group-derived case requires a matching group preview, reset acknowledgement and separate operator confirmation. Never resend on unknown state.";
             Parameters = CleanSchema(info.InputSchema);
         }
 
@@ -277,15 +278,61 @@ namespace NexaCoder.Core.Mcp
 
         /// <summary>The server's readOnlyHint: such tools are offered in plan mode too (and still ask before running).</summary>
         public bool IsReadOnly => _info.ReadOnlyHint && !(IsBuiltInTestBench &&
-            (_info.Name is "tb_create_draft" or "tb_run_start" or "tb_run_cancel" || IsTestBenchRetest));
+            (_info.Name is "tb_create_draft" or "tb_run_cancel" || IsTestBenchRunStart || IsTestBenchRetest));
 
         bool IsBuiltInTestBench => _server.Options.BuiltIn is not null &&
             _server.Name.Equals(BuiltInMcpRegistry.TestBench, StringComparison.OrdinalIgnoreCase);
 
+        bool IsTestBenchRunStart => IsBuiltInTestBench && _info.Name.Equals("tb_run_start", StringComparison.OrdinalIgnoreCase);
+
         bool IsTestBenchRetest => IsBuiltInTestBench && _info.Name.Equals("tb_run_retest", StringComparison.OrdinalIgnoreCase);
+
+        bool LocalRunEnabled => _server.Options.Args.Contains("--allow-local-run", StringComparer.Ordinal) &&
+            _server.Options.Tools.Contains(_info.Name, StringComparer.OrdinalIgnoreCase);
 
         static bool TrueFlag(JsonObject arguments, string name) =>
             arguments[name] is JsonValue value && value.TryGetValue<bool>(out var flag) && flag;
+
+        static readonly string[] GroupPlanFields = { "group", "ungrouped", "planFingerprint", "skipScenarioIds" };
+
+        static bool HasGroupPlanFields(JsonObject arguments) =>
+            arguments.Any(pair => GroupPlanFields.Contains(pair.Key, StringComparer.OrdinalIgnoreCase));
+
+        static bool TextValue(JsonNode? node, out string text)
+        {
+            if (node is JsonValue value && value.TryGetValue<string>(out var result) && !string.IsNullOrWhiteSpace(result))
+            {
+                text = result!;
+                return true;
+            }
+            text = "";
+            return false;
+        }
+
+        // Only the TestBench server can verify the remembered same-session preview and exact scenario binding.
+        // The client rejects partial/ambiguous group requests before prompting, including misspelled group field casing.
+        static bool ValidGroupPlanArguments(JsonObject arguments)
+        {
+            if (arguments.Any(pair => GroupPlanFields.Contains(pair.Key, StringComparer.OrdinalIgnoreCase) &&
+                                      !GroupPlanFields.Contains(pair.Key, StringComparer.Ordinal)))
+                return false;
+            var named = arguments.ContainsKey("group");
+            var ungrouped = arguments.ContainsKey("ungrouped");
+            if (named == ungrouped || (named ? !TextValue(arguments["group"], out _) : !TrueFlag(arguments, "ungrouped")))
+                return false;
+            if (!TextValue(arguments["scenario"], out _) ||
+                !TextValue(arguments["planFingerprint"], out var fingerprint) || fingerprint.Length != 64 ||
+                !fingerprint.All(c => (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')))
+                return false;
+            if (arguments.ContainsKey("skipScenarioIds"))
+            {
+                if (arguments["skipScenarioIds"] is not JsonArray skips) return false;
+                var ids = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var item in skips)
+                    if (!TextValue(item, out var id) || !ids.Add(id)) return false;
+            }
+            return true;
+        }
 
         public string ServerName => _server.Name;
 
@@ -320,29 +367,37 @@ namespace NexaCoder.Core.Mcp
 
         public async Task<ToolResult> ExecuteAsync(ToolArgs args, ToolContext context, CancellationToken cancellationToken)
         {
-            // The local-run opt-in is separate from approval of this particular new run.
-            // Do not trust a server's readOnlyHint, an old tool instance or model-generated flags as human consent.
+            // Local-run opt-in is separate from approval of each retest or group-derived case.
+            // Keep legacy single-case starts on their existing permission path if no group fields are supplied.
             var retest = IsTestBenchRetest;
-            if (retest && (!_server.Options.Args.Contains("--allow-local-run", StringComparer.Ordinal) ||
-                           !_server.Options.Tools.Contains(_info.Name, StringComparer.OrdinalIgnoreCase)))
+            var grouped = (IsTestBenchRunStart || retest) && HasGroupPlanFields(args.Raw);
+            var freshApproval = retest || grouped;
+            // Freeze the exact arguments presented for approval before awaiting the operator.
+            var arguments = freshApproval ? (JsonObject)args.Raw.DeepClone() : args.Raw;
+            if (freshApproval && !LocalRunEnabled)
                 return ToolResult.Error("Local TestBench runs are not enabled in the owner's settings.");
-            if (retest && (!TrueFlag(args.Raw, "confirm") || !TrueFlag(args.Raw, "resetConfirmed")))
-                return ToolResult.Error("Retest requires confirm=true and resetConfirmed=true after the operator confirms the local test state was reset.");
+            if (grouped && !ValidGroupPlanArguments(arguments))
+                return ToolResult.Error("Group-derived execution requires exactly one group or ungrouped=true, an exact scenario, a 64-character lowercase hexadecimal planFingerprint and an optional valid skipScenarioIds array. Preview the group first.");
+            if (freshApproval && (!TrueFlag(arguments, "confirm") || !TrueFlag(arguments, "resetConfirmed")))
+                return ToolResult.Error("TestBench retest or group-derived execution requires confirm=true and resetConfirmed=true after the operator confirms the local test state was reset.");
 
-            var preview = args.Raw.ToJsonString(new JsonSerializerOptions { WriteIndented = true }).Replace("\r\n", "\n");
-            if (retest && preview.Length > 2000)
-                return ToolResult.Error("Retest arguments are too long for complete approval. Shorten the arguments.");
+            var preview = arguments.ToJsonString(new JsonSerializerOptions { WriteIndented = true }).Replace("\r\n", "\n");
+            if (freshApproval && preview.Length > 2000)
+                return ToolResult.Error("TestBench execution arguments are too long for complete approval. Shorten the arguments.");
             if (preview.Length > 2000) preview = preview.Substring(0, 2000) + "\n...";
-            var title = retest ? "Start a new local TestBench retest after confirming the test state was reset"
+            var title = grouped ? (retest ? "Retest the selected local TestBench group case after confirming the test state was reset" : "Start the selected local TestBench group case after confirming the test state was reset")
+                : retest ? "Start a new local TestBench retest after confirming the test state was reset"
                 : $"Call {_info.Name} of MCP server {_server.Name}";
             var permission = await context.Permissions.RequestAsync(
-                new PermissionRequest(PermissionEngine.McpAction, $"{_server.Name}/{_info.Name}", title, preview) { EveryTime = retest },
+                new PermissionRequest(PermissionEngine.McpAction, $"{_server.Name}/{_info.Name}", title, preview) { EveryTime = freshApproval },
                 cancellationToken).ConfigureAwait(false);
             if (!permission.Allowed) return ToolResult.Error(permission.Reason ?? "Not allowed.");
+            if (freshApproval && !LocalRunEnabled)
+                return ToolResult.Error("Local TestBench runs are no longer enabled in the owner's settings.");
 
             try
             {
-                var result = await _server.CallAsync(_info.Name, args.Raw, cancellationToken).ConfigureAwait(false);
+                var result = await _server.CallAsync(_info.Name, arguments, cancellationToken).ConfigureAwait(false);
                 return result.IsError ? ToolResult.Error(result.Text) : ToolResult.Ok(result.Text);
             }
             catch (McpException ex)
