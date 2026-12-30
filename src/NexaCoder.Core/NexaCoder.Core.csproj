@@ -127,6 +127,7 @@
     <Compile Include="Config\CompanyPolicy.cs" />
     <Compile Include="Config\NexaConfig.cs" />
     <Compile Include="Config\YamlConfig.cs" />
+    <Compile Include="Config\McpSettingsEditor.cs" />
     <Compile Include="Files\FileState.cs" />
     <Compile Include="Files\FileWalker.cs" />
     <Compile Include="Files\Glob.cs" />
@@ -157,6 +158,7 @@
     <Compile Include="Mcp\McpTools.cs" />
     <Compile Include="Mcp\McpTransports.cs" />
     <Compile Include="Mcp\SimulatorServers.cs" />
+    <Compile Include="Mcp\BuiltInMcpRegistry.cs" />
     <Compile Include="Permissions\PermissionEngine.cs" />
     <Compile Include="Permissions\SavedApprovals.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />

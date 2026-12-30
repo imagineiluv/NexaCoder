@@ -25,6 +25,8 @@ namespace NexaCoder.Cli
         static async Task<int> Main(string[] args)
         {
             SetUpConsole();
+            if (args.Length > 0 && args[0].Equals("svn-mcp", StringComparison.OrdinalIgnoreCase))
+                return await SvnMcp.RunAsync(args.Skip(1).ToArray());
             CliOptions options;
             try
             {

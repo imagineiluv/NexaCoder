@@ -836,11 +836,23 @@ namespace NexaCoder.Tests
             using var model = new MainViewModel(a => a(), new DesktopSettings(), repo.Path_("desktop.json")) { ProgramFolder = app };
             await model.OpenFolderAsync(repo.Root);
 
-            // The sidebar has the server that can run; nothing was started.
-            var side = Assert.Single(model.McpServers);
+            // The sidebar includes missing and non-applicable built-ins; nothing was started.
+            var side = Assert.Single(model.McpServers.Where(s => s.Name == "plc"));
+            Assert.Equal(4, model.McpServers.Count);
+            var missing = Assert.Single(model.McpServers.Where(s => s.Name == "secs"));
+            Assert.True(missing.IsMissing);
+            Assert.False(missing.CanStart);
+            var absent = Assert.Single(model.McpServers.Where(s => s.Name == "svn"));
+            Assert.Equal("not applicable", absent.State);
+            Assert.False(absent.CanStart);
+            Assert.False(absent.StartCommand.CanExecute(null));
+            Assert.Contains("current project", side.Target);
+            Assert.Contains("emulator.yaml", side.Target);
+            Assert.Equal("0 connected / 4 shown", model.McpSidebarSummary);
             Assert.Equal(("plc", "starts when needed", "", true, false), (side.Name, side.State, side.Detail, side.CanStart, side.CanStop));
 
-            await model.ExecuteCommandAsync("/mcp");
+            model.McpDetailsCommand.Execute(null);
+            await McpClientTests.WaitUntil(() => model.Feed.Items.Last() is McpStatusItem);
             var card = Assert.IsType<McpStatusItem>(model.Feed.Items.Last());
             Assert.Equal(new[] { "plc", "secs" }, card.Servers.Select(s => s.Name));
             Assert.Equal("1 starts when needed, 1 not available", card.Summary);
@@ -853,6 +865,7 @@ namespace NexaCoder.Tests
             Assert.Equal(("connected", "2 tools", "2 tools  show"), (side.State, side.Detail, side.ToolsText));
             Assert.Equal(new[] { "echo", "crash" }, side.Tools.Select(t => t.Name));
             Assert.Equal("1 connected, 1 not available", card.Summary);
+            Assert.Equal("1 connected / 4 shown", model.McpSidebarSummary);
 
             // Shown once; with a name something is done.
             await model.ExecuteCommandAsync("/mcp stop PLC");
@@ -861,10 +874,64 @@ namespace NexaCoder.Tests
             Assert.Equal(("stopped", ""), (side.State, side.ToolsText));
             await model.ExecuteCommandAsync("/mcp restart plc");
             Assert.True(side.IsConnected);
+            await Assert.ThrowsAnyAsync<Exception>(() => side.Server!.CallAsync("crash", new System.Text.Json.Nodes.JsonObject(), CancellationToken.None));
+            await McpClientTests.WaitUntil(() => !side.Server!.IsConnected);
+            model.RefreshMcpTransportStatus();
+            Assert.False(side.IsConnected);
+            Assert.True(side.IsProblem);
+            Assert.Equal("disconnected", side.SidebarState);
+            Assert.True(side.CanStop);
+            Assert.Empty(side.Tools);
+            Assert.Equal("0 connected / 4 shown", model.McpSidebarSummary);
+            Assert.Equal("1 ended, starts again when it is called, 1 not available", card.Summary);
+            await model.ExecuteCommandAsync("/mcp restart plc");
+            Assert.True(side.IsConnected);
             await model.ExecuteCommandAsync("/mcp restart nothing");
             Assert.Contains("start|stop|restart <name>", model.Feed.Items.OfType<NoticeItem>().Last().Text);
             Assert.Contains("plc, secs", model.Feed.Items.OfType<NoticeItem>().Last().Text);
             await model.ExecuteCommandAsync("/mcp stop plc"); // its program is deleted with the folder
+        }
+
+        [Fact]
+        public async Task Built_in_svn_is_visible_in_desktop_mcp_card_and_removed_on_project_switch()
+        {
+            using var pc = new TempRepo();
+            using var svn = new TempRepo();
+            using var other = new TempRepo();
+            svn.Write(".svn/wc.db", "fixture");
+            var settings = "{\"llm\":{\"baseUrl\":\"http://127.0.0.1:9/v1\",\"model\":\"m\"},\"simulators\":{\"enabled\":false}}";
+            svn.Write("nexacoder.json", settings);
+            other.Write("nexacoder.json", settings);
+            var app = pc.Path_("app");
+            Directory.CreateDirectory(app); // no CLI host in this incomplete distribution
+            using var model = new MainViewModel(a => a(), new DesktopSettings(), pc.Path_("desktop.json")) { ProgramFolder = app };
+            await model.OpenFolderAsync(svn.Root);
+            await model.ExecuteCommandAsync("/mcp");
+            var entry = Assert.Single(Assert.IsType<McpStatusItem>(model.Feed.Items.Last()).Servers);
+            Assert.Equal("svn", entry.Name);
+            Assert.Contains("nexacoder.exe", entry.Detail);
+            Assert.Same(entry, Assert.Single(model.McpServers.Where(s => s.Name == "svn")));
+            Assert.Equal("off in the settings", model.McpServers.Single(s => s.Name == "plc").State);
+            Assert.False(entry.CanStart);
+            await model.OpenFolderAsync(other.Root);
+            await model.ExecuteCommandAsync("/mcp");
+            Assert.Empty(Assert.IsType<McpStatusItem>(model.Feed.Items.Last()).Servers);
+            Assert.Equal("not applicable", model.McpServers.Single(s => s.Name == "svn").State);
+            Assert.All(model.McpServers, s => Assert.False(s.CanStart));
+        }
+        [Fact]
+        public async Task Sidebar_does_not_duplicate_explicit_aliases_or_start_disabled_servers()
+        {
+            using var repo = new TempRepo();
+            repo.Write("nexacoder.json", "{\"llm\":{\"baseUrl\":\"http://127.0.0.1:9/v1\",\"model\":\"m\"},\"simulators\":{\"enabled\":false},\"mcpServers\":{\"eqp\":{\"command\":\"NexaSimulator.Console.exe\",\"enabled\":false},\"my-svn\":{\"command\":\"nexacoder.exe\",\"args\":[\"svn-mcp\"],\"enabled\":false}}}");
+            using var model = new MainViewModel(a => a(), new DesktopSettings(), repo.Path_("desktop.json"));
+            Assert.Contains("Open a project", model.McpSidebarSummary);
+            await model.OpenFolderAsync(repo.Root);
+            Assert.Equal(new[] { "eqp", "my-svn", "plc", "testbench" }, model.McpServers.Select(s => s.Name));
+            Assert.All(model.McpServers.Where(s => s.Name != "testbench"), s => Assert.Equal("disabled", s.SidebarState));
+            Assert.Equal("not installed", model.McpServers.Single(s => s.Name == "testbench").SidebarState);
+            Assert.All(model.McpServers, s => Assert.False(s.IsConnected));
+            Assert.False(model.McpServers.Single(s => s.Name == "plc").StartCommand.CanExecute(null));
         }
 
         [Fact]
@@ -879,7 +946,8 @@ namespace NexaCoder.Tests
             model.Prompt = "/ㅡ체";
             await model.SubmitAsync();
             var card = Assert.IsType<McpStatusItem>(model.Feed.Items.Last());
-            Assert.Equal(("none", 0), (card.Summary, model.McpServers.Count));
+            Assert.Equal(("none", 4), (card.Summary, model.McpServers.Count));
+            Assert.All(model.McpServers, s => Assert.False(s.CanStart));
             Assert.Contains("mcpServers", card.Hint);
         }
 

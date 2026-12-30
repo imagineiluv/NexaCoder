@@ -275,7 +275,9 @@ namespace NexaCoder.Core.Mcp
         public JsonObject Parameters { get; }
 
         /// <summary>The server's readOnlyHint: such tools are offered in plan mode too (and still ask before running).</summary>
-        public bool IsReadOnly => _info.ReadOnlyHint;
+        public bool IsReadOnly => _info.ReadOnlyHint && !(_server.Options.BuiltIn is not null &&
+            _server.Name.Equals(BuiltInMcpRegistry.TestBench, StringComparison.OrdinalIgnoreCase) &&
+            _info.Name is "tb_create_draft" or "tb_run_start" or "tb_run_cancel");
 
         public string ServerName => _server.Name;
 
@@ -417,7 +419,7 @@ namespace NexaCoder.Core.Mcp
         /// <summary>True when the server may start: it is the user's own, or the user agrees to this one of the repository.</summary>
         async Task<bool> ApproveAsync(McpServerConnection server, CancellationToken cancellationToken)
         {
-            if (!_config.RepositoryMcpServers.Contains(server.Name)) return true;
+            // Deny also applies to trusted built-ins; only repository programs require startup approval by default.
             var prompt = _prompt;
             var permissions = new PermissionEngine(_config.Permissions, prompt, _config.AutoApprove, _config.DefaultPermissions);
             var effect = permissions.Evaluate(PermissionEngine.McpStartAction, server.Name);
@@ -426,7 +428,7 @@ namespace NexaCoder.Core.Mcp
                 return Refuse(server, "blocked by a permission rule (mcp_start)");
             }
 
-            if (effect == PermissionEffect.Allow) return true;
+            if (!_config.RepositoryMcpServers.Contains(server.Name) || effect == PermissionEffect.Allow) return true;
             var fingerprint = Fingerprint(server);
             var trusted = ReadTrust();
             if (trusted.Contains(fingerprint) && !permissions.RequiresExplicitApproval(PermissionEngine.McpStartAction, server.Name)) return true;

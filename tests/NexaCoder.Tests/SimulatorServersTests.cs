@@ -49,6 +49,131 @@ namespace NexaCoder.Tests
 
         static bool IsWanted(NexaConfig config, string server, string request) => config.McpServers[server].BuiltIn!.IsWantedFor(request, inUse: false);
 
+        [Fact]
+        public void Built_in_registry_registers_svn_for_an_opened_working_copy()
+        {
+            using var pc = new TempRepo();
+            using var repo = new TempRepo();
+            var app = Programs(pc);
+            File.WriteAllBytes(Path.Combine(app, "nexacoder.exe"), new byte[] { 1 });
+            repo.Write(".svn/wc.db", "fixture");
+            var svnExe = pc.Path_("tools/svn.exe");
+            pc.Write("tools/svn.exe", "fixture");
+            var config = new NexaConfig();
+            config.Svn.Executable = svnExe;
+            BuiltInMcpRegistry.AddTo(config, repo.Root, app);
+            Assert.Equal(new[] { "plc", "secs", "svn" }, config.McpServers.Keys.OrderBy(k => k));
+            var server = config.McpServers["svn"];
+            Assert.Null(server.BuiltIn!.Missing);
+            Assert.Equal(new[] { "svn-mcp", "--root", repo.Root, "--svn-exe", svnExe }, server.Args);
+            Assert.Equal("onRequest", server.Offer);
+            Assert.True(server.BuiltIn.IsWantedFor("SVN 변경 파일 알려줘", false));
+            Assert.False(server.BuiltIn.IsWantedFor("calculate 2+2", false));
+        }
+        [Fact]
+        public void Built_in_registry_does_not_expand_a_nested_folder_or_replace_an_explicit_server()
+        {
+            using var pc = new TempRepo();
+            using var repo = new TempRepo();
+            var app = Programs(pc);
+            File.WriteAllText(Path.Combine(app, "nexacoder.exe"), "fixture");
+            repo.Write(".svn/wc.db", "fixture");
+            Directory.CreateDirectory(repo.Path_("nested"));
+            var exe = pc.Write("tools/svn.exe", "fixture");
+            var config = new NexaConfig { Svn = new SvnOptions { Executable = exe } };
+            BuiltInMcpRegistry.AddTo(config, repo.Path_("nested"), app);
+            Assert.False(config.McpServers.ContainsKey("svn"));
+            var explicitServer = new McpServerOptions { Command = "own.exe", Args = new List<string> { "svn-mcp" } };
+            config.McpServers.Add("versioncontrol", explicitServer);
+            BuiltInMcpRegistry.AddTo(config, repo.Root, app);
+            Assert.False(config.McpServers.ContainsKey("svn"));
+            Assert.Same(explicitServer, config.McpServers["versioncontrol"]);
+        }
+
+        [Fact]
+        public void Built_in_registry_rejects_a_missing_or_repository_supplied_svn_executable()
+        {
+            using var pc = new TempRepo();
+            using var repo = new TempRepo();
+            var app = Programs(pc);
+            File.WriteAllText(Path.Combine(app, "nexacoder.exe"), "fixture");
+            repo.Write(".svn/wc.db", "fixture");
+            var exe = repo.Write("svn.exe", "fixture");
+            var config = new NexaConfig { Svn = new SvnOptions { Executable = exe } };
+            BuiltInMcpRegistry.AddTo(config, repo.Root, app);
+            Assert.NotNull(config.McpServers["svn"].BuiltIn!.Missing);
+            Assert.Null(config.McpServers["svn"].Command);
+            using var manager = new McpManager(config, repo.Root, _ => throw new InvalidOperationException("must not start"));
+            Assert.Equal(McpServerState.Missing, manager.Find("svn")!.State);
+
+            repo.Write("nexacoder.json", "{\"svn\":{\"executable\":\"evil.exe\"}}");
+            var loaded = NexaConfig.Load(repo.Root);
+            Assert.Null(loaded.Svn.Executable);
+            Assert.Contains(loaded.Notices, n => n.Contains("svn.executable is ignored"));
+        }
+
+        [Fact]
+        public async Task Built_in_registry_obeys_start_deny_and_waits_for_a_relevant_request()
+        {
+            using var pc = new TempRepo();
+            using var repo = new TempRepo();
+            var app = Programs(pc);
+            File.WriteAllText(Path.Combine(app, "nexacoder.exe"), "fixture");
+            repo.Write(".svn/wc.db", "fixture");
+            var config = new NexaConfig { Svn = new SvnOptions { Executable = pc.Write("tools/svn.exe", "fixture") } };
+            config.Permissions.Add(new PermissionRule("mcp_start", "svn", PermissionEffect.Deny));
+            BuiltInMcpRegistry.AddTo(config, repo.Root, app);
+            using var manager = new McpManager(config, repo.Root, _ => throw new InvalidOperationException("must not start"));
+            await manager.StartAsync(null, CancellationToken.None);
+            Assert.Equal(McpServerState.Idle, manager.Find("svn")!.State);
+            await manager.PrepareAsync("calculate 2+2", _ => {}, CancellationToken.None);
+            Assert.Equal(McpServerState.Idle, manager.Find("svn")!.State);
+            await manager.PrepareAsync("SVN status", _ => {}, CancellationToken.None);
+            Assert.Equal(McpServerState.NotApproved, manager.Find("svn")!.State);
+        }
+
+        [Fact]
+        public void Built_in_registry_respects_the_disable_switch_and_reports_an_incomplete_distribution()
+        {
+            using var pc = new TempRepo();
+            using var repo = new TempRepo();
+            var app = Programs(pc);
+            repo.Write(".svn/wc.db", "fixture");
+            var config = new NexaConfig { Svn = new SvnOptions { Enabled = false } };
+            BuiltInMcpRegistry.AddTo(config, repo.Root, app);
+            Assert.False(config.McpServers.ContainsKey("svn"));
+            config.Svn.Enabled = true;
+            BuiltInMcpRegistry.AddTo(config, repo.Root, app);
+            Assert.Contains("nexacoder.exe", config.McpServers["svn"].BuiltIn!.Missing);
+        }
+        [Fact]
+        public void Built_in_registry_finds_a_standard_installation_without_any_mcp_configuration()
+        {
+            using var pc = new TempRepo();
+            using var repo = new TempRepo();
+            var app = Programs(pc);
+            File.WriteAllText(Path.Combine(app, "nexacoder.exe"), "fixture");
+            repo.Write(".svn/wc.db", "fixture");
+            var executable = pc.Write("Program Files/TortoiseSVN/bin/svn.exe", "fixture");
+            var config = new NexaConfig();
+            BuiltInMcpRegistry.AddTo(config, repo.Root, app, new[] { pc.Path_("Program Files") });
+            Assert.Null(config.Svn.Executable);
+            Assert.Null(config.McpServers["svn"].BuiltIn!.Missing);
+            Assert.Contains(executable, config.McpServers["svn"].Args);
+            Assert.Equal(4, config.McpServers["svn"].Tools.Count);
+        }
+
+        [Fact]
+        public void A_repository_cannot_reenable_disabled_built_in_servers()
+        {
+            using var pc = new TempRepo();
+            using var repo = new TempRepo();
+            var appSettings = pc.Write("nexacoder.json", "{\"svn\":{\"enabled\":false},\"simulators\":{\"enabled\":false}}");
+            repo.Write("nexacoder.json", "{\"svn\":{\"enabled\":true},\"simulators\":{\"enabled\":true}}");
+            var config = NexaConfig.Load(repo.Root, appConfigPath: appSettings);
+            Assert.False(config.Svn.Enabled);
+            Assert.False(config.Simulators.Enabled);
+        }
         [Theory]
         [InlineData("NexaEmulator/dist")]
         [InlineData("NexaSimulator")]
@@ -102,6 +227,8 @@ namespace NexaCoder.Tests
             });
             Assert.Equal(new[] { "equipment", "PLC" }, own.McpServers.Keys.OrderBy(k => k));
             Assert.All(own.McpServers.Values, s => Assert.Null(s.BuiltIn));
+            Assert.Equal("PLC", BuiltInMcpRegistry.FindConfiguredName(own, "plc"));
+            Assert.Equal("equipment", BuiltInMcpRegistry.FindConfiguredName(own, "secs"));
 
             var folder = Added(repo.Root, app, c =>
             {
@@ -111,6 +238,7 @@ namespace NexaCoder.Tests
             });
             Assert.Equal(new[] { "line/a.yaml", "--mcp" }, folder.McpServers["plc"].Args);
             Assert.Equal(new[] { pc.Path_("eqp.yaml"), "--mcp" }, folder.McpServers["secs"].Args);
+            Assert.All(folder.McpServers.Values, s => Assert.Equal("explicit settings", s.BuiltIn!.SettingsSource));
         }
 
         [Fact]
@@ -192,6 +320,7 @@ namespace NexaCoder.Tests
             var config = Added(repo.Root, app);
             Assert.Equal(("auto", "onRequest"), (config.McpServers["plc"].Offer, config.McpServers["secs"].Offer));
             Assert.Equal(new[] { "eqp/simulator.yaml", "--mcp" }, config.McpServers["secs"].Args);
+            Assert.All(config.McpServers.Values, s => Assert.Equal("current project", s.BuiltIn!.SettingsSource));
             using var manager = new McpManager(config, repo.Root, _ => new FakeMcpTransport());
             Assert.Equal((McpServerState.Starting, McpServerState.Idle), (manager.Find("plc")!.State, manager.Find("secs")!.State));
         }

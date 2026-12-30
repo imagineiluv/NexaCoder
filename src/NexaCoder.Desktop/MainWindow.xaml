@@ -284,12 +284,14 @@
                                         <Ellipse x:Name="Dot" Width="8" Height="8" Fill="{StaticResource MutedBrush}" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="3,5,0,0" />
                                         <StackPanel Grid.Column="1" Margin="0,0,16,0">
                                             <WrapPanel>
-                                                <TextBlock Text="{Binding Name}" FontWeight="Bold" Margin="0,0,10,0" />
+                                                <Button Style="{StaticResource Link}" Command="{Binding EditSettingsCommand}" Content="{Binding Name}" FontWeight="Bold" Margin="0,0,10,0" Padding="0" ToolTip="Open MCP settings" />
                                                 <TextBlock x:Name="State" Text="{Binding State}" Foreground="{StaticResource MutedBrush}" Margin="0,0,10,0" />
                                                 <TextBlock Text="{Binding Title}" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" />
                                             </WrapPanel>
                                             <TextBox x:Name="Detail" Style="{StaticResource PlainText}" Text="{Binding Detail, Mode=OneWay}" Foreground="{StaticResource MutedBrush}" Margin="0,3,0,0"
                                                      Visibility="{Binding Detail, Converter={StaticResource Vis}}" />
+                                            <TextBox Style="{StaticResource PlainText}" Text="{Binding Target, Mode=OneWay}" Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="0,3,0,0"
+                                                     Visibility="{Binding Target, Converter={StaticResource Vis}}" />
                                             <TextBox x:Name="Command" Style="{StaticResource PlainText}" Text="{Binding Command, Mode=OneWay}" Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="0,3,0,0"
                                                      Visibility="{Binding Command, Converter={StaticResource Vis}}" />
                                             <Button x:Name="Toggle" Style="{StaticResource Link}" Command="{Binding ToggleToolsCommand}" HorizontalAlignment="Left" Margin="0,4,0,0" ToolTip="The tools of this server"
@@ -1029,31 +1031,42 @@
                         </ItemsControl.ItemTemplate>
                     </ItemsControl>
 
-                    <StackPanel Orientation="Horizontal" Visibility="{Binding McpServers.Count, Converter={StaticResource Vis}}">
-                        <TextBlock Text="{x:Static c:Glyphs.Plug}" Style="{StaticResource SectionIcon}" />
-                        <TextBlock Text="MCP" Style="{StaticResource SectionTitle}" />
-                    </StackPanel>
+                    <DockPanel>
+                        <Button DockPanel.Dock="Right" Style="{StaticResource Link}" Command="{Binding McpDetailsCommand}" Focusable="False" Padding="6,0" VerticalAlignment="Bottom" Margin="0,0,0,4"
+                                ToolTip="Show MCP tools, connection details and server controls" Content="Details" />
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="{x:Static c:Glyphs.Plug}" Style="{StaticResource SectionIcon}" />
+                            <TextBlock Text="MCP" Style="{StaticResource SectionTitle}" />
+                        </StackPanel>
+                    </DockPanel>
+                    <TextBlock Text="{Binding McpSidebarSummary}" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" Margin="0,0,0,6" />
                     <ItemsControl ItemsSource="{Binding McpServers}" Focusable="False">
                         <ItemsControl.ItemTemplate>
                             <DataTemplate DataType="{x:Type vm:McpEntry}">
                                 <StackPanel Margin="0,2">
-                                    <StackPanel Orientation="Horizontal">
-                                        <Ellipse x:Name="Dot" Width="7" Height="7" Fill="{StaticResource MutedBrush}" VerticalAlignment="Center" Margin="0,0,8,0" />
-                                        <TextBlock Text="{Binding Name}" />
-                                        <TextBlock Text="{Binding State}" Foreground="{StaticResource MutedBrush}" Margin="8,0,0,0" />
-                                    </StackPanel>
+                                    <DockPanel LastChildFill="True">
+                                        <Ellipse DockPanel.Dock="Left" x:Name="Dot" Width="7" Height="7" Fill="{StaticResource MutedBrush}" VerticalAlignment="Top" Margin="0,5,8,0" />
+                                        <Button DockPanel.Dock="Right" Style="{StaticResource Link}" Command="{Binding EditSettingsCommand}" Content="Settings" Padding="3,0" ToolTip="Edit this MCP server settings" />
+                                        <Button DockPanel.Dock="Left" Style="{StaticResource Link}" Command="{Binding EditSettingsCommand}" Content="{Binding Name}" FontWeight="SemiBold" ToolTip="Open MCP settings" MaxWidth="115" Padding="0" />
+                                        <TextBlock x:Name="StateLabel" Text="{Binding SidebarState}" ToolTip="{Binding State}" TextWrapping="Wrap" Foreground="{StaticResource MutedBrush}" Margin="8,0,0,0" />
+                                    </DockPanel>
                                     <TextBlock Text="{Binding Detail}" Foreground="{StaticResource MutedBrush}" Margin="15,0,0,0" TextWrapping="Wrap"
                                                Visibility="{Binding Detail, Converter={StaticResource Vis}}" />
+                                    <TextBlock Text="{Binding Target}" Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="15,0,0,0" TextTrimming="CharacterEllipsis" ToolTip="{Binding Target}"
+                                               Visibility="{Binding Target, Converter={StaticResource Vis}}" />
                                 </StackPanel>
                                 <DataTemplate.Triggers>
                                     <DataTrigger Binding="{Binding IsConnected}" Value="True">
                                         <Setter TargetName="Dot" Property="Fill" Value="{StaticResource SuccessBrush}" />
+                                        <Setter TargetName="StateLabel" Property="Foreground" Value="{StaticResource SuccessBrush}" />
                                     </DataTrigger>
                                     <DataTrigger Binding="{Binding IsStarting}" Value="True">
                                         <Setter TargetName="Dot" Property="Fill" Value="{StaticResource WarningBrush}" />
+                                        <Setter TargetName="StateLabel" Property="Foreground" Value="{StaticResource WarningBrush}" />
                                     </DataTrigger>
                                     <DataTrigger Binding="{Binding IsProblem}" Value="True">
                                         <Setter TargetName="Dot" Property="Fill" Value="{StaticResource ErrorBrush}" />
+                                        <Setter TargetName="StateLabel" Property="Foreground" Value="{StaticResource ErrorBrush}" />
                                     </DataTrigger>
                                 </DataTemplate.Triggers>
                             </DataTemplate>

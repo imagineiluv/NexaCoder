@@ -34,6 +34,8 @@ namespace NexaCoder.Core.Mcp
 
         /// <summary>The settings file it is started with; it need not exist yet.</summary>
         public string? SettingsFile { get; internal set; }
+        /// <summary>Why the resolved settings file was chosen; for operator diagnostics.</summary>
+        public string? SettingsSource { get; internal set; }
 
         /// <summary>Its program is in the opened folder, so it came with the repository: starting it is asked about.</summary>
         public bool InRepository { get; internal set; }
@@ -112,7 +114,7 @@ namespace NexaCoder.Core.Mcp
         public static void AddTo(NexaConfig config, string root, string? appFolder = null)
         {
             if (!config.Simulators.Enabled) return;
-            var wanted = Kinds.Where(k => !config.McpServers.Any(s => s.Key.Equals(k.Name, StringComparison.OrdinalIgnoreCase) || Runs(s.Value, k))).ToList();
+            var wanted = Kinds.Where(k => FindConfiguredName(config, k.Name) is null).ToList();
             if (wanted.Count == 0) return;
 
             var found = FindSettings(root);
@@ -121,12 +123,15 @@ namespace NexaCoder.Core.Mcp
                 var program = FindProgram(kind, config.Simulators.Folder, appFolder ?? AppDomain.CurrentDomain.BaseDirectory);
                 var configured = kind.Name == Plc ? config.Simulators.PlcSettings : config.Simulators.SecsSettings;
                 found.TryGetValue(kind.Name, out var inFolder);
-                var settings = !string.IsNullOrWhiteSpace(configured) ? PathUtil.Normalize(Path.Combine(root, NexaConfig.ExpandVariables(configured!.Trim())))
-                    : inFolder ?? (kind.Name == Plc ? LastOpened() : null) ?? Path.Combine(root, kind.SettingsName);
+                var explicitSettings = !string.IsNullOrWhiteSpace(configured);
+                var lastOpened = !explicitSettings && inFolder is null && kind.Name == Plc ? LastOpened() : null;
+                var settings = explicitSettings ? PathUtil.Normalize(Path.Combine(root, NexaConfig.ExpandVariables(configured!.Trim())))
+                    : inFolder ?? lastOpened ?? Path.Combine(root, kind.SettingsName);
+                var source = explicitSettings ? "explicit settings" : inFolder is not null ? "current project" : lastOpened is not null ? "last opened (may be another project)" : "default path";
 
                 bool ownFolder = string.Equals(Path.GetDirectoryName(settings), PathUtil.Normalize(root), PathUtil.Comparison) && File.Exists(settings);
                 bool near = inFolder is not null || !string.IsNullOrWhiteSpace(configured);
-                var builtIn = new BuiltInServer(kind.Program, kind.Purpose, (request, inUse) => IsWanted(kind, request, near || inUse)) { SettingsFile = settings };
+                var builtIn = new BuiltInServer(kind.Program, kind.Purpose, (request, inUse) => IsWanted(kind, request, near || inUse)) { SettingsFile = settings, SettingsSource = source };
                 var options = new McpServerOptions
                 {
                     BuiltIn = builtIn,
@@ -142,6 +147,11 @@ namespace NexaCoder.Core.Mcp
                     continue;
                 }
 
+                if (!PathUtil.IsSafePath(program))
+                {
+                    builtIn.Missing = "Unsafe program path (link or reparse point): " + program;
+                    continue;
+                }
                 builtIn.Title = kind.Program + (Version(program) is { } version ? " " + version : "");
                 options.Command = program;
                 options.Args = new List<string> { PathUtil.IsUnder(root, settings) ? PathUtil.ToSlash(PathUtil.Below(root, settings)) : settings, "--mcp" };
@@ -158,6 +168,12 @@ namespace NexaCoder.Core.Mcp
                 // First, so that a rule in the settings has the last word.
                 else config.Permissions.InsertRange(0, kind.ReadingTools.Select(tool => new PermissionRule(PermissionEngine.McpAction, kind.Name + "/" + tool, PermissionEffect.Allow)));
             }
+        }
+
+        internal static string? FindConfiguredName(NexaConfig config, string name)
+        {
+            var kind = Kinds.FirstOrDefault(k => k.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+            return kind is null ? null : config.McpServers.FirstOrDefault(s => s.Key.Equals(name, StringComparison.OrdinalIgnoreCase) || Runs(s.Value, kind)).Key;
         }
 
         static bool Runs(McpServerOptions server, Kind kind) =>

@@ -88,6 +88,9 @@ namespace NexaCoder.Core.Config
         /// <summary>The MCP servers of the simulators, which are there without being configured.</summary>
         public SimulatorOptions Simulators { get; set; } = new();
 
+        public SvnOptions Svn { get; set; } = new();
+        public TestBenchOptions TestBench { get; set; } = new();
+
         /// <summary>The user's own settings and instructions: ~/.nexacoder, or the folder NEXACODER_USER_DIR names.</summary>
         public static string UserFolder => EnvironmentValue("NEXACODER_USER_DIR") ??
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".nexacoder");
@@ -101,6 +104,13 @@ namespace NexaCoder.Core.Config
         /// Objects merge deeply; "permissions" lists are concatenated. A file is read once even when two of these name it.
         /// </summary>
         public static NexaConfig Load(string root, string? explicitPath = null, List<string>? sources = null, string? appConfigPath = null, string? baseUrl = null)
+            => LoadCore(root, explicitPath, sources, appConfigPath, baseUrl, UserConfigPath, null, null);
+
+        internal static NexaConfig LoadDraft(string root, string? appConfigPath, string userPath, string? draftPath, JsonObject? draft)
+            => LoadCore(root, null, null, appConfigPath, null, userPath, draftPath, draft);
+
+        static NexaConfig LoadCore(string root, string? explicitPath, List<string>? sources, string? appConfigPath, string? baseUrl,
+            string userPath, string? draftPath, JsonObject? draft)
         {
             var policy = CompanyPolicy.Current;
             if (policy.RefuseRoot(root) is { } refused) throw new InvalidDataException(refused);
@@ -114,11 +124,12 @@ namespace NexaCoder.Core.Config
 
             JsonObject? MergeFile(string path, bool repository = false)
             {
-                if (!File.Exists(path) || !loaded.Add(Path.GetFullPath(path))) return null;
+                var isDraft = draftPath is not null && Path.GetFullPath(path).Equals(Path.GetFullPath(draftPath), StringComparison.OrdinalIgnoreCase);
+                if ((!File.Exists(path) && !isDraft) || !loaded.Add(Path.GetFullPath(path))) return null;
                 JsonNode? node;
                 try
                 {
-                    node = IsYaml(path) ? YamlConfig.Read(path) : JsonNode.Parse(File.ReadAllText(path), documentOptions: DocumentOptions);
+                    node = isDraft ? draft!.DeepClone() : IsYaml(path) ? YamlConfig.Read(path) : JsonNode.Parse(File.ReadAllText(path), documentOptions: DocumentOptions);
                 }
                 catch (Exception ex) when (ex is JsonException or InvalidDataException)
                 {
@@ -140,7 +151,7 @@ namespace NexaCoder.Core.Config
             }
 
             if (appConfigPath is not null) MergeFile(ExistingFile(appConfigPath));
-            MergeFile(ExistingFile(UserConfigPath));
+            MergeFile(ExistingFile(userPath));
             // Null when it is also the application's file (NexaCoder run in its own folder): then it is not the repository's.
             var repositoryPath = ExistingFile(Path.Combine(root, ProjectFileName));
             var repository = MergeFile(repositoryPath, repository: true);
@@ -223,8 +234,34 @@ namespace NexaCoder.Core.Config
                     notices.Add($"{path}: computer is ignored in a repository's file: whether the agent reads the windows of other programs is your choice; {Where}.");
                     config.Remove(property.Key);
                 }
+                else if (property.Key.Equals("svn", StringComparison.OrdinalIgnoreCase) && property.Value is JsonObject svn)
+                {
+                    KeepBuiltInDisabled(svn, "svn");
+                    var exe = svn.FirstOrDefault(p => p.Key.Equals("executable", StringComparison.OrdinalIgnoreCase));
+                    if (exe.Key is not null)
+                    {
+                        svn.Remove(exe.Key);
+                        if (exe.Value is not null) notices.Add($"{path}: svn.executable is ignored in a repository's file; {Where}.");
+                    }
+                }
+
+                else if (property.Key.Equals("testBench", StringComparison.OrdinalIgnoreCase) && property.Value is JsonObject bench)
+                {
+                    KeepBuiltInDisabled(bench, "testBench");
+                    foreach (var member in bench.ToList())
+                    {
+                        bool execution = member.Key.Equals("allowLocalRun", StringComparison.OrdinalIgnoreCase) ||
+                            member.Key.Equals("allowDraftWrite", StringComparison.OrdinalIgnoreCase);
+                        if (execution && member.Value is JsonValue v && v.TryGetValue<bool>(out var allowed) && !allowed) continue;
+                        if (!execution && !member.Key.Equals("executable", StringComparison.OrdinalIgnoreCase)) continue;
+                        bench.Remove(member.Key);
+                        notices.Add($"{path}: testBench.{member.Key} is owner-controlled; {Where}.");
+                    }
+                }
+
                 else if (property.Key.Equals("simulators", StringComparison.OrdinalIgnoreCase) && property.Value is JsonObject simulators)
                 {
+                    KeepBuiltInDisabled(simulators, "simulators");
                     var folder = simulators.FirstOrDefault(p => p.Key.Equals("folder", StringComparison.OrdinalIgnoreCase));
                     if (folder.Key is null) continue;
                     simulators.Remove(folder.Key);
@@ -260,6 +297,17 @@ namespace NexaCoder.Core.Config
                     }
                     if (ignored > 0) notices.Add($"{path}: {ignored} permission allow rule(s) are ignored in a repository's file; {Where}.");
                     config.Remove(property.Key);
+                }
+            }
+
+            void KeepBuiltInDisabled(JsonObject group, string name)
+            {
+                // A repository may turn a built-in off, not turn it back on over an owner's choice.
+                foreach (var member in group.Where(p => p.Key.Equals("enabled", StringComparison.OrdinalIgnoreCase)).ToList())
+                {
+                    if (member.Value is JsonValue v && v.TryGetValue<bool>(out var enabled) && !enabled) continue;
+                    group.Remove(member.Key);
+                    notices.Add($"{path}: {name}.enabled may only disable a built-in from a repository file.");
                 }
             }
 
@@ -995,6 +1043,23 @@ namespace NexaCoder.Core.Config
 
         /// <summary>Attached pictures are scaled down to this many pixels on their longer side. Larger ones show more and take more context.</summary>
         public int ImageMaxSide { get; set; } = 1600;
+    }
+
+
+    /// <summary>Local NexaTestBench stdio host. Inspection only unless the owner explicitly opts in.</summary>
+    public sealed class TestBenchOptions
+    {
+        public bool Enabled { get; set; } = true;
+        public string? Executable { get; set; }
+        public bool AllowLocalRun { get; set; }
+        public bool AllowDraftWrite { get; set; }
+    }
+
+    /// <summary>Built-in local SVN MCP, enabled by default. Only personal settings can specify an executable.</summary>
+    public sealed class SvnOptions
+    {
+        public bool Enabled { get; set; } = true;
+        public string? Executable { get; set; }
     }
 
     /// <summary>
