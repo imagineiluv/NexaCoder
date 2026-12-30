@@ -429,7 +429,7 @@ namespace Bakery
             var note = string.Concat(Enumerable.Range(0, 260).Select(i => $"{i}| oven.Heat(step{i});\n"));
             var agent = new CodingAgent(llm, StandardTools.Create(), context, new SystemPromptBuilder(repo.Root, config, ProjectScanner.BuildContext(repo.Root, context.Walker)))
             {
-                Follow = (r, notice, ct) => Task.FromResult<FollowedCode?>(new FollowedCode(note, true)),
+                Follow = (r, notice, ct) => Task.FromResult<FollowedCode?>(new FollowedCode(note, true) { Answer = "The answer tells: (1) where it starts." }),
                 CheckAnswer = (r, answer, changed, ct) => Task.FromResult(answer.Contains("the oven") ? null : new AnswerProblem("Oven.Heat was not read.", "not read")),
             };
             var result = await agent.RunAsync(request, NullAgentObserver.Instance, CancellationToken.None);
@@ -440,7 +440,7 @@ namespace Bakery
                 Assert.Equal(fromNote, sent.Tools.Count == 0);
                 Assert.Equal(fromNote, sent.Messages[0].Content!.StartsWith("You are NexaCoder. You answer a question", StringComparison.Ordinal)); // the rules for tools take no room then
                 Assert.Contains(sent.Messages, m => m.Content?.Contains("oven.Heat(step259)") == true);
-                Assert.Equal(fromNote ? 1 : 0, sent.Messages.Count(m => m.Content?.Contains("has no room to read files") == true));
+                Assert.Equal(fromNote ? 1 : 0, sent.Messages.Count(m => m.Content?.Contains("has no room to read files") == true && m.Content.Contains("to ask about next. The answer tells: (1) where it starts.")));
             }
 
             Assert.Equal(fromNote, llm.Requests[1].Messages.Last().Content!.Contains("You cannot read files now"));

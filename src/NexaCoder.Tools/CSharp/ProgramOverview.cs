@@ -19,6 +19,9 @@ namespace NexaCoder.Tools.CSharp
     {
         const int MaxProjects = 200;
         const int MaxStarts = 4;
+        const int MinPrefixed = 10;
+
+        static readonly Regex Prefix = new(@"^[A-Z][A-Z0-9]{1,9}_(?=[A-Za-z])", RegexOptions.CultureInvariant);
 
         sealed class Part
         {
@@ -32,6 +35,9 @@ namespace NexaCoder.Tools.CSharp
             public List<Part> UsedBy { get; } = new();
             public List<CallGraph.Member> Starts { get; set; } = new();
 
+            /// <summary>PLC_, HOST_: what the names of many methods begin with says what they are for.</summary>
+            public List<(string Name, int Count)> Prefixes { get; set; } = new();
+
             /// <summary>The projects it needs, near and far.</summary>
             public int Reach { get; set; }
         }
@@ -39,6 +45,7 @@ namespace NexaCoder.Tools.CSharp
         readonly Func<string, string> _display;
         readonly List<Part> _parts;
         readonly int _tests;
+        readonly Dictionary<string, Part> _owners = new(PathUtil.Comparer);
 
         /// <param name="all">The files of the repository that may be read.</param>
         public ProgramOverview(string root, IReadOnlyList<string> all, SymbolIndex index, CallGraph graph, Func<string, string> display, CancellationToken cancellationToken)
@@ -68,6 +75,10 @@ namespace NexaCoder.Tools.CSharp
                 var own = part.Project.SourceFiles.Where(sources.Contains).ToList();
                 part.Classes = own.SelectMany(f => index.Entries(f)).Where(e => e.Kind is "class" or "struct" or "record").GroupBy(e => e.Name, StringComparer.Ordinal)
                     .Select(g => (g.Key, g.Sum(e => e.EndLine - e.Line + 1))).OrderByDescending(c => c.Item2).ToList();
+                foreach (var file in own) if (!_owners.ContainsKey(file)) _owners[file] = part;
+                var prefixes = own.SelectMany(f => index.Entries(f)).Where(e => e.Kind == "method").Select(e => Prefix.Match(e.Name)).Where(m => m.Success).GroupBy(m => m.Value, StringComparer.Ordinal)
+                    .Select(g => (g.Key, Count: g.Count())).Where(p => p.Count >= MinPrefixed).OrderByDescending(p => p.Count).ToList();
+                if (prefixes.Count > 1) part.Prefixes = prefixes;
                 if (part.Runs) part.Starts = StartsOf(part.Project, own, views, graph).Take(2).ToList();
             }
 
@@ -84,6 +95,9 @@ namespace NexaCoder.Tools.CSharp
         public List<CallGraph.Member> MainStarts => _parts.Where(p => p.Starts.Count > 0).Take(1).SelectMany(p => p.Starts).ToList();
 
         public int Count => _parts.Count;
+
+        /// <summary>The project of a file when the class is one of the largest in it, else null: that is what the project is for.</summary>
+        public string? ProjectOf(string file, string type) => _owners.TryGetValue(file, out var part) && part.Classes.Take(3).Any(c => c.Name == type) ? part.Project.Name : null;
 
         static readonly Regex XamlClass = new(@"x:Class\s*=\s*""(?:[\w.]+\.)?(?<name>\w+)""", RegexOptions.CultureInvariant);
         static readonly Regex XamlStart = new(@"\bStartup\s*=\s*""(?<name>\w+)""", RegexOptions.CultureInvariant);
@@ -141,6 +155,7 @@ namespace NexaCoder.Tools.CSharp
             if (part.Starts.Count > 0) text.Append(", starts in ").Append(string.Join(" and ", part.Starts.Select(s => $"{s} ({_display(s.File)}:{s.Line})")));
             var classes = part.Classes.Where(c => !part.Starts.Any(s => s.Type == c.Name)).Take(detail + 1).ToList();
             if (classes.Count > 0) text.Append("; largest classes: ").Append(string.Join(", ", classes.Select(c => c.Name)));
+            if (part.Prefixes.Count > 0) text.Append("; methods begin with ").Append(string.Join(", ", part.Prefixes.Take(detail + 2).Select(p => p.Name)));
             if (part.Uses.Count > 0 && (detail > 1 || part.Runs)) text.Append("; uses ").Append(Names(part.Uses, detail * 2));
             if (part.UsedBy.Count > 0 && !part.Runs) text.Append("; used by ").Append(Names(part.UsedBy, detail));
             return text.ToString();

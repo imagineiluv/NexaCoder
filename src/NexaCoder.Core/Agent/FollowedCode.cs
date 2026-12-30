@@ -14,5 +14,8 @@
 
         /// <summary>Real code is in the note, so an answer made from it is no guess.</summary>
         public bool HasCode { get; }
+
+        /// <summary>What the answer has to say; it is told once more just before the answer when there is no room to read on.</summary>
+        public string? Answer { get; init; }
     }
 }

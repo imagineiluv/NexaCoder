@@ -16,7 +16,8 @@ namespace NexaCoder.Tools.CSharp
 {
     /// <summary>
     /// What an explanation of code gets wrong without a look at its meaning: a name that is nowhere in the code but much like one
-    /// that is, and a method nothing calls, told as if it ran. The user reads it below the answer; the model is not asked again.
+    /// that is, and a method nothing calls, told as if it ran. For a question about a whole program also what holds it together and the
+    /// answer leaves out. The user reads it below the answer; the model is not asked again.
     /// </summary>
     public sealed class AnswerNames
     {
@@ -38,6 +39,9 @@ namespace NexaCoder.Tools.CSharp
             _index = index;
         }
 
+        /// <summary>What an answer about a whole program should tell (CodeFlow.Facts).</summary>
+        internal Func<IReadOnlyList<ProgramFact>>? Facts { get; set; }
+
         /// <summary>Longer than this and nothing is said.</summary>
         public TimeSpan TimeLimit { get; set; } = TimeSpan.FromSeconds(10);
 
@@ -45,20 +49,28 @@ namespace NexaCoder.Tools.CSharp
         public async Task<string?> LookAsync(string request, string answer, CancellationToken cancellationToken)
         {
             if (!RuleClassifier.AsksToExplain(request) || _context.Permissions.Evaluate("read", ".") != PermissionEffect.Allow) return null;
+            var missing = Missing(answer);
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             limit.CancelAfter(TimeLimit);
             try
             {
-                return await Task.Run(() => Look(answer, limit.Token), limit.Token).ConfigureAwait(false);
+                var names = await Task.Run(() => Look(answer, limit.Token), limit.Token).ConfigureAwait(false);
+                return names is null ? missing : missing is null ? names : names + "\n" + missing;
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
-                return null;
+                return missing;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or AggregateException)
             {
-                return null; // a help only
+                return missing; // a help only
             }
+        }
+
+        string? Missing(string answer)
+        {
+            var lines = (Facts?.Invoke() ?? Array.Empty<ProgramFact>()).Where(f => f.About is not null && !f.IsIn(answer)).Take(MaxShown).Select(f => "- " + f.Line).ToList();
+            return lines.Count == 0 ? null : "NexaCoder found this in the code too, and the answer does not tell it:\n" + string.Join("\n", lines);
         }
 
         string? Look(string answer, CancellationToken cancellationToken)
