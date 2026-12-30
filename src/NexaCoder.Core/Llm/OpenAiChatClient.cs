@@ -251,6 +251,7 @@ namespace NexaCoder.Core.Llm
             var idleSpan = TimeSpan.FromSeconds(Math.Max(5, _options.IdleTimeoutSeconds));
             using var idle = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             idle.CancelAfter(idleSpan);
+            var flow = new Flow(idleSpan, LostAfter, request.Tools.Count == 0 ? 0 : request.MaxTokens ?? _options.ReservedOutputTokens);
             ResponseAccumulator? acc = null;
             try
             {
@@ -280,7 +281,7 @@ namespace NexaCoder.Core.Llm
                     {
                         try
                         {
-                            await ReadEventStreamAsync(stream, acc, idle, idleSpan);
+                            await ReadEventStreamAsync(stream, acc, idle, idleSpan, flow);
                         }
                         catch (Exception ex) when (acc.HasTerminal && idle.IsCancellationRequested &&
                             !cancellationToken.IsCancellationRequested && ex is not LlmException)
@@ -305,6 +306,8 @@ namespace NexaCoder.Core.Llm
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
+                if (flow.Waiting < idleSpan)
+                    throw new LlmException($"The reply stopped arriving in the middle: nothing came for {flow.Waiting.TotalSeconds:0}s after it had been flowing. The connection was probably lost on the way.", null, null, partialResponse: true);
                 throw new LlmException($"No progress from the LLM server for {idleSpan.TotalSeconds:0}s (llm.idleTimeoutSeconds).", null, null, partialResponse: acc?.HasProgress == true);
             }
             catch (HttpRequestException ex)
@@ -327,7 +330,47 @@ namespace NexaCoder.Core.Llm
         /// </summary>
         internal int KeepAliveSpans { get; set; } = 4;
 
-        async Task ReadEventStreamAsync(Stream stream, ResponseAccumulator acc, CancellationTokenSource idle, TimeSpan idleSpan)
+        /// <summary>A reply that was flowing and then is silent for so long will not go on.</summary>
+        internal TimeSpan LostAfter { get; set; } = TimeSpan.FromSeconds(60);
+
+        /// <summary>
+        /// How long to wait for the next piece of a reply. Before the first one a server may read a long prompt for minutes. Once they
+        /// come, silence means that the connection was lost on the way (a VPN, a proxy): the server had long finished, and NexaCoder
+        /// waited for five minutes. Only a tool call may be held back until it is whole, so with tools the wait covers the output that is left.
+        /// </summary>
+        sealed class Flow
+        {
+            const int Enough = 10; // pieces that tell how fast they come
+            readonly TimeSpan _idle, _lost;
+            readonly int _maxTokens;
+            readonly Stopwatch _sinceFirst = new();
+            int _pieces;
+
+            /// <param name="maxTokens">The longest reply when it may call tools, 0 when it cannot.</param>
+            public Flow(TimeSpan idle, TimeSpan lost, int maxTokens)
+            {
+                _idle = Waiting = idle;
+                _lost = lost;
+                _maxTokens = maxTokens;
+            }
+
+            public TimeSpan Waiting { get; private set; }
+
+            public TimeSpan Next()
+            {
+                _sinceFirst.Start();
+                if (++_pieces < Enough) return Waiting = _idle;
+                double each = _sinceFirst.Elapsed.TotalSeconds / (_pieces - 1);
+                double wait = Math.Max(_lost.TotalSeconds, 40 * each);
+                if (_maxTokens > 0) wait = Math.Max(wait, 30 + 1.5 * each * Math.Max(0, _maxTokens - _pieces));
+                return Waiting = wait < _idle.TotalSeconds ? TimeSpan.FromSeconds(wait) : _idle;
+            }
+
+            /// <summary>The server says that it is there, without a piece of the reply.</summary>
+            public TimeSpan Alive() => Waiting = _idle;
+        }
+
+        async Task ReadEventStreamAsync(Stream stream, ResponseAccumulator acc, CancellationTokenSource idle, TimeSpan idleSpan, Flow flow)
         {
             var longest = TimeSpan.FromTicks(idleSpan.Ticks * Math.Max(1, KeepAliveSpans));
             var sinceProgress = Stopwatch.StartNew();
@@ -338,12 +381,19 @@ namespace NexaCoder.Core.Llm
                 if (line is null)
                 {
                     if (acc.HasTerminal) return;
+                    idle.Token.ThrowIfCancellationRequested(); // the response was closed here: a read of it can end as if the reply were over
                     throw new LlmException("The LLM server ended the reply in the middle (no finish_reason, no [DONE]).", null, null,
                         partialResponse: acc.HasProgress);
                 }
 
-                if (!acc.HasTerminal && longest - sinceProgress.Elapsed is var left && left > TimeSpan.Zero) idle.CancelAfter(left < idleSpan ? left : idleSpan);
-                if (line.Length == 0 || line[0] == ':') continue;
+                if (line.Length == 0) continue; // the end of an event
+                if (!acc.HasTerminal && longest - sinceProgress.Elapsed is var left && left > TimeSpan.Zero)
+                {
+                    flow.Alive();
+                    idle.CancelAfter(left < idleSpan ? left : idleSpan);
+                }
+
+                if (line[0] == ':') continue;
                 acc.AddRaw(line);
                 int progress = acc.ProgressVersion;
                 bool hadTerminal = acc.HasTerminal;
@@ -363,7 +413,7 @@ namespace NexaCoder.Core.Llm
                 else if (!acc.HasTerminal && acc.ProgressVersion != progress)
                 {
                     sinceProgress.Restart();
-                    idle.CancelAfter(idleSpan);
+                    idle.CancelAfter(flow.Next());
                 }
             }
         }
