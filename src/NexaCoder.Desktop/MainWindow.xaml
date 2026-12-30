@@ -654,7 +654,9 @@
                 </DockPanel>
             </Border>
 
-            <ScrollViewer x:Name="FeedScroll" Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False"
+            <!-- The bar keeps its place (and is not seen when all fits): with "Auto" every new height, such as when the list for / opens, lays the
+                 whole conversation out twice, without and with the bar. In a long one that took seconds for each key. -->
+            <ScrollViewer x:Name="FeedScroll" Grid.Row="1" VerticalScrollBarVisibility="Visible" HorizontalScrollBarVisibility="Disabled" Focusable="False"
                           ScrollChanged="FeedScroll_ScrollChanged" PreviewMouseWheel="FeedScroll_PreviewMouseWheel">
                 <StackPanel Margin="28,8,28,12">
                     <!-- Home: shown until the first request of a session. -->
