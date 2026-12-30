@@ -162,7 +162,7 @@ namespace NexaCoder.Core.Llm
         /// <summary>"none" (default, a local server needs no proxy), "system", or a proxy URL.</summary>
         public string Proxy { get; set; } = "none";
 
-        /// <summary>Abort when the server sends nothing for this long (model loading can be slow).</summary>
+        /// <summary>Abort when the server sends nothing for this long (model loading can be slow); sooner when it gave signs of life until then (<see cref="SignsOfLife"/>).</summary>
         public int IdleTimeoutSeconds { get; set; } = 300;
 
         /// <summary>

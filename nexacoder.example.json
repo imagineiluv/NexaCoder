@@ -40,7 +40,7 @@
     "visionModel": null,            // a model that sees pictures and describes the attached ones in words, when the main model cannot see them: what
                                     // differs from this section, e.g. { "model": "qwen3-vl-8b" }. Ignored in a repository's file
     "proxy": "none",                // "none", "system" or a proxy URL such as "http://proxy.local:3128"
-    "idleTimeoutSeconds": 300,      // give up when the server sends nothing for this long
+    "idleTimeoutSeconds": 300,      // give up when the server sends nothing for this long; after 60 s when it had said every few seconds that it is working
     "streamPauseSeconds": 0,        // the same once a reply has begun, for connections that often break off (20); 0: found out from the speed of the reply
     "sendReasoning": null,          // send the model's reasoning back with its tool calls, within one request. null = for
                                     // gpt-oss, which needs it between tool calls, and Muse Glimmer, and that of every reply for

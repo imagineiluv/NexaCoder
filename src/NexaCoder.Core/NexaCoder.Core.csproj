@@ -155,6 +155,7 @@
     <Compile Include="Llm\RepeatedText.cs" />
     <Compile Include="Llm\SamplingPresets.cs" />
     <Compile Include="Llm\ServerContext.cs" />
+    <Compile Include="Llm\SignsOfLife.cs" />
     <Compile Include="Llm\TextToolCallParser.cs" />
     <Compile Include="Llm\ChannelFilter.cs" />
     <Compile Include="Llm\ThinkFilter.cs" />
