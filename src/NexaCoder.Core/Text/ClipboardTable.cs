@@ -15,13 +15,16 @@ namespace NexaCoder.Core.Text
         const int MaxRows = 100_000, MaxColumns = 16_384, MaxCells = 200_000;
         readonly string[] _rows;
         readonly string[]? _denseRows;
+        readonly Cell[][] _cells;
+        internal sealed record Cell(int Column, string Value);
+        internal IReadOnlyList<Cell> CellsAt(int row) => _cells[row - 1];
         public int RowCount => _rows.Length;
         public int ColumnCount { get; }
         public int NonEmptyCells { get; }
         public int InputChars { get; }
 
-        ClipboardTable(string[] rows, string[]? denseRows, int columns, int nonEmpty, int inputChars)
-        { _rows = rows; _denseRows = denseRows; ColumnCount = columns; NonEmptyCells = nonEmpty; InputChars = inputChars; }
+        ClipboardTable(string[] rows, string[]? denseRows, Cell[][] cells, int columns, int nonEmpty, int inputChars)
+        { _rows = rows; _denseRows = denseRows; _cells = cells; ColumnCount = columns; NonEmptyCells = nonEmpty; InputChars = inputChars; }
 
         // A cheap UI-thread candidate check; parsing and all copying happen on a worker.
         public static bool IsLargeCandidate(string text) => text.Length >= MinAutomaticChars &&
@@ -33,6 +36,8 @@ namespace NexaCoder.Core.Text
             if (text.Length == 0 || text.Length > MaxInputChars) return null;
             var rows = new List<string>();
             var denseRows = new List<string>();
+            var cellsByRow = new List<Cell[]>();
+            var sourceCells = new List<Cell>();
             var dense = new StringBuilder();
             var row = new StringBuilder();
             var cell = new StringBuilder();
@@ -44,6 +49,7 @@ namespace NexaCoder.Core.Text
                 if (cell.Length != 0)
                 {
                     if (++cells > MaxCells) return false;
+                    sourceCells.Add(new Cell(column, cell.ToString()));
                     if (row.Length == 0) row.Append("R").Append((rows.Count + 1).ToString(CultureInfo.InvariantCulture));
                     row.Append(" C").Append(column.ToString(CultureInfo.InvariantCulture)).Append('=');
                     AppendQuoted(row, cell);
@@ -64,6 +70,7 @@ namespace NexaCoder.Core.Text
                 if (columns == 0) columns = column;
                 else if (columns != column) return false;
                 rows.Add(row.ToString()); row.Clear();
+                cellsByRow.Add(sourceCells.ToArray()); sourceCells.Clear();
                 if (columns <= 16) denseRows.Add(dense.ToString());
                 dense.Clear(); column = 1;
                 return true;
@@ -103,7 +110,7 @@ namespace NexaCoder.Core.Text
                 if (cell.Length > MaxPageChars - 320) return null;
             }
             if (quoted || (!endedRow && !AddRow()) || columns < 2 || rows.Count < 2 || cells == 0) return null;
-            return new ClipboardTable(rows.ToArray(), columns <= 16 ? denseRows.ToArray() : null, columns, cells, text.Length);
+            return new ClipboardTable(rows.ToArray(), columns <= 16 ? denseRows.ToArray() : null, cellsByRow.ToArray(), columns, cells, text.Length);
         }
 
         static void AppendQuoted(StringBuilder dst, StringBuilder value)
