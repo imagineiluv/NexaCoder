@@ -44,7 +44,9 @@ namespace NexaCoder.Desktop
                 else if (!arg.StartsWith("-", StringComparison.Ordinal)) folder = arg;
             }
 
-            var window = new MainWindow(folder, continueLatest);
+            MainWindow window;
+            using (Nexa.Startup.StartupImage.Show("NexaCoder"))
+                window = new MainWindow(folder, continueLatest);
             MainWindow = window;
             window.Show();
 
