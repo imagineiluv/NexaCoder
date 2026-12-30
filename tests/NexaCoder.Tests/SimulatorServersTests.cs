@@ -227,6 +227,8 @@ namespace NexaCoder.Tests
             });
             Assert.Equal(new[] { "equipment", "PLC" }, own.McpServers.Keys.OrderBy(k => k));
             Assert.All(own.McpServers.Values, s => Assert.Null(s.BuiltIn));
+            Assert.Equal("PLC", BuiltInMcpRegistry.FindConfiguredName(own, "plc"));
+            Assert.Equal("equipment", BuiltInMcpRegistry.FindConfiguredName(own, "secs"));
 
             var folder = Added(repo.Root, app, c =>
             {
@@ -236,6 +238,7 @@ namespace NexaCoder.Tests
             });
             Assert.Equal(new[] { "line/a.yaml", "--mcp" }, folder.McpServers["plc"].Args);
             Assert.Equal(new[] { pc.Path_("eqp.yaml"), "--mcp" }, folder.McpServers["secs"].Args);
+            Assert.All(folder.McpServers.Values, s => Assert.Equal("explicit settings", s.BuiltIn!.SettingsSource));
         }
 
         [Fact]
@@ -317,6 +320,7 @@ namespace NexaCoder.Tests
             var config = Added(repo.Root, app);
             Assert.Equal(("auto", "onRequest"), (config.McpServers["plc"].Offer, config.McpServers["secs"].Offer));
             Assert.Equal(new[] { "eqp/simulator.yaml", "--mcp" }, config.McpServers["secs"].Args);
+            Assert.All(config.McpServers.Values, s => Assert.Equal("current project", s.BuiltIn!.SettingsSource));
             using var manager = new McpManager(config, repo.Root, _ => new FakeMcpTransport());
             Assert.Equal((McpServerState.Starting, McpServerState.Idle), (manager.Find("plc")!.State, manager.Find("secs")!.State));
         }

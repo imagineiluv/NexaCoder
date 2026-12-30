@@ -23,16 +23,14 @@ namespace NexaCoder.Core.Mcp
         {
             appFolder ??= AppDomain.CurrentDomain.BaseDirectory;
             SimulatorServers.AddTo(config, root, appFolder);
-            if (config.Svn?.Enabled != true || config.McpServers.Any(s =>
-                s.Key.Equals(Svn, StringComparison.OrdinalIgnoreCase) ||
-                s.Value.Args.FirstOrDefault()?.Equals("svn-mcp", StringComparison.OrdinalIgnoreCase) == true)) return;
+            if (config.Svn?.Enabled != true || FindConfiguredName(config, Svn) is not null) return;
 
             // Never silently expand a nested opened directory to its parent SVN working copy.
             root = PathUtil.Normalize(root);
             var metadata = Path.Combine(root, ".svn");
             if (!Directory.Exists(metadata)) return;
             var builtIn = new BuiltInServer("Nexa SVN MCP", "SVN working copy (local read-only)",
-                (request, inUse) => SvnRequest.IsMatch(request)) { SettingsFile = root };
+                (request, inUse) => SvnRequest.IsMatch(request)) { SettingsFile = root, SettingsSource = "working copy" };
             var options = new McpServerOptions
             {
                 BuiltIn = builtIn, Offer = "onRequest", TimeoutSeconds = 40,
@@ -67,6 +65,12 @@ namespace NexaCoder.Core.Mcp
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception) { }
         }
+
+        /// <summary>The actual configured name, which may be a user-chosen alias. Does not register or start anything.</summary>
+        public static string? FindConfiguredName(NexaConfig config, string name) => name.Equals(Svn, StringComparison.OrdinalIgnoreCase)
+            ? config.McpServers.FirstOrDefault(s => s.Key.Equals(Svn, StringComparison.OrdinalIgnoreCase) ||
+                s.Value.Args.FirstOrDefault()?.Equals("svn-mcp", StringComparison.OrdinalIgnoreCase) == true).Key
+            : SimulatorServers.FindConfiguredName(config, name);
 
         // No PATH search in user-writable directories, nor any guessing of an executable in the project.
         static string? FindExecutable(string? configured, string root, IEnumerable<string>? installRoots)

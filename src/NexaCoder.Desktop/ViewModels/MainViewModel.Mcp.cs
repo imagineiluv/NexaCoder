@@ -4,6 +4,8 @@ using System.Collections.ObjectModel;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Windows.Input;
+using System.Windows.Threading;
 using NexaCoder.Core.Config;
 using NexaCoder.Core.Mcp;
 
@@ -19,8 +21,15 @@ namespace NexaCoder.Desktop.ViewModels
 
         McpStatusItem? _mcpStatus;
 
-        /// <summary>The servers of the sidebar: without those there is no program for.</summary>
+        // Status-only rows never enter McpManager or become callable tools.
+        readonly List<McpEntry> _mcpPlaceholders = new();
+        readonly DispatcherTimer _mcpTimer = new() { Interval = TimeSpan.FromSeconds(2) };
+
+        /// <summary>All registered servers and display-only built-in availability in the sidebar.</summary>
         public ObservableCollection<McpEntry> McpServers { get; } = new();
+        public string McpSidebarSummary => McpServers.Count == 0 ? (_root is null ? "Open a project to check MCP servers" : "No MCP status yet. Check settings or reload.") :
+            $"{McpServers.Count(e => e.IsConnected)} connected / {McpServers.Count} shown";
+        public ICommand McpDetailsCommand => new RelayCommand(() => RunSafely(() => RunMcpCommandAsync("")), () => HasFolder);
 
         /// <summary>Where the simulators are looked for from (SimulatorServers); null: NexaCoder's own folder.</summary>
         public string? ProgramFolder { get; set; }
@@ -33,9 +42,12 @@ namespace NexaCoder.Desktop.ViewModels
                 BuiltInMcpRegistry.AddTo(config, root, ProgramFolder);
                 return Task.FromResult(true);
             });
-            if (!ReferenceEquals(config, _config) || config.McpServers.Count == 0) return;
+            if (!ReferenceEquals(config, _config)) return;
+            UpdateMcpPlaceholders(config);
+            if (config.McpServers.Count == 0) { RefreshMcp(); return; }
             var manager = new McpManager(config, root);
             _mcp = manager;
+            _mcpTimer.Start();
             manager.Changed += () => _post(() =>
             {
                 if (ReferenceEquals(manager, _mcp)) RefreshMcp();
@@ -60,8 +72,11 @@ namespace NexaCoder.Desktop.ViewModels
         {
             var mcp = _mcp;
             _mcp = null;
+            _mcpTimer.Stop();
             _mcpEntries.Clear();
+            _mcpPlaceholders.Clear();
             McpServers.Clear();
+            OnPropertyChanged(nameof(McpSidebarSummary));
             if (mcp is null) return;
 
             // Stopping servers can take seconds each: not on the UI thread.
@@ -78,6 +93,25 @@ namespace NexaCoder.Desktop.ViewModels
             });
         }
 
+        void UpdateMcpPlaceholders(NexaConfig config)
+        {
+            _mcpPlaceholders.Clear();
+            foreach (var name in new[] { BuiltInMcpRegistry.Svn, SimulatorServers.Plc, SimulatorServers.Secs })
+            {
+                var actual = BuiltInMcpRegistry.FindConfiguredName(config, name);
+                if (actual is not null) continue; // an explicit alias is already shown under its real name
+                var enabled = name == BuiltInMcpRegistry.Svn ? config.Svn?.Enabled == true : config.Simulators.Enabled;
+                _mcpPlaceholders.Add(enabled
+                    ? new McpEntry(name, "not applicable", name == BuiltInMcpRegistry.Svn ? "Open the SVN working-copy root (with .svn/wc.db)." : "No server registered for this project. Reload to check again.")
+                    : new McpEntry(name, "off in the settings", name == BuiltInMcpRegistry.Svn ? "svn.enabled is false." : "simulators.enabled is false."));
+            }
+        }
+
+        internal void RefreshMcpTransportStatus()
+        {
+            if (_mcpEntries.Any(e => e.NeedsRefresh)) RefreshMcp();
+        }
+
         void RefreshMcp()
         {
             var servers = _mcp?.Servers ?? Array.Empty<McpServerConnection>();
@@ -88,13 +122,14 @@ namespace NexaCoder.Desktop.ViewModels
             }
 
             foreach (var entry in _mcpEntries) entry.Refresh();
-            var shown = _mcpEntries.Where(e => !e.IsMissing).ToList();
+            var shown = _mcpEntries.Concat(_mcpPlaceholders).OrderBy(e => e.Name, StringComparer.OrdinalIgnoreCase).ToList();
             if (!McpServers.SequenceEqual(shown))
             {
                 McpServers.Clear();
                 foreach (var entry in shown) McpServers.Add(entry);
             }
 
+            OnPropertyChanged(nameof(McpSidebarSummary));
             foreach (var card in Feed.Items.OfType<McpStatusItem>()) card.Refresh();
             System.Windows.Input.CommandManager.InvalidateRequerySuggested();
         }
@@ -132,15 +167,15 @@ namespace NexaCoder.Desktop.ViewModels
         /// <summary>Also while the agent works: a call of a server that starts anew waits for it.</summary>
         async Task StartServerAsync(McpEntry entry)
         {
-            if (_mcp is not { } mcp || !mcp.Servers.Contains(entry.Server)) return;
-            await Task.Run(() => mcp.StartServerAsync(entry.Server, CancellationToken.None));
+            if (_mcp is not { } mcp || entry.Server is not { } server || !mcp.Servers.Contains(server)) return;
+            await Task.Run(() => mcp.StartServerAsync(server, CancellationToken.None));
             RefreshMcp();
         }
 
         async Task StopServerAsync(McpEntry entry)
         {
-            if (_mcp is not { } mcp || !mcp.Servers.Contains(entry.Server)) return;
-            await Task.Run(() => mcp.StopServerAsync(entry.Server));
+            if (_mcp is not { } mcp || entry.Server is not { } server || !mcp.Servers.Contains(server)) return;
+            await Task.Run(() => mcp.StopServerAsync(server));
             RefreshMcp();
         }
     }

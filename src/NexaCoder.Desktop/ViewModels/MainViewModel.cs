@@ -106,6 +106,8 @@ namespace NexaCoder.Desktop.ViewModels
                 SetContext(usage.PromptTokens, estimated: false);
             };
             Feed.Items.CollectionChanged += (_, _) => OnPropertyChanged(nameof(IsHome));
+            // Refresh a dead transport's status without a tool call or a network ping.
+            _mcpTimer.Tick += (_, _) => RefreshMcpTransportStatus();
             _busyTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
             _busyTimer.Tick += (_, _) =>
             {
@@ -2222,7 +2224,7 @@ namespace NexaCoder.Desktop.ViewModels
             {
                 nameof(HasFolder), nameof(Root), nameof(FolderName), nameof(Branch), nameof(BranchText), nameof(WindowTitle), nameof(PromptPlaceholder),
                 nameof(IsPlan), nameof(AgentName), nameof(ModelName), nameof(ServerUrl), nameof(ConfigSources), nameof(SessionTitle),
-                nameof(SessionId), nameof(ContextWindow), nameof(AutoApprove), nameof(WebEnabled), nameof(WebText), nameof(IsHome),
+                nameof(SessionId), nameof(ContextWindow), nameof(AutoApprove), nameof(WebEnabled), nameof(WebText), nameof(IsHome), nameof(McpSidebarSummary),
             })
             {
                 OnPropertyChanged(name);
@@ -2385,6 +2387,7 @@ namespace NexaCoder.Desktop.ViewModels
         public void Dispose()
         {
             _running?.Cancel();
+            _mcpTimer.Stop();
             _app?.Dispose();
             _mcp?.Dispose();
         }

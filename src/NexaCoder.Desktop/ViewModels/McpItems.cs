@@ -28,7 +28,7 @@ namespace NexaCoder.Desktop.ViewModels
     /// <summary>An MCP server in the sidebar and in what /mcp shows; it is kept current while the server starts, stops or fails.</summary>
     public sealed class McpEntry : ObservableObject
     {
-        readonly McpServerConnection _server;
+        readonly McpServerConnection? _server;
         string _state = "";
         string _detail = "";
         string _title = "";
@@ -41,6 +41,8 @@ namespace NexaCoder.Desktop.ViewModels
             _server = server;
             Name = server.Name;
             Command = server.Describe();
+            var known = server.Options.BuiltIn;
+            Target = known?.SettingsFile is { } path ? $"{known.SettingsSource ?? "settings"}: {path}" : "";
             StartCommand = new RelayCommand(() => start(this), () => CanStart);
             RestartCommand = new RelayCommand(() => start(this), () => CanStop);
             StopCommand = new RelayCommand(() => stop(this), () => CanStop);
@@ -48,18 +50,40 @@ namespace NexaCoder.Desktop.ViewModels
             Refresh();
         }
 
-        public McpServerConnection Server => _server;
+        /// <summary>A display-only built-in that is not registered. Its buttons never start or stop anything.</summary>
+        internal McpEntry(string name, string state, string detail)
+        {
+            Name = name;
+            Command = Target = "";
+            State = state;
+            Detail = detail;
+            StartCommand = RestartCommand = StopCommand = ToggleToolsCommand = new RelayCommand(() => { }, () => false);
+        }
+
+        public McpServerConnection? Server => _server;
 
         public string Name { get; }
 
         /// <summary>What it runs, or its address.</summary>
         public string Command { get; }
+        public string Target { get; }
 
         /// <summary>"NexaEmulator 0.6.1 · PLC emulator"; empty when nothing is known before it runs.</summary>
         public string Title { get => _title; private set => Set(ref _title, value); }
 
         /// <summary>"connected", "starts when needed", "failed"...</summary>
-        public string State { get => _state; private set => Set(ref _state, value); }
+        public string State
+        {
+            get => _state;
+            private set { if (Set(ref _state, value)) OnPropertyChanged(nameof(SidebarState)); }
+        }
+        public string SidebarState => State switch
+        {
+            "starts when needed" => "ready (on demand)",
+            "ended, starts again when it is called" => "disconnected",
+            "off in the settings" => "disabled",
+            _ => State
+        };
 
         /// <summary>The number of tools, or why it does not run.</summary>
         public string Detail { get => _detail; private set => Set(ref _detail, value); }
@@ -68,8 +92,9 @@ namespace NexaCoder.Desktop.ViewModels
         public bool IsProblem { get => _problem; private set => Set(ref _problem, value); }
         public bool IsStarting { get => _starting; private set => Set(ref _starting, value); }
 
-        /// <summary>A server this PC has no program for: left out of the sidebar.</summary>
-        public bool IsMissing => _server.State == McpServerState.Missing;
+        /// <summary>A registered server this PC cannot start.</summary>
+        public bool IsMissing => _server?.State == McpServerState.Missing;
+        internal bool NeedsRefresh => _server is not null && State != _server.StateText;
 
         public IReadOnlyList<McpToolEntry> Tools
         {
@@ -91,8 +116,9 @@ namespace NexaCoder.Desktop.ViewModels
             }
         }
 
-        public bool CanStart => _server.State is not (McpServerState.Connected or McpServerState.Starting or McpServerState.Missing);
-        public bool CanStop => _server.State == McpServerState.Connected;
+        public bool CanStart => _server is { } server && server.State is not (McpServerState.Connected or McpServerState.Starting or McpServerState.Missing);
+        // An ended connection still needs a Stop option to prevent on-demand restart.
+        public bool CanStop => _server?.State == McpServerState.Connected;
 
         public ICommand StartCommand { get; }
         public ICommand RestartCommand { get; }
@@ -102,13 +128,15 @@ namespace NexaCoder.Desktop.ViewModels
         /// <summary>Reads the server's state again.</summary>
         public void Refresh()
         {
+            if (_server is null) return;
             var state = _server.State;
             State = _server.StateText;
             Title = _server.ServerInfo is { } info ? info + (_server.Options.BuiltIn is { } known ? " · " + known.Purpose : "")
                 : _server.Options.BuiltIn is { } builtIn ? builtIn.Title + " · " + builtIn.Purpose : "";
-            IsConnected = state == McpServerState.Connected;
+            IsConnected = state == McpServerState.Connected && _server.IsConnected;
             IsStarting = state == McpServerState.Starting;
-            IsProblem = state is McpServerState.Failed or McpServerState.NotApproved;
+            IsProblem = state is McpServerState.Failed or McpServerState.NotApproved or McpServerState.Missing ||
+                state == McpServerState.Connected && !IsConnected;
             if (IsConnected)
             {
                 if (_tools.Count != _server.Tools.Count || !_tools.Select(t => t.Name).SequenceEqual(_server.Tools.Select(t => t.Name)))
