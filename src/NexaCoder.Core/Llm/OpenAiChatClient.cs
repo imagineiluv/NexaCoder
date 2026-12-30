@@ -1091,9 +1091,15 @@ namespace NexaCoder.Core.Llm
                 if (part.Visible.Length > 0)
                 {
                     _content.Append(part.Visible);
-                    Show(part.Visible);
+                    Show(Seen(part.Visible));
                 }
             }
+
+            /// <summary>
+            /// Without soft hyphens: they are not seen, but a class name with one in it is found nowhere when it is copied. A small model put
+            /// them into long names. Calls written as text keep theirs, as a file may have some.
+            /// </summary>
+            static string Seen(string text) => text.IndexOf('\u00AD') < 0 ? text : text.Replace("\u00AD", "");
 
             // Tool calls written as text are parsed when the response ends; the user should not watch the markup stream by.
             static readonly string[] ToolMarkers = new string[] { "<tool_call>", "<function=", "<｜DSML｜", "<|DSML|", "<atem:function_calls>", "<atem:invoke", "<|python_tag|>" };
@@ -1198,9 +1204,11 @@ namespace NexaCoder.Core.Llm
                     {
                         (content, reasoning) = answer;
                         recovered = true;
-                        _observer.OnTextDelta(content);
+                        _observer.OnTextDelta(Seen(content));
                     }
                 }
+
+                content = Seen(content);
 
                 return new ChatResponse
                 {
