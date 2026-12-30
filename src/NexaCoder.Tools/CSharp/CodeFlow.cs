@@ -82,11 +82,15 @@ namespace NexaCoder.Tools.CSharp
         /// <summary>What holds the program of the last request together, when that asked about the whole of it.</summary>
         internal IReadOnlyList<ProgramFact> Facts { get; private set; } = Array.Empty<ProgramFact>();
 
+        /// <summary>The names in each line of the overview and the list of calls that went with such a request.</summary>
+        internal IReadOnlyList<HashSet<string>> Named { get; private set; } = Array.Empty<HashSet<string>>();
+
         /// <summary>The note for the model, or null when the request is not one to explain code.</summary>
         /// <param name="notice">Tells the user what takes time.</param>
         public async Task<FollowedCode?> FollowAsync(string request, Action<string> notice, CancellationToken cancellationToken)
         {
             Facts = Array.Empty<ProgramFact>();
+            Named = Array.Empty<HashSet<string>>();
             if (!RuleClassifier.AsksToExplain(request) || RuleClassifier.IsComparison(request) || _context.Permissions.Evaluate("read", ".") != PermissionEffect.Allow) return null;
             bool clearly = RuleClassifier.SaysToExplain(request);
             var work = await LimitedAsync(ct => Prepare(request, ct), notice, cancellationToken).ConfigureAwait(false);
@@ -98,6 +102,7 @@ namespace NexaCoder.Tools.CSharp
             var written = await LimitedAsync(ct => Write(work, ct), null, cancellationToken).ConfigureAwait(false);
             if (written is null) return new FollowedCode(Steps, false);
             var (list, code, settings, parts) = written.Value;
+            if (work.Overview is not null) Named = (work.Overview + "\n" + list).Split('\n').Select(l => new HashSet<string>(Regex.Split(l, @"\W+"), StringComparer.Ordinal)).ToList();
             var text = new StringBuilder();
             if (work.Overview is not null) text.Append(OverviewHeader).Append(":\n").Append(work.Overview).Append("\n\n");
             if (list.Length > 0) text.Append(Header).Append(work.Overview is null ? "" : "; here from where the program starts").Append(":\n").Append(list);

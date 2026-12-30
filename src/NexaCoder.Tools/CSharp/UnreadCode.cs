@@ -90,10 +90,11 @@ namespace NexaCoder.Tools.CSharp
                 if ((times > 1 || members.Count > 0) && !IsToldByNote(group.Key, members) && !IsKnownByName(group.Key, members)) unread.Add((group.Key, places[0].File, places[0].Entry.Line, times, named));
             }
 
-            // What holds the program together stands in the note with its place, and an answer about the whole shall name it.
+            // An answer about the whole program shall name what the note lists: what holds it together, and what runs in which order. Asked
+            // again with a part of the code, a model took back an order that was right, as this part did not show it.
             bool IsToldByNote(string type, List<string> members)
             {
-                var lines = _flow.Facts.Select(f => new HashSet<string>(Regex.Split(f.Line, @"\W+"), StringComparer.Ordinal)).Where(words => words.Contains(type)).ToList();
+                var lines = _flow.Named.Where(words => words.Contains(type)).ToList();
                 return lines.Count > 0 && members.All(m => lines.Any(words => words.Contains(m)));
             }
 

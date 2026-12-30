@@ -844,7 +844,7 @@ class Panel
         {
             using var repo = Plant();
             repo.Write("App/Report.cs", "public class Report\n{\n    public void Print() { System.Console.WriteLine(1); }\n}\n");
-            repo.Write("App/Program.cs", "public class Program\n{\n    static void Main() { }\n}\n"); // so the code of Center does not go with the note
+            repo.Write("App/Program.cs", "public class Program\n{\n    static void Main() { }\n}\n"); // so neither the code of Center nor its calls go with the note
             var project = repo.Read("App/App.csproj");
             repo.Write("App/App.csproj", project.Replace("<Compile Include=\"Center.cs\" />", "<Compile Include=\"Center.cs\" /><Compile Include=\"Report.cs\" />"));
             var context = repo.Context();
@@ -863,6 +863,14 @@ class Panel
             Assert.Null(await Unread(flow, "`Center.OnReceived`와 `Center.OnChanged`가 받습니다."));
             Assert.Contains("- Center: App/Center.cs:1", await Unread(flow, "`Center.Start`가 드라이버를 엽니다."));
             Assert.Contains("- Report: App/Report.cs:1", await Unread(flow, "`Report.Print`가 출력합니다. `Report`는 보고서입니다."));
+
+            // What the list of calls shows is known too; for a question about one class its code has to be read.
+            repo.Write("App/Program.cs", "public class Program\n{\n    static void Main() { new Report().Print(); }\n}\n");
+            flow = new CodeFlow(context, index);
+            await flow.FollowAsync(request, _ => { }, CancellationToken.None);
+            Assert.Contains(flow.Named, words => words.Contains("Report") && words.Contains("Print"));
+            await flow.FollowAsync("Center.Start를 설명해 줘", _ => { }, CancellationToken.None);
+            Assert.Empty(flow.Named);
         }
 
         [Fact]
