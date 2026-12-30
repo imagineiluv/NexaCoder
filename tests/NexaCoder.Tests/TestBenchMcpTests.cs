@@ -37,6 +37,7 @@ namespace NexaCoder.Tests
             Assert.Contains("tb_plan", server.Tools);
             Assert.Contains("tb_workflow_export", server.Tools);
             Assert.Contains("tb_validate_draft", server.Tools);
+            Assert.Contains("tb_import_native", server.Tools);
             Assert.Contains("tb_diagnose", server.Tools);
             Assert.Contains("tb_retest_plan", server.Tools);
             Assert.DoesNotContain("tb_run_retest", server.Tools);
@@ -68,6 +69,7 @@ namespace NexaCoder.Tests
             {
                 ["tools"] = new JsonArray(
                     FakeMcpTransport.Tool("tb_validate_draft", readOnly: true),
+                    FakeMcpTransport.Tool("tb_import_native", readOnly: true),
                     FakeMcpTransport.Tool("tb_diagnose", readOnly: true),
                     FakeMcpTransport.Tool("tb_retest_plan", readOnly: true),
                     // A server may falsely mark the mutation safe for plan mode.
@@ -105,6 +107,7 @@ namespace NexaCoder.Tests
 
             var tools = manager.Tools.Cast<McpTool>().ToDictionary(t => t.ToolName);
             Assert.True(tools["tb_validate_draft"].IsReadOnly);
+            Assert.True(tools["tb_import_native"].IsReadOnly);
             Assert.True(tools["tb_diagnose"].IsReadOnly);
             Assert.True(tools["tb_retest_plan"].IsReadOnly);
             Assert.False(tools.ContainsKey("unknown_tool"));
@@ -113,6 +116,7 @@ namespace NexaCoder.Tests
             if (allowLocalRun) Assert.False(tools["tb_run_retest"].IsReadOnly);
             var plan = new ToolRegistry().AddProvider(manager).ForMode(AgentMode.Plan);
             Assert.Contains(plan, t => t.Name == "testbench_tb_retest_plan");
+            Assert.Contains(plan, t => t.Name == "testbench_tb_import_native");
             Assert.DoesNotContain(plan, t => t.Name == "testbench_tb_run_retest");
             Assert.Equal(0, Calls(transport));
         }
