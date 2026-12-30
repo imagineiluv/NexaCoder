@@ -417,7 +417,7 @@ namespace NexaCoder.Core.Mcp
         /// <summary>True when the server may start: it is the user's own, or the user agrees to this one of the repository.</summary>
         async Task<bool> ApproveAsync(McpServerConnection server, CancellationToken cancellationToken)
         {
-            if (!_config.RepositoryMcpServers.Contains(server.Name)) return true;
+            // Deny also applies to trusted built-ins; only repository programs require startup approval by default.
             var prompt = _prompt;
             var permissions = new PermissionEngine(_config.Permissions, prompt, _config.AutoApprove, _config.DefaultPermissions);
             var effect = permissions.Evaluate(PermissionEngine.McpStartAction, server.Name);
@@ -426,7 +426,7 @@ namespace NexaCoder.Core.Mcp
                 return Refuse(server, "blocked by a permission rule (mcp_start)");
             }
 
-            if (effect == PermissionEffect.Allow) return true;
+            if (!_config.RepositoryMcpServers.Contains(server.Name) || effect == PermissionEffect.Allow) return true;
             var fingerprint = Fingerprint(server);
             var trusted = ReadTrust();
             if (trusted.Contains(fingerprint) && !permissions.RequiresExplicitApproval(PermissionEngine.McpStartAction, server.Name)) return true;

@@ -1,7 +1,11 @@
 # SVN MCP (C# / Windows / offline)
 NexaCoder's existing CLI can also run a local, read-only MCP server. No Node.js, npm, npm package, MCP SDK, additional service or listening port is needed. The existing .NET Framework 4.8 runtime and an operator-approved Subversion command line client (svn.exe) are required. Do not install an SVN server; use the existing company server and working copy.
 
-## Connect
+## Default connection
+
+Open the root of an SVN working copy (with local .svn/wc.db). The bundled NexaCoder CLI is the local MCP host and the built-in registry automatically looks for a known local SVN installation (TortoiseSVN, VisualSVN Server, SlikSVN or Subversion under Program Files). No JSON/YAML MCP entry is necessary. The same registry runs in the CLI and desktop. On an SVN-related request it starts the server and offers the four offline tools (status, info, diff and BASE cat); /mcp shows status, path, version and controls. No remote history is enabled. A nested opened folder is not silently expanded to the working-copy root. For a nonstandard approved svn.exe, set only "svn": { "executable": "C:/Tools/Subversion/bin/svn.exe" } in the personal or application configuration, not the repository config. Reload the project. Set "svn": { "enabled": false } to disable automatic registration.
+
+## Manual connect / remote history opt-in
 Add this server to your trusted NexaCoder configuration (merge into the existing mcpServers object, not replace other settings). Replace the paths with real absolute paths.
 
 ```json

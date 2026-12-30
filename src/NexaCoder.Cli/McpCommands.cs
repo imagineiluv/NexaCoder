@@ -13,13 +13,13 @@ namespace NexaCoder.Cli
         /// <summary>Starts the servers and prints one line per problem; null when none is configured.</summary>
         public static async Task<McpManager?> StartAsync(NexaConfig config, string root, ConsoleUi ui, CancellationToken cancellationToken)
         {
-            SimulatorServers.AddTo(config, root);
+            BuiltInMcpRegistry.AddTo(config, root);
             if (config.McpServers.Count == 0) return null;
             var manager = new McpManager(config, root);
             int enabled = manager.Servers.Count(s => s.State == McpServerState.Starting);
-            if (enabled == 0) return manager;
+            // Keep the approval prompt available even when every built-in waits for a request.
 
-            ui.WriteLine($"Starting {enabled} MCP server{(enabled == 1 ? "" : "s")}...", ConsoleColor.DarkGray);
+            if (enabled > 0) ui.WriteLine($"Starting {enabled} MCP server{(enabled == 1 ? "" : "s")}...", ConsoleColor.DarkGray);
             try
             {
                 await manager.StartAsync(ui, cancellationToken);

@@ -868,6 +868,29 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public async Task Built_in_svn_is_visible_in_desktop_mcp_card_and_removed_on_project_switch()
+        {
+            using var pc = new TempRepo();
+            using var svn = new TempRepo();
+            using var other = new TempRepo();
+            svn.Write(".svn/wc.db", "fixture");
+            var settings = "{\"llm\":{\"baseUrl\":\"http://127.0.0.1:9/v1\",\"model\":\"m\"},\"simulators\":{\"enabled\":false}}";
+            svn.Write("nexacoder.json", settings);
+            other.Write("nexacoder.json", settings);
+            var app = pc.Path_("app");
+            Directory.CreateDirectory(app); // no CLI host in this incomplete distribution
+            using var model = new MainViewModel(a => a(), new DesktopSettings(), pc.Path_("desktop.json")) { ProgramFolder = app };
+            await model.OpenFolderAsync(svn.Root);
+            await model.ExecuteCommandAsync("/mcp");
+            var entry = Assert.Single(Assert.IsType<McpStatusItem>(model.Feed.Items.Last()).Servers);
+            Assert.Equal("svn", entry.Name);
+            Assert.Contains("nexacoder.exe", entry.Detail);
+            Assert.False(entry.CanStart);
+            await model.OpenFolderAsync(other.Root);
+            await model.ExecuteCommandAsync("/mcp");
+            Assert.Empty(Assert.IsType<McpStatusItem>(model.Feed.Items.Last()).Servers);
+        }
+        [Fact]
         public async Task Without_servers_the_mcp_command_says_how_to_add_one()
         {
             using var repo = new TempRepo();

@@ -1056,6 +1056,8 @@ SVN 작업 복사본은 [C# 기반 SVN MCP](docs/svn-mcp.md)를 사용해 Node.j
 - 도구가 많은 서버는 `"offer": "onRequest"`로 두면, 요청에 서버나 도구 이름이 나올 때만 도구 설명을 보냅니다. 평소에는 이름만 알려 주고, 모델이 부르면 실행합니다. 기본 `"auto"`는 도구 라우터(`agent.router`)가 켜져 있을 때만 이렇게 하고, `"always"`는 라우터와 상관없이 늘 보냅니다.
 - 시간 제한: `timeoutSeconds`(기본 120)는 도구 호출 하나, `startupTimeoutSeconds`(기본 30)는 연결과 도구 목록 받기입니다. `"enabled": false`로 끌 수 있습니다.
 
+**기본 SVN MCP**: SVN 작업 복사본 루트를 열고 신뢰할 수 있는 로컬 SVN 클라이언트를 설치하면 별도 MCP 설정 없이 연결합니다. 필요할 때 실행하고 오프라인 조회 도구만 제공합니다. [SVN 설정과 제한](docs/svn-mcp.md)을 참고하세요.
+
 **기본으로 있는 시뮬레이터 서버**: [NexaEmulator](https://github.com/imagineiluv/NexaOps.Simulator)(PLC)와 NexaSimulator(SECS/GEM)가 이 PC에 있으면 설정하지 않아도 `plc`와 `secs` 서버로 붙습니다.
 - 프로그램은 NexaCoder 폴더 옆에서 찾습니다(예: `NexaCoder`와 나란히 있는 `NexaEmulator` 폴더나 그 안의 `dist`). 다른 곳에 있으면 `simulators.folder`에 적으세요. MCP 도구가 없는 옛 버전이면 `/mcp`가 그렇게 알려 줍니다.
 - 필요할 때만 켜집니다. 요청에 시뮬레이터 이야기가 나오면 그때 프로그램을 켜고 도구를 모델에게 보냅니다. 관계없는 요청에는 도구 설명을 보내지 않으므로 컨텍스트를 쓰지 않습니다.

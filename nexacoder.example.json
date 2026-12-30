@@ -203,6 +203,7 @@
   },
   // The simulators NexaEmulator (PLC) and NexaSimulator (SECS/GEM) are MCP servers without being set up: "plc" and "secs". They
   // start, and their tools are sent, when a request is about them. A server of that name in mcpServers takes the place of one.
+  "svn": { "enabled": true }, // Local SVN MCP is found automatically; optional personal svn.executable for nonstandard installs.
   "simulators": {
     "enabled": true,
     "folder": null,                 // where NexaEmulator.Console.exe and NexaSimulator.Console.exe are; null: looked for beside NexaCoder's folder. Ignored in a repository's file

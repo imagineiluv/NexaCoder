@@ -30,7 +30,7 @@ namespace NexaCoder.Desktop.ViewModels
             // Looks through folders.
             await RunTaskAsync("Opening the folder", _ =>
             {
-                SimulatorServers.AddTo(config, root, ProgramFolder);
+                BuiltInMcpRegistry.AddTo(config, root, ProgramFolder);
                 return Task.FromResult(true);
             });
             if (!ReferenceEquals(config, _config) || config.McpServers.Count == 0) return;

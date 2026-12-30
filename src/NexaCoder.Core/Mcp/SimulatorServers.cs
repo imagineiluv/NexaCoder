@@ -142,6 +142,11 @@ namespace NexaCoder.Core.Mcp
                     continue;
                 }
 
+                if (!PathUtil.IsSafePath(program))
+                {
+                    builtIn.Missing = "Unsafe program path (link or reparse point): " + program;
+                    continue;
+                }
                 builtIn.Title = kind.Program + (Version(program) is { } version ? " " + version : "");
                 options.Command = program;
                 options.Args = new List<string> { PathUtil.IsUnder(root, settings) ? PathUtil.ToSlash(PathUtil.Below(root, settings)) : settings, "--mcp" };

@@ -88,6 +88,8 @@ namespace NexaCoder.Core.Config
         /// <summary>The MCP servers of the simulators, which are there without being configured.</summary>
         public SimulatorOptions Simulators { get; set; } = new();
 
+        public SvnOptions Svn { get; set; } = new();
+
         /// <summary>The user's own settings and instructions: ~/.nexacoder, or the folder NEXACODER_USER_DIR names.</summary>
         public static string UserFolder => EnvironmentValue("NEXACODER_USER_DIR") ??
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".nexacoder");
@@ -223,8 +225,19 @@ namespace NexaCoder.Core.Config
                     notices.Add($"{path}: computer is ignored in a repository's file: whether the agent reads the windows of other programs is your choice; {Where}.");
                     config.Remove(property.Key);
                 }
+                else if (property.Key.Equals("svn", StringComparison.OrdinalIgnoreCase) && property.Value is JsonObject svn)
+                {
+                    KeepBuiltInDisabled(svn, "svn");
+                    var exe = svn.FirstOrDefault(p => p.Key.Equals("executable", StringComparison.OrdinalIgnoreCase));
+                    if (exe.Key is not null)
+                    {
+                        svn.Remove(exe.Key);
+                        if (exe.Value is not null) notices.Add($"{path}: svn.executable is ignored in a repository's file; {Where}.");
+                    }
+                }
                 else if (property.Key.Equals("simulators", StringComparison.OrdinalIgnoreCase) && property.Value is JsonObject simulators)
                 {
+                    KeepBuiltInDisabled(simulators, "simulators");
                     var folder = simulators.FirstOrDefault(p => p.Key.Equals("folder", StringComparison.OrdinalIgnoreCase));
                     if (folder.Key is null) continue;
                     simulators.Remove(folder.Key);
@@ -260,6 +273,17 @@ namespace NexaCoder.Core.Config
                     }
                     if (ignored > 0) notices.Add($"{path}: {ignored} permission allow rule(s) are ignored in a repository's file; {Where}.");
                     config.Remove(property.Key);
+                }
+            }
+
+            void KeepBuiltInDisabled(JsonObject group, string name)
+            {
+                // A repository may turn a built-in off, not turn it back on over an owner's choice.
+                foreach (var member in group.Where(p => p.Key.Equals("enabled", StringComparison.OrdinalIgnoreCase)).ToList())
+                {
+                    if (member.Value is JsonValue v && v.TryGetValue<bool>(out var enabled) && !enabled) continue;
+                    group.Remove(member.Key);
+                    notices.Add($"{path}: {name}.enabled may only disable a built-in from a repository file.");
                 }
             }
 
@@ -995,6 +1019,13 @@ namespace NexaCoder.Core.Config
 
         /// <summary>Attached pictures are scaled down to this many pixels on their longer side. Larger ones show more and take more context.</summary>
         public int ImageMaxSide { get; set; } = 1600;
+    }
+
+    /// <summary>Built-in local SVN MCP, enabled by default. Only personal settings can specify an executable.</summary>
+    public sealed class SvnOptions
+    {
+        public bool Enabled { get; set; } = true;
+        public string? Executable { get; set; }
     }
 
     /// <summary>

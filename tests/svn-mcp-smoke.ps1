@@ -129,6 +129,27 @@ try {
     }
     Check ((State) -eq $before) 'working copy status unchanged'
     Check ((Get-FileHash $file).Hash -eq $hashBefore -and (Get-FileHash $secret).Hash -eq $secretHashBefore) 'working file hashes unchanged'
+    # Diagnostic uses the same default registry as interactive CLI/WPF. The only
+    # setting is the approved nonstandard svn.exe path, not an mcpServers entry.
+    $builtinConfig = Join-Path $testRoot 'builtin.json'
+    [IO.File]::WriteAllText($builtinConfig, (@{svn=@{executable=$SvnExe};simulators=@{enabled=$false}} | ConvertTo-Json -Depth 4), $utf8)
+    $psi = New-Object Diagnostics.ProcessStartInfo
+    $psi.FileName = $CoderExe
+    $psi.Arguments = 'mcp --root "' + $wc + '" --config "' + $builtinConfig + '"'
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.EnvironmentVariables['NEXACODER_USER_DIR'] = $cfg
+    $psi.EnvironmentVariables['APPDATA'] = $cfg
+    $diag = [Diagnostics.Process]::Start($psi)
+    try {
+        $stdout = $diag.StandardOutput.ReadToEndAsync()
+        $stderr = $diag.StandardError.ReadToEndAsync()
+        if (!$diag.WaitForExit(60000)) { $diag.Kill(); throw 'Built-in MCP diagnostic timeout' }
+        $body = $stdout.Result + $stderr.Result
+        Check ($diag.ExitCode -eq 0 -and $body -match 'svn: connected' -and $body -match 'svn_svn_status' -and $body -match 'svn_svn_diff' -and $body -match 'svn_svn_info' -and $body -match 'svn_svn_cat' -and $body -notmatch 'svn_svn_log|svn_svn_blame') 'built-in registry connects without mcpServers and offers four offline tools'
+    } finally { $diag.Dispose() }
     Write-Output "PASS TOTAL $passed"
 } finally {
     Stop-Mcp
