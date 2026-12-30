@@ -68,7 +68,17 @@ namespace NexaCoder.Tools
                 if (steps.FirstOrDefault(s => (bool?)s.Known?["secret"] == true) is not null) return ToolResult.Error("That is a password field: only the user fills it in.");
                 if (await RefusedAsync(window, steps, context, cancellationToken) is { } refused) return ToolResult.Error(refused);
 
-                var found = await _windows.AskAsync("work", new JsonObject { ["window"] = window.Handle, ["steps"] = new JsonArray(steps.Select(s => (JsonNode)s.ToJson()).ToArray()) }, cancellationToken) as JsonObject ?? new JsonObject();
+                JsonObject found;
+                try
+                {
+                    found = await _windows.AskAsync("work", new JsonObject { ["window"] = window.Handle, ["steps"] = new JsonArray(steps.Select(s => (JsonNode)s.ToJson()).ToArray()) }, cancellationToken) as JsonObject ?? new JsonObject();
+                }
+                catch (ScreenException ex) when (ex.Unanswered)
+                {
+                    _windows.Forget(window);
+                    return ToolResult.Error(ex.Message + "\nSome of the steps, or all, may have been done all the same: read the window before you do any of them again.");
+                }
+
                 return Answer(window, steps, found, before, context);
             }
             catch (ScreenException ex)
@@ -107,17 +117,21 @@ namespace NexaCoder.Tools
 
             var after = found["after"] as JsonObject ?? new JsonObject();
             var nodes = after["nodes"] as JsonArray ?? new JsonArray();
-            _windows.Remember(window, nodes);
+
+            // A busy program may not answer in time: then its controls are not gone, and their numbers still hold.
+            bool whole = (bool?)after["cut"] != true && (nodes.Count > 0 || before is not { Count: > 0 });
+            if (whole || (nodes.Count > 0 && (before is null || ScreenText.Controls(nodes) >= ScreenText.Controls(before)))) _windows.Remember(window, nodes);
             var room = OpenWindows.Room(context);
-            var text = before is null ? ScreenText.Window(nodes, room) : ScreenText.Changes(before, nodes, room);
+            var text = before is null ? ScreenText.Window(nodes, room) : ScreenText.Changes(before, nodes, room, whole);
             if (after["dialog"] is JsonObject dialog)
             {
                 var title = (string?)dialog["title"] ?? "";
                 sb.Append(ScreenText.Has(nodes, "window", title) ? $"In front of it is \"{title}\" now, which has to be answered first.\n" : $"In front of it is \"{title}\" now, which has to be answered first: read that window.\n");
             }
 
-            if (text.Length == 0) sb.Append("Nothing is different in the window. If the program needs a moment, read it again.");
-            else sb.Append(before is null ? "The window now:\n" : "Different in the window now:\n").Append(OpenWindows.Told(window, text, context));
+            if (text.Length > 0) sb.Append(before is null ? "The window now:\n" : "Different in the window now:\n").Append(OpenWindows.Told(window, text, context));
+            else if (whole) sb.Append("Nothing is different in the window. If the program needs a moment, read it again.");
+            if (!whole) sb.Append(text.Length > 0 ? "\n" : "").Append("Not all of the window could be read after this: it was too slow, or has too much. What else is different is not known, so read it again before the next step.");
             return End();
 
             ToolResult End() => failed ? ToolResult.Error(sb.ToString().TrimEnd()) : ToolResult.Ok(sb.ToString().TrimEnd());
