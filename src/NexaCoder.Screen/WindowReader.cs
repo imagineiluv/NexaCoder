@@ -103,9 +103,10 @@ namespace NexaCoder.Screen
             return (grid is null ? null : FromGrid(element, grid, offset, limit)) ?? FromRows(element, offset, limit);
         }
 
-        void Begin(int seconds)
+        internal void Begin(int seconds)
         {
             _limit = TimeSpan.FromSeconds(Math.Max(1, seconds));
+            _automation.TransactionTimeout = TimeSpan.FromSeconds(Math.Min(10, Math.Max(1, seconds))); // of one call into the other program
             _clock.Restart();
             _nodes = 0;
             _cut = false;
@@ -214,6 +215,9 @@ namespace NexaCoder.Screen
         internal static bool IsGone(Exception ex) =>
             ex is COMException or PropertyNotSupportedException or PropertyNotCachedException or ElementNotAvailableException or PatternNotSupportedException or UnauthorizedAccessException or InvalidCastException or TimeoutException or InvalidOperationException;
 
+        /// <summary>The program was too busy to answer: that says nothing about the control.</summary>
+        internal static bool IsLate(Exception ex) => ex is TimeoutException || ex.HResult == unchecked((int)0x80131505); // UIA_E_TIMEOUT
+
         AutomationElement[] ChildrenOf(AutomationElement element)
         {
             try
@@ -222,6 +226,7 @@ namespace NexaCoder.Screen
             }
             catch (Exception ex) when (IsGone(ex))
             {
+                if (IsLate(ex)) _cut = true; // it may well have some
                 return Array.Empty<AutomationElement>();
             }
         }

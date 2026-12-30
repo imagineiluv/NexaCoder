@@ -249,7 +249,7 @@ namespace NexaCoder.Tools
                 if (args.GetInt("part") is int part) asked["part"] = part;
                 var found = await _windows.AskAsync("read", asked, cancellationToken) as JsonObject ?? new JsonObject();
                 if ((bool?)found["secret"] == true) return ToolResult.Error("That is a password field: its content is never read.");
-                if (asked["part"] is null && found["nodes"] is JsonArray all) _windows.Remember(window, all);
+                if (asked["part"] is null && found["nodes"] is JsonArray all && (all.Count > 0 || (bool?)found["cut"] != true)) _windows.Remember(window, all);
                 var room = OpenWindows.Room(context);
                 var text = (string?)found["text"] ?? ScreenText.Window(found["nodes"] as JsonArray ?? new JsonArray(), room);
                 if (text.Length > room * 4) text = text.Substring(0, room * 4) + $"\n({text.Length - room * 4:N0} more characters)";
@@ -257,7 +257,8 @@ namespace NexaCoder.Tools
                 if (found["dialog"] is JsonObject dialog) sb.Append($"In front of it is \"{(string?)dialog["title"]}\", which has to be answered first: read that window.\n");
                 if (text.Trim().Length == 0)
                 {
-                    sb.Append(window.Admin ? "It runs as administrator, so Windows gives nothing of it. Only a NexaCoder that is started as administrator can read it."
+                    sb.Append((bool?)found["cut"] == true ? "Its program was too busy to answer in time. Read it again."
+                        : window.Admin ? "It runs as administrator, so Windows gives nothing of it. Only a NexaCoder that is started as administrator can read it."
                         : "Windows gives no controls for it: the program draws its window itself.");
                     return ToolResult.Ok(sb.ToString());
                 }

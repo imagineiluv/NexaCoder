@@ -31,11 +31,13 @@ namespace NexaCoder.Tests
             public string Rows { get; set; } = "{\"total\":0}";
             public string Work { get; set; } = "{\"done\":[]}";
             public string Look { get; set; } = "{\"nodes\":[]}";
+            public ScreenException? Fails { get; set; }
             public List<string> Asked { get; } = new();
 
             public Task<JsonNode> AskAsync(string method, JsonObject parameters, CancellationToken cancellationToken)
             {
                 Asked.Add(method + " " + parameters.ToJsonString());
+                if (method == "work" && Fails is not null) throw Fails;
                 return Task.FromResult(JsonNode.Parse(method switch
                 {
                     "windows" => "[{\"handle\":11,\"title\":\"Equipment\",\"program\":\"" + Program + "\",\"path\":" + System.Text.Json.JsonSerializer.Serialize(EqpPath) + ",\"front\":true}," +
@@ -54,6 +56,7 @@ namespace NexaCoder.Tests
         {
             var config = new NexaConfig();
             config.Computer.Enabled = true;
+            config.Computer.TimeoutSeconds = 60; // a real window is slow to read while other tests keep the PC busy
             return config;
         }
 
@@ -260,10 +263,13 @@ namespace NexaCoder.Tests
             {
                 var late = await Assert.ThrowsAsync<ScreenException>(() => silent.AskAsync("windows", new JsonObject(), CancellationToken.None));
                 Assert.Contains("did not answer within 1 second", late.Message);
+                Assert.True(late.Unanswered);
             }
 
             using var none = new ScreenProcess(() => 1, @"C:\nowhere\nexacoder-screen.exe");
-            Assert.Contains("is missing", (await Assert.ThrowsAsync<ScreenException>(() => none.AskAsync("windows", new JsonObject(), CancellationToken.None))).Message);
+            var missing = await Assert.ThrowsAsync<ScreenException>(() => none.AskAsync("windows", new JsonObject(), CancellationToken.None));
+            Assert.Contains("is missing", missing.Message);
+            Assert.False(missing.Unanswered);
         }
 
         [Fact]
