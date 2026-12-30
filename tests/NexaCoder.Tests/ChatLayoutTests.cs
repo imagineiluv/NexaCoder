@@ -60,6 +60,131 @@ namespace NexaCoder.Tests
             Assert.Equal(width, viewer.ViewportWidth);
         });
 
+        /// <summary>A message whose height comes from its width, as wrapped text has.</summary>
+        sealed class Message : FrameworkElement
+        {
+            public double Area { get; set; } = 80000;
+            public int Times { get; private set; }
+            public double LaidOutFor { get; private set; }
+
+            protected override Size MeasureOverride(Size available)
+            {
+                Times++;
+                LaidOutFor = available.Width;
+                return new Size(available.Width, Area / available.Width);
+            }
+        }
+
+        sealed class Chat : IDisposable
+        {
+            public ChatPanel Panel { get; } = new ChatPanel();
+            public ScrollViewer Viewer { get; }
+            public Window Window { get; }
+
+            public Chat(int messages, bool followsEnd, bool allShown = true)
+            {
+                for (int i = 0; i < messages; i++) Panel.Children.Add(new Message());
+                Viewer = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, Content = Panel };
+                ChatPanel.SetFollowsEnd(Viewer, followsEnd);
+                Viewer.ScrollChanged += (_, e) =>
+                {
+                    if (e.ExtentHeightChange != 0 && ChatPanel.GetFollowsEnd(Viewer)) Viewer.ScrollToEnd(); // as the window does
+                };
+                Window = new Window
+                {
+                    WindowStyle = WindowStyle.None, ResizeMode = ResizeMode.NoResize, ShowInTaskbar = false, ShowActivated = false,
+                    WindowStartupLocation = WindowStartupLocation.Manual, Left = -4000, Top = 0, Width = 800, Height = 600, Content = Viewer,
+                };
+                Window.Show();
+                Window.UpdateLayout();
+                if (allShown) WaitFor(() => Panel.Waiting == 0);
+            }
+
+            public Message this[int i] => (Message)Panel.Children[i];
+
+            /// <summary>Where the message is in the view.</summary>
+            public double Top(int i) => this[i].TranslatePoint(new Point(), Viewer).Y;
+
+            public void Resize(double width)
+            {
+                Viewer.Width = width;
+                Window.UpdateLayout();
+            }
+
+            public void Dispose() => Window.Close();
+        }
+
+        /// <summary>A long conversation took seconds for each new width of the window: all of it was laid out before anything was shown.</summary>
+        [Fact]
+        public void Only_the_messages_in_view_are_laid_out_before_they_are_seen() => OnUiThread(() =>
+        {
+            using var chat = new Chat(200, followsEnd: true, allShown: false); // 100 pixels each
+            Assert.InRange(Enumerable.Range(0, 200).Count(i => chat[i].Times > 0), 6, 30);
+            Assert.Equal(800, chat[199].LaidOutFor);
+            Assert.Equal(500, chat.Top(199), 0);
+
+            // The others follow without being asked for, and what is in view stays.
+            WaitFor(() => chat.Panel.Waiting == 0);
+            chat.Window.UpdateLayout();
+            Assert.All(Enumerable.Range(0, 200), i => Assert.Equal(1, chat[i].Times));
+            Assert.Equal(20000, chat.Panel.ActualHeight, 0);
+            Assert.Equal(500, chat.Top(199), 0);
+
+            chat.Resize(400);
+            Assert.InRange(Enumerable.Range(0, 200).Count(i => chat[i].LaidOutFor == 400), 3, 30);
+            Assert.Equal(400, chat.Top(199), 0); // 200 high now
+            WaitFor(() => chat.Panel.Waiting == 0);
+            chat.Window.UpdateLayout();
+            Assert.Equal(40000, chat.Panel.ActualHeight, 0);
+            Assert.Equal(400, chat.Top(199), 0);
+        });
+
+        [Fact]
+        public void What_is_read_stays_in_place_while_the_messages_above_are_laid_out() => OnUiThread(() =>
+        {
+            using var chat = new Chat(200, followsEnd: false);
+            chat.Viewer.ScrollToVerticalOffset(10000);
+            chat.Window.UpdateLayout();
+            Assert.Equal(0, chat.Top(100), 0);
+
+            chat.Resize(400);
+            Assert.Equal(400, chat[100].LaidOutFor);
+            Assert.Equal(800, chat[10].LaidOutFor);
+            Assert.Equal(0, chat.Top(100), 0);
+            WaitFor(() => chat.Panel.Waiting == 0);
+            chat.Window.UpdateLayout();
+            Assert.Equal(400, chat[10].LaidOutFor);
+            Assert.Equal(0, chat.Top(100), 0);
+            Assert.Equal(20000, chat.Viewer.VerticalOffset, 0);
+
+            // A jump to a place that is not laid out yet shows it at once.
+            chat.Resize(500);
+            chat.Viewer.ScrollToVerticalOffset(2000);
+            chat.Window.UpdateLayout();
+            int seen = Enumerable.Range(0, 200).First(i => chat.Top(i) + chat[i].ActualHeight > 0);
+            Assert.All(Enumerable.Range(seen, 4), i => Assert.Equal(500, chat[i].LaidOutFor));
+        });
+
+        [Fact]
+        public void A_message_out_of_view_that_changes_gets_its_new_height() => OnUiThread(() =>
+        {
+            using var chat = new Chat(50, followsEnd: true);
+            chat[3].Area = 160000;
+            chat[3].InvalidateMeasure();
+            chat.Window.UpdateLayout();
+            Assert.Equal(5100, chat.Panel.ActualHeight, 0);
+            Assert.Equal(500, chat.Top(49), 0);
+
+            // A new one at the end, and one taken away
+            chat.Panel.Children.Add(new Message { Area = 240000 });
+            chat.Window.UpdateLayout();
+            Assert.Equal(300, chat.Top(50), 0);
+            chat.Panel.Children.RemoveAt(0);
+            chat.Window.UpdateLayout();
+            Assert.Equal(5300, chat.Panel.ActualHeight, 0);
+            Assert.Equal(300, chat.Top(49), 0);
+        });
+
         const string Answer = "# Orders\n\n`Place` checks the stock **first**.\nThen it saves.\n\n1. one\n2. two\n   - inner `a`\n\n> a note\n> of two lines\n\n" +
             "```csharp\npublic int Add(int a)\n{\n    return a + 1; // more\n}\n```\n\n| Name | Meaning |\n|---|---:|\n| `Sku` | goods |\n| Count | *how many* |\n\n---\n\n| | |\n|---|---|\n\nThe end.\n\n```\nplain\n```\n";
 

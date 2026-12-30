@@ -657,7 +657,7 @@
             <!-- The bar keeps its place (and is not seen when all fits): with "Auto" every new height, such as when the list for / opens, lays the
                  whole conversation out twice, without and with the bar. In a long one that took seconds for each key. -->
             <ScrollViewer x:Name="FeedScroll" Grid.Row="1" VerticalScrollBarVisibility="Visible" HorizontalScrollBarVisibility="Disabled" Focusable="False"
-                          ScrollChanged="FeedScroll_ScrollChanged" PreviewMouseWheel="FeedScroll_PreviewMouseWheel">
+                          c:ChatPanel.FollowsEnd="True" ScrollChanged="FeedScroll_ScrollChanged" PreviewMouseWheel="FeedScroll_PreviewMouseWheel">
                 <StackPanel Margin="28,8,28,12">
                     <!-- Home: shown until the first request of a session. -->
                     <StackPanel Visibility="{Binding IsHome, Converter={StaticResource Vis}}" Margin="0,40,0,24" HorizontalAlignment="Center" Width="620">
@@ -693,7 +693,13 @@
                         </TextBlock>
                     </StackPanel>
 
-                    <ItemsControl ItemsSource="{Binding ShownFeed.Items}" Focusable="False" />
+                    <ItemsControl ItemsSource="{Binding ShownFeed.Items}" Focusable="False">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <c:ChatPanel />
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                    </ItemsControl>
                 </StackPanel>
             </ScrollViewer>
 

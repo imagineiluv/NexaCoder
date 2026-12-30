@@ -22,7 +22,13 @@ namespace NexaCoder.Desktop
         readonly MainViewModel _vm;
         readonly string? _startFolder;
         readonly bool _continueLatest;
-        bool _stickToBottom = true;
+
+        /// <summary>The view stays at the end of the conversation.</summary>
+        bool StickToBottom
+        {
+            get => ChatPanel.GetFollowsEnd(FeedScroll);
+            set => ChatPanel.SetFollowsEnd(FeedScroll, value);
+        }
 
         public MainWindow(string? folder, bool continueLatest)
         {
@@ -152,11 +158,11 @@ namespace NexaCoder.Desktop
                     else FocusPrompt();
                     break;
                 case nameof(MainViewModel.IsHome):
-                    if (_vm.IsHome) _stickToBottom = true;
+                    if (_vm.IsHome) StickToBottom = true;
                     break;
                 case nameof(MainViewModel.ShownFeed):
                     // Another conversation: its end, as with a new one.
-                    _stickToBottom = true;
+                    StickToBottom = true;
                     FocusPrompt();
                     break;
                 case nameof(MainViewModel.Zoom):
@@ -175,7 +181,7 @@ namespace NexaCoder.Desktop
 
         void OnPermissionAdded(PermissionItem item)
         {
-            _stickToBottom = true;
+            StickToBottom = true;
             item.PropertyChanged += (_, e) =>
             {
                 if (e.PropertyName == nameof(PermissionItem.IsPending) && !item.IsPending) FocusPrompt();
@@ -184,7 +190,7 @@ namespace NexaCoder.Desktop
 
         void OnChoiceAdded(WorkPlaceItem item)
         {
-            _stickToBottom = true;
+            StickToBottom = true;
             item.PropertyChanged += (_, e) =>
             {
                 if (e.PropertyName == nameof(WorkPlaceItem.IsPending)) FocusPrompt();
@@ -447,7 +453,7 @@ namespace NexaCoder.Desktop
         /// </summary>
         void Submit()
         {
-            _stickToBottom = true;
+            StickToBottom = true;
             Dispatcher.BeginInvoke(new Action(() => _vm.RunSafely(_vm.SubmitAsync)), DispatcherPriority.Background);
         }
 
@@ -545,11 +551,11 @@ namespace NexaCoder.Desktop
             if (e.ExtentHeightChange != 0 || e.ViewportHeightChange != 0)
             {
                 // New output, or less room (a taller prompt, the / list, a smaller window): stay at the bottom if there before.
-                if (_stickToBottom) FeedScroll.ScrollToEnd();
+                if (StickToBottom) FeedScroll.ScrollToEnd();
             }
             else if (e.VerticalChange != 0)
             {
-                _stickToBottom = FeedScroll.VerticalOffset >= FeedScroll.ScrollableHeight - 4;
+                StickToBottom = FeedScroll.VerticalOffset >= FeedScroll.ScrollableHeight - 4;
             }
         }
 
