@@ -99,6 +99,7 @@
     <Compile Include="Build\TrxReader.cs" />
     <Compile Include="Build\VerificationState.cs" />
     <Compile Include="Compat.cs" />
+    <Compile Include="Config\CompanyPolicy.cs" />
     <Compile Include="Config\NexaConfig.cs" />
     <Compile Include="Config\YamlConfig.cs" />
     <Compile Include="Files\FileState.cs" />

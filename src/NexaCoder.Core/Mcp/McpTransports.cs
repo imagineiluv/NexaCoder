@@ -13,6 +13,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using NexaCoder.Core.Build;
 
+using NexaCoder.Core.Config;
 namespace NexaCoder.Core.Mcp
 {
     static class McpMessages
@@ -98,6 +99,20 @@ namespace NexaCoder.Core.Mcp
             var arguments = string.Join(" ", args.Select(ProcessRunner.QuoteArgument));
             if (!Compat.IsWindows) return (command, arguments);
 
+            var path = FindProgram(command, workingDirectory);
+            if (Path.GetExtension(path).ToLowerInvariant() is ".cmd" or ".bat")
+            {
+                var line = ProcessRunner.QuoteArgument(path) + (arguments.Length > 0 ? " " + arguments : "");
+                return (Path.Combine(Environment.SystemDirectory, "cmd.exe"), "/d /s /c \"" + line + "\"");
+            }
+
+            return (path, arguments);
+        }
+
+        /// <summary>The file a command names, or the command as it is when there is none.</summary>
+        static string FindProgram(string command, string workingDirectory)
+        {
+            if (!Compat.IsWindows) return command;
             bool hasFolder = Path.IsPathRooted(command) || command.IndexOfAny(new[] { '\\', '/' }) >= 0;
             var names = Path.HasExtension(command)
                 ? new[] { command }
@@ -118,15 +133,7 @@ namespace NexaCoder.Core.Mcp
                 if (path is not null) break;
             }
 
-            path ??= command;
-            var extension = Path.GetExtension(path).ToLowerInvariant();
-            if (extension is ".cmd" or ".bat")
-            {
-                var line = ProcessRunner.QuoteArgument(path) + (arguments.Length > 0 ? " " + arguments : "");
-                return (Path.Combine(Environment.SystemDirectory, "cmd.exe"), "/d /s /c \"" + line + "\"");
-            }
-
-            return (path, arguments);
+            return path ?? command;
         }
 
         static readonly object ConsoleEncodingLock = new();
@@ -156,6 +163,8 @@ namespace NexaCoder.Core.Mcp
 
         public Task StartAsync(CancellationToken cancellationToken)
         {
+            var refused = CompanyPolicy.Current.RefuseMcp(FindProgram(_command, _workingDirectory), string.Join(" ", _args.Select(ProcessRunner.QuoteArgument)));
+            if (refused is not null) throw new McpException(refused);
             AvoidStdinPreamble();
             var (fileName, arguments) = ResolveCommand(_command, _args, _workingDirectory);
             var psi = new ProcessStartInfo(fileName, arguments)
@@ -291,7 +300,9 @@ namespace NexaCoder.Core.Mcp
             _url = url;
             _headers = headers;
             // An event stream a server keeps open holds a connection; .NET Framework allows only 2 per server by default.
-            _http = new HttpClient(handler ?? new HttpClientHandler { MaxConnectionsPerServer = 16 });
+            var policy = CompanyPolicy.Current;
+            handler ??= new HttpClientHandler { MaxConnectionsPerServer = 16, AllowAutoRedirect = !policy.LimitsMcpServers };
+            _http = new HttpClient(policy.LimitsMcpServers ? new PolicyHandler(handler, policy.RefuseMcp, reason => new McpException(reason)) : handler);
             _http.Timeout = Timeout.InfiniteTimeSpan; // each request has its own limit
         }
 

@@ -152,7 +152,7 @@ namespace NexaCoder.Cli
         {
             Root = root,
             Config = config,
-            Permissions = new PermissionEngine(config.Permissions, ui, config.AutoApprove, config.DefaultPermissions),
+            Permissions = new PermissionEngine(config.Permissions, ui, config.AutoApprove, config.DefaultPermissions) { Root = root },
             Tracker = new FileTracker(),
             Backups = new BackupStore(System.IO.Path.Combine(System.IO.Path.GetTempPath(), "nexacoder-refs")),
             Walker = new FileWalker(root),

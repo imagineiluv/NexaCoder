@@ -191,7 +191,7 @@ namespace NexaCoder.Tools.Hosting
                 Others = session.Folders,
                 Root = root,
                 Config = config,
-                Permissions = new PermissionEngine(config.Permissions, prompt, config.AutoApprove, config.DefaultPermissions) { Saved = new SavedApprovals(root, config.ApprovalsFile) },
+                Permissions = new PermissionEngine(config.Permissions, prompt, config.AutoApprove, config.DefaultPermissions) { Saved = new SavedApprovals(root, config.ApprovalsFile), Root = root },
                 Tracker = new FileTracker(),
                 Backups = backups,
                 Walker = walker,
@@ -250,7 +250,14 @@ namespace NexaCoder.Tools.Hosting
             agent.Recipes = new Recipes(instructions, wiki);
             if (FixPipeline.Mode(config) is not { } pipeline) subagentNotices.Add($"agent.pipeline: '{config.Agent.Pipeline}' is not off or bugfix; it is off.");
             else if (pipeline != "off") agent.Pipeline = new FixPipeline(context, new CodeMap(context, index), () => instructions.Text);
-            if (config.Agent.SimilarExample) agent.Example = new SimilarExample(config.Agent.ExamplesFolder ?? store.Folder, session.Id);
+            var examples = config.Agent.ExamplesFolder;
+            if (examples is not null && CompanyPolicy.Current.RefusePath(Path.IsPathRooted(examples) ? examples : Path.GetFullPath(examples), write: false) is { } noExamples)
+            {
+                subagentNotices.Add("agent.examplesFolder: " + noExamples);
+                examples = null;
+            }
+
+            if (config.Agent.SimilarExample) agent.Example = new SimilarExample(examples ?? store.Folder, session.Id);
             Equip(agent, context, index, workspace, null);
             subagents.Prepare = (child, childContext, run) =>
             {
@@ -431,7 +438,7 @@ namespace NexaCoder.Tools.Hosting
                 if (Context.IsInsideRoot(path)) return ($"{path} is in the opened folder: the agent sees it already.", false);
                 if (PathUtil.IsUnder(path, Root)) return ($"{path} is around the opened folder. Open that folder instead, to work in all of it.", false);
                 if (path.Length <= 3) return ($"{path} is a whole drive. Choose the folder of the project.", false);
-                if (Context.Permissions.Evaluate("external_directory", PathUtil.ToSlash(path)) == PermissionEffect.Deny) return ($"A permission rule (external_directory) denies {path}.", false);
+                if (Context.Permissions.Evaluate(PermissionEngine.ExternalReadAction, PathUtil.ToSlash(path)) == PermissionEffect.Deny) return (Context.Permissions.WhyDenied(PermissionEngine.ExternalReadAction, PathUtil.ToSlash(path)), false);
                 if (!folders.Add(path)) return ($"{path} is open already.", true);
                 Agent.Checkpoint();
                 return ($"{path} is open too: the agent reads, searches and compares there without asking. Changing files there is asked about as before.", true);
