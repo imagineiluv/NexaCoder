@@ -15,17 +15,23 @@ namespace NexaCoder.Core.Mcp
     public sealed class ScenarioDebugger
     {
         public HashSet<int> Breakpoints { get; } = new();
+        public Dictionary<int,string> Conditions { get; } = new();
+        public string WatchText { get; private set; } = "";
         public int PauseId { get; private set; }
         string? pending;
         bool changed;
         internal int Target { get; private set; }
         public string? Problem { get; internal set; }
 
-        public void ReplaceBreakpoints(IEnumerable<int> indices)
+        public void ReplaceBreakpoints(IEnumerable<int> indices, IReadOnlyDictionary<int,string>? conditions = null)
         {
             var replacement = indices.ToArray();
             Breakpoints.Clear();
             Breakpoints.UnionWith(replacement);
+            Conditions.Clear();
+            if (conditions != null)
+                foreach (var pair in conditions)
+                    if (Breakpoints.Contains(pair.Key)) Conditions[pair.Key] = pair.Value;
             changed = true;
             Problem = null;
         }
@@ -42,7 +48,8 @@ namespace NexaCoder.Core.Mcp
         internal JsonArray Points()
         {
             var points = new JsonArray();
-            foreach (int index in Breakpoints.OrderBy(i => i)) points.Add(index.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            foreach (int index in Breakpoints.OrderBy(i => i)) points.Add(index.ToString(System.Globalization.CultureInfo.InvariantCulture) +
+                (Conditions.TryGetValue(index,out string? condition) ? ":" + condition : ""));
             return points;
         }
 
@@ -52,11 +59,32 @@ namespace NexaCoder.Core.Mcp
             Problem = error;
         }
 
-        internal void Reconcile(JsonArray points)
+        internal void Observe(JsonObject report)
+        {
+            static string Values(JsonNode? node) => node is JsonObject map
+                ? string.Join("\n",map.Select(kv => kv.Key + " = " + kv.Value)) : "—";
+            WatchText = "LIVE WATCH\n" + Values(report["watch"]);
+            if (report["evaluation"] is JsonObject evaluation)
+            {
+                int step = evaluation["index"]!.GetValue<int>() + 1;
+                WatchText += $"\n\nLAST CHECK #{evaluation["sequence"]}  •  Step {step}\n" +
+                    evaluation["condition"] + "\n" + (evaluation["error"] ?? evaluation["hit"]) +
+                    "\nAt evaluation\n" + Values(evaluation["snapshot"]);
+            }
+        }
+
+        internal void Reconcile(JsonArray points, JsonObject? conditions)
         {
             if (changed) return;
             Breakpoints.Clear();
-            foreach (var point in points) Breakpoints.Add(point!.GetValue<int>());
+            Conditions.Clear();
+            foreach (var point in points)
+            {
+                int index = point!.GetValue<int>();
+                Breakpoints.Add(index);
+                if (conditions?[index.ToString(System.Globalization.CultureInfo.InvariantCulture)] is JsonValue value)
+                    Conditions[index] = value.GetValue<string>();
+            }
         }
 
         public bool Request(string action)
@@ -130,9 +158,7 @@ namespace NexaCoder.Core.Mcp
                 ["mode"] = mode, ["scenario"] = scenario, ["confirm"] = true };
             if (debug != null)
             {
-                var points = new JsonArray();
-                foreach (int index in debug.Breakpoints) points.Add(index.ToString(System.Globalization.CultureInfo.InvariantCulture));
-                args["breakpoints"] = points;
+                args["breakpoints"] = debug.Points();
                 args["timeoutSeconds"] = 300;
             }
             var start = await Call("tb_run_start",args);
@@ -159,7 +185,8 @@ namespace NexaCoder.Core.Mcp
                 if (current < 0 || current >= count || results.Keys.Any(k => k < 0 || k >= count))
                     throw new IOException("Invalid step index.");
                 bool paused = report["paused"]?.GetValue<bool>() == true;
-                if (report["breakpoints"] is JsonArray activePoints) debug?.Reconcile(activePoints);
+                if (report["breakpoints"] is JsonArray activePoints) debug?.Reconcile(activePoints,report["conditions"] as JsonObject);
+                debug?.Observe(report);
                 debug?.Update(paused ? report["pauseId"]!.GetValue<int>() : 0);
                 show(new ScenarioProgress(id,paused ? "paused" : state,current,results,report["output"]?.GetValue<string>() ?? ""));
                 if (state != "running" && state != "cancelling") return;

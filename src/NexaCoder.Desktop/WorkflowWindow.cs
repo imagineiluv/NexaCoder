@@ -36,7 +36,10 @@ namespace NexaCoder.Desktop
         public Func<bool>? DebugAllowed { get; set; }
         readonly HashSet<int> breakpoints = new();
         ScenarioDebugger? debugger;
-        string Mark(int i) => breakpoints.Contains(i) ? "● " : "";
+        readonly Dictionary<int,string> conditions = new();
+        readonly TextBox watch = new() { IsReadOnly = true, Height = 220, Visibility = Visibility.Collapsed,
+            FontFamily = new FontFamily("Consolas"), TextWrapping = TextWrapping.Wrap, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        string Mark(int i) => conditions.ContainsKey(i) ? "◆ " : breakpoints.Contains(i) ? "● " : "";
         readonly CheckBox autoCheck = new() { Content = "Auto-check via TestBench MCP", VerticalAlignment = VerticalAlignment.Center,
             ToolTip = "Validate the entire profile on the local TestBench server after each edit. No save or run." };
         CancellationTokenSource? checking;
@@ -81,6 +84,8 @@ namespace NexaCoder.Desktop
             var actions = new WrapPanel();
             DockPanel.SetDock(actions,Dock.Top);
             right.Children.Add(actions);
+            DockPanel.SetDock(watch,Dock.Bottom);
+            right.Children.Add(watch);
             right.Children.Add(editor);
             layout.Children.Add(new ScrollViewer { Content = canvas, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto });
             if (graph.Sequence)
@@ -91,7 +96,7 @@ namespace NexaCoder.Desktop
                     if (list.SelectedIndex == graph.Scenario) return;
                     try
                     {
-                        if (Discard()) { graph = new WorkflowGraph(graph.Text,list.SelectedIndex); breakpoints.Clear(); Draw(); }
+                        if (Discard()) { graph = new WorkflowGraph(graph.Text,list.SelectedIndex); breakpoints.Clear(); conditions.Clear(); Draw(); }
                     }
                     catch (Exception ex) { status.Text = ex.Message; }
                     list.SelectedIndex = graph.Scenario;
@@ -140,13 +145,36 @@ namespace NexaCoder.Desktop
                 {
                     if (index < 0 || edge) throw new InvalidOperationException("Select a step first.");
                     if (!breakpoints.Remove(index)) breakpoints.Add(index);
-                    debugger?.ReplaceBreakpoints(breakpoints);
+                    conditions.Remove(index);
+                    debugger?.ReplaceBreakpoints(breakpoints,conditions);
                     vertices[index].Content = Mark(index) + graph.Nodes[index].Id + "\n" + graph.Nodes[index].Caption;
                 }
+                void EditCondition()
+                {
+                    if (index < 0 || edge) throw new InvalidOperationException("Select a step first.");
+                    int target = index;
+                    var panel = new StackPanel { Margin = new Thickness(15) };
+                    var dialog = new Window { Owner = this, Title = "Breakpoint condition • Step " + (target+1),
+                        Width = 530, SizeToContent = SizeToContent.Height, WindowStartupLocation = WindowStartupLocation.CenterOwner, Content = panel };
+                    panel.Children.Add(new TextBlock { TextWrapping = TextWrapping.Wrap, Text =
+                        "Examples\nstep.completed >= 1 AND NOT (tag.Ready == false)\nvar.Command == 123 OR step.inbox > 0\nClear the condition for an unconditional stop." });
+                    var expression = new TextBox { MaxLength = 256, Margin = new Thickness(0,10,0,10),
+                        Text = conditions.TryGetValue(target,out string? current) ? current : "" };
+                    panel.Children.Add(expression);
+                    Add(panel,"Set breakpoint",() => dialog.DialogResult = true).IsDefault = true;
+                    if (dialog.ShowDialog() != true) return;
+                    string text = expression.Text.Trim();
+                    if (text.Length > 0) conditions[target] = text; else conditions.Remove(target);
+                    breakpoints.Add(target);
+                    debugger?.ReplaceBreakpoints(breakpoints,conditions);
+                    vertices[target].Content = Mark(target) + graph.Nodes[target].Id + "\n" + graph.Nodes[target].Caption;
+                }
+                Add(bar,"Condition…",EditCondition);
+                Add(commands,"Condition…",EditCondition);
                 void ClearBreakpoints()
                 {
-                    breakpoints.Clear();
-                    debugger?.ReplaceBreakpoints(breakpoints);
+                    breakpoints.Clear(); conditions.Clear();
+                    debugger?.ReplaceBreakpoints(breakpoints,conditions);
                     for (int i = 0; i < vertices.Count; i++) vertices[i].Content = graph.Nodes[i].Id + "\n" + graph.Nodes[i].Caption;
                 }
                 var toggle = Add(bar,"Breakpoint  F9",ToggleBreakpoint);
@@ -171,10 +199,12 @@ namespace NexaCoder.Desktop
                         if (debug && DebugAllowed?.Invoke() != true) throw new InvalidOperationException("Check MCP debugger permissions.");
                         debugger = debug ? new ScenarioDebugger() : null;
                         debugger?.Breakpoints.UnionWith(breakpoints);
+                        if (debugger != null) foreach (var pair in conditions) debugger.Conditions.Add(pair.Key,pair.Value);
+                        watch.Text = ""; watch.Visibility = debug ? Visibility.Visible : Visibility.Collapsed;
                         if (debug) commands.Visibility = Visibility.Visible;
                         resume.IsEnabled = runTo.IsEnabled = step.IsEnabled = false;
                         running = true; stopRequested = false;
-                        bar.IsEnabled = right.IsEnabled = false;
+                        bar.IsEnabled = actions.IsEnabled = false; editor.IsReadOnly = true;
                         canvas.IsHitTestVisible = debug;
                         stop.Visibility = Visibility.Visible; stop.IsEnabled = true;
                         status.Text = "Validating saved profile…";
@@ -184,8 +214,10 @@ namespace NexaCoder.Desktop
                             {
                                 if (debugger != null)
                                 {
-                                    breakpoints.Clear();
+                                    breakpoints.Clear(); conditions.Clear();
                                     breakpoints.UnionWith(debugger.Breakpoints);
+                                    foreach (var pair in debugger.Conditions) conditions.Add(pair.Key,pair.Value);
+                                    if (watch.Text != debugger.WatchText) watch.Text = debugger.WatchText;
                                 }
                                 ShowProgress(progress);
                                 if (debugger?.Problem != null) status.Text = debugger.Problem;
@@ -199,7 +231,7 @@ namespace NexaCoder.Desktop
                         running = false;
                         debugger = null;
                         commands.Visibility = Visibility.Collapsed;
-                        bar.IsEnabled = right.IsEnabled = canvas.IsHitTestVisible = true;
+                        bar.IsEnabled = actions.IsEnabled = canvas.IsHitTestVisible = true; editor.IsReadOnly = false;
                         stop.Visibility = Visibility.Collapsed;
                     }
                 }
@@ -275,7 +307,7 @@ namespace NexaCoder.Desktop
         {
             var next = graph.Edit(edge,index,value);
             undo.Push(graph.Text); redo.Clear();
-            if (graph.Nodes.Count != next.Nodes.Count) breakpoints.Clear();
+            if (graph.Nodes.Count != next.Nodes.Count) { breakpoints.Clear(); conditions.Clear(); }
             graph = next;
             Draw();
         }
@@ -285,7 +317,7 @@ namespace NexaCoder.Desktop
             if (source.Count == 0 || !Discard()) return;
             var next = new WorkflowGraph(source.Peek(),graph.Scenario);
             target.Push(graph.Text); source.Pop();
-            if (graph.Nodes.Count != next.Nodes.Count) breakpoints.Clear();
+            if (graph.Nodes.Count != next.Nodes.Count) { breakpoints.Clear(); conditions.Clear(); }
             graph = next;
             Draw();
         }
@@ -447,6 +479,7 @@ namespace NexaCoder.Desktop
 
         void Draw()
         {
+            watch.Visibility = Visibility.Collapsed;
             canvas.Children.Clear(); selected.Clear(); vertices.Clear(); transitions.Clear();
             index = -1; edge = false; editor.Text = initial = "";
             status.Text = graph.Errors.Count == 0 ? "Local structure check passed • select a node or connection to edit JSON" :
