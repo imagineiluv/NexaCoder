@@ -838,6 +838,33 @@ class Panel
             Assert.DoesNotContain("(Not followed", note);
         }
 
+        /// <summary>The note says where the events come together, and that an answer has to tell it: naming it is no claim about code that was not read.</summary>
+        [Fact]
+        public async Task What_the_overview_told_does_not_come_back_as_unread()
+        {
+            using var repo = Plant();
+            repo.Write("App/Report.cs", "public class Report\n{\n    public void Print() { System.Console.WriteLine(1); }\n}\n");
+            repo.Write("App/Program.cs", "public class Program\n{\n    static void Main() { }\n}\n"); // so the code of Center does not go with the note
+            var project = repo.Read("App/App.csproj");
+            repo.Write("App/App.csproj", project.Replace("<Compile Include=\"Center.cs\" />", "<Compile Include=\"Center.cs\" /><Compile Include=\"Report.cs\" />"));
+            var context = repo.Context();
+            var index = new SymbolIndex();
+            const string request = "이 프로그램의 전체 구조를 설명해 줘";
+            async Task<string?> Unread(CodeFlow flow, string answer) => (await new UnreadCode(context, index, flow).CheckAsync(request, answer, Array.Empty<string>(), CancellationToken.None))?.Notice;
+
+            var before = new CodeFlow(context, index);
+            Assert.Contains("- Center: App/Center.cs:1", await Unread(before, "`Center.OnReceived`(`Center.cs:11`)가 받습니다."));
+            Assert.Null(await Unread(before, "`Report`(`App/Report.cs:1`, `Report.cs`)도 있습니다.")); // a file is no second time
+
+            var flow = new CodeFlow(context, index);
+            await flow.FollowAsync(request, _ => { }, CancellationToken.None);
+            Assert.Contains("OnReceived (Received, App/Center.cs:11)", flow.Facts[0].Line);
+            Assert.Null(await Unread(flow, "이벤트는 `Center`에 모입니다. `Center`가 중심입니다."));
+            Assert.Null(await Unread(flow, "`Center.OnReceived`와 `Center.OnChanged`가 받습니다."));
+            Assert.Contains("- Center: App/Center.cs:1", await Unread(flow, "`Center.Start`가 드라이버를 엽니다."));
+            Assert.Contains("- Report: App/Report.cs:1", await Unread(flow, "`Report.Print`가 출력합니다. `Report`는 보고서입니다."));
+        }
+
         [Fact]
         public async Task Libraries_without_a_program_have_an_overview_too()
         {
