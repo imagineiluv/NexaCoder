@@ -230,6 +230,14 @@ namespace NexaCoder.Core.Agent
         /// <summary>Follows the code a request to explain it names; what it returns goes just before the request (see CodeFlow). Null: nothing.</summary>
         public Func<string, Action<string>, CancellationToken, Task<FollowedCode?>>? Follow { get; set; }
 
+        /// <summary>Tells the model that a window which the request names is open now, or null when it names none.</summary>
+        public Func<string, CancellationToken, Task<string?>>? NamedWindow { get; set; }
+
+        static readonly Regex AboutTheCode = new(@"코드|소스|버그|고쳐|고치|수정|구현|추가|개선|\b(?:code|source|bug|fix|implement|add|improve)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+        /// <summary>The request is to work in an open window: "change Temp 1 to 305" is no change of the code then.</summary>
+        bool _inWindow;
+
         /// <summary>
         /// Checks an answer before the request ends: the request, the answer and the files changed in this session (see
         /// MissingClaims and UnreadCode). What it finds wrong goes back to the model once. Null: no check.
@@ -298,7 +306,7 @@ namespace NexaCoder.Core.Agent
         /// <summary>What the user wrote, when it is a request that may change something; null for the later rounds of a goal and /init.</summary>
         string? ChangeRequest(string input)
         {
-            if (Session.Mode != AgentMode.Build || input == ProjectInstructions.InitRequest) return null;
+            if (Session.Mode != AgentMode.Build || input == ProjectInstructions.InitRequest || _inWindow) return null;
             int goal = input.IndexOf("[goal]", StringComparison.Ordinal);
             return goal == 0 ? null : goal < 0 ? input : input.Substring(0, goal);
         }
@@ -507,17 +515,22 @@ namespace NexaCoder.Core.Agent
             FollowedCode? followed;
             bool mustLook = false;
             string? plan;
+            string? openWindow;
+            _inWindow = false;
             FixPipeline.Run? pipeline = null;
             int maxSteps = Math.Max(1, (_childSteps ?? Math.Min(StepLimit ?? int.MaxValue, Config.Agent.MaxSteps)) - _spentSteps);
             try
             {
                 attachments = await ReadMentionsAsync(input, images, observer, cancellationToken);
+                openWindow = NamedWindow is null ? null : await NamedWindow(input, cancellationToken);
+                _inWindow = openWindow is not null && !AboutTheCode.IsMatch(input);
                 int compared = Stats[AgentStats.RequestCompared];
                 located = Locate is null ? null : await Locate(input, cancellationToken);
 
                 // A comparison can be answered from itself, and an attached file has been seen.
                 mustLook = located is not null && (located.Contains(NamesFound) || located.Contains(FilesFound)) && compared == Stats[AgentStats.RequestCompared] && attachments is null;
-                followed = Follow is null || images.Count > 0 || compared != Stats[AgentStats.RequestCompared] ? null : await Follow(input, observer.OnNotice, cancellationToken);
+                mustLook &= !_inWindow;
+                followed = Follow is null || _inWindow || images.Count > 0 || compared != Stats[AgentStats.RequestCompared] ? null : await Follow(input, observer.OnNotice, cancellationToken);
                 mustLook &= followed is not { HasCode: true };
                 if (_context.MutationScope is null && !RepairEvidence.TestsOnly(input) && Pipeline is not null && images.Count == 0 && maxSteps > FixPipeline.MaxSteps && ChangeRequest(input) is { } bug && FixPipeline.Fits(bug))
                 {
@@ -554,6 +567,7 @@ namespace NexaCoder.Core.Agent
             }
 
             if (followed is not null && !made) Append(ChatMessage.User("[note] " + followed.Note, MessageKind.Note));
+            if (openWindow is not null) Append(ChatMessage.User("[note] " + openWindow, MessageKind.Note));
 
             if (!made && plan is null && Example is { } examples && ChangeRequest(input) is { } like && Subagents.Architect.Fits(like) &&
                 await Task.Run(() => examples.For(like)) is { } example)

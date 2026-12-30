@@ -8,6 +8,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using NexaCoder.Core.Agent;
 using NexaCoder.Core.Files;
+using NexaCoder.Core.Llm;
 using NexaCoder.Core.Permissions;
 using NexaCoder.Core.Tools;
 using NexaCoder.Core.Tools.Routing;
@@ -282,6 +283,20 @@ namespace NexaCoder.Tools.CSharp
             if (map is not null) sb.Append("\n\n").Append(map);
             foreach (var text in limits) sb.Append("\n\n").Append(text);
             return sb.ToString();
+        }
+
+        /// <summary>
+        /// True when everything the request names was read or told before in this conversation, also when it names nothing ("그럼 최대는?"):
+        /// it goes on from there. What only the user wrote does not count.
+        /// </summary>
+        internal static bool IsSpokenOf(string request, IReadOnlyList<ChatMessage> history)
+        {
+            var (files, names) = Extract(request);
+            var first = request.TrimStart();
+            var asked = names.Where(n => n.Sure || !first.StartsWith(n.Name + " ", StringComparison.Ordinal)) // "What does ..."
+                .Select(n => n.Name.Substring(n.Name.LastIndexOf('.') + 1)).Concat(files.Select(f => Path.GetFileName(f.Replace('\\', '/'))));
+            var told = history.Where(m => m.Role != Roles.User || m.Kind != MessageKind.Normal).Select(m => m.Content ?? "").ToList();
+            return asked.All(name => told.Any(text => Regex.IsMatch(text, @"(?<![A-Za-z0-9_])" + Regex.Escape(name) + @"(?![A-Za-z0-9_])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)));
         }
 
         /// <summary>File names, and names that look like C#; "sure" for those that are not just a capitalized word.</summary>

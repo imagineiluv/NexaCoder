@@ -1145,6 +1145,26 @@ namespace NexaCoder.Tests
             Assert.Equal(asked, repo.Read("Shelf.cs").Contains("return b == a;"));
         }
 
+        [Theory]
+        [InlineData("Shelf 창에서 Temp 1을 305로 바꿔 줘", true)]
+        [InlineData("Shelf 창에서 비교가 틀려. 코드를 고쳐 줘", false)]
+        public async Task A_value_changed_in_an_open_window_is_no_change_of_the_code(string request, bool inWindow)
+        {
+            using var repo = new TempRepo();
+            repo.Write("Shelf.cs", Shelf);
+            var config = new NexaConfig();
+            config.Agent.SelfReview = false;
+            var llm = new ScriptedLlm().ThenCall("read", new { path = "Shelf.cs" }).ThenAnswer("값을 바꿨습니다.");
+            if (!inWindow) ThenEdit(llm, "Shelf.cs", "return a == b;", "return b == a;").ThenAnswer("고쳤습니다.");
+            var agent = CreateAgent(repo, llm, config);
+            agent.NamedWindow = (_, _) => Task.FromResult<string?>("Open on this PC now: window 1. Shelf.exe");
+            await agent.RunAsync(request, NullAgentObserver.Instance, CancellationToken.None);
+
+            Assert.Contains(llm.Requests[0].Messages, m => m.Content == "[note] Open on this PC now: window 1. Shelf.exe");
+            Assert.Equal(inWindow ? 2 : 4, llm.Requests.Count);
+            Assert.Equal(inWindow ? 0 : 1, agent.Context.Stats[AgentStats.NudgeNotMade]);
+        }
+
         [Fact]
         public async Task A_value_changed_to_and_fro_is_noticed()
         {

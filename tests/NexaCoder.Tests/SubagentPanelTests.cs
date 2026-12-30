@@ -78,7 +78,10 @@ namespace NexaCoder.Tests
                 if (config.Agent.Subagent.Enabled) tools.Add(new SubagentTool(runner, session, config, Places));
                 Agent = new CodingAgent(llm, tools, Context, builder, session);
                 Host = new SubagentHost(Agent, runner, Places);
+                Runner = runner;
             }
+
+            public SubagentRunner Runner { get; }
 
             public ToolContext Context { get; }
             public CodingAgent Agent { get; }
@@ -109,6 +112,49 @@ namespace NexaCoder.Tests
         [InlineData("fix the total and find all callers", false)]
         [InlineData("고마워", false)]
         public void Only_a_wide_question_that_stands_alone_is_offered(string request, bool wide) => Assert.Equal(wide, RuleClassifier.TakesManyFiles(request));
+
+        [Fact]
+        public async Task Asked_more_a_subagent_goes_on_from_the_code_it_read()
+        {
+            using var repo = new TempRepo();
+            repo.Write("src/Orders.cs", "namespace Shop\n{\n    public class Orders\n    {\n        public void Place(string id) => Store(id);\n        void Store(string id) { }\n    }\n}\n");
+            repo.Write("src/Billing.cs", "namespace Shop\n{\n    public class Billing\n    {\n        public void Charge(int amount) => Book(amount);\n        void Book(int amount) { }\n    }\n}\n");
+            var llm = new ScriptedLlm()
+                .ThenAnswer("`Orders.Place`는 `Store`를 부릅니다(src/Orders.cs:5).")
+                .ThenAnswer("`Store`는 하는 일이 없습니다(src/Orders.cs:6).")
+                .ThenAnswer("`Billing.Charge`는 `Book`을 부릅니다(src/Billing.cs:5).");
+            var session = new Session(repo, llm);
+            session.Runner.Prepare = (child, context, run) => NexaCoder.Tools.Hosting.AppHost.Equip(child, context, new NexaCoder.Tools.CSharp.SymbolIndex(), new NexaCoder.Tools.CSharp.SemanticWorkspace(), run);
+            int Followed() => llm.Requests.Last().Messages.Count(m => m.Content?.StartsWith("[note] How the code this request names is connected", StringComparison.Ordinal) == true);
+
+            var first = await session.Host.StartAsync(SubagentKind.Explore, "Orders.Place가 어떻게 동작하는지 설명해 줘", new Recorder(), CancellationToken.None);
+            Assert.Equal(1, Followed());
+            await session.Host.AskAsync(first.Run!, "그 안의 Store()는 어떻게 동작해?", new Recorder(), CancellationToken.None);
+            Assert.Equal(1, Followed()); // the code is in its conversation
+            var last = await session.Host.AskAsync(first.Run!, "Billing.Charge는 어떻게 동작하는지 설명해 줘", new Recorder(), CancellationToken.None);
+            Assert.Equal(2, Followed()); // that is new
+            Assert.Contains("Billing.Charge", last.Result.FinalText);
+            Assert.Equal(3, llm.Requests.Count);
+        }
+
+        [Theory]
+        [InlineData("timeoutSeconds를 0으로 두면 어떻게 돼?", true)]
+        [InlineData("그럼 최대는 얼마야?", true)]
+        [InlineData("What does Limits do with it?", true)]
+        [InlineData("Limits.cs의 다른 메서드도 설명해 줘", true)]
+        [InlineData("Billing.Charge는 어떻게 동작해?", false)]
+        [InlineData("What about Billing.cs?", false)]
+        [InlineData("OnlyAsked는 어디에 있어?", false)]
+        public void A_question_goes_on_from_what_was_told_before(string question, bool told)
+        {
+            var history = new[]
+            {
+                ChatMessage.User("OnlyAsked와 Limits를 설명해 줘"),
+                ChatMessage.User("[note] src/Limits.cs (lines 1-9 of 9)\n   3| class Limits { int? TimeoutSeconds; }", MessageKind.Note),
+                ChatMessage.Assistant("`Limits`는 시간 한도를 정합니다."),
+            };
+            Assert.Equal(told, NexaCoder.Tools.CSharp.RequestLocator.IsSpokenOf(question, history));
+        }
 
         [Fact]
         public void An_offer_needs_a_conversation_that_is_a_quarter_full()
@@ -256,7 +302,7 @@ namespace NexaCoder.Tests
             Assert.Equal((SubagentState.Done, "An x.", 110L, true), (first.Run!.State, first.Run.Report, first.Run.Tokens, first.Run.CanAsk));
 
             var shown = new Recorder();
-            var second = await session.Host.AskAsync(first.Run, "How many?", shown, CancellationToken.None);
+            var second = await session.Host.AskAsync(first.Run!, "How many?", shown, CancellationToken.None);
             Assert.Same(first.Run, second.Run);
             Assert.Same(first.Run, Assert.Single(session.Host.Runs.All));
 
