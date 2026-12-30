@@ -95,7 +95,7 @@ namespace NexaCoder.Screen
             var kind = _reader.KindOf(element);
 
             // The number is from an earlier reading: another control may stand there by now.
-            if (step["element"] is not null && (string?)step["name"] is { Length: > 0 } expected && _reader.NameOf(element, kind) is var name && name.Length > 0 && !name.Equals(expected, StringComparison.Ordinal))
+            if (step["element"] is not null && (string?)step["name"] is { Length: > 0 } expected && _reader.NameOf(handle, (int)step["element"]!, element, kind) is var name && name.Length > 0 && !name.Equals(expected, StringComparison.Ordinal))
                 throw new ScreenException($"It is \"{name}\" now and no longer \"{expected}\": the window has changed. Read it again.");
             if (_leave is not null) LeaveField();
             if (!element.Properties.IsEnabled.ValueOrDefault) throw new ScreenException("It is disabled at the moment.");
@@ -105,8 +105,8 @@ namespace NexaCoder.Screen
                 "type" => Type(element, text),
                 "choose" => Choose(element, kind, text),
                 "check" => Check(element, (bool?)step["on"] ?? true),
-                "open" => Expand(element, true),
-                "close" => Expand(element, false),
+                "open" => Expand(element, kind, true),
+                "close" => Expand(element, kind, false),
                 _ => throw new ScreenException($"There is no step '{what}'."),
             };
         }
@@ -124,6 +124,7 @@ namespace NexaCoder.Screen
             }
 
             if (kind is ControlType.MenuItem or ControlType.Button or ControlType.SplitButton && IsForms(element) && Click(element)) return "pressed";
+            if (kind == ControlType.TabItem && ChooseTab(element) is { } tab) return tab;
             if (kind is ControlType.TabItem or ControlType.ListItem or ControlType.DataItem or ControlType.TreeItem or ControlType.RadioButton && patterns.SelectionItem.PatternOrDefault is { } item)
             {
                 Do(item.Select);
@@ -136,6 +137,24 @@ namespace NexaCoder.Screen
             if (patterns.ExpandCollapse.PatternOrDefault is { } expand) return Do(expand.Expand);
             if (patterns.LegacyIAccessible.PatternOrDefault is { } old && !string.IsNullOrEmpty(old.DefaultAction.ValueOrDefault)) return Do(old.DoDefaultAction);
             throw new ScreenException("It cannot be pressed without the mouse.");
+        }
+
+        /// <summary>
+        /// Chosen through UI Automation, a tab of Windows itself or of Windows Forms is only drawn as the open one: the program is not told,
+        /// and goes on showing the page of the tab before. Null for other tabs.
+        /// </summary>
+        static string? ChooseTab(AutomationElement tab)
+        {
+            var window = tab.Parent?.Properties.NativeWindowHandle.ValueOrDefault ?? IntPtr.Zero;
+            if (window == IntPtr.Zero || ClassOf(window).IndexOf("SysTabControl32", StringComparison.OrdinalIgnoreCase) < 0) return null;
+            int at = tab.Parent!.FindAllChildren(f => f.ByControlType(ControlType.TabItem)).ToList().FindIndex(t => t.Properties.BoundingRectangle.ValueOrDefault == tab.Properties.BoundingRectangle.ValueOrDefault);
+            if (at < 0) return null;
+            bool IsOpen() => (int)Ask(window, 0x130B, 0, 0) == at; // TCM_GETCURSEL
+            if (IsOpen()) return "chosen";
+            Ask(window, 0x1330, at, 0); // TCM_SETCURFOCUS, which the program hears of
+            if (!IsOpen()) Click(tab); // tabs that look like buttons only take the focus
+            for (int i = 0; i < 10 && !IsOpen(); i++) Thread.Sleep(50);
+            return IsOpen() ? "chosen" : throw new ScreenException("The program did not change to this tab.");
         }
 
         /// <summary>A press that opens a dialog comes back only when the dialog is closed: it is not waited for.</summary>
@@ -438,8 +457,9 @@ namespace NexaCoder.Screen
             throw new ScreenException("It cannot be switched on or off.");
         }
 
-        static string Expand(AutomationElement element, bool open)
+        string Expand(AutomationElement element, ControlType kind, bool open)
         {
+            if (open && kind == ControlType.TabItem) return Press(element, kind); // a reading says "(open)" of a tab
             if (element.Patterns.ExpandCollapse.PatternOrDefault is not { } expand) throw new ScreenException("It does not open or close.");
             if (open) expand.Expand();
             else expand.Collapse();
