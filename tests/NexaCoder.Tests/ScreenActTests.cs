@@ -272,6 +272,73 @@ namespace NexaCoder.Tests
             Assert.Contains("only: \"RCP-A\", \"RCP-B\"", wrong.Output);
         }
 
+        /// <summary>UI Automation only draws a tab as the open one, and calls a field after the label that was made last.</summary>
+        [Fact]
+        public async Task Changes_the_page_of_a_Windows_Forms_tab_and_calls_fields_after_the_label_beside_them()
+        {
+            var title = "nexacoder test " + Guid.NewGuid().ToString("N").Substring(0, 8);
+            var heard = new List<string>();
+            using var window = ScreenToolsTests.TestWindow.Forms(title, form =>
+            {
+                Forms.TabPage Page(string text, params Forms.Control[] controls)
+                {
+                    var page = new Forms.TabPage(text);
+                    page.Controls.AddRange(controls);
+                    return page;
+                }
+
+                Forms.Label Label(string text, int left, int top, int width = 60) => new() { Text = text, Left = left, Top = top, Width = width, Height = 16 };
+                var tabs = new Forms.TabControl { Width = 380, Height = 190 };
+                var recipe = new Forms.ComboBox { Name = "cboRecipe", DropDownStyle = Forms.ComboBoxStyle.DropDownList, Left = 85, Top = 62, Width = 80 };
+                recipe.Items.AddRange(new object[] { "RCP-A", "RCP-B" });
+                recipe.SelectedIndex = 0;
+                tabs.TabPages.Add(Page("Main", Label("Temp 1", 10, 8), Label("Temp 2", 10, 38), Label("°C", 170, 8, 25), Label("Remark", 10, 92), Label("Recipe", 10, 66),
+                    new Forms.TextBox { Name = "txtA", Text = "301", Left = 85, Top = 5, Width = 80 }, new Forms.TextBox { Name = "txtB", Text = "298", Left = 85, Top = 35, Width = 80 }, recipe,
+                    new Forms.TextBox { Name = "txtNoLabel", Text = "7", Left = 230, Top = 5, Width = 50 }, new Forms.TextBox { Name = "txtNote", Text = "ok", Left = 10, Top = 110, Width = 150 }));
+                var alarms = new Forms.ListBox { Name = "lstAlarms", Dock = Forms.DockStyle.Fill };
+                alarms.Items.Add("Door open");
+                tabs.TabPages.Add(Page("Alarm", alarms));
+                tabs.TabPages.Add(Page("Locked"));
+                tabs.Selecting += (_, e) => e.Cancel = e.TabPage.Text == "Locked";
+                tabs.SelectedIndexChanged += (_, _) => heard.Add(tabs.SelectedTab.Text);
+                var flat = new Forms.TabControl { Top = 195, Width = 380, Height = 70, Appearance = Forms.TabAppearance.Buttons };
+                flat.TabPages.Add(Page("Left", Label("first", 5, 5)));
+                flat.TabPages.Add(Page("Right", Label("second", 5, 5)));
+                form.Controls.AddRange(new Forms.Control[] { tabs, flat });
+            });
+            using var repo = new TempRepo();
+            var config = ScreenToolsTests.On();
+            using var tools = new ScreenTools(config);
+            var context = repo.Context(prompt: new FixedApproval(ApprovalAnswer.Yes), config: config);
+            Task<ToolResult> ReadAsync() => ScreenToolsTests.Tool(tools, "screen_read").Run(context, new { window = title });
+            Task<ToolResult> ActAsync(string steps) => ScreenToolsTests.Tool(tools, "screen_act").Run(context, new { window = title, steps });
+
+            var read = (await ReadAsync()).Output;
+            Assert.Contains("edit \"Temp 1\" #txtA = 301", read);
+            Assert.Contains("edit \"Temp 2\" #txtB = 298", read);
+            Assert.Contains("combobox \"Recipe\" #cboRecipe = RCP-A", read);
+            Assert.Contains("edit \"Remark\" #txtNote = ok", read); // the label above it
+            Assert.Contains("edit #txtNoLabel = 7", read); // the text before it is the unit of another field
+            Assert.Equal(read, (await ReadAsync()).Output); // with the same numbers
+
+            var typed = (await ActAsync("type \"Temp 2\" = 305\nchoose \"Recipe\" = RCP-B")).Output;
+            Assert.Contains("edit \"Temp 2\" #txtB = 305", typed);
+            Assert.Contains("= RCP-B", typed);
+            Assert.DoesNotContain("#txtA", typed);
+
+            var alarm = (await ActAsync("open " + Regex.Match(read, @"\[(\d+)\] ""Alarm""").Groups[1].Value)).Output;
+            Assert.Contains("\"Alarm\" (open)", alarm);
+            Assert.Contains("] Door open", alarm);
+            Assert.Matches(@"list #lstAlarms: 1 row", alarm); // not "Recipe", a label of the other page
+            Assert.Contains("second", (await ActAsync("press \"Right\"")).Output); // tabs that look like buttons
+
+            var locked = await ActAsync("press \"Locked\"");
+            Assert.True(locked.IsError);
+            Assert.Contains("did not change to this tab", locked.Output);
+            Assert.Contains("edit \"Temp 1\" #txtA = 301", (await ActAsync("press \"Main\"")).Output);
+            Assert.Equal(new[] { "Alarm", "Main" }, heard);
+        }
+
         /// <summary>Nothing is typed here: WPF would bring the window to the front for it, and take the keyboard from who works on this PC.</summary>
         [Fact]
         public async Task Works_in_a_real_WPF_window()

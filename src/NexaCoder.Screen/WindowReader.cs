@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -42,6 +43,8 @@ namespace NexaCoder.Screen
         TimeSpan _limit;
         int _nodes;
         bool _cut;
+        IntPtr _window;
+        HashSet<string>? _labels;
 
         public WindowReader()
         {
@@ -52,7 +55,7 @@ namespace NexaCoder.Screen
             foreach (var property in new[]
             {
                 known.Element.Name, known.Element.ControlType, known.Element.AutomationId, known.Element.IsEnabled, known.Element.IsPassword, known.Element.BoundingRectangle,
-                known.Value.Value, known.Toggle.ToggleState, known.SelectionItem.IsSelected, known.ExpandCollapse.ExpandCollapseState, known.Grid.RowCount, known.Grid.ColumnCount, known.RangeValue.Value,
+                known.Element.FrameworkId, known.Value.Value, known.Toggle.ToggleState, known.SelectionItem.IsSelected, known.ExpandCollapse.ExpandCollapseState, known.Grid.RowCount, known.Grid.ColumnCount, known.RangeValue.Value,
                 known.Element.RuntimeId,
             }) _properties.Add(property);
             _kinds = new CacheRequest { TreeScope = TreeScope.Element, AutomationElementMode = AutomationElementMode.Full };
@@ -63,12 +66,15 @@ namespace NexaCoder.Screen
         public void Dispose() => _automation.Dispose();
 
         /// <summary>The whole window, or the part with this number of the last reading.</summary>
-        public JsonNode Read(IntPtr handle, int? part, int seconds)
+        /// <param name="again">Only to find a control: what the last look found stays.</param>
+        public JsonNode Read(IntPtr handle, int? part, int seconds, bool again = false)
         {
             Begin(seconds);
+            _window = handle;
+            _labels = null;
             var top = part is int number ? Numbered(handle, number) : Window(handle);
             if (!_numbers.TryGetValue(handle.ToInt64(), out var numbers)) _numbers[handle.ToInt64()] = numbers = new Numbers();
-            if (part is null)
+            if (part is null && !again)
             {
                 numbers.Drawn.Clear();
                 numbers.Spots.Clear();
@@ -136,6 +142,7 @@ namespace NexaCoder.Screen
         {
             public List<AutomationElement?> Elements { get; } = new(); // null: the number of a drawn text
             public Dictionary<string, int> Known { get; } = new();
+            public Dictionary<int, (string Said, string Label)> Labels { get; } = new(); // fields that Windows gives another name than what stands beside them
             public Dictionary<int, Spot> Spots { get; } = new(); // the drawn texts that the last look found
             public List<(JsonObject Node, System.Drawing.Rectangle Place)> Drawn { get; } = new(); // what the program draws itself, in the last reading
         }
@@ -183,9 +190,10 @@ namespace NexaCoder.Screen
             : new List<System.Drawing.Rectangle>();
 
         /// <summary>A control keeps its number for as long as it is there: a second reading then shows what changed, and earlier numbers still hold.</summary>
-        int NumberOf(AutomationElement element, Numbers numbers)
+        /// <param name="place">Where it stands, for one that Windows gives no lasting id: the tabs of Windows Forms.</param>
+        int NumberOf(AutomationElement element, Numbers numbers, string place = "")
         {
-            var id = string.Join(".", Get(element, _automation.PropertyLibrary.Element.RuntimeId, Array.Empty<int>()));
+            var id = place.Length > 0 ? place : string.Join(".", Get(element, _automation.PropertyLibrary.Element.RuntimeId, Array.Empty<int>()));
             if (id.Length > 0 && numbers.Known.TryGetValue(id, out int known))
             {
                 numbers.Elements[known - 1] = element;
@@ -254,12 +262,16 @@ namespace NexaCoder.Screen
                 }
             }
 
+            if (Get(parent, _automation.PropertyLibrary.Element.FrameworkId, "") is "WinForm" or "Win32" || found.Any(f => Get(f.Element, _automation.PropertyLibrary.Element.FrameworkId, "") is "WinForm")) Label(found, numbers);
+            var tabs = string.Join(".", Get(parent, _automation.PropertyLibrary.Element.RuntimeId, Array.Empty<int>()));
+            int tabsSeen = 0;
+
             // Windows Forms gives the page of a tab first and the tabs after it.
             foreach (var (element, node, kind) in of == ControlType.Tab ? found.OrderBy(f => f.Kind == ControlType.TabItem ? 0 : 1) : found.AsEnumerable())
             {
                 if (IsWorked(kind) || HasRows(kind))
                 {
-                    node["n"] = NumberOf(element, numbers);
+                    node["n"] = NumberOf(element, numbers, kind == ControlType.TabItem && tabs.Length > 0 ? $"{tabs}/{tabsSeen++}/{(string?)node["name"]}" : "");
                 }
 
                 if (HasRows(kind)) Rows(element, node, kind, numbers, depth);
@@ -271,7 +283,7 @@ namespace NexaCoder.Screen
                 {
                     // Its number comes before those inside of it, so it can be read on its own when the window is too long.
                     int number = 0;
-                    if (node["name"] is not null || node["id"] is not null)
+                    if (node["n"] is null && (node["name"] is not null || node["id"] is not null))
                     {
                         number = NumberOf(element, numbers);
                     }
@@ -285,7 +297,7 @@ namespace NexaCoder.Screen
                     else if (kind is ControlType.Pane or ControlType.Custom or ControlType.Group && node["drawn"] is null && IsLarge(element))
                     {
                         node["drawn"] = true;
-                        numbers.Drawn.Add((node, Get(element, _automation.PropertyLibrary.Element.BoundingRectangle, System.Drawing.Rectangle.Empty)));
+                        if (numbers.Drawn.All(d => (string?)d.Node["id"] is not { } drawn || drawn != (string?)node["id"])) numbers.Drawn.Add((node, Get(element, _automation.PropertyLibrary.Element.BoundingRectangle, System.Drawing.Rectangle.Empty)));
                     }
                 }
 
@@ -295,6 +307,76 @@ namespace NexaCoder.Screen
 
             return nodes;
         }
+
+        /// <summary>
+        /// Windows calls a field after the label that was made just before it. In a window whose labels were made first, that is the last
+        /// of them, whatever it stands beside, also one of another page. The label to the left of a field, or else right above it, is its
+        /// name then.
+        /// </summary>
+        void Label(List<(AutomationElement Element, JsonObject Node, ControlType Kind)> found, Numbers numbers)
+        {
+            var places = found.Select(f => Get(f.Element, _automation.PropertyLibrary.Element.BoundingRectangle, System.Drawing.Rectangle.Empty)).ToList();
+            bool IsText(int i) => found[i].Kind == ControlType.Text && ((string?)found[i].Node["name"] ?? "").Length > 0 && places[i].Width > 0;
+            static bool IsField(ControlType kind) => kind is ControlType.Edit or ControlType.ComboBox or ControlType.Spinner or ControlType.Slider;
+            static bool Beside(System.Drawing.Rectangle a, System.Drawing.Rectangle b) => Math.Min(a.Bottom, b.Bottom) - Math.Max(a.Top, b.Top) > Math.Min(a.Height, b.Height) / 2;
+            var texts = Enumerable.Range(0, found.Count).Where(IsText).ToList();
+            var used = new HashSet<int>();
+            for (int i = 0; i < found.Count; i++)
+            {
+                var (element, node, kind) = found[i];
+                var field = places[i];
+                if (!(IsField(kind) || HasRows(kind)) || field.Width <= 0) continue;
+                var said = Clean(Get(element, _automation.PropertyLibrary.Element.Name, ""));
+                if (said.Length > 0 ? !Labels().Contains(said) && node["name"] is not null : HasRows(kind)) continue; // the program gave it
+
+                // Not across another control, and not a unit that belongs to the field before it.
+                int? left = texts.Where(t => Beside(places[t], field) && places[t].Right <= field.Left + 4)
+                    .OrderByDescending(t => places[t].Right).Select(t => (int?)t).FirstOrDefault();
+                if (left is int l && Enumerable.Range(0, found.Count).Where(o => o != l && o != i && !IsText(o) && places[o].Width > 0 && Beside(places[o], field) && places[o].Left < field.Left && places[o].Right <= field.Left + 4)
+                        .Any(o => places[o].Left >= places[l].Left || places[l].Left - places[o].Right < field.Left - places[l].Right)) left = null;
+                int? above = texts.Where(t => places[t].Bottom <= field.Top + 4 && field.Top - places[t].Bottom <= Math.Max(16, field.Height) && places[t].Left < field.Right && places[t].Right > field.Left)
+                    .Where(t => !found.Where((f, o) => IsField(f.Kind) && o != i && Beside(places[o], places[t]) && places[o].Left >= places[t].Right).Any())
+                    .OrderByDescending(t => places[t].Bottom).ThenBy(t => Math.Abs(places[t].Left - field.Left)).Select(t => (int?)t).FirstOrDefault();
+                var label = (left ?? above) is int best ? (string)found[best].Node["name"]! : "";
+                if (label == said && node["name"] is not null) continue;
+                if (label.Length > 0) node["name"] = label;
+                else node.Remove("name");
+                if ((left ?? above) is int mine && found[mine].Node["id"] is null) used.Add(mine);
+                numbers.Labels[NumberOf(element, numbers)] = (said, label);
+            }
+
+            foreach (int i in used.OrderByDescending(i => i)) found.RemoveAt(i); // it is told with its field
+        }
+
+        /// <summary>The texts of all labels of the window that is read, also of those on pages that are not open.</summary>
+        HashSet<string> Labels()
+        {
+            if (_labels is not null) return _labels;
+            var labels = _labels = new HashSet<string>(StringComparer.Ordinal);
+            var text = new StringBuilder(500);
+            EnumChildWindows(_window, (child, _) =>
+            {
+                text.Clear();
+                GetClassName(child, text, text.Capacity);
+                if (text.ToString().IndexOf("STATIC", StringComparison.OrdinalIgnoreCase) < 0) return true;
+                text.Clear();
+                InternalGetWindowText(child, text, text.Capacity); // asks Windows and not the program, which may be busy
+                if (Clean(text.ToString()).Replace("&", "") is { Length: > 0 } label) labels.Add(label);
+                return true;
+            }, IntPtr.Zero);
+            return labels;
+        }
+
+        delegate bool EachWindow(IntPtr window, IntPtr more);
+
+        [DllImport("user32.dll")]
+        static extern bool EnumChildWindows(IntPtr window, EachWindow each, IntPtr more);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        static extern int GetClassName(IntPtr window, StringBuilder name, int size);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        static extern int InternalGetWindowText(IntPtr window, StringBuilder text, int size);
 
         /// <summary>What a request can name later: it can be pressed, filled in or chosen, or holds a long text.</summary>
         static bool IsWorked(ControlType kind) => kind is ControlType.Button or ControlType.SplitButton or ControlType.Edit or ControlType.Document or ControlType.CheckBox or ControlType.RadioButton or ControlType.ComboBox
@@ -446,6 +528,13 @@ namespace NexaCoder.Screen
         /// <summary>The items of a list or an open combo box, to choose one.</summary>
         internal List<AutomationElement> ItemsOf(AutomationElement element) => Items(element);
 
+        /// <summary>The name that the reading with this number gave this control.</summary>
+        internal string NameOf(IntPtr handle, int number, AutomationElement element, ControlType kind)
+        {
+            var name = NameOf(element, kind);
+            return _numbers.TryGetValue(handle.ToInt64(), out var numbers) && numbers.Labels.TryGetValue(number, out var given) && given.Said == name ? given.Label : name;
+        }
+
         /// <summary>The name a reading gives this control.</summary>
         internal string NameOf(AutomationElement element, ControlType kind)
         {
@@ -488,10 +577,30 @@ namespace NexaCoder.Screen
         internal List<AutomationElement> ByName(IntPtr handle, string name)
         {
             var wanted = Plain(name);
-            Begin(5);
             var found = new List<AutomationElement>();
+            if (wanted.Length == 0) return found;
+
+            // As a reading names them: what a field is called can depend on what stands beside it.
+            var nodes = Read(handle, null, 10, again: true)["nodes"] as JsonArray ?? new JsonArray();
+            var numbers = _numbers[handle.ToInt64()];
+            Told(nodes);
+            if (found.Count > 0 && !_cut) return found;
+
+            // A reading leaves out most items of a long list, and may not get to the end of the window when the PC is busy.
+            var renamed = numbers.Labels.Where(l => numbers.Elements[l.Key - 1] is not null).Select(l => (Element: numbers.Elements[l.Key - 1]!, l.Value.Label)).ToList();
+            found.AddRange(renamed.Where(r => Plain(r.Label) == wanted && !found.Any(f => f.Equals(r.Element)) && r.Element.IsAvailable && !Get(r.Element, _automation.PropertyLibrary.Element.IsOffscreen, false)).Select(r => r.Element));
+            Begin(5);
             using (_kinds.Activate()) Look(Window(handle), 0);
             return found;
+
+            void Told(JsonArray some)
+            {
+                foreach (var node in some.OfType<JsonObject>())
+                {
+                    if (node["n"] is JsonValue n && Plain((string?)node["name"] ?? "") == wanted && numbers.Elements[(int)n - 1] is { } element && IsWorked(KindOf(element))) found.Add(element);
+                    if (node["in"] is JsonArray inside) Told(inside);
+                }
+            }
 
             void Look(AutomationElement at, int depth)
             {
@@ -500,7 +609,7 @@ namespace NexaCoder.Screen
                     if (depth > MaxDepth || Enough()) return;
                     _nodes++;
                     var kind = KindOf(child);
-                    if (IsWorked(kind) && wanted.Length > 0 && Plain(Get(child, _automation.PropertyLibrary.Element.Name, "")) == wanted) found.Add(child);
+                    if (IsWorked(kind) && Plain(Get(child, _automation.PropertyLibrary.Element.Name, "")) == wanted && !renamed.Any(r => r.Element.Equals(child)) && !found.Any(f => f.Equals(child))) found.Add(child);
                     if (!HasRows(kind) && kind is not (ControlType.Button or ControlType.Text or ControlType.Edit or ControlType.ScrollBar or ControlType.TitleBar)) Look(child, depth + 1);
                 }
             }
