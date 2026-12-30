@@ -37,6 +37,7 @@ namespace NexaCoder.Screen
             string? problem = null;
             var clock = Stopwatch.StartNew();
             _since = unchecked((uint)Environment.TickCount - UserIdle);
+            _reader.Begin(seconds);
             bool drew = _reader.HasSpots(handle); // then what is drawn is looked at again afterwards
             foreach (var step in steps.OfType<JsonObject>())
             {
@@ -64,8 +65,15 @@ namespace NexaCoder.Screen
             }
 
             int left = Math.Max(3, seconds - (int)clock.Elapsed.TotalSeconds);
-            var after = drew ? new WindowPicture(_reader).Look(handle, 0, left) : _reader.Read(handle, null, left).AsObject();
-            answer["after"] = after;
+            try
+            {
+                answer["after"] = drew ? new WindowPicture(_reader).Look(handle, 0, left) : _reader.Read(handle, null, left).AsObject();
+            }
+            catch (Exception ex) when (ex is ScreenException || WindowReader.IsGone(ex))
+            {
+                answer["after"] = new JsonObject { ["cut"] = true }; // the steps are done all the same, and that has to be told
+            }
+
             return answer;
         }
 

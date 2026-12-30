@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Threading.Tasks;
 using NexaCoder.Core.Permissions;
 using NexaCoder.Core.Tools;
@@ -56,6 +57,101 @@ namespace NexaCoder.Tests
 
             var after = Nodes(ScreenToolsTests.Main.Replace("\"value\":\"301\"", "\"value\":\"302\"").Replace("\"name\":\"IDLE\"", "\"name\":\"RUN\"").Replace("{\"kind\":\"checkbox\",\"name\":\"Auto\",\"checked\":\"on\",\"n\":6},", ""));
             Assert.Equal("[4] edit \"Temp 1\" #txtTemp1 = 302\ntext \"RUN\" #lblState\nNo longer there: [6] \"Auto\"", ScreenText.Changes(before, after, 1000));
+            Assert.Equal("[4] edit \"Temp 1\" #txtTemp1 = 302\ntext \"RUN\" #lblState", ScreenText.Changes(before, after, 1000, whole: false));
+        }
+
+        [Fact]
+        public async Task What_could_not_be_read_in_time_is_not_told_to_be_gone()
+        {
+            using var repo = new TempRepo();
+            var config = ScreenToolsTests.On();
+            var screen = new ScreenToolsTests.FakeScreen { Nodes = ScreenToolsTests.Main };
+            using var tools = new ScreenTools(config, screen);
+            var context = repo.Context(autoApprove: true, prompt: new FixedApproval(ApprovalAnswer.Yes), config: config);
+            var act = ScreenToolsTests.Tool(tools, "screen_act");
+            await ScreenToolsTests.Tool(tools, "screen_read").Run(context, new { window = "1" });
+            const string partly = "Not all of the window could be read after this: it was too slow, or has too much. What else is different is not known, so read it again before the next step.";
+
+            screen.Work = "{\"done\":[\"pressed\"],\"after\":{\"cut\":true}}";
+            Assert.Equal("1. press \"Alarm\": pressed\n" + partly, (await act.Run(context, new { window = "1", steps = "press 2" })).Output);
+
+            // The numbers of the reading before still hold, also after a part of the window was read.
+            screen.Work = "{\"done\":[\"pressed\"],\"after\":{\"nodes\":[{\"kind\":\"text\",\"name\":\"RUN\"}],\"cut\":true}}";
+            var part = (await act.Run(context, new { window = "1", steps = "press 2" })).Output;
+            Assert.StartsWith("1. press \"Alarm\": pressed\nDifferent in the window now:\n", part);
+            Assert.Contains("\ntext \"RUN\"\n", part);
+            Assert.DoesNotContain("No longer there", part);
+            Assert.EndsWith("\n" + partly, part);
+
+            screen.Work = "{\"done\":[\"filled in\"],\"after\":{\"nodes\":" + ScreenToolsTests.Main.Replace("\"value\":\"301\"", "\"value\":\"302\"") + "}}";
+            var whole = (await act.Run(context, new { window = "1", steps = "type 4 = 302" })).Output;
+            Assert.Contains("\n[4] edit \"Temp 1\" #txtTemp1 = 302", whole);
+            Assert.DoesNotContain(partly, whole);
+        }
+
+        [Fact]
+        public async Task Steps_without_an_answer_may_have_been_done()
+        {
+            using var repo = new TempRepo();
+            var config = ScreenToolsTests.On();
+            var screen = new ScreenToolsTests.FakeScreen { Nodes = ScreenToolsTests.Main, Fails = new ScreenException("The window did not answer within 35 seconds: its program is busy or hangs.") { Unanswered = true } };
+            using var tools = new ScreenTools(config, screen);
+            var context = repo.Context(autoApprove: true, prompt: new FixedApproval(ApprovalAnswer.Yes), config: config);
+            var act = ScreenToolsTests.Tool(tools, "screen_act");
+            await ScreenToolsTests.Tool(tools, "screen_read").Run(context, new { window = "1" });
+
+            var late = await act.Run(context, new { window = "1", steps = "press 2" });
+
+            Assert.True(late.IsError);
+            Assert.Contains("may have been done all the same: read the window before you do any of them again", late.Output);
+            Assert.Contains("Read the window first", (await act.Run(context, new { window = "1", steps = "press 2" })).Output);
+
+            screen.Fails = new ScreenException("The window is not there any more.");
+            await ScreenToolsTests.Tool(tools, "screen_read").Run(context, new { window = "1" });
+            Assert.DoesNotContain("may have been done", (await act.Run(context, new { window = "1", steps = "press 2" })).Output);
+        }
+
+        [Fact]
+        public async Task A_program_that_is_busy_after_a_press_is_told_as_that()
+        {
+            var title = "nexacoder test " + Guid.NewGuid().ToString("N").Substring(0, 8);
+            using var over = new ManualResetEventSlim();
+            using var window = ScreenToolsTests.TestWindow.Wpf(title, () =>
+            {
+                var panel = new Wpf.StackPanel();
+                var state = new Wpf.TextBlock { Text = "IDLE" };
+                var start = new Wpf.Button { Name = "Load", Content = "Load" };
+                start.Click += (_, _) =>
+                {
+                    over.Wait(TimeSpan.FromSeconds(60));
+                    state.Text = "LOADED";
+                };
+                panel.Children.Add(state);
+                panel.Children.Add(start);
+                return panel;
+            });
+            using var repo = new TempRepo();
+            var config = ScreenToolsTests.On();
+            using var tools = new ScreenTools(config);
+            var context = repo.Context(prompt: new FixedApproval(ApprovalAnswer.Yes), config: config);
+            var read = ScreenToolsTests.Tool(tools, "screen_read");
+            var number = Regex.Match((await read.Run(context, new { window = title })).Output, @"\[(\d+)\][^\n]*#Load\b").Groups[1].Value;
+
+            config.Computer.TimeoutSeconds = 3;
+            var result = await ScreenToolsTests.Tool(tools, "screen_act").Run(context, new { window = title, steps = "press " + number });
+            over.Set();
+
+            Assert.StartsWith("1. press \"Load\" #Load: pressed\nNot all of the window could be read after this", result.Output);
+            Assert.DoesNotContain("No longer there", result.Output);
+            config.Computer.TimeoutSeconds = 60;
+            var now = "";
+            for (int i = 0; i < 40 && !now.Contains("LOADED"); i++) // for a moment Windows still calls it hung
+            {
+                await Task.Delay(100);
+                now = (await read.Run(context, new { window = title })).Output;
+            }
+
+            Assert.Contains("LOADED", now);
         }
 
         [Fact]

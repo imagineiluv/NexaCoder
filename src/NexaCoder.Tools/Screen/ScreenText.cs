@@ -44,8 +44,9 @@ namespace NexaCoder.Tools.Screen
         /// <summary>
         /// The lines that are new or say something else than before, and what is gone; all of the window when most of it is different.
         /// Empty when nothing changed. A control keeps its number, so its line is the same when nothing about it changed.
+        /// When only a part could be read (<paramref name="whole"/>), nothing is said to be gone.
         /// </summary>
-        public static string Changes(JsonArray before, JsonArray after, int maxTokens)
+        public static string Changes(JsonArray before, JsonArray after, int maxTokens, bool whole = true)
         {
             var old = new Dictionary<string, int>();
             foreach (var line in LinesOf(before)) old[line] = old.TryGetValue(line, out int times) ? times + 1 : 1;
@@ -57,7 +58,8 @@ namespace NexaCoder.Tools.Screen
                 else changed.Add(line);
             }
 
-            var gone = Numbered(before).Where(n => !Numbered(after).ContainsKey(n.Key)).Select(n => n.Value).ToList();
+            var there = Numbered(after);
+            var gone = whole ? Numbered(before).Where(n => !there.ContainsKey(n.Key)).Select(n => n.Value).ToList() : new List<string>();
             if (changed.Count == 0 && gone.Count == 0) return "";
             if (changed.Count > 6 && changed.Count * 3 > now.Count * 2) return Window(after, maxTokens);
             var sb = new StringBuilder();
@@ -81,21 +83,24 @@ namespace NexaCoder.Tools.Screen
                 lines.Add(nodes, 0);
                 return lines.ToString().Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0).ToList();
             }
+        }
 
-            static Dictionary<int, string> Numbered(JsonArray nodes)
+        /// <summary>How many controls of a reading have a number.</summary>
+        public static int Controls(JsonArray nodes) => Numbered(nodes).Count;
+
+        static Dictionary<int, string> Numbered(JsonArray nodes)
+        {
+            var found = new Dictionary<int, string>();
+            Add(nodes);
+            return found;
+
+            void Add(JsonArray all)
             {
-                var found = new Dictionary<int, string>();
-                Add(nodes);
-                return found;
-
-                void Add(JsonArray all)
+                foreach (var node in all.OfType<JsonObject>())
                 {
-                    foreach (var node in all.OfType<JsonObject>())
-                    {
-                        var name = (string?)node["name"] is { Length: > 0 } said ? $" \"{said}\"" : (string?)node["id"] is { Length: > 0 } id ? " #" + id : "";
-                        if ((int?)node["n"] is int number) found[number] = $"[{number}]{name}";
-                        if (node["in"] is JsonArray inside) Add(inside);
-                    }
+                    var name = (string?)node["name"] is { Length: > 0 } said ? $" \"{said}\"" : (string?)node["id"] is { Length: > 0 } id ? " #" + id : "";
+                    if ((int?)node["n"] is int number) found[number] = $"[{number}]{name}";
+                    if (node["in"] is JsonArray inside) Add(inside);
                 }
             }
         }

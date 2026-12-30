@@ -12,6 +12,9 @@ namespace NexaCoder.Tools.Screen
     public sealed class ScreenException : Exception
     {
         public ScreenException(string message, Exception? inner = null) : base(message, inner) { }
+
+        /// <summary>The question was asked and no answer came: what it asked for may have been done.</summary>
+        public bool Unanswered { get; init; }
     }
 
     /// <summary>Answers what is on the screen: "windows", "read" and "table", as nexacoder-screen.exe does.</summary>
@@ -40,19 +43,21 @@ namespace NexaCoder.Tools.Screen
         }
 
         /// <summary>A single call into the other program can take this long before Windows gives it up, after the time for the whole window has passed.</summary>
-        internal int MoreSeconds { get; init; } = 10;
+        internal int MoreSeconds { get; init; } = 15;
 
         public async Task<JsonNode> AskAsync(string method, JsonObject parameters, CancellationToken cancellationToken)
         {
             await _one.WaitAsync(cancellationToken).ConfigureAwait(false);
             int seconds = Math.Max(1, _seconds());
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            bool asked = false;
             try
             {
                 limit.CancelAfter(TimeSpan.FromSeconds(seconds + MoreSeconds));
                 parameters["seconds"] = seconds;
                 int id = ++_last;
                 var transport = _transport ??= await StartAsync(limit.Token).ConfigureAwait(false);
+                asked = true;
                 await transport.SendAsync(new JsonObject { ["jsonrpc"] = "2.0", ["id"] = id, ["method"] = method, ["params"] = parameters }, limit.Token).ConfigureAwait(false);
                 while (true)
                 {
@@ -66,12 +71,12 @@ namespace NexaCoder.Tools.Screen
             {
                 Stop();
                 cancellationToken.ThrowIfCancellationRequested();
-                throw new ScreenException($"The window did not answer within {seconds + MoreSeconds} second{(seconds + MoreSeconds == 1 ? "" : "s")}: its program is busy or hangs.");
+                throw new ScreenException($"The window did not answer within {seconds + MoreSeconds} second{(seconds + MoreSeconds == 1 ? "" : "s")}: its program is busy or hangs.") { Unanswered = asked };
             }
             catch (Exception ex) when (ex is IOException or ObjectDisposedException or InvalidOperationException or McpException)
             {
                 Stop();
-                throw new ScreenException($"nexacoder-screen.exe ended ({ex.Message.Trim()}). Ask again: it is started anew.", ex);
+                throw new ScreenException($"nexacoder-screen.exe ended ({ex.Message.Trim()}). Ask again: it is started anew.", ex) { Unanswered = asked };
             }
             finally
             {
