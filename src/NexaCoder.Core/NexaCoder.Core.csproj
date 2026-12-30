@@ -38,6 +38,7 @@
     <PackageReference Include="YamlDotNet" Version="18.1.2" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="Mcp\ScenarioValidation.cs" />
     <Compile Include="Files\GraphRevision.cs" />
     <Compile Include="Files\WorkflowGraph.cs" />
     <Compile Include="..\SharedAssemblyInfo.cs">

@@ -65,6 +65,53 @@ namespace NexaCoder.Tests
         }
 
         [Theory]
+        [InlineData(true, true, false)]
+        [InlineData(false, true, false)]
+        [InlineData(true, false, false)]
+        [InlineData(true, true, true)]
+        public async Task Graph_checks_require_current_revision_and_read_only_server(bool readOnly, bool matches, bool executed)
+        {
+            using var pc = new TempRepo();
+            using var repo = new TempRepo();
+            var config = TestBenchConfig(Install(pc), repo.Root, false, false);
+            const string draft = "{\"id\":\"한글\"}";
+            int checks = 0;
+            var transport = new FakeMcpTransport((method, parameters) =>
+            {
+                if (method == "tools/list") return new JsonObject
+                {
+                    ["tools"] = new JsonArray(FakeMcpTransport.Tool("authoring_catalog", readOnly: true),
+                        FakeMcpTransport.Tool("tb_authoring_guide", readOnly: true),
+                        FakeMcpTransport.Tool("tb_validate_draft", readOnly: true),
+                        FakeMcpTransport.Tool("tb_validate_all", readOnly: readOnly))
+                };
+                if (method != "tools/call") return FakeMcpTransport.DefaultHandler(method, parameters);
+                string text;
+                if (McpClient.Str(parameters!["name"]) == "authoring_catalog")
+                    text = System.Text.Json.JsonSerializer.Serialize(new { version = 1, skills = new[] {
+                        new { skillId = "testbench-scenario", artifactKind = "scenario", format = "nexa-scenario/0.1",
+                            guideTool = "tb_authoring_guide", checkTool = "tb_validate_draft", version = "1.0" } } });
+                else
+                {
+                    Assert.Equal("tb_validate_all",McpClient.Str(parameters["name"]));
+                    Assert.Equal(draft,McpClient.Str(parameters["arguments"]!["json"]));
+                    checks++;
+                    text = System.Text.Json.JsonSerializer.Serialize(new { valid = true, workflowValid = true, plans = 2,
+                        visibleSteps = 5, saved = false, executed, profileRevision = NexaCoder.Core.Files.BackupStore.HashBytes(
+                            System.Text.Encoding.UTF8.GetBytes(matches ? draft : "old")) });
+                }
+                return new JsonObject { ["content"] = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = text }) };
+            });
+            using var manager = new McpManager(config, repo.Root, _ => transport);
+            var server = manager.Servers.Single(s => s.Name == BuiltInMcpRegistry.TestBench);
+            var check = ScenarioValidation.CheckAsync(server,draft,CancellationToken.None);
+            if (!readOnly) await Assert.ThrowsAsync<InvalidOperationException>(() => check);
+            else if (!matches || executed) await Assert.ThrowsAsync<InvalidDataException>(() => check);
+            else Assert.Equal(new ScenarioValidation(2,5),await check);
+            Assert.Equal(readOnly ? 1 : 0,checks);
+        }
+
+        [Theory]
         [InlineData("1.0", "TestBench scenario v1.0")]
         [InlineData("invalid", "Scenario guide unavailable")]
         public async Task Trusted_catalog_matches_only_installed_tools_and_disconnect_clears_status(string version, string expected)

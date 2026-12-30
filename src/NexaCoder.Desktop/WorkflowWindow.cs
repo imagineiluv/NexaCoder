@@ -7,6 +7,8 @@ using System.Windows.Controls;
 using System.Windows.Media;
 using NexaCoder.Core.Files;
 using NexaCoder.Core.Llm;
+using NexaCoder.Core.Mcp;
+using System.Threading;
 
 namespace NexaCoder.Desktop
 {
@@ -16,7 +18,7 @@ namespace NexaCoder.Desktop
         {
             var dialog = new Microsoft.Win32.OpenFileDialog { Filter = "Workflow or TestBench profile|*.workflow;*.json" };
             if (dialog.ShowDialog(this) != true) return;
-            try { new WorkflowWindow(dialog.FileName) { Owner = this, Model = () => _vm.Settings?.Llm }.Show(); }
+            try { new WorkflowWindow(dialog.FileName) { Owner = this, Model = () => _vm.Settings?.Llm, Server = () => _vm.ScenarioServer }.Show(); }
             catch (Exception e) { MessageBox.Show(this,e.Message,"Cannot open graph"); }
         }
     }
@@ -24,6 +26,12 @@ namespace NexaCoder.Desktop
     internal sealed class WorkflowWindow : Window
     {
         public Func<LlmOptions?>? Model { get; set; }
+        public Func<McpServerConnection?>? Server { get; set; }
+        readonly CheckBox autoCheck = new() { Content = "Auto-check via TestBench MCP", VerticalAlignment = VerticalAlignment.Center,
+            ToolTip = "Validate the entire profile on the local TestBench server after each edit. No save or run." };
+        CancellationTokenSource? checking;
+        McpServerConnection? approved;
+        string? validated;
         readonly HashSet<int> selected = new();
         readonly Canvas canvas = new();
         readonly TextBox editor = new() { AcceptsReturn = true, AcceptsTab = true, FontFamily = new FontFamily("Consolas"),
@@ -79,6 +87,33 @@ namespace NexaCoder.Desktop
                     list.SelectedIndex = graph.Scenario;
                 };
                 bar.Children.Add(list);
+                bar.Children.Add(autoCheck);
+                autoCheck.Checked += (_,__) =>
+                {
+                    var server = Server?.Invoke();
+                    if (server == null)
+                    {
+                        autoCheck.IsChecked = false;
+                        status.Text = "Configure the built-in TestBench MCP server and open a project folder.";
+                        return;
+                    }
+                    if (MessageBox.Show(this,"Send this entire scenario profile and subsequent edits to the local validator?\n" +
+                        server.Options.Command,"TestBench MCP",MessageBoxButton.YesNo) != MessageBoxResult.Yes)
+                    {
+                        autoCheck.IsChecked = false;
+                        return;
+                    }
+                    approved = server;
+                    CheckDraft();
+                };
+                autoCheck.Unchecked += (_,__) =>
+                {
+                    checking?.Cancel();
+                    approved = null; validated = null;
+                    status.Text = "TestBench MCP off • local checks only";
+                };
+                Add(bar,"Recheck",() => { if (autoCheck.IsChecked == true) CheckDraft(); else autoCheck.IsChecked = true; });
+                Closed += (_,__) => checking?.Cancel();
             }
             Add(bar,graph.Sequence ? "+ Step" : "+ Node",() => Select(false,-1,graph.Sequence ?
                 "{\"t\":0,\"at\":\"\",\"label\":\"\"}" :
@@ -138,6 +173,37 @@ namespace NexaCoder.Desktop
             Draw();
         }
 
+        McpServerConnection CurrentServer()
+        {
+            if (approved == null || !ReferenceEquals(approved,Server?.Invoke()))
+                throw new InvalidOperationException("TestBench connection changed. Enable auto-check again.");
+            return approved;
+        }
+
+        async void CheckDraft()
+        {
+            checking?.Cancel();
+            validated = null;
+            if (approved == null || graph.Errors.Count > 0) return;
+            using var pending = new CancellationTokenSource();
+            checking = pending;
+            var snapshot = graph;
+            status.Text = "Validating all TestBench modes and scenarios…";
+            try
+            {
+                var report = await ScenarioValidation.CheckAsync(CurrentServer(),snapshot.Text,pending.Token);
+                if (pending.IsCancellationRequested || graph != snapshot) return;
+                CurrentServer();
+                validated = snapshot.Text;
+                status.Text = report.ToString();
+            }
+            catch (Exception error)
+            {
+                if (!pending.IsCancellationRequested && graph == snapshot) status.Text = error.Message;
+            }
+            finally { if (checking == pending) checking = null; }
+        }
+
         void AskAI()
         {
             if (editor.Text != initial) throw new InvalidOperationException("Apply pending edits first.");
@@ -189,8 +255,16 @@ namespace NexaCoder.Desktop
                     proposal = await revision.SuggestAsync(client,prompt.Text,cancel.Token);
                     if (cancel.IsCancellationRequested) return;
                     after.Text = revision.Preview(proposal);
+                    if (approved != null)
+                    {
+                        info.Text = "Checking proposal against every TestBench mode and scenario…";
+                        var report = await ScenarioValidation.CheckAsync(CurrentServer(),proposal.Text,cancel.Token);
+                        if (cancel.IsCancellationRequested) return;
+                        CurrentServer();
+                        info.Text = report.ToString();
+                    }
                     accept.IsEnabled = true;
-                    info.Text = "Local structure check passed. Review changes on the right before applying.";
+                    if (approved == null) info.Text = "Local structure check passed. Review changes on the right before applying.";
                 }
                 catch (Exception ex) { if (!cancel.IsCancellationRequested) info.Text = ex.Message; }
                 finally { request.IsEnabled = prompt.IsEnabled = true; }
@@ -208,6 +282,11 @@ namespace NexaCoder.Desktop
             if (editor.Text != initial) throw new InvalidOperationException("Apply the pending edit first.");
             if (graph.Errors.Count > 0) throw new InvalidOperationException(string.Join("\n",graph.Errors));
             if (saved == graph.Text) return;
+            if (approved != null)
+            {
+                CurrentServer();
+                if (validated != graph.Text) throw new InvalidOperationException("Recheck this draft with TestBench before saving.");
+            }
             for (int i = 0; i < graph.Scenarios.Count; i++)
             {
                 var scenario = new WorkflowGraph(graph.Text,i);
@@ -228,6 +307,7 @@ namespace NexaCoder.Desktop
             index = -1; edge = false; editor.Text = initial = "";
             status.Text = graph.Errors.Count == 0 ? "Local structure check passed • select a node or connection to edit JSON" :
                 string.Join("\n",graph.Errors);
+            CheckDraft();
             var rows = new Dictionary<string,int>();
             for (int i = 0; i < graph.Nodes.Count; i++) rows[graph.Nodes[i].Id] = i;
             canvas.Width = 530 + graph.Edges.Count * 14;

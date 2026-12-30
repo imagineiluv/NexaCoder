@@ -17,6 +17,10 @@ namespace NexaCoder.Desktop.ViewModels
     {
         McpManager? _mcp;
 
+        internal McpServerConnection? ScenarioServer => _mcp?.Servers.FirstOrDefault(s =>
+            s.Name == BuiltInMcpRegistry.TestBench && s.Options.Enabled && s.Options.BuiltIn != null &&
+            s.Options.Url == null && !string.IsNullOrEmpty(s.Options.Command));
+
         /// <summary>Every server, as /mcp shows them.</summary>
         readonly ObservableCollection<McpEntry> _mcpEntries = new();
 
