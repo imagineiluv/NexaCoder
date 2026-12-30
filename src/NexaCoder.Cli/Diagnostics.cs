@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using NexaCoder.Core.Agent;
@@ -34,6 +35,8 @@ namespace NexaCoder.Cli
             Console.WriteLine($"Profile: {NexaCoder.Core.Agent.ModelProfile.For(config).Name} (agent.profile){(ShortTools.IsOn(config) ? ", short tool texts (agent.shortTools)" : "")}, replies up to {config.Llm.MaxOutputTokens:N0} tokens (llm.maxOutputTokens)");
             Console.WriteLine("Seed:   " + (client.SentSeed is long seed ? $"{seed} (llm.seed; the same request once more gets the next one)" : "not sent"));
             if (client.DescribeThinking() is { } thinking) Console.WriteLine("Thinking: " + thinking);
+            if (SamplingPresets.IsGlm52(config.Llm.Model))
+                Console.WriteLine("GLM 5.2: server context and reasoning/effort support are not inferred from the model ID; 'toolcheck' tests a synthetic roundtrip.");
             if (client.SendsHarmonyStopTokens) Console.WriteLine("        gpt-oss: requests carry stop_token_ids " + string.Join(", ", OpenAiChatClient.HarmonyStopTokenIds));
 
             try
@@ -81,15 +84,20 @@ namespace NexaCoder.Cli
                 Schema.Object(("path", Schema.String("File path relative to the repository root."), true)));
             var tools = new[] { readTool };
             const string task = "Use the read tool to open README.md, then tell me the title on its first line.";
-            const string fakeFile = "    1| # Hello NexaCoder\n    2| A sample file.";
+            // Unique synthetic content: a guessed fixed title cannot prove that the tool result was used.
+            string title = "Hello NexaCoder " + Guid.NewGuid().ToString("N").Substring(0, 8);
+            string fakeFile = "    1| # " + title + "\n    2| A sample file.";
             const string system = "You are a coding agent. Use the available tools to inspect files instead of guessing.";
 
             Console.WriteLine($"Server: {config.Llm.BaseUrl}  model: {config.Llm.Model}  toolMode: {config.Llm.ToolMode}");
 
-            var native = await TryModeAsync(config.Llm, "native", system, tools, task, fakeFile);
-            var text = native == ToolSupport.Native
+            bool adaptive = SamplingPresets.IsGlm52(config.Llm.Model) &&
+                            string.Equals(config.Agent.Thinking?.Trim(), "adaptive", StringComparison.OrdinalIgnoreCase);
+            if (adaptive) Console.WriteLine("GLM 5.2: the second probe step also requests adaptive thinking; a passing response does not prove the server honored the effort.");
+            var native = await TryModeAsync(config.Llm, "native", system, tools, task, fakeFile, expectedTitle: title, probeLessThinking: adaptive);
+            var text = native is ToolSupport.Native or ToolSupport.TextInNative
                 ? ToolSupport.Skipped
-                : await TryModeAsync(config.Llm, "text", system + "\n\n" + SystemPromptBuilder.TextToolInstructions(tools), tools, task, fakeFile);
+                : await TryModeAsync(config.Llm, "text", system + "\n\n" + SystemPromptBuilder.TextToolInstructions(tools), tools, task, fakeFile, expectedTitle: title, probeLessThinking: adaptive);
 
             Console.WriteLine();
             switch (native, text)
@@ -155,7 +163,7 @@ namespace NexaCoder.Cli
             return 0;
         }
 
-        enum ToolSupport
+        internal enum ToolSupport
         {
             None,
             Native,
@@ -164,11 +172,11 @@ namespace NexaCoder.Cli
             Skipped,
         }
 
-        static async Task<ToolSupport> TryModeAsync(LlmOptions baseOptions, string mode, string system, ToolDefinition[] tools, string task, string fakeFile)
+        internal static async Task<ToolSupport> TryModeAsync(LlmOptions baseOptions, string mode, string system, ToolDefinition[] tools, string task, string fakeFile, System.Net.Http.HttpMessageHandler? handler = null, string expectedTitle = "Hello NexaCoder", bool probeLessThinking = false)
         {
             var options = baseOptions.Clone();
             options.ToolMode = mode;
-            using var client = new OpenAiChatClient(options);
+            using var client = new OpenAiChatClient(options, handler);
             Console.Write($"[{mode}] request with one tool... ");
             var messages = new List<ChatMessage> { ChatMessage.System(system), ChatMessage.User(task) };
             ChatResponse first;
@@ -189,27 +197,43 @@ namespace NexaCoder.Cli
                 return ToolSupport.None;
             }
 
+            if (first.ToolCalls.Count != 1 || Incomplete(first))
+            {
+                Console.WriteLine("invalid probe: expected exactly one complete read call.");
+                return ToolSupport.None;
+            }
+
             var call = first.ToolCalls[0];
             string? path = null;
             try
             {
-                path = CodingAgent.ParseArguments(call.Arguments)["path"]?.ToString();
+                using var args = JsonDocument.Parse(call.Arguments);
+                var obj = args.RootElement;
+                if (obj.ValueKind == JsonValueKind.Object && obj.EnumerateObject().Count() == 1 &&
+                    obj.TryGetProperty("path", out var value) && value.ValueKind == JsonValueKind.String)
+                    path = value.GetString();
             }
-            catch (System.Text.Json.JsonException)
+            catch (JsonException)
             {
             }
 
             var kind = first.ToolCallsFromText ? "as text (parsed)" : "native";
-            Console.WriteLine($"{call.Name}({call.Arguments}) {kind}, {sw.Elapsed.TotalSeconds:0.0}s" + (path is null ? "  [arguments not valid JSON or no path]" : ""));
+            Console.WriteLine($"{call.Name}({call.Arguments}) {kind}, {sw.Elapsed.TotalSeconds:0.0}s");
+            if (call.Name != "read" || !string.Equals(path, "README.md", StringComparison.OrdinalIgnoreCase))
+            {
+                Console.WriteLine("invalid probe: expected read with the single JSON argument path=README.md; no tool result was sent.");
+                return ToolSupport.None;
+            }
 
-            Console.Write($"[{mode}] sending the tool result back... ");
+            Console.Write($"[{mode}] sending the synthetic tool result back... ");
             messages.Add(ChatMessage.Assistant(first.Content, first.ToolCalls, first.Reasoning, first.ToolCallsFromText, first.RawContent));
             messages.Add(ChatMessage.Tool(call.Id, call.Name, fakeFile));
             try
             {
-                var second = await client.CompleteAsync(new ChatRequest { Messages = messages, Tools = tools }, null, CancellationToken.None);
-                bool ok = second.Content.Contains("Hello NexaCoder", StringComparison.OrdinalIgnoreCase);
-                Console.WriteLine(ok ? "answer uses the result." : $"unexpected answer: \"{Shorten(second.Content, 120)}\"");
+                var second = await client.CompleteAsync(new ChatRequest { Messages = messages, Tools = tools, ThinkLess = probeLessThinking }, null, CancellationToken.None);
+                bool ok = second.ToolCalls.Count == 0 && !Incomplete(second) && second.Content.Contains(expectedTitle, StringComparison.OrdinalIgnoreCase);
+                Console.WriteLine(ok ? "answer uses the synthetic result." : $"unexpected or incomplete answer: \"{Shorten(second.Content, 120)}\"");
+                if (!ok) return ToolSupport.None;
             }
             catch (LlmException ex)
             {
@@ -219,6 +243,8 @@ namespace NexaCoder.Cli
 
             return first.ToolCallsFromText ? ToolSupport.TextInNative : ToolSupport.Native;
         }
+
+        static bool Incomplete(ChatResponse response) => response.FinishReason is "length" or "content_filter" or RepeatedText.FinishReason;
 
         static string Shorten(string s, int max)
         {

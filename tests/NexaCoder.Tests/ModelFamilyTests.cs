@@ -30,6 +30,170 @@ namespace NexaCoder.Tests
 
         static string? Template(JsonObject body, string name) => body["chat_template_kwargs"]?[name]?.ToJsonString();
 
+
+        [Theory]
+        [InlineData("zai-org/GLM-5.2")]
+        [InlineData("glm-5.2")]
+        [InlineData("amd/GLM-5.2-MXFP4")]
+        [InlineData("glm-5-2")]
+        [InlineData("glm-5.2[1m]")]
+        public void Glm52_has_its_own_sampling_budget_and_conservative_defaults(string model)
+        {
+            var options = new LlmOptions { Model = model };
+            Assert.Equal(new Sampling(1.0, 0.95, null, null, "GLM-5.2"), options.EffectiveSampling());
+            Assert.Equal(8192, options.ReservedOutputTokens);
+            Assert.False(options.SendsReasoning);
+            Assert.False(options.SendsAllReasoning);
+            Assert.Equal("full", ModelProfile.For(new NexaConfig { Llm = options }).Name);
+            var normal = Body(options);
+            Assert.Null(normal["reasoning_effort"]);
+            Assert.Null(normal["chat_template_kwargs"]);
+        }
+
+        [Theory]
+        [InlineData("glm-5.20")]
+        [InlineData("notglm-5.2")]
+        [InlineData("glm-5.2fake")]
+        [InlineData("glm-5.1")]
+        public void Glm52_does_not_match_unrelated_model_ids(string model)
+        {
+            var options = new LlmOptions { Model = model };
+            Assert.NotEqual("GLM-5.2", options.EffectiveSampling().Family);
+            Assert.Equal("false", Template(Body(options, new ChatRequest { ThinkLess = true }), "enable_thinking"));
+        }
+
+        [Fact]
+        public void Glm52_less_thinking_uses_high_instead_of_low_or_disabling_thinking()
+        {
+            var options = new LlmOptions { Model = "glm-5.2" };
+            var body = Body(options, new ChatRequest { ThinkLess = true, Tools = new[] { Read } });
+            Assert.Equal("\"high\"", Template(body, "reasoning_effort"));
+            Assert.Null(Template(body, "enable_thinking"));
+            Assert.Null(Template(body, "clear_thinking"));
+            Assert.Null(body["reasoning_effort"]);
+            Assert.Null(options.ExtraBody);
+            Assert.Null(Body(options)["chat_template_kwargs"]);
+        }
+
+        [Fact]
+        public void Glm52_owner_settings_and_raw_template_take_precedence()
+        {
+            var options = new LlmOptions { Model = "glm-5.2", Temperature = 0.3, TopP = null, MaxOutputTokens = 1234, ReasoningEffort = "max" };
+            var body = Body(options, new ChatRequest { ThinkLess = true, Tools = new[] { Read } });
+            Assert.Equal(0.3, body["temperature"]!.GetValue<double>());
+            Assert.Null(body["top_p"]);
+            Assert.Equal(1234, body["max_tokens"]!.GetValue<int>());
+            Assert.Equal("max", body["reasoning_effort"]!.GetValue<string>());
+            Assert.Null(body["chat_template_kwargs"]);
+
+            var raw = new LlmOptions { Model = "glm-5.2", ExtraBody = new JsonObject
+            {
+                ["chat_template_kwargs"] = new JsonObject { ["reasoning_effort"] = "max", ["enable_thinking"] = false, ["other"] = 1 }
+            } };
+            var less = Body(raw, new ChatRequest { ThinkLess = true });
+            Assert.Equal(raw.ExtraBody!["chat_template_kwargs"]!.ToJsonString(), less["chat_template_kwargs"]!.ToJsonString());
+            Assert.Null(less["reasoning_effort"]);
+
+            var pinned = new LlmOptions { Model = "glm-5.2", ExtraBody = new JsonObject { ["reasoning_effort"] = "max" } };
+            Assert.Equal("max", Body(pinned, new ChatRequest { ThinkLess = true })["reasoning_effort"]!.GetValue<string>());
+            Assert.Null(Body(pinned, new ChatRequest { ThinkLess = true })["chat_template_kwargs"]);
+        }
+
+        [Fact]
+        public void Glm52_only_sends_current_reasoning_when_explicitly_enabled_and_only_as_reasoning_content()
+        {
+            var request = new ChatRequest { Messages = new[]
+            {
+                ChatMessage.User("first"),
+                ChatMessage.Assistant("done", reasoning: "old"),
+                ChatMessage.User("second"),
+                ChatMessage.Assistant("", new[] { new ToolCall("call", "read", "{}") }, "current"),
+                ChatMessage.Tool("call", "read", "content"),
+            }, Tools = new[] { Read } };
+            var disabled = Body(new LlmOptions { Model = "glm-5.2" }, request)["messages"]!;
+            Assert.Null(disabled[3]!["reasoning_content"]);
+            var enabled = Body(new LlmOptions { Model = "glm-5.2", SendReasoning = true }, request)["messages"]!;
+            Assert.Null(enabled[1]!["reasoning_content"]);
+            Assert.Equal("current", enabled[3]!["reasoning_content"]!.GetValue<string>());
+            Assert.Null(enabled[3]!["reasoning"]);
+        }
+
+        [Fact]
+        public async Task Glm52_refused_adaptive_field_falls_back_once_and_remembers_the_refusal()
+        {
+            var handler = new SequenceHttpHandler(
+                (HttpStatusCode.BadRequest, "{\"error\":{\"message\":\"Extra inputs are not permitted: chat_template_kwargs\"}}"),
+                (HttpStatusCode.OK, Done), (HttpStatusCode.OK, Done));
+            using var client = new OpenAiChatClient(new LlmOptions { Model = "glm-5.2" }, handler);
+            var request = new ChatRequest { Messages = new[] { ChatMessage.User("test") }, ThinkLess = true };
+            Assert.Equal("Done.", (await client.CompleteAsync(request, null, CancellationToken.None)).Content);
+            Assert.Equal("Done.", (await client.CompleteAsync(request, null, CancellationToken.None)).Content);
+            var bodies = handler.RequestBodies.Select(b => JsonNode.Parse(b)!.AsObject()).ToArray();
+            Assert.Equal("\"high\"", Template(bodies[0], "reasoning_effort"));
+            Assert.Null(bodies[0]["chat_template_kwargs"]!["enable_thinking"]);
+            Assert.Null(bodies[1]["chat_template_kwargs"]);
+            Assert.Null(bodies[2]["chat_template_kwargs"]);
+        }
+
+
+        static string ProbeReply(string content, params ToolCall[] calls)
+        {
+            var delta = new JsonObject { ["content"] = content };
+            if (calls.Length > 0)
+                delta["tool_calls"] = new JsonArray(calls.Select((call, index) => (JsonNode?)new JsonObject
+                {
+                    ["index"] = index, ["id"] = call.Id, ["type"] = "function",
+                    ["function"] = new JsonObject { ["name"] = call.Name, ["arguments"] = call.Arguments }
+                }).ToArray());
+            return "data: " + new JsonObject
+            {
+                ["choices"] = new JsonArray(new JsonObject
+                {
+                    ["delta"] = delta, ["finish_reason"] = calls.Length > 0 ? "tool_calls" : "stop"
+                })
+            }.ToJsonString() + "\n\ndata: [DONE]\n\n";
+        }
+
+        [Theory]
+        [InlineData("wrong-path")]
+        [InlineData("wrong-tool")]
+        [InlineData("bad-json")]
+        [InlineData("extra-call")]
+        [InlineData("wrong-answer")]
+        [InlineData("cut-off")]
+        public async Task Glm52_toolcheck_does_not_certify_an_invalid_mock_roundtrip(string fault)
+        {
+            var call = new ToolCall("call_1", fault == "wrong-tool" ? "write" : "read",
+                fault == "bad-json" ? "{" : fault == "wrong-path" ? "{\"path\":\"other.md\"}" : "{\"path\":\"README.md\"}");
+            const string title = "Hello NexaCoder";
+            var first = fault == "extra-call" ? ProbeReply("", call, call with { Id = "call_2" }) : ProbeReply("", call);
+            var second = fault == "cut-off" ? ProbeReply(title).Replace("\"stop\"", "\"length\"") : ProbeReply(fault == "wrong-answer" ? "wrong" : title);
+            var handler = new SequenceHttpHandler(first, second);
+            var result = await NexaCoder.Cli.Diagnostics.TryModeAsync(
+                new LlmOptions { Model = "glm-5.2" }, "native", "Use the tool.", new[] { Read },
+                "Read README.md.", "    1| # " + title, handler);
+            Assert.Equal(NexaCoder.Cli.Diagnostics.ToolSupport.None, result);
+            Assert.Equal(fault is "wrong-answer" or "cut-off" ? 2 : 1, handler.RequestBodies.Count);
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task Glm52_toolcheck_validates_streamed_native_or_xml_tool_and_result(bool xml)
+        {
+            const string title = "Hello NexaCoder";
+            var first = xml ? ProbeReply("<tool_call>read<arg_key>path</arg_key><arg_value>README.md</arg_value></tool_call>")
+                : ProbeReply("", new ToolCall("call_1", "read", "{\"path\":\"README.md\"}"));
+            var handler = new SequenceHttpHandler(first, ProbeReply(title));
+            var result = await NexaCoder.Cli.Diagnostics.TryModeAsync(
+                new LlmOptions { Model = "glm-5.2" }, "native", "Use the tool.", new[] { Read },
+                "Read README.md.", "    1| # " + title, handler);
+            Assert.Equal(xml ? NexaCoder.Cli.Diagnostics.ToolSupport.TextInNative : NexaCoder.Cli.Diagnostics.ToolSupport.Native, result);
+            Assert.Equal(2, handler.RequestBodies.Count);
+            Assert.DoesNotContain(title, handler.RequestBodies[0]);
+            Assert.Contains(title, handler.RequestBodies[1]);
+        }
+
         [Theory]
         [InlineData("deepseek-ai/DeepSeek-V4.1-Flash-1214", "DeepSeek-V4.1-Flash-1214", 1.0, 1.0)]
         [InlineData("deepseek 4.1-flash-1214", "DeepSeek-V4.1-Flash-1214", 1.0, 1.0)]

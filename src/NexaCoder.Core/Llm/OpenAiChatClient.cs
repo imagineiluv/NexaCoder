@@ -133,7 +133,10 @@ namespace NexaCoder.Core.Llm
             if (!_openAiFieldsOnly && invalid && SamplingFieldError.IsMatch(ex.Message)) return _openAiFieldsOnly = true;
             if (!_noSeed && invalid && _options.Seed is not null && SeedError.IsMatch(ex.Message)) return _noSeed = true;
             if (!_plainEffort && invalid && NumberedEffort() is not null && EffortError.IsMatch(ex.Message)) return _plainEffort = true;
-            if (request.ThinkLess && !_noThinkLess && invalid && !ex.IsContextOverflow && !ex.IsOutOfMemory) return _noThinkLess = true;
+            if (request.ThinkLess && !_noThinkLess && invalid && !ex.IsContextOverflow && !ex.IsOutOfMemory &&
+                (!SamplingPresets.IsGlm52(_options.Model) ||
+                 (UsesGlm52AdaptiveEffort && (EffortError.IsMatch(ex.Message) || ex.Message.IndexOf("chat_template_kwargs", StringComparison.OrdinalIgnoreCase) >= 0))))
+                return _noThinkLess = true;
 
             if (request.JsonSchema is not null && !_noJsonSchema && RefusesField(ex)) return _noJsonSchema = true;
 
@@ -451,7 +454,7 @@ namespace NexaCoder.Core.Llm
             var body = new JsonObject
             {
                 ["model"] = _options.Model,
-                ["messages"] = SerializeMessages(request.Messages, textMode, _options.SendsReasoning, _options.SeesImages, _options.SendsAllReasoning, onlyReasoningContent: IsDeepSeekServer),
+                ["messages"] = SerializeMessages(request.Messages, textMode, _options.SendsReasoning, _options.SeesImages, _options.SendsAllReasoning, onlyReasoningContent: IsDeepSeekServer || SamplingPresets.IsGlm52(_options.Model)),
                 ["stream"] = stream,
             };
             if (stream && _options.StreamUsage) body["stream_options"] = new JsonObject { ["include_usage"] = true };
@@ -601,8 +604,26 @@ namespace NexaCoder.Core.Llm
             return template;
         }
 
+        // Model label is not proof of the endpoint's field support. A refusal disables only this optional
+        // adaptation for this client. Explicit owner effort/enable_thinking fields, including null, win.
+        internal bool UsesGlm52AdaptiveEffort =>
+            SamplingPresets.IsGlm52(_options.Model) && !_noThinkLess && string.IsNullOrWhiteSpace(_options.ReasoningEffort) &&
+            (_options.ExtraBody is not JsonObject extra ||
+             (!extra.ContainsKey("reasoning_effort") &&
+              (!extra.ContainsKey("chat_template_kwargs") ||
+               (extra["chat_template_kwargs"] is JsonObject template &&
+                !template.ContainsKey("reasoning_effort") && !template.ContainsKey("enable_thinking")))));
+
         void ThinkLess(JsonObject body)
         {
+            if (SamplingPresets.IsGlm52(_options.Model))
+            {
+                // The 5.2 template maps all other effort words, including "low", to max.
+                // Keep thinking on for tool work; do not force a server option on ordinary turns.
+                if (UsesGlm52AdaptiveEffort) TemplateValues(body)["reasoning_effort"] = "high";
+                return;
+            }
+
             if (SamplingPresets.IsGlm53(_options.Model))
             {
                 if (IsZaiServer) body["reasoning_effort"] = "low";

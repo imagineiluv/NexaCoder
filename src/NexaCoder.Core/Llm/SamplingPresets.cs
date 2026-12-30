@@ -36,6 +36,10 @@ namespace NexaCoder.Core.Llm
         static readonly Regex DeepSeek4 = new(@"deepseek[-_ ]*(?:v?4(?!\d)|flash)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         static readonly Regex DeepSeek41 = new(@"deepseek[-_ ]*(?:v?4[._]1(?!\d)|flash)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
+        // GLM-5.2's published checkpoint family, including quantized variants and served aliases.
+        // Match a whole model-family segment, not GLM-5.20 or a name that merely contains "glm".
+        static readonly Regex Glm52 = new(@"(?:^|[/_. -])glm[-_ ]*5[._-]2(?=$|[/_. :\[\]-])(?!\d)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
         // "zai-org/GLM-5.3-Flash", "glm-5-3-flash".
         static readonly Regex Glm53 = new(@"glm[-_ ]*5[._-]?3(?!\d)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
@@ -61,6 +65,9 @@ namespace NexaCoder.Core.Llm
             (Name(@"deepseek[\w.\- ]*1214|deepseek[-_ ]*flash"), new Preset("DeepSeek-V4.1-Flash-1214", 1.0, 1.0, null, null, Thinks: true)),
             (DeepSeek41, new Preset("DeepSeek-V4.1", 1.0, 0.95, null, null, Thinks: true)),
             (DeepSeek4, new Preset("DeepSeek-V4", 1.0, 1.0, null, null, Thinks: true)),
+
+            // GLM-5.2's generation_config.json (not GLM-5.3's reasoning protocol).
+            (Glm52, new Preset("GLM-5.2", 1.0, 0.95, null, null, Thinks: true)),
 
             // GLM-5.3-Flash's generation_config.json and Z.ai's guide.
             (Name(@"glm[-_ ]*5[._-]?3[-_ ]*flash"), new Preset("GLM-5.3-Flash", 1.0, 0.95, null, null, Thinks: true)),
@@ -99,6 +106,9 @@ namespace NexaCoder.Core.Llm
 
         /// <summary>DeepSeek V4 or V4.1: with tools, it wants the reasoning of every earlier reply back. Not R1 or V3, which refuse it.</summary>
         public static bool IsDeepSeek4(string? model) => model is not null && DeepSeek4.IsMatch(model);
+
+        /// <summary>GLM-5.2 accepts high and max effort in its published template; its default is max.</summary>
+        public static bool IsGlm52(string? model) => model is not null && Glm52.IsMatch(model);
 
         /// <summary>
         /// GLM-5.3, which always thinks: its chat template has reasoning_effort and clear_thinking, and no enable_thinking. SGLang
