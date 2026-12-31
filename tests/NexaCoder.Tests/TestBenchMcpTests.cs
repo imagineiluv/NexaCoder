@@ -33,6 +33,23 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public void AddressPreviewChangesOnlyTheSelectedBindingAndRequiresTheSameRevision()
+        {
+            var json = "{'schema':'nexa-scenario/0.1','signals':{'Ready':'M100','Other':'M1000'},'scenarios':[{'id':'s','steps':[{'t':0,'from':'a','to':'b','sig':'Ready','text':'M100'}]}]}".Replace('\'','"');
+            var graph = new NexaCoder.Core.Files.WorkflowGraph(json);
+            var report = JsonNode.Parse("{'scope':'profile','saved':false,'executed':false,'impact':{'tag':'Ready','before':'M100','after':'M200','conflicts':[],'links':['plc'],'references':[{'mode':'test','scenario':'s','index':0,'kind':'Auto','reason':'sig'}]}}".Replace('\'','"'))!;
+            report["profileRevision"] = NexaCoder.Core.Files.BackupStore.HashBytes(System.Text.Encoding.UTF8.GetBytes(json));
+            var preview = SignalChange.Preview(graph,"Ready",report);
+            Assert.Equal("M200",preview.Draft.AddressOf("Ready"));
+            Assert.Equal("M100",graph.AddressOf("Ready"));
+            Assert.Equal("M1000",preview.Draft.AddressOf("Other"));
+            Assert.Equal(graph.Nodes[0].Json,preview.Draft.Nodes[0].Json);
+            Assert.Equal("s",Assert.Single(preview.Tests));
+            Assert.Throws<InvalidDataException>(() => SignalChange.Preview(preview.Draft,"Ready",report));
+            report["impact"]!["conflicts"] = new JsonArray("Alias");
+            Assert.Throws<InvalidDataException>(() => SignalChange.Preview(graph,"Ready",report));
+        }
+        [Fact]
         public void RestoredLabelRunsAreScopedToPathRevisionAndPlanAndExcludePayloads()
         {
             using var pc = new TempRepo();

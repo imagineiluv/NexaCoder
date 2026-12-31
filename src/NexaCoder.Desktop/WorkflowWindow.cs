@@ -20,6 +20,7 @@ namespace NexaCoder.Desktop
             var dialog = new Microsoft.Win32.OpenFileDialog { Filter = "Workflow or TestBench profile|*.workflow;*.json" };
             if (dialog.ShowDialog(this) != true) return;
             try { new WorkflowWindow(dialog.FileName) { Owner = this, Model = () => _vm.Settings?.Llm, Server = () => _vm.GraphToolsAllowed("tb_validate_all") ? _vm.ScenarioServer : null,
+                ImpactAllowed = () => _vm.GraphToolsAllowed("tb_signal_impact"),
                 LabelPlanAllowed = () => _vm.GraphToolsAllowed("tb_label_plan"),
                 LabelRunAllowed = () => _vm.GraphToolsAllowed("tb_label_case"),
                 RetestAllowed = () => _vm.GraphToolsAllowed("tb_run_retest"),
@@ -98,6 +99,7 @@ namespace NexaCoder.Desktop
             layout.Children.Add(new ScrollViewer { Content = canvas, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto });
             if (graph.Sequence)
             {
+                if (graph.TagNames.Any()) Add(bar,"PLC address impact",AddressImpact);
                 if (graph.ScenarioId == "label-test") Add(bar,"Label coverage",ShowLabelCoverage);
                 var list = new ComboBox { ItemsSource = graph.Scenarios, SelectedIndex = 0, MaxWidth = 240 };
                 list.SelectionChanged += (_,__) =>
@@ -439,6 +441,75 @@ namespace NexaCoder.Desktop
             initial = i < 0 ? "" : editor.Text;
         }
 
+        public Func<bool>? ImpactAllowed { get; set; }
+
+        void AddressImpact()
+        {
+            if (editor.Text != initial || validated != graph.Text || ImpactAllowed?.Invoke() != true)
+                throw new InvalidOperationException("Apply edits and validate with TestBench MCP first.");
+            var server = CurrentServer();
+            var panel = new DockPanel { Margin = new Thickness(14) };
+            var dialog = new Window { Owner = this, Content = panel, Title = "PLC signal impact • current profile",
+                Width = 760, Height = 540, WindowStartupLocation = WindowStartupLocation.CenterOwner };
+            var controls = new WrapPanel();
+            DockPanel.SetDock(controls,Dock.Top);
+            panel.Children.Add(controls);
+            var signal = new ComboBox { ItemsSource = graph.TagNames.ToList(), SelectedIndex = 0, MinWidth = 140, MaxWidth = 200 };
+            var address = new TextBox { MinWidth = 90, Margin = new Thickness(4), ToolTip = "New PLC bit address" };
+            controls.Children.Add(signal);
+            controls.Children.Add(address);
+            var info = new TextBox { IsReadOnly = true, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Margin = new Thickness(4) };
+            panel.Children.Add(info);
+            var inspect = new Button { Content = "Preview and validate", Margin = new Thickness(4) };
+            controls.Children.Add(inspect);
+            SignalChange? change = null;
+            var apply = Add(controls,"Apply to draft",() =>
+            {
+                if (change == null || CurrentServer() != server || ImpactAllowed?.Invoke() != true ||
+                    BackupStore.HashBytes(File.ReadAllBytes(path)) != tracker.RecordedHash(path))
+                {
+                    info.Text = "Source or permissions changed. Reopen before applying.";
+                    return;
+                }
+                dialog.DialogResult = true;
+            });
+            void Reset()
+            {
+                change = null;
+                apply.IsEnabled = false;
+                info.Text = "Current address • " + graph.AddressOf((string)signal.SelectedItem) +
+                    "\nEnter a replacement address. All uses of this signal within the profile share the mapping.";
+            }
+            signal.SelectionChanged += (_,__) => Reset();
+            address.TextChanged += (_,__) => Reset();
+            Reset();
+            using var cancel = new CancellationTokenSource();
+            dialog.Closed += (_,__) => cancel.Cancel();
+            inspect.Click += async (_,__) =>
+            {
+                signal.IsEnabled = address.IsEnabled = inspect.IsEnabled = apply.IsEnabled = false;
+                try
+                {
+                    if (CurrentServer() != server || ImpactAllowed?.Invoke() != true) throw new InvalidOperationException("Check MCP permissions.");
+                    info.Text = "Checking address conflicts, references and all scenario plans…";
+                    change = await SignalChange.AnalyzeAsync(server,graph,(string)signal.SelectedItem,address.Text.Trim(),cancel.Token);
+                    if (cancel.IsCancellationRequested) return;
+                    info.Text = change.Summary;
+                    apply.IsEnabled = true;
+                }
+                catch (Exception e) { info.Text = e.Message; }
+                finally { signal.IsEnabled = address.IsEnabled = inspect.IsEnabled = true; }
+            };
+            if (dialog.ShowDialog() == true && change != null)
+            {
+                undo.Push(graph.Text);
+                redo.Clear();
+                graph = change.Draft;
+                Draw();
+            }
+        }
+
         void ShowRunHistory(string mode)
         {
             if (editor.Text != initial) throw new InvalidOperationException("Apply pending edits to inspect this draft.");
@@ -748,18 +819,28 @@ namespace NexaCoder.Desktop
             try
             {
                 var report = await ScenarioValidation.CheckAsync(CurrentServer(),snapshot.Text,pending.Token);
-                if (pending.IsCancellationRequested || graph != snapshot) return;
-                CurrentServer();
-                validated = snapshot.Text;
-                status.Text = report.ToString();
+                await Dispatcher.InvokeAsync(() =>
+                {
+                    if (pending.IsCancellationRequested || graph != snapshot) return;
+                    CurrentServer();
+                    validated = snapshot.Text;
+                    status.Text = report.ToString();
+                });
             }
             catch (Exception error)
             {
-                if (!pending.IsCancellationRequested && graph == snapshot) status.Text = error.Message;
+                if (!Dispatcher.HasShutdownStarted)
+                    await Dispatcher.InvokeAsync(() =>
+                    {
+                        if (!pending.IsCancellationRequested && graph == snapshot) status.Text = error.Message;
+                    });
             }
-            finally { if (checking == pending) checking = null; }
+            finally
+            {
+                if (!Dispatcher.HasShutdownStarted)
+                    await Dispatcher.InvokeAsync(() => { if (checking == pending) checking = null; });
+            }
         }
-
         void AskAI(string? evidence = null,int failed = -1,Action<ScenarioTrace>? launch = null,string? mode = null,string? prior = null)
         {
             if (editor.Text != initial) throw new InvalidOperationException("Apply pending edits first.");

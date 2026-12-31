@@ -37,6 +37,18 @@ namespace NexaCoder.Core.Files
             public override string ToString() => (Slot < 0 ? "sig" : $"see.{FieldName}[{Slot}]") + " → " + Name;
         }
 
+        public string AddressOf(string tag) => root["signals"]?[tag]?.GetValue<string>() ??
+            throw new InvalidOperationException("Unknown signal.");
+
+        internal WorkflowGraph ChangeAddress(string tag,string before,string after)
+        {
+            if (!Sequence || AddressOf(tag) != before || string.IsNullOrWhiteSpace(after) ||
+                TagNames.Any(name => name != tag && string.Equals(AddressOf(name),after,StringComparison.OrdinalIgnoreCase)))
+                throw new InvalidOperationException("Signal changed or address already assigned.");
+            var copy = root.DeepClone();
+            copy["signals"]![tag] = after;
+            return new WorkflowGraph(copy.ToJsonString(Pretty),Scenario);
+        }
         public IEnumerable<string> TagNames => root["signals"] is JsonObject tags
             ? tags.Select(p => p.Key) : Enumerable.Empty<string>();
 
