@@ -319,6 +319,7 @@ namespace NexaCoder.Desktop
             if (!graph.Sequence)
             {
                 Add(bar,"PLC quality on/off",ToggleQuality);
+                Add(bar,"Load interlocks",LoadInterlocks);
                 DockPanel.SetDock(issues,Dock.Bottom);
                 layout.Children.Add(issues);
                 issues.SelectionChanged += (_,__) => HighlightIssue();
@@ -676,12 +677,43 @@ namespace NexaCoder.Desktop
         QualityReport? previousReport;
         CancellationTokenSource? inspection;
 
+        string? requirementFile, requirementText;
+
+        void LoadInterlocks()
+        {
+            if (editor.Text != initial) throw new InvalidOperationException("Apply edits before checking.");
+            var server = QualityServer?.Invoke() ?? throw new InvalidOperationException("Check TestBench permissions.");
+            var picker = new Microsoft.Win32.OpenFileDialog { Filter = "PLC interlocks|*.json", InitialDirectory = Path.GetDirectoryName(path) };
+            if (picker.ShowDialog(this)!=true) return;
+            var source = QualityReport.ReadRequirements(picker.FileName);
+            var panel = new DockPanel { Margin = new Thickness(12) };
+            var dialog = new Window { Owner=this, Title="Interlock requirements • "+Path.GetFileName(picker.FileName),
+                Width=740, Height=510, Content=panel, WindowStartupLocation=WindowStartupLocation.CenterOwner };
+            var approve = new Button { Content="Check this specification and applied workflow edits on local TestBench", Padding=new Thickness(8) };
+            DockPanel.SetDock(approve,Dock.Bottom);
+            panel.Children.Add(approve);
+            panel.Children.Add(new TextBox { Text=source,IsReadOnly=true,TextWrapping=TextWrapping.Wrap,VerticalScrollBarVisibility=ScrollBarVisibility.Auto });
+            approve.Click += (_,__) => dialog.DialogResult=true;
+            if (dialog.ShowDialog()!=true) return;
+            qualityServer=server;
+            requirementFile=picker.FileName;
+            requirementText=source;
+            previousReport=null;
+            InspectQuality();
+        }
+
+        void VerifyRequirements()
+        {
+            if (requirementFile!=null && QualityReport.ReadRequirements(requirementFile)!=requirementText)
+                throw new IOException("Interlock file changed. Review and load it again.");
+        }
         void ToggleQuality()
         {
             if (qualityServer != null)
             {
                 inspection?.Cancel();
                 qualityServer = null;
+                requirementText = requirementFile = null;
                 previousReport = null;
                 issues.Visibility = Visibility.Collapsed;
                 issues.ItemsSource = null;
@@ -710,7 +742,9 @@ namespace NexaCoder.Desktop
             try
             {
                 if (QualityServer?.Invoke()!=server) throw new InvalidOperationException("TestBench permissions or connection changed.");
-                var report = await QualityReport.CheckAsync(server,snapshot.Text,cancel.Token);
+                VerifyRequirements();
+                var report = await QualityReport.CheckAsync(server,snapshot.Text,cancel.Token,requirementText);
+                VerifyRequirements();
                 if (cancel.IsCancellationRequested || snapshot!=graph || QualityServer?.Invoke()!=server) return;
                 var changes = report.Compare(previousReport).ToArray();
                 previousReport = report;

@@ -41,6 +41,19 @@ namespace NexaCoder.Tests
             Assert.Equal("Found",Assert.Single(Report(false,"PLC.JOIN").Compare(Report(true))).State);
         }
 
+        [Fact]
+        public void InterlockReviewRequiresBoundedVersionedRules()
+        {
+            using var repo = new TempRepo();
+            string doc = "{\"schema\":\"nexa-interlocks/1\",\"workflow\":\"demo\",\"rules\":[{\"id\":\"I1\"}]}";
+            var path = repo.Write("spec.json",doc);
+            Assert.Equal(doc,QualityReport.ReadRequirements(path));
+            File.WriteAllText(path,doc.Replace("/1","/2"));
+            Assert.Throws<InvalidDataException>(()=>QualityReport.ReadRequirements(path));
+            File.WriteAllText(path,new string('x',32769));
+            Assert.Throws<IOException>(()=>QualityReport.ReadRequirements(path));
+        }
+
         [Theory]
         [InlineData("{'start':-1,'reason':'before'}")]
         [InlineData("{'start':5,'reason':'after'}")]

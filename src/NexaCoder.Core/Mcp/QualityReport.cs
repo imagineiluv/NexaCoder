@@ -45,15 +45,31 @@ namespace NexaCoder.Core.Mcp
             if (!Truncated) foreach (var item in old.Values) yield return new Change(item,"No longer reported");
         }
 
-        public static async Task<QualityReport> CheckAsync(McpServerConnection server,string text,CancellationToken token)
+        public static string ReadRequirements(string path)
+        {
+            if (!Files.PathUtil.IsSafePath(path) || new FileInfo(path).Length>32768)
+                throw new IOException("Choose a local specification up to 32 KiB.");
+            var text = File.ReadAllText(path,new System.Text.UTF8Encoding(false,true));
+            var doc = JsonNode.Parse(text);
+            if ((string?)doc?["schema"]!="nexa-interlocks/1" || doc?["rules"] is not JsonArray rules || rules.Count is <1 or >64)
+                throw new InvalidDataException("Expected nexa-interlocks/1 with 1–64 rules.");
+            return text;
+        }
+
+        public static async Task<QualityReport> CheckAsync(McpServerConnection server,string text,CancellationToken token,string? interlocks=null)
         {
             if (!server.IsConnected || server.Name!=BuiltInMcpRegistry.TestBench || server.Options.BuiltIn==null ||
                 server.Options.Url!=null || !server.Tools.Any(t=>t.Name=="tb_workflow_quality" && t.ReadOnlyHint))
                 throw new InvalidOperationException("Connect an updated local TestBench MCP server.");
-            var response = await server.CallAsync("tb_workflow_quality",new JsonObject { ["json"]=text },token);
+            var args = new JsonObject { ["json"]=text };
+            if (interlocks!=null) args["interlocks"]=interlocks;
+            var response = await server.CallAsync("tb_workflow_quality",args,token);
             token.ThrowIfCancellationRequested();
             if (response.IsError) throw new IOException(response.Text);
-            return new QualityReport(JsonNode.Parse(response.Text)!);
+            var result = JsonNode.Parse(response.Text)!;
+            if (interlocks!=null && (int?)result["interlockCount"]!=JsonNode.Parse(interlocks)!["rules"]!.AsArray().Count)
+                throw new InvalidDataException("The server did not confirm all interlock checks.");
+            return new QualityReport(result);
         }
     }
 }
