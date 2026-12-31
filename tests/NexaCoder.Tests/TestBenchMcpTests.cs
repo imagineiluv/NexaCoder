@@ -187,6 +187,27 @@ namespace NexaCoder.Tests
             Assert.False(debug.SetValue(target,1));
         }
 
+        [Fact]
+        public void Position_change_never_implies_traversing_skipped_edges()
+        {
+            var debug = new ScenarioDebugger();
+            Assert.False(debug.MoveTo(2));
+            debug.Update(1);
+            Assert.True(debug.MoveTo(2));
+            Assert.False(debug.MoveTo(1));
+            Assert.Equal("move",debug.Take());
+            debug.Observe(JsonNode.Parse(@"{'moves':1,'currentStepIndex':2,'history':[
+                {'kind':'step','index':0},{'kind':'move','from':1,'index':2}]}".Replace('\'','"'))!.AsObject());
+            Assert.Equal(2,debug.MovedTo);
+            Assert.Empty(debug.TraversedAfterMove!);
+            Assert.False(debug.CleanupComplete);
+            debug.Observe(JsonNode.Parse(@"{'moves':1,'cleanupComplete':true,'history':[
+                {'kind':'move','from':1,'index':2},{'kind':'step','index':2},{'kind':'step','index':3}]}".Replace('\'','"'))!.AsObject());
+            Assert.Null(debug.MovedTo);
+            Assert.Equal(2,Assert.Single(debug.TraversedAfterMove!));
+            Assert.True(debug.CleanupComplete);
+        }
+
         static int Calls(FakeMcpTransport transport) => transport.Sent.Count(m => McpClient.Str(m["method"]) == "tools/call");
 
         [Theory]

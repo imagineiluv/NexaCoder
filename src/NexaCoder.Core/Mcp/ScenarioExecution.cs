@@ -56,11 +56,17 @@ namespace NexaCoder.Core.Mcp
             Problem = null;
         }
 
-        public bool RunTo(int index)
+        public int? MovedTo { get; private set; }
+        public HashSet<int>? TraversedAfterMove { get; private set; }
+        public bool CleanupComplete { get; private set; }
+        public bool MoveTo(int index) => SelectTarget(index,"move");
+        public bool RunTo(int index) => SelectTarget(index,"runTo");
+
+        private bool SelectTarget(int index,string command)
         {
             if (index < 0 || pending != null || PauseId == 0) return false;
             Target = index;
-            pending = "runTo";
+            pending = command;
             Problem = null;
             return true;
         }
@@ -89,7 +95,38 @@ namespace NexaCoder.Core.Mcp
                     if (report["watch"]?[pair.Key] is JsonValue current && report["versions"]?[pair.Key] is JsonValue version)
                         writable.Add(new DebugTarget(pair.Key,pair.Value!.GetValue<string>(),version.GetValue<int>(),PauseId,current.GetValue<decimal>()));
             Writable = writable;
+            CleanupComplete = report["cleanupComplete"]?.GetValue<bool>() == true;
             WatchText = "LIVE WATCH\n" + Values(report["watch"]);
+            if (report["moves"]?.GetValue<int>() > 0 && report["history"] is JsonArray history)
+            {
+                TraversedAfterMove = new HashSet<int>();
+                int? prior = null;
+                foreach (var entry in history)
+                {
+                    int index = entry!["index"]!.GetValue<int>();
+                    if (entry["kind"]?.GetValue<string>() == "move")
+                    {
+                        MovedTo = index;
+                        prior = null;
+                    }
+                    else
+                    {
+                        if (prior == index - 1) TraversedAfterMove.Add(index - 1);
+                        prior = index;
+                        MovedTo = null;
+                    }
+                }
+                if (prior is int last && report["currentStepIndex"]?.GetValue<int>() == last + 1)
+                    TraversedAfterMove.Add(last);
+                WatchText += "\n\nDEBUG PATH • modified run";
+                foreach (var item in history.Skip(Math.Max(0,history.Count-12)))
+                {
+                    int target = item!["index"]!.GetValue<int>() + 1;
+                    WatchText += item["kind"]?.GetValue<string>() == "move"
+                        ? $"\n#{item["sequence"]}  Move {item["from"]!.GetValue<int>()+1} → {target}"
+                        : $"\n#{item["sequence"]}  Step {target} • {item["result"]}";
+                }
+            }
             if (report["unappliedEdit"] != null) WatchText += "\nRun ended before queued change could be applied.";
             if (report["pendingEdit"] != null) WatchText += "\nChange queued for next boundary";
             if (report["lastEdit"] is JsonObject edit)
@@ -215,7 +252,8 @@ namespace NexaCoder.Core.Mcp
                     request["action"] = action;
                     if (action == "breakpoints") request["breakpoints"] = debug!.Points();
                     else if (action != "pause") request["pauseId"] = debug!.PauseId;
-                    if (action == "runTo") request["targetIndex"] = debug!.Target;
+                    if (action is "runTo" or "move") request["targetIndex"] = debug!.Target;
+                    if (action == "move") request["profileRevision"] = revision;
                 }
                 var report = await Call(cancel ? "tb_run_cancel" : action == "write" ? "tb_debug_write" : action != null ? "tb_debug_control" : "tb_run_status",request);
                 if (report["runId"]?.GetValue<string>() != id) throw new IOException("Unexpected run ID.");
@@ -230,7 +268,8 @@ namespace NexaCoder.Core.Mcp
                 debug?.Update(paused ? report["pauseId"]!.GetValue<int>() : 0);
                 debug?.Observe(report);
                 show(new ScenarioProgress(id,paused ? "paused" : state,current,results,report["output"]?.GetValue<string>() ?? ""));
-                if (state != "running" && state != "cancelling") return;
+                if (state != "running" && state != "cancelling" &&
+                    !(state == "cancelled" && report["cleanupComplete"]?.GetValue<bool>() == false)) return;
                 await Task.Delay(200);
             }
         }

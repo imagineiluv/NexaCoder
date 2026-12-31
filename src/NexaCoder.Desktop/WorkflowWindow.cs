@@ -136,7 +136,8 @@ namespace NexaCoder.Desktop
                 var stop = new Button { Content = "Stop run", Visibility = Visibility.Collapsed, Padding = new Thickness(8) };
                 DockPanel.SetDock(stop,Dock.Top);
                 layout.Children.Insert(1,stop);
-                stop.Click += (_,__) => { stopRequested = true; stop.IsEnabled = false; status.Text = "Stopping…"; };
+                bool restarting = false;
+                stop.Click += (_,__) => { restarting = false; stopRequested = true; stop.IsEnabled = false; status.Text = "Stopping…"; };
                 var commands = new WrapPanel { Visibility = Visibility.Collapsed };
                 DockPanel.SetDock(commands,Dock.Top);
                 layout.Children.Insert(1,commands);
@@ -188,10 +189,26 @@ namespace NexaCoder.Desktop
                 {
                     if (debugger?.RunTo(index) != true) throw new InvalidOperationException("Pause and select a later step first.");
                 });
+                var move = Add(commands,"Set next step  Ctrl+Shift+F10",() =>
+                {
+                    if (index < 0 || edge) throw new InvalidOperationException("Select a step first.");
+                    if (MessageBox.Show(this,$"Move to step {index+1} and stay paused? Current values and prior effects remain. Continuing can repeat or skip actions. This run cannot pass.",
+                        "Change execution position",MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
+                    if (debugger?.MoveTo(index) != true) throw new InvalidOperationException("Wait for a pause and select another step.");
+                });
+                var restart = Add(commands,"Restart  Ctrl+Shift+F5",() =>
+                {
+                    if (stopRequested || restarting) return;
+                    restarting = true;
+                    stopRequested = true;
+                    commands.IsEnabled = false;
+                    status.Text = "Stopping the current session before revalidation…";
+                });
                 var start = Add(bar,"Run locally",() => Launch(false));
                 var debugStart = Add(bar,"Debug  F5",() => Launch(true));
                 async void Launch(bool debug)
                 {
+                    bool restartAfterCleanup = false;
                     try
                     {
                         if (running || saved != graph.Text || editor.Text != initial || validated != graph.Text)
@@ -204,13 +221,17 @@ namespace NexaCoder.Desktop
                         debugger?.Breakpoints.UnionWith(breakpoints);
                         if (debugger != null) foreach (var pair in conditions) debugger.Conditions.Add(pair.Key,pair.Value);
                         watch.Text = ""; watch.Visibility = debug ? Visibility.Visible : Visibility.Collapsed;
+                        restarting = false;
+                        commands.IsEnabled = true;
+                        restart.IsEnabled = false;
                         if (debug) commands.Visibility = Visibility.Visible;
-                        resume.IsEnabled = runTo.IsEnabled = step.IsEnabled = false;
+                        resume.IsEnabled = move.IsEnabled = runTo.IsEnabled = step.IsEnabled = false;
                         running = true; stopRequested = false;
                         bar.IsEnabled = actions.IsEnabled = false; editor.IsReadOnly = true;
                         canvas.IsHitTestVisible = debug;
                         stop.Visibility = Visibility.Visible; stop.IsEnabled = true;
                         status.Text = "Validating saved profile…";
+                        string? final = null;
                         await ScenarioExecution.RunAsync(server,path,tracker.RecordedHash(path)!,mode,graph.ScenarioId,
                             prompt => CurrentServer() == server && MessageBox.Show(this,prompt,"TestBench",MessageBoxButton.YesNo) == MessageBoxResult.Yes,
                             progress =>
@@ -222,11 +243,22 @@ namespace NexaCoder.Desktop
                                     foreach (var pair in debugger.Conditions) conditions.Add(pair.Key,pair.Value);
                                     if (watch.Text != debugger.WatchText) watch.Text = debugger.WatchText;
                                 }
+                                final = progress.State;
+                                restart.IsEnabled = !stopRequested && progress.State is "running" or "paused";
                                 ShowProgress(progress);
                                 if (debugger?.Problem != null) status.Text = debugger.Problem;
-                                resume.IsEnabled = runTo.IsEnabled = step.IsEnabled = progress.State == "paused";
+                                resume.IsEnabled = move.IsEnabled = runTo.IsEnabled = step.IsEnabled = progress.State == "paused";
                                 pause.IsEnabled = progress.State == "running";
                             },() => stopRequested,debugger);
+                        if (restarting)
+                        {
+                            if (final != "cancelled" || debugger?.CleanupComplete != true)
+                                throw new InvalidOperationException("Restart blocked. The old session did not confirm cancellation and cleanup.");
+                            restarting = false;
+                            running = false;
+                            debugger = null;
+                            restartAfterCleanup = true;
+                        }
                     }
                     catch (Exception ex) { status.Text = ex.Message; }
                     finally
@@ -236,6 +268,7 @@ namespace NexaCoder.Desktop
                         commands.Visibility = Visibility.Collapsed;
                         bar.IsEnabled = actions.IsEnabled = canvas.IsHitTestVisible = true; editor.IsReadOnly = false;
                         stop.Visibility = Visibility.Collapsed;
+                        if (restartAfterCleanup) Launch(true);
                     }
                 }
                 start.ToolTip = "Run without debugging (Ctrl+F5)";
@@ -251,6 +284,8 @@ namespace NexaCoder.Desktop
                         (Key.F9,ModifierKeys.None) when debugger != null => liveToggle,
                         (Key.F9,ModifierKeys.Control | ModifierKeys.Shift) when debugger != null => liveClear,
                         (Key.F10,ModifierKeys.Control) when debugger != null => runTo,
+                        (Key.F10,ModifierKeys.Control | ModifierKeys.Shift) when debugger != null => move,
+                        (Key.F5,ModifierKeys.Control | ModifierKeys.Shift) when debugger != null => restart,
                         (Key.F9,ModifierKeys.None) when !running => toggle,
                         (Key.F9,ModifierKeys.Control | ModifierKeys.Shift) when !running => clear,
                         (Key.F10 or Key.F11,ModifierKeys.None) when debugger != null => step,
@@ -263,7 +298,7 @@ namespace NexaCoder.Desktop
                     key.Handled = true;
                     target.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 };
-                Closing += (_,args) => { if (running) { args.Cancel = true; stopRequested = true; } };
+                Closing += (_,args) => { if (running) { args.Cancel = true; restarting = false; stopRequested = true; } };
             }
             Add(bar,graph.Sequence ? "+ Step" : "+ Node",() => Select(false,-1,graph.Sequence ?
                 "{\"t\":0,\"at\":\"\",\"label\":\"\"}" :
@@ -488,7 +523,7 @@ namespace NexaCoder.Desktop
             status.Text = $"{progress.State}  •  {progress.Results.Count} completed  •  {progress.RunId}  •  {progress.Output}";
             for (int i = 0; i < transitions.Count; i++)
             {
-                bool reached = progress.Results.ContainsKey(i);
+                bool reached = debugger?.TraversedAfterMove?.Contains(i) ?? progress.Results.ContainsKey(i);
                 bool entering = reached && progress.Current == i+1;
                 transitions[i].Stroke = entering ? Brushes.DodgerBlue :
                     reached && progress.Results.ContainsKey(i+1) ? Brushes.Teal : Brushes.Gray;
@@ -499,7 +534,7 @@ namespace NexaCoder.Desktop
                 var button = vertices[i];
                 bool active = progress.Current == i;
                 progress.Results.TryGetValue(i,out string? result);
-                button.Content = Mark(i) + graph.Nodes[i].Id + "   " + (active ? progress.State == "paused" ? "Ⅱ Paused" : "▶ Running" : result) + "\n" + graph.Nodes[i].Caption;
+                button.Content = Mark(i) + graph.Nodes[i].Id + "   " + (active ? progress.State == "paused" ? debugger?.MovedTo == i ? "Ⅱ Moved" : "Ⅱ Paused" : "▶ Running" : result) + "\n" + graph.Nodes[i].Caption;
                 button.BorderThickness = new Thickness(active || i == index ? 4 : 2);
                 button.BorderBrush = active ? Brushes.DodgerBlue : i == index ? Brushes.MediumPurple : result switch
                 {
