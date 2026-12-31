@@ -15,6 +15,29 @@ namespace NexaCoder.Core.Mcp
         public sealed record Reference(string File,string Flow,string Node,string Kind,bool Exact);
         public IReadOnlyList<Reference> References { get; }
         public string Summary { get; }
+        public string RegressionSummary { get; }
+        public string? AfterSaveSelection { get; }
+
+        internal static (string Summary,string? Selection) Regression(JsonNode report)
+        {
+            if (report["regression"] is not JsonObject plan) return ("",null);
+            string Ids(string key) => string.Join(",",plan[key]!.AsArray().Select(n => n!.GetValue<int>().ToString(System.Globalization.CultureInfo.InvariantCulture)));
+            string guards = Ids("guards");
+            string context = $"Keep all run and client steps and never checks [{guards}].";
+            if (plan["fullSuite"]!.GetValue<bool>())
+                return ("Run full suite • " + string.Join(", ",plan["reasons"]!.AsArray().Select(n => n!.ToString())) + "\n" + context,null);
+            string ids = Ids("selected");
+            if (ids.Length == 0) return ("No direct test matches. Review indirect effects and run the full suite.",null);
+            string revision = plan["revision"]!.GetValue<string>();
+            if (report["patches"] is JsonArray changes)
+                foreach (var edit in changes)
+                    if (edit!["file"]!.GetValue<string>() == plan["file"]!.GetValue<string>())
+                        revision = edit["targetRevision"]!.GetValue<string>();
+            if (!System.Text.RegularExpressions.Regex.IsMatch(revision,@"\A[a-fA-F0-9]{64}\z"))
+                throw new InvalidDataException("Invalid suite revision.");
+            return ($"Suggested expectation IDs [{ids}] of {plan["count"]}. {context}",revision + ":" + ids);
+        }
+
         public bool Applied { get; private set; }
         readonly MapFileSet edits;
         public IReadOnlyList<string> Changes => edits.Preview;
@@ -43,6 +66,7 @@ namespace NexaCoder.Core.Mcp
 
         internal MapRelocation(string path,Dictionary<string,string> files,JsonNode report,string block,string backup)
         {
+            (RegressionSummary,AfterSaveSelection) = Regression(report);
             edits = new MapFileSet(files,backup);
 
 
@@ -80,6 +104,7 @@ namespace NexaCoder.Core.Mcp
         {
             if (report["saved"]?.GetValue<bool>() != false || report["executed"]?.GetValue<bool>() != false)
                 throw new InvalidDataException("Invalid rename preview.");
+            (RegressionSummary,AfterSaveSelection) = Regression(report);
             edits = new MapFileSet(files,backup);
             edits.Rename(root,map,config,block,name,report["patches"]!.AsArray());
             References = report["hits"]!.AsArray().Select(r => new Reference(r!["file"]!.GetValue<string>(),

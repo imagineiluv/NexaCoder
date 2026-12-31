@@ -111,6 +111,11 @@ namespace NexaCoder.Desktop
                         destination.Text.Trim(),workflows,expect,cancel.Token,rename.IsChecked == true);
                     if (cancel.IsCancellationRequested) return;
                     info.Text = change.Summary;
+                    if (change.RegressionSummary.Length > 0)
+                        tree.Items.Add(new TextBlock { Text = change.RegressionSummary, TextWrapping = TextWrapping.Wrap });
+                    if (change.AfterSaveSelection != null)
+                        tree.Items.Add(new TextBox { IsReadOnly = true, Text = "--expect-select " + change.AfterSaveSelection,
+                            ToolTip = "After saving, append to NexaEmulator.Console --expect for the selected suite. Review all run and client actions first." });
                     foreach (var edit in change.Changes) tree.Items.Add(edit);
                     foreach (var group in change.References.GroupBy(r => r.File))
                     {
