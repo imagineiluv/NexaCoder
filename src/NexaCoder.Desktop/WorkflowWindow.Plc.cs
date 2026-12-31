@@ -236,6 +236,19 @@ namespace NexaCoder.Desktop
             edit.Children.Add(new TextBlock {Text="=",VerticalAlignment=VerticalAlignment.Center});
             edit.Children.Add(replacement);
             Add(edit,"Set simulated value",()=>Send("set"));
+            var confirmMove=new CheckBox {Content="Keep current values (no rollback)",Margin=new Thickness(5),
+                ToolTip="Moving may skip or repeat writes. Confirm each move in the current paused workflow."};
+            bar.Children.Add(confirmMove);
+            Bind("Move Ctrl+Shift+F10",Key.F10,ModifierKeys.Control|ModifierKeys.Shift,()=>{
+                if (busy) return;
+                if (debug.State!="paused" || confirmMove.IsChecked!=true)
+                {
+                    output.Text="Pause, select a node and check Keep current values. Moving can skip or repeat writes.\n"+debug.Detail;
+                    return;
+                }
+                confirmMove.IsChecked=false;
+                Send("move");
+            });
             bar.Children.Add(edit);
             dialog.PreviewKeyDown+=(_,e)=>
             {

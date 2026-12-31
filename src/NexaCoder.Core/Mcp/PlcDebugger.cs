@@ -43,14 +43,15 @@ namespace NexaCoder.Core.Mcp
         {
             if (!server.IsConnected || server.Options.Url!=null || !server.Tools.Any(t=>t.Name=="emu_debug" && !t.ReadOnlyHint))
                 throw new InvalidOperationException("Connect a local NexaEmulator.Console --mcp server.");
-            bool runTo=action=="runTo";
+            bool runTo=action is "runTo" or "move";
             bool noDebug=action=="noDebug";
             if (runTo && string.IsNullOrWhiteSpace(destination)) throw new InvalidOperationException("Select a node first.");
-            if (noDebug || (runTo && !Active)) action="start";
+            if (noDebug || (action=="runTo" && !Active)) action="start";
             bool stepOnEntry = !Active && (action == "into" || action == "over");
             if (stepOnEntry) action = "start";
             var args=new JsonObject { ["action"]=action };
             if (runTo) args["runTo"]=destination;
+            if (action=="move") args["confirm"]=true;
             if (noDebug) args["noDebug"]=true;
             if (action=="start")
             {
@@ -71,7 +72,7 @@ namespace NexaCoder.Core.Mcp
                     args["value"]=value;
                     args["confirm"]=true;
                 }
-                if (action is "into" or "over" or "out" or "continue" or "runTo" or "set")
+                if (action is "into" or "over" or "out" or "continue" or "runTo" or "move" or "set")
                 {
                     if (State!="paused") throw new InvalidOperationException("Wait for a pause before stepping.");
                     args["pauseId"]=pause;
