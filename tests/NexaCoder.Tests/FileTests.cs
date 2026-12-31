@@ -14,6 +14,141 @@ using Xunit;
 
 namespace NexaCoder.Tests
 {
+    public class NativeFileOperationTests
+    {
+        [Fact]
+        public async Task Stat_without_shell_or_content_and_copy_preserves_exact_bytes_and_tracks_creation()
+        {
+            using var repo = new TempRepo();
+            var source=repo.Write("fixtures/source.xml", "<x/>\r\n<!-- test -->\n", new UTF8Encoding(true));
+            var context=repo.Context();
+            var tools=NexaCoder.Tools.StandardTools.Create();
+            var stat=tools.Find("file_info");
+            Assert.NotNull(stat);
+            var info=await stat!.Run(context,new {path="fixtures/source.xml"});
+            Assert.False(info.IsError);
+            Assert.Contains(new FileInfo(source).Length.ToString(System.Globalization.CultureInfo.InvariantCulture),info.Output);
+            Assert.DoesNotContain("<!-- test -->",info.Output);
+            var copy=tools.Find("copy_file");
+            Assert.NotNull(copy);
+            var result=await copy!.Run(context,new {source="fixtures/source.xml",path="new/clone.xml"});
+            Assert.False(result.IsError,result.Output);
+            var destination=repo.Path_("new/clone.xml");
+            Assert.Equal(File.ReadAllBytes(source),File.ReadAllBytes(destination));
+            Assert.Contains(context.Backups.Changes,c=>c.Target==destination&&c.Backup is null);
+            Assert.True(context.Tracker.HasRead(destination));
+            Assert.True((await copy.Run(context,new {source="fixtures/source.xml",path="new/clone.xml"})).IsError);
+            Assert.Equal(File.ReadAllBytes(source),File.ReadAllBytes(destination));
+        }
+
+        [Fact]
+        public async Task Copy_refuses_traversal_protected_source_destination_and_executable_or_mixed_extensions()
+        {
+            using var repo=new TempRepo();
+            using var outside=new TempRepo();
+            repo.Write("source.txt","ok");
+            repo.Write(".env.txt","secret");
+            repo.Write(".git/internal.txt","secret");
+            repo.Write("program.ps1","echo bad");
+            outside.Write("in.txt","not authorized");
+            var context=repo.Context();
+            var copy=NexaCoder.Tools.StandardTools.Create().Find("copy_file");
+            Assert.NotNull(copy);
+            foreach(var pair in new[]{
+                (source:outside.Path_("in.txt"),path:"copy.txt"),
+                (source:"source.txt",path:outside.Path_("copy.txt")),
+                (source:".env.txt",path:"copy.txt"),
+                (source:".git/internal.txt",path:"copy.txt"),
+                (source:"source.txt",path:".git/copy.txt"),
+                (source:"source.txt",path:"../escape.txt"),
+                (source:"program.ps1",path:"other.ps1"),
+                (source:"source.txt",path:"different.xml")})
+                Assert.True((await copy!.Run(context,new {pair.source,pair.path})).IsError);
+            Assert.Empty(context.Backups.Changes);
+            Assert.False(File.Exists(repo.Path_("copy.txt")));
+        }
+
+        [Fact]
+        public async Task Copy_respects_read_denial_edit_denial_and_reparse_points()
+        {
+            using var repo=new TempRepo();
+            using var outside=new TempRepo();
+            repo.Write("source.txt","ok");
+            outside.Write("in.txt","outside");
+            var copy=NexaCoder.Tools.StandardTools.Create().Find("copy_file");
+            Assert.NotNull(copy);
+            var noRead=repo.Context(rules:new[]{new PermissionRule("read","source.txt",PermissionEffect.Deny)});
+            Assert.True((await copy!.Run(noRead,new {source="source.txt",path="copy.txt"})).IsError);
+            var noEdit=repo.Context(rules:new[]{new PermissionRule("edit","copy.txt",PermissionEffect.Deny)});
+            Assert.True((await copy.Run(noEdit,new {source="source.txt",path="copy.txt"})).IsError);
+            Assert.False(File.Exists(repo.Path_("copy.txt")));
+
+            var link=repo.Path_("linked");
+            using(var made=System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe",$"/c mklink /J \"{link}\" \"{outside.Root}\"") {UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true})!)
+            {
+                made.StandardOutput.ReadToEnd();made.WaitForExit();Assert.Equal(0,made.ExitCode);
+            }
+            try
+            {
+                Assert.True((await copy.Run(repo.Context(),new {source="linked/in.txt",path="copy.txt"})).IsError);
+                Assert.True((await copy.Run(repo.Context(),new {source="source.txt",path="linked/out.txt"})).IsError);
+                Assert.False(File.Exists(outside.Path_("out.txt")));
+            }
+            finally{Directory.Delete(link);}
+        }
+
+        sealed class DuringApproval : IApprovalPrompt
+        {
+            readonly Action _change;
+            public DuringApproval(Action change) => _change=change;
+            public Task<ApprovalDecision> AskAsync(PermissionRequest request,System.Threading.CancellationToken cancellationToken)
+            {
+                if(request.Action=="edit")_change();
+                return Task.FromResult(new ApprovalDecision(ApprovalAnswer.Yes));
+            }
+        }
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task Copy_rechecks_source_and_destination_after_approval(bool changeSource)
+        {
+            using var repo=new TempRepo();
+            repo.Write("source.txt","original");
+            var context=repo.Context(autoApprove:false,prompt:new DuringApproval(()=>repo.Write(changeSource?"source.txt":"copy.txt","external")));
+            var tool=NexaCoder.Tools.StandardTools.Create().Find("copy_file")!;
+            Assert.True((await tool.Run(context,new {source="source.txt",path="copy.txt"})).IsError);
+            Assert.Empty(context.Backups.Changes);
+            if(changeSource)Assert.False(File.Exists(repo.Path_("copy.txt")));
+            else Assert.Equal("external",repo.Read("copy.txt"));
+        }
+
+        [Fact]
+        public void Stat_is_available_in_plan_but_copy_is_not()
+        {
+            var names=NexaCoder.Tools.StandardTools.Create().ForMode(NexaCoder.Core.Tools.AgentMode.Plan).Select(t=>t.Name);
+            Assert.Contains("file_info",names);
+            Assert.DoesNotContain("copy_file",names);
+        }
+        [Theory]
+        [InlineData("powershell -NoProfile -Command \"Get-Date; Get-ChildItem\"")]
+        [InlineData("cmd /c \"echo a & echo b\"")]
+        [InlineData("cmd /v:on /c echo !HOME!")]
+        [InlineData("powershell -Command \"Get-Date")]
+        [InlineData("echo %PATH%")]
+        [InlineData("pwsh -EncodedCommand RwBlAHQALQBEAGEAdABlAA==")]
+        public async Task Shell_chaining_and_substitution_cannot_be_remembered(string command)
+        {
+            using var repo=new TempRepo();
+            var prompt=new FixedApproval(ApprovalAnswer.Always);
+            var ctx=repo.Context(prompt:prompt);
+            var request=new PermissionRequest("command",command,"Run",null){Scope=repo.Root};
+            Assert.True((await ctx.Permissions.RequestAsync(request,default)).Allowed);
+            Assert.True((await ctx.Permissions.RequestAsync(request,default)).Allowed);
+            Assert.Equal(2,prompt.Requests.Count);
+            Assert.All(prompt.Requests,r=>Assert.Equal(RememberApproval.Never,r.Remember));
+        }
+    }
     public class GlobTests
     {
         [Theory]

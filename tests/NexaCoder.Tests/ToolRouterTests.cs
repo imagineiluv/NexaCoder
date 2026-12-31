@@ -22,7 +22,7 @@ namespace NexaCoder.Tests
         {
             var tools = StandardTools.Create().Add(new TodoWriteTool(new AgentSession()));
             Assert.Equal(
-                "read glob grep outline find_symbol todo_write find_references compare_projects edit replace_symbol write rename_symbol move_symbol build test changes run_command sqlite_query sqlite_execute",
+                "read file_info glob grep outline find_symbol todo_write find_references compare_projects edit replace_symbol write copy_file rename_symbol move_symbol build test changes run_command sqlite_query sqlite_execute",
                 string.Join(" ", tools.Definitions(AgentMode.Build).Select(t => t.Name)));
             Assert.All(tools.All, t => Assert.NotEqual(ToolGroups.Other, ToolGroups.Of(t)));
         }
@@ -112,6 +112,8 @@ namespace NexaCoder.Tests
         [InlineData("CS0246 오류가 나요", "change", ChangeGroups)]
         [InlineData("https://example.com/a 읽고 요약해 줘", "research", "core knowledge web")]
         [InlineData("주문 화면이 느려요", "change", ChangeGroups)]
+        [InlineData("Could you copy sample.xml to samples/test.xml?", "change", ChangeGroups)]
+        [InlineData("sample.xml을 test.xml로 복사해줘", "change", ChangeGroups)]
         [InlineData("Improve the UI", "change", ChangeGroups)]
         [InlineData("Redesign the dashboard", "change", ChangeGroups)]
         [InlineData("Improve the architecture", "change", ChangeGroups)]
@@ -137,8 +139,8 @@ namespace NexaCoder.Tests
 
         static string Sent(ScriptedLlm llm, int request) => string.Join(" ", llm.Requests[request].Tools.Select(t => t.Name));
 
-        const string AskTools = "read glob grep outline find_symbol find_references compare_projects";
-        const string AllTools = AskTools + " edit replace_symbol write rename_symbol move_symbol build test changes run_command";
+        const string AskTools = "read file_info glob grep outline find_symbol find_references compare_projects";
+        const string AllTools = AskTools + " edit replace_symbol write copy_file rename_symbol move_symbol build test changes run_command";
 
         [Fact]
         public async Task A_hidden_tool_runs_when_called_and_brings_its_group_then_everything()
@@ -156,11 +158,11 @@ namespace NexaCoder.Tests
 
             Assert.Equal(AskTools, Sent(llm, 0));
             var sent = llm.Requests[0].Messages;
-            Assert.Equal("[note] Other tools, if you need them (call them by name): edit, replace_symbol, write, rename_symbol, move_symbol, build, test, changes, run_command.", sent[1].Content);
+            Assert.Equal("[note] Other tools, if you need them (call them by name): edit, replace_symbol, write, copy_file, rename_symbol, move_symbol, build, test, changes, run_command.", sent[1].Content);
             Assert.Equal("어디서 등급이 바뀌나요?", sent[2].Content);
             Assert.Equal("a\n", repo.Read("a.txt"));
-            Assert.Equal(AskTools + " edit replace_symbol write rename_symbol move_symbol", Sent(llm, 1));
-            Assert.EndsWith("[note] You can now also use: edit, replace_symbol, write, rename_symbol, move_symbol.", llm.Requests[1].Messages.Last().Content);
+            Assert.Equal(AskTools + " edit replace_symbol write copy_file rename_symbol move_symbol", Sent(llm, 1));
+            Assert.EndsWith("[note] You can now also use: edit, replace_symbol, write, copy_file, rename_symbol, move_symbol.", llm.Requests[1].Messages.Last().Content);
             Assert.Equal(AllTools, Sent(llm, 2));
             Assert.Equal(2, context.Stats[AgentStats.RouterWidened]);
 
@@ -203,12 +205,12 @@ namespace NexaCoder.Tests
             });
 
             await agent.RunAsync("explain the settings", NullAgentObserver.Instance, CancellationToken.None);
-            Assert.Equal("read glob grep find_symbol find_references compare_projects run_command", Sent(llm, 0));
+            Assert.Equal("read file_info glob grep find_symbol find_references compare_projects run_command", Sent(llm, 0));
             Assert.Equal(2, llm.Requests[0].Messages.Count);
 
             agent.Session.Mode = AgentMode.Plan;
             await agent.RunAsync("add a settings page", NullAgentObserver.Instance, CancellationToken.None);
-            Assert.Equal("read glob grep find_symbol find_references compare_projects build test changes", Sent(llm, 1));
+            Assert.Equal("read file_info glob grep find_symbol find_references compare_projects build test changes", Sent(llm, 1));
         }
 
         [Theory]
@@ -261,7 +263,7 @@ namespace NexaCoder.Tests
             // For one request only.
             await agent.RunAsync("explain the settings", NullAgentObserver.Instance, CancellationToken.None);
             Assert.Equal(AskTools, Sent(llm, 1));
-            Assert.Contains("Last request: ask.\n+ core: read, glob", agent.RunToolsCommand(""));
+            Assert.Contains("Last request: ask.\n+ core: read, file_info, glob", agent.RunToolsCommand(""));
             Assert.Contains("\n- shell: run_command", agent.RunToolsCommand(""));
 
             agent.RunToolsCommand("ask shell");

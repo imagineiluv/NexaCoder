@@ -438,6 +438,7 @@ namespace NexaCoder.Tools
             index ??= new SymbolIndex();
             return new ToolRegistry()
                 .Add(new ReadTool(index))
+                .Add(new FileInfoTool())
                 .Add(new GlobTool())
                 .Add(new GrepTool())
                 .Add(new OutlineTool())
@@ -447,6 +448,7 @@ namespace NexaCoder.Tools
                 .Add(new EditTool(check, index))
                 .Add(new ReplaceSymbolTool(check, index))
                 .Add(new WriteTool(check))
+                .Add(new CopyFileTool())
                 .Add(new RenameSymbolTool(workspace))
                 .Add(new MoveSymbolTool())
                 .Add(new BuildTool(check))

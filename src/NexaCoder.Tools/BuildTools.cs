@@ -181,7 +181,7 @@ namespace NexaCoder.Tools
 
         public string Description =>
             "Run a command line with cmd.exe in the repository (git, the program you are working on, dotnet or msbuild with special options...). " +
-            "Prefer the dedicated build/test tools and read/grep/glob for ordinary work; Auto-approve covers those operations, not raw commands. Raw commands require their own permission. " +
+            "Prefer native build/test, read/grep/glob, file_info (stat), edit/write and copy_file (new data fixture) instead of PowerShell for ordinary work; Auto-approve covers those operations, not raw commands. Raw commands require their own permission. " +
             "Commands cannot read input; interactive programs get end-of-file.";
 
         public bool IsReadOnly => false;
