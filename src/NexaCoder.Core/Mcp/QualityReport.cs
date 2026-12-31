@@ -9,6 +9,81 @@ using System.Threading.Tasks;
 
 namespace NexaCoder.Core.Mcp
 {
+    public sealed class QualityLibrary
+    {
+        readonly Dictionary<string,string> files = new(StringComparer.OrdinalIgnoreCase);
+        public string Json { get; }
+        public string Summary => string.Join("\n",files.Keys);
+
+        static string Read(string file)
+        {
+            if (!Files.PathUtil.IsSafePath(file) || !file.EndsWith(".workflow",StringComparison.OrdinalIgnoreCase)
+                || new FileInfo(file).Length > 1048576) throw new IOException("Select local workflows up to 1 MiB.");
+            return File.ReadAllText(file,new System.Text.UTF8Encoding(false,true));
+        }
+
+        public QualityLibrary(string[] paths)
+        {
+            if (paths.Length is <1 or >32) throw new IOException("Select 1–32 subflows.");
+            int size=0;
+            var docs=new JsonArray();
+            var ids=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var file in paths)
+            {
+                string text=Read(file);
+                if ((size+=text.Length)>1048576) throw new IOException("Select at most 1 MiB of workflow text.");
+                var doc=JsonNode.Parse(text)!;
+                var id=(string?)doc["metadata"]?["id"];
+                if (string.IsNullOrWhiteSpace(id) || !ids.Add(id!)) throw new InvalidDataException("Missing or duplicate subflow ID.");
+                files.Add(file,text);
+                docs.Add(doc);
+            }
+            Json=docs.ToJsonString();
+            if (Json.Length>1048576) throw new IOException("Encoded workflow library exceeds 1 MiB.");
+        }
+
+        public QualityLibrary AfterSave(string file,string saved)
+        {
+            if (!files.ContainsKey(file)) throw new IOException("Unselected subflow.");
+            var next = new QualityLibrary(files.Keys.ToArray());
+            foreach (var pair in files)
+            {
+                string expected = string.Equals(file,pair.Key,StringComparison.OrdinalIgnoreCase) ? saved : pair.Value;
+                if (Files.TextFile.NormalizeNewLines(next.files[pair.Key])!=Files.TextFile.NormalizeNewLines(expected))
+                    throw new IOException("Unexpected source change. Reload the subflows.");
+            }
+            return next;
+        }
+
+        public void Verify()
+        {
+            foreach (var pair in files)
+                if (Read(pair.Key)!=pair.Value) throw new IOException("Reload changed subflow "+pair.Key);
+        }
+
+        public (string File,string Node) Resolve(string root,string qualified)
+        {
+            Verify();
+            var path=qualified.Split('/');
+            if (path.Length is <2 or >9) throw new InvalidDataException("Choose a nested diagnostic.");
+            var current=JsonNode.Parse(root)!;
+            string file="";
+            foreach (var part in path.Take(path.Length-1))
+            {
+                var call=(current["graph"]??current)["nodes"]!.AsArray().Single(n=>(string?)n!["id"]==part)!;
+                if ((string?)call["typeId"] is not ("flow.call" or "flow.repeat"))
+                    throw new InvalidDataException("Expected a call site.");
+                string key=call["properties"]!["workflow"]!.GetValue<string>().Trim();
+                var docs=files.Select(p=>(p.Key,Doc:JsonNode.Parse(p.Value)!)).ToArray();
+                bool Match(JsonNode d,string field) => string.Equals((string?)d["metadata"]?[field],key,StringComparison.OrdinalIgnoreCase);
+                var next=docs.Any(p=>Match(p.Doc,"id")) ? docs.Single(p=>Match(p.Doc,"id")) : docs.Single(p=>Match(p.Doc,"name"));
+                current=next.Doc;
+                file=next.Key;
+            }
+            return (file,path.Last());
+        }
+    }
+
     public sealed class QualityReport
     {
         public sealed record Finding(string Rule,string Severity,string[] Nodes,string Reason)
@@ -56,19 +131,23 @@ namespace NexaCoder.Core.Mcp
             return text;
         }
 
-        public static async Task<QualityReport> CheckAsync(McpServerConnection server,string text,CancellationToken token,string? interlocks=null)
+        public static async Task<QualityReport> CheckAsync(McpServerConnection server,string text,CancellationToken token,string? interlocks=null,QualityLibrary? library=null)
         {
             if (!server.IsConnected || server.Name!=BuiltInMcpRegistry.TestBench || server.Options.BuiltIn==null ||
                 server.Options.Url!=null || !server.Tools.Any(t=>t.Name=="tb_workflow_quality" && t.ReadOnlyHint))
                 throw new InvalidOperationException("Connect an updated local TestBench MCP server.");
             var args = new JsonObject { ["json"]=text };
             if (interlocks!=null) args["interlocks"]=interlocks;
+            if (library!=null) { library.Verify(); args["subflows"]=library.Json; }
             var response = await server.CallAsync("tb_workflow_quality",args,token);
             token.ThrowIfCancellationRequested();
             if (response.IsError) throw new IOException(response.Text);
             var result = JsonNode.Parse(response.Text)!;
             if (interlocks!=null && (int?)result["interlockCount"]!=JsonNode.Parse(interlocks)!["rules"]!.AsArray().Count)
                 throw new InvalidDataException("The server did not confirm all interlock checks.");
+            library?.Verify();
+            if (library!=null && (int?)result["subflowCount"]!=JsonNode.Parse(library.Json)!.AsArray().Count)
+                throw new InvalidDataException("Server did not confirm the subflow library.");
             return new QualityReport(result);
         }
     }

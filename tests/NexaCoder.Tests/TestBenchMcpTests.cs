@@ -54,6 +54,24 @@ namespace NexaCoder.Tests
             Assert.Throws<IOException>(()=>QualityReport.ReadRequirements(path));
         }
 
+        [Fact]
+        public void NestedQualityFindingsResolveSelectedSourcesAndOnlyAcceptReviewedSaves()
+        {
+            using var repo = new TempRepo();
+            string root = "{'nodes':[{'id':'invoke','typeId':'flow.call','properties':{'workflow':'station'}}]}".Replace((char)39,'"');
+            string body = "{'metadata':{'id':'A','name':'Station'},'graph':{'nodes':[{'id':'loop','typeId':'flow.repeat','properties':{'workflow':'B'}}]}}".Replace((char)39,'"');
+            string leaf = "{'metadata':{'id':'B'},'nodes':[{'id':'run'}]}".Replace((char)39,'"');
+            string a = repo.Write("a.workflow",body), b = repo.Write("b.workflow",leaf);
+            var library = new QualityLibrary(new[]{a,b});
+            Assert.Equal((b,"run"),library.Resolve(root,"invoke/loop/run"));
+            File.WriteAllText(b,leaf+" ");
+            Assert.Throws<IOException>(()=>library.Verify());
+            Assert.Throws<IOException>(()=>library.AfterSave(b,leaf));
+            library.AfterSave(b,leaf+" ").Verify();
+            File.WriteAllText(a,body+" ");
+            Assert.Throws<IOException>(()=>library.AfterSave(b,leaf+" "));
+        }
+
         [Theory]
         [InlineData("{'start':-1,'reason':'before'}")]
         [InlineData("{'start':5,'reason':'after'}")]

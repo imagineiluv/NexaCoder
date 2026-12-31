@@ -323,6 +323,7 @@ namespace NexaCoder.Desktop
                 DockPanel.SetDock(issues,Dock.Bottom);
                 layout.Children.Add(issues);
                 issues.SelectionChanged += (_,__) => HighlightIssue();
+                issues.MouseDoubleClick += (_,__) => OpenIssueSource();
                 Closed += (_,__) => inspection?.Cancel();
             }
             var right = new DockPanel { Width = 330, Margin = new Thickness(10,0,0,0) };
@@ -678,6 +679,7 @@ namespace NexaCoder.Desktop
         CancellationTokenSource? inspection;
 
         string? requirementFile, requirementText;
+        QualityLibrary? library;
 
         void LoadInterlocks()
         {
@@ -689,15 +691,36 @@ namespace NexaCoder.Desktop
             var panel = new DockPanel { Margin = new Thickness(12) };
             var dialog = new Window { Owner=this, Title="Interlock requirements • "+Path.GetFileName(picker.FileName),
                 Width=740, Height=510, Content=panel, WindowStartupLocation=WindowStartupLocation.CenterOwner };
-            var approve = new Button { Content="Check this specification and applied workflow edits on local TestBench", Padding=new Thickness(8) };
+            var approve = new Button { Content="Check specification, applied edits and saved child changes on local TestBench", Padding=new Thickness(8) };
             DockPanel.SetDock(approve,Dock.Bottom);
             panel.Children.Add(approve);
+            QualityLibrary? selectedLibrary=null;
+            var selectFiles=new Button { Content="Include called workflows…" };
+            DockPanel.SetDock(selectFiles,Dock.Top);
+            panel.Children.Add(selectFiles);
+            var list=new TextBox { IsReadOnly=true,MaxHeight=100,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,Visibility=Visibility.Collapsed };
+            DockPanel.SetDock(list,Dock.Top);
+            panel.Children.Add(list);
+            selectFiles.Click += (_,__) =>
+            {
+                var files=new Microsoft.Win32.OpenFileDialog { Filter="PLC workflows|*.workflow", Multiselect=true,
+                    InitialDirectory=Path.GetDirectoryName(path) };
+                if (files.ShowDialog(dialog)!=true) return;
+                try
+                {
+                    selectedLibrary=new QualityLibrary(files.FileNames);
+                    list.Text=selectedLibrary.Summary;
+                    list.Visibility=Visibility.Visible;
+                }
+                catch (Exception ex) { MessageBox.Show(dialog,ex.Message); }
+            };
             panel.Children.Add(new TextBox { Text=source,IsReadOnly=true,TextWrapping=TextWrapping.Wrap,VerticalScrollBarVisibility=ScrollBarVisibility.Auto });
             approve.Click += (_,__) => dialog.DialogResult=true;
             if (dialog.ShowDialog()!=true) return;
             qualityServer=server;
             requirementFile=picker.FileName;
             requirementText=source;
+            library=selectedLibrary;
             previousReport=null;
             InspectQuality();
         }
@@ -714,6 +737,7 @@ namespace NexaCoder.Desktop
                 inspection?.Cancel();
                 qualityServer = null;
                 requirementText = requirementFile = null;
+                library=null;
                 previousReport = null;
                 issues.Visibility = Visibility.Collapsed;
                 issues.ItemsSource = null;
@@ -743,7 +767,7 @@ namespace NexaCoder.Desktop
             {
                 if (QualityServer?.Invoke()!=server) throw new InvalidOperationException("TestBench permissions or connection changed.");
                 VerifyRequirements();
-                var report = await QualityReport.CheckAsync(server,snapshot.Text,cancel.Token,requirementText);
+                var report = await QualityReport.CheckAsync(server,snapshot.Text,cancel.Token,requirementText,library);
                 VerifyRequirements();
                 if (cancel.IsCancellationRequested || snapshot!=graph || QualityServer?.Invoke()!=server) return;
                 var changes = report.Compare(previousReport).ToArray();
@@ -754,6 +778,43 @@ namespace NexaCoder.Desktop
             finally { if (inspection==cancel) inspection=null; }
         }
 
+        void OpenIssueSource()
+        {
+            if (library==null || issues.SelectedItem is not QualityReport.Change change || change.State=="No longer reported") return;
+            string? nested=change.Item.Nodes.LastOrDefault(n=>n.Contains("/"));
+            if (nested==null) return;
+            try
+            {
+                VerifyRequirements();
+                var target=library.Resolve(graph.Text,nested);
+                var child=new WorkflowWindow(target.File) { Owner=this,Model=Model,QualityServer=QualityServer,Server=Server };
+                int i=child.graph.Nodes.ToList().FindIndex(n=>n.Id==target.Node);
+                if (i<0) throw new InvalidDataException("Missing node "+nested);
+                string before = child.saved;
+                child.ShowDialogAt(i,change.ToString());
+                if (before!=child.saved)
+                {
+                    library=library.AfterSave(target.File,child.saved);
+                    InspectQuality();
+                    return;
+                }
+                VerifyRequirements();
+                library.Verify();
+            }
+            catch (Exception ex) { status.Text=ex.Message; InspectQuality(); }
+        }
+
+        void ShowDialogAt(int i,string reason)
+        {
+            Loaded += (_,__) =>
+            {
+                Select(false,i,graph.Nodes[i].Json);
+                vertices[i].Background=Brushes.Khaki;
+                vertices[i].BringIntoView();
+                status.Text=reason;
+            };
+            ShowDialog();
+        }
         void HighlightIssue()
         {
             foreach (var button in vertices) button.ClearValue(Control.BackgroundProperty);
