@@ -33,6 +33,39 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public void WordMapRelocationProtectsScopeAndRejectsChangedDependencies()
+        {
+            using var pc = new TempRepo();
+            string xml = "<PLCDriver>\n<BlockMap><Block Name='A' HeadDevice='100' DeviceCode='D'/><Block Name='B' HeadDevice='1000' DeviceCode='D'/></BlockMap></PLCDriver>";
+            string path = pc.Write("a.xml",xml.Replace("\n","\r\n"),new System.Text.UTF8Encoding(true));
+            string other = pc.Write("b.xml",xml);
+            string input = pc.Write("one.workflow","{}");
+            var bytes = File.ReadAllBytes(path);
+            string Hash(string text) => NexaCoder.Core.Files.BackupStore.HashBytes(System.Text.Encoding.UTF8.GetBytes(text)).ToLowerInvariant();
+            string Fingerprint(string file) => NexaCoder.Core.Files.BackupStore.HashBytes(File.ReadAllBytes(file));
+            var observed = new Dictionary<string,string>{{path,Fingerprint(path)},{input,Fingerprint(input)}};
+            var move = new JsonObject { ["before"]="D100",["after"]="D200",["block"]="A",["points"]=1,
+                ["sourceRevision"]=Hash(xml),["targetRevision"]=Hash(xml.Replace("'100'","'200'")),
+                ["offset"]=xml.IndexOf("100",StringComparison.Ordinal),["original"]="100",["replacement"]="200",
+                ["items"]=new JsonArray(),["conflicts"]=new JsonArray() };
+            var report = new JsonObject { ["device"]="A",["move"]=move,["hits"]=new JsonArray(),["saved"]=false,["executed"]=false };
+            MapRelocation Build() => new MapRelocation(path,observed,report,"A",pc.Path_("backups"));
+            var edit = Build();
+            edit.Commit(false);
+            Assert.Contains("HeadDevice='200'",File.ReadAllText(path));
+            Assert.Contains("HeadDevice='1000'",File.ReadAllText(path));
+            Assert.Equal(xml,File.ReadAllText(other));
+            edit.Commit(true);
+            Assert.Equal(bytes,File.ReadAllBytes(path));
+            File.AppendAllText(input," ");
+            Assert.Throws<IOException>(() => edit.Commit(false));
+            Assert.Equal(bytes,File.ReadAllBytes(path));
+            move["offset"]=xml.LastIndexOf("1000",StringComparison.Ordinal);
+            move["targetRevision"]=Hash(xml.Replace("1000","2000"));
+            Assert.Throws<InvalidDataException>(() => Build());
+        }
+
+        [Fact]
         public void AddressPreviewChangesOnlyTheSelectedBindingAndRequiresTheSameRevision()
         {
             var json = "{'schema':'nexa-scenario/0.1','signals':{'Ready':'M100','Other':'M1000'},'scenarios':[{'id':'s','steps':[{'t':0,'from':'a','to':'b','sig':'Ready','text':'M100'}]}]}".Replace('\'','"');

@@ -15,11 +15,135 @@ namespace NexaCoder.Desktop
 {
     public partial class MainWindow
     {
+        void OpenMap(string path)
+        {
+            var server = _vm.ScenarioServer ?? throw new InvalidOperationException("Connect the local TestBench MCP server.");
+            bool Allowed() => _vm.GraphToolsAllowed("tb_map_impact") && _vm.ScenarioServer == server;
+            var panel = new DockPanel { Margin = new Thickness(14) };
+            var dialog = new Window { Title = "PLC MAP • " + Path.GetFileName(path), Owner = this, Content = panel,
+                Width = 920, Height = 650, WindowStartupLocation = WindowStartupLocation.CenterOwner };
+            var inputs = new StackPanel();
+            var actions = new WrapPanel();
+            var info = new TextBox { Height = 115, IsReadOnly = true, TextWrapping = TextWrapping.Wrap, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+            var tree = new TreeView();
+            foreach (var control in new FrameworkElement[]{ inputs,actions,info })
+            {
+                DockPanel.SetDock(control,Dock.Top);
+                panel.Children.Add(control);
+            }
+            panel.Children.Add(tree);
+            var settings = new System.Xml.XmlReaderSettings { DtdProcessing = System.Xml.DtdProcessing.Prohibit,
+                XmlResolver = null, MaxCharactersInDocument = 4194304 };
+            var blocks = new List<string>();
+            using (var reader = System.Xml.XmlReader.Create(path,settings))
+                while (reader.Read())
+                    if (reader.NodeType == System.Xml.XmlNodeType.Element && reader.Name == "Block" &&
+                        reader.GetAttribute("HeadDevice") != null && (reader.GetAttribute("Name") ?? reader.GetAttribute("Key")) is string name)
+                        blocks.Add(name);
+            if (blocks.Count == 0) throw new InvalidDataException("No supported MAP blocks.");
+            Button ButtonFor(Panel parent,string label)
+            {
+                var button = new Button { Content = label, Padding = new Thickness(7,4,7,4), Margin = new Thickness(3) };
+                parent.Children.Add(button);
+                return button;
+            }
+            var preview = ButtonFor(actions,"Preview impact");
+            var apply = ButtonFor(actions,"Save MAP");
+            var undo = ButtonFor(actions,"Undo save");
+            MapRelocation? change = null;
+            void Reset()
+            {
+                change = null;
+                tree.Items.Clear();
+                apply.IsEnabled = undo.IsEnabled = false;
+                info.Text = "Select the emulator settings and source files to inspect. Only the selected workflow and expectation files will be scanned.";
+            }
+            string? config = null, expect = null;
+            string[] workflows = Array.Empty<string>();
+            void Pick(string label,string filter,bool multiple,Action<string[]> assign)
+            {
+                var button = ButtonFor(inputs,label);
+                button.Click += (_,__) =>
+                {
+                    var picker = new Microsoft.Win32.OpenFileDialog { Filter = filter, Multiselect = multiple,
+                        InitialDirectory = Path.GetDirectoryName(path) };
+                    if (picker.ShowDialog(dialog) != true) return;
+                    Reset();
+                    assign(picker.FileNames);
+                    button.Content = label + " • " + (multiple ? picker.FileNames.Length.ToString() : Path.GetFileName(picker.FileName));
+                    button.ToolTip = string.Join("\n",picker.FileNames);
+                };
+            }
+            Pick("Emulator settings","Settings|*.yaml;*.yml",false,f => config = f[0]);
+            Pick("Workflows to inspect","Workflows|*.workflow",true,f => workflows = f);
+            Pick("Expectation suite","Expectations|*.yaml;*.yml",false,f => expect = f[0]);
+            var fields = new WrapPanel();
+            inputs.Children.Add(fields);
+            var block = new ComboBox { ItemsSource = blocks, SelectedIndex = 0, MinWidth = 240, MaxWidth = 500 };
+            var destination = new TextBox { Width = 120 };
+            fields.Children.Add(block);
+            fields.Children.Add(new TextBlock { Text = "  New address (e.g. D200)  ", VerticalAlignment = VerticalAlignment.Center });
+            fields.Children.Add(destination);
+            block.SelectionChanged += (_,__) => Reset();
+            destination.TextChanged += (_,__) => Reset();
+            Reset();
+            using var cancel = new CancellationTokenSource();
+            dialog.Closed += (_,__) => cancel.Cancel();
+            preview.Click += async (_,__) =>
+            {
+                Reset();
+                inputs.IsEnabled = preview.IsEnabled = false;
+                try
+                {
+                    if (config == null || !Allowed()) throw new InvalidOperationException("Select settings and check MCP permissions.");
+                    info.Text = "Checking device ownership, address ranges and dependencies…";
+                    change = await MapRelocation.PreviewAsync(server,path,config,(string)block.SelectedItem,
+                        destination.Text.Trim(),workflows,expect,cancel.Token);
+                    if (cancel.IsCancellationRequested) return;
+                    info.Text = change.Summary;
+                    foreach (var group in change.References.GroupBy(r => r.File))
+                    {
+                        var branch = new TreeViewItem { Header = group.Key, IsExpanded = true };
+                        foreach (var hit in group)
+                            branch.Items.Add($"{(hit.Exact ? "Reference" : "Review")} • {hit.Flow} → {hit.Node} • {hit.Kind}");
+                        tree.Items.Add(branch);
+                    }
+                    apply.IsEnabled = true;
+                }
+                catch (Exception e) { info.Text = e.Message; }
+                finally { inputs.IsEnabled = preview.IsEnabled = true; }
+            };
+            void Save(bool reverse)
+            {
+                try
+                {
+                    if (change == null || !Allowed()) throw new InvalidOperationException("Check server permissions.");
+                    if (MessageBox.Show(dialog,(reverse ? "Restore the previous address?" : "Save this address change?") +
+                        "\n" + path + "\n" + change.Summary,"PLC MAP",MessageBoxButton.YesNo,MessageBoxImage.Question,
+                        MessageBoxResult.No) != MessageBoxResult.Yes) return;
+                    change.Commit(reverse);
+                    inputs.IsEnabled = preview.IsEnabled = apply.IsEnabled = reverse;
+                    undo.IsEnabled = !reverse;
+                    info.Text = (reverse ? "Restored" : "Saved • undo available until this window closes") + "\n" + change.Summary;
+                }
+                catch (Exception e) { info.Text = e.Message; }
+            }
+            apply.Click += (_,__) => Save(false);
+            undo.Click += (_,__) => Save(true);
+            dialog.ShowDialog();
+        }
+
         void OpenWorkflow(object sender, RoutedEventArgs args)
         {
-            var dialog = new Microsoft.Win32.OpenFileDialog { Filter = "Workflow or TestBench profile|*.workflow;*.json" };
+            var dialog = new Microsoft.Win32.OpenFileDialog { Filter = "Workflow, TestBench profile or PLC MAP|*.workflow;*.json;*.xml" };
             if (dialog.ShowDialog(this) != true) return;
-            try { new WorkflowWindow(dialog.FileName) { Owner = this, Model = () => _vm.Settings?.Llm, Server = () => _vm.GraphToolsAllowed("tb_validate_all") ? _vm.ScenarioServer : null,
+            try {
+                if (Path.GetExtension(dialog.FileName).Equals(".xml",StringComparison.OrdinalIgnoreCase))
+                {
+                    OpenMap(dialog.FileName);
+                    return;
+                }
+                new WorkflowWindow(dialog.FileName) { Owner = this, Model = () => _vm.Settings?.Llm, Server = () => _vm.GraphToolsAllowed("tb_validate_all") ? _vm.ScenarioServer : null,
                 ImpactAllowed = () => _vm.GraphToolsAllowed("tb_signal_impact"),
                 LabelPlanAllowed = () => _vm.GraphToolsAllowed("tb_label_plan"),
                 LabelRunAllowed = () => _vm.GraphToolsAllowed("tb_label_case"),
