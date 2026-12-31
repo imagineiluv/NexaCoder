@@ -60,36 +60,56 @@ namespace NexaCoder.Desktop
             }
             var nodes = new Dictionary<string,Button>();
             var wires = new List<(string From,string Port,System.Windows.Shapes.Polyline Line)>();
-            int row=0;
-            foreach (var node in graph.Nodes)
+            var rootNodes=graph.Nodes.Select(n=>(n.Id,n.Caption)).ToArray();
+            var rootEdges=graph.Edges.Select(e=>(e.From,e.To,Port:(string?)System.Text.Json.Nodes.JsonNode.Parse(e.Json)?["from"]?["portId"] ?? "out",e.Caption)).ToArray();
+            var visibleNodes=rootNodes;
+            string visibleWorkflow=debug.Root;
+            int? displayedRun=null;
+            void BuildMap()
             {
-                string id=debug.Root+"/"+node.Id;
-                var tile=new Button {Width=194,Height=54,Foreground=Brushes.Black,ToolTip=id+" • Toggle breakpoint"};
-                tile.Click+=(_,__)=>Toggle(id);
-                Canvas.SetLeft(tile,5);
-                Canvas.SetTop(tile,10+72*row++);
-                map.Children.Add(tile);
-                nodes.Add(node.Id,tile);
+                displayedRun=debug.ChildRun;
+                visibleWorkflow=displayedRun.HasValue ? debug.DisplayWorkflow : debug.Root;
+                visibleNodes=displayedRun.HasValue ? debug.ChildNodes : rootNodes;
+                var visibleEdges=displayedRun.HasValue ? debug.ChildEdges : rootEdges;
+                map.Children.Clear();
+                nodes.Clear();
+                wires.Clear();
+                map.Width=228+12*visibleEdges.Length;
+                map.Height=72*visibleNodes.Length+20;
+                viewport.ScrollToHome();
+                int row=0;
+                foreach (var node in visibleNodes)
+                {
+                    string id=visibleWorkflow+"/"+node.Id;
+                    var tile=new Button {Width=194,Height=54,Foreground=Brushes.Black,ToolTip=id+" • Toggle breakpoint"};
+                    tile.Click+=(_,__)=>Toggle(id);
+                    Canvas.SetLeft(tile,5);
+                    Canvas.SetTop(tile,10+72*row++);
+                    map.Children.Add(tile);
+                    nodes.Add(node.Id,tile);
+                }
+                foreach (var edge in visibleEdges)
+                {
+                    if (!nodes.TryGetValue(edge.From,out var from) || !nodes.TryGetValue(edge.To,out var to)) continue;
+                    string port=edge.Port;
+                    double x=216+12*wires.Count, a=Canvas.GetTop(from)+16, b=Canvas.GetTop(to)+38;
+                    var line=new System.Windows.Shapes.Polyline { ToolTip=edge.Caption,
+                        Points=new PointCollection {new(199,a),new(x,a),new(x,b),new(199,b),new(206,b-5),new(199,b),new(206,b+5)} };
+                    wires.Add((edge.From,port,line));
+                    map.Children.Add(line);
+                }
             }
-            foreach (var edge in graph.Edges)
-            {
-                if (!nodes.TryGetValue(edge.From,out var from) || !nodes.TryGetValue(edge.To,out var to)) continue;
-                string port=(string?)System.Text.Json.Nodes.JsonNode.Parse(edge.Json)?["from"]?["portId"] ?? "out";
-                double x=216+12*wires.Count, a=Canvas.GetTop(from)+16, b=Canvas.GetTop(to)+38;
-                var line=new System.Windows.Shapes.Polyline { ToolTip=edge.Caption,
-                    Points=new PointCollection {new(199,a),new(x,a),new(x,b),new(199,b),new(206,b-5),new(199,b),new(206,b+5)} };
-                wires.Add((edge.From,port,line));
-                map.Children.Add(line);
-            }
+            BuildMap();
             void PaintMap()
             {
+                if (displayedRun!=debug.ChildRun) BuildMap();
                 var marked=new HashSet<string>(points.Text.Split(new[]{(char)10,(char)13},StringSplitOptions.RemoveEmptyEntries).Select(s=>s.Trim()));
-                foreach (var node in graph.Nodes)
+                foreach (var node in visibleNodes)
                 {
                     var tile=nodes[node.Id];
-                    string id=debug.Root+"/"+node.Id;
+                    string id=visibleWorkflow+"/"+node.Id;
                     int visit=debug.Visit(node.Id);
-                    bool current=debug.CurrentDepth==0 && debug.Current==id;
+                    bool current=(debug.CurrentDepth==0 || displayedRun.HasValue) && debug.Current==id;
                     tile.Content=(marked.Contains(id)?"● ":"")+(visit>0?$"#{visit} ":"")+node.Id+"\n"+node.Caption;
                     tile.Background=current ? (debug.Active ? Brushes.Khaki : debug.State=="Succeeded" ? Brushes.PaleGreen : Brushes.LightSalmon)
                         : visit>0 ? Brushes.LightSteelBlue : Brushes.WhiteSmoke;

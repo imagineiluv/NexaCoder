@@ -19,10 +19,14 @@ namespace NexaCoder.Core.Mcp
         public string Detail { get; private set; } = "";
         public string[] Stack { get; private set; } = Array.Empty<string>();
         public string Root => workflow;
+        public string DisplayWorkflow { get; private set; } = "";
+        public int? ChildRun { get; private set; }
+        public (string Id,string Caption)[] ChildNodes { get; private set; } = Array.Empty<(string,string)>();
+        public (string From,string To,string Port,string Caption)[] ChildEdges { get; private set; } = Array.Empty<(string,string,string,string)>();
         public int CurrentDepth { get; private set; }
-        JsonObject? rootVisits, rootPorts;
-        public int Visit(string id) => (int?)rootVisits?[id] ?? 0;
-        public bool Returned(string id,string port) => (bool?)rootPorts?[id]?[port] ?? false;
+        JsonObject? displayVisits, displayPorts;
+        public int Visit(string id) => (int?)displayVisits?[id] ?? 0;
+        public bool Returned(string id,string port) => (bool?)displayPorts?[id]?[port] ?? false;
         public int Visits { get; private set; }
         public string[] Recent { get; private set; } = Array.Empty<string>();
         public bool Active => State is "paused" or "running" or "stopping";
@@ -74,8 +78,18 @@ namespace NexaCoder.Core.Mcp
             Recent=data["recent"]?.AsArray().Select(n=>n!.GetValue<string>()).ToArray() ?? Array.Empty<string>();
             var at=data["location"];
             CurrentDepth=(int?)at?["depth"] ?? 0;
-            rootVisits=data["rootVisits"] as JsonObject;
-            rootPorts=data["rootPorts"] as JsonObject;
+            var child=data["child"];
+            DisplayWorkflow=(string?)child?["workflow"] ?? workflow;
+            int? run=(int?)child?["run"];
+            if (ChildRun!=run && child!=null)
+            {
+                ChildNodes=child["nodes"]!.AsArray().Select(n=>(n!["id"]!.GetValue<string>(),n["type"]!.GetValue<string>())).ToArray();
+                ChildEdges=child["edges"]!.AsArray().Select(e=>(e!["from"]!.GetValue<string>(),e["to"]!.GetValue<string>(),
+                    e["port"]!.GetValue<string>(),e["port"]!.GetValue<string>())).ToArray();
+            }
+            ChildRun=run;
+            displayVisits=(child?["visits"] ?? data["rootVisits"]) as JsonObject;
+            displayPorts=(child?["ports"] ?? data["rootPorts"]) as JsonObject;
             Current=at==null ? "" : $"{at["workflow"]}/{at["node"]}";
             Stack=at?["stack"]?.AsArray().Select(n=>n!.GetValue<string>()).ToArray() ?? Array.Empty<string>();
             Detail=$"{State}   {Current}   {at?["reason"]}\n{data["fault"]}\nVariables\n{at?["variables"]}\nPLC tags\n{at?["tags"]}";
