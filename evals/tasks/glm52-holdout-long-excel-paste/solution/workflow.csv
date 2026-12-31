@@ -1,0 +1,4 @@
+row,equipment,hcm,tc,direction
+3,BLOCK_A,READ_STATUS,,설비→HCM
+92,,S6F11,S6F12,HCM→TC
+184,BLOCK_Z,CARR_ID,,UNKNOWN

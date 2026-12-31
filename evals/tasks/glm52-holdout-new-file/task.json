@@ -1,0 +1,24 @@
+{
+  "category": "glm52-holdout",
+  "prompt": "spec/current.ini 읽어서 값 그대로 reports/ready.txt 에 기록해줘. 포맷은 READY|<station>|<delay_ms> 한 줄. 기존 파일은 건들지마.",
+  "checks": [
+    {
+      "type": "changedFiles",
+      "allow": [
+        "reports/ready.txt"
+      ]
+    },
+    {
+      "type": "match",
+      "files": "reports/ready.txt",
+      "pattern": "^READY\\|ALPHA-73\\|4073$"
+    },
+    {
+      "type": "noMatch",
+      "files": "reports/ready.txt",
+      "pattern": "^(?!READY\\|ALPHA-73\\|4073$)\\S.*$"
+    }
+  ],
+  "maxSteps": 28,
+  "timeoutMinutes": 15
+}

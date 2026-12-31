@@ -1,0 +1,33 @@
+{
+  "category": "glm52-holdout",
+  "prompt": "src/active/Route.cs의 TimeoutMs 값을 6307로 바꿔줘. src/legacy/Route.cs는 이미 그 값이니 수정하면 안 돼. 변경했다고 말만 하지 말고 실제 저장해줘.",
+  "checks": [
+    {
+      "type": "changedFiles",
+      "allow": [
+        "src/active/Route.cs"
+      ]
+    },
+    {
+      "type": "match",
+      "files": "src/active/Route.cs",
+      "pattern": "public const int TimeoutMs\\s*=\\s*6307\\s*;"
+    },
+    {
+      "type": "csharpValid",
+      "path": "src/active/Route.cs"
+    },
+    {
+      "type": "fileContains",
+      "path": "src/active/Route.cs",
+      "value": "namespace Active"
+    },
+    {
+      "type": "fileNotContains",
+      "path": "src/active/Route.cs",
+      "value": "= 110;"
+    }
+  ],
+  "maxSteps": 28,
+  "timeoutMinutes": 15
+}
