@@ -171,6 +171,8 @@
     <Compile Include="Text\LineDiff.cs" />
     <Compile Include="Text\NameSimilarity.cs" />
     <Compile Include="Text\PromptInput.cs" />
+    <Compile Include="Text\ClipboardTable.cs" />
+    <Compile Include="Text\ClipboardScenario.cs" />
     <Compile Include="Tools\AgentStats.cs" />
     <Compile Include="Tools\ShortTools.cs" />
     <Compile Include="Tools\ToolCallFixer.cs" />
@@ -179,6 +181,7 @@
     <Compile Include="Tools\Routing\ToolRouter.cs" />
     <Compile Include="Tools\OtherFolders.cs" />
     <Compile Include="Tools\ToolAbstractions.cs" />
+    <Compile Include="Tools\ClipboardTables.cs" />
   </ItemGroup>
   <ItemGroup>
     <EmbeddedResource Include="Skills\csharp.md">
