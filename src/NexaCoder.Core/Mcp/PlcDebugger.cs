@@ -41,6 +41,47 @@ namespace NexaCoder.Core.Mcp
             revision=hash ?? throw new IOException("Reopen the saved workflow.");
         }
 
+        string lastDevice="", lastWatches="";
+        string? candidate, expected;
+        bool confirmed, completed;
+
+        public async Task RetestAsync(string draft,Func<bool> allowed,Action<string> progress,CancellationToken token)
+        {
+            var fault=JsonNode.Parse(Failure) ?? throw new InvalidOperationException("Missing failure evidence.");
+            string at=fault["workflow"]+"/"+fault["node"];
+            var trial=new PlcDebugger(server,filename,draft,revision) { candidate=draft,expected=at };
+            if (trial.Root!=Root) throw new InvalidDataException("Workflow ID changed.");
+            void Check()
+            {
+                token.ThrowIfCancellationRequested();
+                if (!allowed()) throw new OperationCanceledException("PLC retest stopped.");
+            }
+            try
+            {
+                Check();
+                await trial.SendAsync("noDebug",lastDevice,"",token,lastWatches);
+                while (trial.Active)
+                {
+                    Check();
+                    progress(trial.State+" • "+trial.Current);
+                    await Task.Delay(180,token);
+                    Check();
+                    await trial.SendAsync("status","","",token);
+                }
+                Check();
+                if (!trial.confirmed) throw new InvalidOperationException("Simulator did not confirm the candidate retest.");
+                if (trial.State!="Succeeded" || trial.Failure.Length!=0)
+                    throw new InvalidOperationException("PLC retest failed. "+trial.Detail+" "+trial.Failure);
+                if (!trial.completed) throw new InvalidOperationException("Retest skipped the failing node "+at);
+                progress("PLC retest passed • "+at+" completed • "+trial.Visits+" visits");
+            }
+            finally
+            {
+                if (trial.Active && server.IsConnected)
+                    await trial.SendAsync("stop","","",CancellationToken.None);
+            }
+        }
+
         public async Task SendAsync(string action,string device,string points,CancellationToken token,string watches="",string target="",string value="",string destination="")
         {
             if (!server.IsConnected || server.Options.Url!=null || !server.Tools.Any(t=>t.Name=="emu_debug" && !t.ReadOnlyHint))
@@ -59,6 +100,11 @@ namespace NexaCoder.Core.Mcp
             {
                 if (Active) throw new InvalidOperationException("Debug session already active.");
                 args["workflow"]=workflow;
+                if (candidate!=null)
+                {
+                    args["candidate"]=candidate;
+                    args["verifyNode"]=expected;
+                }
                 args["stopOnEntry"]=stepOnEntry; args["confirm"]=true;
                 args["filename"]=filename;
                 args["watches"]=watches;
@@ -87,6 +133,9 @@ namespace NexaCoder.Core.Mcp
             string next=data["session"]!.GetValue<string>();
             if (action!="start" && next!=session) throw new IOException("Debug session changed.");
             session=next;
+            if (action=="start") { lastDevice=device; lastWatches=watches; }
+            confirmed=expected!=null && (string?)data["verifyNode"]==expected;
+            completed=(bool?)data["verifiedNode"]==true;
             State=data["state"]!.GetValue<string>();
             pause=data["pauseId"]!.GetValue<int>();
             Visits=(int?)data["visits"] ?? 0;

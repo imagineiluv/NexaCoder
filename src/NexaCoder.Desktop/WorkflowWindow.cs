@@ -1272,7 +1272,9 @@ namespace NexaCoder.Desktop
                     await Dispatcher.InvokeAsync(() => { if (checking == pending) checking = null; });
             }
         }
-        void AskAI(string? evidence = null,int failed = -1,Action<ScenarioTrace>? launch = null,string? mode = null,string? prior = null)
+        delegate System.Threading.Tasks.Task ActionRetest(string draft,Func<bool> stopped,Action<string> progress,CancellationToken token);
+
+        void AskAI(string? evidence = null,int failed = -1,Action<ScenarioTrace>? launch = null,string? mode = null,string? prior = null,ActionRetest? plcRetest = null)
         {
             if (editor.Text != initial) throw new InvalidOperationException("Apply pending edits first.");
             var options = Model?.Invoke() ?? throw new InvalidOperationException("Open a project folder to configure the model.");
@@ -1366,6 +1368,16 @@ namespace NexaCoder.Desktop
                     else proposal = await revision.SuggestAsync(client,prompt.Text,cancel.Token);
                     if (cancel.IsCancellationRequested) return;
                     after.Text = analysis + revision.Preview(proposal);
+                    if (plcRetest!=null)
+                    {
+                        checking=true;
+                        halt=false;
+                        abort.Visibility=Visibility.Visible;
+                        info.Text="Replaying in isolated PLC memory…";
+                        await plcRetest(proposal.Text,()=>halt,s=>info.Text=s,cancel.Token);
+                        if (halt || cancel.IsCancellationRequested) return;
+                        after.AppendText("\n\n"+info.Text);
+                    }
                     if (approved != null)
                     {
                         info.Text = "Checking proposal against every TestBench mode and scenario…";
@@ -1398,7 +1410,7 @@ namespace NexaCoder.Desktop
                         info.Text = $"Retest and same-mode suite passed • {recorded.Count} runs. Review before applying.";
                     }
                     accept.IsEnabled = true;
-                    if (approved == null) info.Text = "Local structure check passed. Review changes on the right before applying.";
+                    if (approved == null && plcRetest==null) info.Text = "Local structure check passed. Review changes on the right before applying.";
                 }
                 catch (Exception ex) { if (!cancel.IsCancellationRequested) info.Text = ex.Message; }
                 finally { checking = false; abort.Visibility = Visibility.Collapsed; verify.IsEnabled = plan.IsEnabled = request.IsEnabled = prompt.IsEnabled = true; }

@@ -320,7 +320,8 @@ namespace NexaCoder.Desktop
             };
             try { dialog.ShowDialog(); }
             finally { timer.Stop(); traceTimer.Stop(); }
-            if (diagnosis!=null) AskAI(diagnosis,failedNode);
+            if (diagnosis!=null) AskAI(diagnosis,failedNode,plcRetest:(draft,stopped,progress,token)=>
+                debug.RetestAsync(draft,()=>!stopped() && server==PlcServer?.Invoke(),progress,token));
         }
     }
 }
