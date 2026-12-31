@@ -7,6 +7,11 @@ using Xunit;
 
 namespace NexaCoder.Tests
 {
+    // This fixture temporarily changes a process-wide API key. Never run beside config/model tests.
+    [CollectionDefinition("Process environment isolation", DisableParallelization = true)]
+    public class ProcessEnvironmentIsolation { }
+
+    [Collection("Process environment isolation")]
     public class GeneralSettingsTests
     {
         [Fact]

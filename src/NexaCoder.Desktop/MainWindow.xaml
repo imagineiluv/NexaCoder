@@ -438,6 +438,8 @@
                             <TextBlock Text="Permission required" FontWeight="Bold" />
                         </StackPanel>
                         <TextBlock Text="{Binding Title}" Margin="0,6,0,0" TextWrapping="Wrap" />
+                        <TextBlock Text="{Binding ApprovalReason}" Foreground="{StaticResource MutedBrush}" FontSize="11"
+                                   TextWrapping="Wrap" Margin="0,4,0,0" Visibility="{Binding ApprovalReason, Converter={StaticResource Vis}}" />
                         <Border Background="{StaticResource BgBrush}" Padding="0,6" Margin="0,8,0,0" MaxHeight="420"
                                 Visibility="{Binding HasDiff, Converter={StaticResource Vis}}">
                             <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
@@ -482,6 +484,9 @@
                            Visibility="{Binding IsPending, Converter={StaticResource Vis}, ConverterParameter=not}" />
             </Grid>
             <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding State}" Value="AllowedAutomatically">
+                    <Setter TargetName="Result" Property="Foreground" Value="{StaticResource SuccessBrush}" />
+                </DataTrigger>
                 <DataTrigger Binding="{Binding State}" Value="Rejected">
                     <Setter TargetName="Result" Property="Foreground" Value="{StaticResource ErrorBrush}" />
                 </DataTrigger>
@@ -972,13 +977,14 @@
                                 <TextBlock><Run Text="Change model" Foreground="{StaticResource PrimaryBrush}" /><Run Text="  /model" Foreground="{StaticResource MutedBrush}" /></TextBlock>
                             </StackPanel>
                         </Button>
-                        <CheckBox Style="{StaticResource Toggle}" IsChecked="{Binding AutoApprove}" Margin="0,10,0,0" Content="Auto-approve"
-                                  ToolTip="On: edits, builds and tests run without asking (deny rules still apply). Off: each one asks first." />
-                        <Button Style="{StaticResource Link}" Command="{Binding PermissionsCommand}" Focusable="False" HorizontalAlignment="Left" Margin="0,4,0,0" ToolTip="What your &quot;Always&quot; answers allow in this project (/permissions)"
-                                Visibility="{Binding ApprovalsText, Converter={StaticResource Vis}}">
+                        <CheckBox Style="{StaticResource Toggle}" IsChecked="{Binding AutoApprove, Mode=TwoWay}" IsEnabled="{Binding AutoApproveAvailable}" Margin="0,10,0,0" Content="Auto-approve (ordinary tools)"
+                                  ToolTip="Current project session. On: ordinary edits, builds and tests proceed. Raw commands, MCP and protected actions remain guarded. Defaults can be configured in Permissions." />
+                        <TextBlock Text="{Binding AutoApproveScopeText}" Foreground="{StaticResource MutedBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                        <Button Style="{StaticResource Link}" Command="{Binding PermissionsCommand}" Focusable="False" HorizontalAlignment="Left" Margin="0,4,0,0" ToolTip="Review approval scope and exact Always grants in this project (/permissions)"
+                                Visibility="{Binding HasFolder, Converter={StaticResource Vis}}">
                             <StackPanel Orientation="Horizontal">
                                 <TextBlock Text="{x:Static c:Glyphs.Pin}" Style="{StaticResource Icon}" FontSize="12" Foreground="{StaticResource PrimaryBrush}" Margin="0,0,6,0" />
-                                <TextBlock Text="{Binding ApprovalsText}" Foreground="{StaticResource PrimaryBrush}" FontSize="12" />
+                                <TextBlock Text="Permissions  " Foreground="{StaticResource PrimaryBrush}" FontSize="12" /><TextBlock Text="{Binding ApprovalsText}" Foreground="{StaticResource MutedBrush}" FontSize="11" />
                             </StackPanel>
                         </Button>
                         <CheckBox Style="{StaticResource Toggle}" IsChecked="{Binding WebEnabled}" Margin="0,8,0,0" Content="Web lookups"

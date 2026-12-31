@@ -101,7 +101,15 @@ namespace NexaCoder.Desktop.ViewModels
         public void OnAttachments(IReadOnlyList<AttachedFile> files) => Enqueue(new Action(() => _feed.SetAttachments(files)));
 
         public Task<ApprovalDecision> AskAsync(PermissionRequest request, CancellationToken cancellationToken) =>
-            AskAsync<ApprovalDecision>(answer => _feed.AddPermission(request, answer).Expire, cancellationToken);
+            AskAsync<ApprovalDecision>(answer =>
+            {
+                var item = _feed.AddPermission(request, answer);
+                return () =>
+                {
+                    if (request.AutoApprovalGranted.IsCancellationRequested) item.MarkAutomaticallyApproved();
+                    else item.Expire();
+                };
+            }, cancellationToken);
 
         public Task<SubagentChoice> ChooseAsync(SubagentOffer offer, CancellationToken cancellationToken) =>
             AskAsync<SubagentChoice>(answer => _feed.AddChoice(offer, answer).Expire, cancellationToken);
@@ -115,6 +123,7 @@ namespace NexaCoder.Desktop.ViewModels
             {
                 if (answer.Task.IsCompleted) return; // stopped before it was shown
                 expire = show(given => answer.TrySetResult(given));
+                if (answer.Task.IsCanceled) expire(); // cancellation can race the UI insertion
             }));
 
             if (cancellationToken.CanBeCanceled)

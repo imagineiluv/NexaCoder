@@ -80,7 +80,7 @@ namespace NexaCoder.Desktop.ViewModels
             {
                 Listed("Asks first", PermissionEffect.Ask), Listed("Without asking", PermissionEffect.Allow), Listed("Blocked", PermissionEffect.Deny),
                 engine.CustomRules.Count == 0 ? "" : $"Rules from nexacoder.json: {engine.CustomRules.Count}",
-                engine.AutoApprove ? "Auto-approve is on: edits, builds and tests are not asked about" : "",
+                engine.AutoApprove ? "Auto-approve is on: ordinary edits, builds and tests proceed; commands, MCP and protected actions are still guarded." : "",
             }.Where(line => line.Length > 0));
             Problem = engine.Saved?.Problem ?? "";
         }

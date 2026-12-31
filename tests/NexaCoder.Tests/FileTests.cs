@@ -189,6 +189,110 @@ namespace NexaCoder.Tests
 
     public class PermissionTests
     {
+
+        sealed class PendingApproval : IApprovalPrompt
+        {
+            readonly TaskCompletionSource<ApprovalDecision> _answer=new(TaskCreationOptions.RunContinuationsAsynchronously);
+            public readonly TaskCompletionSource<bool> Entered=new(TaskCreationOptions.RunContinuationsAsynchronously);
+            public readonly System.Collections.Concurrent.ConcurrentQueue<PermissionRequest> Requests=new();
+            public Task<ApprovalDecision> AskAsync(PermissionRequest request,System.Threading.CancellationToken ct)
+            {
+                Requests.Enqueue(request);
+                if(Requests.Count>1)return Task.FromResult(new ApprovalDecision(ApprovalAnswer.No));
+                ct.Register(()=>_answer.TrySetCanceled());
+                Entered.TrySetResult(true);
+                return _answer.Task;
+            }
+            public void Answer()=>_answer.TrySetResult(new ApprovalDecision(ApprovalAnswer.Yes));
+        }
+
+
+        [Fact]
+        public async Task Read_only_mcp_is_remembered_only_after_explicit_always_and_fresh_runs_still_ask()
+        {
+            var prompt=new FixedApproval(ApprovalAnswer.Always);
+            var engine=new PermissionEngine(Array.Empty<PermissionRule>(),prompt,true);
+            var inspect=new PermissionRequest("mcp","testbench/tb_profiles","List profiles",null);
+            Assert.True((await engine.RequestAsync(inspect,default)).Allowed);
+            Assert.True((await engine.RequestAsync(inspect,default)).Allowed);
+            Assert.Single(prompt.Requests);
+            Assert.Contains("MCP",prompt.Requests[0].ApprovalReason);
+            var run=new PermissionRequest("mcp","testbench/tb_run_case","Execute",null){EveryTime=true};
+            Assert.True((await engine.RequestAsync(run,default)).Allowed);
+            Assert.True((await engine.RequestAsync(run,default)).Allowed);
+            Assert.Equal(3,prompt.Requests.Count);
+            Assert.All(prompt.Requests.Skip(1),r=>Assert.Equal(RememberApproval.Never,r.Remember));
+        }
+
+        [Fact]
+        public void Goal_attempt_switch_follows_parent_until_disposed()
+        {
+            var main=new PermissionEngine(Array.Empty<PermissionRule>(),null,false);
+            var copy=new PermissionEngine(Array.Empty<PermissionRule>(),null,true);
+            using(copy.FollowAutoApprove(main))
+            {
+                Assert.False(copy.AutoApprove);
+                main.AutoApprove=true;Assert.True(copy.AutoApprove);
+                main.AutoApprove=false;Assert.False(copy.AutoApprove);
+            }
+            main.AutoApprove=true;Assert.False(copy.AutoApprove);
+        }
+
+        [Fact]
+        public async Task Turning_on_auto_approve_releases_a_pending_ordinary_edit_without_manual_answer()
+        {
+            var prompt=new PendingApproval();
+            var engine=new PermissionEngine(Array.Empty<PermissionRule>(),prompt,false);
+            using var stop=new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(10));
+            Task<PermissionResult> pending=engine.RequestAsync(new PermissionRequest("edit","src/ordinary.cs","Edit",null),stop.Token);
+            await prompt.Entered.Task;
+            engine.AutoApprove=true;
+            try
+            {
+                Assert.Same(pending,await Task.WhenAny(pending,Task.Delay(5000)));
+                Assert.True((await pending).Allowed);
+                Assert.Single(prompt.Requests);
+                Assert.Empty(engine.Approvals); // the switch is not an Always rule
+            }
+            finally {stop.Cancel();try{await pending;}catch(OperationCanceledException){}}
+        }
+
+        [Fact]
+        public async Task Queued_ordinary_request_rechecks_live_auto_approve_after_explicit_command_finishes()
+        {
+            var prompt=new PendingApproval();
+            var engine=new PermissionEngine(Array.Empty<PermissionRule>(),prompt,false);
+            var command=engine.RequestAsync(new PermissionRequest("command","git status","Command",null),default);
+            await prompt.Entered.Task;
+            var edit=engine.RequestAsync(new PermissionRequest("edit","src/a.cs","Edit",null),default);
+            engine.AutoApprove=true;
+            Assert.False(command.IsCompleted);
+            prompt.Answer();
+            Assert.True((await command).Allowed);
+            Assert.True((await edit).Allowed);
+            Assert.Single(prompt.Requests);
+        }
+
+        [Theory]
+        [InlineData("edit",".env",false)]
+        [InlineData("edit","src/a.cs",true)]
+        [InlineData("command","git status",false)]
+        [InlineData("command","git status && echo x",false)]
+        [InlineData("mcp","testbench/run_case",true)]
+        public async Task Protected_approval_remains_pending_when_auto_approve_is_enabled(string action,string resource,bool everyTime)
+        {
+            var prompt=new PendingApproval();
+            var engine=new PermissionEngine(Array.Empty<PermissionRule>(),prompt,false);
+            var pending=engine.RequestAsync(new PermissionRequest(action,resource,"Protected",null){EveryTime=everyTime},default);
+            await prompt.Entered.Task;
+            engine.AutoApprove=true;
+            Assert.NotSame(pending,await Task.WhenAny(pending,Task.Delay(100)));
+            prompt.Answer();
+            Assert.True((await pending).Allowed);
+            Assert.Single(prompt.Requests);
+        }
+
+
         [Fact]
         public void Defaults_allow_reads_but_ask_for_secrets_edits_and_external_paths()
         {

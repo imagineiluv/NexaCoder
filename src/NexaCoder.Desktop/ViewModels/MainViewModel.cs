@@ -357,11 +357,20 @@ namespace NexaCoder.Desktop.ViewModels
             {
                 if (_config is null) return;
                 _config.AutoApprove = value;
-                _autoApproveOverride = value;
-                if (_app is not null) _app.Context.Permissions.AutoApprove = value;
+                _autoApproveOverride = _config.AutoApprove;
+                if (_app is not null) _app.Context.Permissions.AutoApprove = _config.AutoApprove;
                 OnPropertyChanged();
+                OnPropertyChanged(nameof(AutoApproveScopeText));
+                RefreshApprovals();
             }
         }
+
+        public bool AutoApproveAvailable => _config is not null && CompanyPolicy.Current.AllowsAutoApprove;
+        public string AutoApproveScopeText => _config is null ? "Open a project to choose approvals." : !AutoApproveAvailable
+            ? CompanyPolicy.Current.AutoApproveRefused
+            : AutoApprove
+                ? "Ordinary edits, builds and tests run without asking. Raw commands, MCP and protected actions still ask."
+                : "Ordinary edits, builds and tests ask unless already allowed. Exact Always permissions remain in effect.";
 
         /// <summary>The web tools (web.enabled): the sidebar's Web switch and /web. The agent sees the change at its next step.</summary>
         public bool WebEnabled
@@ -833,7 +842,7 @@ namespace NexaCoder.Desktop.ViewModels
             if (autoApprove is bool auto) _config.AutoApprove = auto;
             if (_config.AutoApprove)
             {
-                Feed.AddNotice("Auto-approve is on: ordinary edits/builds/tests can proceed; commands and sensitive resources still require approval or an owner rule. /auto off or the sidebar switch turns it off.", NoticeLevel.Warning);
+                Feed.AddNotice("Auto-approve is on: ordinary edits/builds/tests can proceed; raw commands, MCP and protected resources still need their own approval or applicable owner rule. /auto off or the sidebar switch turns it off.", NoticeLevel.Warning);
             }
 
             RefreshAll();
@@ -1967,7 +1976,7 @@ namespace NexaCoder.Desktop.ViewModels
                 _ => !AutoApprove,
             };
             Feed.AddNotice(AutoApprove
-                ? "Auto-approve on: ordinary edits/builds/tests can proceed; sensitive resources and commands still require approval or an explicit owner rule."
+                ? "Auto-approve on: ordinary edits/builds/tests can proceed; raw commands, MCP and protected actions still need their own approval or applicable owner rule."
                 : CompanyPolicy.Current.AllowsAutoApprove ? "Auto-approve off: each edit and command asks first, unless defaultPermissions allows it."
                 : "Auto-approve stays off. " + CompanyPolicy.Current.AutoApproveRefused);
         }
@@ -2228,7 +2237,7 @@ namespace NexaCoder.Desktop.ViewModels
             {
                 nameof(HasFolder), nameof(Root), nameof(FolderName), nameof(Branch), nameof(BranchText), nameof(WindowTitle), nameof(PromptPlaceholder),
                 nameof(IsPlan), nameof(AgentName), nameof(ModelName), nameof(ServerUrl), nameof(ConfigSources), nameof(SessionTitle),
-                nameof(SessionId), nameof(ContextWindow), nameof(AutoApprove), nameof(WebEnabled), nameof(WebText), nameof(IsHome), nameof(McpSidebarSummary),
+                nameof(SessionId), nameof(ContextWindow), nameof(AutoApprove), nameof(AutoApproveAvailable), nameof(AutoApproveScopeText), nameof(WebEnabled), nameof(WebText), nameof(IsHome), nameof(McpSidebarSummary),
             })
             {
                 OnPropertyChanged(name);
