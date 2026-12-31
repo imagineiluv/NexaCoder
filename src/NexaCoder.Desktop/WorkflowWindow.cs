@@ -204,6 +204,16 @@ namespace NexaCoder.Desktop
                     commands.IsEnabled = false;
                     status.Text = "Stopping the current session before revalidation…";
                 });
+                ScenarioProgress? failure = null;
+                WorkflowGraph? failedGraph = null;
+                var diagnose = Add(bar,"AI diagnosis",() =>
+                {
+                    if (failure?.FailedIndex is not int failed || failedGraph != graph)
+                        throw new InvalidOperationException("Run the current scenario again for fresh evidence.");
+                    CurrentServer();
+                    AskAI(failure.Evidence,failed);
+                });
+                diagnose.Visibility = Visibility.Collapsed;
                 var start = Add(bar,"Run locally",() => Launch(false));
                 var debugStart = Add(bar,"Debug  F5",() => Launch(true));
                 async void Launch(bool debug)
@@ -217,6 +227,8 @@ namespace NexaCoder.Desktop
                             throw new InvalidOperationException("Check the selected mode and MCP permissions.");
                         var server = CurrentServer();
                         if (debug && DebugAllowed?.Invoke() != true) throw new InvalidOperationException("Check MCP debugger permissions.");
+                        failure = null;
+                        diagnose.Visibility = Visibility.Collapsed;
                         debugger = debug ? new ScenarioDebugger() : null;
                         debugger?.Breakpoints.UnionWith(breakpoints);
                         if (debugger != null) foreach (var pair in conditions) debugger.Conditions.Add(pair.Key,pair.Value);
@@ -246,6 +258,12 @@ namespace NexaCoder.Desktop
                                 final = progress.State;
                                 restart.IsEnabled = !stopRequested && progress.State is "running" or "paused";
                                 ShowProgress(progress);
+                                if (progress.Evidence != null)
+                                {
+                                    failedGraph = graph;
+                                    failure = progress;
+                                    diagnose.Visibility = Visibility.Visible;
+                                }
                                 if (debugger?.Problem != null) status.Text = debugger.Problem;
                                 resume.IsEnabled = move.IsEnabled = runTo.IsEnabled = step.IsEnabled = progress.State == "paused";
                                 pause.IsEnabled = progress.State == "running";
@@ -307,7 +325,7 @@ namespace NexaCoder.Desktop
                 "{\"id\":\"new-edge\",\"from\":{\"nodeId\":\"\",\"portId\":\"out\"},\"to\":{\"nodeId\":\"\",\"portId\":\"in\"}}"));
             Add(bar,"Undo",() => History(undo,redo));
             Add(bar,"Redo",() => History(redo,undo));
-            Add(bar,"Save",Save); Add(bar,"AI edit selection",AskAI);
+            Add(bar,"Save",Save); Add(bar,"AI edit selection",() => AskAI());
             var zoom = new Slider { Minimum = .4, Maximum = 2, Value = 1, Width = 100, ToolTip = "Zoom" };
             zoom.ValueChanged += (_,__) => canvas.LayoutTransform = new ScaleTransform(zoom.Value,zoom.Value);
             bar.Children.Add(zoom);
@@ -421,11 +439,11 @@ namespace NexaCoder.Desktop
             finally { if (checking == pending) checking = null; }
         }
 
-        void AskAI()
+        void AskAI(string? evidence = null,int failed = -1)
         {
             if (editor.Text != initial) throw new InvalidOperationException("Apply pending edits first.");
             var options = Model?.Invoke() ?? throw new InvalidOperationException("Open a project folder to configure the model.");
-            var revision = new GraphRevision(graph,selected.Count > 0 ? selected.ToArray() :
+            var revision = new GraphRevision(graph,evidence != null ? selected.Concat(new[]{failed}).ToArray() : selected.Count > 0 ? selected.ToArray() :
                 !edge && index >= 0 ? new[] { index } : Array.Empty<int>());
             var panel = new DockPanel { Margin = new Thickness(12) };
             var dialog = new Window { Title = "Review AI edits", Owner = this, Content = panel,
@@ -446,11 +464,11 @@ namespace NexaCoder.Desktop
             {
                 var box = new TextBox { IsReadOnly = true, Text = text, FontFamily = editor.FontFamily,
                     Margin = new Thickness(3), VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-                    HorizontalScrollBarVisibility = ScrollBarVisibility.Auto };
+                    HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, TextWrapping = TextWrapping.Wrap };
                 split.Children.Add(box);
                 return box;
             }
-            Preview(revision.Preview(graph));
+            Preview((evidence == null ? "" : evidence + "\n\n") + revision.Preview(graph));
             var after = Preview("");
             WorkflowGraph? proposal = null;
             using var cancel = new System.Threading.CancellationTokenSource();
@@ -469,9 +487,25 @@ namespace NexaCoder.Desktop
                 try
                 {
                     using var client = new OpenAiChatClient(options,null,true);
-                    proposal = await revision.SuggestAsync(client,prompt.Text,cancel.Token);
+                    string analysis = "";
+                    if (evidence != null)
+                    {
+                        CurrentServer();
+                        var diagnosis = await revision.DiagnoseAsync(client,evidence,prompt.Text,cancel.Token);
+                        if (cancel.IsCancellationRequested) return;
+                        analysis = diagnosis.Analysis + "\n\n";
+                        proposal = diagnosis.Proposal;
+                        if (proposal == null)
+                        {
+                            after.Text = analysis;
+                            info.Text = "Review recommendations. No automatic timing change suggested.";
+                            return;
+                        }
+                        CurrentServer();
+                    }
+                    else proposal = await revision.SuggestAsync(client,prompt.Text,cancel.Token);
                     if (cancel.IsCancellationRequested) return;
-                    after.Text = revision.Preview(proposal);
+                    after.Text = analysis + revision.Preview(proposal);
                     if (approved != null)
                     {
                         info.Text = "Checking proposal against every TestBench mode and scenario…";

@@ -7,6 +7,35 @@ namespace NexaCoder.Tests
     public class WorkflowGraphTests
     {
         static WorkflowGraph Read(string json) => new(json.Replace('\'', '"'));
+        [Theory]
+        [InlineData("{}",false)]
+        [InlineData("{'1':1}",true)]
+        [InlineData("{'2':1}",null)]
+        [InlineData("{'1':-1}",null)]
+        [InlineData("{'1':{'expect':'anything'}}",null)]
+        public async System.Threading.Tasks.Task FailureDiagnosisPreservesChecksAndScope(string times,bool? changed)
+        {
+            var graph = Read("{'schema':'nexa-scenario/0.1','scenarios':[{'id':'s','steps':[{'t':0,'at':'a','expect':'ACK'},{'t':2,'at':'private'}]}]}");
+            var revision = new GraphRevision(graph,new[]{0});
+            var llm = new ScriptedLlm().ThenAnswer(("{'cause':'delay','evidence':'late','fix':'adjust','retest':'repeat','times':"+times+"}").Replace('\'','"'));
+            var task = revision.DiagnoseAsync(llm,"watch sample","",default);
+            if (!changed.HasValue)
+                await Assert.ThrowsAsync<System.IO.InvalidDataException>(() => task);
+            else
+            {
+                var answer = await task;
+                Assert.Contains("delay",answer.Analysis);
+                Assert.Equal(changed.Value,answer.Proposal != null);
+                if (answer.Proposal != null)
+                {
+                    Assert.Contains("ACK",answer.Proposal.Nodes[0].Json);
+                    Assert.Equal(graph.Nodes[1],answer.Proposal.Nodes[1]);
+                }
+            }
+            var prompt = llm.Requests.Single().Messages.Last().Content;
+            Assert.Contains("watch sample",prompt);
+            Assert.DoesNotContain("private",prompt);
+        }
         [Fact]
         public async System.Threading.Tasks.Task RepairsInvalidProposalWithoutSharingUnselectedData()
         {

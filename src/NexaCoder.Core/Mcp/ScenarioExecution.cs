@@ -10,7 +10,11 @@ using NexaCoder.Core.Files;
 
 namespace NexaCoder.Core.Mcp
 {
-    public sealed record ScenarioProgress(string RunId,string State,int? Current,IReadOnlyDictionary<int,string> Results,string Output);
+    public sealed record ScenarioProgress(string RunId,string State,int? Current,IReadOnlyDictionary<int,string> Results,string Output)
+    {
+        public string? Evidence { get; init; }
+        public int? FailedIndex { get; init; }
+    }
 
     public sealed record DebugTarget(string Name,string Type,int Version,int PauseId,decimal Value)
     {
@@ -267,7 +271,18 @@ namespace NexaCoder.Core.Mcp
 
                 debug?.Update(paused ? report["pauseId"]!.GetValue<int>() : 0);
                 debug?.Observe(report);
-                show(new ScenarioProgress(id,paused ? "paused" : state,current,results,report["output"]?.GetValue<string>() ?? ""));
+                var failed = state == "fail" ? report["failure"]?["index"]?.GetValue<int>() : null;
+                if (failed is int position && (!results.TryGetValue(position,out var outcome) || outcome != "Fail"))
+                    failed = null;
+                show(new ScenarioProgress(id,paused ? "paused" : state,current,results,report["output"]?.GetValue<string>() ?? "")
+                {
+                    FailedIndex = failed,
+                    Evidence = failed == null ? null : System.Text.Json.JsonSerializer.Serialize(new
+                    {
+                        runId = id, mode, scenario, failure = report["failure"], history = report["history"],
+                        results = report["steps"], moves = report["moves"]
+                    })
+                });
                 if (state != "running" && state != "cancelling" &&
                     !(state == "cancelled" && report["cleanupComplete"]?.GetValue<bool>() == false)) return;
                 await Task.Delay(200);
