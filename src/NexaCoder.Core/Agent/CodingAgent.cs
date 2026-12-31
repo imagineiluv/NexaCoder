@@ -2472,7 +2472,7 @@ namespace NexaCoder.Core.Agent
         {
             get
             {
-                bool on = (Config.Agent.ReadDigest ?? "").Trim().ToLowerInvariant() switch { "on" => true, "off" => false, _ => ModelProfile.For(Config) == ModelProfile.Small };
+                bool on = (Config.Agent.ReadDigest ?? "").Trim().ToLowerInvariant() switch { "on" => true, "off" => false, _ => ModelProfile.For(Config) == ModelProfile.Small || ContextPruner.IsTight(RoomForHistory()) };
                 if (!on || DescribeCode is not { } describe) return null;
                 return (path, from, to) =>
                 {
