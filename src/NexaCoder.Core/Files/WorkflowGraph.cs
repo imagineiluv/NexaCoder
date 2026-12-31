@@ -32,6 +32,46 @@ namespace NexaCoder.Core.Files
         static JsonArray ArrayOf(JsonNode? n) => n as JsonArray ?? throw new InvalidDataException("Expected a JSON array.");
         static JsonObject ObjectOf(JsonNode? n) => n as JsonObject ?? throw new InvalidDataException("Expected a JSON object.");
 
+        public sealed record MissingTag(string FieldName,int Slot,string Name)
+        {
+            public override string ToString() => (Slot < 0 ? "sig" : $"see.{FieldName}[{Slot}]") + " → " + Name;
+        }
+
+        public IEnumerable<string> TagNames => root["signals"] is JsonObject tags
+            ? tags.Select(p => p.Key) : Enumerable.Empty<string>();
+
+        public IEnumerable<MissingTag> MissingTags(int index)
+        {
+            if (!Sequence) yield break;
+            var step = nodes[index]!;
+            bool Unknown(string name) => root["signals"] is not JsonObject map || !map.ContainsKey(name);
+            if (step["sig"] is JsonValue signal && signal.TryGetValue<string>(out var name) && Unknown(name))
+                yield return new MissingTag("sig",-1,name);
+            if (step["see"] is JsonObject see)
+                foreach (var field in new[]{"on","off","read"})
+                    if (see[field] is JsonArray list)
+                        for (int i = 0; i < list.Count; i++)
+                            if (list[i] is JsonValue entry && entry.TryGetValue<string>(out var tag) && Unknown(tag))
+                                yield return new MissingTag(field,i,tag);
+        }
+
+        public string RepairTag(int index,MissingTag missing,string replacement)
+        {
+            if (!MissingTags(index).Contains(missing) || !TagNames.Contains(replacement))
+                throw new InvalidOperationException("Select an unresolved reference and an existing tag.");
+            var step = nodes[index]!.DeepClone();
+            if (missing.Slot < 0) step["sig"] = replacement;
+            else
+            {
+                var see = step["see"]!;
+                foreach (var field in new[]{"on","off","read"})
+                    if (see[field] is JsonArray list && list.Any(n => n?.GetValue<string>() == replacement))
+                        throw new InvalidOperationException("Tag already checked in this step. Keep checks distinct.");
+                see[missing.FieldName]![missing.Slot] = replacement;
+            }
+            return step.ToJsonString(Pretty);
+        }
+
         public WorkflowGraph(string text, int scenario = 0)
         {
             Text = text;
@@ -65,6 +105,7 @@ namespace NexaCoder.Core.Files
                 var caption = Field(n,"typeId");
                 if (Sequence)
                 {
+                    foreach (var tag in MissingTags(vertices.Count)) errors.Add(id + " unknown tag " + tag);
                     var actor = Field(n,"at");
                     var route = actor.Length > 0 ? actor : Field(n,"from") + " → " + Field(n,"to");
                     caption = route + "  " + (n["msg"] ?? n["sig"] ?? n["label"] ?? n["text"]);

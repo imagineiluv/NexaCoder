@@ -37,6 +37,23 @@ namespace NexaCoder.Tests
             Assert.DoesNotContain("private",prompt);
         }
         [Fact]
+        public void RepairsOnlyUnknownReferencesAndPreservesCheckPolarity()
+        {
+            var graph = Read("{'schema':'nexa-scenario/0.1','signals':{'Ready':'M1','Busy':'M2'},'scenarios':[{'id':'line','steps':[{'t':0,'from':'a','to':'b','sig':'Redy','on':false},{'t':1,'at':'a','see':{'off':['Busy'],'on':['Readyy']}}]}]}");
+            Assert.Equal(2,graph.Errors.Count);
+            var missing = graph.MissingTags(0).Single();
+            Assert.Throws<System.InvalidOperationException>(() => graph.RepairTag(0,missing,"new"));
+            var draft = graph.Edit(false,0,graph.RepairTag(0,missing,"Ready"));
+            Assert.Contains("false",draft.Nodes[0].Json);
+            Assert.Throws<System.InvalidOperationException>(() => draft.RepairTag(0,missing,"Busy"));
+            var sight = draft.MissingTags(1).Single();
+            Assert.Throws<System.InvalidOperationException>(() => draft.RepairTag(1,sight,"Busy"));
+            var result = draft.Edit(false,1,draft.RepairTag(1,sight,"Ready"));
+            Assert.Empty(result.Errors);
+            Assert.Contains("Busy",result.Nodes[1].Json);
+            Assert.Contains("Redy",graph.Nodes[0].Json);
+        }
+        [Fact]
         public async System.Threading.Tasks.Task RepairsInvalidProposalWithoutSharingUnselectedData()
         {
             var graph = Read(Graph);

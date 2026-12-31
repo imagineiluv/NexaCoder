@@ -114,6 +114,17 @@ namespace NexaCoder.Core.Mcp
                         TraceWatch[entry.Key] = number.DeepClone();
             }
             WatchText = "LIVE WATCH\n" + Values(report["watch"]);
+            if (report["changes"] is JsonArray changes && changes.Count > 0)
+            {
+                WatchText += "\n\nRECENT VALUE CHANGES";
+                foreach (var entry in changes.Skip(Math.Max(0,changes.Count-12)).OfType<JsonObject>())
+                {
+                    string where = entry["index"] is JsonValue index ? "Step " + (index.GetValue<int>()+1) : "Setup";
+                    string origin = entry["origin"]?.GetValue<string>() ?? "unknown";
+                    if (origin == "observed") origin = "observed • writer unknown";
+                    WatchText += $"\n{where} • {origin} • {entry["target"]}  {entry["before"]?.ToString() ?? "—"} → {entry["after"]?.ToString() ?? "—"}";
+                }
+            }
             if (report["moves"]?.GetValue<int>() > 0 && report["history"] is JsonArray history)
             {
                 TraversedAfterMove = new HashSet<int>();
@@ -336,7 +347,7 @@ namespace NexaCoder.Core.Mcp
                     FailedIndex = failed,
                     Evidence = failed == null ? null : System.Text.Json.JsonSerializer.Serialize(new
                     {
-                        runId = id, mode, scenario, failure = report["failure"], history = report["history"],
+                        runId = id, mode, scenario, failure = report["failure"], history = report["history"], changes = report["changes"],
                         results = report["steps"], moves = report["moves"]
                     })
                 });

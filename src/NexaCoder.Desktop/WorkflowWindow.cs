@@ -175,6 +175,7 @@ namespace NexaCoder.Desktop
                     debugger?.ReplaceBreakpoints(breakpoints,conditions);
                     vertices[target].Content = Mark(target) + graph.Nodes[target].Id + "\n" + graph.Nodes[target].Caption;
                 }
+                Add(bar,"Repair tag…",RepairTag);
                 Add(bar,"Condition…",EditCondition);
                 Add(commands,"Condition…",EditCondition);
                 Add(commands,"Change value…",ChangeValue);
@@ -418,6 +419,29 @@ namespace NexaCoder.Desktop
             edge = isEdge; index = i;
             editor.Text = json;
             initial = i < 0 ? "" : editor.Text;
+        }
+
+        void RepairTag()
+        {
+            if (edge || index < 0 || editor.Text != initial)
+                throw new InvalidOperationException("Apply pending edits and select a step with an unknown tag.");
+            var missing = graph.MissingTags(index).ToList();
+            if (missing.Count == 0) throw new InvalidOperationException("No unresolved tag in this step. Check live inputs separately.");
+            if (!graph.TagNames.Any()) throw new InvalidOperationException("Define PLC signals in the profile first.");
+            var panel = new StackPanel { Margin = new Thickness(14) };
+            var dialog = new Window { Owner = this, Title = "Repair tag reference • Step " + (index+1),
+                Width = 470, SizeToContent = SizeToContent.Height, WindowStartupLocation = WindowStartupLocation.CenterOwner, Content = panel };
+            var source = new ComboBox { ItemsSource = missing, SelectedIndex = 0 };
+            var target = new ComboBox { ItemsSource = graph.TagNames.ToArray(), IsTextSearchEnabled = true };
+            panel.Children.Add(new TextBlock { Text = "Unknown tag reference" });
+            panel.Children.Add(source);
+            panel.Children.Add(new TextBlock { Text = "Replace only this reference with a declared PLC tag" });
+            panel.Children.Add(target);
+            var apply = Add(panel,"Update draft",() => dialog.DialogResult = true);
+            apply.IsEnabled = false;
+            target.SelectionChanged += (_,__) => apply.IsEnabled = target.SelectedItem != null;
+            if (dialog.ShowDialog() == true)
+                Change(graph.RepairTag(index,(WorkflowGraph.MissingTag)source.SelectedItem,(string)target.SelectedItem));
         }
 
         void Change(string? value)

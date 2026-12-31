@@ -33,6 +33,14 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public void ObservedTagChangesAreNotAttributedToTheObservingStep()
+        {
+            var debug = new ScenarioDebugger();
+            debug.Observe(JsonNode.Parse("{'changes':[{'index':1,'origin':'observed','target':'tag.Run','before':0,'after':1},{'index':2,'origin':'confirmed-write','target':'tag.Stop','after':1}]}".Replace('\'','"'))!.AsObject());
+            Assert.Contains("Step 2 • observed • writer unknown • tag.Run",debug.WatchText);
+            Assert.Contains("Step 3 • confirmed-write • tag.Stop",debug.WatchText);
+        }
+        [Fact]
         public void RegressionStartsWithFailedCaseAndOnlyIncludesSameMode()
         {
             var json = "{'scenarios':[{'id':'normal'},{'id':'manual','modes':['other']},{'id':'bad','modes':['test']},{'id':'timeout'}]}".Replace('\'','"');
