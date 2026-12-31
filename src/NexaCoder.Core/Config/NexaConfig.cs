@@ -696,9 +696,13 @@ namespace NexaCoder.Core.Config
 
         /// <summary>
         /// When removing old tool output is not enough: "summary" has the model summarize the older conversation,
-        /// "drop" removes the oldest turns without asking the model.
+        /// "drop" removes the oldest turns without asking the model. "facts" does not ask it either during a request to change code: what NexaCoder
+        /// knows itself takes the place of what was done so far (the changes, whether they compile, the last test run, what the files read
+        /// have, the todo list, the request word for word); questions and earlier requests are summarized all the same. "auto" (default) means "facts"
+        /// when less than 8,000 tokens are left for the conversation and "summary" in a larger window. A 30B took 130 seconds for a summary
+        /// that said the same and freed 1,000 tokens.
         /// </summary>
-        public string Compaction { get; set; } = "summary";
+        public string Compaction { get; set; } = "auto";
 
         /// <summary>
         /// The remember tool: the model saves facts about the repository (how to build it, conventions, pitfalls) in
