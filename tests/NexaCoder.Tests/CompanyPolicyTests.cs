@@ -318,7 +318,7 @@ namespace NexaCoder.Tests
                 var sent = new Counting();
                 using var http = new HttpTransport(new Uri("http://10.20.0.8:3000/mcp"), new Dictionary<string, string>(), sent);
                 using var client = new McpClient(http);
-                ex = await Assert.ThrowsAsync<McpException>(() => client.InitializeAsync("1", TimeSpan.FromSeconds(5), default));
+                ex = await Assert.ThrowsAsync<McpException>(() => client.InitializeAsync("1", Patience.Long, default));
                 Assert.Contains("does not allow the MCP server http://10.20.0.8:3000 (mcpServers: http://10.20.0.9:3000)", ex.Message);
                 Assert.Empty(sent.Sent);
                 Assert.False(File.Exists(ran));

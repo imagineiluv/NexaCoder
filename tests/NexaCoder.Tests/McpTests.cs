@@ -95,7 +95,7 @@ namespace NexaCoder.Tests
 
     public class McpClientTests
     {
-        static readonly TimeSpan Timeout = TimeSpan.FromSeconds(5);
+        static readonly TimeSpan Timeout = Patience.Long;
 
         [Fact]
         public async Task Initializes_lists_every_page_and_calls_a_tool()
@@ -151,7 +151,7 @@ namespace NexaCoder.Tests
             transport.Push(new JsonObject { ["jsonrpc"] = "2.0", ["id"] = 7, ["method"] = "sampling/createMessage", ["params"] = new JsonObject() });
             transport.Push(new JsonObject { ["jsonrpc"] = "2.0", ["method"] = "notifications/tools/list_changed" });
 
-            Assert.True(await Task.WhenAny(changed.Task, Task.Delay(5000)) == changed.Task);
+            Assert.True(await Task.WhenAny(changed.Task, Task.Delay(Patience.Long)) == changed.Task);
             await WaitUntil(() => transport.Sent.Count(m => m["method"] is null) >= 2);
             var replies = transport.Sent.Where(m => m["method"] is null).ToList();
             var ping = replies.Single(m => McpClient.Str(m["id"]) == "srv-1");
@@ -489,9 +489,9 @@ namespace NexaCoder.Tests
             var transport = new HttpTransport(new Uri("http://mcp.test/mcp"), new Dictionary<string, string> { ["Authorization"] = "Bearer abc" }, handler);
             using (var client = new McpClient(transport))
             {
-                await client.InitializeAsync("1.0.0", TimeSpan.FromSeconds(5), CancellationToken.None);
-                var tools = await client.ListToolsAsync(TimeSpan.FromSeconds(5), CancellationToken.None);
-                var failure = await Assert.ThrowsAsync<McpException>(() => client.CallToolAsync("search", new JsonObject(), TimeSpan.FromSeconds(5), CancellationToken.None));
+                await client.InitializeAsync("1.0.0", Patience.Long, CancellationToken.None);
+                var tools = await client.ListToolsAsync(Patience.Long, CancellationToken.None);
+                var failure = await Assert.ThrowsAsync<McpException>(() => client.CallToolAsync("search", new JsonObject(), Patience.Long, CancellationToken.None));
 
                 Assert.Equal("web", client.ServerName);
                 Assert.Equal("2025-03-26", client.ProtocolVersion);
@@ -547,7 +547,7 @@ namespace NexaCoder.Tests
                 return stream;
             });
             var client = new McpClient(new HttpTransport(new Uri("http://mcp.test/"), new Dictionary<string, string>(), handler));
-            await client.InitializeAsync("1.0.0", TimeSpan.FromSeconds(5), CancellationToken.None);
+            await client.InitializeAsync("1.0.0", Patience.Long, CancellationToken.None);
             var clock = System.Diagnostics.Stopwatch.StartNew();
 
             var result = await client.CallToolAsync("slow", new JsonObject(), TimeSpan.FromSeconds(20), CancellationToken.None);
@@ -567,7 +567,7 @@ namespace NexaCoder.Tests
             var handler = new EventStreamHandler((method, id) => new MemoryStream(Encoding.UTF8.GetBytes(
                 "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{}}\n\n")));
             using var client = new McpClient(new HttpTransport(new Uri("http://mcp.test/"), new Dictionary<string, string>(), handler));
-            await client.InitializeAsync("1.0.0", TimeSpan.FromSeconds(5), CancellationToken.None);
+            await client.InitializeAsync("1.0.0", Patience.Long, CancellationToken.None);
             var clock = System.Diagnostics.Stopwatch.StartNew();
 
             var ex = await Assert.ThrowsAsync<McpException>(() => client.CallToolAsync("lost", new JsonObject(), TimeSpan.FromSeconds(20), CancellationToken.None));
