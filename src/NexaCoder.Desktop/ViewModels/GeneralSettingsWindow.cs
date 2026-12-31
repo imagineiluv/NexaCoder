@@ -166,6 +166,7 @@ namespace NexaCoder.Desktop.ViewModels
             if(f.Key=="agent.profile")return new[]{"auto","small","full","gpt-oss"};
             if(f.Key.EndsWith(".toolMode"))return new[]{"native","text"};
             if(f.Key=="agent.thinking")return new[]{"always","adaptive"};
+            if(f.Key=="agent.fileTaskContract")return new[]{"auto","on","off"};
             if(f.Key=="agent.router.reroute")return new[]{"turn","session"};
             if(f.Key=="agent.subagent.offer")return new[]{"ask","here","subagent"};
             if(f.Key=="web.search.provider")return new[]{"none","google","searxng","serper","brave","tavily","gemini"};

@@ -51,6 +51,7 @@ namespace NexaCoder.Desktop.ViewModels
         internal NexaConfig? Settings => _config;
 
         CancellationTokenSource? _running;
+        OrdinaryRunBudget? _ordinaryRun;
         string? _root;
         string? _branch;
         string _configSources = "";
@@ -254,6 +255,7 @@ namespace NexaCoder.Desktop.ViewModels
             get
             {
                 if (!_isBusy) return "";
+                if (_ordinaryRun is { } ordinary) return ordinary.ProgressText;
                 var seconds = (int)(DateTime.UtcNow - _busySince).TotalSeconds;
                 return seconds < 1 ? _busyText + "..." : $"{_busyText}... {Seconds(TimeSpan.FromSeconds(seconds), wholeSeconds: true)}";
             }
@@ -1284,9 +1286,16 @@ namespace NexaCoder.Desktop.ViewModels
             var isPlan = IsPlan;
             Feed.AddUser(input, isPlan);
             var watch = Stopwatch.StartNew();
-            var (done, cancelled, error) = await RunTaskAsync("Working", ct => app.Subagents.RunAsync(input, _observer, ct));
+            var (done, cancelled, error) = await RunTaskAsync("Working", ct => app.Subagents.RunAsync(input, _observer, ct), app.Config.Agent.RequestTimeoutSeconds);
             var result = done?.Result;
             KeepSight();
+            if (error is OrdinaryRunTimeoutException timeout)
+            {
+                Feed.AddNotice(timeout.Message, NoticeLevel.Warning);
+                Feed.AddFooter(isPlan, $"{AgentName} | time limit reached | incomplete | {Seconds(watch.Elapsed)}", problem: true);
+                RefreshAll();
+                return false;
+            }
             if (error is not null) Feed.AddNotice("Error: " + error.Message + ErrorHint(error), NoticeLevel.Error);
             if (done?.Run is { } run) AddSubagentFooter(run, done.Result.Steps, watch.Elapsed);
             else if (result is not null) AddFooter(app, result, watch.Elapsed, isPlan);
@@ -1494,15 +1503,18 @@ namespace NexaCoder.Desktop.ViewModels
             elapsed.TotalSeconds < 60 ? (wholeSeconds ? $"{(int)elapsed.TotalSeconds}s" : $"{elapsed.TotalSeconds:0.0}s") : $"{(int)elapsed.TotalMinutes}m {elapsed.Seconds}s";
 
         /// <summary>Runs agent work off the UI thread, with Esc to stop it. The result is default when it failed or was stopped.</summary>
-        async Task<(T? Result, bool Cancelled, Exception? Error)> RunTaskAsync<T>(string busyText, Func<CancellationToken, Task<T>> work)
+        async Task<(T? Result, bool Cancelled, Exception? Error)> RunTaskAsync<T>(string busyText, Func<CancellationToken, Task<T>> work, int? ordinaryTimeoutSeconds = null)
         {
             using var cts = new CancellationTokenSource();
+            using var budget = ordinaryTimeoutSeconds is int seconds ? new OrdinaryRunBudget(seconds, cts.Token) : null;
             _running = cts;
+            _ordinaryRun = budget;
+            _observer.OrdinaryProgress = budget;
             BusyText = busyText;
             IsBusy = true;
             try
             {
-                var result = await Task.Run(() => work(cts.Token));
+                var result = await Task.Run(() => budget is null ? work(cts.Token) : budget.RunAsync(work));
                 return (result, false, null);
             }
             catch (OperationCanceledException) when (cts.IsCancellationRequested)
@@ -1519,6 +1531,8 @@ namespace NexaCoder.Desktop.ViewModels
                 Feed.EndRun();
                 Feed.PendingPermission?.Expire();
                 Feed.PendingChoice?.Expire();
+                _observer.OrdinaryProgress = null;
+                _ordinaryRun = null;
                 _running = null;
                 IsBusy = false;
                 BusyText = "";

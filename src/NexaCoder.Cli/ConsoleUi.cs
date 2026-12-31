@@ -19,13 +19,125 @@ namespace NexaCoder.Cli
         bool _atLineStart = true;
         bool _thinkingShown;
         bool _reasoningOpen;
+        OrdinaryRunBudget? _ordinaryRun;
 
         public ConsoleUi(bool showReasoning) => _showReasoning = showReasoning;
 
         public bool Quiet { get; set; }
 
+        /// <summary>Progress goes to stderr, leaving stdout and interactive prompts alone.</summary>
+        public IDisposable BeginOrdinaryProgress(OrdinaryRunBudget run, int intervalSeconds)
+        {
+            lock (_gate) _ordinaryRun = run;
+            var interval = TimeSpan.FromSeconds(Math.Max(1, Math.Min(300, intervalSeconds)));
+            Timer? timer = intervalSeconds > 0
+                ? new Timer(_ => ReportOrdinaryProgress(run, interval), null, interval, interval) : null;
+            return new ProgressLease(() =>
+            {
+                lock (_gate)
+                {
+                    if (ReferenceEquals(_ordinaryRun, run)) _ordinaryRun = null;
+                }
+                timer?.Dispose();
+            });
+        }
+
+        void ReportOrdinaryProgress(OrdinaryRunBudget run, TimeSpan interval)
+        {
+            if (!Monitor.TryEnter(_gate)) return; // never queue behind a human answering
+            try
+            {
+                if (!ReferenceEquals(_ordinaryRun, run) || Quiet || run.Phase == OrdinaryRunPhase.Approval || !run.QuietFor(interval)) return;
+                Console.Error.WriteLine("[progress] " + run.ProgressText);
+                run.MarkVisible();
+            }
+            catch (System.IO.IOException) { }
+            finally { Monitor.Exit(_gate); }
+        }
+
+        sealed class ProgressLease : IDisposable
+        {
+            Action? _release;
+            public ProgressLease(Action release) => _release = release;
+            public void Dispose() => Interlocked.Exchange(ref _release, null)?.Invoke();
+        }
+
+        void Phase(OrdinaryRunPhase phase, bool visible = false)
+        {
+            var run = Volatile.Read(ref _ordinaryRun);
+            if (run is null) return;
+            run.Phase = phase;
+            if (visible) run.MarkVisible();
+        }
+
+        string? ReadApprovalLine(CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (Volatile.Read(ref _ordinaryRun)?.Enabled != true)
+            {
+                var answer = ReadLine();
+                cancellationToken.ThrowIfCancellationRequested();
+                return answer;
+            }
+
+            // A pending background Console.ReadLine could consume a later command after the deadline.
+            // Timed requests poll interactive short answers; redirected input cannot approve them.
+            if (Console.IsInputRedirected)
+            {
+                EnsureNewLine();
+                WriteLine("! Timed requests cannot approve permissions from redirected input.", ConsoleColor.Yellow);
+                return null;
+            }
+            try
+            {
+                return ReadTimedApprovalLine(false, cancellationToken, () => Console.KeyAvailable,
+                    () => Console.ReadKey(intercept: true), text => Console.Write(text));
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or System.IO.IOException)
+            {
+                return null;
+            }
+        }
+
+        internal static string? ReadTimedApprovalLine(bool redirected, CancellationToken cancellationToken,
+            Func<bool> available, Func<ConsoleKeyInfo> readKey, Action<string> echo)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (redirected) return null;
+            var answer = new System.Text.StringBuilder();
+            while (true)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!available())
+                {
+                    cancellationToken.WaitHandle.WaitOne(50);
+                    continue;
+                }
+                cancellationToken.ThrowIfCancellationRequested();
+                var key = readKey();
+                cancellationToken.ThrowIfCancellationRequested();
+                if (key.Key == ConsoleKey.Enter)
+                {
+                    echo(Environment.NewLine);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    return answer.ToString();
+                }
+                if (key.Key == ConsoleKey.Escape) return null;
+                if (key.Key == ConsoleKey.Backspace)
+                {
+                    if (answer.Length > 0) { answer.Length--; echo("\b \b"); }
+                }
+                else if (!char.IsControl(key.KeyChar))
+                {
+                    answer.Append(key.KeyChar);
+                    echo(key.KeyChar.ToString());
+                }
+            }
+        }
+
         public void OnStepStart(int step)
         {
+            Phase(OrdinaryRunPhase.WaitingForModel);
             _thinkingShown = false;
             _reasoningOpen = false;
         }
@@ -39,12 +151,14 @@ namespace NexaCoder.Cli
                 EnsureNewLine();
             }
 
+            Phase(OrdinaryRunPhase.Answering, visible: true);
             Write(text, null);
         }
 
         public void OnReasoningDelta(string text)
         {
             if (Quiet) return;
+            Phase(OrdinaryRunPhase.Reasoning, visible: _showReasoning || !_thinkingShown);
             if (_showReasoning)
             {
                 _reasoningOpen = true;
@@ -62,6 +176,7 @@ namespace NexaCoder.Cli
         {
             if (Quiet) return;
             EnsureNewLine();
+            Phase(OrdinaryRunPhase.Tool, visible: true);
             WriteLine("> " + summary, ConsoleColor.Cyan);
         }
 
@@ -73,12 +188,14 @@ namespace NexaCoder.Cli
             if (first.Length > 160) first = first.Substring(0, 160) + "...";
             var more = lines.Length > 1 ? $" (+{lines.Length - 1} lines)" : "";
             EnsureNewLine();
+            Phase(OrdinaryRunPhase.WaitingForModel, visible: true);
             WriteLine("  " + first + more, result.IsError ? ConsoleColor.Red : ConsoleColor.DarkGray);
         }
 
         public void OnNotice(string message)
         {
             EnsureNewLine();
+            Volatile.Read(ref _ordinaryRun)?.MarkVisible();
             WriteLine("! " + message, ConsoleColor.Yellow);
         }
 
@@ -102,6 +219,7 @@ namespace NexaCoder.Cli
             lock (_gate)
             {
                 EnsureNewLine();
+                Phase(OrdinaryRunPhase.Approval, visible: true);
                 WriteLine("? " + request.Title, ConsoleColor.Yellow);
                 if (request.Preview is not null) PrintDiff(request.Preview);
                 var always = request.Action == PermissionEngine.McpStartAction ? " / [a]lways (remember for this repository)" : request.Remember switch
@@ -112,8 +230,10 @@ namespace NexaCoder.Cli
                 };
                 while (true)
                 {
+                    Phase(OrdinaryRunPhase.Approval);
                     Write($"  Allow? [y]es{always} / [n]o: ", ConsoleColor.Yellow);
-                    var answer = ReadLine();
+                    var answer = ReadApprovalLine(cancellationToken);
+                    Phase(OrdinaryRunPhase.Tool, visible: true);
                     _atLineStart = true;
                     if (answer is null) return Task.FromResult(new ApprovalDecision(ApprovalAnswer.No));
                     switch (answer.Trim().ToLowerInvariant())
@@ -126,7 +246,9 @@ namespace NexaCoder.Cli
                             return Task.FromResult(new ApprovalDecision(ApprovalAnswer.No));
                         case "n" or "no":
                             Write("  Tell the agent why (optional): ", ConsoleColor.Yellow);
-                            var why = ReadLine();
+                            Phase(OrdinaryRunPhase.Approval);
+                            var why = ReadApprovalLine(cancellationToken);
+                            Phase(OrdinaryRunPhase.Tool, visible: true);
                             _atLineStart = true;
                             return Task.FromResult(new ApprovalDecision(ApprovalAnswer.No, why));
                     }
@@ -137,16 +259,20 @@ namespace NexaCoder.Cli
         /// <summary>Asks where a piece of work is to be done. Requests that come from a pipe are not asked about: the next line is the next request.</summary>
         public Task<SubagentChoice> ChooseAsync(SubagentOffer offer, CancellationToken cancellationToken)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (Console.IsInputRedirected) return Task.FromResult(new SubagentChoice(offer.ByModel));
             lock (_gate)
             {
                 EnsureNewLine();
+                Phase(OrdinaryRunPhase.Approval, visible: true);
                 WriteLine("? " + offer.Reason, ConsoleColor.Yellow);
                 if (offer.ByModel) WriteLine($"  {offer.Kind.Name}: {offer.Task}", ConsoleColor.Gray);
                 while (true)
                 {
+                    Phase(OrdinaryRunPhase.Approval);
                     Write("  Where? [s]ubagent / [h]ere / always: [as] subagent, [ah] here: ", ConsoleColor.Yellow);
-                    var answer = ReadLine();
+                    var answer = ReadApprovalLine(cancellationToken);
+                    Phase(OrdinaryRunPhase.Tool, visible: true);
                     _atLineStart = true;
                     if (answer is null) return Task.FromResult(new SubagentChoice(false));
                     if (ReadChoice(answer) is { } choice) return Task.FromResult(choice);

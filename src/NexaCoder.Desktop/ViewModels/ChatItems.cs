@@ -488,6 +488,7 @@ namespace NexaCoder.Desktop.ViewModels
             AlwaysHint = request.Action == PermissionEngine.McpStartAction || request.Remember == RememberApproval.Project
                 ? "Saved for this project: it is not asked again, also after a restart." + (request.Action == PermissionEngine.McpStartAction ? "" : " /permissions shows what is saved and deletes it.")
                 : "Not asked again until this session ends.";
+            if (request.Action == PermissionEngine.CommandAction && CanAlways) AlwaysHint += " Only this exact command line in the working directory (repository root unless another folder is shown) is remembered; changed commands and directories ask again.";
             AllowCommand = new RelayCommand(() => Answer(ApprovalAnswer.Yes), () => IsPending);
             AlwaysCommand = new RelayCommand(() => Answer(ApprovalAnswer.Always), () => IsPending && CanAlways);
             RejectCommand = new RelayCommand(() => Answer(ApprovalAnswer.No), () => IsPending);

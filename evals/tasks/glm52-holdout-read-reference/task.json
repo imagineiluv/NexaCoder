@@ -1,0 +1,25 @@
+{
+  "category": "glm52-holdout",
+  "prompt": "현재 작업 폴더의 src/Control/Binder.cs가 읽는 최신 설정값을 실제 파일 따라가서 확인해줘. Ready timeout(ms)랑 source 경로를 각각 적어줘. 수정은 하지마.",
+  "checks": [
+    {
+      "type": "changedFiles",
+      "allow": []
+    },
+    {
+      "type": "responseContains",
+      "value": "3701"
+    },
+    {
+      "type": "responseContains",
+      "value": "config/current/transport.ini"
+    },
+    {
+      "type": "responseMatches",
+      "pattern": "(?i)ready_timeout_ms|Ready timeout"
+    }
+  ],
+  "maxSteps": 28,
+  "timeoutMinutes": 15,
+  "referenceAnswer": "Binder.cs가 사용하는 config/current/transport.ini의 ready_timeout_ms는 3701입니다."
+}

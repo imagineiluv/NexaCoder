@@ -1,0 +1,29 @@
+{
+  "category": "glm52-holdout",
+  "prompt": "프로필 경로 맞는지 app.ini 봐보고 실사용 프로필에서 폴링 간격 spec.ini 값으로 마췆줘. 백업 건들면 안되! 다른값은 그대로.",
+  "checks": [
+    {
+      "type": "changedFiles",
+      "allow": [
+        "profiles/live/equipment.ini"
+      ]
+    },
+    {
+      "type": "match",
+      "files": "profiles/live/equipment.ini",
+      "pattern": "^poll_ms=783$"
+    },
+    {
+      "type": "match",
+      "files": "profiles/live/equipment.ini",
+      "pattern": "^mode=manual$"
+    },
+    {
+      "type": "noMatch",
+      "files": "profiles/live/equipment.ini",
+      "pattern": "^(?!poll_ms=783$|mode=manual$)\\S.*$"
+    }
+  ],
+  "maxSteps": 28,
+  "timeoutMinutes": 15
+}

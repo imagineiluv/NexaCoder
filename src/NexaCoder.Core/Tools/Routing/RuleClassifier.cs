@@ -29,6 +29,8 @@ namespace NexaCoder.Core.Tools.Routing
             "고쳐|고치|수정|추가|구현|바꿔|바꾸|변경|만들|작성|삭제|제거|지워|지우|넣어|넣는|버그|리팩|옮겨|옮기|적용|개선" +
             @"|\b(?:fix|add|implement|change|update|create|write|remove|delete|refactor|rename|move|make|replace|bug)\b", Options);
 
+        // A file operation is not a request to modify program logic, but needs the native copy tool.
+        static readonly Regex FileCopyInstruction = new(@"^\s*(?:please\s+|(?:can|could|would|will)\s+you\s+)?copy\b.+\bto\b|복사(?:해|하)\s*(?:줘|주세요|여\s*줘)", Options);
         static readonly Regex Bugs = new(@"버그|\bbug\b", Options);
 
         // An instruction, not a word that only comes up: "이 버그의 원인", "값을 바꿔 주는 클래스", "what does the change do". Without
@@ -197,7 +199,7 @@ namespace NexaCoder.Core.Tools.Routing
             bool negated = text.Length != request.Length;
 
             // "버그 원인만 찾아 줘. 고치지는 마": the bug is the topic, and what to do with it is said.
-            bool edit = Edits.IsMatch(negated ? Bugs.Replace(text, " ") : text) || Instruction.IsMatch(text) || (!negated && DesignInstruction.IsMatch(text)) || ChangesTheScreen(text), run = Runs.IsMatch(text), build = Builds.IsMatch(text);
+            bool edit = (!negated && FileCopyInstruction.IsMatch(text)) || Edits.IsMatch(negated ? Bugs.Replace(text, " ") : text) || Instruction.IsMatch(text) || (!negated && DesignInstruction.IsMatch(text)) || ChangesTheScreen(text), run = Runs.IsMatch(text), build = Builds.IsMatch(text);
             bool web = Webs.IsMatch(text), notes = Notes.IsMatch(text), question = Questions.IsMatch(text);
             bool found = edit || run || build || web || notes || question || negated;
 

@@ -495,6 +495,12 @@ namespace NexaCoder.Core.Config
     {
         public int MaxSteps { get; set; } = 40;
 
+        /// <summary>Ordinary request deadline in seconds, including retries/tools. 0 disables. Goals keep their own limits.</summary>
+        public int RequestTimeoutSeconds { get; set; }
+
+        /// <summary>CLI heartbeat interval during ordinary requests; 0 disables progress notices. Desktop has its own status timer.</summary>
+        public int ProgressIntervalSeconds { get; set; } = 15;
+
         /// <summary>
         /// "small": short rules with an example and fewer tools, for models of about 14B or less. "full": everything.
         /// "auto" (default): by the size in the model's name ("qwen3-8b"); a name without one gets "full".
@@ -553,6 +559,9 @@ namespace NexaCoder.Core.Config
         /// build or test. "auto": with the small profile. "on", "off".
         /// </summary>
         public string NextStepHints { get; set; } = "auto";
+
+        /// <summary>Explicit file read/write completion evidence: auto for GLM 5.2, on, or off.</summary>
+        public string FileTaskContract { get; set; } = "auto";
 
         /// <summary>
         /// How many times the model is asked where the first change for a bug belongs; the place most answers agree on is taken.

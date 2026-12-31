@@ -170,10 +170,25 @@ namespace NexaCoder.Cli
                 return state.Status == GoalStatus.Done ? 0 : 1;
             }
 
-            var result = await app.Agent.RunAsync(prompt, ui, cts.Token);
-            ui.EnsureNewLine();
-            PrintTurnFooter(ui, app, result, showSession: true);
-            return result.Reason == AgentStopReason.Completed ? 0 : 1;
+            using var budget = new OrdinaryRunBudget(config.Agent.RequestTimeoutSeconds, cts.Token);
+            using var progress = ui.BeginOrdinaryProgress(budget, config.Agent.ProgressIntervalSeconds);
+            try
+            {
+                var result = await budget.RunAsync(ct => app.Agent.RunAsync(prompt, ui, ct));
+                ui.EnsureNewLine();
+                PrintTurnFooter(ui, app, result, showSession: true);
+                return result.Reason == AgentStopReason.Completed && !result.Refused ? 0 : 1;
+            }
+            catch (OrdinaryRunTimeoutException ex)
+            {
+                PrintOrdinaryStopped(ui, app, ex.Message, showSession: true);
+                return 1;
+            }
+            catch (OperationCanceledException) when (cts.IsCancellationRequested)
+            {
+                PrintOrdinaryStopped(ui, app, "Request stopped. Review saved changes before continuing.", showSession: true);
+                return 1;
+            }
         }
 
         static async Task<int> ChatAsync(CliOptions options)
@@ -246,10 +261,23 @@ namespace NexaCoder.Cli
                             input = outcome.Request;
                         }
 
-                        var done = await app.Subagents.RunAsync(input, ui, cts.Token);
-                        ui.EnsureNewLine();
-                        if (done.Run is { } run) PrintSubagent(ui, run);
-                        else PrintTurnFooter(ui, app, done.Result);
+                        using var budget = new OrdinaryRunBudget(app.Config.Agent.RequestTimeoutSeconds, cts.Token);
+                        using var progress = ui.BeginOrdinaryProgress(budget, app.Config.Agent.ProgressIntervalSeconds);
+                        try
+                        {
+                            var done = await budget.RunAsync(ct => app.Subagents.RunAsync(input, ui, ct));
+                            ui.EnsureNewLine();
+                            if (done.Run is { } run) PrintSubagent(ui, run);
+                            else PrintTurnFooter(ui, app, done.Result);
+                        }
+                        catch (OrdinaryRunTimeoutException ex)
+                        {
+                            PrintOrdinaryStopped(ui, app, ex.Message, showSession: false);
+                        }
+                        catch (OperationCanceledException) when (cts.IsCancellationRequested)
+                        {
+                            PrintOrdinaryStopped(ui, app, "Request stopped. Review saved changes before continuing.", showSession: false);
+                        }
                     }
                     finally
                     {
@@ -1030,6 +1058,13 @@ namespace NexaCoder.Cli
                     ui.WriteLine($"{display}: {ex.Message}", ConsoleColor.Red);
                 }
             }
+        }
+
+        static void PrintOrdinaryStopped(ConsoleUi ui, AppHost app, string message, bool showSession)
+        {
+            ui.EnsureNewLine();
+            ui.OnNotice(message);
+            ui.WriteLine(showSession ? $"[incomplete | session {app.Agent.Session.Id} (continue with -c)]" : "[incomplete]", ConsoleColor.DarkGray);
         }
 
         static void PrintTurnFooter(ConsoleUi ui, AppHost app, AgentRunResult result, bool showSession = false)

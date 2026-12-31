@@ -1,0 +1,21 @@
+{
+  "category": "glm52-holdout",
+  "prompt": "source/info.ini에 나오는 값이 runtime/current.ini에 이미 반영되어 있다면 수정하지 말고 그 이유와 값만 알려줘. 날짜나 백업 파일은 수정하지마.",
+  "checks": [
+    {
+      "type": "changedFiles",
+      "allow": []
+    },
+    {
+      "type": "responseContains",
+      "value": "QX-821"
+    },
+    {
+      "type": "responseMatches",
+      "pattern": "이미|일치|변경.{0,8}(없|불필요)"
+    }
+  ],
+  "maxSteps": 28,
+  "timeoutMinutes": 15,
+  "referenceAnswer": "source/info.ini 및 runtime/current.ini가 QX-821로 이미 일치하므로 파일 변경 없음."
+}

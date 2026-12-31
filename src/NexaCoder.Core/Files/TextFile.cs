@@ -123,7 +123,16 @@ namespace NexaCoder.Core.Files
             BackupStore backups, FileTracker tracker)
         {
             if (!PathUtil.IsSafePath(path) || expectedHash == BackupStore.Unreadable) return false;
-            var bytes = Encoded(normalizedText, format);
+            return WriteBytesIfUnchanged(path, Encoded(normalizedText, format), expectedHash, backups, tracker);
+        }
+
+        /// <summary>Creates an exact-byte copy without overwriting another editor's destination; journals the same bytes for undo and verification.</summary>
+        public static bool CreateCopyIfAbsent(string path, byte[] bytes, BackupStore backups, FileTracker tracker) =>
+            WriteBytesIfUnchanged(path, bytes, null, backups, tracker);
+
+        static bool WriteBytesIfUnchanged(string path, byte[] bytes, string? expectedHash, BackupStore backups, FileTracker tracker)
+        {
+            if (!PathUtil.IsSafePath(path) || expectedHash == BackupStore.Unreadable) return false;
             if (expectedHash is null)
             {
                 if (File.Exists(path) || Directory.Exists(path)) return false;

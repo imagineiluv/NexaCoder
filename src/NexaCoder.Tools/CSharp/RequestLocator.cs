@@ -66,7 +66,7 @@ namespace NexaCoder.Tools.CSharp
         public async Task<string?> LocateAsync(string request, CancellationToken cancellationToken)
         {
             var (files, names) = Extract(request);
-            int mapChars = _context.Config.Agent.RequestMapChars ?? ModelProfile.For(_context.Config).RequestMapChars;
+            int mapChars = ModelProfile.EffectiveRequestMapChars(_context.Config);
             if (_context.Permissions.Evaluate("read", ".") != PermissionEffect.Allow) return null;
 
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -108,7 +108,7 @@ namespace NexaCoder.Tools.CSharp
         {
             bool enabled = (_context.Config.Agent.SemanticRequestHints ?? "").Trim().ToLowerInvariant() switch
             {
-                "on" => true, "off" => false, _ => ModelProfile.For(_context.Config).GuidedHints,
+                "on" => true, "off" => false, _ => ModelProfile.GuidedEvidence(_context.Config),
             };
             if (!enabled || (_context.Config.Agent.CodeFlow && RuleClassifier.AsksToExplain(request))) return null;
             var qualified = names.FirstOrDefault(n => n.Sure && n.Name.Contains(".")).Name;

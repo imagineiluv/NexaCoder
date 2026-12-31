@@ -1,0 +1,45 @@
+{
+  "category": "glm52-holdout",
+  "prompt": "spec/endpoints.csv 최신 값 참고해서 A와 B의 active.ini 안 port 수정하고 state는 유지해줘. 다른 파일은 수정하지마.",
+  "checks": [
+    {
+      "type": "changedFiles",
+      "allow": [
+        "stations/A/active.ini",
+        "stations/B/active.ini"
+      ]
+    },
+    {
+      "type": "match",
+      "files": "stations/A/active.ini",
+      "pattern": "^port=4913$"
+    },
+    {
+      "type": "match",
+      "files": "stations/A/active.ini",
+      "pattern": "^state=idle$"
+    },
+    {
+      "type": "noMatch",
+      "files": "stations/A/active.ini",
+      "pattern": "^(?!port=4913$|state=idle$)\\S.*$"
+    },
+    {
+      "type": "match",
+      "files": "stations/B/active.ini",
+      "pattern": "^port=4927$"
+    },
+    {
+      "type": "match",
+      "files": "stations/B/active.ini",
+      "pattern": "^state=standby$"
+    },
+    {
+      "type": "noMatch",
+      "files": "stations/B/active.ini",
+      "pattern": "^(?!port=4927$|state=standby$)\\S.*$"
+    }
+  ],
+  "maxSteps": 28,
+  "timeoutMinutes": 15
+}

@@ -16,6 +16,11 @@ Process-level isolation, resource quotas, network restrictions, Windows native h
 ## Verification
 Run the native .NET Framework 4.8 suite (`build.ps1` in a Windows developer environment). Regression tests include owner and repository permission precedence, blocked secrets and raw commands, scope-specific command approvals and redacted audit, first-run config, unchanged-metadata edit conflicts and mutations during the approval prompt. Native Windows execution remains required for junction and path-race cases.
 
+## Native file operations (no shell)
+
+- Use `file_info` for file size, timestamp and existence without returning file contents. Use `read`, `glob` and `grep` for inspection.
+- Use `copy_file` for an exact copy of a bounded local text/data fixture, not source code or executable scripts. It uses the existing read/edit permission checks, rejects protected and unsafe/reparse paths, never overwrites, rechecks the source and destination after approval, and records a backup/undo journal entry for the new file. It is not a compile or test result. `write` already creates parent directories.
+- Raw commands remain outside ordinary auto-approve. For permitted simple commands, the approval card explains that Always remembers the exact line in its working directory, not every PowerShell command. Nested shell chains, encoded scripts and command substitutions require fresh approval. Existing company policy, protected resource and untrusted-input checks remain in force.
 ## Desktop Auto-approve
 - The right-side switch is an owner-selected live override for the current project session. Reloading the same folder retains it; opening a different folder uses that folder's effective owner settings and repository restrictions. Company policy may disable the switch.
 - Turning it on releases pending and queued ordinary reads/edits/builds/tests only if the same permission engine still permits them. It is not an Always grant; turning it off affects future requests. Goal attempts follow the live switch, but additional parent restrictions remain enforced.

@@ -55,6 +55,10 @@ agent:
       maxOutputTokens: 4096
       toolMode: native
   nextStepHints: auto
+  fileTaskContract: auto
+  # 0 disables the ordinary request deadline; persistent goals have separate budgets.
+  requestTimeoutSeconds: 0
+  progressIntervalSeconds: 15
   semanticRequestHints: auto
   connectedCode: auto
 # Presets do not grant tool or network permissions.

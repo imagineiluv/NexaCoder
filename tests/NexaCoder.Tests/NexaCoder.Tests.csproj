@@ -77,6 +77,7 @@
     <Compile Include="AnswerNamesTests.cs" />
     <Compile Include="AddDirTests.cs" />
     <Compile Include="AgentTests.cs" />
+    <Compile Include="OrdinaryRunBudgetTests.cs" />
     <Compile Include="AutoCheckTests.cs" />
     <Compile Include="ProjectItemsTests.cs" />
     <Compile Include="AskedCaseTests.cs" />
@@ -199,6 +200,7 @@
     <Compile Include="RepairEvidenceTests.cs" />
     <Compile Include="TypedRepairTests.cs" />
     <Compile Include="FileMutationScopeTests.cs" />
+    <Compile Include="RequestFileContractTests.cs" />
     <Compile Include="TestReceiptTests.cs" />
     <Compile Include="RecordInsteadOfSummaryTests.cs" />
     <Compile Include="ReferencedProjectsTests.cs" />

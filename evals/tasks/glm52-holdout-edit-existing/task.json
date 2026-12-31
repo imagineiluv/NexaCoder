@@ -1,0 +1,34 @@
+{
+  "category": "glm52-holdout",
+  "prompt": "settings/runtime.ini에 설정된 retry_delay_ms만 spec/recovery.ini 값으로 바꿔줘. 나머지 설정/파일은 그대로.",
+  "checks": [
+    {
+      "type": "changedFiles",
+      "allow": [
+        "settings/runtime.ini"
+      ]
+    },
+    {
+      "type": "match",
+      "files": "settings/runtime.ini",
+      "pattern": "^retry_delay_ms=2709$"
+    },
+    {
+      "type": "match",
+      "files": "settings/runtime.ini",
+      "pattern": "^max_retries=3$"
+    },
+    {
+      "type": "match",
+      "files": "settings/runtime.ini",
+      "pattern": "^mode=observe$"
+    },
+    {
+      "type": "noMatch",
+      "files": "settings/runtime.ini",
+      "pattern": "^(?!retry_delay_ms=2709$|max_retries=3$|mode=observe$)\\S.*$"
+    }
+  ],
+  "maxSteps": 28,
+  "timeoutMinutes": 15
+}

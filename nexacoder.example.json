@@ -61,6 +61,8 @@
   },
   "agent": {
     "maxSteps": 40,                 // model calls per task before stopping
+    "requestTimeoutSeconds": 0,    // ordinary request deadline incl. retries/tools, 0 disables; e.g. 180 for a 3 minute budget
+    "progressIntervalSeconds": 15,  // CLI heartbeat interval when not visibly streaming, 0 disables
     "syntaxCheck": "reject",        // C# edits that add syntax errors: "reject" (refuse the edit), "warn" (make it and report them) or "off"
     "profile": "auto",              // "small": short rules with an example and fewer tools (no outline, remember, changes), "full", or "auto":
                                     // small when the model's name says 14B or less ("qwen3-8b"), else full
@@ -70,6 +72,7 @@
     "pipeline": "off",              // "bugfix": for a request to fix a bug in C# code NexaCoder itself goes find, write a failing test, change, build and test, and asks the
                                     // model one narrow question in each step. What it cannot fix so goes on as usual
     "editStyle": "auto",            // how the rules ask for changes: "auto" (edit; replace_symbol for a whole member), "edit", "symbol" or "write" (small files whole)
+    "fileTaskContract": "auto",     // explicit named read/write evidence: GLM 5.2 by default; "on"/"off" for other choices
     "nextStepHints": "auto",        // a line under tool results that says what usually comes next (build after edits, where to read after a
                                     // failed build or test): "auto" = with the small profile, "on" or "off"
     "editVotes": 5,                 // how many times to ask where the first change for a bug belongs; the place most answers agree on is taken.

@@ -453,7 +453,7 @@ namespace NexaCoder.Core.Permissions
                 return "Protected file or credential location requires fresh approval.";
             if (!_policy.AllowsAutoApprove) return _policy.AutoApproveRefused;
             if (request.Action.Equals(CommandAction, StringComparison.OrdinalIgnoreCase))
-                return "Raw commands are outside Auto-approve. Use dedicated build/test tools where possible, or Always for this exact command and directory.";
+                return "Raw commands are outside Auto-approve. Use native build/test, read/grep/glob, file_info, edit/write or copy_file where possible. Always is only for this exact command and directory.";
             if (request.Action.Equals(McpAction, StringComparison.OrdinalIgnoreCase))
                 return "MCP tools are outside Auto-approve. Always, when available, applies to this specific tool only.";
             if (request.Action.Equals(McpStartAction, StringComparison.OrdinalIgnoreCase))
@@ -636,18 +636,27 @@ namespace NexaCoder.Core.Permissions
             return regex.IsMatch(command.Trim());
         }
 
-        /// <summary>True when a cmd.exe or sh command line chains, pipes or redirects outside quotes.</summary>
+        /// <summary>True for shell chaining, redirection, expansion or ambiguous quotes, including quoted scripts passed to another interpreter.</summary>
         public static bool HasShellOperators(string command)
         {
+            // A quoted string is a literal argument for git, but executable text for nested shells.
+            // Recognize direct interpreter invocations; never persist encoded script approval.
+            var match = Regex.Match(command, @"^\s*(?:""(?<exe>[^""]+)""|(?<exe>\S+))");
+            var executable = match.Groups["exe"].Value.Replace('\\', '/').Split('/').Last();
+            if (executable.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                executable = executable.Substring(0, executable.Length - 4);
+            bool nestedShell = new[] { "powershell", "pwsh", "cmd", "sh", "bash", "zsh", "wsl", "call" }
+                .Contains(executable, StringComparer.OrdinalIgnoreCase);
+            if (nestedShell && Regex.IsMatch(command, @"\s-(?:e|ec|enc|encodedcommand)(?:\s|:|$)", RegexOptions.IgnoreCase)) return true;
             bool quoted = false;
             foreach (var c in command)
             {
                 if (c == '"') quoted = !quoted;
-                else if (!quoted && (c is '&' or '|' or '<' or '>' or '^' or ';' or '`' or '\n' or '\r')) return true;
-                else if (c == '%' || c == '$') return true;
+                else if ((!quoted || nestedShell) && (c is '&' or '|' or '<' or '>' or '^' or ';' or '`' or '\n' or '\r' or '(' or ')')) return true;
+                else if (c is '%' or '$' or '!') return true;
             }
 
-            return false;
+            return quoted;
         }
     }
 }
