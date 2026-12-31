@@ -55,6 +55,12 @@ namespace NexaCoder.Core.Permissions
 
         /// <summary>It can do what cannot be taken back, such as starting a machine: the user is asked each time, whatever a rule or an "Always" says.</summary>
         public bool EveryTime { get; init; }
+
+        /// <summary>Display-only explanation of why this request still needs attention.</summary>
+        public string? ApprovalReason { get; init; }
+
+        /// <summary>Set only on the prompt copy by the engine. A live ordinary auto-approval closes that UI question.</summary>
+        public CancellationToken AutoApprovalGranted { get; internal init; }
     }
 
     /// <summary>Bounded redacted evidence: command text, preview, paths and tool output are not retained here.</summary>
@@ -73,6 +79,9 @@ namespace NexaCoder.Core.Permissions
     {
         Task<ApprovalDecision> AskAsync(PermissionRequest request, CancellationToken cancellationToken);
     }
+
+    // A forwarded question can have additional restrictions in the parent engine. Only the parent closes it.
+    internal interface IForwardedApprovalPrompt : IApprovalPrompt { }
 
     public sealed record PermissionResult(bool Allowed, string? Reason)
     {
@@ -166,6 +175,9 @@ namespace NexaCoder.Core.Permissions
         readonly CompanyPolicy _policy = CompanyPolicy.Current;
         readonly List<PermissionRule> _customRules;
         bool _autoApprove;
+        readonly object _autoGate = new();
+        TaskCompletionSource<bool> _autoChanged = NewAutoSignal();
+        static TaskCompletionSource<bool> NewAutoSignal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
         readonly Dictionary<string, PermissionEffect> _defaults = new(StringComparer.OrdinalIgnoreCase);
         List<PermissionRule> _rules;
         readonly List<Approval> _sessionApprovals = new();
@@ -224,8 +236,44 @@ namespace NexaCoder.Core.Permissions
         /// <summary>Stays off where the company policy does not allow it.</summary>
         public bool AutoApprove
         {
-            get => _autoApprove;
-            set => _autoApprove = value && _policy.AllowsAutoApprove;
+            get => Volatile.Read(ref _autoApprove);
+            set
+            {
+                bool effective = value && _policy.AllowsAutoApprove;
+                TaskCompletionSource<bool> wake;
+                lock (_autoGate)
+                {
+                    if (_autoApprove == effective) return;
+                    Volatile.Write(ref _autoApprove, effective);
+                    wake = _autoChanged;
+                    _autoChanged = NewAutoSignal();
+                }
+                wake.TrySetResult(true);
+                AutoApproveChanged?.Invoke();
+            }
+        }
+
+        public event Action? AutoApproveChanged;
+
+        Task AutoChangeSignal()
+        {
+            lock (_autoGate) return _autoChanged.Task;
+        }
+
+        /// <summary>Goal attempts use their own permission engine for a copy, but the session switch remains live.</summary>
+        internal IDisposable FollowAutoApprove(PermissionEngine owner)
+        {
+            void Sync() => AutoApprove = owner.AutoApprove;
+            owner.AutoApproveChanged += Sync;
+            Sync();
+            return new AutoSubscription(() => owner.AutoApproveChanged -= Sync);
+        }
+
+        sealed class AutoSubscription : IDisposable
+        {
+            Action? _detach;
+            public AutoSubscription(Action detach) => _detach = detach;
+            public void Dispose() => Interlocked.Exchange(ref _detach, null)?.Invoke();
         }
 
         /// <summary>The opened folder, which relative paths start from.</summary>
@@ -373,9 +421,87 @@ namespace NexaCoder.Core.Permissions
         {
             var effect = Evaluate(action, resource);
             if (effect == PermissionEffect.Deny || RequiresExplicitApproval(action, resource)) return false;
-            return effect == PermissionEffect.Allow || (AutoApprove &&
-                (action.Equals("read", StringComparison.OrdinalIgnoreCase) || action.Equals("edit", StringComparison.OrdinalIgnoreCase)
-                 || action.Equals("build", StringComparison.OrdinalIgnoreCase) || action.Equals("test", StringComparison.OrdinalIgnoreCase)));
+            return effect == PermissionEffect.Allow || (AutoApprove && IsOrdinaryAutoAction(action));
+        }
+
+        static bool IsOrdinaryAutoAction(string action) =>
+            action.Equals("read", StringComparison.OrdinalIgnoreCase) || action.Equals("edit", StringComparison.OrdinalIgnoreCase) ||
+            action.Equals("build", StringComparison.OrdinalIgnoreCase) || action.Equals("test", StringComparison.OrdinalIgnoreCase);
+
+        bool MayGrantNow(PermissionRequest request, Approval approval) =>
+            !request.EveryTime && !RequiresExplicitApproval(request.Action, request.Resource) &&
+            Evaluate(request.Action, request.Resource) != PermissionEffect.Deny &&
+            (CanProceedWithoutPrompt(request.Action, request.Resource) || IsAlwaysAllowed(approval));
+
+        bool MayAutoGrantPending(PermissionRequest request) =>
+            AutoApprove && IsOrdinaryAutoAction(request.Action) && !request.EveryTime &&
+            CanProceedWithoutPrompt(request.Action, request.Resource);
+
+        string WhyAsked(PermissionRequest request)
+        {
+            if (request.EveryTime) return "Fresh approval is required for this specific action. Auto-approve and Always cannot replace it.";
+            if (UntrustedInput && IsOutbound(request.Action, request.Resource))
+                return "Untrusted input was read; approve this outbound action each time.";
+            if (request.Action.Equals(WorkbookVisionAction, StringComparison.OrdinalIgnoreCase) ||
+                request.Action.Equals(ScreenVisionAction, StringComparison.OrdinalIgnoreCase))
+                return "Vision transfer requires fresh approval of the receiving endpoint.";
+            if (_customRules.Any(r => r.RestrictsOnly && r.Effect == PermissionEffect.Ask && Matches(r, request.Action, request.Resource)))
+                return "Repository or company policy requires fresh approval for this resource.";
+            if (request.Action.Equals(CommandAction, StringComparison.OrdinalIgnoreCase) && HasShellOperators(request.Resource))
+                return "Shell operators or variable expansions require fresh approval.";
+            if (RequiresExplicitApproval(request.Action, request.Resource))
+                return "Protected file or credential location requires fresh approval.";
+            if (!_policy.AllowsAutoApprove) return _policy.AutoApproveRefused;
+            if (request.Action.Equals(CommandAction, StringComparison.OrdinalIgnoreCase))
+                return "Raw commands are outside Auto-approve. Use dedicated build/test tools where possible, or Always for this exact command and directory.";
+            if (request.Action.Equals(McpAction, StringComparison.OrdinalIgnoreCase))
+                return "MCP tools are outside Auto-approve. Always, when available, applies to this specific tool only.";
+            if (request.Action.Equals(McpStartAction, StringComparison.OrdinalIgnoreCase))
+                return "Starting a server from a project requires trust in its exact configuration.";
+            if (request.Action.Equals("external_directory", StringComparison.OrdinalIgnoreCase) ||
+                request.Action.Equals(ExternalReadAction, StringComparison.OrdinalIgnoreCase))
+                return "Access outside the repository is not covered by ordinary auto-approval.";
+            if (request.Action.Equals(WebAction, StringComparison.OrdinalIgnoreCase) ||
+                request.Action.Equals(ScreenAction, StringComparison.OrdinalIgnoreCase) ||
+                request.Action.Equals(ScreenActAction, StringComparison.OrdinalIgnoreCase))
+                return "Network and other-program access are outside Auto-approve.";
+            return "Ordinary Auto-approve is off, or a permission rule requires a question.";
+        }
+
+        /// <summary>
+        /// The switch can change while an ordinary question is on screen. Its permission is checked again by
+        /// this exact engine, not by the view or by the model. Explicit approvals never enter this path.
+        /// </summary>
+        async Task<ApprovalDecision?> AskWithLiveAutoAsync(PermissionRequest request, CancellationToken cancellationToken)
+        {
+            request = request with { ApprovalReason = WhyAsked(request), AutoApprovalGranted = default };
+            if (_prompt is IForwardedApprovalPrompt || !IsOrdinaryAutoAction(request.Action) || request.EveryTime || RequiresExplicitApproval(request.Action, request.Resource))
+                return await _prompt!.AskAsync(request, cancellationToken).ConfigureAwait(false);
+
+            using var automatic = new CancellationTokenSource();
+            using var promptStop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (MayAutoGrantPending(request)) return null;
+            var question = _prompt!.AskAsync(request with { AutoApprovalGranted = automatic.Token }, promptStop.Token);
+            while (true)
+            {
+                // Capture the change signal before checking the value, so no toggle can be lost.
+                var changed = AutoChangeSignal();
+                if (question.IsCompleted) return await question.ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
+                if (MayAutoGrantPending(request) && !question.IsCompleted)
+                {
+                    automatic.Cancel(); // reason is visible before the UI receives cancellation
+                    promptStop.Cancel();
+                    cancellationToken.ThrowIfCancellationRequested();
+                    // A manual response that won the completion race (especially Reject) wins over the switch.
+                    if (question.Status is TaskStatus.RanToCompletion or TaskStatus.Faulted) return await question.ConfigureAwait(false);
+                    _ = question.ContinueWith(task => _ = task.Exception, CancellationToken.None,
+                        TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+                    return null;
+                }
+                await Task.WhenAny(question, changed).ConfigureAwait(false);
+            }
         }
 
         public async Task<PermissionResult> RequestAsync(PermissionRequest request, CancellationToken cancellationToken)
@@ -419,10 +545,17 @@ namespace NexaCoder.Core.Permissions
             {
                 // "Always" may have been the answer to the question before this one.
                 if (Evaluate(request.Action, request.Resource) == PermissionEffect.Deny) return PermissionResult.Refused("Blocked by a permission rule.");
-                if (IsAlwaysAllowed(approval) && !request.EveryTime && !RequiresExplicitApproval(request.Action, request.Resource)) return PermissionResult.Granted;
+                if (MayGrantNow(request, approval)) return PermissionResult.Granted;
                 var remember = request.EveryTime || RequiresExplicitApproval(request.Action, request.Resource) ? RememberApproval.Never
                     : Saved is null || request.Passing || approval.MayHoldSecret ? RememberApproval.Session : RememberApproval.Project;
-                decision = await _prompt.AskAsync(request with { Remember = remember }, cancellationToken);
+                var response = await AskWithLiveAutoAsync(request with { Remember = remember }, cancellationToken).ConfigureAwait(false);
+                if (response is null)
+                {
+                    return Evaluate(request.Action, request.Resource) != PermissionEffect.Deny && !request.EveryTime &&
+                        !RequiresExplicitApproval(request.Action, request.Resource)
+                        ? PermissionResult.Granted : PermissionResult.Refused("Permission policy changed; retry for explicit approval.");
+                }
+                decision = response;
                 if (decision.Answer == ApprovalAnswer.Always && !request.EveryTime && !RequiresExplicitApproval(request.Action, request.Resource)) Remember(approval, remember == RememberApproval.Project);
             }
             finally

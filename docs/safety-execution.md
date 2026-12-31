@@ -15,3 +15,8 @@ Process-level isolation, resource quotas, network restrictions, Windows native h
 
 ## Verification
 Run the native .NET Framework 4.8 suite (`build.ps1` in a Windows developer environment). Regression tests include owner and repository permission precedence, blocked secrets and raw commands, scope-specific command approvals and redacted audit, first-run config, unchanged-metadata edit conflicts and mutations during the approval prompt. Native Windows execution remains required for junction and path-race cases.
+
+## Desktop Auto-approve
+- The right-side switch is an owner-selected live override for the current project session. Reloading the same folder retains it; opening a different folder uses that folder's effective owner settings and repository restrictions. Company policy may disable the switch.
+- Turning it on releases pending and queued ordinary reads/edits/builds/tests only if the same permission engine still permits them. It is not an Always grant; turning it off affects future requests. Goal attempts follow the live switch, but additional parent restrictions remain enforced.
+- The approval card explains why a question remains. Raw commands and MCP calls still ask unless an explicit owner rule or applicable exact Always approval covers them; equipment execution, protected resources, shell operators and fresh-required actions cannot be dismissed by the switch. Use the dedicated build/test/read/grep/glob tools for ordinary work.

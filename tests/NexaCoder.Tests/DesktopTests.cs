@@ -22,6 +22,81 @@ namespace NexaCoder.Tests
     /// <summary>The parts of the desktop app that need no window: parsing, commands, settings and the conversation feed.</summary>
     public class DesktopTests
     {
+
+
+
+        [Fact]
+        public async Task Live_auto_approve_updates_the_actual_permission_card_without_saving_an_always_grant()
+        {
+            var feed = new ChatFeed();
+            var observer = new UiObserver(feed, a => a(), () => null);
+            var engine = new PermissionEngine(Array.Empty<PermissionRule>(), observer, false);
+            using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            var waiting = engine.RequestAsync(new PermissionRequest("edit", "a.txt", "Edit", null), stop.Token);
+            var card = feed.PendingPermission!;
+            Assert.NotNull(card);
+            engine.AutoApprove = true;
+            Assert.True((await waiting).Allowed);
+            Assert.Equal(PermissionState.AllowedAutomatically, card.State);
+            Assert.Empty(engine.Approvals);
+
+            var protectedWaiting = engine.RequestAsync(new PermissionRequest("edit", ".env", "Edit protected file", null), stop.Token);
+            var protectedCard = feed.PendingPermission!;
+            Assert.NotNull(protectedCard);
+            Assert.False(protectedCard.CanAlways);
+            Assert.Contains("Protected", protectedCard.ApprovalReason);
+            Assert.False(protectedWaiting.IsCompleted);
+            protectedCard.RejectCommand.Execute(null);
+            Assert.False((await protectedWaiting).Allowed);
+        }
+
+        [Fact]
+        public async Task Sidebar_auto_approve_survives_same_folder_reload_but_not_switching_project()
+        {
+            using var repo=new TempRepo();
+            using var server=new LocalServer("Done.");
+            string cfg="{\"llm\":{\"baseUrl\":\""+server.Url+"\",\"model\":\"m\",\"toolMode\":\"text\"},\"autoApprove\":false}";
+            repo.Write("one/nexacoder.json",cfg);repo.Write("two/nexacoder.json",cfg);
+            using var model=new MainViewModel(a=>a(),new DesktopSettings(),repo.Path_("desktop.json"));
+            await model.OpenFolderAsync(repo.Path_("one"));
+            model.AutoApprove=true;
+            Assert.True(model.AutoApprove);
+            Assert.Contains("Raw commands",model.AutoApproveScopeText);
+            await model.ExecuteCommandAsync("/reload");
+            Assert.True(model.AutoApprove);
+            await model.OpenFolderAsync(repo.Path_("two"));
+            Assert.False(model.AutoApprove);
+        }
+
+        [Fact]
+        public async Task Sidebar_auto_approve_releases_the_visible_edit_prompt_and_writes_the_file()
+        {
+            using var repo=new TempRepo();
+            string tool = "<tool_call>\n{\"name\":\"write\",\"arguments\":{\"path\":\"src/approved.txt\",\"content\":\"safe\"}}\n</tool_call>";
+            using var server=new LocalServer(tool.Replace("\\","\\\\").Replace("\"","\\\"").Replace("\n","\\n"),"Done.");
+            repo.Write("nexacoder.json","{\"llm\":{\"baseUrl\":\""+server.Url+"\",\"model\":\"m\",\"toolMode\":\"text\"},\"agent\":{\"typeMapChars\":0},\"build\":{\"verify\":\"off\"},\"autoApprove\":false}");
+            using var model=new MainViewModel(a=>a(),new DesktopSettings(),repo.Path_("desktop.json"));
+            await model.OpenFolderAsync(repo.Root);
+            model.AutoApprove=false;
+            model.Prompt="Write the file";
+            var running=model.SubmitAsync();
+            try
+            {
+                for(int i=0;i<200&&model.Feed.PendingPermission is null;i++)await Task.Delay(20);
+                var item=model.Feed.PendingPermission;
+                Assert.NotNull(item);
+                Assert.Equal("edit",item!.Request.Action);
+                model.AutoApprove=true;
+                Assert.Same(running,await Task.WhenAny(running,Task.Delay(5000)));
+                await running;
+                Assert.Null(model.Feed.PendingPermission);
+                Assert.Equal(PermissionState.AllowedAutomatically,item.State);
+                Assert.Equal("safe",File.ReadAllText(repo.Path_("src/approved.txt")));
+            }
+            finally{if(!running.IsCompleted){model.Stop();await running;}}
+        }
+
+
         [Fact]
         public async Task The_file_list_is_searched_in_the_background_and_a_key_takes_the_match_of_what_is_typed()
         {

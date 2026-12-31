@@ -200,6 +200,7 @@ namespace NexaCoder.Core.Agent.Goals
                 {
                     foreach (var folder in _agent.Session.Folders.Added) agent.Session.Folders.Add(folder);
                     asking.Child = agent.Context.Permissions;
+                    using var liveAutoApprove = agent.Context.Permissions.FollowAutoApprove(context.Permissions);
                     foreach (var file in context.HandedOver) agent.Context.HandOver(file);
                     foreach (var note in _agent.PendingNotes) agent.AddNoteForNextTurn(note);
                     long prompt = agent.Session.TotalPromptTokens, completion = agent.Session.TotalCompletionTokens;
@@ -361,7 +362,7 @@ namespace NexaCoder.Core.Agent.Goals
         /// Questions of an attempt go to the user through the session's own permissions, one at a time, and "always" holds for all.
         /// Changing the copy needs no question: the result is asked about before it is taken over.
         /// </summary>
-        sealed class Forward : IApprovalPrompt
+        sealed class Forward : IForwardedApprovalPrompt
         {
             readonly PermissionEngine _main;
 

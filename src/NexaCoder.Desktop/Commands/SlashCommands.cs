@@ -53,7 +53,7 @@ namespace NexaCoder.Desktop.Commands
             new SlashCommand("/skills", "Guides for kinds of code (C#, WPF, Windows Forms, your own) that go with a request"),
             new SlashCommand("/changes", "Show the diffs of the files changed in this session"),
             new SlashCommand("/diff", "Show the diff of one changed file", argument: "<file>"),
-            new SlashCommand("/auto", "Auto-approve edits and commands: on or off", argument: "[on|off]"),
+            new SlashCommand("/auto", "Auto-approve ordinary edits, builds and tests: on or off", argument: "[on|off]"),
             new SlashCommand("/permissions", "What runs without asking, and what your \"Always\" answers allow here; forget deletes one", argument: "[forget <number|all>]"),
             new SlashCommand("/web", "Let the agent fetch web pages (and search, when web.search is set): on or off", argument: "[on|off]"),
             new SlashCommand("/computer", "Let the agent read the windows of other programs as text: on or off", argument: "[on|off]"),

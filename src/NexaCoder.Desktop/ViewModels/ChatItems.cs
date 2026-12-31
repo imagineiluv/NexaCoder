@@ -463,6 +463,7 @@ namespace NexaCoder.Desktop.ViewModels
 
         /// <summary>The task was stopped before anyone answered.</summary>
         Expired,
+        AllowedAutomatically,
     }
 
     /// <summary>An approval request shown in the conversation; the agent waits until it is answered.</summary>
@@ -494,6 +495,7 @@ namespace NexaCoder.Desktop.ViewModels
 
         public PermissionRequest Request { get; }
         public string Title => Request.Title;
+        public string ApprovalReason => Request.ApprovalReason ?? "";
         public IReadOnlyList<DiffLine> Diff { get; }
         public bool HasDiff => Diff.Count > 0;
         public string AlwaysLabel { get; }
@@ -534,6 +536,7 @@ namespace NexaCoder.Desktop.ViewModels
         public string ResultText => _state switch
         {
             PermissionState.Allowed => "✓ Allowed: " + Title,
+            PermissionState.AllowedAutomatically => "Automatically approved: " + Title,
             PermissionState.AllowedAlways => "✓ Allowed (always): " + Title,
             PermissionState.Rejected => "✗ Rejected: " + Title + (_feedback.Trim().Length > 0 ? "  (" + _feedback.Trim() + ")" : ""),
             PermissionState.Expired => "– Not answered: " + Title,
@@ -551,6 +554,11 @@ namespace NexaCoder.Desktop.ViewModels
                 _ => PermissionState.Rejected,
             };
             _answer(new ApprovalDecision(answer, feedback));
+        }
+
+        public void MarkAutomaticallyApproved()
+        {
+            if (IsPending) State = PermissionState.AllowedAutomatically;
         }
 
         public void Expire()
