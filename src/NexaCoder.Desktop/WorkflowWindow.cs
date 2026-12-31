@@ -707,7 +707,17 @@ namespace NexaCoder.Desktop
             var summary = new TextBlock { Text = "Loading TestBench plan…", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(4) };
             var rows = new StackPanel();
             var actions = new WrapPanel { IsEnabled = false };
-            foreach (var child in new FrameworkElement[]{summary,rows,actions})
+            var list = new ScrollViewer { Content = rows, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Auto };
+            dialog.SizeChanged += (_,__) => list.MaxHeight = Math.Max(100,dialog.ActualHeight * 0.48);
+            var request = new TextBox { MaxLength = 2000, MinWidth = 240, MaxWidth = 480, Margin = new Thickness(4),
+                ToolTip = "Test requirements, e.g. retry after a timeout" };
+            var requirements = new WrapPanel();
+            requirements.Children.Add(new TextBlock { Text = "Requirements", VerticalAlignment = VerticalAlignment.Center });
+            requirements.Children.Add(request);
+            var suggest = Add(requirements,"AI suggest cases",() => { });
+            suggest.IsEnabled = false;
+            foreach (var child in new FrameworkElement[]{summary,requirements,actions,list})
             {
                 DockPanel.SetDock(child,Dock.Top);
                 panel.Children.Add(child);
@@ -725,6 +735,28 @@ namespace NexaCoder.Desktop
             panel.Children.Insert(3,stop);
             stop.Click += (_,__) => { cancel.Cancel(); dialog.Close(); };
             dialog.Closed += (_,__) => cancel.Cancel();
+            suggest.Click += async (_,__) =>
+            {
+                try
+                {
+                    var options = Model?.Invoke() ?? throw new InvalidOperationException("Configure a model first.");
+                    if (string.IsNullOrWhiteSpace(request.Text)) { summary.Text = "Enter your test requirements."; return; }
+                    if (MessageBox.Show(dialog,"Send the requirements, case catalog and pass states to " +
+                        options.Model + " at " + options.BaseUrl + "?\nNo test will run.", "Review AI request",
+                        MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No) != MessageBoxResult.Yes) return;
+                    actions.IsEnabled = rows.IsEnabled = requirements.IsEnabled = false;
+                    summary.Text = "Matching requirements to simulator cases…";
+                    using var client = new OpenAiChatClient(options,null,true);
+                    var proposal = await coverage!.SuggestAsync(client,request.Text,cancel.Token);
+                    if (cancel.IsCancellationRequested) return;
+                    foreach (var row in checks) row.Value.IsChecked = proposal.Ids.Contains(row.Key);
+                    Refresh();
+                    log.Text = "AI suggestion • review before running\n" + proposal.Review + "\n\n" + log.Text;
+                    log.ScrollToHome();
+                }
+                catch (Exception e) { summary.Text = e.Message; }
+                finally { actions.IsEnabled = rows.IsEnabled = requirements.IsEnabled = true; }
+            };
             void SelectCases(bool failures)
             {
                 var pending = coverage!.Pending(failures);
@@ -738,7 +770,7 @@ namespace NexaCoder.Desktop
                 foreach (var item in plan.Cases)
                 {
                     var last = plan.Latest(item.Id);
-                    checks[item.Id].Content = item.Fault + "  •  " + (last == null ? "Untested" : last.Passed ? "PASS" : "FAIL") +
+                    checks[item.Id].Content = item.Id + "  •  " + item.Fault + "  •  " + (last == null ? "Untested" : last.Passed ? "PASS" : "FAIL") +
                         "\nExpected   " + string.Join(" → ",item.Path) + "   •   queue " + item.Remaining +
                         "\nObserved   " + (last == null ? "—" : string.Join(" → ",last.Path) + "   •   queue " + last.Remaining);
                 }
@@ -753,6 +785,7 @@ namespace NexaCoder.Desktop
                     var loaded = await LabelCoverage.PlanAsync(server,snapshot,cancel.Token);
                     if (cancel.IsCancellationRequested) return;
                     loaded.Restore(path);
+                    suggest.IsEnabled = true;
                     coverage = loaded;
                     if (cancel.IsCancellationRequested) return;
                     foreach (var item in coverage.Cases)
@@ -773,7 +806,7 @@ namespace NexaCoder.Desktop
                 if (ids.Length == 0) { summary.Text = "Select at least one case."; return; }
                 if (MessageBox.Show(dialog,"Run on fresh temporary loopback ports?\n" + string.Join(", ",ids),
                     "Local label simulation",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No) != MessageBoxResult.Yes) return;
-                actions.IsEnabled = rows.IsEnabled = false;
+                actions.IsEnabled = rows.IsEnabled = requirements.IsEnabled = false;
                 stop.Visibility = Visibility.Visible;
                 try
                 {
@@ -787,7 +820,7 @@ namespace NexaCoder.Desktop
                     SelectCases(false);
                 }
                 catch (Exception e) { summary.Text = e.Message; }
-                finally { actions.IsEnabled = rows.IsEnabled = true; stop.Visibility = Visibility.Collapsed; }
+                finally { actions.IsEnabled = rows.IsEnabled = requirements.IsEnabled = true; stop.Visibility = Visibility.Collapsed; }
             };
             dialog.ShowDialog();
         }

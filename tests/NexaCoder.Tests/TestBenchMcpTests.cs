@@ -172,6 +172,32 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public async Task LabelSuggestionOnlySelectsKnownCasesAndPreservesPriorEvidence()
+        {
+            using var repo = new TempRepo();
+            var file = repo.Write("profile.json","{}");
+            var cases = new JsonArray();
+            var extra = new JsonArray();
+            foreach (var id in new[]{"normal","misread","timeout","no-read","reconnect","retry-timeout","retry-no-read","repeat-print"})
+                (cases.Count < 5 ? cases : extra).Add(new JsonObject { ["id"]=id,["fault"]=id,["expected"]="ok",["remaining"]=0,["path"]=new JsonArray("print","ok") });
+            var json = new JsonObject { ["cases"]=cases };
+            var prior = new LabelCoverage("private-profile",json);
+            prior.Restore(file,Path.GetDirectoryName(file));
+            prior.Record("normal",new JsonObject { ["id"]="normal",["runId"]="old",["passed"]=true,["actual"]="ok",
+                ["remaining"]=0,["path"]=new JsonArray("print","ok") });
+            json["extendedCases"]=extra;
+            var plan = new LabelCoverage("private-profile",json);
+            plan.Restore(file,Path.GetDirectoryName(file));
+            var llm = new ScriptedLlm().ThenAnswer("{\"ids\":[\"retry-timeout\",\"retry-timeout\"],\"review\":\"retry\"}");
+            Assert.Equal("retry-timeout",Assert.Single((await plan.SuggestAsync(llm,"retry",default)).Ids));
+            Assert.DoesNotContain("private-profile",System.Text.Json.JsonSerializer.Serialize(llm.Requests.Single().Messages));
+            Assert.Equal("old",Assert.Single(plan.History).RunId);
+            Assert.Equal(7,plan.Pending(false).Length);
+            foreach (var bad in new[]{"{\"ids\":[\"unknown\"],\"review\":\"x\"}","{\"ids\":[],\"review\":\"x\",\"expected\":\"fail\"}"})
+                await Assert.ThrowsAsync<InvalidDataException>(() => plan.SuggestAsync(new ScriptedLlm().ThenAnswer(bad),"retry",default));
+        }
+
+        [Fact]
         public void LabelCoverageSeparatesUntestedAndFailedAndRetainsPriorEvidence()
         {
             var cases = new JsonArray();
