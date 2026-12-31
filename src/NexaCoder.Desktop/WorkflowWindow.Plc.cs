@@ -8,6 +8,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
 using NexaCoder.Core.Mcp;
+using NexaCoder.Core.Llm;
 
 namespace NexaCoder.Desktop
 {
@@ -134,20 +135,41 @@ namespace NexaCoder.Desktop
                     Panel.SetZIndex(wire.Line,used?1:0);
                 }
             }
-            BuildMap(); PaintMap();
-            points.TextChanged+=(_,__)=>PaintMap();
+
+
+            string? diagnosis=null, traceStart=null;
+            int failedNode=-1;
+            var samples=new List<string>();
+            var traceTimer=new DispatcherTimer {Interval=TimeSpan.FromMilliseconds(250)};
+            BuildMap(); PaintMap(); points.TextChanged+=(_,__)=>PaintMap();
             async void Send(string command)
             {
                 if (busy) { if (command=="stop") stopPending=true; return; }
                 if (command=="status" && !debug.Active) return;
+                if (traceStart!=null && command is not ("start" or "into" or "status" or "stop")) return;
+                traceTimer.Stop();
+                if (command=="stop") traceStart=null;
+                if (!debug.Active && traceStart==null && command is "start" or "into" or "over" or "runTo" or "noDebug") samples.Clear();
                 bool failed=false;
                 busy=true; edit.IsEnabled=false;
                 timer.Stop();
                 try
                 {
                     if (server!=PlcServer?.Invoke()) throw new InvalidOperationException("MCP connection or permission changed.");
-                    await debug.SendAsync(command,device.Text,points.Text,CancellationToken.None,watches.Text,target.Text,replacement.Text,destination.Text.Trim());
+                    await debug.SendAsync(command,device.Text,traceStart ?? points.Text,CancellationToken.None,watches.Text,target.Text,replacement.Text,destination.Text.Trim());
                     output.Text=debug.Detail; PaintMap();
+                    if (traceStart!=null)
+                    {
+                        if (debug.State=="paused")
+                        {
+                            samples.Add(debug.Detail.Substring(0,Math.Min(1200,debug.Detail.Length)));
+                            if (samples.Count<ScenarioTrace.Limit) traceTimer.Start();
+                            else { traceStart=null; output.AppendText("\nTrace limit reached. Resume manually."); }
+                        }
+                        if (!debug.Active) traceStart=null;
+                        output.AppendText("\nAI trace • "+samples.Count+" observations");
+                    }
+                    if (!debug.Active && debug.Failure.Length>0) output.AppendText("\nFirst node error\n"+debug.Failure);
                     if (rendered!=debug.Visits || lastState!=debug.State || command=="start")
                     {
                         rendered=debug.Visits;
@@ -177,7 +199,7 @@ namespace NexaCoder.Desktop
                             Child=new TextBlock {Text=frame+"  →",Foreground=Brushes.Black} });
                     if (debug.Current.Length!=0) frames.Children.Add(new TextBlock {Text=debug.Current,Foreground=Brushes.Black,Background=Brushes.Khaki,Margin=new Thickness(4)});
                 }
-                catch (Exception e) { failed=true; output.Text=e.Message+"\n"+debug.Detail; }
+                catch (Exception e) { traceStart=null; failed=true; output.Text=e.Message+"\n"+debug.Detail; }
                 finally
                 {
                     busy=false; edit.IsEnabled=debug.State=="paused";
@@ -202,7 +224,7 @@ namespace NexaCoder.Desktop
             }
             void Toggle(string id)
             {
-                if (busy || id.Length==0) return;
+                if (busy || traceStart!=null || id.Length==0) return;
                 var lines=points.Text.Split(new[]{'\n','\r'},StringSplitOptions.RemoveEmptyEntries).ToList();
                 if (lines.RemoveAll(line=>PointId(line)==id)==0) lines.Add(id);
                 points.Text=string.Join("\r\n",lines);
@@ -249,6 +271,40 @@ namespace NexaCoder.Desktop
                 confirmMove.IsChecked=false;
                 Send("move");
             });
+            traceTimer.Tick+=(_,__)=>{traceTimer.Stop(); if (traceStart!=null && !busy && !closing) Send("into");};
+            Add(bar,"AI diagnosis",()=>{
+                if (busy || debug.Active || debug.Failure.Length==0)
+                    throw new InvalidOperationException("Finish a run with a node error first.");
+                failedNode=Array.FindIndex(rootNodes,n=>debug.ErrorPath.Reverse().FirstOrDefault(id=>id.StartsWith(debug.Root+"/",StringComparison.Ordinal))==debug.Root+"/"+n.Id);
+                if (failedNode<0) throw new InvalidOperationException("Select the failing workflow in its own editor.");
+                diagnosis=debug.Failure+"\n"+string.Join("\n",samples);
+                dialog.Close();
+            });
+            var auto=Add(bar,"AI trace",()=>{});
+            auto.Click+=async (_,__)=>{
+                if (busy || debug.Active || debug.ErrorPath.Length==0) { output.Text="Finish a run with a node error first."; return; }
+                using var cancel=new CancellationTokenSource(TimeSpan.FromSeconds(60));
+                try
+                {
+                    var options=Model?.Invoke() ?? throw new InvalidOperationException("Configure a model first.");
+                    var pathItems=debug.ErrorPath;
+                    var preview=string.Join("\n",pathItems.Select((id,i)=>"Item "+(i+1)+" "+id));
+                    if (MessageBox.Show(dialog,"Send this failure and node list to "+options.BaseUrl+" for trace planning?\n"+debug.Failure+"\n"+preview,
+                        "Review PLC data",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes) return;
+                    busy=true;
+                    using var client=new OpenAiChatClient(options,null,true);
+                    var plan=await ScenarioTrace.PlanAsync(client,pathItems.Length-1,debug.Failure,preview,cancel.Token);
+                    if (closing || !dialog.IsVisible) return;
+                    var start=pathItems[plan.Start];
+                    if (MessageBox.Show(dialog,plan.Reason+"\nStart at "+start+" and step into up to 32 nodes in a fresh isolated session? User breakpoints are suspended.",
+                        "Review trace",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes) return;
+                    samples.Clear();
+                    traceStart=start;
+                }
+                catch (Exception ex) { output.Text=ex.Message; }
+                finally { busy=false; if (closing) dialog.Hide(); }
+                if (traceStart!=null && !closing) Send("start");
+            };
             bar.Children.Add(edit);
             dialog.PreviewKeyDown+=(_,e)=>
             {
@@ -263,7 +319,8 @@ namespace NexaCoder.Desktop
                 if (!busy) dialog.Dispatcher.BeginInvoke(new Action(()=>Send("stop")));
             };
             try { dialog.ShowDialog(); }
-            finally { timer.Stop(); }
+            finally { timer.Stop(); traceTimer.Stop(); }
+            if (diagnosis!=null) AskAI(diagnosis,failedNode);
         }
     }
 }

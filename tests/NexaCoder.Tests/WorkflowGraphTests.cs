@@ -6,6 +6,26 @@ namespace NexaCoder.Tests
 {
     public class WorkflowGraphTests
     {
+        [Theory]
+        [InlineData("{'1':{'ms':80}}",true)]
+        [InlineData("{'1':{'ms':'80'}}",false)]
+        [InlineData("{'2':{'ms':80}}",false)]
+        [InlineData("{'1':{'workflow':'elsewhere'}}",false)]
+        public async System.Threading.Tasks.Task PlcDiagnosisScopesScalarChanges(string patch,bool valid)
+        {
+            var graph=Read(Graph.Replace("'typeId':'delay'","'typeId':'delay','properties':{'ms':12}"));
+            var llm=new ScriptedLlm().ThenAnswer(("{'cause':'delay','evidence':'trace','fix':'adjust','retest':'repeat','changes':"+patch+"}").Replace((char)39,'"'));
+            var task=new GraphRevision(graph,new[]{0}).DiagnoseAsync(llm,"PLC fault","",default);
+            if (!valid) await Assert.ThrowsAsync<System.IO.InvalidDataException>(()=>task);
+            else
+            {
+                var result=await task;
+                Assert.Contains("80",result.Proposal!.Nodes[0].Json);
+                Assert.Contains("12",graph.Nodes[0].Json);
+                Assert.Equal(graph.Nodes[1].Json,result.Proposal.Nodes[1].Json);
+            }
+        }
+
         static WorkflowGraph Read(string json) => new(json.Replace('\'', '"'));
         [Theory]
         [InlineData("{}",false)]

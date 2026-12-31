@@ -27,6 +27,8 @@ namespace NexaCoder.Core.Mcp
         JsonObject? displayVisits, displayPorts;
         public int Visit(string id) => (int?)displayVisits?[id] ?? 0;
         public bool Returned(string id,string port) => (bool?)displayPorts?[id]?[port] ?? false;
+        public string Failure { get; private set; } = "";
+        public string[] ErrorPath { get; private set; } = Array.Empty<string>();
         public int Visits { get; private set; }
         public string[] Recent { get; private set; } = Array.Empty<string>();
         public bool Active => State is "paused" or "running" or "stopping";
@@ -89,6 +91,8 @@ namespace NexaCoder.Core.Mcp
             pause=data["pauseId"]!.GetValue<int>();
             Visits=(int?)data["visits"] ?? 0;
             Recent=data["recent"]?.AsArray().Select(n=>n!.GetValue<string>()).ToArray() ?? Array.Empty<string>();
+            Failure=data["firstError"]?.ToJsonString() ?? "";
+            ErrorPath=data["firstError"]?["recent"]?.AsArray().Select(v=>v!.GetValue<string>()).ToArray() ?? Array.Empty<string>();
             var at=data["location"];
             CurrentDepth=(int?)at?["depth"] ?? 0;
             var child=data["child"];

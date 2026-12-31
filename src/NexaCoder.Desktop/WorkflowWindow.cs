@@ -1350,7 +1350,7 @@ namespace NexaCoder.Desktop
                     string analysis = "";
                     if (evidence != null)
                     {
-                        CurrentServer();
+                        if (graph.Sequence) CurrentServer();
                         var diagnosis = await revision.DiagnoseAsync(client,evidence,prompt.Text,cancel.Token);
                         if (cancel.IsCancellationRequested) return;
                         analysis = diagnosis.Analysis + "\n\n";
@@ -1358,10 +1358,10 @@ namespace NexaCoder.Desktop
                         if (proposal == null)
                         {
                             after.Text = analysis;
-                            info.Text = "Review recommendations. No automatic timing change suggested.";
+                            info.Text = "Review recommendations. No automatic change suggested.";
                             return;
                         }
-                        CurrentServer();
+                        if (graph.Sequence) CurrentServer();
                     }
                     else proposal = await revision.SuggestAsync(client,prompt.Text,cancel.Token);
                     if (cancel.IsCancellationRequested) return;
