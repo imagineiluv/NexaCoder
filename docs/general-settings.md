@@ -26,6 +26,12 @@ authentication rebinding; environment overrides or opaque advanced request
 bodies may require reviewing the original owner file before changing servers.
 No server configuration or models are created, downloaded or removed.
 
+### Multi-model examples
+
+- [nexacoder.multi-model.example.yaml](../nexacoder.multi-model.example.yaml): owner-only YAML with primary, escalation, vision and subagent LLM roles. All endpoints, exact IDs and budgets are illustrative. Replace them with permitted servers that actually serve those models; remove unused roles. This is not a server registry, and it does not enable permissions or install models. A repository-level configuration cannot set the other model roles. JSON wins over YAML at the same configuration layer.
+- [models.example.json](../models.example.json): five selectable local model presets. To use a new empty registry, copy it as `models.json` into the personal settings folder; merge the entries rather than overwriting an existing registry. The registry is JSON, separate from the YAML role configuration. Replace placeholder URLs and model IDs, leave keys blank or use per-endpoint environment-variable references. Use Settings > Models > Use saved model as default, then Reload. These examples are included in the build output under their example filenames; no active user configuration is overwritten.
+
+
 ## Structured changes and sources
 
 Each field shows personal and effective values and its source. Select only the

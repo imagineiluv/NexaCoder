@@ -1,0 +1,59 @@
+{
+  "models": [
+    {
+      "name": "GLM 5.2 - main",
+      "baseUrl": "http://127.0.0.1:8000/v1",
+      "model": "glm-5.2",
+      "credential": "",
+      "profile": "full",
+      "contextWindow": 32768,
+      "maxOutputTokens": 4096,
+      "vision": false,
+      "toolMode": "native"
+    },
+    {
+      "name": "GPT OSS 120B - advanced",
+      "baseUrl": "http://127.0.0.1:8001/v1",
+      "model": "openai/gpt-oss-120b",
+      "credential": "",
+      "profile": "full",
+      "contextWindow": 32768,
+      "maxOutputTokens": 8192,
+      "vision": false,
+      "toolMode": "native"
+    },
+    {
+      "name": "Qwen3 VL 8B - vision",
+      "baseUrl": "http://127.0.0.1:8002/v1",
+      "model": "qwen3-vl-8b",
+      "credential": "",
+      "profile": "small",
+      "contextWindow": 8192,
+      "maxOutputTokens": 2048,
+      "vision": true,
+      "toolMode": "native"
+    },
+    {
+      "name": "GPT OSS 20B - local",
+      "baseUrl": "http://127.0.0.1:8003/v1",
+      "model": "openai/gpt-oss-20b",
+      "credential": "",
+      "profile": "gpt-oss",
+      "contextWindow": 16384,
+      "maxOutputTokens": 4096,
+      "vision": false,
+      "toolMode": "native"
+    },
+    {
+      "name": "Muse Glimmer 30B - Mac mini example",
+      "baseUrl": "http://127.0.0.1:8004/v1",
+      "model": "Muse-Glimmer-1.5-30B-oQ2e",
+      "credential": "",
+      "profile": "full",
+      "contextWindow": 7936,
+      "maxOutputTokens": 1536,
+      "vision": false,
+      "toolMode": "native"
+    }
+  ]
+}

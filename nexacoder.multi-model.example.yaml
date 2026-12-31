@@ -1,0 +1,61 @@
+# Owner-only example: four LLM roles, not four independent sessions.
+# Copy to ~/.nexacoder/config.yaml (or use --config nexacoder.multi-model.example.yaml).
+# Existing config.json takes precedence; merge selected settings instead of overwriting it.
+# All URLs, model IDs, context and output limits below are examples.
+# Use exact IDs served by your own approved endpoints; no server is installed or changed.
+# Remove optional roles that are not available or are not permitted in your network.
+# For authentication, replace null with '${YOUR_OWN_KEY_ENV}' for that endpoint only.
+llm:
+  # Main conversation / coding model (closed-network example).
+  baseUrl: http://127.0.0.1:8000/v1
+  model: glm-5.2
+  apiKey: null
+  contextWindow: 32768
+  maxOutputTokens: 4096
+  toolMode: native
+  vision: false
+  # Stronger model only when the main model gets stuck. Remove block to disable.
+  escalation:
+    baseUrl: http://127.0.0.1:8001/v1
+    model: openai/gpt-oss-120b
+    apiKey: null
+    contextWindow: 32768
+    maxOutputTokens: 8192
+    toolMode: native
+  # Image descriptions when the main model cannot see pictures.
+  visionModel:
+    baseUrl: http://127.0.0.1:8002/v1
+    model: qwen3-vl-8b
+    apiKey: null
+    contextWindow: 8192
+    maxOutputTokens: 2048
+    vision: true
+agent:
+  profile: auto
+  modelProfiles:
+    'glm-5.2': full
+    'openai/gpt-oss-120b': full
+    '*gpt-oss-20b*': gpt-oss
+    '*qwen3-vl-8b*': small
+    'Muse-Glimmer-1.5-30B-oQ2e': full
+  # Only enable when the separate model is served and permitted.
+  # Ask before handing a task to a subagent; do not parallelize Mac mini inference.
+  subagent:
+    enabled: true
+    kinds: [explore, review]
+    offer: ask
+    maxParallel: 1
+    llm:
+      baseUrl: http://127.0.0.1:8003/v1
+      model: openai/gpt-oss-20b
+      apiKey: null
+      contextWindow: 16384
+      maxOutputTokens: 4096
+      toolMode: native
+  nextStepHints: auto
+  semanticRequestHints: auto
+  connectedCode: auto
+# Presets do not grant tool or network permissions.
+autoApprove: false
+web:
+  enabled: false
