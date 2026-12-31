@@ -38,6 +38,7 @@ namespace NexaCoder.Desktop
         bool running, stopRequested;
         public Func<bool>? WriteAllowed { get; set; }
         public Func<bool>? DebugAllowed { get; set; }
+        readonly HashSet<string> dataPoints = new();
         readonly HashSet<int> breakpoints = new();
         ScenarioDebugger? debugger;
         ScenarioTrace? automatic;
@@ -101,7 +102,7 @@ namespace NexaCoder.Desktop
                     if (list.SelectedIndex == graph.Scenario) return;
                     try
                     {
-                        if (Discard()) { graph = new WorkflowGraph(graph.Text,list.SelectedIndex); breakpoints.Clear(); conditions.Clear(); Draw(); }
+                        if (Discard()) { graph = new WorkflowGraph(graph.Text,list.SelectedIndex); breakpoints.Clear(); conditions.Clear(); dataPoints.Clear(); Draw(); }
                     }
                     catch (Exception ex) { status.Text = ex.Message; }
                     list.SelectedIndex = graph.Scenario;
@@ -152,7 +153,7 @@ namespace NexaCoder.Desktop
                     if (index < 0 || edge) throw new InvalidOperationException("Select a step first.");
                     if (!breakpoints.Remove(index)) breakpoints.Add(index);
                     conditions.Remove(index);
-                    debugger?.ReplaceBreakpoints(breakpoints,conditions);
+                    debugger?.ReplaceBreakpoints(breakpoints,conditions,dataPoints);
                     vertices[index].Content = Mark(index) + graph.Nodes[index].Id + "\n" + graph.Nodes[index].Caption;
                 }
                 void EditCondition()
@@ -172,17 +173,19 @@ namespace NexaCoder.Desktop
                     string text = expression.Text.Trim();
                     if (text.Length > 0) conditions[target] = text; else conditions.Remove(target);
                     breakpoints.Add(target);
-                    debugger?.ReplaceBreakpoints(breakpoints,conditions);
+                    debugger?.ReplaceBreakpoints(breakpoints,conditions,dataPoints);
                     vertices[target].Content = Mark(target) + graph.Nodes[target].Id + "\n" + graph.Nodes[target].Caption;
                 }
+                Add(bar,"Data breakpoints…",DataBreakpoints);
+                Add(commands,"Data breakpoints…",DataBreakpoints);
                 Add(bar,"Repair tag…",RepairTag);
                 Add(bar,"Condition…",EditCondition);
                 Add(commands,"Condition…",EditCondition);
                 Add(commands,"Change value…",ChangeValue);
                 void ClearBreakpoints()
                 {
-                    breakpoints.Clear(); conditions.Clear();
-                    debugger?.ReplaceBreakpoints(breakpoints,conditions);
+                    breakpoints.Clear(); conditions.Clear(); dataPoints.Clear();
+                    debugger?.ReplaceBreakpoints(breakpoints,conditions,dataPoints);
                     for (int i = 0; i < vertices.Count; i++) vertices[i].Content = graph.Nodes[i].Id + "\n" + graph.Nodes[i].Caption;
                 }
                 var toggle = Add(bar,"Breakpoint  F9",ToggleBreakpoint);
@@ -216,7 +219,7 @@ namespace NexaCoder.Desktop
                     if (automatic == null || debugger == null) return;
                     automatic.Release(debugger);
                     automatic = null;
-                    debugger.ReplaceBreakpoints(breakpoints,conditions);
+                    debugger.ReplaceBreakpoints(breakpoints,conditions,dataPoints);
                     if (debugger.PauseId == 0) debugger.Request("pause");
                     handover.Visibility = Visibility.Collapsed;
                     commands.IsEnabled = true;
@@ -259,7 +262,11 @@ namespace NexaCoder.Desktop
                         debugger = debug ? new ScenarioDebugger() : null;
                         automatic = trace;
                         if (trace != null) debugger!.Breakpoints.Add(trace.Start);
-                        else debugger?.Breakpoints.UnionWith(breakpoints);
+                        else
+                        {
+                            debugger?.Breakpoints.UnionWith(breakpoints);
+                            debugger?.DataPoints.UnionWith(dataPoints);
+                        }
                         if (debugger != null && trace == null) foreach (var pair in conditions) debugger.Conditions.Add(pair.Key,pair.Value);
                         watch.Text = ""; watch.Visibility = debug ? Visibility.Visible : Visibility.Collapsed;
                         restarting = false;
@@ -287,6 +294,8 @@ namespace NexaCoder.Desktop
                                     if (automatic == null)
                                     {
                                         breakpoints.Clear(); conditions.Clear();
+                                        dataPoints.Clear();
+                                        dataPoints.UnionWith(debugger.DataPoints);
                                         breakpoints.UnionWith(debugger.Breakpoints);
                                         foreach (var pair in debugger.Conditions) conditions.Add(pair.Key,pair.Value);
                                     }
@@ -421,6 +430,42 @@ namespace NexaCoder.Desktop
             initial = i < 0 ? "" : editor.Text;
         }
 
+        void DataBreakpoints()
+        {
+            var panel = new StackPanel { Margin = new Thickness(14) };
+            var dialog = new Window { Owner = this, Title = "Data breakpoints", Content = panel, Width = 480,
+                SizeToContent = SizeToContent.Height, WindowStartupLocation = WindowStartupLocation.CenterOwner };
+            panel.Children.Add(new TextBlock { TextWrapping = TextWrapping.Wrap, Text =
+                "Pause before the next step when a numeric or boolean watch changes. Initial values do not trigger. Up to 16 names, one per line." });
+            var entries = new TextBox { Text = string.Join("\r\n",dataPoints.OrderBy(p => p)), AcceptsReturn = true,
+                Height = 140, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Margin = new Thickness(0,8,0,8) };
+            panel.Children.Add(entries);
+            var known = graph.TagNames.Select(t => "tag." + t).Concat(debugger?.WatchNames ?? Array.Empty<string>())
+                .Where(ScenarioDebugger.ValidWatch).Distinct().OrderBy(p => p).ToArray();
+            var names = new ComboBox { ItemsSource = known, SelectedIndex = known.Length == 0 ? -1 : 0 };
+            panel.Children.Add(names);
+            Add(panel,"Add watch",() =>
+            {
+                if (names.SelectedItem is string name) entries.AppendText((entries.Text.Length == 0 ? "" : "\r\n") + name);
+            });
+            var message = new TextBlock { Text = "Examples • var.Command, tag.Ready", TextWrapping = TextWrapping.Wrap };
+            panel.Children.Add(message);
+            Add(panel,"Set data breakpoints",() =>
+            {
+                var points = entries.Text.Split('\n').Select(s => s.Trim()).Where(s => s.Length != 0).Distinct().ToArray();
+                if (points.Length > 16 || points.Any(s => !ScenarioDebugger.ValidWatch(s)))
+                {
+                    message.Text = "Enter up to 16 non-sensitive var. or tag. names.";
+                    return;
+                }
+                dataPoints.Clear();
+                dataPoints.UnionWith(points);
+                debugger?.ReplaceBreakpoints(breakpoints,conditions,dataPoints);
+                dialog.DialogResult = true;
+            });
+            dialog.ShowDialog();
+        }
+
         void RepairTag()
         {
             if (edge || index < 0 || editor.Text != initial)
@@ -432,7 +477,7 @@ namespace NexaCoder.Desktop
             var dialog = new Window { Owner = this, Title = "Repair tag reference • Step " + (index+1),
                 Width = 470, SizeToContent = SizeToContent.Height, WindowStartupLocation = WindowStartupLocation.CenterOwner, Content = panel };
             var source = new ComboBox { ItemsSource = missing, SelectedIndex = 0 };
-            var target = new ComboBox { ItemsSource = graph.TagNames.ToArray(), IsTextSearchEnabled = true };
+            var target = new ComboBox { ItemsSource = graph.TagCandidates(index,missing[0]), IsTextSearchEnabled = true };
             panel.Children.Add(new TextBlock { Text = "Unknown tag reference" });
             panel.Children.Add(source);
             panel.Children.Add(new TextBlock { Text = "Replace only this reference with a declared PLC tag" });
@@ -440,6 +485,46 @@ namespace NexaCoder.Desktop
             var apply = Add(panel,"Update draft",() => dialog.DialogResult = true);
             apply.IsEnabled = false;
             target.SelectionChanged += (_,__) => apply.IsEnabled = target.SelectedItem != null;
+            var suggest = new Button { Content = "Suggest with AI…", Margin = new Thickness(3) };
+            var reason = new TextBlock { TextWrapping = TextWrapping.Wrap, MaxHeight = 110 };
+            panel.Children.Add(suggest);
+            panel.Children.Add(reason);
+            using var cancel = new CancellationTokenSource();
+            dialog.Closed += (_,__) => cancel.Cancel();
+            source.SelectionChanged += (_,__) =>
+            {
+                target.SelectedIndex = -1;
+                target.ItemsSource = source.SelectedItem is WorkflowGraph.MissingTag item ? graph.TagCandidates(index,item) : null;
+                reason.Text = "";
+            };
+            suggest.Click += async (_,__) =>
+            {
+                try
+                {
+                    var options = Model?.Invoke() ?? throw new InvalidOperationException("Configure a model first.");
+                    var revision = new GraphRevision(graph,new[]{index});
+                    var item = (WorkflowGraph.MissingTag)source.SelectedItem;
+                    var preview = revision.TagPreview(item);
+                    var review = new DockPanel { Margin = new Thickness(12) };
+                    var confirm = new Window { Owner = dialog, Title = "Send tag names to " + options.Model + " at " + options.BaseUrl,
+                        Width = 620, Height = 340, WindowStartupLocation = WindowStartupLocation.CenterOwner, Content = review };
+                    var send = Add(review,"Send these names",() => confirm.DialogResult = true);
+                    DockPanel.SetDock(send,Dock.Bottom);
+                    review.Children.Add(new TextBox { IsReadOnly = true, Text = preview, TextWrapping = TextWrapping.Wrap,
+                        VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
+                    if (confirm.ShowDialog() != true) return;
+                    target.SelectedIndex = -1;
+                    source.IsEnabled = target.IsEnabled = suggest.IsEnabled = false;
+                    reason.Text = "Checking declared tags…";
+                    using var client = new OpenAiChatClient(options,null,true);
+                    var choice = await revision.SuggestTagAsync(client,item,cancel.Token);
+                    if (cancel.IsCancellationRequested) return;
+                    if (choice.Name.Length > 0) target.SelectedItem = choice.Name;
+                    reason.Text = (choice.Name.Length > 0 ? "Review " + choice.Name : "No reliable match") + " • " + choice.Reason;
+                }
+                catch (Exception ex) { if (!cancel.IsCancellationRequested) reason.Text = ex.Message; }
+                finally { source.IsEnabled = target.IsEnabled = suggest.IsEnabled = true; }
+            };
             if (dialog.ShowDialog() == true)
                 Change(graph.RepairTag(index,(WorkflowGraph.MissingTag)source.SelectedItem,(string)target.SelectedItem));
         }

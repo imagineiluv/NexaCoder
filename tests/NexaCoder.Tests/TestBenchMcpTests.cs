@@ -33,6 +33,23 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public void ChangeBreakpointsRoundTripAndClear()
+        {
+            var debug = new ScenarioDebugger();
+            debug.ReplaceBreakpoints(new[]{2},null,new[]{"tag.Ready","var.Command"});
+            Assert.Equal("breakpoints",debug.Take());
+            Assert.Equal("change:tag.Ready",(string?)debug.Points()[1]);
+            debug.Reconcile(new JsonArray(2),null,new JsonArray("var.Command"));
+            Assert.Equal("var.Command",Assert.Single(debug.DataPoints));
+            debug.Observe(JsonNode.Parse("{'dataHits':[{'target':'var.Command','before':1,'after':2,'origin':'debugger'}]}".Replace('\'','"'))!.AsObject());
+            Assert.Contains("DATA BREAKPOINT",debug.WatchText);
+            Assert.Contains("1 → 2",debug.WatchText);
+            Assert.Throws<ArgumentException>(() => debug.ReplaceBreakpoints(new[]{1},null,new[]{"var.secret"}));
+            Assert.Contains(2,debug.Breakpoints);
+            debug.ReplaceBreakpoints(Array.Empty<int>(),null,Array.Empty<string>());
+            Assert.Empty(debug.Points());
+        }
+        [Fact]
         public void ObservedTagChangesAreNotAttributedToTheObservingStep()
         {
             var debug = new ScenarioDebugger();

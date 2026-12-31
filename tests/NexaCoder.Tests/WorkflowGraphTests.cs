@@ -36,6 +36,25 @@ namespace NexaCoder.Tests
             Assert.Contains("watch sample",prompt);
             Assert.DoesNotContain("private",prompt);
         }
+        [Theory]
+        [InlineData("Ready",true)]
+        [InlineData("",true)]
+        [InlineData("Missing",false)]
+        [InlineData("Busy",false)]
+        public async System.Threading.Tasks.Task TagSuggestionUsesOnlyEligibleNames(string name,bool allowed)
+        {
+            var graph = Read("{'schema':'nexa-scenario/0.1','signals':{'Ready':'M100','Busy':'M101'},'scenarios':[{'id':'test','steps':[{'t':1,'at':'private','see':{'on':['Redy'],'off':['Busy']}}]}]}");
+            var revision = new GraphRevision(graph,new[]{0});
+            var item = graph.MissingTags(0).Single();
+            var llm = new ScriptedLlm().ThenAnswer(("{'name':'"+name+"','reason':'similar'}").Replace('\'','"'));
+            var answer = revision.SuggestTagAsync(llm,item,default);
+            if (allowed) Assert.Equal(name,(await answer).Name);
+            else await Assert.ThrowsAsync<System.InvalidOperationException>(() => answer);
+            var payload = llm.Requests.Single().Messages.Last().Content;
+            Assert.Equal(revision.TagPreview(item),payload);
+            Assert.Contains("Ready",payload);
+            foreach (var excluded in new[]{"Busy","private","M100","M101"}) Assert.DoesNotContain(excluded,payload);
+        }
         [Fact]
         public void RepairsOnlyUnknownReferencesAndPreservesCheckPolarity()
         {

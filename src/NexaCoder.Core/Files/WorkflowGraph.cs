@@ -55,20 +55,26 @@ namespace NexaCoder.Core.Files
                                 yield return new MissingTag(field,i,tag);
         }
 
+        public string[] TagCandidates(int index,MissingTag missing)
+        {
+            if (!MissingTags(index).Contains(missing))
+                throw new InvalidOperationException("Select an unresolved reference.");
+            var used = new HashSet<string>(StringComparer.Ordinal);
+            if (missing.Slot >= 0 && nodes[index]!["see"] is JsonObject see)
+                foreach (var field in new[]{"on","off","read"})
+                    if (see[field] is JsonArray list)
+                        foreach (var entry in list)
+                            if (entry is JsonValue value && value.TryGetValue<string>(out var name)) used.Add(name);
+            return TagNames.Where(n => !used.Contains(n)).ToArray();
+        }
+
         public string RepairTag(int index,MissingTag missing,string replacement)
         {
-            if (!MissingTags(index).Contains(missing) || !TagNames.Contains(replacement))
-                throw new InvalidOperationException("Select an unresolved reference and an existing tag.");
+            if (!TagCandidates(index,missing).Contains(replacement))
+                throw new InvalidOperationException("Select an unused declared tag.");
             var step = nodes[index]!.DeepClone();
             if (missing.Slot < 0) step["sig"] = replacement;
-            else
-            {
-                var see = step["see"]!;
-                foreach (var field in new[]{"on","off","read"})
-                    if (see[field] is JsonArray list && list.Any(n => n?.GetValue<string>() == replacement))
-                        throw new InvalidOperationException("Tag already checked in this step. Keep checks distinct.");
-                see[missing.FieldName]![missing.Slot] = replacement;
-            }
+            else step["see"]![missing.FieldName]![missing.Slot] = replacement;
             return step.ToJsonString(Pretty);
         }
 

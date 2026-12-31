@@ -23,6 +23,13 @@ namespace NexaCoder.Core.Mcp
 
     public sealed class ScenarioDebugger
     {
+        public HashSet<string> DataPoints { get; } = new();
+        public string[] WatchNames { get; private set; } = Array.Empty<string>();
+        public static bool ValidWatch(string name) => name.Length > 4 && name.Length <= 68 &&
+            (name.StartsWith("tag.",StringComparison.Ordinal) || name.StartsWith("var.",StringComparison.Ordinal)) &&
+            name.Skip(4).All(c => char.IsLetterOrDigit(c) || c == '_' || c == '.') &&
+            !new[]{"password","secret","credential","token","authorization","key","pin","passwd","비밀번호","암호"}
+                .Any(word => name.IndexOf(word,StringComparison.OrdinalIgnoreCase) >= 0);
         public HashSet<int> Breakpoints { get; } = new();
         public Dictionary<int,string> Conditions { get; } = new();
         public IReadOnlyList<DebugTarget> Writable { get; private set; } = Array.Empty<DebugTarget>();
@@ -52,9 +59,16 @@ namespace NexaCoder.Core.Mcp
         internal int Target { get; private set; }
         public string? Problem { get; internal set; }
 
-        public void ReplaceBreakpoints(IEnumerable<int> indices, IReadOnlyDictionary<int,string>? conditions = null)
+        public void ReplaceBreakpoints(IEnumerable<int> indices, IReadOnlyDictionary<int,string>? conditions = null,IEnumerable<string>? data = null)
         {
             var replacement = indices.ToArray();
+            if (data != null)
+            {
+                var names = data.Distinct().ToArray();
+                if (names.Length > 16 || names.Any(n => !ValidWatch(n))) throw new ArgumentException("Invalid data breakpoint.");
+                DataPoints.Clear();
+                DataPoints.UnionWith(names);
+            }
             Breakpoints.Clear();
             Breakpoints.UnionWith(replacement);
             Conditions.Clear();
@@ -85,6 +99,7 @@ namespace NexaCoder.Core.Mcp
             var points = new JsonArray();
             foreach (int index in Breakpoints.OrderBy(i => i)) points.Add(index.ToString(System.Globalization.CultureInfo.InvariantCulture) +
                 (Conditions.TryGetValue(index,out string? condition) ? ":" + condition : ""));
+            foreach (var name in DataPoints.OrderBy(n => n)) points.Add("change:" + name);
             return points;
         }
 
@@ -105,6 +120,7 @@ namespace NexaCoder.Core.Mcp
                         writable.Add(new DebugTarget(pair.Key,pair.Value!.GetValue<string>(),version.GetValue<int>(),PauseId,current.GetValue<decimal>()));
             Writable = writable;
             CleanupComplete = report["cleanupComplete"]?.GetValue<bool>() == true;
+            WatchNames = (report["watch"] as JsonObject)?.Select(p => p.Key).Where(ValidWatch).ToArray() ?? Array.Empty<string>();
             TraceWatch = null;
             if (PauseId > 0 && report["watch"] is JsonObject values)
             {
@@ -114,6 +130,14 @@ namespace NexaCoder.Core.Mcp
                         TraceWatch[entry.Key] = number.DeepClone();
             }
             WatchText = "LIVE WATCH\n" + Values(report["watch"]);
+            if (DataPoints.Count > 0) WatchText += "\nWatching changes • " + string.Join(", ",DataPoints.OrderBy(n => n));
+            if (report["dataHits"] is JsonArray hits && hits.Count > 0)
+            {
+                string reason = "DATA BREAKPOINT";
+                foreach (var hit in hits.OfType<JsonObject>())
+                    reason += $"\n{hit["target"]}  {hit["before"]} → {hit["after"]} • {hit["origin"]}";
+                WatchText = reason + "\n\n" + WatchText;
+            }
             if (report["changes"] is JsonArray changes && changes.Count > 0)
             {
                 WatchText += "\n\nRECENT VALUE CHANGES";
@@ -168,9 +192,11 @@ namespace NexaCoder.Core.Mcp
             }
         }
 
-        internal void Reconcile(JsonArray points, JsonObject? conditions)
+        internal void Reconcile(JsonArray points, JsonObject? conditions,JsonArray? data = null)
         {
             if (changed) return;
+            DataPoints.Clear();
+            if (data != null) foreach (var point in data) DataPoints.Add(point!.GetValue<string>());
             Breakpoints.Clear();
             Conditions.Clear();
             foreach (var point in points)
@@ -335,7 +361,7 @@ namespace NexaCoder.Core.Mcp
                 if (current < 0 || current >= count || results.Keys.Any(k => k < 0 || k >= count))
                     throw new IOException("Invalid step index.");
                 bool paused = report["paused"]?.GetValue<bool>() == true;
-                if (report["breakpoints"] is JsonArray activePoints) debug?.Reconcile(activePoints,report["conditions"] as JsonObject);
+                if (report["breakpoints"] is JsonArray activePoints) debug?.Reconcile(activePoints,report["conditions"] as JsonObject,report["dataPoints"] as JsonArray);
 
                 debug?.Update(paused ? report["pauseId"]!.GetValue<int>() : 0);
                 debug?.Observe(report);
