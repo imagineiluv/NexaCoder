@@ -14,7 +14,8 @@ namespace NexaCoder.Core.Mcp
     {
         public const string Svn = "svn";
         public const string TestBench = "testbench";
-        const string TestBenchExecutable = "NexaTestBench.Cli.exe";
+        // 이전 패키지의 이름은 NexaTestBench.Cli.exe였다. 새 이름을 먼저 찾는다.
+        static readonly string[] TestBenchExecutables = { "NexaTestBench.Console.exe", "NexaTestBench.Cli.exe" };
         const string TestBenchMarker = "NexaTestBench.Mcp.v1";
         static readonly Regex TestBenchRequest = new(
             @"(?<![A-Za-z0-9_])(?:testbench|NexaOps\.Work|NexaTestBench|tb_\w+)(?![A-Za-z0-9_])|테스트벤치|테스트\s*벤치",
@@ -106,7 +107,7 @@ namespace NexaCoder.Core.Mcp
             config.McpServers[TestBench] = options;
             if (exe is null)
             {
-                builtIn.Missing = "Select a local NexaTestBench.Cli.exe outside the opened project, with the NexaTestBench.Mcp.v1 marker beside it.";
+                builtIn.Missing = "Select a local NexaTestBench.Console.exe outside the opened project, with the NexaTestBench.Mcp.v1 marker beside it.";
                 return;
             }
             options.Command = exe;
@@ -144,13 +145,13 @@ namespace NexaCoder.Core.Mcp
                 folders.Add(Path.Combine(install, "NexaTestBench"));
                 folders.Add(Path.Combine(install, "NexaOps.Work"));
             }
-            return folders.Select(folder => Path.Combine(folder, TestBenchExecutable))
+            return TestBenchExecutables.SelectMany(name => folders.Select(folder => Path.Combine(folder, name)))
                 .Where(candidate => IsTestBenchExecutable(candidate, root)).Select(PathUtil.Normalize).FirstOrDefault();
         }
 
         internal static bool IsTestBenchExecutable(string path, string root)
         {
-            if (!Usable(path) || !Path.GetFileName(path).Equals(TestBenchExecutable, StringComparison.OrdinalIgnoreCase) ||
+            if (!Usable(path) || !IsTestBenchName(path) ||
                 PathUtil.IsAtOrBelow(root, PathUtil.Normalize(path))) return false;
             var marker = Path.Combine(Path.GetDirectoryName(path)!, TestBenchMarker);
             try
@@ -161,12 +162,14 @@ namespace NexaCoder.Core.Mcp
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { return false; }
         }
 
+        static bool IsTestBenchName(string path) => TestBenchExecutables.Contains(Path.GetFileName(path), StringComparer.OrdinalIgnoreCase);
+
         static bool RunsTestBench(McpServerOptions option)
         {
             try
             {
                 return option.Command is { } command &&
-                    Path.GetFileName(command).Equals(TestBenchExecutable, StringComparison.OrdinalIgnoreCase) &&
+                    IsTestBenchName(command) &&
                     option.Args.FirstOrDefault()?.Equals("mcp", StringComparison.OrdinalIgnoreCase) == true;
             }
             catch (ArgumentException) { return false; }

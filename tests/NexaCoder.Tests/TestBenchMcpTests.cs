@@ -15,11 +15,45 @@ namespace NexaCoder.Tests
 {
     public class TestBenchMcpTests
     {
-        static string Install(TempRepo pc)
+        static string Install(TempRepo pc, string folder = "apps/NexaCoder/dist", string name = "NexaTestBench.Console.exe")
         {
-            var exe = pc.Write("apps/NexaCoder/dist/NexaTestBench.Cli.exe", "fixture");
-            pc.Write("apps/NexaCoder/dist/NexaTestBench.Mcp.v1", "NexaTestBench.Mcp.v1");
+            var exe = pc.Write(folder + "/" + name, "fixture");
+            pc.Write(folder + "/NexaTestBench.Mcp.v1", "NexaTestBench.Mcp.v1");
             return exe;
+        }
+
+        static McpServerOptions? Find(TempRepo pc, TempRepo repo, string? executable = null)
+        {
+            var config = new NexaConfig { TestBench = new TestBenchOptions { Executable = executable } };
+            BuiltInMcpRegistry.AddTo(config, repo.Root, Path.Combine(pc.Root, "apps", "NexaCoder", "dist"), Array.Empty<string>());
+            return config.McpServers.TryGetValue("testbench", out var server) ? server : null;
+        }
+
+        [Fact]
+        public void The_new_program_name_wins_and_the_old_one_still_works()
+        {
+            using var pc = new TempRepo();
+            using var repo = new TempRepo();
+            var old = Install(pc, name: "NexaTestBench.Cli.exe");
+            Assert.Equal(old, Find(pc, repo)!.Command);
+            Assert.Equal(old, Find(pc, repo, old)!.Command);
+
+            // 옛것이 앱 바로 옆에 있어도 다른 폴더의 새것을 쓴다. 직접 고른 옛것은 바꾸지 않는다.
+            var next = Install(pc, "apps/NexaTestBench");
+            Assert.Equal(next, Find(pc, repo)!.Command);
+            Assert.Equal(old, Find(pc, repo, old)!.Command);
+        }
+
+        [Fact]
+        public void Another_program_name_is_refused()
+        {
+            using var pc = new TempRepo();
+            using var repo = new TempRepo();
+            var other = Install(pc, name: "NexaTestBench.exe");
+            Assert.Null(Find(pc, repo));
+            var server = Find(pc, repo, other)!;
+            Assert.Null(server.Command);
+            Assert.Contains("NexaTestBench.Console.exe", server.BuiltIn!.Missing);
         }
 
         [Fact]
@@ -383,17 +417,19 @@ namespace NexaCoder.Tests
         }
 
 
-        [Fact]
-        public void Old_binary_without_marker_and_project_executable_are_never_launched()
+        [Theory]
+        [InlineData("NexaTestBench.Console.exe")]
+        [InlineData("NexaTestBench.Cli.exe")]
+        public void Old_binary_without_marker_and_project_executable_are_never_launched(string name)
         {
             using var pc = new TempRepo();
             using var repo = new TempRepo();
-            var old = pc.Write("old/NexaTestBench.Cli.exe", "fixture");
+            var old = pc.Write("old/" + name, "fixture");
             var config = new NexaConfig { TestBench = new TestBenchOptions { Executable = old } };
             BuiltInMcpRegistry.AddTo(config, repo.Root, pc.Root, Array.Empty<string>());
             Assert.NotNull(config.McpServers["testbench"].BuiltIn!.Missing);
             Assert.Null(config.McpServers["testbench"].Command);
-            var inside = repo.Write("NexaTestBench.Cli.exe", "fixture");
+            var inside = repo.Write(name, "fixture");
             repo.Write("NexaTestBench.Mcp.v1", "NexaTestBench.Mcp.v1");
             config = new NexaConfig { TestBench = new TestBenchOptions { Executable = inside } };
             BuiltInMcpRegistry.AddTo(config, repo.Root, pc.Root, Array.Empty<string>());
@@ -401,12 +437,14 @@ namespace NexaCoder.Tests
             Assert.Null(config.McpServers["testbench"].Command);
         }
 
-        [Fact]
-        public void Explicit_mcp_alias_is_not_replaced_by_builtin()
+        [Theory]
+        [InlineData("NexaTestBench.Console.exe")]
+        [InlineData("NexaTestBench.Cli.exe")]
+        public void Explicit_mcp_alias_is_not_replaced_by_builtin(string name)
         {
             using var pc = new TempRepo();
             using var repo = new TempRepo();
-            var exe = Install(pc);
+            var exe = Install(pc, name: name);
             var explicitServer = new McpServerOptions { Command = exe, Args = new List<string> { "mcp", "--root", repo.Root } };
             var config = new NexaConfig();
             config.McpServers["work"] = explicitServer;
