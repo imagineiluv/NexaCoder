@@ -18,6 +18,8 @@ namespace NexaCoder.Core.Mcp
         public string Current { get; private set; } = "";
         public string Detail { get; private set; } = "";
         public string[] Stack { get; private set; } = Array.Empty<string>();
+        public int Visits { get; private set; }
+        public string[] Recent { get; private set; } = Array.Empty<string>();
         public bool Active => State is "paused" or "running" or "stopping";
 
         public PlcDebugger(McpServerConnection server,string path,string text,string? hash)
@@ -63,6 +65,8 @@ namespace NexaCoder.Core.Mcp
             session=next;
             State=data["state"]!.GetValue<string>();
             pause=data["pauseId"]!.GetValue<int>();
+            Visits=(int?)data["visits"] ?? 0;
+            Recent=data["recent"]?.AsArray().Select(n=>n!.GetValue<string>()).ToArray() ?? Array.Empty<string>();
             var at=data["location"];
             Current=at==null ? "" : $"{at["workflow"]}/{at["node"]}";
             Stack=at?["stack"]?.AsArray().Select(n=>n!.GetValue<string>()).ToArray() ?? Array.Empty<string>();

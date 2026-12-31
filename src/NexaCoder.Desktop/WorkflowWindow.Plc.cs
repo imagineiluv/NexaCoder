@@ -37,7 +37,14 @@ namespace NexaCoder.Desktop
                 DockPanel.SetDock(element,Dock.Top);
                 panel.Children.Add(element);
             }
+            var trail = new StackPanel { Orientation=Orientation.Horizontal };
+            var history = new ScrollViewer { Content=trail, HorizontalScrollBarVisibility=ScrollBarVisibility.Auto,
+                VerticalScrollBarVisibility=ScrollBarVisibility.Disabled, ToolTip="Node entry order • last 64 visits" };
+            DockPanel.SetDock(history,Dock.Top);
+            panel.Children.Add(history);
             panel.Children.Add(output);
+            int rendered = -1;
+            string lastState = "";
             var timer=new DispatcherTimer {Interval=TimeSpan.FromMilliseconds(180)};
             bool busy=false,closing=false,stopPending=false;
             var keys=new Dictionary<(Key,ModifierKeys),Action>();
@@ -58,6 +65,26 @@ namespace NexaCoder.Desktop
                     if (server!=PlcServer?.Invoke()) throw new InvalidOperationException("MCP connection or permission changed.");
                     await debug.SendAsync(command,device.Text,points.Text,CancellationToken.None,watches.Text);
                     output.Text=debug.Detail;
+                    if (rendered!=debug.Visits || lastState!=debug.State || command=="start")
+                    {
+                        rendered=debug.Visits;
+                        lastState=debug.State;
+                        trail.Children.Clear();
+                        int index=debug.Visits-debug.Recent.Length;
+                        foreach (var id in debug.Recent)
+                        {
+                            bool current=++index==debug.Visits;
+                            var fill=!current ? Brushes.LightSteelBlue :
+                                debug.State=="Succeeded" ? Brushes.PaleGreen :
+                                debug.Active ? Brushes.Khaki : Brushes.LightSalmon;
+                            var tile=new Button { Content=$"{index}  {id}", Background=fill, Foreground=Brushes.Black,
+                                Margin=new Thickness(3), Padding=new Thickness(6), ToolTip="Toggle breakpoint for this node" };
+                            tile.Click+=(_,__)=>Toggle(id);
+                            trail.Children.Add(tile);
+                            if (!current) trail.Children.Add(new TextBlock {Text="→",VerticalAlignment=VerticalAlignment.Center});
+                        }
+                        history.ScrollToRightEnd();
+                    }
                     device.IsEnabled=watches.IsEnabled=!debug.Active;
                     frames.Children.Clear();
                     foreach (var frame in debug.Stack)
@@ -78,20 +105,20 @@ namespace NexaCoder.Desktop
                     else if (!failed && debug.State is "running" or "stopping") timer.Start();
                 }
             }
-            void Toggle()
+            void Toggle(string id)
             {
-                if (busy || debug.State!="paused" || debug.Current.Length==0) return;
+                if (busy || id.Length==0) return;
                 var lines=points.Text.Split(new[]{'\n','\r'},StringSplitOptions.RemoveEmptyEntries).ToList();
-                if (!lines.Remove(debug.Current)) lines.Add(debug.Current);
+                if (lines.RemoveAll(line=>line.Trim()==id)==0) lines.Add(id);
                 points.Text=string.Join("\r\n",lines);
-                Send("breakpoints");
+                if (debug.Active) Send("breakpoints");
             }
             Bind("Start / continue F5",Key.F5,ModifierKeys.None,()=>Send(debug.Active?"continue":"start"));
             Bind("Over F10",Key.F10,ModifierKeys.None,()=>Send("over"));
             Bind("Into F11",Key.F11,ModifierKeys.None,()=>Send("into"));
             Bind("Out Shift+F11",Key.F11,ModifierKeys.Shift,()=>Send("out"));
             Bind("Stop Shift+F5",Key.F5,ModifierKeys.Shift,()=>Send("stop"));
-            Bind("Toggle F9",Key.F9,ModifierKeys.None,Toggle);
+            Bind("Toggle F9",Key.F9,ModifierKeys.None,()=>Toggle(debug.Current));
             Bind("Pause",Key.Pause,ModifierKeys.Control|ModifierKeys.Alt,()=>Send("pause"));
             Add(bar,"Refresh",()=>Send("status"));
             Add(bar,"Apply breakpoints",()=>Send("breakpoints"));
