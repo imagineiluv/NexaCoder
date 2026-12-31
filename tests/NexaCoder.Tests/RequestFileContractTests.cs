@@ -6,6 +6,8 @@ using System.Threading.Tasks;
 using NexaCoder.Core.Agent;
 using NexaCoder.Core.Config;
 using NexaCoder.Core.Tools;
+using NexaCoder.Core.Permissions;
+using System.Text.Json.Nodes;
 using NexaCoder.Tools;
 using Xunit;
 
@@ -156,6 +158,90 @@ namespace NexaCoder.Tests
             var result = await Agent(repo, llm).RunAsync("Edit missing.txt.", NullAgentObserver.Instance, CancellationToken.None);
             Assert.NotEqual(AgentStopReason.Completed, result.Reason);
             Assert.False(File.Exists(repo.Path_("missing.txt")));
+        }
+        [Theory]
+        [InlineData(PermissionEffect.Deny, false)]
+        [InlineData(PermissionEffect.Ask, false)]
+        [InlineData(PermissionEffect.Deny, true)]
+        public void Automatic_resolution_does_not_expose_protected_basename_or_guess_a_duplicate(PermissionEffect effect, bool duplicate)
+        {
+            using var repo = new TempRepo(); repo.Write("private/secret.ini", "secret=never expose\n");
+            if (duplicate) repo.Write("public/secret.ini", "public=1\n");
+            var config = new NexaConfig(); config.Llm.Model = "glm-5.2";
+            var context = repo.Context(config: config, rules: new[] { new PermissionRule("read", "private/**", effect) });
+            var contract = RequestFileContract.From("Read secret.ini.", context)!;
+            Assert.NotNull(contract);
+            Assert.DoesNotContain("private/", contract.Describe(context));
+            Assert.DoesNotContain("public/", contract.Describe(context));
+            Assert.NotNull(contract.Missing(context));
+        }
+
+        [Fact]
+        public void Protected_explicit_create_does_not_disclose_existing_or_missing_file_status()
+        {
+            using var repo = new TempRepo();
+            repo.Write("private/secret.ini", "not for the model");
+            var config = new NexaConfig(); config.Llm.Model = "glm-5.2";
+            var context = repo.Context(config: config, rules: new[] { new PermissionRule("read", "private/**", PermissionEffect.Deny) });
+            var first = RequestFileContract.From("Create private/secret.ini.", context)!;
+            var firstDescription = first.Describe(context);
+            var firstMissing = first.Missing(context);
+            File.Delete(repo.Path_("private/secret.ini"));
+            var second = RequestFileContract.From("Create private/secret.ini.", context)!;
+            Assert.Equal(firstDescription, second.Describe(context));
+            Assert.Equal(firstMissing, second.Missing(context));
+        }
+
+        sealed class FakeMultiFileMutator : ITool
+        {
+            readonly TempRepo _repo;
+            public FakeMultiFileMutator(TempRepo repo, string name) => (_repo, Name) = (repo, name);
+            public string Name { get; }
+            public string Description => "Test-only multi-file writer";
+            public bool IsReadOnly => false;
+            public JsonObject Parameters => Schema.Object();
+            public string Summarize(ToolArgs args) => Name;
+            public int Calls { get; private set; }
+            public Task<ToolResult> ExecuteAsync(ToolArgs args, ToolContext context, CancellationToken ct)
+            {
+                Calls++; _repo.Write("reference.txt", "wrong"); return Task.FromResult(ToolResult.Ok("done"));
+            }
+        }
+
+        [Theory]
+        [InlineData("rename_symbol")]
+        [InlineData("move_symbol")]
+        [InlineData("subagent")]
+        public async Task Native_multi_file_operations_cannot_bypass_a_reference_only_requirement(string name)
+        {
+            using var repo = new TempRepo();
+            repo.Write("reference.txt", "source=42");
+            var config = new NexaConfig(); config.Llm.Model = "glm-5.2"; config.Agent.SelfReview = false; config.Build.Verify = "off";
+            var fake = new FakeMultiFileMutator(repo, name);
+            var llm = new ScriptedLlm().ThenCall("read", new { path = "reference.txt" })
+                .ThenCall(name, new { }).ThenCall("write", new { path = "result.txt", content = "source=42" }).ThenAnswer("Done.").ThenAnswer("Done.").ThenAnswer("Done.");
+            var agent = new CodingAgent(llm, new ToolRegistry().Add(new ReadTool()).Add(new WriteTool()).Add(fake),
+                repo.Context(config: config), new SystemPromptBuilder(repo.Root, config, ""));
+            await agent.RunAsync("Read reference.txt and create result.txt.", NullAgentObserver.Instance, CancellationToken.None);
+            Assert.Equal(0, fake.Calls);
+            Assert.Equal("source=42", repo.Read("reference.txt"));
+        }
+        [Fact]
+        public async Task A_redirected_symbol_read_is_not_evidence_that_requested_reference_was_presented()
+        {
+            using var repo = new TempRepo();
+            repo.Write("Desk/MainForm.cs", "namespace Desk { partial class MainForm { void A() {} } }");
+            repo.Write("Desk/MainForm.Designer.cs", "namespace Desk { partial class MainForm { int orderGrid; } }");
+            var config = new NexaConfig(); config.Llm.Model = "glm-5.2"; config.Agent.SelfReview = false; config.Build.Verify = "off";
+            var llm = new ScriptedLlm().ThenCall("read", new { path = "Desk/MainForm.cs", symbol = "MainForm.orderGrid" })
+                .ThenCall("write", new { path = "result.txt", content = "not source" })
+                .ThenAnswer("Done.").ThenAnswer("Done.");
+            var tools = new ToolRegistry().Add(new ReadTool(new NexaCoder.Tools.CSharp.SymbolIndex())).Add(new WriteTool());
+            var agent = new CodingAgent(llm, tools, repo.Context(config: config), new SystemPromptBuilder(repo.Root, config, ""));
+            var result = await agent.RunAsync("Read Desk/MainForm.cs and create result.txt.", NullAgentObserver.Instance, CancellationToken.None);
+            Assert.Contains(agent.Session.History, m => (m.Content ?? "").Contains("is not in Desk/MainForm.cs, but in Desk/MainForm.Designer.cs"));
+            Assert.NotEqual(AgentStopReason.Completed, result.Reason);
+            Assert.False(File.Exists(repo.Path_("result.txt")));
         }
         [Fact]
         public async Task Do_not_invent_a_write_in_a_question_or_negated_request()

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json.Nodes;
@@ -87,6 +87,9 @@ namespace NexaCoder.Core.Agent.Subagents
 
         /// <summary>Only explorations: a review builds, and two builds in one folder disturb each other.</summary>
         public bool CanRunAlongside(ToolArgs args) => KindOf(args)?.Base == SubagentKind.Explore;
+
+        // The tool itself is read-only for routing, but the selected role may be an editor.
+        internal bool CanChangeFiles(ToolArgs args) => KindOf(args)?.Base == SubagentKind.Edit;
 
         /// <summary>The first one when the call names none; null when there is no such kind.</summary>
         SubagentKind? KindOf(ToolArgs args) =>

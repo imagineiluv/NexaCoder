@@ -7,6 +7,8 @@ using NexaCoder.Core.Config;
 using NexaCoder.Core.Files;
 using NexaCoder.Core.Llm;
 using NexaCoder.Core.Tools;
+using NexaCoder.Core.Permissions;
+using NexaCoder.Core.Agent.Subagents;
 
 namespace NexaCoder.Core.Agent
 {
@@ -121,12 +123,22 @@ namespace NexaCoder.Core.Agent
             catch (RegexMatchTimeoutException) { return null; }
         }
 
+        static bool CanInspect(ToolContext context, string full)
+        {
+            if (!PathUtil.IsUnder(context.Root, full)) return false;
+            var display = context.Display(full);
+            if (PathUtil.ToSlash(display).Split('/').Any(p => p.Equals(".git", StringComparison.OrdinalIgnoreCase) || p.Equals(".nexacoder", StringComparison.OrdinalIgnoreCase))) return false;
+            return context.Permissions.Evaluate("read", display) == PermissionEffect.Allow &&
+                !context.Permissions.RequiresExplicitApproval("read", display) &&
+                PathUtil.IsSafePath(full);
+        }
+
         static string? Resolve(string name, ToolContext context, bool create)
         {
             try
             {
                 string full = context.ResolvePath(name);
-                if (!PathUtil.IsUnder(context.Root, full) || !PathUtil.IsSafePath(full)) return null;
+                if (!CanInspect(context, full)) return null;
                 if (create || File.Exists(full) || name.IndexOf('/') >= 0 || name.IndexOf('\\') >= 0) return full;
                 // Only a unique existing basename is inferred. Two possible files need a choice.
                 if (context.Permissions.Evaluate("read", ".") != NexaCoder.Core.Permissions.PermissionEffect.Allow) return full;
@@ -134,7 +146,8 @@ namespace NexaCoder.Core.Agent
                 if (bounded.Count > 10000) return null;
                 var similar = bounded
                     .Where(f => PathUtil.Comparer.Equals(Path.GetFileName(f), name)).Take(2).ToList();
-                if (similar.Count == 1 && PathUtil.IsSafePath(similar[0])) return similar[0];
+                if (similar.Any(f => !CanInspect(context, f))) return null;
+                if (similar.Count == 1) return similar[0];
                 return similar.Count == 0 ? full : null;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { return null; }
@@ -153,14 +166,14 @@ namespace NexaCoder.Core.Agent
 
         public void ReadPresented(string? path, ToolContext context)
         {
-            if (Find(path, context) is not { Read: true, Path: { } full } entry || !PathUtil.IsSafePath(full) || !File.Exists(full)) return;
+            if (Find(path, context) is not { Read: true, Path: { } full } entry || !CanInspect(context, full) || !File.Exists(full)) return;
             entry.Seen = true;
             entry.ReadHash = context.Tracker.RecordedHash(full);
         }
 
-        static bool SourceRead(Entry e)
+        static bool SourceRead(Entry e, ToolContext context)
         {
-            if (!e.Read || !e.Seen || e.Path == null || !PathUtil.IsSafePath(e.Path)) return false;
+            if (!e.Read || !e.Seen || e.Path == null || !CanInspect(context, e.Path)) return false;
             // The target may legitimately have changed after being read. Other sources must still match
             // their last authorized text read, when the format has a tracked hash.
             return File.Exists(e.Path) && (e.Write || e.ReadHash == null || BackupStore.Hash(e.Path) == e.ReadHash);
@@ -168,6 +181,10 @@ namespace NexaCoder.Core.Agent
 
         public string? Refusal(ToolContext context, ITool tool, ToolArgs args)
         {
+            if (tool.Name == "subagent" && (tool is not SubagentTool known || known.CanChangeFiles(args)))
+                return "File requirement: use the native file tools in this request rather than handing edits to a subagent, so the file evidence and reference-only restrictions stay with the edits.";
+            if (tool.Name is "rename_symbol" or "move_symbol" && _files.Any(e => e.Path == null || e.Read && (!e.Write || !SourceRead(e, context))))
+                return "File requirement: a multi-file symbol operation has an unknown touched-file set. Use an explicit native file edit without changing the reference.";
             if (tool.IsReadOnly || tool.Name is "build" or "test") return null;
             if (tool.Name is not ("write" or "edit" or "replace_symbol" or "copy_file")) return null;
             if (_files.Any(e => e.Path == null)) return "File requirement: resolve ambiguous or unsafe paths before writing files.";
@@ -178,14 +195,14 @@ namespace NexaCoder.Core.Agent
                 return $"File requirement: {target.Name} appeared after this request began; do not overwrite it.";
             if (target is { Read: true, Write: false } source)
                 return $"File requirement: {source.Name} is a read-only reference, not the requested write target.";
-            if (_files.Any(e => e.Write) && _files.Where(e => e.Read).FirstOrDefault(e => !SourceRead(e)) is { } missing)
+            if (_files.Any(e => e.Write) && _files.Where(e => e.Read).FirstOrDefault(e => !SourceRead(e, context)) is { } missing)
                 return $"File requirement: read {missing.Name} and inspect the returned source before modifying the requested target.";
             return null;
         }
 
         static bool VerifiedWrite(Entry entry, ToolContext context)
         {
-            if (entry.Path == null || entry.Conflict != null || !PathUtil.IsSafePath(entry.Path)) return false;
+            if (entry.Path == null || entry.Conflict != null || !CanInspect(context, entry.Path)) return false;
             var changes = context.Backups.Changes.Where(c => c.Turn == context.Backups.CurrentTurn && PathUtil.Comparer.Equals(c.Target, entry.Path)).ToList();
             if (changes.Count == 0) return false;
             var current = BackupStore.Hash(entry.Path);
@@ -195,7 +212,7 @@ namespace NexaCoder.Core.Agent
         }
 
         public string Describe(ToolContext context) => "[file requirements, from explicit user wording; content correctness still needs verification] " +
-            string.Join("; ", _files.Select(e => e.Name + ": " + (e.Path == null ? "ambiguous/unsafe path; clarify" :
+            string.Join("; ", _files.Select(e => e.Name + ": " + (e.Path == null ? "unresolved or not permitted; clarify" :
                 (e.Read ? (e.Seen ? "read observed" : "read pending") : "") +
                 (e.Read && e.Write ? ", " : "") +
                 (e.Write ? (context.Backups.Changes.Any(c => c.Turn == context.Backups.CurrentTurn && PathUtil.Comparer.Equals(c.Target, e.Path)) ? "recorded write; verify at finish" : "write pending") : " (reference only)")))) +
@@ -203,8 +220,8 @@ namespace NexaCoder.Core.Agent
 
         public string? Missing(ToolContext context)
         {
-            var pending = _files.SelectMany(e => e.Path == null ? new[] { e.Name + ": path needs clarification" } :
-                (e.Read && !SourceRead(e) ? new[] { e.Name + ": no verified reference read" } : Array.Empty<string>())
+            var pending = _files.SelectMany(e => e.Path == null ? new[] { e.Name + ": path unresolved or not permitted; clarify" } :
+                (e.Read && !SourceRead(e, context) ? new[] { e.Name + ": no verified reference read" } : Array.Empty<string>())
                 .Concat(e.Write && !VerifiedWrite(e, context) ? new[] { e.Name + ": " + (e.Conflict ?? "no verified net file change") } : Array.Empty<string>())).ToList();
             return pending.Count == 0 ? null : "File work is not verified: " + string.Join("; ", pending) + ".";
         }

@@ -432,7 +432,7 @@ namespace NexaCoder.Core.Agent
                 if (result.Reason == AgentStopReason.Completed && _fileContract?.Missing(_context) is { } unverified)
                 {
                     observer.OnNotice(unverified);
-                    result = result with { FinalText = (result.FinalText + "\n\n" + unverified).Trim(), Reason = AgentStopReason.CheckFailed };
+                    result = result with { FinalText = (unverified + "\n\nModel response (not verified): " + result.FinalText).Trim(), Reason = AgentStopReason.CheckFailed };
                 }
 
                 if (await PutBackTestsAsync(input, result.Reason, observer, cancellationToken) is { } put) result = result with { FinalText = (result.FinalText + "\n\n" + put).Trim() };
@@ -1684,7 +1684,7 @@ namespace NexaCoder.Core.Agent
                         Stats.Count(AgentStats.EditWrongLimit);
                         result = result with { Output = result.Output + "\n\n[note] " + limit };
                     }
-                    if (toolName == "read" && readResultPresented)
+                    if (_fileContract is not null && toolName == "read" && readResultPresented && IsFileRead(call))
                         _fileContract?.ReadPresented(PathArgument(call), _context);
                     hasLooked |= !result.IsError;
                     if (!result.IsError) worked.Add(toolName);
@@ -3222,6 +3222,18 @@ namespace NexaCoder.Core.Agent
         }
 
         /// <summary>The path a tool call names, or null.</summary>
+        static bool IsFileRead(ToolCall call)
+        {
+            try
+            {
+                // A symbol call can redirect to another file; a successful response alone is not proof
+                // that the named reference was presented. A normal path/offset/limit read is sufficient.
+                return ParseArguments(call.Arguments)["symbol"] is not JsonValue v ||
+                    v.TryGetValue<string>(out var symbol) && string.IsNullOrWhiteSpace(symbol);
+            }
+            catch (JsonException) { return false; }
+        }
+
         static string? PathArgument(ToolCall call)
         {
             try
