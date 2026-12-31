@@ -243,13 +243,13 @@ namespace NexaCoder.Tests
         {
             var prompt=new PendingApproval();
             var engine=new PermissionEngine(Array.Empty<PermissionRule>(),prompt,false);
-            using var stop=new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(10));
+            using var stop=new System.Threading.CancellationTokenSource(Patience.Long);
             Task<PermissionResult> pending=engine.RequestAsync(new PermissionRequest("edit","src/ordinary.cs","Edit",null),stop.Token);
             await prompt.Entered.Task;
             engine.AutoApprove=true;
             try
             {
-                Assert.Same(pending,await Task.WhenAny(pending,Task.Delay(5000)));
+                Assert.Same(pending,await Task.WhenAny(pending,Task.Delay(Patience.Long)));
                 Assert.True((await pending).Allowed);
                 Assert.Single(prompt.Requests);
                 Assert.Empty(engine.Approvals); // the switch is not an Always rule

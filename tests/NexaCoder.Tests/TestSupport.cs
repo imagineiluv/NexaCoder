@@ -39,6 +39,19 @@ namespace NexaCoder.Tests
         }
     }
 
+    /// <summary>
+    /// The limit of a wait that only ends a test that hangs. All test classes start at once, and the rest of an async test queues
+    /// behind them for one of xUnit's threads: that took 5.8 s, and a limit of 5 s ran out without a mistake in the code.
+    /// A test whose limit has to be short awaits <see cref="Turn"/> first.
+    /// </summary>
+    internal static class Patience
+    {
+        public static readonly TimeSpan Long = TimeSpan.FromSeconds(60);
+
+        /// <summary>Over when the test has had its first turn; after that the turns come at once.</summary>
+        public static async Task Turn() => await Task.Yield();
+    }
+
     /// <summary>A temporary repository folder, deleted on dispose.</summary>
     internal sealed class TempRepo : IDisposable
     {

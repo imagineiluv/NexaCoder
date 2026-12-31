@@ -346,7 +346,7 @@ namespace NexaCoder.Tests
             var active = first.ResumeAsync(NullAgentObserver.Instance, CancellationToken.None);
             try
             {
-                Assert.Same(gated.Entered.Task, await Task.WhenAny(gated.Entered.Task, Task.Delay(5000)));
+                Assert.Same(gated.Entered.Task, await Task.WhenAny(gated.Entered.Task, Task.Delay(Patience.Long)));
                 Assert.Throws<IOException>(() => otherStore.Save(secondState));
                 var refused = await second.ResumeAsync(NullAgentObserver.Instance, CancellationToken.None);
                 Assert.Equal(GoalStatus.Stopped, refused.Status);

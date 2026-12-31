@@ -223,7 +223,7 @@ namespace NexaCoder.Tests
                 {
                     using var socket = await first.AcceptTcpClientAsync();
                     using var net = socket.GetStream();
-                    net.ReadTimeout = 5000;
+                    net.ReadTimeout = (int)Patience.Long.TotalMilliseconds;
                     var head = new System.Text.StringBuilder();
                     while (!head.ToString().EndsWith("\r\n\r\n", StringComparison.Ordinal))
                     {
@@ -247,11 +247,11 @@ namespace NexaCoder.Tests
                     await net.WriteAsync(response, 0, response.Length);
                     await net.FlushAsync();
                 });
-                using var client = new OpenAiChatClient(new LlmOptions { BaseUrl = $"http://127.0.0.1:{port}/v1", Model = "synthetic-vision", IdleTimeoutSeconds = 5 });
+                using var client = new OpenAiChatClient(new LlmOptions { BaseUrl = $"http://127.0.0.1:{port}/v1", Model = "synthetic-vision", IdleTimeoutSeconds = (int)Patience.Long.TotalSeconds });
                 var reader = new PictureReader(client, "synthetic-vision");
                 var image = new ChatImage("synthetic", "image/png", 64, 64,
                     Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aK58AAAAASUVORK5CYII="));
-                using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                using var cancel = new CancellationTokenSource(Patience.Long);
                 var error = await Assert.ThrowsAsync<LlmException>(() => reader.DescribeWorkbookAsync(image, "diagram", new AgentSession(), cancel.Token));
                 await server;
                 Assert.Equal(307, error.StatusCode);

@@ -47,6 +47,7 @@ namespace NexaCoder.Tests
         [Fact]
         public async Task A_long_prompt_is_waited_for_while_the_server_shows_that_it_works()
         {
+            await Patience.Turn();
             // The first text comes after 7 s, later than the 5 s without a sign of life.
             using var client = new OpenAiChatClient(new LlmOptions { IdleTimeoutSeconds = 5 }, new CommentHandler(answers: true));
             var response = await client.CompleteAsync(new ChatRequest { Messages = new[] { ChatMessage.User("long") } }, new Recorder(), CancellationToken.None);
@@ -91,6 +92,7 @@ namespace NexaCoder.Tests
         [Fact]
         public async Task Substantive_reasoning_keeps_a_slow_response_alive()
         {
+            await Patience.Turn();
             using var client = new OpenAiChatClient(new LlmOptions { IdleTimeoutSeconds = 5 }, new CommentHandler(withProgress: true));
             var observer = new Recorder();
             var result = await client.CompleteAsync(new ChatRequest { Messages = new[] { ChatMessage.User("slow") } }, observer, CancellationToken.None);
@@ -684,6 +686,7 @@ namespace NexaCoder.Tests
         {
             const string text = "data: {\"choices\":[{\"delta\":{\"content\":\"Done.\"},\"finish_reason\":null}]}\n\n";
             const string end = "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n";
+            await Patience.Turn();
             var clock = System.Diagnostics.Stopwatch.StartNew();
 
             var complete = AskAsync(text + end, new LlmOptions()); // only the number of tokens and [DONE] are missing

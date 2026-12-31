@@ -31,7 +31,7 @@ namespace NexaCoder.Tests
             var feed = new ChatFeed();
             var observer = new UiObserver(feed, a => a(), () => null);
             var engine = new PermissionEngine(Array.Empty<PermissionRule>(), observer, false);
-            using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            using var stop = new CancellationTokenSource(Patience.Long);
             var waiting = engine.RequestAsync(new PermissionRequest("edit", "a.txt", "Edit", null), stop.Token);
             var card = feed.PendingPermission!;
             Assert.NotNull(card);
@@ -87,7 +87,7 @@ namespace NexaCoder.Tests
                 Assert.NotNull(item);
                 Assert.Equal("edit",item!.Request.Action);
                 model.AutoApprove=true;
-                Assert.Same(running,await Task.WhenAny(running,Task.Delay(5000)));
+                Assert.Same(running,await Task.WhenAny(running,Task.Delay(Patience.Long)));
                 await running;
                 Assert.Null(model.Feed.PendingPermission);
                 Assert.Equal(PermissionState.AllowedAutomatically,item.State);
@@ -592,7 +592,7 @@ namespace NexaCoder.Tests
             {
                 if (index != 0) return;
                 entered.TrySetResult(true);
-                await Task.WhenAny(release.Task, Task.Delay(5000));
+                await Task.WhenAny(release.Task, Task.Delay(Patience.Long));
             };
             repo.Write("nexacoder.json", "{ \"llm\": { \"baseUrl\": \"" + server.Url + "\", \"model\": \"m\" }, \"agent\": { \"typeMapChars\": 0 } }");
             var model = new MainViewModel(a => a(), new DesktopSettings(), repo.Path_("desktop.json"));
@@ -601,13 +601,13 @@ namespace NexaCoder.Tests
             var first = model.SubmitAsync();
             try
             {
-                Assert.Same(entered.Task, await Task.WhenAny(entered.Task, Task.Delay(5000)));
+                Assert.Same(entered.Task, await Task.WhenAny(entered.Task, Task.Delay(Patience.Long)));
                 model.Prompt = "Explain the second question.";
                 await model.SubmitAsync();
                 Assert.True(model.HasQueue);
             }
             finally { release.TrySetResult(true); }
-            Assert.Same(first, await Task.WhenAny(first, Task.Delay(15000)));
+            Assert.Same(first, await Task.WhenAny(first, Task.Delay(Patience.Long)));
             await first;
             Assert.False(model.HasQueue);
             Assert.Equal(blankFailure ? 1 : 2, model.Feed.Items.OfType<UserItem>().Count());
@@ -945,7 +945,7 @@ namespace NexaCoder.Tests
 
             // Its button; the card and the sidebar follow.
             card.Servers[0].StartCommand.Execute(null);
-            await McpClientTests.WaitUntil(() => side.IsConnected && !side.CanStart);
+            await McpClientTests.WaitUntil(() => side.IsConnected && side.Detail != ""); // the last of its values: they change one after the other
             Assert.Equal(("connected", "2 tools", "2 tools  show"), (side.State, side.Detail, side.ToolsText));
             Assert.Equal(new[] { "echo", "crash" }, side.Tools.Select(t => t.Name));
             Assert.Equal("1 connected, 1 not available", card.Summary);

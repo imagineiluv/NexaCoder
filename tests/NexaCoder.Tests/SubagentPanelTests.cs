@@ -555,7 +555,7 @@ namespace NexaCoder.Tests
             {
                 if (index != 1) return;
                 entered.TrySetResult(true);
-                await Task.WhenAny(release.Task, Task.Delay(10_000));
+                await Task.WhenAny(release.Task, Task.Delay(Patience.Long));
             };
             var model = await OpenAsync(repo, server);
             await model.ExecuteCommandAsync("/agent");
