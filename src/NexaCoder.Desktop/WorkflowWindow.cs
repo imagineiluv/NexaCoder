@@ -99,11 +99,11 @@ namespace NexaCoder.Desktop
             Reset();
             using var cancel = new CancellationTokenSource();
             dialog.Closed += (_,__) => cancel.Cancel();
-            var spec = ButtonFor(actions,"Excel → PLC draft");
-            spec.ToolTip = "Visible sheets • A1:K1 " + NexaCoder.Tools.Excel.SignalTable.Header;
+            var spec = ButtonFor(actions,"Excel / PDF → PLC draft");
+            spec.ToolTip = "Excel A1:K1 or PDF page header • " + NexaCoder.Tools.Excel.SignalTable.Header;
             spec.Click += async (_,__) =>
             {
-                var picker = new Microsoft.Win32.OpenFileDialog { Filter = "Signal tables|*.xlsx", Multiselect = true };
+                var picker = new Microsoft.Win32.OpenFileDialog { Filter = "Signal tables|*.xlsx;*.pdf", Multiselect = true };
                 if (picker.ShowDialog(dialog) != true) return;
                 actions.IsEnabled = inputs.IsEnabled = false;
                 try
@@ -115,11 +115,41 @@ namespace NexaCoder.Desktop
                     var review = new DockPanel { Margin = new Thickness(12) };
                     var window = new Window { Owner = dialog, Title = "Signal evidence • review all sources before export",
                         Width = 870, Height = 620, Content = review, WindowStartupLocation = WindowStartupLocation.CenterOwner };
-                    var export = ButtonFor(review,draft.Valid ? "Approve and export to a new folder…" : "Resolve issues in the source and preview again");
+                    var original = draft;
+                    var export = ButtonFor(review,"Approve and export to a new folder…");
                     DockPanel.SetDock(export,Dock.Bottom);
                     export.IsEnabled = draft.Valid;
-                    review.Children.Add(new TextBox { Text = draft.Review, IsReadOnly = true, TextWrapping = TextWrapping.Wrap,
-                        VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
+                    var recheck = ButtonFor(review,"Revalidate selected rows • excluded rows stay in the audit file");
+                    DockPanel.SetDock(recheck,Dock.Top);
+                    var choices = new StackPanel();
+                    var scroll = new ScrollViewer { Content = choices, MaxHeight = 175, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                        HorizontalScrollBarVisibility = ScrollBarVisibility.Auto };
+                    DockPanel.SetDock(scroll,Dock.Top);
+                    review.Children.Add(scroll);
+                    var details = new TextBox { Text = draft.Review, IsReadOnly = true, TextWrapping = TextWrapping.Wrap,
+                        VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+                    review.Children.Add(details);
+                    foreach (var source in original.Sources)
+                    {
+                        var check = new CheckBox { Content = source, IsChecked = true, Margin = new Thickness(3) };
+                        check.Click += (_,__) => { export.IsEnabled = false; details.Text = "Selection changed. Revalidate before export."; };
+                        choices.Children.Add(check);
+                    }
+                    recheck.Click += async (_,__) =>
+                    {
+                        export.IsEnabled = recheck.IsEnabled = choices.IsEnabled = false;
+                        try
+                        {
+                            if (!_vm.GraphToolsAllowed("tb_spec_preview") || _vm.ScenarioServer != server)
+                                throw new InvalidOperationException("Check TestBench permissions.");
+                            var keep = Enumerable.Range(0,choices.Children.Count).Where(i => ((CheckBox)choices.Children[i]).IsChecked == true).ToArray();
+                            draft = await original.SelectAsync(server,keep,cancel.Token);
+                            details.Text = "Checked subset • row numbers below refer to included rows only.\n" + draft.Review;
+                            export.IsEnabled = draft.Valid;
+                        }
+                        catch (Exception e) { details.Text = e.Message; }
+                        finally { recheck.IsEnabled = choices.IsEnabled = true; }
+                    };
                     export.Click += (_,__) =>
                     {
                         var output = new Microsoft.Win32.SaveFileDialog { Title = "Name a new draft folder", AddExtension = false, FileName = "PLC-draft" };

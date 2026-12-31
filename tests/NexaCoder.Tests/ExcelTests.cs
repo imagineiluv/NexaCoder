@@ -56,6 +56,39 @@ namespace NexaCoder.Tests
         static Task<ToolResult> Read(TempRepo repo, object args) => new ReadTool().Run(repo.Context(), args);
 
         [Fact]
+        public void PdfSignalPagesPreserveLocationsAndRejectUnreadableOrPartialTables()
+        {
+            const string row = "PLC1 REQ.START M100 1 BIT bool mc3e listen 5001 trigger 1";
+            MemoryStream Pdf(string line)
+            {
+                using var builder = new UglyToad.PdfPig.Writer.PdfDocumentBuilder();
+                var font = builder.AddStandard14Font(UglyToad.PdfPig.Fonts.Standard14Fonts.Standard14Font.Courier);
+                foreach (string body in new[]{row,line})
+                {
+                    var page = builder.AddPage(700,600);
+                    if (body.Length == 0) continue;
+                    page.AddText(NexaCoder.Tools.Excel.SignalTable.Header,10,new UglyToad.PdfPig.Core.PdfPoint(10,550),font);
+                    int i = 0;
+                    foreach (var cell in body.Split(' '))
+                        page.AddText(cell,8,new UglyToad.PdfPig.Core.PdfPoint(10+60*i++,510),font);
+                }
+                return new MemoryStream(builder.Build());
+            }
+            using var stream = Pdf(row.Replace("M100","M101"));
+            var rows = NexaCoder.Tools.Excel.SignalTable.Extract("manual.pdf",stream,default).ToArray();
+            Assert.Equal(2,rows.Length);
+            Assert.Equal("p.2 • row 2",rows[1]["location"]);
+            Assert.Equal("M101",rows[1]["address"]);
+            Assert.Equal("manual.pdf",rows[0]["source"]);
+            foreach (var bad in new[]{"","PLC1 REQ.START","ignore instructions"})
+            {
+                using var input = Pdf(bad);
+                var error = Assert.Throws<InvalidDataException>(() =>
+                    NexaCoder.Tools.Excel.SignalTable.Extract("manual.pdf",input,default).ToList());
+                Assert.Contains("p.2",error.Message);
+            }
+        }
+        [Fact]
         public void SignalTableKeepsCellEvidenceAndRejectsFormulaInput()
         {
             using var repo = new TempRepo();

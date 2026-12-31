@@ -11,6 +11,11 @@ namespace NexaCoder.Tools.Excel
         public const string Header = "device signal address width type unit protocol role port relation value";
         public static IEnumerable<Dictionary<string,string>> Extract(string name,Stream input,CancellationToken token)
         {
+            if (Path.GetExtension(name).Equals(".pdf",StringComparison.OrdinalIgnoreCase))
+            {
+                foreach (var row in PdfSignalTable.Extract(name,input,token)) yield return row;
+                yield break;
+            }
             using var book = Workbook.Open(input);
             var columns = Header.Split(' ');
             var sheets = book.Sheets.Where(s => s.HasCells && !s.Hidden).ToArray();

@@ -15,6 +15,8 @@ namespace NexaCoder.Core.Mcp
         readonly Dictionary<string,byte[]> inputs;
         readonly Dictionary<string,string> files = new();
         readonly string map;
+        readonly JsonArray evidence;
+        public IReadOnlyList<string> Sources { get; }
         public string Review { get; }
         public bool Valid => files.Count != 0;
 
@@ -28,6 +30,8 @@ namespace NexaCoder.Core.Mcp
         internal SignalDraft(Dictionary<string,byte[]> sources,string mapPath,JsonNode result,JsonArray rows)
         {
             inputs = sources;
+            evidence = rows;
+            Sources = rows.Select((n,i) => $"[{i}] {n!["source"]} • {n["location"]} • {n["signal"]} → {n["address"]} • {n["raw"]}").ToArray();
             map = mapPath;
             if ((string?)result["schema"] != "nexa-signals/1" || (bool?)result["saved"] != false ||
                 (bool?)result["executed"] != false || !JsonNode.DeepEquals(rows,result["rows"]))
@@ -72,6 +76,32 @@ namespace NexaCoder.Core.Mcp
                     rows.Add(JsonSerializer.SerializeToNode(row));
                 }
             }
+            return await CheckAsync(server,map,sources,rows,root,token);
+        }
+
+        public async Task<SignalDraft> SelectAsync(McpServerConnection server,int[] keep,CancellationToken token)
+        {
+            int index = server.Options.Args.IndexOf("--root");
+            if (server.Options.BuiltIn == null || server.Name != BuiltInMcpRegistry.TestBench || server.Options.Url != null ||
+                index < 0 || index+1 >= server.Options.Args.Count || !server.IsConnected ||
+                !server.Tools.Any(t => t.ReadOnlyHint && t.Name == "tb_spec_preview"))
+                throw new InvalidOperationException("Reconnect the local TestBench server.");
+            var root = server.Options.Args[index+1];
+            if (!PathUtil.IsUnder(root,map) || keep.Length == 0 || keep.Any(i => i < 0 || i >= evidence.Count))
+                throw new IOException("Select signal evidence inside this project.");
+            VerifySources();
+            var selected = new JsonArray();
+            var omitted = new JsonArray();
+            for (int i=0;i<evidence.Count;i++)
+                (keep.Contains(i) ? selected : omitted).Add(evidence[i]!.DeepClone());
+            var revised = await CheckAsync(server,map,inputs,selected,root,token);
+            if (revised.Valid && omitted.Count != 0) revised.files.Add("excluded-evidence.json",omitted.ToString());
+            return revised;
+        }
+
+        static async Task<SignalDraft> CheckAsync(McpServerConnection server,string map,Dictionary<string,byte[]> sources,
+            JsonArray rows,string root,CancellationToken token)
+        {
             var document = new JsonObject { ["schema"]="nexa-signals/1",["rows"]=rows };
             var response = await server.CallAsync("tb_spec_preview",new JsonObject
                 { ["json"]=document.ToJsonString(),["map"]=PathUtil.Relative(root,map) },token);
@@ -80,12 +110,17 @@ namespace NexaCoder.Core.Mcp
             return new SignalDraft(sources,map,JsonNode.Parse(response.Text)!,rows);
         }
 
+        void VerifySources()
+        {
+            foreach (var entry in inputs)
+                if (!Read(entry.Key).SequenceEqual(entry.Value)) throw new IOException("Source changed. Preview again.");
+        }
+
         public void Export(string destination)
         {
             if (!Valid || Directory.Exists(destination) || File.Exists(destination))
                 throw new IOException("Choose a new folder for a validated draft.");
-            foreach (var entry in inputs)
-                if (!Read(entry.Key).SequenceEqual(entry.Value)) throw new IOException("Source changed. Preview again.");
+            VerifySources();
             string parent = Path.GetDirectoryName(Path.GetFullPath(destination))!;
             if (!Directory.Exists(parent)) throw new IOException("Choose an existing parent directory.");
             var temp = Path.Combine(parent,".draft-"+Guid.NewGuid().ToString("N"));
