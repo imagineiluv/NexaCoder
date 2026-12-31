@@ -46,6 +46,7 @@ namespace NexaCoder.Desktop
                 Confirm = (title, message) => MessageBox.Show(this, message, title, MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes,
                 CloseWindow = Close,
             };
+            DataObject.AddPastingHandler(PromptBox, PromptBox_Pasting);
             _vm.PromptReplaced += () => Dispatcher.BeginInvoke(new Action(() => PromptBox.CaretIndex = PromptBox.Text.Length), DispatcherPriority.Input);
             _vm.PromptCaretRequested += caret => Dispatcher.BeginInvoke(new Action(() =>
             {
@@ -354,12 +355,67 @@ namespace NexaCoder.Desktop
 
         static readonly TimeSpan TypingPause = TimeSpan.FromSeconds(2);
 
+        bool _tablePastePending;
+
+        // Normal WPF paste (including its context menu), before the large selection enters the bound TextBox.
+        async void PromptBox_Pasting(object sender, DataObjectPastingEventArgs e)
+        {
+            if (_tablePastePending || e.IsDragDrop) return;
+            string? raw;
+            try { raw = e.SourceDataObject.GetData(DataFormats.UnicodeText, false) as string; }
+            catch (System.Runtime.InteropServices.ExternalException) { return; }
+            if (raw is null || !NexaCoder.Core.Text.ClipboardTable.IsLargeCandidate(raw)) return;
+
+            e.CancelCommand();
+            var draft = PromptBox.Text;
+            var start = PromptBox.SelectionStart;
+            var length = PromptBox.SelectionLength;
+            _tablePastePending = true;
+            bool wasReadOnly = PromptBox.IsReadOnly;
+            PromptBox.IsReadOnly = true;
+            try
+            {
+                var marker = await _vm.PrepareClipboardTableAsync(raw);
+                if (marker is null && raw.Length > 250_000)
+                {
+                    _vm.Feed.AddNotice("The large clipboard text is not a supported rectangular table. Paste smaller ranges or use Ctrl+Shift+V for raw text.", NoticeLevel.Warning);
+                    return;
+                }
+                if (!IsLoaded) return;
+                PromptBox.IsReadOnly = wasReadOnly;
+                if (PromptBox.Text == draft) PromptBox.Select(start, length);
+                else PromptBox.Select(PromptBox.Text.Length, 0);
+                PromptBox.SelectedText = marker is null ? raw : "\n" + marker + "\n";
+                PromptBox.CaretIndex = PromptBox.SelectionStart + PromptBox.SelectionLength;
+                if (marker is not null)
+                    _vm.Feed.AddNotice("Spreadsheet cells attached in session memory. Only requested row ranges are sent to the configured model; Ctrl+Shift+V pastes raw text.", NoticeLevel.Info);
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                _vm.Feed.AddNotice("Table paste: " + ex.Message, NoticeLevel.Warning);
+            }
+            finally
+            {
+                PromptBox.IsReadOnly = wasReadOnly;
+                _tablePastePending = false;
+            }
+        }
+
         void PromptBox_PreviewKeyDown(object sender, KeyEventArgs e)
         {
             _lastPromptKey = DateTime.UtcNow;
             var shift = (Keyboard.Modifiers & ModifierKeys.Shift) != 0;
             var plain = Keyboard.Modifiers == ModifierKeys.None;
 
+            // Explicit bypass for tabular-looking code/text, without the automatic table attachment.
+            if (e.Key == Key.V && Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift))
+            {
+                e.Handled = true;
+                if (_tablePastePending) return;
+                try { if (Clipboard.ContainsText(TextDataFormat.UnicodeText)) PromptBox.SelectedText = Clipboard.GetText(TextDataFormat.UnicodeText); }
+                catch (System.Runtime.InteropServices.ExternalException) { _vm.Feed.AddNotice("Clipboard is busy. Try again.", NoticeLevel.Warning); }
+                return;
+            }
             // Files copied in Explorer and pictures (a screenshot): attached. Text is left to the text box.
             if (e.Key == Key.V && Keyboard.Modifiers == ModifierKeys.Control)
             {
@@ -453,6 +509,7 @@ namespace NexaCoder.Desktop
         /// </summary>
         void Submit()
         {
+            if (_tablePastePending) return;
             StickToBottom = true;
             Dispatcher.BeginInvoke(new Action(() => _vm.RunSafely(_vm.SubmitAsync)), DispatcherPriority.Background);
         }

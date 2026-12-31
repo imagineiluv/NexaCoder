@@ -139,6 +139,8 @@
     <Compile Include="CompareProjectsTests.cs" />
     <Compile Include="CSharpToolTests.cs" />
     <Compile Include="DesktopTests.cs" />
+    <Compile Include="ClipboardTableTests.cs" />
+    <Compile Include="ClipboardScenarioTests.cs" />
     <Compile Include="IconTests.cs" />
     <Compile Include="OutputLimitTests.cs" />
     <Compile Include="EditTests.cs" />

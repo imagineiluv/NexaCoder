@@ -32,6 +32,8 @@ llm:
     vision: true
 agent:
   profile: auto
+  # Optional GLM 5.2 client adaptation; enable only after synthetic toolcheck on this endpoint.
+  # thinking: adaptive
   modelProfiles:
     'glm-5.2': full
     'openai/gpt-oss-120b': full
