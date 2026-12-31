@@ -18,6 +18,11 @@ namespace NexaCoder.Core.Mcp
         public string Current { get; private set; } = "";
         public string Detail { get; private set; } = "";
         public string[] Stack { get; private set; } = Array.Empty<string>();
+        public string Root => workflow;
+        public int CurrentDepth { get; private set; }
+        JsonObject? rootVisits, rootPorts;
+        public int Visit(string id) => (int?)rootVisits?[id] ?? 0;
+        public bool Returned(string id,string port) => (bool?)rootPorts?[id]?[port] ?? false;
         public int Visits { get; private set; }
         public string[] Recent { get; private set; } = Array.Empty<string>();
         public bool Active => State is "paused" or "running" or "stopping";
@@ -68,6 +73,9 @@ namespace NexaCoder.Core.Mcp
             Visits=(int?)data["visits"] ?? 0;
             Recent=data["recent"]?.AsArray().Select(n=>n!.GetValue<string>()).ToArray() ?? Array.Empty<string>();
             var at=data["location"];
+            CurrentDepth=(int?)at?["depth"] ?? 0;
+            rootVisits=data["rootVisits"] as JsonObject;
+            rootPorts=data["rootPorts"] as JsonObject;
             Current=at==null ? "" : $"{at["workflow"]}/{at["node"]}";
             Stack=at?["stack"]?.AsArray().Select(n=>n!.GetValue<string>()).ToArray() ?? Array.Empty<string>();
             Detail=$"{State}   {Current}   {at?["reason"]}\n{data["fault"]}\nVariables\n{at?["variables"]}\nPLC tags\n{at?["tags"]}";

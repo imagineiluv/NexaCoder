@@ -21,7 +21,7 @@ namespace NexaCoder.Desktop
             var server=PlcServer?.Invoke() ?? throw new InvalidOperationException("Connect one permitted local NexaEmulator.Console MCP server.");
             var debug=new PlcDebugger(server,path,saved,tracker.RecordedHash(path));
             var panel=new DockPanel { Margin=new Thickness(12) };
-            var dialog=new Window { Owner=this,Title="Isolated PLC debugger",Width=800,Height=600,Content=panel,
+            var dialog=new Window { Owner=this,Title="Isolated PLC debugger",Width=1050,Height=760,Content=panel,
                 WindowStartupLocation=WindowStartupLocation.CenterOwner };
             var heading=new TextBlock { Text="Manual run • no listeners or automatic triggers • 5 minute limit\n"+
                 server.Name+" • "+server.Options.Command+" • "+string.Join(" ",server.Options.Args),TextWrapping=TextWrapping.Wrap };
@@ -42,6 +42,11 @@ namespace NexaCoder.Desktop
                 VerticalScrollBarVisibility=ScrollBarVisibility.Disabled, ToolTip="Node entry order • last 64 visits" };
             DockPanel.SetDock(history,Dock.Top);
             panel.Children.Add(history);
+            var map = new Canvas { Width=228+12*graph.Edges.Count, Height=72*graph.Nodes.Count+20 };
+            var viewport = new ScrollViewer { Content=map, HorizontalScrollBarVisibility=ScrollBarVisibility.Auto,
+                VerticalScrollBarVisibility=ScrollBarVisibility.Auto, Width=430 };
+            DockPanel.SetDock(viewport,Dock.Left);
+            panel.Children.Add(viewport);
             panel.Children.Add(output);
             int rendered = -1;
             string lastState = "";
@@ -53,6 +58,55 @@ namespace NexaCoder.Desktop
                 Add(bar,label,action);
                 keys.Add((key,modifier),action);
             }
+            var nodes = new Dictionary<string,Button>();
+            var wires = new List<(string From,string Port,System.Windows.Shapes.Polyline Line)>();
+            int row=0;
+            foreach (var node in graph.Nodes)
+            {
+                string id=debug.Root+"/"+node.Id;
+                var tile=new Button {Width=194,Height=54,Foreground=Brushes.Black,ToolTip=id+" • Toggle breakpoint"};
+                tile.Click+=(_,__)=>Toggle(id);
+                Canvas.SetLeft(tile,5);
+                Canvas.SetTop(tile,10+72*row++);
+                map.Children.Add(tile);
+                nodes.Add(node.Id,tile);
+            }
+            foreach (var edge in graph.Edges)
+            {
+                if (!nodes.TryGetValue(edge.From,out var from) || !nodes.TryGetValue(edge.To,out var to)) continue;
+                string port=(string?)System.Text.Json.Nodes.JsonNode.Parse(edge.Json)?["from"]?["portId"] ?? "out";
+                double x=216+12*wires.Count, a=Canvas.GetTop(from)+16, b=Canvas.GetTop(to)+38;
+                var line=new System.Windows.Shapes.Polyline { ToolTip=edge.Caption,
+                    Points=new PointCollection {new(199,a),new(x,a),new(x,b),new(199,b),new(206,b-5),new(199,b),new(206,b+5)} };
+                wires.Add((edge.From,port,line));
+                map.Children.Add(line);
+            }
+            void PaintMap()
+            {
+                var marked=new HashSet<string>(points.Text.Split(new[]{(char)10,(char)13},StringSplitOptions.RemoveEmptyEntries).Select(s=>s.Trim()));
+                foreach (var node in graph.Nodes)
+                {
+                    var tile=nodes[node.Id];
+                    string id=debug.Root+"/"+node.Id;
+                    int visit=debug.Visit(node.Id);
+                    bool current=debug.CurrentDepth==0 && debug.Current==id;
+                    tile.Content=(marked.Contains(id)?"● ":"")+(visit>0?$"#{visit} ":"")+node.Id+"\n"+node.Caption;
+                    tile.Background=current ? (debug.Active ? Brushes.Khaki : debug.State=="Succeeded" ? Brushes.PaleGreen : Brushes.LightSalmon)
+                        : visit>0 ? Brushes.LightSteelBlue : Brushes.WhiteSmoke;
+                    tile.BorderBrush=marked.Contains(id)?Brushes.Firebrick:Brushes.SlateGray;
+                    tile.BorderThickness=new Thickness(marked.Contains(id)?3:1);
+                    if (current && rendered!=debug.Visits) tile.BringIntoView();
+                }
+                foreach (var wire in wires)
+                {
+                    bool used=debug.Returned(wire.From,wire.Port);
+                    wire.Line.Stroke=used?Brushes.SeaGreen:Brushes.SlateGray;
+                    wire.Line.StrokeThickness=used?3:1;
+                    Panel.SetZIndex(wire.Line,used?1:0);
+                }
+            }
+            PaintMap();
+            points.TextChanged+=(_,__)=>PaintMap();
             async void Send(string command)
             {
                 if (busy) { if (command=="stop") stopPending=true; return; }
@@ -64,7 +118,7 @@ namespace NexaCoder.Desktop
                 {
                     if (server!=PlcServer?.Invoke()) throw new InvalidOperationException("MCP connection or permission changed.");
                     await debug.SendAsync(command,device.Text,points.Text,CancellationToken.None,watches.Text);
-                    output.Text=debug.Detail;
+                    output.Text=debug.Detail; PaintMap();
                     if (rendered!=debug.Visits || lastState!=debug.State || command=="start")
                     {
                         rendered=debug.Visits;
