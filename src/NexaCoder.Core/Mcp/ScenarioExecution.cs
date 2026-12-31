@@ -12,10 +12,30 @@ namespace NexaCoder.Core.Mcp
 {
     public sealed record ScenarioProgress(string RunId,string State,int? Current,IReadOnlyDictionary<int,string> Results,string Output);
 
+    public sealed record DebugTarget(string Name,string Type,int Version,int PauseId,decimal Value)
+    {
+        public override string ToString() => $"{Name} = {Value} ({Type})";
+    }
+
     public sealed class ScenarioDebugger
     {
         public HashSet<int> Breakpoints { get; } = new();
         public Dictionary<int,string> Conditions { get; } = new();
+        public IReadOnlyList<DebugTarget> Writable { get; private set; } = Array.Empty<DebugTarget>();
+        internal JsonObject? Write { get; private set; }
+
+        public bool SetValue(DebugTarget target,int value)
+        {
+            if (pending != null || !Writable.Contains(target) || target.PauseId != PauseId || value < 0 ||
+                (target.Type == "bool" ? value > 1 : !target.Type.StartsWith("uint",StringComparison.Ordinal) ||
+                    !int.TryParse(target.Type.Substring(4),out int width) || value.ToString().Length > width)) return false;
+            Write = new JsonObject { ["target"] = target.Name, ["version"] = target.Version, ["pauseId"] = target.PauseId,
+                ["value"] = value, ["requestId"] = Guid.NewGuid().ToString("N"), ["confirm"] = true };
+            pending = "write";
+            Problem = null;
+            return true;
+        }
+
         public string WatchText { get; private set; } = "";
         public int PauseId { get; private set; }
         string? pending;
@@ -63,7 +83,17 @@ namespace NexaCoder.Core.Mcp
         {
             static string Values(JsonNode? node) => node is JsonObject map
                 ? string.Join("\n",map.Select(kv => kv.Key + " = " + kv.Value)) : "—";
+            var writable = new List<DebugTarget>();
+            if (report["pendingEdit"] == null && report["writable"] is JsonObject types)
+                foreach (var pair in types)
+                    if (report["watch"]?[pair.Key] is JsonValue current && report["versions"]?[pair.Key] is JsonValue version)
+                        writable.Add(new DebugTarget(pair.Key,pair.Value!.GetValue<string>(),version.GetValue<int>(),PauseId,current.GetValue<decimal>()));
+            Writable = writable;
             WatchText = "LIVE WATCH\n" + Values(report["watch"]);
+            if (report["unappliedEdit"] != null) WatchText += "\nRun ended before queued change could be applied.";
+            if (report["pendingEdit"] != null) WatchText += "\nChange queued for next boundary";
+            if (report["lastEdit"] is JsonObject edit)
+                WatchText += $"\nChange #{edit["sequence"]}  {edit["target"]}  {edit["before"]} → {edit["after"]}  applied={edit["applied"]}";
             if (report["evaluation"] is JsonObject evaluation)
             {
                 int step = evaluation["index"]!.GetValue<int>() + 1;
@@ -106,7 +136,11 @@ namespace NexaCoder.Core.Mcp
 
         internal void Update(int id)
         {
-            if (id != PauseId) pending = null;
+            if (id != PauseId)
+            {
+                if (pending == "write") Problem = "Change not sent. Pause state changed.";
+                pending = null;
+            }
             PauseId = id;
         }
     }
@@ -141,7 +175,7 @@ namespace NexaCoder.Core.Mcp
             {
                 if (!server.IsConnected) throw new IOException("Connection lost. Check run state before restarting.");
                 var response = await server.CallAsync(name,args,CancellationToken.None);
-                if (response.IsError && name == "tb_debug_control")
+                if (response.IsError && name is "tb_debug_control" or "tb_debug_write")
                 {
                     debug!.Reject(response.Text);
                     response = await server.CallAsync("tb_run_status",new JsonObject { ["runId"] = args["runId"]!.GetValue<string>() },CancellationToken.None);
@@ -170,14 +204,20 @@ namespace NexaCoder.Core.Mcp
                 cancelled |= cancel;
                 var request = new JsonObject { ["runId"] = id };
                 var action = cancelled ? null : debug?.Take();
-                if (action != null)
+                if (action == "write")
+                {
+                    request = debug!.Write!;
+                    request["runId"] = id;
+                    request["profileRevision"] = revision;
+                }
+                else if (action != null)
                 {
                     request["action"] = action;
                     if (action == "breakpoints") request["breakpoints"] = debug!.Points();
                     else if (action != "pause") request["pauseId"] = debug!.PauseId;
                     if (action == "runTo") request["targetIndex"] = debug!.Target;
                 }
-                var report = await Call(cancel ? "tb_run_cancel" : action != null ? "tb_debug_control" : "tb_run_status",request);
+                var report = await Call(cancel ? "tb_run_cancel" : action == "write" ? "tb_debug_write" : action != null ? "tb_debug_control" : "tb_run_status",request);
                 if (report["runId"]?.GetValue<string>() != id) throw new IOException("Unexpected run ID.");
                 var state = report["state"]?.GetValue<string>() ?? throw new IOException("Missing run state.");
                 var current = report["currentStepIndex"]?.GetValue<int>();
@@ -186,8 +226,9 @@ namespace NexaCoder.Core.Mcp
                     throw new IOException("Invalid step index.");
                 bool paused = report["paused"]?.GetValue<bool>() == true;
                 if (report["breakpoints"] is JsonArray activePoints) debug?.Reconcile(activePoints,report["conditions"] as JsonObject);
-                debug?.Observe(report);
+
                 debug?.Update(paused ? report["pauseId"]!.GetValue<int>() : 0);
+                debug?.Observe(report);
                 show(new ScenarioProgress(id,paused ? "paused" : state,current,results,report["output"]?.GetValue<string>() ?? ""));
                 if (state != "running" && state != "cancelling") return;
                 await Task.Delay(200);

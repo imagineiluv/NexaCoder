@@ -170,6 +170,23 @@ namespace NexaCoder.Tests
         static object RetestArguments(bool confirm = true, bool resetConfirmed = true) =>
             new { priorResult = "out/old/result.json", profile = "profiles/demo.json", mode = "hcm", scenario = "H01", confirm, resetConfirmed };
 
+        [Fact]
+        public void Debug_writes_are_bound_to_current_watch_and_pause()
+        {
+            var debug = new ScenarioDebugger();
+            debug.Update(3);
+            debug.Observe(JsonNode.Parse("{\"watch\":{\"tag.Ready\":0,\"step.index\":1},\"writable\":{\"tag.Ready\":\"bool\"},\"versions\":{\"tag.Ready\":2}}")!.AsObject());
+            var target = Assert.Single(debug.Writable);
+            Assert.False(debug.SetValue(target,2));
+            Assert.False(debug.SetValue(target with { Version = 1 },1));
+            Assert.True(debug.SetValue(target,1));
+            Assert.False(debug.SetValue(target,1));
+            debug.Update(4);
+            Assert.Null(debug.Take());
+            Assert.NotNull(debug.Problem);
+            Assert.False(debug.SetValue(target,1));
+        }
+
         static int Calls(FakeMcpTransport transport) => transport.Sent.Count(m => McpClient.Str(m["method"]) == "tools/call");
 
         [Theory]

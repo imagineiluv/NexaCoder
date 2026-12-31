@@ -20,6 +20,7 @@ namespace NexaCoder.Desktop
             var dialog = new Microsoft.Win32.OpenFileDialog { Filter = "Workflow or TestBench profile|*.workflow;*.json" };
             if (dialog.ShowDialog(this) != true) return;
             try { new WorkflowWindow(dialog.FileName) { Owner = this, Model = () => _vm.Settings?.Llm, Server = () => _vm.GraphToolsAllowed("tb_validate_all") ? _vm.ScenarioServer : null,
+                WriteAllowed = () => _vm.GraphToolsAllowed("tb_debug_write"),
                 DebugAllowed = () => _vm.GraphToolsAllowed("tb_debug_control"), RunAllowed = () => _vm.GraphToolsAllowed("tb_run_start","tb_run_status","tb_run_cancel") }.Show(); }
             catch (Exception e) { MessageBox.Show(this,e.Message,"Cannot open graph"); }
         }
@@ -33,6 +34,7 @@ namespace NexaCoder.Desktop
         readonly List<System.Windows.Shapes.Polyline> transitions = new();
         readonly List<Button> vertices = new();
         bool running, stopRequested;
+        public Func<bool>? WriteAllowed { get; set; }
         public Func<bool>? DebugAllowed { get; set; }
         readonly HashSet<int> breakpoints = new();
         ScenarioDebugger? debugger;
@@ -171,6 +173,7 @@ namespace NexaCoder.Desktop
                 }
                 Add(bar,"Condition…",EditCondition);
                 Add(commands,"Condition…",EditCondition);
+                Add(commands,"Change value…",ChangeValue);
                 void ClearBreakpoints()
                 {
                     breakpoints.Clear(); conditions.Clear();
@@ -320,6 +323,36 @@ namespace NexaCoder.Desktop
             if (graph.Nodes.Count != next.Nodes.Count) { breakpoints.Clear(); conditions.Clear(); }
             graph = next;
             Draw();
+        }
+
+        void ChangeValue()
+        {
+            var session = debugger;
+            if (session == null || WriteAllowed?.Invoke() != true || !CurrentServer().Tools.Any(t => t.Name == "tb_debug_write"))
+                throw new InvalidOperationException("Local debug writes are not available.");
+            if (session.Writable.Count == 0) throw new InvalidOperationException("No editable local values at this step.");
+            var panel = new StackPanel { Margin = new Thickness(16) };
+            var dialog = new Window { Owner = this, Title = "Change simulation value", Content = panel, Width = 460,
+                SizeToContent = SizeToContent.Height, WindowStartupLocation = WindowStartupLocation.CenterOwner };
+            var list = new ComboBox { ItemsSource = session.Writable, SelectedIndex = 0 };
+            var input = new TextBox { MaxLength = 9, Margin = new Thickness(0,8,0,8) };
+            panel.Children.Add(list);
+            panel.Children.Add(new TextBlock { Text = "New value (0 or 1 for boolean). Changes affect this run only.\nA running scenario applies the change at its next step." });
+            panel.Children.Add(input);
+            var feedback = new TextBlock { TextWrapping = TextWrapping.Wrap };
+            panel.Children.Add(feedback);
+            Add(panel,"Apply once",() =>
+            {
+                CurrentServer();
+                if (WriteAllowed?.Invoke() != true || session != debugger || list.SelectedItem is not DebugTarget target ||
+                    !int.TryParse(input.Text,out int value) || !session.SetValue(target,value))
+                {
+                    feedback.Text = "Invalid value or stale selection. Check the range or reopen the value editor.";
+                    return;
+                }
+                dialog.DialogResult = true;
+            });
+            dialog.ShowDialog();
         }
 
         McpServerConnection CurrentServer()
