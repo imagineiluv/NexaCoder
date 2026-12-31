@@ -248,6 +248,7 @@ namespace NexaCoder.Desktop
                     return;
                 }
                 new WorkflowWindow(dialog.FileName) { Owner = this, Model = () => _vm.Settings?.Llm, Server = () => _vm.GraphToolsAllowed("tb_validate_all") ? _vm.ScenarioServer : null,
+                QualityServer = () => _vm.GraphToolsAllowed("tb_workflow_quality") ? _vm.ScenarioServer : null,
                 ImpactAllowed = () => _vm.GraphToolsAllowed("tb_signal_impact"),
                 LabelPlanAllowed = () => _vm.GraphToolsAllowed("tb_label_plan"),
                 LabelRunAllowed = () => _vm.GraphToolsAllowed("tb_label_case"),
@@ -315,6 +316,14 @@ namespace NexaCoder.Desktop
             layout.Children.Add(bar);
             DockPanel.SetDock(status,Dock.Bottom);
             layout.Children.Add(status);
+            if (!graph.Sequence)
+            {
+                Add(bar,"PLC quality on/off",ToggleQuality);
+                DockPanel.SetDock(issues,Dock.Bottom);
+                layout.Children.Add(issues);
+                issues.SelectionChanged += (_,__) => HighlightIssue();
+                Closed += (_,__) => inspection?.Cancel();
+            }
             var right = new DockPanel { Width = 330, Margin = new Thickness(10,0,0,0) };
             DockPanel.SetDock(right,Dock.Right);
             layout.Children.Add(right);
@@ -661,6 +670,70 @@ namespace NexaCoder.Desktop
         bool Discard() => editor.Text == initial ||
             MessageBox.Show(this,"Discard unapplied JSON?","Graph",MessageBoxButton.YesNo) == MessageBoxResult.Yes;
 
+        public Func<McpServerConnection?>? QualityServer { get; set; }
+        readonly ListBox issues = new() { Visibility = Visibility.Collapsed, MaxHeight = 155 };
+        McpServerConnection? qualityServer;
+        QualityReport? previousReport;
+        CancellationTokenSource? inspection;
+
+        void ToggleQuality()
+        {
+            if (qualityServer != null)
+            {
+                inspection?.Cancel();
+                qualityServer = null;
+                previousReport = null;
+                issues.Visibility = Visibility.Collapsed;
+                issues.ItemsSource = null;
+                foreach (var button in vertices) button.ClearValue(Control.BackgroundProperty);
+                status.Text = "Quality checks off.";
+                return;
+            }
+            if (editor.Text != initial) throw new InvalidOperationException("Apply edits before checking.");
+            var server = QualityServer?.Invoke() ?? throw new InvalidOperationException("Check TestBench permissions.");
+            if (MessageBox.Show(this,"Send this workflow and applied edits to the local TestBench server for offline quality checks until disabled?\\n"+
+                server.Options.Command,"PLC quality",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes) return;
+            qualityServer = server;
+            InspectQuality();
+        }
+
+        async void InspectQuality()
+        {
+            inspection?.Cancel();
+            var server = qualityServer;
+            if (server == null) return;
+            using var cancel = new CancellationTokenSource();
+            inspection = cancel;
+            var snapshot = graph;
+            issues.Visibility = Visibility.Visible;
+            issues.ItemsSource = new[]{"Checking PLC graph…"};
+            try
+            {
+                if (QualityServer?.Invoke()!=server) throw new InvalidOperationException("TestBench permissions or connection changed.");
+                var report = await QualityReport.CheckAsync(server,snapshot.Text,cancel.Token);
+                if (cancel.IsCancellationRequested || snapshot!=graph || QualityServer?.Invoke()!=server) return;
+                var changes = report.Compare(previousReport).ToArray();
+                previousReport = report;
+                issues.ItemsSource = new object[]{(report.Truncated ? "Partial result • " : "")+report.Limits}.Concat(changes).ToArray();
+            }
+            catch (Exception ex) { if (!cancel.IsCancellationRequested) issues.ItemsSource = new[]{ex.Message}; }
+            finally { if (inspection==cancel) inspection=null; }
+        }
+
+        void HighlightIssue()
+        {
+            foreach (var button in vertices) button.ClearValue(Control.BackgroundProperty);
+            if (issues.SelectedItem is not QualityReport.Change change || change.State=="No longer reported") return;
+            int first=-1;
+            for (int i=0;i<vertices.Count;i++)
+                if (change.Item.Nodes.Contains(graph.Nodes[i].Id))
+                {
+                    first = first<0 ? i : first;
+                    vertices[i].Background = change.Item.Severity=="error" ? Brushes.LightCoral : Brushes.Khaki;
+                }
+            if (first>=0) vertices[first].BringIntoView();
+            status.Text = change.ToString();
+        }
         void Select(bool isEdge,int i,string json)
         {
             if (!Discard()) return;
@@ -1298,6 +1371,7 @@ namespace NexaCoder.Desktop
         {
             watch.Visibility = Visibility.Collapsed;
             canvas.Children.Clear(); selected.Clear(); vertices.Clear(); transitions.Clear();
+            InspectQuality();
             index = -1; edge = false; editor.Text = initial = "";
             status.Text = graph.Errors.Count == 0 ? "Local structure check passed • select a node or connection to edit JSON" :
                 string.Join("\n",graph.Errors);

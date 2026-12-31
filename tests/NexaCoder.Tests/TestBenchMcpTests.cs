@@ -22,6 +22,25 @@ namespace NexaCoder.Tests
             return exe;
         }
 
+        [Fact]
+        public void WorkflowQualitySeparatesPersistingAndNewRulesWithoutClaimingPartialResultsAreFixed()
+        {
+            QualityReport Report(bool partial,params string[] rules)
+            {
+                var findings = new JsonArray();
+                foreach (var rule in rules)
+                    findings.Add(new JsonObject { ["rule"]=rule,["severity"]="review",["nodes"]=new JsonArray("a","b"),["reason"]="check" });
+                return new QualityReport(new JsonObject { ["runner"]="plc",["executed"]=false,["saved"]=false,
+                    ["findings"]=findings,["limits"]="static",["truncated"]=partial });
+            }
+            var before = Report(false,"PLC.TIMEOUT","PLC.WRITE_RACE");
+            var diff = Report(false,"PLC.WRITE_RACE","PLC.JOIN").Compare(before).ToArray();
+            Assert.Equal(new[]{"Existing","New","No longer reported"},diff.Select(c=>c.State));
+            Assert.Equal("PLC.TIMEOUT",diff.Last().Item.Rule);
+            Assert.Empty(Report(true).Compare(before));
+            Assert.Equal("Found",Assert.Single(Report(false,"PLC.JOIN").Compare(Report(true))).State);
+        }
+
         [Theory]
         [InlineData("{'start':-1,'reason':'before'}")]
         [InlineData("{'start':5,'reason':'after'}")]
