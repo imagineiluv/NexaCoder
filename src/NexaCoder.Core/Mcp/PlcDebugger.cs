@@ -42,14 +42,16 @@ namespace NexaCoder.Core.Mcp
         }
 
         string lastDevice="", lastWatches="";
-        string? candidate, expected;
+        string? candidate, expected, replaySession;
+        bool matchedInputs;
+        int appliedEdits;
         bool confirmed, completed;
 
         public async Task RetestAsync(string draft,Func<bool> allowed,Action<string> progress,CancellationToken token)
         {
             var fault=JsonNode.Parse(Failure) ?? throw new InvalidOperationException("Missing failure evidence.");
             string at=fault["workflow"]+"/"+fault["node"];
-            var trial=new PlcDebugger(server,filename,draft,revision) { candidate=draft,expected=at };
+            var trial=new PlcDebugger(server,filename,draft,revision) { candidate=draft,expected=at,replaySession=session ?? throw new InvalidOperationException("Missing failure session.") };
             if (trial.Root!=Root) throw new InvalidDataException("Workflow ID changed.");
             void Check()
             {
@@ -72,8 +74,9 @@ namespace NexaCoder.Core.Mcp
                 if (!trial.confirmed) throw new InvalidOperationException("Simulator did not confirm the candidate retest.");
                 if (trial.State!="Succeeded" || trial.Failure.Length!=0)
                     throw new InvalidOperationException("PLC retest failed. "+trial.Detail+" "+trial.Failure);
+                if (!trial.matchedInputs) throw new InvalidOperationException("Replay diverged from the previous node path or random draw sequence. Review the draft manually.");
                 if (!trial.completed) throw new InvalidOperationException("Retest skipped the failing node "+at);
-                progress("PLC retest passed • "+at+" completed • "+trial.Visits+" visits");
+                progress("PLC retest passed • "+at+" completed • "+trial.Visits+" visits • "+trial.appliedEdits+" edits replayed");
             }
             finally
             {
@@ -103,6 +106,7 @@ namespace NexaCoder.Core.Mcp
                 if (candidate!=null)
                 {
                     args["candidate"]=candidate;
+                    args["replaySession"]=replaySession;
                     args["verifyNode"]=expected;
                 }
                 args["stopOnEntry"]=stepOnEntry; args["confirm"]=true;
@@ -136,6 +140,8 @@ namespace NexaCoder.Core.Mcp
             if (action=="start") { lastDevice=device; lastWatches=watches; }
             confirmed=expected!=null && (string?)data["verifyNode"]==expected;
             completed=(bool?)data["verifiedNode"]==true;
+            matchedInputs=replaySession!=null && (string?)data["replaySession"]==replaySession && (bool?)data["matchedInputs"]==true;
+            appliedEdits=(int?)data["appliedEdits"] ?? 0;
             State=data["state"]!.GetValue<string>();
             pause=data["pauseId"]!.GetValue<int>();
             Visits=(int?)data["visits"] ?? 0;
