@@ -137,7 +137,7 @@ namespace NexaCoder.Desktop
             }
 
 
-            string? diagnosis=null, traceStart=null;
+            string? diagnosis=null; int? traceStart=null;
             int failedNode=-1;
             var samples=new List<string>();
             var traceTimer=new DispatcherTimer {Interval=TimeSpan.FromMilliseconds(250)};
@@ -156,7 +156,7 @@ namespace NexaCoder.Desktop
                 try
                 {
                     if (server!=PlcServer?.Invoke()) throw new InvalidOperationException("MCP connection or permission changed.");
-                    await debug.SendAsync(command,device.Text,traceStart ?? points.Text,CancellationToken.None,watches.Text,target.Text,replacement.Text,destination.Text.Trim());
+                    await debug.SendAsync(command,device.Text,traceStart==null ? points.Text : "",CancellationToken.None,watches.Text,target.Text,replacement.Text,destination.Text.Trim(),command=="start" ? traceStart : null);
                     output.Text=debug.Detail; PaintMap();
                     if (traceStart!=null)
                     {
@@ -168,6 +168,11 @@ namespace NexaCoder.Desktop
                         }
                         if (!debug.Active) traceStart=null;
                         output.AppendText("\nAI trace • "+samples.Count+" observations");
+                    }
+                    if (!debug.Active && !debug.TraceMatched)
+                    {
+                        samples.Clear();
+                        output.AppendText("\nTrace mismatch. Reproduce the original failure before diagnosis.");
                     }
                     if (!debug.Active && debug.Failure.Length>0) output.AppendText("\nFirst node error\n"+debug.Failure);
                     if (rendered!=debug.Visits || lastState!=debug.State || command=="start")
@@ -202,7 +207,7 @@ namespace NexaCoder.Desktop
                 catch (Exception e) { traceStart=null; failed=true; output.Text=e.Message+"\n"+debug.Detail; }
                 finally
                 {
-                    busy=false; edit.IsEnabled=debug.State=="paused";
+                    busy=false; edit.IsEnabled=debug.State=="paused" && debug.TraceMatched;
                     if (closing)
                     {
                         if (debug.Active && command!="stop") Send("stop");
@@ -273,7 +278,7 @@ namespace NexaCoder.Desktop
             });
             traceTimer.Tick+=(_,__)=>{traceTimer.Stop(); if (traceStart!=null && !busy && !closing) Send("into");};
             Add(bar,"AI diagnosis",()=>{
-                if (busy || debug.Active || debug.Failure.Length==0)
+                if (busy || debug.Active || !debug.TraceMatched || debug.Failure.Length==0)
                     throw new InvalidOperationException("Finish a run with a node error first.");
                 failedNode=Array.FindIndex(rootNodes,n=>debug.ErrorPath.Reverse().FirstOrDefault(id=>id.StartsWith(debug.Root+"/",StringComparison.Ordinal))==debug.Root+"/"+n.Id);
                 if (failedNode<0) throw new InvalidOperationException("Select the failing workflow in its own editor.");
@@ -282,7 +287,7 @@ namespace NexaCoder.Desktop
             });
             var auto=Add(bar,"AI trace",()=>{});
             auto.Click+=async (_,__)=>{
-                if (busy || debug.Active || debug.ErrorPath.Length==0) { output.Text="Finish a run with a node error first."; return; }
+                if (busy || debug.Active || !debug.TraceMatched || debug.ErrorPath.Length==0) { output.Text="Finish a run with a node error first."; return; }
                 using var cancel=new CancellationTokenSource(TimeSpan.FromSeconds(60));
                 try
                 {
@@ -296,10 +301,10 @@ namespace NexaCoder.Desktop
                     var plan=await ScenarioTrace.PlanAsync(client,pathItems.Length-1,debug.Failure,preview,cancel.Token);
                     if (closing || !dialog.IsVisible) return;
                     var start=pathItems[plan.Start];
-                    if (MessageBox.Show(dialog,plan.Reason+"\nStart at "+start+" and step into up to 32 nodes in a fresh isolated session? User breakpoints are suspended.",
+                    if (MessageBox.Show(dialog,plan.Reason+"\nStart at item "+(plan.Start+1)+" ("+start+") and step into up to 32 nodes? Replays prior simulated edits and random seed. User breakpoints are suspended.",
                         "Review trace",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes) return;
                     samples.Clear();
-                    traceStart=start;
+                    traceStart=plan.Start;
                 }
                 catch (Exception ex) { output.Text=ex.Message; }
                 finally { busy=false; if (closing) dialog.Hide(); }

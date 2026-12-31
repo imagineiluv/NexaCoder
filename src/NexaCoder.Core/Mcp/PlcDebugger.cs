@@ -44,14 +44,17 @@ namespace NexaCoder.Core.Mcp
         string lastDevice="", lastWatches="";
         string? candidate, expected, replaySession;
         bool matchedInputs;
+        string? originalSession;
+        public bool TraceMatched { get; private set; } = true;
         int appliedEdits;
         bool confirmed, completed;
 
         public async Task RetestAsync(string draft,Func<bool> allowed,Action<string> progress,CancellationToken token)
         {
+            if (!TraceMatched) throw new InvalidOperationException("Trace did not reproduce the original failure.");
             var fault=JsonNode.Parse(Failure) ?? throw new InvalidOperationException("Missing failure evidence.");
             string at=fault["workflow"]+"/"+fault["node"];
-            var trial=new PlcDebugger(server,filename,draft,revision) { candidate=draft,expected=at,replaySession=session ?? throw new InvalidOperationException("Missing failure session.") };
+            var trial=new PlcDebugger(server,filename,draft,revision) { candidate=draft,expected=at,replaySession=originalSession ?? session ?? throw new InvalidOperationException("Missing failure session.") };
             if (trial.Root!=Root) throw new InvalidDataException("Workflow ID changed.");
             void Check()
             {
@@ -85,7 +88,7 @@ namespace NexaCoder.Core.Mcp
             }
         }
 
-        public async Task SendAsync(string action,string device,string points,CancellationToken token,string watches="",string target="",string value="",string destination="")
+        public async Task SendAsync(string action,string device,string points,CancellationToken token,string watches="",string target="",string value="",string destination="",int? traceIndex=null)
         {
             if (!server.IsConnected || server.Options.Url!=null || !server.Tools.Any(t=>t.Name=="emu_debug" && !t.ReadOnlyHint))
                 throw new InvalidOperationException("Connect a local NexaEmulator.Console --mcp server.");
@@ -103,6 +106,17 @@ namespace NexaCoder.Core.Mcp
             {
                 if (Active) throw new InvalidOperationException("Debug session already active.");
                 args["workflow"]=workflow;
+                if (traceIndex!=null)
+                {
+                    if (!TraceMatched || traceIndex<0 || traceIndex>=ErrorPath.Length)
+                        throw new InvalidOperationException("Select a visit from the original failure.");
+                    var error=JsonNode.Parse(Failure)!;
+                    args["verifyNode"]=error["workflow"]+"/"+error["node"];
+                    args["replaySession"]=originalSession ?? session;
+                    args["traceIndex"]=traceIndex.Value;
+                    device=lastDevice;
+                    watches=lastWatches;
+                }
                 if (candidate!=null)
                 {
                     args["candidate"]=candidate;
@@ -136,7 +150,10 @@ namespace NexaCoder.Core.Mcp
             var data=JsonNode.Parse(response.Text)!;
             string next=data["session"]!.GetValue<string>();
             if (action!="start" && next!=session) throw new IOException("Debug session changed.");
+            if (action=="start") originalSession=traceIndex!=null ? originalSession ?? session : null;
             session=next;
+            TraceMatched=originalSession==null || ((string?)data["replaySession"]==originalSession &&
+                (bool?)data["reproduced"]==true && (bool?)data["matchedInputs"]==true);
             if (action=="start") { lastDevice=device; lastWatches=watches; }
             confirmed=expected!=null && (string?)data["verifyNode"]==expected;
             completed=(bool?)data["verifiedNode"]==true;
