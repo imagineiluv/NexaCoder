@@ -20,6 +20,8 @@ namespace NexaCoder.Desktop
             var dialog = new Microsoft.Win32.OpenFileDialog { Filter = "Workflow or TestBench profile|*.workflow;*.json" };
             if (dialog.ShowDialog(this) != true) return;
             try { new WorkflowWindow(dialog.FileName) { Owner = this, Model = () => _vm.Settings?.Llm, Server = () => _vm.GraphToolsAllowed("tb_validate_all") ? _vm.ScenarioServer : null,
+                LabelPlanAllowed = () => _vm.GraphToolsAllowed("tb_label_plan"),
+                LabelRunAllowed = () => _vm.GraphToolsAllowed("tb_label_case"),
                 RetestAllowed = () => _vm.GraphToolsAllowed("tb_run_retest"),
                 WriteAllowed = () => _vm.GraphToolsAllowed("tb_debug_write"),
                 DebugAllowed = () => _vm.GraphToolsAllowed("tb_debug_control"), RunAllowed = () => _vm.GraphToolsAllowed("tb_run_start","tb_run_status","tb_run_cancel") }.Show(); }
@@ -96,6 +98,7 @@ namespace NexaCoder.Desktop
             layout.Children.Add(new ScrollViewer { Content = canvas, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto });
             if (graph.Sequence)
             {
+                if (graph.ScenarioId == "label-test") Add(bar,"Label coverage",ShowLabelCoverage);
                 var list = new ComboBox { ItemsSource = graph.Scenarios, SelectedIndex = 0, MaxWidth = 240 };
                 list.SelectionChanged += (_,__) =>
                 {
@@ -428,6 +431,104 @@ namespace NexaCoder.Desktop
             edge = isEdge; index = i;
             editor.Text = json;
             initial = i < 0 ? "" : editor.Text;
+        }
+
+        LabelCoverage? coverage;
+        public Func<bool>? LabelPlanAllowed { get; set; }
+        public Func<bool>? LabelRunAllowed { get; set; }
+
+        void ShowLabelCoverage()
+        {
+            if (editor.Text != initial || validated != graph.Text || LabelPlanAllowed?.Invoke() != true)
+                throw new InvalidOperationException("Apply and validate the combined label profile with TestBench first.");
+            var server = CurrentServer();
+            using var cancel = new CancellationTokenSource();
+            var panel = new DockPanel { Margin = new Thickness(14) };
+            var dialog = new Window { Owner = this, Content = panel, Title = "Print and read • simulator branch coverage",
+                Width = 960, Height = 620, WindowStartupLocation = WindowStartupLocation.CenterOwner };
+            var summary = new TextBlock { Text = "Loading TestBench plan…", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(4) };
+            var rows = new StackPanel();
+            var actions = new WrapPanel { IsEnabled = false };
+            foreach (var child in new FrameworkElement[]{summary,rows,actions})
+            {
+                DockPanel.SetDock(child,Dock.Top);
+                panel.Children.Add(child);
+            }
+            var log = new TextBox { IsReadOnly = true, TextWrapping = TextWrapping.Wrap,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+            panel.Children.Add(log);
+            var checks = new Dictionary<string,CheckBox>();
+            var run = Add(actions,"Run selected",() => { });
+            Add(actions,"Select failures",() => SelectCases(true));
+            Add(actions,"Select failed and untested",() => SelectCases(false));
+            Add(actions,"Close",dialog.Close);
+            var stop = new Button { Content = "Stop simulation", Visibility = Visibility.Collapsed };
+            DockPanel.SetDock(stop,Dock.Top);
+            panel.Children.Insert(3,stop);
+            stop.Click += (_,__) => { cancel.Cancel(); dialog.Close(); };
+            dialog.Closed += (_,__) => cancel.Cancel();
+            void SelectCases(bool failures)
+            {
+                var pending = coverage!.Pending(failures);
+                foreach (var row in checks) row.Value.IsChecked = pending.Contains(row.Key);
+            }
+            void Refresh()
+            {
+                var plan = coverage!;
+                summary.Text = $"{plan.Cases.Count-plan.Pending(false).Length}/{plan.Cases.Count} paths verified • {plan.Pending(true).Length} failed • " +
+                    $"{plan.Cases.Count(c => plan.Latest(c.Id) == null)} untested\nIsolated simulator • fresh printer and reader for each case • 10 s limit • history for this draft in this window";
+                foreach (var item in plan.Cases)
+                {
+                    var last = plan.Latest(item.Id);
+                    checks[item.Id].Content = item.Fault + "  •  " + (last == null ? "Untested" : last.Passed ? "PASS" : "FAIL") +
+                        "\nExpected   " + string.Join(" → ",item.Path) + "   •   queue " + item.Remaining +
+                        "\nObserved   " + (last == null ? "—" : string.Join(" → ",last.Path) + "   •   queue " + last.Remaining);
+                }
+                log.Text = string.Join("\n",plan.History.Reverse().Select(h =>
+                    $"{h.Id} • {(h.Passed ? "PASS" : "FAIL")} • {string.Join(" → ",h.Path)} • {h.RunId}"));
+            }
+            dialog.Loaded += async (_,__) =>
+            {
+                try
+                {
+                    if (coverage?.Profile != graph.Text)
+                        coverage = await LabelCoverage.PlanAsync(server,graph.Text,cancel.Token);
+                    if (cancel.IsCancellationRequested) return;
+                    foreach (var item in coverage.Cases)
+                    {
+                        var box = new CheckBox { Margin = new Thickness(4) };
+                        rows.Children.Add(box);
+                        checks.Add(item.Id,box);
+                    }
+                    Refresh();
+                    SelectCases(false);
+                    actions.IsEnabled = true;
+                }
+                catch (Exception e) { summary.Text = e.Message; }
+            };
+            run.Click += async (_,__) =>
+            {
+                var ids = checks.Where(p => p.Value.IsChecked == true).Select(p => p.Key).ToArray();
+                if (ids.Length == 0) { summary.Text = "Select at least one case."; return; }
+                if (MessageBox.Show(dialog,"Run on fresh temporary loopback ports?\n" + string.Join(", ",ids),
+                    "Local label simulation",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No) != MessageBoxResult.Yes) return;
+                actions.IsEnabled = rows.IsEnabled = false;
+                stop.Visibility = Visibility.Visible;
+                try
+                {
+                    foreach (var id in ids)
+                    {
+                        summary.Text = "Running • " + id;
+                        await coverage!.RunAsync(server,id,() => LabelRunAllowed?.Invoke() == true && CurrentServer() == server,cancel.Token);
+                        if (cancel.IsCancellationRequested) return;
+                        Refresh();
+                    }
+                    SelectCases(false);
+                }
+                catch (Exception e) { summary.Text = e.Message; }
+                finally { actions.IsEnabled = rows.IsEnabled = true; stop.Visibility = Visibility.Collapsed; }
+            };
+            dialog.ShowDialog();
         }
 
         void DataBreakpoints()

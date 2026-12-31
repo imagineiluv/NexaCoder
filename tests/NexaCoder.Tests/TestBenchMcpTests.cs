@@ -33,6 +33,26 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public void LabelCoverageSeparatesUntestedAndFailedAndRetainsPriorEvidence()
+        {
+            var cases = new JsonArray();
+            foreach (var id in new[]{"normal","misread","timeout","no-read","reconnect"})
+                cases.Add(new JsonObject { ["id"]=id,["fault"]=id,["expected"]="ok",["remaining"]=0,["path"]=new JsonArray("print","ok") });
+            var plan = new LabelCoverage("profile",new JsonObject { ["cases"]=cases });
+            JsonObject Result(string id,string run,string start) => new JsonObject { ["id"]=id,["runId"]=run,
+                ["actual"]="ok",["passed"]=true,["remaining"]=0,["path"]=new JsonArray(start,"ok") };
+            plan.Record("normal",Result("normal","1","print"));
+            Assert.False(plan.Record("timeout",Result("timeout","2","skip")).Passed);
+            Assert.Equal("timeout",Assert.Single(plan.Pending(true)));
+            Assert.Equal(4,plan.Pending(false).Length);
+            plan.Record("timeout",Result("timeout","3","print"));
+            Assert.Empty(plan.Pending(true));
+            Assert.Equal(3,plan.Pending(false).Length);
+            Assert.Equal(3,plan.History.Count);
+            Assert.Equal("1",plan.Latest("normal")!.RunId);
+            Assert.Throws<InvalidDataException>(() => plan.Record("timeout",Result("timeout","3","print")));
+        }
+        [Fact]
         public void ChangeBreakpointsRoundTripAndClear()
         {
             var debug = new ScenarioDebugger();
