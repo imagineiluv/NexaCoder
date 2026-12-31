@@ -413,6 +413,10 @@ namespace NexaCoder.Core.Tools
         public const string SubagentReportChars = "subagent.reportChars";
         public const string ReviewAsked = "review.asked";
 
+        /// <summary>The review was one reply beside the conversation, which had no room for it; and how often that found something wrong.</summary>
+        public const string ReviewApart = "review.apart";
+        public const string ReviewApartWrong = "review.apart.wrong";
+
         /// <summary>After half of the steps, or in a circle, a small model was told what its changes lack so far.</summary>
         public const string ReviewEarly = "review.early";
 

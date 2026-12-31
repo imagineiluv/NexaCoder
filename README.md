@@ -1410,6 +1410,7 @@ Score: 50.0 / 100  (1/2 tasks passed every run)
 | `review.rounding` | 파일로 내보내는 수를 `F2`처럼 정해진 자릿수로 적었는데 요청에는 자릿수가 없다고 짚어 줌 |
 | `review.commentedOut` | 지우지 않고 주석으로 바꿔 둔 코드가 있다고 짚어 줌 |
 | `review.weakened` | 요청하지 않았는데 테스트를 끄거나 지웠다고, 또는 경고를 숨겼다고 짚어 줌 |
+| `review.apart`, `review.apart.wrong` | 대화에 남은 자리가 적어서 요청과 바꾼 내용만 따로 보내 한 번에 확인함, 그 결과 틀린 곳이 있다고 함 |
 | `review.asked`, `review.continued` | 끝내기 전에 바꾼 내용을 다시 보게 함, 그 결과 모델이 작업을 더 함 |
 | `context.digest` | 읽은 파일의 내용을 비우면서, 그 파일에 무엇이 있는지(멤버와 줄 번호, 바꾸는 값, 부르는 메서드)를 짧게 남김(작은 모델이나 좁은 창, `agent.readDigest`) |
 | `context.noSummary` | 마지막 단계 전에 읽은 내용을 모두 비운 것으로 충분해 요약을 하지 않음(`agent.readDigest`) |

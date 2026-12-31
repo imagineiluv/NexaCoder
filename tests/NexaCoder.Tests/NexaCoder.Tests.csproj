@@ -200,6 +200,7 @@
     <Compile Include="TestReceiptTests.cs" />
     <Compile Include="RecordInsteadOfSummaryTests.cs" />
     <Compile Include="ReferencedProjectsTests.cs" />
+    <Compile Include="ReviewInOneReplyTests.cs" />
     <Compile Include="RequestFoldersTests.cs" />
     <Compile Include="RequestLocatorTests.cs" />
     <Compile Include="SearchScopeTests.cs" />
