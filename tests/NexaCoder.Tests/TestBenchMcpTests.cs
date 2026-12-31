@@ -33,6 +33,13 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public void RegressionStartsWithFailedCaseAndOnlyIncludesSameMode()
+        {
+            var json = "{'scenarios':[{'id':'normal'},{'id':'manual','modes':['other']},{'id':'bad','modes':['test']},{'id':'timeout'}]}".Replace('\'','"');
+            Assert.Equal(new[]{"bad","normal","timeout"},ScenarioExecution.RegressionOrder(json,"test","bad"));
+            Assert.Throws<InvalidDataException>(() => ScenarioExecution.RegressionOrder(json,"other","bad"));
+        }
+        [Fact]
         public async Task TraceRecordsEachPauseOnceAndYieldsPendingStep()
         {
             var llm = new ScriptedLlm().ThenAnswer("{\"start\":1,\"reason\":\"check PLC\"}");

@@ -201,8 +201,39 @@ namespace NexaCoder.Core.Mcp
 
     public static class ScenarioExecution
     {
-        public static async Task RunAsync(McpServerConnection server,string path,string savedHash,string mode,string scenario,
-            Func<string,bool> approve,Action<ScenarioProgress> show,Func<bool> stop, ScenarioDebugger? debug = null)
+        internal static string[] RegressionOrder(string json,string mode,string scenario)
+        {
+            var cases = JsonNode.Parse(json)!["scenarios"]!.AsArray()
+                .Where(s => s!["modes"] == null || s["modes"]!.AsArray().Any(m => m!.GetValue<string>() == mode))
+                .Select(s => s!["id"]!.GetValue<string>()).ToArray();
+            if (!cases.Contains(scenario) || cases.Length > 128 || cases.Distinct().Count() != cases.Length)
+                throw new InvalidDataException("Invalid regression scenario set.");
+            return new[] {scenario}.Concat(cases.Where(s => s != scenario)).ToArray();
+        }
+
+        public static async Task VerifyCandidateAsync(McpServerConnection server,string path,string savedHash,string mode,
+            string scenario,string priorOutput,string candidate,Func<string,bool> approve,Action<string,ScenarioProgress> show,Func<bool> stop)
+        {
+            if (string.IsNullOrWhiteSpace(priorOutput) || new[]{"tb_run_retest","tb_run_start"}.Any(name =>
+                !server.Tools.Any(t => t.Name == name && t.InputSchema["properties"]?["candidateJson"] != null)))
+                throw new InvalidOperationException("Update TestBench and select a failed run with a result record.");
+            foreach (var id in RegressionOrder(candidate,mode,scenario))
+            {
+                if (stop()) throw new OperationCanceledException("Verification stopped.");
+                ScenarioProgress? final = null;
+                await RunCoreAsync(server,path,savedHash,mode,id,approve,p => { final = p; show(id,p); },
+                    stop,null,candidate,id == scenario ? priorOutput : null);
+                if (final?.State != "pass") throw new InvalidOperationException($"Verification stopped at {id} • {final?.State}");
+            }
+        }
+
+
+        public static Task RunAsync(McpServerConnection server,string path,string savedHash,string mode,string scenario,
+            Func<string,bool> approve,Action<ScenarioProgress> show,Func<bool> stop, ScenarioDebugger? debug = null) =>
+            RunCoreAsync(server,path,savedHash,mode,scenario,approve,show,stop,debug,null,null);
+
+        private static async Task RunCoreAsync(McpServerConnection server,string path,string savedHash,string mode,string scenario,
+            Func<string,bool> approve,Action<ScenarioProgress> show,Func<bool> stop,ScenarioDebugger? debug,string? candidate,string? prior)
         {
             if (server.Options.BuiltIn == null || server.Name != BuiltInMcpRegistry.TestBench ||
                 !server.IsConnected || !server.Options.Args.Contains("--allow-local-run") ||
@@ -217,12 +248,17 @@ namespace NexaCoder.Core.Mcp
             if (BackupStore.HashBytes(bytes) != savedHash) throw new IOException("Profile changed. Reopen before running.");
             string draft = new UTF8Encoding(false,true).GetString(bytes);
             if (draft.StartsWith("\uFEFF",StringComparison.Ordinal)) draft = draft.Substring(1);
+            string sourceRevision = BackupStore.HashBytes(Encoding.UTF8.GetBytes(draft)).ToLowerInvariant();
+            draft = candidate ?? draft;
             string revision = BackupStore.HashBytes(Encoding.UTF8.GetBytes(draft)).ToLowerInvariant();
             string relative = PathUtil.Relative(root,path);
             var profile = JsonNode.Parse(draft)!;
             int count = profile["scenarios"]!.AsArray().Single(s => s!["id"]!.GetValue<string>() == scenario)!["steps"]!.AsArray().Count;
             await ScenarioValidation.CheckAsync(server,draft,CancellationToken.None);
-            if (stop() || !approve($"Start one local TCP/simulator run?\n{path}\nMode {mode} • Scenario {scenario}\n" +
+            string confirmation = candidate == null ? "" :
+                (prior != null ? "Retest failed run " + prior : "Regression test") +
+                "\nConfirm that you reset the isolated simulator for this case. The draft will run without replacing the original.\n";
+            if (stop() || !approve(confirmation + $"Start one local TCP/simulator run?\n{path}\nMode {mode} • Scenario {scenario}\n" +
                 $"Revision {revision}\nOnly isolated loopback services should be listening. Results are written inside the project."))
                 throw new OperationCanceledException("Run not started.");
             async Task<JsonObject> Call(string name, JsonObject args)
@@ -249,7 +285,15 @@ namespace NexaCoder.Core.Mcp
                 args["breakpoints"] = debug.Points();
                 args["timeoutSeconds"] = 300;
             }
-            var start = await Call("tb_run_start",args);
+            if (candidate != null)
+            {
+                args["sourceRevision"] = sourceRevision;
+                args["candidateJson"] = candidate;
+                args["resetConfirmed"] = true;
+                if (prior != null) args["priorResult"] = prior;
+            }
+            if (stop()) throw new OperationCanceledException("Run not started.");
+            var start = await Call(prior == null ? "tb_run_start" : "tb_run_retest",args);
             string id = start["runId"]?.GetValue<string>() ?? throw new IOException("Missing run ID.");
             bool cancelled = false;
             while (true)
@@ -297,7 +341,7 @@ namespace NexaCoder.Core.Mcp
                     })
                 });
                 if (state != "running" && state != "cancelling" &&
-                    !(state == "cancelled" && report["cleanupComplete"]?.GetValue<bool>() == false)) return;
+                    !((state == "cancelled" || candidate != null) && report["cleanupComplete"]?.GetValue<bool>() == false)) return;
                 await Task.Delay(200);
             }
         }

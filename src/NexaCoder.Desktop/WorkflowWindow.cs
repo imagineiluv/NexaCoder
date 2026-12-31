@@ -20,6 +20,7 @@ namespace NexaCoder.Desktop
             var dialog = new Microsoft.Win32.OpenFileDialog { Filter = "Workflow or TestBench profile|*.workflow;*.json" };
             if (dialog.ShowDialog(this) != true) return;
             try { new WorkflowWindow(dialog.FileName) { Owner = this, Model = () => _vm.Settings?.Llm, Server = () => _vm.GraphToolsAllowed("tb_validate_all") ? _vm.ScenarioServer : null,
+                RetestAllowed = () => _vm.GraphToolsAllowed("tb_run_retest"),
                 WriteAllowed = () => _vm.GraphToolsAllowed("tb_debug_write"),
                 DebugAllowed = () => _vm.GraphToolsAllowed("tb_debug_control"), RunAllowed = () => _vm.GraphToolsAllowed("tb_run_start","tb_run_status","tb_run_cancel") }.Show(); }
             catch (Exception e) { MessageBox.Show(this,e.Message,"Cannot open graph"); }
@@ -30,6 +31,7 @@ namespace NexaCoder.Desktop
     {
         public Func<LlmOptions?>? Model { get; set; }
         public Func<McpServerConnection?>? Server { get; set; }
+        public Func<bool>? RetestAllowed { get; set; }
         public Func<bool>? RunAllowed { get; set; }
         readonly List<System.Windows.Shapes.Polyline> transitions = new();
         readonly List<Button> vertices = new();
@@ -234,7 +236,7 @@ namespace NexaCoder.Desktop
                         if (modes.SelectedItem as string != failedMode)
                             throw new InvalidOperationException("Restore the failed test mode before tracing.");
                         Launch(true,plan);
-                    });
+                    },failedMode,failure.Output);
                 });
                 diagnose.Visibility = Visibility.Collapsed;
                 var start = Add(bar,"Run locally",() => Launch(false));
@@ -498,7 +500,7 @@ namespace NexaCoder.Desktop
             finally { if (checking == pending) checking = null; }
         }
 
-        void AskAI(string? evidence = null,int failed = -1,Action<ScenarioTrace>? launch = null)
+        void AskAI(string? evidence = null,int failed = -1,Action<ScenarioTrace>? launch = null,string? mode = null,string? prior = null)
         {
             if (editor.Text != initial) throw new InvalidOperationException("Apply pending edits first.");
             var options = Model?.Invoke() ?? throw new InvalidOperationException("Open a project folder to configure the model.");
@@ -537,6 +539,13 @@ namespace NexaCoder.Desktop
             ScenarioTrace? planned = null;
             var plan = new Button { Content = "AI auto debug • plan trace", Margin = new Thickness(3) };
             if (launch != null) tools.Children.Add(plan);
+            bool checking = false, halt = false;
+            var verify = new CheckBox { Content = "Retest + same-mode regression", Margin = new Thickness(4),
+                IsChecked = true, ToolTip = "Confirm each isolated simulator reset before execution. Stop on first non-pass." };
+            if (mode != null && !string.IsNullOrWhiteSpace(prior)) tools.Children.Add(verify);
+            var abort = Add(tools,"Stop tests",() => { halt = true; info.Text = "Stopping verification…"; });
+            abort.Visibility = Visibility.Collapsed;
+            dialog.Closing += (_,args) => { if (checking) { halt = true; args.Cancel = true; } };
             plan.Click += async (_,__) =>
             {
                 plan.IsEnabled = request.IsEnabled = prompt.IsEnabled = false;
@@ -552,7 +561,7 @@ namespace NexaCoder.Desktop
                     dialog.DialogResult = false;
                 }
                 catch (Exception ex) { if (!cancel.IsCancellationRequested) info.Text = ex.Message; }
-                finally { plan.IsEnabled = request.IsEnabled = prompt.IsEnabled = true; }
+                finally { checking = false; abort.Visibility = Visibility.Collapsed; verify.IsEnabled = plan.IsEnabled = request.IsEnabled = prompt.IsEnabled = true; }
             };
             var accept = Add(tools,"Apply to draft",() => dialog.DialogResult = true);
             accept.IsEnabled = false;
@@ -560,7 +569,7 @@ namespace NexaCoder.Desktop
             prompt.TextChanged += (_,__) => { accept.IsEnabled = false; after.Clear(); };
             request.Click += async (_,__) =>
             {
-                plan.IsEnabled = request.IsEnabled = accept.IsEnabled = prompt.IsEnabled = false;
+                verify.IsEnabled = plan.IsEnabled = request.IsEnabled = accept.IsEnabled = prompt.IsEnabled = false;
                 after.Clear();
                 info.Text = "Generating and checking selected items…";
                 try
@@ -593,11 +602,34 @@ namespace NexaCoder.Desktop
                         CurrentServer();
                         info.Text = report.ToString();
                     }
+                    if (mode != null && !string.IsNullOrWhiteSpace(prior) && verify.IsChecked == true)
+                    {
+                        checking = true;
+                        halt = false;
+                        abort.Visibility = Visibility.Visible;
+                        var server = CurrentServer();
+                        bool Allowed() => RetestAllowed?.Invoke() == true && RunAllowed?.Invoke() == true &&
+                            ReferenceEquals(server,Server?.Invoke());
+                        if (!Allowed()) throw new InvalidOperationException("Enable TestBench run and retest permissions.");
+                        var recorded = new HashSet<string>();
+                        await ScenarioExecution.VerifyCandidateAsync(server,path,tracker.RecordedHash(path)!,mode,
+                            graph.ScenarioId,prior!,proposal.Text,
+                            question => Allowed() && MessageBox.Show(dialog,question,"Confirm isolated reset and run",
+                                MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No) == MessageBoxResult.Yes,
+                            (id,p) =>
+                            {
+                                info.Text = id + " • " + p.State + " • " + p.Results.Count + " completed";
+                                if (p.State != "running" && p.State != "cancelling" && recorded.Add(p.RunId))
+                                    after.AppendText("\n\n" + id + " • " + p.State + " • " + p.RunId + "\n" + p.Output);
+                            },() => halt || !Allowed());
+                        if (halt || !Allowed()) throw new OperationCanceledException("Verification stopped.");
+                        info.Text = $"Retest and same-mode suite passed • {recorded.Count} runs. Review before applying.";
+                    }
                     accept.IsEnabled = true;
                     if (approved == null) info.Text = "Local structure check passed. Review changes on the right before applying.";
                 }
                 catch (Exception ex) { if (!cancel.IsCancellationRequested) info.Text = ex.Message; }
-                finally { plan.IsEnabled = request.IsEnabled = prompt.IsEnabled = true; }
+                finally { checking = false; abort.Visibility = Visibility.Collapsed; verify.IsEnabled = plan.IsEnabled = request.IsEnabled = prompt.IsEnabled = true; }
             };
             bool apply = dialog.ShowDialog() == true;
             if (planned != null) { launch!(planned); return; }
