@@ -50,7 +50,12 @@ by the existing grader. The controls did not use a model.
    version. Use the same *actual deployed GLM 5.2* endpoint, exact model ID,
    context size, profile, streaming/tool mode, sampling/seed, task budgets,
    permission policy, network route and client test machine. No external
-   model substitutions. If the server ignores seed, record that limitation.
+   model substitutions. Do not use the multi-model sample as-is: remove optional
+   escalation, vision and separate subagent model roles, disable architect and
+   subagent execution for the single-model comparison, and verify the effective
+   settings and model calls actually remained GLM 5.2. If a different model
+   participates, label the run mixed-role and keep it out of the single-model
+   score. If the server ignores seed, record that limitation.
 2. Use separately prepared, equivalent settings files (credentials kept
    outside result logs). Set `llm.seed` explicitly, e.g. 5212. Keep server
    settings/weights unchanged. Disable memory carry-over; the evaluation
