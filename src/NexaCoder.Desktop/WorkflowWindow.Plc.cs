@@ -58,6 +58,8 @@ namespace NexaCoder.Desktop
                 Add(bar,label,action);
                 keys.Add((key,modifier),action);
             }
+            var destination=new ComboBox {IsEditable=true,IsTextSearchEnabled=false,Width=175,Margin=new Thickness(3),ToolTip="Select destination or right-click a graph node"};
+            bool restarting=false;
             var nodes = new Dictionary<string,Button>();
             var wires = new List<(string From,string Port,System.Windows.Shapes.Polyline Line)>();
             var rootNodes=graph.Nodes.Select(n=>(n.Id,n.Caption)).ToArray();
@@ -73,6 +75,7 @@ namespace NexaCoder.Desktop
                 var visibleEdges=displayedRun.HasValue ? debug.ChildEdges : rootEdges;
                 map.Children.Clear();
                 nodes.Clear();
+                destination.ItemsSource=visibleNodes.Select(n=>visibleWorkflow+"/"+n.Id).ToArray();
                 wires.Clear();
                 map.Width=228+12*visibleEdges.Length;
                 map.Height=72*visibleNodes.Length+20;
@@ -83,6 +86,8 @@ namespace NexaCoder.Desktop
                     string id=visibleWorkflow+"/"+node.Id;
                     var tile=new Button {Width=194,Height=54,Foreground=Brushes.Black,ToolTip=id+" • Toggle breakpoint"};
                     tile.Click+=(_,__)=>Toggle(id);
+                    tile.ToolTip=id+" • Click to toggle breakpoint • Right-click to select destination";
+                    tile.PreviewMouseRightButtonDown+=(_,e)=>{destination.Text=id; e.Handled=true;};
                     Canvas.SetLeft(tile,5);
                     Canvas.SetTop(tile,10+72*row++);
                     map.Children.Add(tile);
@@ -141,7 +146,7 @@ namespace NexaCoder.Desktop
                 try
                 {
                     if (server!=PlcServer?.Invoke()) throw new InvalidOperationException("MCP connection or permission changed.");
-                    await debug.SendAsync(command,device.Text,points.Text,CancellationToken.None,watches.Text,target.Text,replacement.Text);
+                    await debug.SendAsync(command,device.Text,points.Text,CancellationToken.None,watches.Text,target.Text,replacement.Text,destination.Text.Trim());
                     output.Text=debug.Detail; PaintMap();
                     if (rendered!=debug.Visits || lastState!=debug.State || command=="start")
                     {
@@ -158,6 +163,8 @@ namespace NexaCoder.Desktop
                             var tile=new Button { Content=$"{index}  {id}", Background=fill, Foreground=Brushes.Black,
                                 Margin=new Thickness(3), Padding=new Thickness(6), ToolTip="Toggle breakpoint for this node" };
                             tile.Click+=(_,__)=>Toggle(id);
+                            tile.ToolTip=id+" • Click to toggle breakpoint • Right-click to select destination";
+                            tile.PreviewMouseRightButtonDown+=(_,e)=>{destination.Text=id; e.Handled=true;};
                             trail.Children.Add(tile);
                             if (!current) trail.Children.Add(new TextBlock {Text="→",VerticalAlignment=VerticalAlignment.Center});
                         }
@@ -180,7 +187,17 @@ namespace NexaCoder.Desktop
                         else { closing=false; dialog.Hide(); }
                     }
                     else if (stopPending) { stopPending=false; if (debug.Active) Send("stop"); }
-                    else if (!failed && debug.State is "running" or "stopping") timer.Start();
+                    else if (restarting && !failed && !debug.Active)
+                    {
+                        restarting=false;
+                        Send("start");
+                    }
+                    else if (failed)
+                    {
+                        restarting=false;
+                        if (command!="status" && debug.State is "running" or "stopping") timer.Start();
+                    }
+                    else if (debug.State is "running" or "stopping") timer.Start();
                 }
             }
             void Toggle(string id)
@@ -195,12 +212,25 @@ namespace NexaCoder.Desktop
             Bind("Over F10",Key.F10,ModifierKeys.None,()=>Send("over"));
             Bind("Into F11",Key.F11,ModifierKeys.None,()=>Send("into"));
             Bind("Out Shift+F11",Key.F11,ModifierKeys.Shift,()=>Send("out"));
-            Bind("Stop Shift+F5",Key.F5,ModifierKeys.Shift,()=>Send("stop"));
+            Bind("Stop Shift+F5",Key.F5,ModifierKeys.Shift,()=>{restarting=false; Send("stop");});
             Bind("Toggle F9",Key.F9,ModifierKeys.None,()=>Toggle(debug.Current));
             Bind("Pause",Key.Pause,ModifierKeys.Control|ModifierKeys.Alt,()=>Send("pause"));
             Add(bar,"Refresh",()=>Send("status"));
             Add(bar,"Apply breakpoints",()=>Send("breakpoints"));
 
+            bar.Children.Add(destination);
+            Bind("Run to Ctrl+F10",Key.F10,ModifierKeys.Control,()=>Send("runTo"));
+            Bind("Clear Ctrl+Shift+F9",Key.F9,ModifierKeys.Control|ModifierKeys.Shift,()=>{
+                if (busy) return;
+                points.Clear();
+                if (debug.Active) Send("breakpoints");
+            });
+            Bind("Run Ctrl+F5",Key.F5,ModifierKeys.Control,()=>Send("noDebug"));
+            Bind("Restart Ctrl+Shift+F5",Key.F5,ModifierKeys.Control|ModifierKeys.Shift,()=>{
+                if (busy) return;
+                restarting=debug.Active;
+                Send(restarting?"stop":"start");
+            });
             edit.Children.Add(new TextBlock {Text="$variable / Block.Item",VerticalAlignment=VerticalAlignment.Center});
             edit.Children.Add(target);
             edit.Children.Add(new TextBlock {Text="=",VerticalAlignment=VerticalAlignment.Center});
@@ -209,7 +239,7 @@ namespace NexaCoder.Desktop
             bar.Children.Add(edit);
             dialog.PreviewKeyDown+=(_,e)=>
             {
-                if (keys.TryGetValue((e.Key,Keyboard.Modifiers),out var run)) { e.Handled=true; if (!e.IsRepeat) run(); }
+                if (keys.TryGetValue((e.Key==Key.System?e.SystemKey:e.Key,Keyboard.Modifiers),out var run)) { e.Handled=true; if (!e.IsRepeat) run(); }
             };
             timer.Tick+=(_,__)=>Send("status");
             dialog.Closing+=(_,e)=>

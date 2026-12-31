@@ -39,13 +39,19 @@ namespace NexaCoder.Core.Mcp
             revision=hash ?? throw new IOException("Reopen the saved workflow.");
         }
 
-        public async Task SendAsync(string action,string device,string points,CancellationToken token,string watches="",string target="",string value="")
+        public async Task SendAsync(string action,string device,string points,CancellationToken token,string watches="",string target="",string value="",string destination="")
         {
             if (!server.IsConnected || server.Options.Url!=null || !server.Tools.Any(t=>t.Name=="emu_debug" && !t.ReadOnlyHint))
                 throw new InvalidOperationException("Connect a local NexaEmulator.Console --mcp server.");
+            bool runTo=action=="runTo";
+            bool noDebug=action=="noDebug";
+            if (runTo && string.IsNullOrWhiteSpace(destination)) throw new InvalidOperationException("Select a node first.");
+            if (noDebug || (runTo && !Active)) action="start";
             bool stepOnEntry = !Active && (action == "into" || action == "over");
             if (stepOnEntry) action = "start";
             var args=new JsonObject { ["action"]=action };
+            if (runTo) args["runTo"]=destination;
+            if (noDebug) args["noDebug"]=true;
             if (action=="start")
             {
                 if (Active) throw new InvalidOperationException("Debug session already active.");
@@ -65,13 +71,13 @@ namespace NexaCoder.Core.Mcp
                     args["value"]=value;
                     args["confirm"]=true;
                 }
-                if (action is "into" or "over" or "out" or "continue" or "set")
+                if (action is "into" or "over" or "out" or "continue" or "runTo" or "set")
                 {
                     if (State!="paused") throw new InvalidOperationException("Wait for a pause before stepping.");
                     args["pauseId"]=pause;
                 }
             }
-            if (action is "start" or "breakpoints") args["breakpoints"]=points;
+            if (action is "start" or "breakpoints") args["breakpoints"]=noDebug ? "" : points;
             var response=await server.CallAsync("emu_debug",args,token);
             if (response.IsError) throw new IOException(response.Text);
             var data=JsonNode.Parse(response.Text)!;
@@ -98,7 +104,9 @@ namespace NexaCoder.Core.Mcp
             displayPorts=(child?["ports"] ?? data["rootPorts"]) as JsonObject;
             Current=at==null ? "" : $"{at["workflow"]}/{at["node"]}";
             Stack=at?["stack"]?.AsArray().Select(n=>n!.GetValue<string>()).ToArray() ?? Array.Empty<string>();
-            Detail=$"{State}   {Current}   {at?["reason"]}\n{data["fault"]}\nVariables\n{at?["variables"]}\nPLC tags\n{at?["tags"]}";
+            string mode=(bool?)data["noDebug"]==true ? "Without debugging\n" :
+                data["runTo"]!=null ? (Active?"Running to ":"Not reached ")+data["runTo"]+"\n" : "";
+            Detail=mode+$"{State}   {Current}   {at?["reason"]}\n{data["fault"]}\nVariables\n{at?["variables"]}\nPLC tags\n{at?["tags"]}";
         }
     }
 }
