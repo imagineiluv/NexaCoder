@@ -248,6 +248,7 @@ namespace NexaCoder.Desktop
                     return;
                 }
                 new WorkflowWindow(dialog.FileName) { Owner = this, Model = () => _vm.Settings?.Llm, Server = () => _vm.GraphToolsAllowed("tb_validate_all") ? _vm.ScenarioServer : null,
+                PlcServer = () => _vm.PlcDebugServer,
                 QualityServer = () => _vm.GraphToolsAllowed("tb_workflow_quality") ? _vm.ScenarioServer : null,
                 ImpactAllowed = () => _vm.GraphToolsAllowed("tb_signal_impact"),
                 LabelPlanAllowed = () => _vm.GraphToolsAllowed("tb_label_plan"),
@@ -259,7 +260,7 @@ namespace NexaCoder.Desktop
         }
     }
 
-    internal sealed class WorkflowWindow : Window
+    internal sealed partial class WorkflowWindow : Window
     {
         public Func<LlmOptions?>? Model { get; set; }
         public Func<McpServerConnection?>? Server { get; set; }
@@ -318,6 +319,7 @@ namespace NexaCoder.Desktop
             layout.Children.Add(status);
             if (!graph.Sequence)
             {
+                Add(bar,"PLC debugger",DebugPlc);
                 Add(bar,"PLC quality on/off",ToggleQuality);
                 Add(bar,"Load interlocks",LoadInterlocks);
                 DockPanel.SetDock(issues,Dock.Bottom);
@@ -787,7 +789,7 @@ namespace NexaCoder.Desktop
             {
                 VerifyRequirements();
                 var target=library.Resolve(graph.Text,nested);
-                var child=new WorkflowWindow(target.File) { Owner=this,Model=Model,QualityServer=QualityServer,Server=Server };
+                var child=new WorkflowWindow(target.File) { Owner=this,Model=Model,QualityServer=QualityServer,Server=Server,PlcServer=PlcServer };
                 int i=child.graph.Nodes.ToList().FindIndex(n=>n.Id==target.Node);
                 if (i<0) throw new InvalidDataException("Missing node "+nested);
                 string before = child.saved;

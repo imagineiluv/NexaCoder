@@ -38,6 +38,7 @@
     <PackageReference Include="YamlDotNet" Version="18.1.2" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="Mcp\PlcDebugger.cs" />
     <Compile Include="Mcp\QualityReport.cs" />
     <Compile Include="Mcp\SignalProposal.cs" />
     <Compile Include="Mcp\SignalDraft.cs" />

@@ -1,0 +1,114 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Threading;
+using NexaCoder.Core.Mcp;
+
+namespace NexaCoder.Desktop
+{
+    internal sealed partial class WorkflowWindow
+    {
+        public Func<McpServerConnection?>? PlcServer { get; set; }
+
+        void DebugPlc()
+        {
+            if (editor.Text!=initial || graph.Text!=saved) throw new InvalidOperationException("Apply edits and save before debugging.");
+            var server=PlcServer?.Invoke() ?? throw new InvalidOperationException("Connect one permitted local NexaEmulator.Console MCP server.");
+            var debug=new PlcDebugger(server,path,saved,tracker.RecordedHash(path));
+            var panel=new DockPanel { Margin=new Thickness(12) };
+            var dialog=new Window { Owner=this,Title="Isolated PLC debugger",Width=800,Height=600,Content=panel,
+                WindowStartupLocation=WindowStartupLocation.CenterOwner };
+            var heading=new TextBlock { Text="Manual run • no listeners or automatic triggers • 5 minute limit\n"+
+                server.Name+" • "+server.Options.Command+" • "+string.Join(" ",server.Options.Args),TextWrapping=TextWrapping.Wrap };
+            var device=new TextBox { ToolTip="Device name. Leave empty for a single device.",Margin=new Thickness(4) };
+            var bar=new WrapPanel();
+            var frames=new WrapPanel();
+            var points=new TextBox { AcceptsReturn=true,Height=76,VerticalScrollBarVisibility=ScrollBarVisibility.Auto };
+            var watches=new TextBox {Margin=new Thickness(4),ToolTip="Set before starting. Comma-separated Block.Item names."};
+            var output=new TextBox { IsReadOnly=true,TextWrapping=TextWrapping.Wrap,VerticalScrollBarVisibility=ScrollBarVisibility.Auto };
+            foreach (var element in new FrameworkElement[]{heading,new TextBlock{Text="Device"},device,bar,
+                new TextBlock{Text="Breakpoints • workflowId/nodeId per line • F9 toggles the paused node"},points,frames,new TextBlock{Text="PLC watches at pause • Block.Item, Block.Item"},watches})
+            {
+                DockPanel.SetDock(element,Dock.Top);
+                panel.Children.Add(element);
+            }
+            panel.Children.Add(output);
+            var timer=new DispatcherTimer {Interval=TimeSpan.FromMilliseconds(180)};
+            bool busy=false,closing=false,stopPending=false;
+            var keys=new Dictionary<(Key,ModifierKeys),Action>();
+            void Bind(string label,Key key,ModifierKeys modifier,Action action)
+            {
+                Add(bar,label,action);
+                keys.Add((key,modifier),action);
+            }
+            async void Send(string command)
+            {
+                if (busy) { if (command=="stop") stopPending=true; return; }
+                if (command=="status" && !debug.Active) return;
+                bool failed=false;
+                busy=true;
+                timer.Stop();
+                try
+                {
+                    if (server!=PlcServer?.Invoke()) throw new InvalidOperationException("MCP connection or permission changed.");
+                    await debug.SendAsync(command,device.Text,points.Text,CancellationToken.None,watches.Text);
+                    output.Text=debug.Detail;
+                    device.IsEnabled=watches.IsEnabled=!debug.Active;
+                    frames.Children.Clear();
+                    foreach (var frame in debug.Stack)
+                        frames.Children.Add(new Border { Margin=new Thickness(3),Padding=new Thickness(6),Background=Brushes.LightSteelBlue,
+                            Child=new TextBlock {Text=frame+"  →",Foreground=Brushes.Black} });
+                    if (debug.Current.Length!=0) frames.Children.Add(new TextBlock {Text=debug.Current,Foreground=Brushes.Black,Background=Brushes.Khaki,Margin=new Thickness(4)});
+                }
+                catch (Exception e) { failed=true; output.Text=e.Message; }
+                finally
+                {
+                    busy=false;
+                    if (closing)
+                    {
+                        if (debug.Active && command!="stop") Send("stop");
+                        else { closing=false; dialog.Hide(); }
+                    }
+                    else if (stopPending) { stopPending=false; if (debug.Active) Send("stop"); }
+                    else if (!failed && debug.State is "running" or "stopping") timer.Start();
+                }
+            }
+            void Toggle()
+            {
+                if (busy || debug.State!="paused" || debug.Current.Length==0) return;
+                var lines=points.Text.Split(new[]{'\n','\r'},StringSplitOptions.RemoveEmptyEntries).ToList();
+                if (!lines.Remove(debug.Current)) lines.Add(debug.Current);
+                points.Text=string.Join("\r\n",lines);
+                Send("breakpoints");
+            }
+            Bind("Start / continue F5",Key.F5,ModifierKeys.None,()=>Send(debug.Active?"continue":"start"));
+            Bind("Over F10",Key.F10,ModifierKeys.None,()=>Send("over"));
+            Bind("Into F11",Key.F11,ModifierKeys.None,()=>Send("into"));
+            Bind("Out Shift+F11",Key.F11,ModifierKeys.Shift,()=>Send("out"));
+            Bind("Stop Shift+F5",Key.F5,ModifierKeys.Shift,()=>Send("stop"));
+            Bind("Toggle F9",Key.F9,ModifierKeys.None,Toggle);
+            Bind("Pause",Key.Pause,ModifierKeys.Control|ModifierKeys.Alt,()=>Send("pause"));
+            Add(bar,"Refresh",()=>Send("status"));
+            Add(bar,"Apply breakpoints",()=>Send("breakpoints"));
+            dialog.PreviewKeyDown+=(_,e)=>
+            {
+                if (keys.TryGetValue((e.Key,Keyboard.Modifiers),out var run)) { e.Handled=true; if (!e.IsRepeat) run(); }
+            };
+            timer.Tick+=(_,__)=>Send("status");
+            dialog.Closing+=(_,e)=>
+            {
+                if (!busy && !debug.Active) return;
+                e.Cancel=true;
+                closing=true;
+                if (!busy) dialog.Dispatcher.BeginInvoke(new Action(()=>Send("stop")));
+            };
+            try { dialog.ShowDialog(); }
+            finally { timer.Stop(); }
+        }
+    }
+}

@@ -1,0 +1,72 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text.Json.Nodes;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace NexaCoder.Core.Mcp
+{
+    public sealed class PlcDebugger
+    {
+        readonly McpServerConnection server;
+        readonly string workflow, filename, revision;
+        string? session;
+        int pause;
+        public string State { get; private set; } = "idle";
+        public string Current { get; private set; } = "";
+        public string Detail { get; private set; } = "";
+        public string[] Stack { get; private set; } = Array.Empty<string>();
+        public bool Active => State is "paused" or "running" or "stopping";
+
+        public PlcDebugger(McpServerConnection server,string path,string text,string? hash)
+        {
+            this.server=server;
+            workflow=(string?)JsonNode.Parse(text)?["metadata"]?["id"] ?? throw new InvalidDataException("Workflow metadata.id required.");
+            filename=Path.GetFileName(path);
+            revision=hash ?? throw new IOException("Reopen the saved workflow.");
+        }
+
+        public async Task SendAsync(string action,string device,string points,CancellationToken token,string watches="")
+        {
+            if (!server.IsConnected || server.Options.Url!=null || !server.Tools.Any(t=>t.Name=="emu_debug" && !t.ReadOnlyHint))
+                throw new InvalidOperationException("Connect a local NexaEmulator.Console --mcp server.");
+            bool stepOnEntry = !Active && (action == "into" || action == "over");
+            if (stepOnEntry) action = "start";
+            var args=new JsonObject { ["action"]=action };
+            if (action=="start")
+            {
+                if (Active) throw new InvalidOperationException("Debug session already active.");
+                args["workflow"]=workflow;
+                args["stopOnEntry"]=stepOnEntry; args["confirm"]=true;
+                args["filename"]=filename;
+                args["watches"]=watches;
+                args["revision"]=revision;
+                if (!string.IsNullOrWhiteSpace(device)) args["device"]=device.Trim();
+            }
+            else
+            {
+                args["session"]=session ?? throw new InvalidOperationException("Start the simulation first.");
+                if (action is "into" or "over" or "out" or "continue")
+                {
+                    if (State!="paused") throw new InvalidOperationException("Wait for a pause before stepping.");
+                    args["pauseId"]=pause;
+                }
+            }
+            if (action is "start" or "breakpoints") args["breakpoints"]=points;
+            var response=await server.CallAsync("emu_debug",args,token);
+            if (response.IsError) throw new IOException(response.Text);
+            var data=JsonNode.Parse(response.Text)!;
+            string next=data["session"]!.GetValue<string>();
+            if (action!="start" && next!=session) throw new IOException("Debug session changed.");
+            session=next;
+            State=data["state"]!.GetValue<string>();
+            pause=data["pauseId"]!.GetValue<int>();
+            var at=data["location"];
+            Current=at==null ? "" : $"{at["workflow"]}/{at["node"]}";
+            Stack=at?["stack"]?.AsArray().Select(n=>n!.GetValue<string>()).ToArray() ?? Array.Empty<string>();
+            Detail=$"{State}   {Current}   {at?["reason"]}\n{data["fault"]}\nVariables\n{at?["variables"]}\nPLC tags\n{at?["tags"]}";
+        }
+    }
+}
