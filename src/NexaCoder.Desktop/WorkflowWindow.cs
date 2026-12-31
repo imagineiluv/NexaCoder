@@ -38,10 +38,11 @@ namespace NexaCoder.Desktop
         public Func<bool>? DebugAllowed { get; set; }
         readonly HashSet<int> breakpoints = new();
         ScenarioDebugger? debugger;
+        ScenarioTrace? automatic;
         readonly Dictionary<int,string> conditions = new();
         readonly TextBox watch = new() { IsReadOnly = true, Height = 220, Visibility = Visibility.Collapsed,
             FontFamily = new FontFamily("Consolas"), TextWrapping = TextWrapping.Wrap, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
-        string Mark(int i) => conditions.ContainsKey(i) ? "◆ " : breakpoints.Contains(i) ? "● " : "";
+        string Mark(int i) => automatic?.Start == i ? "AI ● " : conditions.ContainsKey(i) ? "◆ " : breakpoints.Contains(i) ? "● " : "";
         readonly CheckBox autoCheck = new() { Content = "Auto-check via TestBench MCP", VerticalAlignment = VerticalAlignment.Center,
             ToolTip = "Validate the entire profile on the local TestBench server after each edit. No save or run." };
         CancellationTokenSource? checking;
@@ -204,21 +205,44 @@ namespace NexaCoder.Desktop
                     commands.IsEnabled = false;
                     status.Text = "Stopping the current session before revalidation…";
                 });
+                var handover = new Button { Content = "Pause and take control", Visibility = Visibility.Collapsed };
+                DockPanel.SetDock(handover,Dock.Top);
+                layout.Children.Insert(1,handover);
+                void TakeControl()
+                {
+                    if (automatic == null || debugger == null) return;
+                    automatic.Release(debugger);
+                    automatic = null;
+                    debugger.ReplaceBreakpoints(breakpoints,conditions);
+                    if (debugger.PauseId == 0) debugger.Request("pause");
+                    handover.Visibility = Visibility.Collapsed;
+                    commands.IsEnabled = true;
+                    status.Text = "Manual control requested";
+                }
+                handover.Click += (_,__) => TakeControl();
+                string? failedMode = null;
                 ScenarioProgress? failure = null;
                 WorkflowGraph? failedGraph = null;
-                var diagnose = Add(bar,"AI diagnosis",() =>
+                Button diagnose = null!;
+                diagnose = Add(bar,"AI diagnosis",() =>
                 {
                     if (failure?.FailedIndex is not int failed || failedGraph != graph)
                         throw new InvalidOperationException("Run the current scenario again for fresh evidence.");
                     CurrentServer();
-                    AskAI(failure.Evidence,failed);
+                    AskAI(failure.Evidence,failed,plan =>
+                    {
+                        if (modes.SelectedItem as string != failedMode)
+                            throw new InvalidOperationException("Restore the failed test mode before tracing.");
+                        Launch(true,plan);
+                    });
                 });
                 diagnose.Visibility = Visibility.Collapsed;
                 var start = Add(bar,"Run locally",() => Launch(false));
                 var debugStart = Add(bar,"Debug  F5",() => Launch(true));
-                async void Launch(bool debug)
+                async void Launch(bool debug,ScenarioTrace? trace = null)
                 {
                     bool restartAfterCleanup = false;
+                    bool reproduced = false;
                     try
                     {
                         if (running || saved != graph.Text || editor.Text != initial || validated != graph.Text)
@@ -230,13 +254,20 @@ namespace NexaCoder.Desktop
                         failure = null;
                         diagnose.Visibility = Visibility.Collapsed;
                         debugger = debug ? new ScenarioDebugger() : null;
-                        debugger?.Breakpoints.UnionWith(breakpoints);
-                        if (debugger != null) foreach (var pair in conditions) debugger.Conditions.Add(pair.Key,pair.Value);
+                        automatic = trace;
+                        if (trace != null) debugger!.Breakpoints.Add(trace.Start);
+                        else debugger?.Breakpoints.UnionWith(breakpoints);
+                        if (debugger != null && trace == null) foreach (var pair in conditions) debugger.Conditions.Add(pair.Key,pair.Value);
                         watch.Text = ""; watch.Visibility = debug ? Visibility.Visible : Visibility.Collapsed;
                         restarting = false;
                         commands.IsEnabled = true;
                         restart.IsEnabled = false;
                         if (debug) commands.Visibility = Visibility.Visible;
+                        if (trace != null)
+                        {
+                            commands.IsEnabled = false;
+                            handover.Visibility = Visibility.Visible;
+                        }
                         resume.IsEnabled = move.IsEnabled = runTo.IsEnabled = step.IsEnabled = false;
                         running = true; stopRequested = false;
                         bar.IsEnabled = actions.IsEnabled = false; editor.IsReadOnly = true;
@@ -250,18 +281,33 @@ namespace NexaCoder.Desktop
                             {
                                 if (debugger != null)
                                 {
-                                    breakpoints.Clear(); conditions.Clear();
-                                    breakpoints.UnionWith(debugger.Breakpoints);
-                                    foreach (var pair in debugger.Conditions) conditions.Add(pair.Key,pair.Value);
+                                    if (automatic == null)
+                                    {
+                                        breakpoints.Clear(); conditions.Clear();
+                                        breakpoints.UnionWith(debugger.Breakpoints);
+                                        foreach (var pair in debugger.Conditions) conditions.Add(pair.Key,pair.Value);
+                                    }
                                     if (watch.Text != debugger.WatchText) watch.Text = debugger.WatchText;
                                 }
                                 final = progress.State;
                                 restart.IsEnabled = !stopRequested && progress.State is "running" or "paused";
                                 ShowProgress(progress);
+                                if (automatic != null && debugger != null && !stopRequested)
+                                {
+                                    var issue = automatic.Observe(debugger,progress);
+                                    status.Text += $" • AI trace {automatic.Count}/{ScenarioTrace.Limit} • {automatic.Reason}";
+                                    if (issue != null) { stopRequested = true; status.Text = issue; }
+                                    if (progress.State == "pass") status.Text += " • Failure did not reproduce";
+                                }
                                 if (progress.Evidence != null)
                                 {
                                     failedGraph = graph;
-                                    failure = progress;
+                                    reproduced = !stopRequested && automatic != null && automatic.Count > 0 &&
+                                        automatic.Failed == progress.FailedIndex;
+                                    if (automatic != null && !reproduced) status.Text += " • Original failure location not confirmed";
+                                    failedMode = mode;
+                                    failure = automatic != null && automatic.Count > 0
+                                        ? progress with { Evidence = automatic.Evidence(progress.Evidence) } : progress;
                                     diagnose.Visibility = Visibility.Visible;
                                 }
                                 if (debugger?.Problem != null) status.Text = debugger.Problem;
@@ -283,10 +329,22 @@ namespace NexaCoder.Desktop
                     {
                         running = false;
                         debugger = null;
+                        if (automatic != null && automatic.Start < vertices.Count)
+                        {
+                            int position = automatic.Start;
+                            automatic = null;
+                            var vertex = vertices[position];
+                            if (vertex.Content is string label && label.StartsWith("AI ● ",StringComparison.Ordinal))
+                                vertex.Content = Mark(position) + label.Substring("AI ● ".Length);
+                        }
+                        automatic = null;
+                        handover.Visibility = Visibility.Collapsed;
                         commands.Visibility = Visibility.Collapsed;
                         bar.IsEnabled = actions.IsEnabled = canvas.IsHitTestVisible = true; editor.IsReadOnly = false;
                         stop.Visibility = Visibility.Collapsed;
                         if (restartAfterCleanup) Launch(true);
+                        else if (reproduced && failure != null && !stopRequested)
+                            diagnose.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     }
                 }
                 start.ToolTip = "Run without debugging (Ctrl+F5)";
@@ -312,6 +370,7 @@ namespace NexaCoder.Desktop
                         (Key.F5,ModifierKeys.Shift) when running => stop,
                         _ => null
                     };
+                    if (target == pause && automatic != null) { key.Handled = true; TakeControl(); return; }
                     if (target == null || !target.IsEnabled) return;
                     key.Handled = true;
                     target.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -439,14 +498,14 @@ namespace NexaCoder.Desktop
             finally { if (checking == pending) checking = null; }
         }
 
-        void AskAI(string? evidence = null,int failed = -1)
+        void AskAI(string? evidence = null,int failed = -1,Action<ScenarioTrace>? launch = null)
         {
             if (editor.Text != initial) throw new InvalidOperationException("Apply pending edits first.");
             var options = Model?.Invoke() ?? throw new InvalidOperationException("Open a project folder to configure the model.");
             var revision = new GraphRevision(graph,evidence != null ? selected.Concat(new[]{failed}).ToArray() : selected.Count > 0 ? selected.ToArray() :
                 !edge && index >= 0 ? new[] { index } : Array.Empty<int>());
             var panel = new DockPanel { Margin = new Thickness(12) };
-            var dialog = new Window { Title = "Review AI edits", Owner = this, Content = panel,
+            var dialog = new Window { Title = evidence == null ? "Review AI edits" : "Failure diagnosis and AI auto debug", Owner = this, Content = panel,
                 Width = 900, Height = 650, WindowStartupLocation = WindowStartupLocation.CenterOwner };
             var info = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(4),
                 Text = "Send the left-hand JSON and your request to " + options.Model + " at " + options.BaseUrl };
@@ -475,13 +534,33 @@ namespace NexaCoder.Desktop
             dialog.Closed += (_,__) => cancel.Cancel();
             var request = new Button { Content = "Send & check", Margin = new Thickness(3), Padding = new Thickness(8,5,8,5) };
             tools.Children.Add(request);
+            ScenarioTrace? planned = null;
+            var plan = new Button { Content = "AI auto debug • plan trace", Margin = new Thickness(3) };
+            if (launch != null) tools.Children.Add(plan);
+            plan.Click += async (_,__) =>
+            {
+                plan.IsEnabled = request.IsEnabled = prompt.IsEnabled = false;
+                try
+                {
+                    CurrentServer();
+                    using var client = new OpenAiChatClient(options,null,true);
+                    var candidate = await ScenarioTrace.PlanAsync(client,failed,evidence!,revision.Preview(graph),cancel.Token);
+                    if (cancel.IsCancellationRequested) return;
+                    if (MessageBox.Show(dialog,$"Observe from step {candidate.Start+1} • prior failure at {failed+1}\n{candidate.Reason}\n\nOne local run, up to 32 steps and 300 seconds. Scenario actions will run. User breakpoints are suspended. No automated edits. Review captured values before sending for diagnosis.",
+                        "Review AI trace",MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
+                    planned = candidate;
+                    dialog.DialogResult = false;
+                }
+                catch (Exception ex) { if (!cancel.IsCancellationRequested) info.Text = ex.Message; }
+                finally { plan.IsEnabled = request.IsEnabled = prompt.IsEnabled = true; }
+            };
             var accept = Add(tools,"Apply to draft",() => dialog.DialogResult = true);
             accept.IsEnabled = false;
             Add(tools,"Cancel",dialog.Close);
             prompt.TextChanged += (_,__) => { accept.IsEnabled = false; after.Clear(); };
             request.Click += async (_,__) =>
             {
-                request.IsEnabled = accept.IsEnabled = prompt.IsEnabled = false;
+                plan.IsEnabled = request.IsEnabled = accept.IsEnabled = prompt.IsEnabled = false;
                 after.Clear();
                 info.Text = "Generating and checking selected items…";
                 try
@@ -518,9 +597,11 @@ namespace NexaCoder.Desktop
                     if (approved == null) info.Text = "Local structure check passed. Review changes on the right before applying.";
                 }
                 catch (Exception ex) { if (!cancel.IsCancellationRequested) info.Text = ex.Message; }
-                finally { request.IsEnabled = prompt.IsEnabled = true; }
+                finally { plan.IsEnabled = request.IsEnabled = prompt.IsEnabled = true; }
             };
-            if (dialog.ShowDialog() == true && proposal != null)
+            bool apply = dialog.ShowDialog() == true;
+            if (planned != null) { launch!(planned); return; }
+            if (apply && proposal != null)
             {
                 undo.Push(graph.Text); redo.Clear();
                 graph = proposal;

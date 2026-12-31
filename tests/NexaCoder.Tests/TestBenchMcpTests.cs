@@ -22,6 +22,60 @@ namespace NexaCoder.Tests
             return exe;
         }
 
+        [Theory]
+        [InlineData("{'start':-1,'reason':'before'}")]
+        [InlineData("{'start':5,'reason':'after'}")]
+        [InlineData("{'start':1,'reason':'test','write':1}")]
+        public async Task TraceRejectsOutOfScopePlans(string response)
+        {
+            var llm = new ScriptedLlm().ThenAnswer(response.Replace('\'','"'));
+            await Assert.ThrowsAsync<InvalidDataException>(() => ScenarioTrace.PlanAsync(llm,4,"failure","items",default));
+        }
+
+        [Fact]
+        public async Task TraceRecordsEachPauseOnceAndYieldsPendingStep()
+        {
+            var llm = new ScriptedLlm().ThenAnswer("{\"start\":1,\"reason\":\"check PLC\"}");
+            var trace = await ScenarioTrace.PlanAsync(llm,2,"failure","items",default);
+            var debug = new ScenarioDebugger();
+            var progress = new ScenarioProgress("run","paused",1,new Dictionary<int,string>(),"");
+            debug.Update(7);
+            debug.Observe(JsonNode.Parse("{\"watch\":{\"tag.Ready\":1,\"text\":\"secret\"}}")!.AsObject());
+            Assert.Null(trace.Observe(debug,progress));
+            Assert.Equal("step",debug.Take());
+            Assert.Null(trace.Observe(debug,progress));
+            Assert.Null(debug.Take());
+            debug.Update(8);
+            Assert.Null(trace.Observe(debug,progress with { Current = 2 }));
+            Assert.Equal(2,trace.Count);
+            Assert.Contains("tag.Ready",trace.Evidence("{}"));
+            Assert.DoesNotContain("secret",trace.Evidence("{}"));
+            trace.Release(debug);
+            Assert.Null(debug.Take());
+            debug.Update(9);
+            trace.Observe(debug,progress with { Current = 3 });
+            Assert.Null(debug.Take());
+        }
+
+        [Fact]
+        public void TraceStopsAtLimitAndRejectsUnexpectedPositions()
+        {
+            var debug = new ScenarioDebugger();
+            var trace = new ScenarioTrace(0,31,"watch");
+            var progress = new ScenarioProgress("run","paused",0,new Dictionary<int,string>(),"");
+            for (int i = 0; i < 32; i++)
+            {
+                debug.Update(i+1);
+                Assert.Null(trace.Observe(debug,progress with { Current = i }));
+                Assert.Equal("step",debug.Take());
+            }
+            debug.Update(33);
+            Assert.NotNull(trace.Observe(debug,progress with { Current = 32 }));
+            Assert.Null(debug.Take());
+            Assert.Throws<InvalidDataException>(() => new ScenarioTrace(0,32,"watch"));
+            Assert.NotNull(new ScenarioTrace(1,1,"watch").Observe(debug,progress));
+            Assert.Null(debug.Take());
+        }
         [Fact]
         public void Trusted_installation_is_on_demand_and_read_only_by_default()
         {

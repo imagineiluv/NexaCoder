@@ -40,6 +40,11 @@ namespace NexaCoder.Core.Mcp
             return true;
         }
 
+        internal JsonObject? TraceWatch { get; private set; }
+        internal void DiscardTraceStep()
+        {
+            if (pending == "step") pending = null;
+        }
         public string WatchText { get; private set; } = "";
         public int PauseId { get; private set; }
         string? pending;
@@ -100,6 +105,14 @@ namespace NexaCoder.Core.Mcp
                         writable.Add(new DebugTarget(pair.Key,pair.Value!.GetValue<string>(),version.GetValue<int>(),PauseId,current.GetValue<decimal>()));
             Writable = writable;
             CleanupComplete = report["cleanupComplete"]?.GetValue<bool>() == true;
+            TraceWatch = null;
+            if (PauseId > 0 && report["watch"] is JsonObject values)
+            {
+                TraceWatch = new JsonObject();
+                foreach (var entry in values.Take(128))
+                    if (entry.Value is JsonValue number && number.TryGetValue<decimal>(out _))
+                        TraceWatch[entry.Key] = number.DeepClone();
+            }
             WatchText = "LIVE WATCH\n" + Values(report["watch"]);
             if (report["moves"]?.GetValue<int>() > 0 && report["history"] is JsonArray history)
             {
