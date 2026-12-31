@@ -250,8 +250,8 @@ namespace NexaCoder.Core.Llm
 
             var idleSpan = TimeSpan.FromSeconds(Math.Max(5, _options.IdleTimeoutSeconds));
             using var idle = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            idle.CancelAfter(idleSpan);
-            var flow = new Flow(idleSpan, LostAfter, request.Tools.Count == 0 ? 0 : request.MaxTokens ?? _options.ReservedOutputTokens, _options.StreamPauseSeconds);
+            var flow = new Flow(idleSpan, LostAfter, request.Tools.Count == 0 ? 0 : request.MaxTokens ?? _options.ReservedOutputTokens, _options.StreamPauseSeconds, Signs);
+            idle.CancelAfter(flow.Waiting);
             ResponseAccumulator? acc = null;
             try
             {
@@ -295,6 +295,7 @@ namespace NexaCoder.Core.Llm
 
                     cancellationToken.ThrowIfCancellationRequested();
                     if (acc.ServerGaveUp is { } gaveUp) throw new LlmException($"The LLM server broke off the reply (finish_reason {gaveUp}).");
+                    Signs.Answered();
                     bool thinkingOff = body["chat_template_kwargs"]?["enable_thinking"] is JsonValue on && on.TryGetValue<bool>(out var thinks) && !thinks;
                     return acc.Build(request.Tools.Count == 0 ? Array.Empty<string>() : request.KnownToolNames ?? request.Tools.Select(t => t.Name).ToList(), thinkingOff);
                 }
@@ -306,6 +307,12 @@ namespace NexaCoder.Core.Llm
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
+                if (flow.MissesSigns is { } every)
+                {
+                    Signs.GaveUp();
+                    throw new LlmException($"Nothing came from the LLM server for {flow.Waiting.TotalSeconds:0}s, not even the sign that it is working, which it gives every {every.TotalSeconds:0}s. The connection was probably lost on the way.", null, null, partialResponse: acc?.HasProgress == true);
+                }
+
                 if (flow.Waiting < idleSpan)
                     throw new LlmException($"The reply stopped arriving in the middle: nothing came for {flow.Waiting.TotalSeconds:0}s after it had been flowing. The connection was probably lost on the way{(_options.StreamPauseSeconds > 0 ? " (llm.streamPauseSeconds)" : "")}.", null, null, partialResponse: true);
                 throw new LlmException($"No progress from the LLM server for {idleSpan.TotalSeconds:0}s (llm.idleTimeoutSeconds).", null, null, partialResponse: acc?.HasProgress == true);
@@ -333,10 +340,13 @@ namespace NexaCoder.Core.Llm
         /// <summary>A reply that was flowing and then is silent for so long will not go on.</summary>
         internal TimeSpan LostAfter { get; set; } = TimeSpan.FromSeconds(60);
 
+        internal SignsOfLife Signs { get; } = new();
+
         /// <summary>
         /// How long to wait for the next piece of a reply. Before the first one a server may read a long prompt for minutes. Once they
         /// come, silence means that the connection was lost on the way (a VPN, a proxy): the server had long finished, and NexaCoder
         /// waited for five minutes. Only a tool call may be held back until it is whole, so with tools the wait covers the output that is left.
+        /// All this is shorter with a server that gives signs of life.
         /// </summary>
         sealed class Flow
         {
@@ -345,34 +355,60 @@ namespace NexaCoder.Core.Llm
             readonly TimeSpan? _pause;
             readonly int _maxTokens;
             readonly Stopwatch _sinceFirst = new();
+            readonly SignsOfLife _signs;
+            readonly SignsOfLife.Count _count = new();
+            readonly Stopwatch _sinceLine = Stopwatch.StartNew();
             int _pieces;
 
             /// <param name="maxTokens">The longest reply when it may call tools, 0 when it cannot.</param>
             /// <param name="pauseSeconds">llm.streamPauseSeconds: the longest pause once the reply has begun, 0 when it is to be found out here.</param>
-            public Flow(TimeSpan idle, TimeSpan lost, int maxTokens, int pauseSeconds)
+            public Flow(TimeSpan idle, TimeSpan lost, int maxTokens, int pauseSeconds, SignsOfLife signs)
             {
                 if (pauseSeconds > 0) _pause = TimeSpan.FromSeconds(Math.Min(idle.TotalSeconds, Math.Max(5, pauseSeconds)));
-                _idle = Waiting = idle;
+                _idle = idle;
                 _lost = lost;
                 _maxTokens = maxTokens;
+                _signs = signs;
+                Wait(idle);
             }
 
             public TimeSpan Waiting { get; private set; }
 
+            /// <summary>How far apart the signs of life are, when it is them that are waited for; else null.</summary>
+            public TimeSpan? MissesSigns { get; private set; }
+
+            /// <summary>Waits so long for the next line, or for the next sign of life when that is due sooner.</summary>
+            TimeSpan Wait(TimeSpan most)
+            {
+                MissesSigns = _signs.Every(_pieces > 0) is { } every && SignsOfLife.Wait(every, _lost) < most ? every : null;
+                return Waiting = MissesSigns is { } missed ? SignsOfLife.Wait(missed, _lost) : most;
+            }
+
+            /// <summary>The wait ends because the reply makes no progress, whatever signs of life come.</summary>
+            public void Stuck() => (MissesSigns, Waiting) = (null, _idle);
+
             public TimeSpan Next()
             {
                 _sinceFirst.Start();
+                _sinceLine.Restart();
                 _pieces++;
-                if (_pause is { } pause) return Waiting = pause;
-                if (_pieces < Enough) return Waiting = _idle;
+                if (_pause is { } pause) return Wait(pause);
+                if (_pieces < Enough) return Wait(_idle);
                 double each = _sinceFirst.Elapsed.TotalSeconds / (_pieces - 1);
                 double wait = Math.Max(_lost.TotalSeconds, 40 * each);
                 if (_maxTokens > 0) wait = Math.Max(wait, 30 + 1.5 * each * Math.Max(0, _maxTokens - _pieces));
-                return Waiting = wait < _idle.TotalSeconds ? TimeSpan.FromSeconds(wait) : _idle;
+                return Wait(wait < _idle.TotalSeconds ? TimeSpan.FromSeconds(wait) : _idle);
             }
 
             /// <summary>The server says that it is there, without a piece of the reply.</summary>
-            public TimeSpan Alive() => Waiting = _pieces > 0 && _pause is { } pause ? pause : _idle;
+            public TimeSpan Alive() => Wait(_pieces > 0 && _pause is { } pause ? pause : _idle);
+
+            /// <summary>The line that came is only that: a sign of life.</summary>
+            public void Sign()
+            {
+                _signs.Seen(_count, _pieces > 0, _sinceLine.Elapsed);
+                _sinceLine.Restart();
+            }
         }
 
         async Task ReadEventStreamAsync(Stream stream, ResponseAccumulator acc, CancellationTokenSource idle, TimeSpan idleSpan, Flow flow)
@@ -392,13 +428,10 @@ namespace NexaCoder.Core.Llm
                 }
 
                 if (line.Length == 0) continue; // the end of an event
-                if (!acc.HasTerminal && longest - sinceProgress.Elapsed is var left && left > TimeSpan.Zero)
-                {
-                    var alive = flow.Alive();
-                    idle.CancelAfter(left < alive ? left : alive);
-                }
-
-                if (line[0] == ':') continue;
+                bool comment = line[0] == ':';
+                if (comment) flow.Sign();
+                WaitOn();
+                if (comment) continue;
                 acc.AddRaw(line);
                 int progress = acc.ProgressVersion;
                 bool hadTerminal = acc.HasTerminal;
@@ -420,6 +453,19 @@ namespace NexaCoder.Core.Llm
                     sinceProgress.Restart();
                     idle.CancelAfter(flow.Next());
                 }
+                else if (!acc.HasTerminal)
+                {
+                    flow.Sign();
+                    WaitOn();
+                }
+            }
+
+            void WaitOn()
+            {
+                if (acc.HasTerminal || longest - sinceProgress.Elapsed is var left && left <= TimeSpan.Zero) return;
+                var alive = flow.Alive();
+                if (left < alive) flow.Stuck();
+                idle.CancelAfter(left < alive ? left : alive);
             }
         }
 
