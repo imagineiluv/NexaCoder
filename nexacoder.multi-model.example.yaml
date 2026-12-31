@@ -55,6 +55,7 @@ agent:
       maxOutputTokens: 4096
       toolMode: native
   nextStepHints: auto
+  fileTaskContract: auto
   semanticRequestHints: auto
   connectedCode: auto
 # Presets do not grant tool or network permissions.

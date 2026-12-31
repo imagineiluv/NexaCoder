@@ -32,7 +32,7 @@ namespace NexaCoder.Tools.CSharp
         {
             "on" => true,
             "off" => false,
-            _ => ModelProfile.For(config).GuidedHints,
+            _ => ModelProfile.GuidedEvidence(config),
         };
 
         /// <param name="first">Only for the declarations and statements in these lines: what the model was shown.</param>

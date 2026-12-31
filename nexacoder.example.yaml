@@ -16,6 +16,8 @@ agent:
     '*gpt-oss-20b*': gpt-oss
     '*qwen3-8b*': small
   nextStepHints: auto
+  # GLM 5.2: verify explicitly named file reads and net file changes before claiming completion.
+  fileTaskContract: auto
   semanticRequestHints: auto
   connectedCode: auto
 # Keep owner permission rules unchanged; model profiles never grant tool permissions.

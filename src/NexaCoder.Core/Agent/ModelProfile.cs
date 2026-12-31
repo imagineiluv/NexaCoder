@@ -44,6 +44,12 @@ namespace NexaCoder.Core.Agent
 
         public bool GuidedHints => this == Small || this == GptOss;
 
+        // GLM 5.2 retains its complete tool definitions and instructions, but benefits from the bounded
+        // compiler evidence and corrective next-step hints that are useful for smaller agents.
+        public static bool GuidedEvidence(NexaConfig config) => For(config).GuidedHints || NexaCoder.Core.Llm.SamplingPresets.IsGlm52(config.Llm.Model);
+        public static int EffectiveRequestMapChars(NexaConfig config) => config.Agent.RequestMapChars ??
+            Math.Max(For(config).RequestMapChars, NexaCoder.Core.Llm.SamplingPresets.IsGlm52(config.Llm.Model) ? 1200 : 0);
+
         /// <summary>The system prompt has the 8 most important rules and an example instead of all rules.</summary>
         public bool ShortRules { get; }
 

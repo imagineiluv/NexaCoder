@@ -554,6 +554,9 @@ namespace NexaCoder.Core.Config
         /// </summary>
         public string NextStepHints { get; set; } = "auto";
 
+        /// <summary>Explicit file read/write completion evidence: auto for GLM 5.2, on, or off.</summary>
+        public string FileTaskContract { get; set; } = "auto";
+
         /// <summary>
         /// How many times the model is asked where the first change for a bug belongs; the place most answers agree on is taken.
         /// 1: as it comes. Not set: 5 with the small profile, else 1. At most 9; it stops as soon as more than half agree. When they

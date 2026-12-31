@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -49,6 +49,7 @@ namespace NexaCoder.Core.Agent
         readonly SessionStore? _store;
         readonly List<string> _pendingNotes = new();
         bool _autoCheckOff;
+        RequestFileContract? _fileContract;
 
         /// <summary>The caller runs the tests itself after each request, as a goal does with its checks.</summary>
         internal bool TestsFollow { get; set; }
@@ -337,6 +338,8 @@ namespace NexaCoder.Core.Agent
             _context.Backups.CurrentTurn = Session.Turns;
             _context.CurrentRequest = input;
             _context.MutationScope = Session.Mode == AgentMode.Build ? FileMutationScope.From(input, _context) : null;
+            _fileContract = Session.Mode == AgentMode.Build && _childSteps is null
+                ? RequestFileContract.From(input, _context) : null;
             Undo.ClearRedo();
             Session.CurrentRequest = input;
             if (string.IsNullOrWhiteSpace(Session.Title)) Session.Title = TitleFrom(input);
@@ -424,6 +427,12 @@ namespace NexaCoder.Core.Agent
                     var nothing = scope.DescribeRefused(_context);
                     observer.OnNotice(nothing);
                     result = result with { FinalText = (result.FinalText + "\n\n" + nothing).Trim(), Reason = AgentStopReason.CheckFailed };
+                }
+
+                if (result.Reason == AgentStopReason.Completed && _fileContract?.Missing(_context) is { } unverified)
+                {
+                    observer.OnNotice(unverified);
+                    result = result with { FinalText = (result.FinalText + "\n\n" + unverified).Trim(), Reason = AgentStopReason.CheckFailed };
                 }
 
                 if (await PutBackTestsAsync(input, result.Reason, observer, cancellationToken) is { } put) result = result with { FinalText = (result.FinalText + "\n\n" + put).Trim() };
@@ -546,7 +555,7 @@ namespace NexaCoder.Core.Agent
                 mustLook &= !_inWindow;
                 followed = Follow is null || _inWindow || images.Count > 0 || compared != Stats[AgentStats.RequestCompared] ? null : await Follow(input, observer.OnNotice, cancellationToken);
                 mustLook &= followed is not { HasCode: true };
-                if (_context.MutationScope is null && !RepairEvidence.TestsOnly(input) && Pipeline is not null && images.Count == 0 && maxSteps > FixPipeline.MaxSteps && ChangeRequest(input) is { } bug && FixPipeline.Fits(bug))
+                if (_fileContract is null && _context.MutationScope is null && !RepairEvidence.TestsOnly(input) && Pipeline is not null && images.Count == 0 && maxSteps > FixPipeline.MaxSteps && ChangeRequest(input) is { } bug && FixPipeline.Fits(bug))
                 {
                     pipeline = Pipeline.Start(bug, attachments, _llm, Config.Llm, Session, call => ExecuteToolAsync(call, observer, cancellationToken), observer);
                     await pipeline.ExecuteAsync(cancellationToken);
@@ -618,6 +627,8 @@ namespace NexaCoder.Core.Agent
             }
 
             Append(ChatMessage.User(input));
+            if (_fileContract is not null)
+                Append(ChatMessage.User(_fileContract.Describe(_context), MessageKind.Note));
             if (_context.MutationScope is { } fileScope)
                 Append(ChatMessage.User("[note] " + fileScope.Describe(_context), MessageKind.Note));
             if (pipeline is { Messages: { Count: > 0 } looked })
@@ -755,7 +766,7 @@ namespace NexaCoder.Core.Agent
             int brokenWrites = 0;
             var unknownNames = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
             string? limitSaid = null;
-            bool reviewed = false;
+            bool reviewed = false, fileContractNudged = false;
             _context.StillFound = null;
             bool answerChecked = false;
             ChatMessage? review = null;
@@ -814,9 +825,9 @@ namespace NexaCoder.Core.Agent
                 }
 
                 var tools = answerOnlyRecovery || fromNote ? Array.Empty<ToolDefinition>() : OfferedTools();
-                bool changeNow = budget.ChangeNow(step, Changed());
+                bool changeNow = _fileContract is null && budget.ChangeNow(step, Changed());
                 if (changeNow) tools = tools.Where(t => !StepBudget.Searches(t.Name)).ToList();
-                bool onlyChange = again.ChangeNow && tools.Any(t => EditVote.EditTools.Contains(t.Name));
+                bool onlyChange = again.ChangeNow && _fileContract is null && tools.Any(t => EditVote.EditTools.Contains(t.Name));
                 if (onlyChange) tools = tools.Where(t => EditVote.EditTools.Contains(t.Name)).ToList();
                 if (asText is not null)
                 {
@@ -1189,6 +1200,17 @@ namespace NexaCoder.Core.Agent
                         continue;
                     }
 
+                    if (!answerOnlyRecovery && !empty && !cutOff && !fileContractNudged && step < maxSteps &&
+                        _fileContract?.Missing(_context) is { } fileMissing && !response.Content.TrimEnd().EndsWith("?", StringComparison.Ordinal))
+                    {
+                        fileContractNudged = true;
+                        requireTool = true;
+                        Append(reply);
+                        observer.OnNotice(fileMissing);
+                        Append(ChatMessage.User("[note] " + fileMissing + " Continue with the missing work using the native file tools, or explicitly say why it cannot be completed.", MessageKind.Note));
+                        continue;
+                    }
+
                     if (!empty && !cutOff && toldToChange && !notMadeSaid && !Changed() && !acted && tools.Any(t => EditVote.EditTools.Contains(t.Name)) &&
                         (response.Content.Contains("```") || vote is { Held: true } || ClaimsChange.IsMatch(response.Content)) && !response.Content.TrimEnd().EndsWith("?", StringComparison.Ordinal))
                     {
@@ -1549,6 +1571,7 @@ namespace NexaCoder.Core.Agent
                         else inRound += size;
                     }
 
+                    bool readResultPresented = !result.IsError && result.Output != NotShown;
                     wentWrong |= result.IsError;
                     var toolName = _tools.Find(call.Name)?.Name ?? call.Name;
                     if (Config.Agent.FixToolCalls && Stats[AgentStats.CallsBadJson] > badJson && (!unreadable.Add(toolName) || ModelProfile.For(Config) == ModelProfile.Small) &&
@@ -1661,6 +1684,8 @@ namespace NexaCoder.Core.Agent
                         Stats.Count(AgentStats.EditWrongLimit);
                         result = result with { Output = result.Output + "\n\n[note] " + limit };
                     }
+                    if (toolName == "read" && readResultPresented)
+                        _fileContract?.ReadPresented(PathArgument(call), _context);
                     hasLooked |= !result.IsError;
                     if (!result.IsError) worked.Add(toolName);
                     failedLook = result.IsError && _tools.Find(call.Name) is { IsReadOnly: true } && !OutcomeTools.Contains(toolName) && !worked.Contains(toolName) &&
@@ -2701,6 +2726,7 @@ namespace NexaCoder.Core.Agent
             var added = "";
             if (Session.PlanInUse && last.ToolName != "todo_write") added += "\n\n[your todo list]\n" + Session.Todos.Render();
             if (Session.Goal is { Status: Goals.GoalStatus.Running } goal) added += "\n\n" + goal.Line;
+            if (_fileContract is not null) added += "\n\n" + _fileContract.Describe(_context);
             if (added.Length > 0) messages[messages.Count - 1] = ChatMessage.Tool(last.ToolCallId ?? "", last.ToolName ?? "", (last.Content ?? "") + added);
         }
 
@@ -2819,6 +2845,9 @@ namespace NexaCoder.Core.Agent
                 Stats.Count(AgentStats.EditOutsideRequest);
                 return Refuse(call, SafeSummary(tool, toolArgs), ToolResult.Error(scopeDenied), observer);
             }
+
+            if (_fileContract?.Refusal(_context, tool, toolArgs) is { } fileDenied)
+                return Refuse(call, SafeSummary(tool, toolArgs), ToolResult.Error(fileDenied), observer);
 
             observer.OnToolCall(call, SafeSummary(tool, toolArgs));
             if (scope is not null && OutcomeTools.Contains(tool.Name)) scope.BeforeCheck(_context);
@@ -3351,6 +3380,7 @@ namespace NexaCoder.Core.Agent
                 used += tokens;
                 body.Append("<file path=\"").Append(display).Append("\">\n").Append(text.TrimEnd()).Append("\n</file>\n\n");
                 files.Add(new AttachedFile(mention.Text, display, summary, null));
+                _fileContract?.ReadPresented(full, _context);
             }
 
             if (files.Count > 0) observer.OnAttachments(files);

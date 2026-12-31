@@ -70,6 +70,7 @@
     "pipeline": "off",              // "bugfix": for a request to fix a bug in C# code NexaCoder itself goes find, write a failing test, change, build and test, and asks the
                                     // model one narrow question in each step. What it cannot fix so goes on as usual
     "editStyle": "auto",            // how the rules ask for changes: "auto" (edit; replace_symbol for a whole member), "edit", "symbol" or "write" (small files whole)
+    "fileTaskContract": "auto",     // explicit named read/write evidence: GLM 5.2 by default; "on"/"off" for other choices
     "nextStepHints": "auto",        // a line under tool results that says what usually comes next (build after edits, where to read after a
                                     // failed build or test): "auto" = with the small profile, "on" or "off"
     "editVotes": 5,                 // how many times to ask where the first change for a bug belongs; the place most answers agree on is taken.

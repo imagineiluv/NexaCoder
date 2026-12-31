@@ -94,6 +94,70 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public void Glm_guided_code_evidence_is_automatic_without_hiding_full_tools_and_can_be_disabled()
+        {
+            var config = new NexaConfig();
+            config.Llm.Model = "glm-5.2";
+            config.Agent.Profile = "full";
+            Assert.Equal("full", ModelProfile.For(config).Name);
+            Assert.True(NextStep.IsOn(config));
+            Assert.True(NexaCoder.Tools.CSharp.ConnectedCode.IsOn(config));
+            config.Agent.NextStepHints = "off";
+            config.Agent.ConnectedCode = "off";
+            Assert.False(NextStep.IsOn(config));
+            Assert.False(NexaCoder.Tools.CSharp.ConnectedCode.IsOn(config));
+        }
+
+        [Fact]
+        public async Task Explicit_multiple_targets_must_all_have_a_net_change()
+        {
+            using var repo = new TempRepo();
+            repo.Write("first.txt", "value=1\n"); repo.Write("second.txt", "value=1\n");
+            var llm = new ScriptedLlm().ThenCall("read", new { path = "first.txt" })
+                .ThenCall("edit", new { path = "first.txt", old_string = "value=1", new_string = "value=2" })
+                .ThenAnswer("Done.").ThenAnswer("Done.");
+            var result = await Agent(repo, llm).RunAsync("Edit first.txt and second.txt.", NullAgentObserver.Instance, CancellationToken.None);
+            Assert.NotEqual(AgentStopReason.Completed, result.Reason);
+            Assert.Contains("second.txt", result.FinalText);
+            Assert.Equal("value=1\n", repo.Read("second.txt"));
+        }
+
+        [Fact]
+        public async Task Ambiguous_bare_target_is_not_guessed()
+        {
+            using var repo = new TempRepo();
+            repo.Write("left/target.txt", "value=1\n"); repo.Write("right/target.txt", "value=1\n");
+            var llm = new ScriptedLlm().ThenCall("read", new { path = "left/target.txt" })
+                .ThenCall("edit", new { path = "left/target.txt", old_string = "value=1", new_string = "value=2" })
+                .ThenAnswer("Done.").ThenAnswer("Done.");
+            var result = await Agent(repo, llm).RunAsync("Edit target.txt.", NullAgentObserver.Instance, CancellationToken.None);
+            Assert.NotEqual(AgentStopReason.Completed, result.Reason);
+            Assert.Equal("value=1\n", repo.Read("left/target.txt"));
+            Assert.Equal("value=1\n", repo.Read("right/target.txt"));
+        }
+        [Fact]
+        public async Task Create_is_not_permission_to_overwrite_an_existing_named_file()
+        {
+            using var repo = new TempRepo(); repo.Write("result.txt", "preserve\n");
+            var llm = new ScriptedLlm().ThenCall("read", new { path = "result.txt" })
+                .ThenCall("write", new { path = "result.txt", content = "replacement\n" })
+                .ThenAnswer("Done.").ThenAnswer("Done.");
+            var result = await Agent(repo, llm).RunAsync("Create result.txt.", NullAgentObserver.Instance, CancellationToken.None);
+            Assert.NotEqual(AgentStopReason.Completed, result.Reason);
+            Assert.Equal("preserve\n", repo.Read("result.txt"));
+        }
+
+        [Fact]
+        public async Task Edit_is_not_permission_to_create_a_missing_named_file()
+        {
+            using var repo = new TempRepo();
+            var llm = new ScriptedLlm().ThenCall("write", new { path = "missing.txt", content = "unexpected\n" })
+                .ThenAnswer("Done.").ThenAnswer("Done.");
+            var result = await Agent(repo, llm).RunAsync("Edit missing.txt.", NullAgentObserver.Instance, CancellationToken.None);
+            Assert.NotEqual(AgentStopReason.Completed, result.Reason);
+            Assert.False(File.Exists(repo.Path_("missing.txt")));
+        }
+        [Fact]
         public async Task Do_not_invent_a_write_in_a_question_or_negated_request()
         {
             using var repo = new TempRepo(); repo.Write("target.txt", "value=1\n");

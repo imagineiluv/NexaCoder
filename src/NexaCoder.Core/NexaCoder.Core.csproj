@@ -108,6 +108,7 @@
     <Compile Include="Agent\RepairEvidence.cs" />
     <Compile Include="Agent\ReviewInOneReply.cs" />
     <Compile Include="Agent\FileMutationScope.cs" />
+    <Compile Include="Agent\RequestFileContract.cs" />
     <Compile Include="Agent\Recipes.cs" />
     <Compile Include="Agent\SimilarExample.cs" />
     <Compile Include="Agent\SkillChoice.cs" />

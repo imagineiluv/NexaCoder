@@ -483,7 +483,7 @@ namespace NexaCoder.Cli
                 ["connectedCode"] = NexaCoder.Tools.CSharp.ConnectedCode.IsOn(config),
                 ["codeFlow"] = config.Agent.CodeFlow,
                 ["editVotes"] = EditVote.Answers(config),
-                ["requestMapChars"] = config.Agent.LocateNames ? config.Agent.RequestMapChars ?? ModelProfile.For(config).RequestMapChars : 0,
+                ["requestMapChars"] = config.Agent.LocateNames ? ModelProfile.EffectiveRequestMapChars(config) : 0,
                 ["router"] = RouterOptions.IsOn(config),
                 ["subagents"] = config.Agent.Subagent.Enabled ? string.Join(", ", SubagentKind.Allowed(config).Select(k => k.Name)) +
                     (config.Agent.Subagent.Llm is { } other ? $" with {config.Llm.With(other).Model}" : "") : "off",
