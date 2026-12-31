@@ -85,7 +85,7 @@ namespace NexaCoder.Core.Config
             else if (builtIn && name == BuiltInMcpRegistry.TestBench)
             {
                 Add("enabled", "Enable NexaOps.Work TestBench", Bool(_initial.TestBench.Enabled), "true or false");
-                Add("executable", "TestBench CLI executable", _initial.TestBench.Executable, "Local NexaTestBench.Cli.exe with NexaTestBench.Mcp.v1 beside it, outside the opened project; blank = automatic discovery.");
+                Add("executable", "TestBench executable", _initial.TestBench.Executable, "Local NexaTestBench.Console.exe (NexaTestBench.Cli.exe in older packages) with NexaTestBench.Mcp.v1 beside it, outside the opened project; blank = automatic discovery.");
                 Add("allowDraftWrite", "Allow validated local draft creation", Bool(_initial.TestBench.AllowDraftWrite), "Off by default. The agent still needs permission for tool calls.");
                 Add("allowLocalRun", "Allow local simulator scenario runs", Bool(_initial.TestBench.AllowLocalRun), "Off by default. Loopback only; no physical equipment. Tool calls still require permission.");
             }
@@ -183,7 +183,7 @@ namespace NexaCoder.Core.Config
                     if (_name == BuiltInMcpRegistry.TestBench)
                     {
                         if (!BuiltInMcpRegistry.IsTestBenchExecutable(text, _root))
-                            throw new InvalidDataException("Select an existing NexaTestBench.Cli.exe outside the opened project with NexaTestBench.Mcp.v1 beside it.");
+                            throw new InvalidDataException("Select an existing NexaTestBench.Console.exe outside the opened project with NexaTestBench.Mcp.v1 beside it.");
                     }
                     else if (!Path.GetFileName(text).Equals("svn.exe", StringComparison.OrdinalIgnoreCase) ||
                         !File.Exists(text) || PathUtil.IsAtOrBelow(_root, PathUtil.Normalize(text)))
