@@ -73,6 +73,72 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public void Multi_model_yaml_example_loads_each_role_with_own_budget_and_no_keys()
+        {
+            using var repo = new TempRepo();
+            var user=repo.Write("personal/config.yaml",File.ReadAllText(Path.Combine(SampleRoot(),"nexacoder.multi-model.example.yaml")));
+            var config=NexaConfig.LoadDraft(repo.Root,null,Path.ChangeExtension(user,".json"),null,null);
+            Assert.Equal("glm-5.2",config.Llm.Model);
+            Assert.Equal("http://127.0.0.1:8000/v1",config.Llm.BaseUrl);
+            Assert.Equal(32768,config.Llm.ContextWindow);
+            Assert.Equal(4096,config.Llm.GivenMaxOutputTokens);
+            Assert.Null(config.Llm.ApiKey);
+            Assert.False(config.AutoApprove);
+            Assert.Equal("full",NexaCoder.Core.Agent.ModelProfile.For(config).Name);
+
+            var escalation=config.Llm.With(config.Llm.Escalation!);
+            Assert.Equal("openai/gpt-oss-120b",escalation.Model);
+            Assert.Equal("http://127.0.0.1:8001/v1",escalation.BaseUrl);
+            Assert.Equal(8192,escalation.GivenMaxOutputTokens);
+            Assert.Null(escalation.ApiKey);
+
+            var vision=config.Llm.ForPictures()!;
+            Assert.Equal("qwen3-vl-8b",vision.Model);
+            Assert.Equal("http://127.0.0.1:8002/v1",vision.BaseUrl);
+            Assert.True(vision.Vision);
+            Assert.Equal(2048,vision.GivenMaxOutputTokens);
+            Assert.Null(vision.ApiKey);
+
+            var subagent=config.Llm.With(config.Agent.Subagent.Llm!);
+            Assert.Equal("openai/gpt-oss-20b",subagent.Model);
+            Assert.Equal("http://127.0.0.1:8003/v1",subagent.BaseUrl);
+            Assert.Equal(4096,subagent.GivenMaxOutputTokens);
+            Assert.Null(subagent.ApiKey);
+            Assert.Equal("gpt-oss",NexaCoder.Core.Agent.ModelProfile.For(config.WithLlm(subagent)).Name);
+            Assert.True(config.Agent.Subagent.Enabled);
+            Assert.Equal("ask",config.Agent.Subagent.Offer);
+        }
+
+        [Fact]
+        public void Multi_model_registry_example_lists_and_activates_each_preset_offline()
+        {
+            using var repo=new TempRepo();
+            string user=repo.Write("personal/config.json","{}");
+            var registry=ModelPresetRegistry.Open(repo.Write("personal/models.json",File.ReadAllText(Path.Combine(SampleRoot(),"models.example.json"))));
+            Assert.Equal(5,registry.Entries.Count);
+            Assert.Contains(registry.Entries,x=>x.Model=="Muse-Glimmer-1.5-30B-oQ2e");
+            foreach(var preset in registry.Entries)
+            {
+                Assert.Equal("",preset.Credential);
+                Assert.True(GeneralSettingsEditor.Open(repo.Root,null,user).Activate(preset));
+                var loaded=NexaConfig.LoadDraft(repo.Root,null,user,null,null);
+                Assert.Equal(preset.Model,loaded.Llm.Model);
+                Assert.Equal(preset.BaseUrl,loaded.Llm.BaseUrl);
+                Assert.Equal(preset.ContextWindow,loaded.Llm.ContextWindow);
+                Assert.Equal(preset.MaxOutputTokens,loaded.Llm.GivenMaxOutputTokens);
+                Assert.Equal(preset.Profile,NexaCoder.Core.Agent.ModelProfile.For(loaded).Name);
+                Assert.True(string.IsNullOrEmpty(loaded.Llm.ApiKey));
+                Assert.False(loaded.AutoApprove);
+            }
+        }
+
+        static string SampleRoot()
+        {
+            var folder=AppDomain.CurrentDomain.BaseDirectory;
+            while(!File.Exists(Path.Combine(folder,"NexaCoder.sln")))folder=Path.GetDirectoryName(folder)!;
+            return folder;
+        }
+        [Fact]
         public void Project_model_override_blocks_owner_save()
         {
             using var repo = new TempRepo();

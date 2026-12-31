@@ -499,6 +499,8 @@ Visual Studio는 vswhere와 기본 설치 폴더(2017~2026)에서 찾고, 떠 �
 **YAML로 쓰기**: 같은 자리에 `nexacoder.yaml`(또는 `.yml`)을 두어도 됩니다. 예는 [nexacoder.example.yaml](nexacoder.example.yaml)에 있습니다.
 - 같은 폴더에 `.json`도 있으면 `.json`만 읽고, 읽지 않은 파일을 알려 줍니다. `--config 파일.yaml`로도 줄 수 있습니다.
 - 틀린 곳은 파일과 줄 번호로 알려 줍니다. 앵커(`&`), 별칭(`*`), 태그(`!`), 같은 키를 두 번 쓰는 것은 받지 않습니다.
+- 다중 모델 역할 설정은 [nexacoder.multi-model.example.yaml](nexacoder.multi-model.example.yaml)을 참고하세요. 기본 모델, 막혔을 때 사용할 모델, 이미지 모델, 보조 에이전트 모델을 개인 설정에서 각각 지정합니다. 실제 서버가 제공하는 모델 ID·주소·컨텍스트를 확인한 뒤 필요한 역할만 사용하세요(저장소 설정에서는 보조 모델 엔드포인트를 설정할 수 없습니다).
+- Settings > Models에서 선택할 개인 모델 목록은 [models.example.json](models.example.json) 형식입니다. 새 목록에만 `%USERPROFILE%\.nexacoder\models.json`으로 복사하고, 기존 목록은 덮어쓰지 말고 필요한 항목을 추가하세요. 자세한 내용은 [설정 안내](docs/general-settings.md)를 참고하세요.
 
 **모델별 프로필** (`agent.modelProfiles`): 모델 이름마다 프로필을 정합니다. 값은 `auto`, `small`, `full`, `gpt-oss`입니다.
 - 이름을 그대로 쓰거나 `"*qwen3-8b*"`처럼 `*`를 씁니다. 그대로 쓴 이름이 `*`보다 먼저이고, `agent.profile`에 `auto`가 아닌 값을 쓰면 그 값이 가장 먼저입니다.
