@@ -32,7 +32,7 @@ namespace NexaCoder.Desktop
             var watches=new TextBox {Margin=new Thickness(4),ToolTip="Set before starting. Comma-separated Block.Item names."};
             var output=new TextBox { IsReadOnly=true,TextWrapping=TextWrapping.Wrap,VerticalScrollBarVisibility=ScrollBarVisibility.Auto };
             foreach (var element in new FrameworkElement[]{heading,new TextBlock{Text="Device"},device,bar,
-                new TextBlock{Text="Breakpoints • workflowId/nodeId per line • F9 toggles the paused node"},points,frames,new TextBlock{Text="PLC watches at pause • Block.Item, Block.Item"},watches})
+                new TextBlock{Text="Breakpoints • workflowId/nodeId  or  workflowId/nodeId if $name == value  or  workflowId/nodeId if Block.Item != value"},points,frames,new TextBlock{Text="PLC watches at pause • Block.Item, Block.Item"},watches})
             {
                 DockPanel.SetDock(element,Dock.Top);
                 panel.Children.Add(element);
@@ -99,11 +99,15 @@ namespace NexaCoder.Desktop
                     map.Children.Add(line);
                 }
             }
-            BuildMap();
+
+            var edit=new WrapPanel {IsEnabled=false};
+            var target=new TextBox {Width=165,Margin=new Thickness(3),ToolTip="Displayed $variable or watched Block.Item"};
+            var replacement=new TextBox {Width=100,MaxLength=256,Margin=new Thickness(3)};
+            string PointId(string line)=>line.Split(new[]{" if "},2,StringSplitOptions.None)[0].Trim();
             void PaintMap()
             {
                 if (displayedRun!=debug.ChildRun) BuildMap();
-                var marked=new HashSet<string>(points.Text.Split(new[]{(char)10,(char)13},StringSplitOptions.RemoveEmptyEntries).Select(s=>s.Trim()));
+                var marked=new HashSet<string>(points.Text.Split(new[]{(char)10,(char)13},StringSplitOptions.RemoveEmptyEntries).Select(PointId));
                 foreach (var node in visibleNodes)
                 {
                     var tile=nodes[node.Id];
@@ -125,19 +129,19 @@ namespace NexaCoder.Desktop
                     Panel.SetZIndex(wire.Line,used?1:0);
                 }
             }
-            PaintMap();
+            BuildMap(); PaintMap();
             points.TextChanged+=(_,__)=>PaintMap();
             async void Send(string command)
             {
                 if (busy) { if (command=="stop") stopPending=true; return; }
                 if (command=="status" && !debug.Active) return;
                 bool failed=false;
-                busy=true;
+                busy=true; edit.IsEnabled=false;
                 timer.Stop();
                 try
                 {
                     if (server!=PlcServer?.Invoke()) throw new InvalidOperationException("MCP connection or permission changed.");
-                    await debug.SendAsync(command,device.Text,points.Text,CancellationToken.None,watches.Text);
+                    await debug.SendAsync(command,device.Text,points.Text,CancellationToken.None,watches.Text,target.Text,replacement.Text);
                     output.Text=debug.Detail; PaintMap();
                     if (rendered!=debug.Visits || lastState!=debug.State || command=="start")
                     {
@@ -166,10 +170,10 @@ namespace NexaCoder.Desktop
                             Child=new TextBlock {Text=frame+"  →",Foreground=Brushes.Black} });
                     if (debug.Current.Length!=0) frames.Children.Add(new TextBlock {Text=debug.Current,Foreground=Brushes.Black,Background=Brushes.Khaki,Margin=new Thickness(4)});
                 }
-                catch (Exception e) { failed=true; output.Text=e.Message; }
+                catch (Exception e) { failed=true; output.Text=e.Message+"\n"+debug.Detail; }
                 finally
                 {
-                    busy=false;
+                    busy=false; edit.IsEnabled=debug.State=="paused";
                     if (closing)
                     {
                         if (debug.Active && command!="stop") Send("stop");
@@ -183,7 +187,7 @@ namespace NexaCoder.Desktop
             {
                 if (busy || id.Length==0) return;
                 var lines=points.Text.Split(new[]{'\n','\r'},StringSplitOptions.RemoveEmptyEntries).ToList();
-                if (lines.RemoveAll(line=>line.Trim()==id)==0) lines.Add(id);
+                if (lines.RemoveAll(line=>PointId(line)==id)==0) lines.Add(id);
                 points.Text=string.Join("\r\n",lines);
                 if (debug.Active) Send("breakpoints");
             }
@@ -196,6 +200,13 @@ namespace NexaCoder.Desktop
             Bind("Pause",Key.Pause,ModifierKeys.Control|ModifierKeys.Alt,()=>Send("pause"));
             Add(bar,"Refresh",()=>Send("status"));
             Add(bar,"Apply breakpoints",()=>Send("breakpoints"));
+
+            edit.Children.Add(new TextBlock {Text="$variable / Block.Item",VerticalAlignment=VerticalAlignment.Center});
+            edit.Children.Add(target);
+            edit.Children.Add(new TextBlock {Text="=",VerticalAlignment=VerticalAlignment.Center});
+            edit.Children.Add(replacement);
+            Add(edit,"Set simulated value",()=>Send("set"));
+            bar.Children.Add(edit);
             dialog.PreviewKeyDown+=(_,e)=>
             {
                 if (keys.TryGetValue((e.Key,Keyboard.Modifiers),out var run)) { e.Handled=true; if (!e.IsRepeat) run(); }

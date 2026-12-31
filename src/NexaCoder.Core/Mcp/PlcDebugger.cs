@@ -39,7 +39,7 @@ namespace NexaCoder.Core.Mcp
             revision=hash ?? throw new IOException("Reopen the saved workflow.");
         }
 
-        public async Task SendAsync(string action,string device,string points,CancellationToken token,string watches="")
+        public async Task SendAsync(string action,string device,string points,CancellationToken token,string watches="",string target="",string value="")
         {
             if (!server.IsConnected || server.Options.Url!=null || !server.Tools.Any(t=>t.Name=="emu_debug" && !t.ReadOnlyHint))
                 throw new InvalidOperationException("Connect a local NexaEmulator.Console --mcp server.");
@@ -59,7 +59,13 @@ namespace NexaCoder.Core.Mcp
             else
             {
                 args["session"]=session ?? throw new InvalidOperationException("Start the simulation first.");
-                if (action is "into" or "over" or "out" or "continue")
+                if (action=="set")
+                {
+                    args["target"]=target;
+                    args["value"]=value;
+                    args["confirm"]=true;
+                }
+                if (action is "into" or "over" or "out" or "continue" or "set")
                 {
                     if (State!="paused") throw new InvalidOperationException("Wait for a pause before stepping.");
                     args["pauseId"]=pause;
