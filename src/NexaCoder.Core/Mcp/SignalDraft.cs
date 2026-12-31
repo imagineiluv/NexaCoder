@@ -20,7 +20,7 @@ namespace NexaCoder.Core.Mcp
         public string Review { get; }
         public bool Valid => files.Count != 0;
 
-        static byte[] Read(string path)
+        internal static byte[] Read(string path)
         {
             if (!PathUtil.IsSafePath(path) || new FileInfo(path).Length > 4194304)
                 throw new IOException("Unsafe or oversized source.");
@@ -31,7 +31,7 @@ namespace NexaCoder.Core.Mcp
         {
             inputs = sources;
             evidence = rows;
-            Sources = rows.Select((n,i) => $"[{i}] {n!["source"]} • {n["location"]} • {n["signal"]} → {n["address"]} • {n["raw"]}").ToArray();
+            Sources = rows.Select((n,i) => $"[{i}] {n!["source"]} • {n["location"]} • {n["device"]} {n["signal"]} → {n["address"]} • {n["type"]} × {n["width"]} {n["unit"]} • {n["protocol"]} {n["role"]} {n["port"]} • {n["relation"]} = {n["value"]} • {n["raw"]}").ToArray();
             map = mapPath;
             if ((string?)result["schema"] != "nexa-signals/1" || (bool?)result["saved"] != false ||
                 (bool?)result["executed"] != false || !JsonNode.DeepEquals(rows,result["rows"]))

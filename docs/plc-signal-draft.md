@@ -25,3 +25,20 @@ TestBench에서 `scenario.json`을 열거나 NexaEmulator에서 `emulator.yaml`�
 NexaEmulator.Console.exe emulator.yaml --check
 NexaEmulator.Console.exe emulator.yaml --expect reply.expect.yaml --free-ports
 ```
+
+## 비정형 문서에서 AI로 신호 후보 추출하기
+
+MAP을 열고 **AI extract signals**를 눌러 TXT, MD, XLSX, 텍스트 PDF 중 한 파일을 선택합니다. Excel은 표시된 시트의 A열부터 BL열까지 읽습니다. 수식이나 오류 셀이 있으면 값을 확인한 뒤 다시 시도합니다. PDF 이미지는 문자 인식하지 않습니다. 문서는 최대 4 MiB, 추출된 텍스트는 최대 400행, 한 행 512자, 합계 24,000자까지 지원합니다.
+
+다음은 한 장치의 입력 예입니다.
+
+```text
+Device PLC1 mc3e listen port 5001 width 1 BIT unit bool
+Request REQ.START M100 = 1
+Response STATUS.READY M200 = 1
+```
+
+1. 전송할 텍스트와 모델 주소를 확인합니다. 전송 버튼을 누르면 표시된 행을 설정된 모델에 전달합니다. 이 요청에 별도의 MAP 파일이나 문서 경로는 첨부하지 않습니다.
+2. 제안된 각 항목의 해석값과 인용된 원문을 대조합니다. 신호명과 주소가 한 줄에서 함께 확인되지 않으면 주소가 미확정으로 남습니다. 원문에 수치가 등장해도 그 수치가 폭인지 기대값인지는 직접 확인하세요. 모델이 누락한 행도 원본에서 확인합니다.
+3. 확인한 행만 선택하고 **Revalidate selected rows**를 누릅니다. 요청과 응답이 모두 있어야 합니다. 누락된 값이나 잘못된 해석은 원문에 명확히 적거나 지정된 Excel 양식에 옮겨 다시 검사합니다.
+4. 새 폴더에 내보내기 전에 검증된 초안과 제외할 행을 확인합니다. 분석 후 원본이 바뀌면 다시 분석합니다.

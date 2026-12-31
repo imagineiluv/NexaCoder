@@ -22,17 +22,8 @@ namespace NexaCoder.Tools.Excel
                 token.ThrowIfCancellationRequested();
                 var page = pdf.GetPage(p);
                 string where = name+" • p."+p;
-                var letters = page.Letters;
-                if (letters.Count > 20000) throw new InvalidDataException(where+" • too many characters.");
-                if (letters.All(l => string.IsNullOrWhiteSpace(l.Value)))
-                    throw new InvalidDataException(where+(page.NumberOfImages > 0
-                        ? " • image-only page. Review the scan and supply verified text."
-                        : " • no readable text. Review this page."));
-                if (letters.Any(l => l.TextOrientation != TextOrientation.Horizontal ||
-                    (int)l.RenderingMode > 2 || l.Value.Contains('\uFFFD') || l.Value.Any(char.IsControl)))
-                    throw new InvalidDataException(where+" • review rotated, hidden or undecodable text.");
                 int line = 0;
-                foreach (var text in Lines(letters))
+                foreach (var text in PageLines(page,where))
                 {
                     token.ThrowIfCancellationRequested();
                     line++;
@@ -47,6 +38,20 @@ namespace NexaCoder.Tools.Excel
                 }
                 if (line < 2) throw new InvalidDataException(where+" • no data rows.");
             }
+        }
+
+        internal static IEnumerable<string> PageLines(Page page,string where)
+        {
+            var letters = page.Letters;
+            if (letters.Count > 20000) throw new InvalidDataException(where+" • too many characters.");
+            if (letters.All(l => string.IsNullOrWhiteSpace(l.Value)))
+                throw new InvalidDataException(where+(page.NumberOfImages > 0
+                    ? " • image-only page. Review the scan and supply verified text."
+                    : " • no readable text. Review this page."));
+            if (letters.Any(l => l.TextOrientation != TextOrientation.Horizontal ||
+                (int)l.RenderingMode > 2 || l.Value.Contains('\uFFFD') || l.Value.Any(char.IsControl)))
+                throw new InvalidDataException(where+" • review rotated, hidden or undecodable text.");
+            return Lines(letters);
         }
 
         // PDF text operations can arrive in column order. Regroup by baseline before reading left to right.

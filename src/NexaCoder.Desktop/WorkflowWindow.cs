@@ -101,24 +101,49 @@ namespace NexaCoder.Desktop
             dialog.Closed += (_,__) => cancel.Cancel();
             var spec = ButtonFor(actions,"Excel / PDF → PLC draft");
             spec.ToolTip = "Excel A1:K1 or PDF page header • " + NexaCoder.Tools.Excel.SignalTable.Header;
-            spec.Click += async (_,__) =>
+            var propose = ButtonFor(actions,"AI extract signals");
+            spec.Click += (_,__) => ReviewSpec(false);
+            propose.Click += (_,__) => ReviewSpec(true);
+            async void ReviewSpec(bool ai)
             {
-                var picker = new Microsoft.Win32.OpenFileDialog { Filter = "Signal tables|*.xlsx;*.pdf", Multiselect = true };
+                var picker = new Microsoft.Win32.OpenFileDialog { Filter = ai ? "Specifications|*.txt;*.md;*.xlsx;*.pdf" : "Signal tables|*.xlsx;*.pdf", Multiselect = !ai };
                 if (picker.ShowDialog(dialog) != true) return;
                 actions.IsEnabled = inputs.IsEnabled = false;
                 try
                 {
                     if (!_vm.GraphToolsAllowed("tb_spec_preview") || _vm.ScenarioServer != server)
                         throw new InvalidOperationException("Check TestBench permissions.");
-                    var draft = await SignalDraft.PreviewAsync(server,path,picker.FileNames,NexaCoder.Tools.Excel.SignalTable.Extract,cancel.Token);
+                    Func<string,Stream,CancellationToken,IEnumerable<Dictionary<string,string>>> reader = NexaCoder.Tools.Excel.SignalTable.Extract;
+                    if (ai)
+                    {
+                        var options = _vm.Settings?.Llm ?? throw new InvalidOperationException("Configure a model first.");
+                        var proposal = new SignalProposal(picker.FileName,NexaCoder.Tools.Excel.SignalTable.Evidence,cancel.Token);
+                        var consent = new DockPanel { Margin = new Thickness(12) };
+                        var ask = new Window { Owner = dialog, Title = "Review text before AI analysis", Content = consent,
+                            Width = 800, Height = 580, WindowStartupLocation = WindowStartupLocation.CenterOwner };
+                        var send = ButtonFor(consent,"Send these lines to " + options.Model + " at " + options.BaseUrl);
+                        DockPanel.SetDock(send,Dock.Bottom);
+                        send.Click += (_,__) => ask.DialogResult = true;
+                        consent.Children.Add(new TextBox { Text = proposal.Preview, IsReadOnly = true, TextWrapping = TextWrapping.Wrap,
+                            VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
+                        if (ask.ShowDialog() != true) return;
+                        info.Text = "Checking proposed signals against cited text…";
+                        using var client = new OpenAiChatClient(options,null,true);
+                        await proposal.AnalyzeAsync(client,cancel.Token);
+                        if (!_vm.GraphToolsAllowed("tb_spec_preview") || _vm.ScenarioServer != server)
+                            throw new InvalidOperationException("Check TestBench permissions.");
+                        reader = proposal.ConfirmSource;
+                    }
+                    var draft = await SignalDraft.PreviewAsync(server,path,picker.FileNames,reader,cancel.Token);
+                    info.Text = ai ? "Review AI interpretations and select confirmed rows before revalidation." : "Review the extracted rows.";
                     if (cancel.IsCancellationRequested) return;
                     var review = new DockPanel { Margin = new Thickness(12) };
-                    var window = new Window { Owner = dialog, Title = "Signal evidence • review all sources before export",
+                    var window = new Window { Owner = dialog, Title = ai ? "AI candidates • select confirmed rows and revalidate" : "Signal evidence • review all sources before export",
                         Width = 870, Height = 620, Content = review, WindowStartupLocation = WindowStartupLocation.CenterOwner };
                     var original = draft;
                     var export = ButtonFor(review,"Approve and export to a new folder…");
                     DockPanel.SetDock(export,Dock.Bottom);
-                    export.IsEnabled = draft.Valid;
+                    export.IsEnabled = !ai && draft.Valid;
                     var recheck = ButtonFor(review,"Revalidate selected rows • excluded rows stay in the audit file");
                     DockPanel.SetDock(recheck,Dock.Top);
                     var choices = new StackPanel();
@@ -131,7 +156,7 @@ namespace NexaCoder.Desktop
                     review.Children.Add(details);
                     foreach (var source in original.Sources)
                     {
-                        var check = new CheckBox { Content = source, IsChecked = true, Margin = new Thickness(3) };
+                        var check = new CheckBox { Content = source, IsChecked = !ai, Margin = new Thickness(3) };
                         check.Click += (_,__) => { export.IsEnabled = false; details.Text = "Selection changed. Revalidate before export."; };
                         choices.Children.Add(check);
                     }
@@ -161,7 +186,7 @@ namespace NexaCoder.Desktop
                 }
                 catch (Exception e) { info.Text = e.Message; }
                 finally { actions.IsEnabled = true; inputs.IsEnabled = !undo.IsEnabled; }
-            };
+            }
             preview.Click += async (_,__) =>
             {
                 Reset();

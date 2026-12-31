@@ -56,6 +56,34 @@ namespace NexaCoder.Tests
         static Task<ToolResult> Read(TempRepo repo, object args) => new ReadTool().Run(repo.Context(), args);
 
         [Fact]
+        public async Task AiSignalEvidenceRejectsFabricatedLocationsAndRequiresOriginalBytes()
+        {
+            using var repo = new TempRepo();
+            string file = repo.Write("spec.txt","PLC1 mc3e listen 5001 BIT width 1 bool\n\n요청 REQ.START M100 = 1\n응답 STATUS.READY M200 = 1");
+            var proposal = new NexaCoder.Core.Mcp.SignalProposal(file,NexaCoder.Tools.Excel.SignalTable.Evidence,default);
+            Assert.Contains("[2] 요청",proposal.Preview);
+            const string answer = "[{\"lines\":[1,2],\"device\":\"PLC1\",\"protocol\":\"mc3e\",\"role\":\"listen\",\"port\":\"5001\",\"signal\":\"REQ.START\",\"address\":\"M100\",\"relation\":\"trigger\",\"type\":\"BIT\",\"width\":\"1\",\"unit\":\"bool\",\"value\":\"1\"}]";
+            async Task Analyze(string text) => await proposal.AnalyzeAsync(new ScriptedLlm().ThenAnswer(text),default);
+            System.Collections.Generic.Dictionary<string,string> ReadRow()
+            {
+                using var input = File.OpenRead(file);
+                return Assert.Single(proposal.ConfirmSource("spec.txt",input,default));
+            }
+            await Analyze(answer);
+            Assert.Equal("line 1, line 3",ReadRow()["location"]);
+            Assert.Equal("M100",ReadRow()["address"]);
+            Assert.Equal("trigger",ReadRow()["relation"]);
+            await Analyze(answer.Replace("M100","M10").Replace("5001","500").Replace("trigger","reply"));
+            foreach (var key in new[]{"address","port","relation"}) Assert.Empty(ReadRow()[key]);
+            await Analyze(answer.Replace("1,2","1,2,3").Replace("M100","M200"));
+            Assert.Empty(ReadRow()["address"]);
+            await Assert.ThrowsAsync<InvalidDataException>(()=>Analyze(answer.Replace("1,2","1,99")));
+            await Assert.ThrowsAsync<InvalidDataException>(()=>Analyze(answer.Replace("\"lines\"","\"execute\":true,\"lines\"")));
+            await Analyze(answer);
+            File.AppendAllText(file,"changed");
+            Assert.Throws<InvalidDataException>(()=>ReadRow());
+        }
+        [Fact]
         public void PdfSignalPagesPreserveLocationsAndRejectUnreadableOrPartialTables()
         {
             const string row = "PLC1 REQ.START M100 1 BIT bool mc3e listen 5001 trigger 1";
