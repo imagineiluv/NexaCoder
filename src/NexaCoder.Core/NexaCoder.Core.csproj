@@ -38,6 +38,7 @@
     <PackageReference Include="YamlDotNet" Version="18.1.2" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="Mcp\MapFileSet.cs" />
     <Compile Include="Mcp\MapRelocation.cs" />
     <Compile Include="Mcp\SignalChange.cs" />
     <Compile Include="Mcp\CoverageJournal.cs" />

@@ -16,13 +16,8 @@ namespace NexaCoder.Core.Mcp
         public IReadOnlyList<Reference> References { get; }
         public string Summary { get; }
         public bool Applied { get; private set; }
-        readonly string map;
-        readonly string original;
-        readonly string draft;
-        readonly Dictionary<string,string> observed;
-        readonly TextFileFormat format;
-        readonly FileTracker tracker = new();
-        readonly BackupStore backups;
+        readonly MapFileSet edits;
+        public IReadOnlyList<string> Changes => edits.Preview;
 
         static string Head(string text,string block)
         {
@@ -48,13 +43,13 @@ namespace NexaCoder.Core.Mcp
 
         internal MapRelocation(string path,Dictionary<string,string> files,JsonNode report,string block,string backup)
         {
-            map = path;
-            observed = files;
-            backups = new BackupStore(backup);
+            edits = new MapFileSet(files,backup);
+
+
             var bytes = File.ReadAllBytes(path);
             var text = TextFile.Decode(bytes);
-            original = text.Text;
-            format = text.Format;
+            var original = text.Text;
+            var format = text.Format;
             if (BackupStore.HashBytes(bytes) != files[path] || !TextFile.Encoded(original,format).SequenceEqual(bytes))
                 throw new IOException("MAP changed or has mixed line endings. Reopen a consistent revision.");
             var move = report["move"]!.AsObject();
@@ -69,8 +64,9 @@ namespace NexaCoder.Core.Mcp
             if (old.Length == 0 || offset < 0 || offset > original.Length-old.Length ||
                 original.Substring(offset,old.Length) != old || replacement.Length == 0 ||
                 replacement.Any(c => !Uri.IsHexDigit(c))) throw new InvalidDataException("Invalid MAP patch.");
-            draft = original.Remove(offset,old.Length).Insert(offset,replacement);
+            var draft = original.Remove(offset,old.Length).Insert(offset,replacement);
             if (Head(original,block) != old || Head(draft,block) != replacement || Hash(draft) != Field("targetRevision")) throw new InvalidDataException("Target revision mismatch.");
+            edits.Prepare(path,bytes,TextFile.Encoded(draft,format));
             References = report["hits"]!.AsArray().Select(r => new Reference(r!["file"]!.GetValue<string>(),
                 r["flow"]!.GetValue<string>(),r["node"]!.GetValue<string>(),r["kind"]!.GetValue<string>(),
                 r["exact"]!.GetValue<bool>())).ToArray();
@@ -79,21 +75,32 @@ namespace NexaCoder.Core.Mcp
                 "Only the selected MAP address changes. Review dynamic references and run the full suite for unselected files.";
         }
 
+        private MapRelocation(string map,string config,string root,Dictionary<string,string> files,JsonNode report,
+            string block,string name,string backup)
+        {
+            if (report["saved"]?.GetValue<bool>() != false || report["executed"]?.GetValue<bool>() != false)
+                throw new InvalidDataException("Invalid rename preview.");
+            edits = new MapFileSet(files,backup);
+            edits.Rename(root,map,config,block,name,report["patches"]!.AsArray());
+            References = report["hits"]!.AsArray().Select(r => new Reference(r!["file"]!.GetValue<string>(),
+                r["flow"]!.GetValue<string>(),r["node"]!.GetValue<string>(),r["kind"]!.GetValue<string>(),
+                r["exact"]!.GetValue<bool>())).ToArray();
+            var tests = References.Where(r => r.Kind == "expectation").Select(r => r.Flow).Distinct().ToArray();
+            Summary = $"{report["device"]} • {block} → {name} • {Changes.Count} edits\n" +
+                "Affected expectations • " + (tests.Length == 0 ? "none identified" : string.Join(", ",tests)) +
+                "\nOnly listed edits will be saved. Review dynamic and unselected references and run the full suite.";
+        }
+
         public void Commit(bool undo)
         {
             if (Applied != undo) throw new InvalidOperationException("Preview again.");
-            foreach (var file in observed)
-                if (ReadHash(file.Key) != file.Value) throw new IOException("Source changed • " + file.Key);
-            if (!TextFile.WriteIfUnchanged(map,undo ? original : draft,format,observed[map],backups,tracker))
-                throw new IOException("MAP changed. Preview again.");
-            observed[map] = tracker.RecordedHash(map)!;
+            edits.Commit(undo);
             Applied = !undo;
         }
-
         public static async Task<MapRelocation> PreviewAsync(McpServerConnection server,string map,string config,
-            string block,string destination,string[] workflows,string? expect,CancellationToken token)
+            string block,string destination,string[] workflows,string? expect,CancellationToken token,bool rename = false)
         {
-            const string tool = "tb_map_impact";
+            string tool = rename ? "tb_map_rename" : "tb_map_impact";
             int i = server.Options.Args.IndexOf("--root");
             if (server.Options.BuiltIn == null || server.Name != BuiltInMcpRegistry.TestBench ||
                 server.Options.Url != null || i < 0 || i+1 >= server.Options.Args.Count || !server.IsConnected ||
@@ -107,7 +114,7 @@ namespace NexaCoder.Core.Mcp
                 observed.Add(path,ReadHash(path));
                 return PathUtil.Relative(root,path);
             }
-            var args = new JsonObject { ["map"]=Include(map),["settings"]=Include(config),["block"]=block,["address"]=destination };
+            var args = new JsonObject { ["map"]=Include(map),["settings"]=Include(config),["block"]=block,[rename ? "replacement" : "address"]=destination };
             if (expect != null) args["expect"] = Include(expect);
             var list = new JsonArray();
             foreach (var file in workflows) list.Add(Include(file));
@@ -115,6 +122,8 @@ namespace NexaCoder.Core.Mcp
             var response = await server.CallAsync(tool,args,token);
             token.ThrowIfCancellationRequested();
             if (response.IsError) throw new IOException(response.Text);
+            if (rename) return new MapRelocation(map,config,root,observed,JsonNode.Parse(response.Text)!,block,destination,
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"NexaCoder","GraphBackups",Guid.NewGuid().ToString("N")));
             return new MapRelocation(map,observed,JsonNode.Parse(response.Text)!,block,Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"NexaCoder","GraphBackups",Guid.NewGuid().ToString("N")));
         }

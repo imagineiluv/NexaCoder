@@ -33,6 +33,36 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public void BatchRenamePreflightsAllInputsRollsBackAndUndoes()
+        {
+            using var pc = new TempRepo();
+            string one = pc.Write("one.xml","one");
+            string two = pc.Write("two.workflow","two");
+            string config = pc.Write("emulator.yaml","settings");
+            var revisions = new[]{one,two,config}.ToDictionary(p => p,
+                p => NexaCoder.Core.Files.BackupStore.HashBytes(File.ReadAllBytes(p)));
+            var edits = new MapFileSet(revisions,pc.Path_("backups"));
+            byte[] a = File.ReadAllBytes(one), b = File.ReadAllBytes(two);
+            edits.Prepare(one,a,new byte[]{1,2});
+            edits.Prepare(two,b,new byte[]{3,4});
+            Assert.Throws<IOException>(() => edits.Commit(false,n =>
+            {
+                if (n == 1) throw new IOException("write failure");
+            }));
+            Assert.Equal(a,File.ReadAllBytes(one));
+            Assert.Equal(b,File.ReadAllBytes(two));
+            edits.Commit(false);
+            Assert.Equal(new byte[]{1,2},File.ReadAllBytes(one));
+            Assert.Equal(new byte[]{3,4},File.ReadAllBytes(two));
+            edits.Commit(true);
+            Assert.Equal(a,File.ReadAllBytes(one));
+            Assert.Equal(b,File.ReadAllBytes(two));
+            File.AppendAllText(config,"changed");
+            Assert.Throws<IOException>(() => edits.Commit(false));
+            Assert.Equal(a,File.ReadAllBytes(one));
+            Assert.Equal(b,File.ReadAllBytes(two));
+        }
+        [Fact]
         public void WordMapRelocationProtectsScopeAndRejectsChangedDependencies()
         {
             using var pc = new TempRepo();

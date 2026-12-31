@@ -18,7 +18,8 @@ namespace NexaCoder.Desktop
         void OpenMap(string path)
         {
             var server = _vm.ScenarioServer ?? throw new InvalidOperationException("Connect the local TestBench MCP server.");
-            bool Allowed() => _vm.GraphToolsAllowed("tb_map_impact") && _vm.ScenarioServer == server;
+            var rename = new CheckBox { Content = "Rename block and selected references", Margin = new Thickness(4) };
+            bool Allowed() => _vm.GraphToolsAllowed(rename.IsChecked == true ? "tb_map_rename" : "tb_map_impact") && _vm.ScenarioServer == server;
             var panel = new DockPanel { Margin = new Thickness(14) };
             var dialog = new Window { Title = "PLC MAP • " + Path.GetFileName(path), Owner = this, Content = panel,
                 Width = 920, Height = 650, WindowStartupLocation = WindowStartupLocation.CenterOwner };
@@ -78,11 +79,20 @@ namespace NexaCoder.Desktop
             Pick("Workflows to inspect","Workflows|*.workflow",true,f => workflows = f);
             Pick("Expectation suite","Expectations|*.yaml;*.yml",false,f => expect = f[0]);
             var fields = new WrapPanel();
+            inputs.Children.Add(rename);
             inputs.Children.Add(fields);
             var block = new ComboBox { ItemsSource = blocks, SelectedIndex = 0, MinWidth = 240, MaxWidth = 500 };
             var destination = new TextBox { Width = 120 };
             fields.Children.Add(block);
-            fields.Children.Add(new TextBlock { Text = "  New address (e.g. D200)  ", VerticalAlignment = VerticalAlignment.Center });
+            var hint = new TextBlock { Text = "  New address (e.g. D200)  ", VerticalAlignment = VerticalAlignment.Center };
+            fields.Children.Add(hint);
+            rename.Click += (_,__) =>
+            {
+                hint.Text = rename.IsChecked == true ? "  New block name  " : "  New address (e.g. D200)  ";
+                apply.Content = rename.IsChecked == true ? "Save listed edits" : "Save MAP";
+                destination.Clear();
+                Reset();
+            };
             fields.Children.Add(destination);
             block.SelectionChanged += (_,__) => Reset();
             destination.TextChanged += (_,__) => Reset();
@@ -98,9 +108,10 @@ namespace NexaCoder.Desktop
                     if (config == null || !Allowed()) throw new InvalidOperationException("Select settings and check MCP permissions.");
                     info.Text = "Checking device ownership, address ranges and dependencies…";
                     change = await MapRelocation.PreviewAsync(server,path,config,(string)block.SelectedItem,
-                        destination.Text.Trim(),workflows,expect,cancel.Token);
+                        destination.Text.Trim(),workflows,expect,cancel.Token,rename.IsChecked == true);
                     if (cancel.IsCancellationRequested) return;
                     info.Text = change.Summary;
+                    foreach (var edit in change.Changes) tree.Items.Add(edit);
                     foreach (var group in change.References.GroupBy(r => r.File))
                     {
                         var branch = new TreeViewItem { Header = group.Key, IsExpanded = true };
@@ -118,7 +129,7 @@ namespace NexaCoder.Desktop
                 try
                 {
                     if (change == null || !Allowed()) throw new InvalidOperationException("Check server permissions.");
-                    if (MessageBox.Show(dialog,(reverse ? "Restore the previous address?" : "Save this address change?") +
+                    if (MessageBox.Show(dialog,(reverse ? "Restore all previous file contents?" : $"Save the previewed edits ({Math.Max(1,change.Changes.Count)})?") +
                         "\n" + path + "\n" + change.Summary,"PLC MAP",MessageBoxButton.YesNo,MessageBoxImage.Question,
                         MessageBoxResult.No) != MessageBoxResult.Yes) return;
                     change.Commit(reverse);
