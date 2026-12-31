@@ -1043,6 +1043,26 @@ namespace NexaCoder.Desktop
                     var loaded = await LabelCoverage.PlanAsync(server,snapshot,cancel.Token);
                     if (cancel.IsCancellationRequested) return;
                     loaded.Restore(path);
+                    foreach (var line in new[]{"line-reconnect","line-misread"})
+                    {
+                        var button=Add(actions,line=="line-reconnect"?"PLC mock • reconnect":"PLC mock • misread",()=>{});
+                        button.Click+=async (_,__)=>{
+                            if (MessageBox.Show(dialog,"Run two products on local printer and reader TCP simulators with a mock PLC?",
+                                "Confirm line simulation",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes) return;
+                            actions.IsEnabled=rows.IsEnabled=requirements.IsEnabled=false;
+                            stop.Visibility=Visibility.Visible;
+                            try
+                            {
+                                summary.Text="Running "+line;
+                                var report=await loaded.RunLineAsync(server,line,()=>LabelRunAllowed?.Invoke()==true && CurrentServer()==server,cancel.Token);
+                                log.Text=report+"\n\n"+log.Text;
+                                log.ScrollToHome();
+                                summary.Text="Verified two PLC responses • "+line;
+                            }
+                            catch (Exception ex) { summary.Text=ex.Message; }
+                            finally { actions.IsEnabled=rows.IsEnabled=requirements.IsEnabled=true; stop.Visibility=Visibility.Collapsed; }
+                        };
+                    }
                     suggest.IsEnabled = true;
                     coverage = loaded;
                     if (cancel.IsCancellationRequested) return;

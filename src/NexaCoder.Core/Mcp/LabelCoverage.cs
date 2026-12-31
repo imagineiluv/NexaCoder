@@ -135,6 +135,56 @@ namespace NexaCoder.Core.Mcp
         public static async Task<LabelCoverage> PlanAsync(McpServerConnection server,string profile,CancellationToken token) =>
             new LabelCoverage(profile,await Call(server,"tb_label_plan",new JsonObject { ["json"] = profile },token));
 
+        public async Task<string> RunLineAsync(McpServerConnection server,string id,Func<bool> approved,CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            if (id is not ("line-reconnect" or "line-misread") || !server.Options.Args.Contains("--allow-local-run") || !approved())
+                throw new InvalidOperationException("Line simulation not approved.");
+            var data=await Call(server,"tb_label_case",new JsonObject
+                { ["json"]=Profile,["caseId"]=id,["confirm"]=true },token);
+            string run=Field(data,"runId");
+            bool reconnect=id=="line-reconnect";
+            if (Field(data,"id")!=id || (int)data["pending"]! !=0 || (int)data["good"]! !=(reconnect?2:1) ||
+                (int)data["rejected"]! !=(reconnect?0:1)) throw new InvalidDataException("Unexpected line counters.");
+            var events=data["events"]!.AsArray();
+            var lines=new List<string>{"PLC mock → ZPL/TCP → DMCC/TCP → PLC mock • "+run};
+            int cursor=0;
+            string first="";
+            var labels=new HashSet<long>();
+            for (int i=1;i<=2;i++)
+            {
+                string job=run+"-"+i;
+                string product=Field(events[cursor]!,"product");
+                if (i==1) first=product;
+                else if (first==product) throw new InvalidDataException("Duplicate product.");
+                long? label=null;
+                void Expect(string device,string state,string? value)
+                {
+                    var e=events[cursor++]!;
+                    if ((int)e["sequence"]! != cursor || Field(e,"job")!=job || Field(e,"product")!=product ||
+                        Field(e,"device")!=device || Field(e,"state")!=state || (string?)e["value"]!=value)
+                        throw new InvalidDataException("Unexpected line event "+cursor);
+                    if (device=="printer")
+                    {
+                        label=(long)e["label"]!;
+                        if (!labels.Add(label.Value)) throw new InvalidDataException("Duplicate printed label.");
+                    }
+                    if ((long?)e["label"]!=label) throw new InvalidDataException("Mismatched label.");
+                    lines.Add($"{Field(e,"time")}  Job {i}  {product}  {device}  {state}  {value}");
+                }
+                Expect("plc-mock","request",product);
+                Expect("printer","판독 대기",product);
+                if (i==2 && reconnect) { Expect("reader","연결 해제",null); Expect("reader","재접속",null); }
+                Expect("reader","판독 중",null);
+                bool ok=i==1 || reconnect;
+                Expect("reader",ok?"일치":"불일치",ok?product:first);
+                Expect("plc-mock",ok?"OK":"NG",ok?product:first);
+            }
+            if (cursor!=events.Count) throw new InvalidDataException("Unexpected extra line events.");
+            lines.Add($"OK {data["good"]} • NG {data["rejected"]} • Pending 0");
+            return string.Join("\n",lines);
+        }
+
         public async Task<Attempt> RunAsync(McpServerConnection server,string id,Func<bool> approved,CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
