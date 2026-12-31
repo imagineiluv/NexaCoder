@@ -99,6 +99,39 @@ namespace NexaCoder.Desktop
             Reset();
             using var cancel = new CancellationTokenSource();
             dialog.Closed += (_,__) => cancel.Cancel();
+            var spec = ButtonFor(actions,"Excel → PLC draft");
+            spec.ToolTip = "Visible sheets • A1:K1 " + NexaCoder.Tools.Excel.SignalTable.Header;
+            spec.Click += async (_,__) =>
+            {
+                var picker = new Microsoft.Win32.OpenFileDialog { Filter = "Signal tables|*.xlsx", Multiselect = true };
+                if (picker.ShowDialog(dialog) != true) return;
+                actions.IsEnabled = inputs.IsEnabled = false;
+                try
+                {
+                    if (!_vm.GraphToolsAllowed("tb_spec_preview") || _vm.ScenarioServer != server)
+                        throw new InvalidOperationException("Check TestBench permissions.");
+                    var draft = await SignalDraft.PreviewAsync(server,path,picker.FileNames,NexaCoder.Tools.Excel.SignalTable.Extract,cancel.Token);
+                    if (cancel.IsCancellationRequested) return;
+                    var review = new DockPanel { Margin = new Thickness(12) };
+                    var window = new Window { Owner = dialog, Title = "Signal evidence • review all sources before export",
+                        Width = 870, Height = 620, Content = review, WindowStartupLocation = WindowStartupLocation.CenterOwner };
+                    var export = ButtonFor(review,draft.Valid ? "Approve and export to a new folder…" : "Resolve issues in the source and preview again");
+                    DockPanel.SetDock(export,Dock.Bottom);
+                    export.IsEnabled = draft.Valid;
+                    review.Children.Add(new TextBox { Text = draft.Review, IsReadOnly = true, TextWrapping = TextWrapping.Wrap,
+                        VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
+                    export.Click += (_,__) =>
+                    {
+                        var output = new Microsoft.Win32.SaveFileDialog { Title = "Name a new draft folder", AddExtension = false, FileName = "PLC-draft" };
+                        if (output.ShowDialog(window) != true) return;
+                        try { draft.Export(output.FileName); info.Text = "Draft saved • " + output.FileName; window.Close(); }
+                        catch (Exception e) { MessageBox.Show(window,e.Message); }
+                    };
+                    window.ShowDialog();
+                }
+                catch (Exception e) { info.Text = e.Message; }
+                finally { actions.IsEnabled = true; inputs.IsEnabled = !undo.IsEnabled; }
+            };
             preview.Click += async (_,__) =>
             {
                 Reset();

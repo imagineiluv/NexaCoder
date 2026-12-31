@@ -56,6 +56,21 @@ namespace NexaCoder.Tests
         static Task<ToolResult> Read(TempRepo repo, object args) => new ReadTool().Run(repo.Context(), args);
 
         [Fact]
+        public void SignalTableKeepsCellEvidenceAndRejectsFormulaInput()
+        {
+            using var repo = new TempRepo();
+            string Row(int index,string text) => $"<row r=\"{index}\">" + string.Concat(text.Split(' ').Select((s,i) =>
+                Text(((char)('A'+i)).ToString()+index,s)))+"</row>";
+            var data = Row(1,NexaCoder.Tools.Excel.SignalTable.Header)+Row(2,"PLC1 REQ.START M100 1 BIT bool mc3e listen 5001 trigger 1");
+            var path = Book(repo,"signals.xlsx","",("PLC",Sheet(data)));
+            using var input = File.OpenRead(path);
+            var row = Assert.Single(NexaCoder.Tools.Excel.SignalTable.Extract("signals.xlsx",input,default));
+            Assert.Equal("PLC!A2:K2",row["location"]);
+            Assert.Equal("M100",row["address"]);
+            using var bad = File.OpenRead(Book(repo,"formula.xlsx","",("PLC",Sheet(data+"<row r=\"3\"><c r=\"A3\"><f>2+2</f><v>4</v></c></row>"))));
+            Assert.Throws<InvalidDataException>(() => NexaCoder.Tools.Excel.SignalTable.Extract("formula.xlsx",bad,default).ToList());
+        }
+        [Fact]
         public async Task A_sheet_is_shown_as_a_table_with_its_formulas()
         {
             using var repo = new TempRepo();
