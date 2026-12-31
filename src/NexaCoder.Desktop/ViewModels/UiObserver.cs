@@ -29,6 +29,19 @@ namespace NexaCoder.Desktop.ViewModels
         readonly ConcurrentQueue<object> _queue = new();
         readonly ConcurrentDictionary<string, EditSnapshot> _edits = new();
         int _scheduled;
+        OrdinaryRunBudget? _ordinaryProgress;
+
+        internal OrdinaryRunBudget? OrdinaryProgress
+        {
+            get => Volatile.Read(ref _ordinaryProgress);
+            set => Volatile.Write(ref _ordinaryProgress, value);
+        }
+
+        void Phase(OrdinaryRunPhase phase)
+        {
+            var run = OrdinaryProgress;
+            if (run is not null) run.Phase = phase;
+        }
 
         public UiObserver(ChatFeed feed, Action<Action> post, Func<ToolContext?> context)
         {
@@ -66,14 +79,15 @@ namespace NexaCoder.Desktop.ViewModels
             public string? Before { get; }
         }
 
-        public void OnTextDelta(string text) => Enqueue(new Delta(false, text));
+        public void OnTextDelta(string text) { Phase(OrdinaryRunPhase.Answering); Enqueue(new Delta(false, text)); }
 
-        public void OnReasoningDelta(string text) => Enqueue(new Delta(true, text));
+        public void OnReasoningDelta(string text) { Phase(OrdinaryRunPhase.Reasoning); Enqueue(new Delta(true, text)); }
 
-        public void OnStepStart(int step) => Enqueue(new Action(() => _feed.EndStreaming()));
+        public void OnStepStart(int step) { Phase(OrdinaryRunPhase.WaitingForModel); Enqueue(new Action(() => _feed.EndStreaming())); }
 
         public void OnToolCall(ToolCall call, string summary)
         {
+            Phase(OrdinaryRunPhase.Tool);
             // Runs before the tool does: remember the file an edit is about to change.
             if (IsEdit(call.Name) && Snapshot(call) is { } snapshot) _edits[call.Id] = snapshot;
             var context = _context();
@@ -83,6 +97,7 @@ namespace NexaCoder.Desktop.ViewModels
 
         public void OnToolResult(ToolCall call, ToolResult result)
         {
+            Phase(OrdinaryRunPhase.WaitingForModel);
             IReadOnlyList<DiffLine>? diff = null;
             if (_edits.TryRemove(call.Id, out var snapshot) && !result.IsError) diff = DiffAfter(snapshot);
             Enqueue(new Action(() => _feed.CompleteTool(call.Id, call.Name, result.Output, result.IsError, diff)));
@@ -100,19 +115,30 @@ namespace NexaCoder.Desktop.ViewModels
 
         public void OnAttachments(IReadOnlyList<AttachedFile> files) => Enqueue(new Action(() => _feed.SetAttachments(files)));
 
-        public Task<ApprovalDecision> AskAsync(PermissionRequest request, CancellationToken cancellationToken) =>
-            AskAsync<ApprovalDecision>(answer =>
+        public async Task<ApprovalDecision> AskAsync(PermissionRequest request, CancellationToken cancellationToken)
+        {
+            Phase(OrdinaryRunPhase.Approval);
+            try
             {
-                var item = _feed.AddPermission(request, answer);
-                return () =>
+                return await AskAsync<ApprovalDecision>(answer =>
                 {
-                    if (request.AutoApprovalGranted.IsCancellationRequested) item.MarkAutomaticallyApproved();
-                    else item.Expire();
-                };
-            }, cancellationToken);
+                    var item = _feed.AddPermission(request, answer);
+                    return () =>
+                    {
+                        if (request.AutoApprovalGranted.IsCancellationRequested) item.MarkAutomaticallyApproved();
+                        else item.Expire();
+                    };
+                }, cancellationToken).ConfigureAwait(false);
+            }
+            finally { Phase(OrdinaryRunPhase.Tool); }
+        }
 
-        public Task<SubagentChoice> ChooseAsync(SubagentOffer offer, CancellationToken cancellationToken) =>
-            AskAsync<SubagentChoice>(answer => _feed.AddChoice(offer, answer).Expire, cancellationToken);
+        public async Task<SubagentChoice> ChooseAsync(SubagentOffer offer, CancellationToken cancellationToken)
+        {
+            Phase(OrdinaryRunPhase.Approval);
+            try { return await AskAsync<SubagentChoice>(answer => _feed.AddChoice(offer, answer).Expire, cancellationToken).ConfigureAwait(false); }
+            finally { Phase(OrdinaryRunPhase.WaitingForModel); }
+        }
 
         /// <param name="show">Shows the question, whose answer goes to the action it gets; returns what takes the question back.</param>
         Task<T> AskAsync<T>(Func<Action<T>, Action> show, CancellationToken cancellationToken)

@@ -61,6 +61,8 @@
   },
   "agent": {
     "maxSteps": 40,                 // model calls per task before stopping
+    "requestTimeoutSeconds": 0,    // ordinary request deadline incl. retries/tools, 0 disables; e.g. 180 for a 3 minute budget
+    "progressIntervalSeconds": 15,  // CLI heartbeat interval when not visibly streaming, 0 disables
     "syntaxCheck": "reject",        // C# edits that add syntax errors: "reject" (refuse the edit), "warn" (make it and report them) or "off"
     "profile": "auto",              // "small": short rules with an example and fewer tools (no outline, remember, changes), "full", or "auto":
                                     // small when the model's name says 14B or less ("qwen3-8b"), else full

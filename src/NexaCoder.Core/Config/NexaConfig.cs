@@ -495,6 +495,12 @@ namespace NexaCoder.Core.Config
     {
         public int MaxSteps { get; set; } = 40;
 
+        /// <summary>Ordinary request deadline in seconds, including retries/tools. 0 disables. Goals keep their own limits.</summary>
+        public int RequestTimeoutSeconds { get; set; }
+
+        /// <summary>CLI heartbeat interval during ordinary requests; 0 disables progress notices. Desktop has its own status timer.</summary>
+        public int ProgressIntervalSeconds { get; set; } = 15;
+
         /// <summary>
         /// "small": short rules with an example and fewer tools, for models of about 14B or less. "full": everything.
         /// "auto" (default): by the size in the model's name ("qwen3-8b"); a name without one gets "full".

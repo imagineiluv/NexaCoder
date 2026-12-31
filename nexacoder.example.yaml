@@ -9,6 +9,9 @@ llm:
   maxOutputTokens: 25000
   # No reasoning_effort or server-specific options are forced by model profiles.
 agent:
+  # Optional absolute ordinary request budget; 0 disables. GoalRunner keeps its own limits.
+  requestTimeoutSeconds: 0
+  progressIntervalSeconds: 15
   profile: auto
   modelProfiles:
     # Exact IDs beat wildcard rules; more specific wildcard rules beat broader rules.
