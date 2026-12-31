@@ -140,6 +140,7 @@ namespace NexaCoder.Desktop
                 Closed += (_,__) => checking?.Cancel();
                 var modes = new ComboBox { ItemsSource = graph.Modes.ToList(), SelectedIndex = 0, MaxWidth = 140, ToolTip = "Test mode" };
                 bar.Children.Add(modes);
+                Add(bar,"Step coverage",() => ShowRunHistory(modes.SelectedItem as string ?? throw new InvalidOperationException("Select a test mode.")));
                 var stop = new Button { Content = "Stop run", Visibility = Visibility.Collapsed, Padding = new Thickness(8) };
                 DockPanel.SetDock(stop,Dock.Top);
                 layout.Children.Insert(1,stop);
@@ -288,6 +289,7 @@ namespace NexaCoder.Desktop
                         stop.Visibility = Visibility.Visible; stop.IsEnabled = true;
                         status.Text = "Validating saved profile…";
                         string? final = null;
+                        ScenarioProgress? completedRun = null;
                         await ScenarioExecution.RunAsync(server,path,tracker.RecordedHash(path)!,mode,graph.ScenarioId,
                             prompt => CurrentServer() == server && MessageBox.Show(this,prompt,"TestBench",MessageBoxButton.YesNo) == MessageBoxResult.Yes,
                             progress =>
@@ -305,6 +307,7 @@ namespace NexaCoder.Desktop
                                     if (watch.Text != debugger.WatchText) watch.Text = debugger.WatchText;
                                 }
                                 final = progress.State;
+                                completedRun = progress;
                                 restart.IsEnabled = !stopRequested && progress.State is "running" or "paused";
                                 ShowProgress(progress);
                                 if (automatic != null && debugger != null && !stopRequested)
@@ -329,6 +332,9 @@ namespace NexaCoder.Desktop
                                 resume.IsEnabled = move.IsEnabled = runTo.IsEnabled = step.IsEnabled = progress.State == "paused";
                                 pause.IsEnabled = progress.State == "running";
                             },() => stopRequested,debugger);
+                        if (completedRun?.Visible != null)
+                            new ScenarioCoverage(path,graph.Text,mode,graph.ScenarioId).Save(completedRun);
+                        else status.Text += " • Step coverage unavailable on this server";
                         if (restarting)
                         {
                             if (final != "cancelled" || debugger?.CleanupComplete != true)
@@ -433,6 +439,47 @@ namespace NexaCoder.Desktop
             initial = i < 0 ? "" : editor.Text;
         }
 
+        void ShowRunHistory(string mode)
+        {
+            if (editor.Text != initial) throw new InvalidOperationException("Apply pending edits to inspect this draft.");
+            var runs = new ScenarioCoverage(path,graph.Text,mode,graph.ScenarioId).Read();
+            var panel = new DockPanel { Margin = new Thickness(14) };
+            var dialog = new Window { Owner = this, Content = panel, Title = $"Step coverage • {mode} • {graph.ScenarioId}",
+                Width = 900, Height = 580, WindowStartupLocation = WindowStartupLocation.CenterOwner };
+            var header = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(4),
+                Text = runs.Count == 0 ? "No recorded runs for this revision and mode. Run with an updated TestBench server." :
+                    "Choose a run to inspect the steps in its plan. Done and Pass count as completed. Double-click a step to locate it in the graph." };
+            var picker = new ComboBox { ItemsSource = runs, DisplayMemberPath = "Summary", Margin = new Thickness(4) };
+            var steps = new ListBox { Margin = new Thickness(4) };
+            DockPanel.SetDock(header,Dock.Top);
+            DockPanel.SetDock(picker,Dock.Top);
+            panel.Children.Add(header);
+            panel.Children.Add(picker);
+            panel.Children.Add(steps);
+            picker.SelectionChanged += (_,__) =>
+            {
+                steps.Items.Clear();
+                if (picker.SelectedItem is not ScenarioCoverage.Run run) return;
+                foreach (var step in run.Steps.OrderBy(pair => pair.Key))
+                {
+                    var item = new ListBoxItem { Tag = step.Key,
+                        Content = $"{step.Key+1}    {step.Value}    {graph.Nodes[step.Key].Caption}" };
+                    if (step.Value == "Fail") item.FontWeight = FontWeights.Bold;
+                    steps.Items.Add(item);
+                }
+            };
+            steps.MouseDoubleClick += (_,__) =>
+            {
+                if (steps.SelectedItem is not ListBoxItem { Tag: int position }) return;
+                dialog.Close();
+                Select(false,position,graph.Nodes[position].Json);
+                vertices[position].BringIntoView();
+                vertices[position].Focus();
+            };
+            if (runs.Count > 0) picker.SelectedIndex = 0;
+            dialog.ShowDialog();
+        }
+
         LabelCoverage? coverage;
         public Func<bool>? LabelPlanAllowed { get; set; }
         public Func<bool>? LabelRunAllowed { get; set; }
@@ -476,7 +523,7 @@ namespace NexaCoder.Desktop
             {
                 var plan = coverage!;
                 summary.Text = $"{plan.Cases.Count-plan.Pending(false).Length}/{plan.Cases.Count} paths verified • {plan.Pending(true).Length} failed • " +
-                    $"{plan.Cases.Count(c => plan.Latest(c.Id) == null)} untested\nIsolated simulator • fresh printer and reader for each case • 10 s limit • history for this draft in this window";
+                    $"{plan.Cases.Count(c => plan.Latest(c.Id) == null)} untested\nIsolated simulator • fresh printer and reader for each case • 10 s limit • local history for this revision and plan";
                 foreach (var item in plan.Cases)
                 {
                     var last = plan.Latest(item.Id);
@@ -485,14 +532,17 @@ namespace NexaCoder.Desktop
                         "\nObserved   " + (last == null ? "—" : string.Join(" → ",last.Path) + "   •   queue " + last.Remaining);
                 }
                 log.Text = string.Join("\n",plan.History.Reverse().Select(h =>
-                    $"{h.Id} • {(h.Passed ? "PASS" : "FAIL")} • {string.Join(" → ",h.Path)} • {h.RunId}"));
+                    $"{plan.RecordedAt(h):g} • {h.Id} • {(h.Passed ? "PASS" : "FAIL")} • {string.Join(" → ",h.Path)} • {h.RunId}"));
             }
             dialog.Loaded += async (_,__) =>
             {
                 try
                 {
-                    if (coverage?.Profile != graph.Text)
-                        coverage = await LabelCoverage.PlanAsync(server,graph.Text,cancel.Token);
+                    var snapshot = graph.Text;
+                    var loaded = await LabelCoverage.PlanAsync(server,snapshot,cancel.Token);
+                    if (cancel.IsCancellationRequested) return;
+                    loaded.Restore(path);
+                    coverage = loaded;
                     if (cancel.IsCancellationRequested) return;
                     foreach (var item in coverage.Cases)
                     {

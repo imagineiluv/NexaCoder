@@ -13,6 +13,8 @@ namespace NexaCoder.Core.Mcp
     public sealed record ScenarioProgress(string RunId,string State,int? Current,IReadOnlyDictionary<int,string> Results,string Output)
     {
         public string? Evidence { get; init; }
+        public int[]? Visible { get; init; }
+        public bool Modified { get; init; }
         public int? FailedIndex { get; init; }
     }
 
@@ -368,8 +370,12 @@ namespace NexaCoder.Core.Mcp
                 var failed = state == "fail" ? report["failure"]?["index"]?.GetValue<int>() : null;
                 if (failed is int position && (!results.TryGetValue(position,out var outcome) || outcome != "Fail"))
                     failed = null;
+                var visible = report["coveragePlan"]?["indices"]?.AsArray().Select(n => n!.GetValue<int>()).ToArray();
+                if (visible != null && (visible.Distinct().Count() != visible.Length || visible.Any(i => i < 0 || i >= count)))
+                    throw new IOException("Invalid coverage plan.");
                 show(new ScenarioProgress(id,paused ? "paused" : state,current,results,report["output"]?.GetValue<string>() ?? "")
                 {
+                    Visible = visible, Modified = report["coveragePlan"]?["modified"]?.GetValue<bool>() ?? true,
                     FailedIndex = failed,
                     Evidence = failed == null ? null : System.Text.Json.JsonSerializer.Serialize(new
                     {

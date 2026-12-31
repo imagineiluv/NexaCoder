@@ -38,6 +38,7 @@
     <PackageReference Include="YamlDotNet" Version="18.1.2" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="Mcp\CoverageJournal.cs" />
     <Compile Include="Mcp\LabelCoverage.cs" />
     <Compile Include="Mcp\ScenarioTrace.cs" />
     <Compile Include="Mcp\ScenarioExecution.cs" />

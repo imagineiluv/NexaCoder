@@ -33,6 +33,65 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public void RestoredLabelRunsAreScopedToPathRevisionAndPlanAndExcludePayloads()
+        {
+            using var pc = new TempRepo();
+            var path = pc.Path_("profile.json");
+            var cases = new JsonArray();
+            foreach (var id in new[]{"normal","misread","timeout","no-read","reconnect"})
+                cases.Add(new JsonObject { ["id"]=id,["fault"]=id,["expected"]="ok",["remaining"]=0,["path"]=new JsonArray("print","ok") });
+            var plan = new JsonObject { ["cases"]=cases };
+            LabelCoverage Load(string file,string profile = "private-input")
+            {
+                var restored = new LabelCoverage(profile,plan);
+                restored.Restore(file,pc.Root);
+                return restored;
+            }
+            var first = Load(path);
+            var second = Load(path);
+            JsonObject Result(string id,bool pass) => new JsonObject { ["id"]=id,["runId"]=Guid.NewGuid().ToString("N"),
+                ["passed"]=pass,["actual"]="ok",["remaining"]=0,["path"]=new JsonArray("print","ok"),["raw"]="private-payload" };
+            first.Record("normal",Result("normal",true));
+            second.Record("timeout",Result("timeout",false));
+            var next = Load(path);
+            Assert.Equal(2,next.History.Count);
+            Assert.Equal("timeout",Assert.Single(next.Pending(true)));
+            next.Record("timeout",Result("timeout",true));
+            Assert.Equal(3,Load(path).History.Count);
+            Assert.Empty(Load(path).Pending(true));
+            Assert.Empty(Load(pc.Path_("other.json")).History);
+            Assert.Empty(Load(path,"revision-2").History);
+            cases[0]!["fault"]="different";
+            Assert.Empty(Load(path).History);
+            foreach (var file in Directory.GetFiles(pc.Root,"*.json",SearchOption.AllDirectories))
+                Assert.DoesNotContain("private",File.ReadAllText(file));
+        }
+
+        [Fact]
+        public void StepCoverageShowsNotRunAndModifiedWithoutLoggingEvidenceOrExcludedSteps()
+        {
+            using var pc = new TempRepo();
+            var file = pc.Path_("test.json");
+            ScenarioCoverage Load(string mode) => new ScenarioCoverage(file,"private-profile",mode,"one",pc.Root);
+            var progress = new ScenarioProgress("run","fail",null,new Dictionary<int,string>{{0,"Done"},{2,"Fail"},{3,"SKIP"}},"private-output")
+                { Visible = new[]{0,2,3,4}, Modified = true, Evidence = "private-watch" };
+            Load("line").Save(progress);
+            var run = Assert.Single(Load("line").Read());
+            new ScenarioCoverage(file,"abc\r\ndef","line","new",pc.Root).Save(progress);
+            Assert.Single(new ScenarioCoverage(file,"abc\ndef","line","new",pc.Root).Read());
+            Assert.Equal(1,run.Completed);
+            Assert.True(run.Modified);
+            Assert.Equal("Not run",run.Steps[4]);
+            Assert.DoesNotContain(1,run.Steps.Keys);
+            Assert.Empty(Load("other").Read());
+            Assert.Throws<InvalidOperationException>(() => Load("line").Save(progress with { State = "paused" }));
+            var record = Directory.GetFiles(pc.Root,"*.json",SearchOption.AllDirectories).First();
+            Assert.DoesNotContain("private",File.ReadAllText(record));
+            foreach (var saved in Directory.GetFiles(pc.Root,"*.json",SearchOption.AllDirectories)) File.AppendAllText(saved," ");
+            Assert.Throws<InvalidDataException>(() => Load("line").Read());
+        }
+
+        [Fact]
         public void LabelCoverageSeparatesUntestedAndFailedAndRetainsPriorEvidence()
         {
             var cases = new JsonArray();

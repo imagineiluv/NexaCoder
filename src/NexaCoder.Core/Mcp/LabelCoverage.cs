@@ -12,7 +12,23 @@ namespace NexaCoder.Core.Mcp
     {
         public sealed record Branch(string Id,string Fault,string Expected,int Remaining,string[] Path);
         public sealed record Attempt(string Id,string RunId,bool Passed,string Actual,int Remaining,string[] Path);
+        CoverageJournal? journal;
         readonly List<Attempt> history = new();
+        readonly Dictionary<string,DateTime> times = new();
+        public DateTime RecordedAt(Attempt attempt) => times[attempt.RunId].ToLocalTime();
+
+        public void Restore(string path,string? root = null)
+        {
+            if (journal != null || history.Count != 0) throw new InvalidOperationException("Open a fresh plan before restoring.");
+            var store = new CoverageJournal(root ?? CoverageJournal.DefaultRoot,path,Profile,
+                "labels/v1/" + System.Text.Json.JsonSerializer.Serialize(Cases));
+            foreach (var item in store.Read())
+            {
+                var attempt = Record(Field(item.Data,"id"),item.Data);
+                times[attempt.RunId] = item.Time;
+            }
+            journal = store;
+        }
         public IReadOnlyList<Attempt> History => history;
         public IReadOnlyList<Branch> Cases { get; }
         public string Profile { get; }
@@ -48,6 +64,11 @@ namespace NexaCoder.Core.Mcp
             bool passed = result["passed"]!.GetValue<bool>() && actual == test.Expected &&
                 remaining == test.Remaining && test.Path.SequenceEqual(path);
             var attempt = new Attempt(id,run,passed,actual,remaining,path);
+            times[run] = journal == null ? DateTime.UtcNow : journal.Append(new JsonObject
+            {
+                ["id"] = id, ["runId"] = run, ["passed"] = passed, ["remaining"] = remaining,
+                ["actual"] = actual, ["path"] = result["path"]!.DeepClone()
+            });
             history.Add(attempt);
             return attempt;
         }
