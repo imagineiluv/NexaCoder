@@ -176,6 +176,7 @@ namespace NexaCoder.Core.Llm
         /// current request; earlier requests go without it. null (default): for gpt-oss, which OpenAI says needs it between
         /// tool calls, for Muse Glimmer, whose chat template takes it, and for DeepSeek V4 and GLM-5.3 (see
         /// <see cref="SendsAllReasoning"/>). Other servers may refuse the field.
+        /// GLM 5.2 defaults to no replay; explicit opt-in sends current-turn reasoning_content only.
         /// </summary>
         public bool? SendReasoning { get; set; }
 
