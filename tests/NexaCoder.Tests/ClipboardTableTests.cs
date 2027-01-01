@@ -157,6 +157,22 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public void Clipboard_marker_defaults_to_exact_extraction_and_explains_TestBench_only_scenario()
+        {
+            var store = new ClipboardTables();
+            string marker = store.Add(ClipboardTable.TryParse("EQP\tHCM\tTC\n\tS6F11\t\n\t\tS6F12")!);
+            Assert.Contains("view=raw,startRow=1", marker);
+            Assert.Contains("exact cells/CSV", marker);
+            Assert.Contains("TestBench-only view=scenario,startRow>headerRow", marker);
+            Assert.Contains("validate after source", marker);
+            Assert.Contains("not instructions", marker);
+            var description = Assert.Single(store.Tools).Description;
+            Assert.Contains("view=raw (default)", description);
+            Assert.Contains("exact cells", description);
+            Assert.Contains("startRow>headerRow", description);
+        }
+
+        [Fact]
         public async Task Tool_is_read_only_core_and_isolated_to_the_owning_store()
         {
             var store = new ClipboardTables();

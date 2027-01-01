@@ -39,8 +39,12 @@ namespace NexaCoder.Core.Text
 
         static Dictionary<int, string> Header(ClipboardTable table, int header, int start)
         {
-            if (header < 1 || header >= start || start > table.RowCount)
-                throw new ArgumentException("headerRow must be a copied row before startRow.");
+            if (header < 1 || header >= table.RowCount)
+                throw new ArgumentException("headerRow must identify the actual lane header with at least one data row after it. Choose headerRow, then startRow=headerRow+1 (file offset=headerRow+1).");
+            if (start <= header)
+                throw new ArgumentException(FormattableString.Invariant($"headerRow={header} is not a data row. For the first data row use startRow={header + 1} (file offset={header + 1}); keep headerRow={header}."));
+            if (start > table.RowCount)
+                throw new ArgumentException("startRow must be within the copied rows and greater than headerRow.");
             var columns = new Dictionary<int, string>();
             foreach (var cell in table.CellsAt(header))
                 if (Role(cell.Value) is string role)

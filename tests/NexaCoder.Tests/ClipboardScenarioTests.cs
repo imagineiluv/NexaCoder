@@ -76,6 +76,37 @@ namespace NexaCoder.Tests
             Assert.DoesNotContain("HCM->TC explicit", result.Output);
         }
 
+        [Theory]
+        [InlineData("scenario")]
+        [InlineData("validate_scenario")]
+        public async Task Scenario_header_row_is_not_data_and_error_gives_exact_next_row(string view)
+        {
+            var invalidArgs = Validation(Profile());
+            invalidArgs["startRow"] = 1;
+            var bad = await Call(Source, view, invalidArgs);
+            Assert.True(bad.IsError);
+            Assert.Contains("startRow=2", bad.Output);
+            Assert.Contains("headerRow=1", bad.Output);
+            Assert.DoesNotContain("sourceSecsValid=true", bad.Output);
+
+            // The caller must correct it explicitly; no row is skipped by the tool.
+            invalidArgs["startRow"] = 2;
+            var ok = await Call(Source, view, invalidArgs);
+            Assert.False(ok.IsError);
+            Assert.Contains("range=2..5", ok.Output);
+        }
+
+        [Fact]
+        public async Task File_scenario_header_error_gives_the_explicit_offset_correction()
+        {
+            using var repo = new TempRepo();
+            repo.Write("scenario.tsv", Source);
+            var bad = await new ReadTool().Run(repo.Context(), new { path = "scenario.tsv", view = "scenario", headerRow = 1, offset = 1 });
+            Assert.True(bad.IsError);
+            Assert.Contains("offset=2", bad.Output);
+            Assert.Contains("headerRow=1", bad.Output);
+        }
+
         [Fact]
         public async Task Duplicate_or_missing_lane_is_not_guessed()
         {
