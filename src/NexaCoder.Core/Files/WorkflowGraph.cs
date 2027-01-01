@@ -32,6 +32,48 @@ namespace NexaCoder.Core.Files
         static JsonArray ArrayOf(JsonNode? n) => n as JsonArray ?? throw new InvalidDataException("Expected a JSON array.");
         static JsonObject ObjectOf(JsonNode? n) => n as JsonObject ?? throw new InvalidDataException("Expected a JSON object.");
 
+        public sealed record DeviceLink(int Index,string Id,string Client,string Server,string Protocol,int Port);
+
+        public IEnumerable<DeviceLink> LocalDevices()
+        {
+            if (!Sequence || root["links"] is not JsonArray links) yield break;
+            const string prefix="127.0.0.1:";
+            for (int i=0;i<links.Count;i++)
+            {
+                var link=ObjectOf(links[i]);
+                if (link["address"] is not JsonValue address || !address.TryGetValue<string>(out var text) ||
+                    !text.StartsWith(prefix,StringComparison.Ordinal) || link["via"]!=null ||
+                    !int.TryParse(text.Substring(prefix.Length),System.Globalization.NumberStyles.None,
+                        System.Globalization.CultureInfo.InvariantCulture,out int port)) continue;
+                var kind=Field(link,"kind");
+                if (kind is "tcp" or "hsms" or "mc3e")
+                    yield return new DeviceLink(i,Field(link,"id"),Field(link,"client"),Field(link,"server"),kind,port);
+            }
+        }
+
+        public WorkflowGraph ConfigureDevices(IEnumerable<DeviceLink> changes)
+        {
+            var copy=root.DeepClone();
+            var available=LocalDevices().ToDictionary(x=>x.Index);
+            bool changed=false;
+            foreach (var item in changes)
+            {
+                if (!available.TryGetValue(item.Index,out var old) || item.Id!=old.Id ||
+                    item.Protocol is not ("tcp" or "mc3e" or "hsms") || item.Port is <1 or >65535 ||
+                    !((item.Client==old.Client && item.Server==old.Server) || (item.Client==old.Server && item.Server==old.Client)))
+                    throw new InvalidOperationException("Invalid local device settings for "+item.Id);
+                available.Remove(item.Index);
+                if (item==old) continue;
+                var link=copy["links"]![item.Index]!;
+                link["client"]=item.Client;
+                link["server"]=item.Server;
+                link["kind"]=item.Protocol;
+                link["address"]="127.0.0.1:"+item.Port.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                changed=true;
+            }
+            return changed ? new WorkflowGraph(copy.ToJsonString(Pretty),Scenario) : this;
+        }
+
         public sealed record MissingTag(string FieldName,int Slot,string Name)
         {
             public override string ToString() => (Slot < 0 ? "sig" : $"see.{FieldName}[{Slot}]") + " → " + Name;

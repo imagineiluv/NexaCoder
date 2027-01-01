@@ -6,6 +6,28 @@ namespace NexaCoder.Tests
 {
     public class WorkflowGraphTests
     {
+        [Fact]
+        public void LocalDeviceEditsAreAtomicAndPreserveOtherLinksAndMetadata()
+        {
+            var original=Read("{'schema':'nexa-scenario/0.1','links':["+
+                "{'id':'L','client':'a','server':'b','address':'127.0.0.1:9000','kind':'tcp','extension':123},"+
+                "{'id':'R','address':'192.0.2.1:9000','kind':'tcp'},{'id':'M','address':{'test':'127.0.0.1:1'},'kind':'tcp'}],"+
+                "'scenarios':[{'id':'s','steps':[{'t':0,'at':'a'}]}]}");
+            var link=Assert.Single(original.LocalDevices());
+            var edited=link with { Client="b",Server="a",Protocol="hsms",Port=5000 };
+            var next=original.ConfigureDevices(new[]{edited});
+            Assert.Equal(edited,Assert.Single(next.LocalDevices()));
+            Assert.Contains("192.0.2.1:9000",next.Text);
+            Assert.Contains("127.0.0.1:1",next.Text);
+            Assert.Contains("123",next.Text);
+            Assert.Same(original,original.ConfigureDevices(new[]{link}));
+            foreach (var invalid in new[]{edited with {Port=0},edited with {Port=65536},edited with {Protocol="mqtt"},
+                edited with {Client="x"},edited with {Index=1}})
+                Assert.Throws<System.InvalidOperationException>(()=>original.ConfigureDevices(new[]{invalid}));
+            Assert.Throws<System.InvalidOperationException>(()=>original.ConfigureDevices(new[]{edited,edited}));
+            Assert.Equal(link,Assert.Single(original.LocalDevices()));
+        }
+
         [Theory]
         [InlineData("{'1':{'ms':80}}",true)]
         [InlineData("{'1':{'ms':'80'}}",false)]

@@ -492,6 +492,12 @@ namespace NexaCoder.Desktop
                     },failedMode,failure.Output);
                 });
                 diagnose.Visibility = Visibility.Collapsed;
+                Add(bar,"Edit devices",() =>
+                {
+                    if (running || editor.Text!=initial || modes.SelectedItem is not string mode || InspectAllowed?.Invoke()!=true)
+                        throw new InvalidOperationException("Apply edits, select a mode and check tb_validate_draft permissions.");
+                    EditDevices(mode);
+                });
                 Add(bar,"Device plan",async () =>
                 {
                     try
@@ -1275,6 +1281,92 @@ namespace NexaCoder.Desktop
             };
             if (dialog.ShowDialog() == true)
                 Change(graph.RepairTag(index,(WorkflowGraph.MissingTag)source.SelectedItem,(string)target.SelectedItem));
+        }
+
+        void EditDevices(string mode)
+        {
+            var server=CurrentServer();
+            var source=graph;
+            var links=source.LocalDevices().ToList();
+            if (links.Count==0) throw new InvalidOperationException("No fixed 127.0.0.1 TCP, HSMS or MC3E links.");
+            var panel=new DockPanel { Margin=new Thickness(14) };
+            var dialog=new Window { Owner=this,Title="Edit devices",Content=panel,Width=800,Height=590,
+                WindowStartupLocation=WindowStartupLocation.CenterOwner };
+            var rows=new StackPanel();
+            var controls=new WrapPanel();
+            var report=new TextBox { IsReadOnly=true,TextWrapping=TextWrapping.Wrap,Height=190,Padding=new Thickness(8),
+                VerticalScrollBarVisibility=ScrollBarVisibility.Auto };
+            var check=new Button {Content="검사",Margin=new Thickness(4),Padding=new Thickness(12,5,12,5)};
+            var apply=new Button {Content="초안에 적용",Margin=new Thickness(4),Padding=new Thickness(12,5,12,5),IsEnabled=false};
+            controls.Children.Add(check);
+            controls.Children.Add(apply);
+            DockPanel.SetDock(controls,Dock.Bottom);
+            DockPanel.SetDock(report,Dock.Bottom);
+            panel.Children.Add(controls);
+            panel.Children.Add(report);
+            var header=new TextBlock {Text="연결 ID · 프로토콜 · 접속 방향 (클라이언트 → 서버) · 포트\n"+
+                "고정 127.0.0.1 연결만 표시합니다. 변경은 프로필 전체에 적용됩니다. 실행 가능 여부는 "+mode+" / "+source.ScenarioId+" 기준입니다.",
+                TextWrapping=TextWrapping.Wrap,Margin=new Thickness(5)};
+            DockPanel.SetDock(header,Dock.Top);
+            panel.Children.Add(header);
+            panel.Children.Add(new ScrollViewer {Content=rows,VerticalScrollBarVisibility=ScrollBarVisibility.Auto});
+            var read=new List<Func<WorkflowGraph.DeviceLink>>();
+            WorkflowGraph? reviewed=null;
+            void Invalidate() { apply.IsEnabled=false; reviewed=null; report.Clear(); }
+            foreach (var link in links)
+            {
+                var row=new WrapPanel { Margin=new Thickness(3) };
+                var kind=new ComboBox {ItemsSource=new[]{"tcp","hsms","mc3e"},SelectedItem=link.Protocol,Width=110};
+                var direction=new ComboBox {ItemsSource=new[]{link.Client+" → "+link.Server,link.Server+" → "+link.Client},
+                    SelectedIndex=0,Width=300};
+                var port=new TextBox {Text=link.Port.ToString(),Width=95,MaxLength=5};
+                row.Children.Add(new TextBlock {Text=link.Id,ToolTip=link.Id,Width=160,TextTrimming=TextTrimming.CharacterEllipsis});
+                row.Children.Add(kind); row.Children.Add(direction); row.Children.Add(port);
+                rows.Children.Add(row);
+                port.TextChanged+=(_,__)=>Invalidate();
+                kind.SelectionChanged+=(_,__)=>Invalidate();
+                direction.SelectionChanged+=(_,__)=>Invalidate();
+                read.Add(()=>
+                {
+                    if (!int.TryParse(port.Text,System.Globalization.NumberStyles.None,System.Globalization.CultureInfo.InvariantCulture,
+                        out int number) || number is <1 or >65535) throw new InvalidOperationException(link.Id+" 포트 범위 1–65535");
+                    return link with { Protocol=(string)kind.SelectedItem,Port=number,
+                        Client=direction.SelectedIndex==0?link.Client:link.Server,Server=direction.SelectedIndex==0?link.Server:link.Client };
+                });
+            }
+            bool Current()=>dialog.IsVisible && graph==source && !running && InspectAllowed?.Invoke()==true && CurrentServer()==server;
+            check.Click+=async (_,__)=>
+            {
+                Invalidate();
+                check.IsEnabled=rows.IsEnabled=false;
+                try
+                {
+                    if (!Current()) throw new InvalidOperationException("Reconnect TestBench and reopen the editor.");
+                    var candidate=source.ConfigureDevices(read.Select(f=>f()));
+                    report.Text="전체 시나리오 검사 중…";
+                    var validation=await ScenarioValidation.CheckAsync(server,candidate.Text,CancellationToken.None);
+                    if (!Current()) return;
+                    var result=await ScenarioExecution.InspectDevicesAsync(server,candidate.Text,mode,candidate.ScenarioId);
+                    if (!Current()) return;
+                    report.Text=result.Report+"\n"+validation;
+                    if (result.Eligible && candidate!=source) { reviewed=candidate; apply.IsEnabled=true; }
+                }
+                catch(Exception ex) { report.Text=ex.Message; }
+                finally { check.IsEnabled=rows.IsEnabled=true; }
+            };
+            apply.Click+=(_,__)=>
+            {
+                try
+                {
+                    if (reviewed==null || !Current()) throw new InvalidOperationException("Recheck device settings.");
+                    undo.Push(source.Text); redo.Clear();
+                    graph=reviewed;
+                    dialog.Close();
+                    Draw();
+                }
+                catch(Exception ex) { report.Text=ex.Message; }
+            };
+            dialog.ShowDialog();
         }
 
         void Change(string? value)
