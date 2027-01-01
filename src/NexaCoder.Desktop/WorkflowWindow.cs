@@ -53,7 +53,12 @@ namespace NexaCoder.Desktop
             filters.Children.Add(scenario);
             filters.Children.Add(groups);
             filters.Children.Add(failures);
-            foreach (var part in new FrameworkElement[]{header,stats,filters})
+            var distribution = new TextBlock
+            {
+                TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0,0,0,12), LineHeight = 22,
+                ToolTip = "Successful timed trials only, including successful retests. P95 uses nearest rank. Excluded rows include unrun scenarios."
+            };
+            foreach (var part in new FrameworkElement[]{header,stats,filters,distribution})
             {
                 DockPanel.SetDock(part,Dock.Top);
                 panel.Children.Add(part);
@@ -64,9 +69,14 @@ namespace NexaCoder.Desktop
             void Refresh()
             {
                 table.Items.Clear();
-                foreach (var trial in report.Trials.Where(t=>(scenario.SelectedIndex==0 || (string)scenario.SelectedItem==t.Scenario) &&
+                var visible = report.Trials.Where(t=>(scenario.SelectedIndex==0 || (string)scenario.SelectedItem==t.Scenario) &&
                     (groups.SelectedIndex==0 || (string)groups.SelectedItem==t.Group) &&
-                    (failures.IsChecked!=true || failed.Contains(t.Scenario))))
+                    (failures.IsChecked!=true || failed.Contains(t.Scenario))).ToArray();
+                var timing = EvidenceHistory.Measure(visible);
+                distribution.Text = $"Selection   •   Timed passes {timing.Count}   •   Excluded {timing.Excluded}" +
+                    (timing.Count == 0 ? "   •   No successful timing data" :
+                    $"\nMean {timing.Mean:0.###} s    •    Median {timing.Median:0.###} s    •    P95 {timing.P95:0.###} s    •    Max {timing.Maximum:0.###} s");
+                foreach (var trial in visible)
                 {
                     var row=new DockPanel { Margin=new Thickness(8,6,8,6) };
                     var status=new TextBlock { Text=trial.Verdict,Width=115,FontWeight=FontWeights.SemiBold };

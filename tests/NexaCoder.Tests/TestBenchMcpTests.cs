@@ -16,6 +16,17 @@ namespace NexaCoder.Tests
     public class TestBenchMcpTests
     {
         [Fact]
+        public void Cycle_distribution_uses_nearest_rank_and_excludes_fast_failures()
+        {
+            EvidenceHistory.Attempt Trial(string verdict, double? seconds) => new("A",1,verdict,seconds,1,null);
+            var missing = new[] { Trial("Pass", null), Trial("Fail", .01), Trial("Stopped", 0), Trial("NotRun", null) };
+            Assert.Equal(new EvidenceHistory.Distribution(0,4,null,null,null,null), EvidenceHistory.Measure(missing));
+            var samples = Enumerable.Range(1,20).Reverse().Select(i=>Trial("Pass",i));
+            Assert.Equal(new EvidenceHistory.Distribution(20,4,10.5,10.5,19,20), EvidenceHistory.Measure(samples.Concat(missing)));
+            Assert.Equal(2d, EvidenceHistory.Measure(samples.Reverse().Take(3)).Median);
+        }
+
+        [Fact]
         public void Evidence_review_preserves_failure_and_rejects_missing_rounds()
         {
             JsonObject Trial(int round,string verdict)=>new(){["scenario"]="A",["round"]=round,["verdict"]=verdict,["steps"]=1};

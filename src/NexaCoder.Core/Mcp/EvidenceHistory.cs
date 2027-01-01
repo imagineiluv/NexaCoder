@@ -13,6 +13,29 @@ namespace NexaCoder.Core.Mcp
     {
         public const string Tool = "tb_evidence_report";
         public sealed record Attempt(string Scenario,int Round,string Verdict,double? Seconds,int Steps,string? Group);
+        public sealed record Distribution(int Count, int Excluded, double? Mean, double? Median, double? P95, double? Maximum);
+
+        // Nearest-rank P95. Failed, interrupted and untimed attempts are not successful cycle samples.
+        public static Distribution Measure(IEnumerable<Attempt> trials)
+        {
+            var samples = new List<double>();
+            int excluded = 0;
+            foreach (var trial in trials)
+            {
+                if (trial.Verdict == "Pass" && trial.Seconds is double seconds && seconds >= 0 && !double.IsInfinity(seconds))
+                    samples.Add(seconds);
+                else
+                    excluded++;
+            }
+            int n = samples.Count;
+            if (n == 0) return new Distribution(0, excluded, null, null, null, null);
+            samples.Sort();
+            double low = samples[(n - 1) / 2], high = samples[n / 2];
+            double mean = 0;
+            for (int i = 0; i < n; i++) mean += (samples[i] - mean) / (i + 1);
+            return new Distribution(n, excluded, mean, low + (high - low) / 2, samples[n - 1 - n / 20], samples[n - 1]);
+        }
+
         public string Heading { get; }
         public string Summary { get; }
         public IReadOnlyList<Attempt> Trials { get; }
@@ -82,7 +105,7 @@ namespace NexaCoder.Core.Mcp
             Heading=Id(result,"profile")+(revision==null?"":"  v"+revision)+"  /  "+Id(result,"mode")+"   •   "+((bool)result["partial"]!?"Partial results":"All scenarios");
             Summary=$"Scenarios {next.Count}    •    Failed attempts {failed}    •    Retests {retries}    •    Not run {trials.Count(t=>t.Round==0)}\n"+
                 $"Steps {Coverage("nodes")}    •    Branches {Coverage("branches")}"+
-                (result["averageSeconds"]==null?"":$"    •    Mean {Time("averageSeconds")}    •    Max {Time("maximumSeconds")}");
+                (result["averageSeconds"]==null?"":$"    •    Overall mean {Time("averageSeconds")}    •    Max {Time("maximumSeconds")}");
         }
     }
 }
