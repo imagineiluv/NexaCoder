@@ -57,14 +57,19 @@ namespace NexaCoder.Tests
             Write(repo, Job("sample", Check(repo)));
             var future = await Run(repo, Now.AddTicks(-1));
             Assert.Equal("not_due", Assert.Single(future.Jobs).Status);
+            Assert.Equal(0, future.FreshPassedCount);
             Assert.False(Directory.Exists(repo.Path_(State)));
             var first = await Run(repo);
             Assert.Equal("passed", Assert.Single(first.Jobs).Status);
             Assert.True(first.Succeeded);
+            Assert.Equal(1, first.FreshPassedCount);
+            Assert.Equal(1, first.FreshOutcomeCount);
             repo.Write("actual.json", "{\"count\":2}");
             var second = await Run(repo, Now.AddDays(1));
             Assert.Equal("already_passed", Assert.Single(second.Jobs).Status);
             Assert.Null(second.Jobs[0].Evidence);
+            Assert.Equal(0, second.FreshPassedCount);
+            Assert.Equal(0, second.FreshOutcomeCount);
             Assert.Equal(3, Directory.GetFiles(repo.Path_(State)).Length);
         }
 

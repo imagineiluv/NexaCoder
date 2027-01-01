@@ -18,6 +18,10 @@ namespace NexaCoder.Core.Agent.Goals
 
     public sealed record ScheduleRunResult(bool Succeeded, string? ManifestSha256, IReadOnlyList<ScheduleJobResult> Jobs, string? Error = null)
     {
+        /// <summary>Only outcomes durably recorded at this invocation, including blocked checks.</summary>
+        public int FreshOutcomeCount => Jobs.Count(j => j.Evidence != null);
+        /// <summary>Only new verified successes, not duplicate or waiting jobs.</summary>
+        public int FreshPassedCount => Jobs.Count(j => j.Status == "passed" && j.Evidence?.Passed == true);
         public string ToJson() => JsonSerializer.Serialize(this, RecipeSchedule.JsonOptions);
     }
 
