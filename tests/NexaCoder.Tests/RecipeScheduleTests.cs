@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using NexaCoder.Cli;
@@ -204,6 +205,65 @@ namespace NexaCoder.Tests
             Assert.False(Directory.Exists(repo.Path_(State)));
             context = repo.Context(rules: new[] { new PermissionRule("read", "actual.json", PermissionEffect.Deny) });
             Assert.Equal("blocked", (await Run(repo, context: context)).Jobs[0].Status);
+        }
+
+        [Fact]
+        public async Task Prior_failure_and_blocked_results_remain_historical_and_not_fresh()
+        {
+            using var repo = new TempRepo();
+            var hash = Check(repo);
+            Write(repo, Job("failed", hash));
+            repo.Write("actual.json", "{\"count\":2}");
+            Assert.Equal("failed", (await Run(repo)).Jobs[0].Status);
+            Assert.Equal("already_failed", (await Run(repo)).Jobs[0].Status);
+            Write(repo, Job("blocked", hash));
+            repo.Write("check.json", "{}");
+            Assert.Equal("blocked", (await Run(repo)).Jobs[0].Status);
+            Assert.Equal("already_blocked", (await Run(repo)).Jobs[0].Status);
+        }
+
+        [Theory]
+        [InlineData("timestamp")]
+        [InlineData("truncated")]
+        [InlineData("emptySteps")]
+        [InlineData("wrongStepStatus")]
+        [InlineData("badDigest")]
+        [InlineData("badAttempts")]
+        public async Task Damaged_historical_success_receipts_fail_closed(string damage)
+        {
+            using var repo = new TempRepo();
+            Write(repo, Job("sample", Check(repo)));
+            Assert.True((await Run(repo)).Succeeded);
+            var final = State + "/job-sample.result.json";
+            var node = JsonNode.Parse(repo.Read(final))!.AsObject();
+            var evidence = node["evidence"]!.AsObject();
+            var step = evidence["steps"]![0]!.AsObject();
+            switch (damage)
+            {
+                case "timestamp": node["observedUtc"] = null; break;
+                case "truncated": evidence.Remove("steps"); evidence.Remove("error"); break;
+                case "emptySteps": evidence["steps"] = new JsonArray(); break;
+                case "wrongStepStatus": step["status"] = "failed"; break;
+                case "badDigest": step["sha256"] = "wrong"; break;
+                case "badAttempts": step["attempts"] = 100; break;
+            }
+            repo.Write(final, node.ToJsonString());
+            var report = await Run(repo);
+            Assert.False(report.Succeeded);
+            Assert.Equal("unknown", report.Jobs[0].Status);
+        }
+
+        [Theory]
+        [InlineData("read", ".nexacoder/scheduled-checks/**")]
+        [InlineData("edit", ".nexacoder/scheduled-checks/**")]
+        [InlineData("edit", ".nexacoder/scheduled-checks/*.tmp")]
+        public async Task Explicit_internal_state_deny_is_not_bypassed(string action, string resource)
+        {
+            using var repo = new TempRepo();
+            Write(repo, Job("sample", Check(repo)));
+            var context = repo.Context(rules: new[] { new PermissionRule(action, resource, PermissionEffect.Deny) });
+            Assert.False((await Run(repo, context: context)).Succeeded);
+            Assert.False(Directory.Exists(repo.Path_(State)));
         }
 
         [Fact]

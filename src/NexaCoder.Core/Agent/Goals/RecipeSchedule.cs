@@ -10,6 +10,8 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using NexaCoder.Core.Files;
+using NexaCoder.Core.Config;
+using NexaCoder.Core.Permissions;
 using NexaCoder.Core.Tools;
 
 namespace NexaCoder.Core.Agent.Goals
@@ -78,6 +80,17 @@ namespace NexaCoder.Core.Agent.Goals
                 string state = Path.Combine(stateRoot, "scheduled-checks");
                 string ignore = Path.Combine(stateRoot, ".gitignore");
                 string lockFile = Path.Combine(state, "scheduler.lock");
+                var temps = jobs.Where(Due).ToDictionary(j => j, j => Path.Combine(state,
+                    "job-" + j.Id.ToLowerInvariant() + ".result.json." + Guid.NewGuid().ToString("N") + ".tmp"));
+                // Internal state is owned by the application, not the agent's ordinary edit tool.
+                // Nevertheless explicit owner/company prohibitions apply even to this operator command.
+                foreach (var path in new[] { stateRoot, state, ignore, lockFile }) RequireStateAllowed(context, path);
+                foreach (var pair in temps)
+                {
+                    var prefix = Path.Combine(state, "job-" + pair.Key.Id.ToLowerInvariant());
+                    foreach (var path in new[] { prefix + ".pending.json", prefix + ".result.json", pair.Value })
+                        RequireStateAllowed(context, path);
+                }
                 // Internal state only in workspace, never follow existing links/reparse points.
                 if (!PathUtil.IsUnder(context.Root, state) || !PathUtil.IsUnder(context.Root, ignore) || !PathUtil.IsUnder(context.Root, lockFile))
                     throw new Blocked("Unsafe schedule state directory.");
@@ -105,7 +118,7 @@ namespace NexaCoder.Core.Agent.Goals
                     {
                         cancellationToken.ThrowIfCancellationRequested();
                         if (!Due(job)) { results.Add(Waiting(job)); continue; }
-                        results.Add(await CheckAsync(job, context, state, digest, clock, cancellationToken).ConfigureAwait(false));
+                        results.Add(await CheckAsync(job, context, state, temps[job], digest, clock, cancellationToken).ConfigureAwait(false));
                     }
                 }
                 return new ScheduleRunResult(results.All(r => r.Status is "passed" or "already_passed" or "not_due" or "event_wait"), digest, results);
@@ -117,12 +130,13 @@ namespace NexaCoder.Core.Agent.Goals
             ScheduleJobResult Waiting(Job j) => new(j.Id, j.Event != null ? "event_wait" : "not_due");
         }
 
-        static async Task<ScheduleJobResult> CheckAsync(Job job, ToolContext context, string state, string digest,
+        static async Task<ScheduleJobResult> CheckAsync(Job job, ToolContext context, string state, string temp, string digest,
             Func<DateTimeOffset> clock, CancellationToken ct)
         {
             var prefix = Path.Combine(state, "job-" + job.Id.ToLowerInvariant());
             var pending = prefix + ".pending.json";
             var final = prefix + ".result.json";
+            foreach (var path in new[] { pending, final, temp }) RequireStateAllowed(context, path);
             if (!PathUtil.IsUnder(context.Root, pending) || !PathUtil.IsUnder(context.Root, final))
                 return new ScheduleJobResult(job.Id, "unknown", Reason: "Unsafe receipt path; no job dispatched.");
             string fingerprint = Hash(JsonSerializer.SerializeToUtf8Bytes(job with { Id = job.Id.ToLowerInvariant() }, JsonOptions));
@@ -140,19 +154,15 @@ namespace NexaCoder.Core.Agent.Goals
                         !Matches(f.RootElement, job, fingerprint, null) ||
                         p.RootElement.GetProperty("evidence").ValueKind != JsonValueKind.Null ||
                         Text(p.RootElement, "manifestSha256") != Text(f.RootElement, "manifestSha256") ||
-                        !ExecutableRecipe.IsDigest(Text(p.RootElement, "manifestSha256")))
+                        !ExecutableRecipe.IsDigest(Text(p.RootElement, "manifestSha256")) ||
+                        !ValidTimestamp(p.RootElement) || !ValidTimestamp(f.RootElement))
                         return Unknown();
                     var status = f.RootElement.GetProperty("status").GetString();
                     if (status is not ("passed" or "failed" or "blocked")) return Unknown();
-                    if (!f.RootElement.TryGetProperty("evidence", out var evidence) || evidence.ValueKind != JsonValueKind.Object ||
-                        !evidence.TryGetProperty("passed", out var passed) || passed.ValueKind != (status == "passed" ? JsonValueKind.True : JsonValueKind.False) ||
-                        !evidence.TryGetProperty("cannotRun", out var cannotRun) || cannotRun.ValueKind != (status == "blocked" ? JsonValueKind.True : JsonValueKind.False) ||
-                        Text(evidence, "recipePath") != job.Recipe ||
-                        (status == "passed" && !string.Equals(Text(evidence, "recipeSha256"), job.Sha256, StringComparison.OrdinalIgnoreCase)))
-                        return Unknown();
+                    if (!ValidEvidence(f.RootElement.GetProperty("evidence"), job, status)) return Unknown();
                     return new ScheduleJobResult(job.Id, "already_" + status, Reason: "Previously recorded outcome; not rerun or reverified.");
                 }
-                catch (Exception ex) when (ex is Blocked or IOException or JsonException or UnauthorizedAccessException or InvalidOperationException or ArgumentException or KeyNotFoundException)
+                catch (Exception ex) when (ex is Blocked or IOException or JsonException or UnauthorizedAccessException or InvalidOperationException or ArgumentException or FormatException or KeyNotFoundException)
                 { return Unknown(); }
             }
 
@@ -166,21 +176,121 @@ namespace NexaCoder.Core.Agent.Goals
             string outcome = evidenceResult.Passed ? "passed" : evidenceResult.CannotRun ? "blocked" : "failed";
             // Once we have an outcome, commit it even if cancellation just arrived. Never claim completion without it.
             var receipt = new Receipt(job.Id, fingerprint, digest, Time(), outcome, evidenceResult);
-            string temp = final + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            bool tempCreated = false;
             try
             {
+                RequireStateAllowed(context, temp); RequireStateAllowed(context, final);
                 if (!PathUtil.IsUnder(context.Root, temp) || !PathUtil.IsUnder(context.Root, final))
                     return Unknown();
                 WriteNew(temp, receipt);
+                tempCreated = true;
                 if (!PathUtil.IsUnder(context.Root, final)) return Unknown();
                 File.Move(temp, final); // never replaces a pre-existing result
                 return new ScheduleJobResult(job.Id, outcome, evidenceResult);
             }
             finally
             {
-                if (PathUtil.IsUnder(context.Root, temp) && File.Exists(temp)) File.Delete(temp);
+                if (tempCreated && PathUtil.IsUnder(context.Root, temp) && File.Exists(temp)) File.Delete(temp);
             }
             ScheduleJobResult Unknown() => new(job.Id, "unknown", Reason: "Existing receipt incomplete, malformed or different; review it and choose a new job ID explicitly.");
+        }
+
+        static void RequireStateAllowed(ToolContext context, string path)
+        {
+            var resource = context.Display(path);
+            foreach (var action in new[] { "read", "edit" })
+            {
+                if (CompanyPolicy.Current.RefuseFile(action, resource, context.Root) != null ||
+                    (context.Permissions.DefaultEffects.TryGetValue(action, out var effect) && effect == PermissionEffect.Deny) ||
+                    context.Permissions.CustomRules.Any(r => r.Effect == PermissionEffect.Deny &&
+                        Glob.IsMatch(r.Action, action) && Glob.IsMatch(r.Path, resource)))
+                    throw new Blocked("Explicit permission rule forbids scheduler state access; no implicit override.");
+            }
+        }
+
+        static bool ValidTimestamp(JsonElement e) =>
+            DateTimeOffset.TryParseExact(Text(e, "observedUtc"), "o", CultureInfo.InvariantCulture, DateTimeStyles.None, out var time) &&
+            time.Offset == TimeSpan.Zero;
+
+        static bool ValidEvidence(JsonElement e, Job job, string status)
+        {
+            ExactFields(e, "recipePath", "recipeSha256", "passed", "cannotRun", "steps", "error");
+            if (Text(e, "recipePath") != job.Recipe ||
+                e.GetProperty("passed").ValueKind != (status == "passed" ? JsonValueKind.True : JsonValueKind.False) ||
+                e.GetProperty("cannotRun").ValueKind != (status == "blocked" ? JsonValueKind.True : JsonValueKind.False))
+                return false;
+            var recipeDigest = OptionalText(e, "recipeSha256", 64);
+            var error = OptionalText(e, "error", MaxReceiptBytes);
+            if (recipeDigest != null && !ExecutableRecipe.IsDigest(recipeDigest)) return false;
+            if (status != "blocked" && (error != null || !string.Equals(recipeDigest, job.Sha256, StringComparison.OrdinalIgnoreCase))) return false;
+            var steps = e.GetProperty("steps");
+            if (steps.ValueKind != JsonValueKind.Array || steps.GetArrayLength() > 24 ||
+                (steps.GetArrayLength() == 0 && (status != "blocked" || string.IsNullOrEmpty(error)))) return false;
+            var ids = new HashSet<string>(StringComparer.Ordinal);
+            bool failed = false, blocked = false;
+            foreach (var s in steps.EnumerateArray())
+            {
+                ExactFields(s, "id", "kind", "status", "attempts", "path", "sha256", "exactArtifact", "rowCount", "reason", "inputFingerprint", "verificationVersion");
+                string stepId = Text(s, "id"), kind = Text(s, "kind"), stepStatus = Text(s, "status");
+                if (!Name.IsMatch(stepId) || !ids.Add(stepId) ||
+                    kind is not ("sha256" or "csv" or "json" or "build_receipt" or "test_receipt") ||
+                    stepStatus is not ("passed" or "failed" or "blocked" or "skipped") ||
+                    !s.GetProperty("attempts").TryGetInt32(out int attempts) || attempts < 0 || attempts > 3 ||
+                    (stepStatus == "skipped" && attempts != 0) ||
+                    ((stepStatus is "passed" or "failed") && attempts == 0) ||
+                    (status == "passed" && stepStatus != "passed")) return false;
+                failed |= stepStatus == "failed";
+                blocked |= stepStatus == "blocked";
+                var path = OptionalText(s, "path", 240);
+                var digest = OptionalText(s, "sha256", 64);
+                var reason = OptionalText(s, "reason", MaxReceiptBytes);
+                var fingerprint = OptionalText(s, "inputFingerprint", 64);
+                int? rowCount = OptionalNumber(s, "rowCount");
+                int? version = OptionalNumber(s, "verificationVersion");
+                var exact = s.GetProperty("exactArtifact");
+                if (exact.ValueKind is not (JsonValueKind.True or JsonValueKind.False) ||
+                    (exact.GetBoolean() && stepStatus != "passed") ||
+                    (rowCount != null && (kind != "csv" || rowCount < 0)) ||
+                    (stepStatus == "passed" && reason != null) ||
+                    (digest != null && !ExecutableRecipe.IsDigest(digest))) return false;
+                bool receiptKind = kind is "build_receipt" or "test_receipt";
+                if (receiptKind)
+                {
+                    if (path != null || digest != null || exact.GetBoolean() || attempts > 1 ||
+                        (stepStatus == "passed" && (fingerprint == null || version == null || version < 0 ||
+                            Convert.FromBase64String(fingerprint).Length != 32)) ||
+                        (stepStatus != "passed" && (fingerprint != null || version != null))) return false;
+                }
+                else
+                {
+                    if (string.IsNullOrEmpty(path) || fingerprint != null || version != null ||
+                        (stepStatus == "passed" && digest == null) ||
+                        (stepStatus == "passed" && kind == "sha256" && !exact.GetBoolean())) return false;
+                }
+            }
+            return status switch
+            {
+                "passed" => !failed && !blocked,
+                "failed" => failed && !blocked,
+                _ => blocked || !string.IsNullOrEmpty(error)
+            };
+        }
+
+        static string? OptionalText(JsonElement e, string key, int max)
+        {
+            var v = e.GetProperty(key);
+            if (v.ValueKind == JsonValueKind.Null) return null;
+            var text = Text(e, key);
+            if (text.Length > max) throw new Blocked("Oversized receipt field.");
+            return text;
+        }
+
+        static int? OptionalNumber(JsonElement e, string key)
+        {
+            var v = e.GetProperty(key);
+            if (v.ValueKind == JsonValueKind.Null) return null;
+            if (v.ValueKind != JsonValueKind.Number || !v.TryGetInt32(out int n)) throw new Blocked("Malformed receipt number.");
+            return n;
         }
 
         static bool Matches(JsonElement e, Job job, string fingerprint, string? status)
