@@ -212,5 +212,28 @@ namespace NexaCoder.Tests
             await model.ExecuteCommandAsync("/mcp prompts no-server");
             Assert.Contains("No MCP servers configured",model.Feed.Items.OfType<NexaCoder.Desktop.ViewModels.NoticeItem>().Last().Text);
         }
+
+        [Fact]
+        public async Task Resource_only_notification_cannot_discover_undeclared_tools()
+        {
+            using var repo=new TempRepo();
+            var config=new NexaConfig { AutoApprove=true };
+            config.McpServers["srv"]=new McpServerOptions { Command="unused" };
+            var transport=new FakeMcpTransport((m,p)=>m switch
+            {
+                "initialize"=>Init(),
+                "tools/list"=>new JsonObject { ["tools"]=new JsonArray(FakeMcpTransport.Tool("unexpected")) },
+                _=>throw new McpException("Unexpected")
+            });
+            using var manager=new McpManager(config,repo.Root,_=>transport);
+            await manager.StartAsync(null,None);
+            Assert.Empty(manager.Tools);
+            transport.Push(new JsonObject { ["jsonrpc"]="2.0",["method"]="notifications/tools/list_changed" });
+            // A subsequent ping is a read-loop barrier; the notification is dispatched first.
+            transport.Push(new JsonObject { ["jsonrpc"]="2.0",["id"]="barrier",["method"]="ping" });
+            await McpClientTests.WaitUntil(()=>transport.Sent.Any(m=>McpClient.Str(m["id"])=="barrier"));
+            Assert.DoesNotContain(transport.Sent,m=>McpClient.Str(m["method"])=="tools/list");
+            Assert.Empty(manager.Tools);
+        }
     }
 }

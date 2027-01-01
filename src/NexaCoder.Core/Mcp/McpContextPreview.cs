@@ -99,6 +99,9 @@ namespace NexaCoder.Core.Mcp
         public bool SupportsResources { get; private set; }
         public bool SupportsPrompts { get; private set; }
         internal bool DeclaresTools { get; private set; }
+        // Older tool servers may omit their capability declaration. Do not grant that
+        // compatibility exception to servers that explicitly declare only contexts.
+        internal bool ShouldListTools => DeclaresTools || !(SupportsResources || SupportsPrompts);
 
         /// <summary>Bounded text-only preview; returned JSON is untrusted data, not roles or executable instructions.</summary>
         public async Task<string> PreviewContextAsync(string method, JsonObject? parameters, TimeSpan timeout, CancellationToken token)

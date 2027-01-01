@@ -197,10 +197,10 @@ namespace NexaCoder.Core.Mcp
                     client = new McpClient(_transportFactory(this));
                     var timeout = TimeSpan.FromSeconds(Math.Max(1, Options.StartupTimeoutSeconds));
                     await client.InitializeAsync(ClientVersion, timeout, cancellationToken).ConfigureAwait(false);
-                    var tools = !client.DeclaresTools && (client.SupportsResources || client.SupportsPrompts)
+                    var tools = !client.ShouldListTools
                         ? Array.Empty<McpToolInfo>() : Filter(await client.ListToolsAsync(timeout, cancellationToken).ConfigureAwait(false));
                     _authoring = await InspectAuthoringAsync(client, tools, timeout, cancellationToken).ConfigureAwait(false);
-                    client.ToolsChanged += () => _ = RefreshToolsAsync(client);
+                    if (client.ShouldListTools) client.ToolsChanged += () => _ = RefreshToolsAsync(client);
                     _client = client;
                     Volatile.Write(ref _tools, tools);
                     Problem = null;
@@ -256,6 +256,7 @@ namespace NexaCoder.Core.Mcp
 
         async Task RefreshToolsAsync(McpClient client)
         {
+            if (!client.ShouldListTools) return;
             try
             {
                 var tools = Filter(await client.ListToolsAsync(TimeSpan.FromSeconds(Math.Max(1, Options.StartupTimeoutSeconds)), CancellationToken.None).ConfigureAwait(false));

@@ -343,7 +343,7 @@ namespace NexaCoder.Core.Mcp
             {
                 if (id is null)
                 {
-                    if (method == "notifications/tools/list_changed") ToolsChanged?.Invoke();
+                    if (method == "notifications/tools/list_changed" && ShouldListTools) ToolsChanged?.Invoke();
                     if (method=="notifications/progress" && message["params"] is JsonObject p &&
                         Str(p["progressToken"]) is string key && Str(p["message"]) is string update &&
                         _progress.TryGetValue(key,out var report))
