@@ -187,6 +187,45 @@ namespace NexaCoder.Tests
             Assert.True(tiny.IsError);
         }
 
+        [Theory]
+        [InlineData("scenario")]
+        [InlineData("validate_scenario")]
+        public async Task File_scenario_summary_does_not_unlock_reference_edit(string view)
+        {
+            using var repo = new TempRepo();
+            string file = repo.Write("scenario.tsv", Source);
+            var context = repo.Context();
+            var args = Validation(Profile());
+            args["path"] = "scenario.tsv"; args["view"] = view; args["headerRow"] = 1; args["offset"] = 2;
+            var result = await new ReadTool().ExecuteAsync(new ToolArgs(args), context, CancellationToken.None);
+            Assert.False(result.IsError);
+            Assert.False(context.Tracker.HasRead(file));
+            Assert.False(context.Tracker.IsShown(file));
+            var edit = await new EditTool().Run(context, new { path = "scenario.tsv", old_string = "S6F11", new_string = "S6F13" });
+            Assert.True(edit.IsError);
+            Assert.Equal(Source, repo.Read("scenario.tsv"));
+            var exact = await new ReadTool().Run(context, new { path = "scenario.tsv", view = "table" });
+            Assert.False(exact.IsError);
+            Assert.True(context.Tracker.HasRead(file));
+        }
+
+        [Fact]
+        public async Task Validated_scenario_output_is_not_reference_read_evidence_for_file_contract()
+        {
+            using var repo = new TempRepo();
+            repo.Write("scenario.tsv", Source);
+            var config = new NexaConfig(); config.Llm.Model = "glm-5.2"; config.Agent.SelfReview = false; config.Build.Verify = "off";
+            var args = Validation(Profile());
+            args["path"] = "scenario.tsv"; args["view"] = "validate_scenario"; args["headerRow"] = 1; args["offset"] = 2;
+            var llm = new ScriptedLlm().ThenCall("read", args).ThenCall("write", new { path = "result.txt", content = "not source" }).ThenAnswer("Done.").ThenAnswer("Done.");
+            var tools = new ToolRegistry().Add(new ReadTool()).Add(new WriteTool());
+            var agent = new CodingAgent(llm, tools, repo.Context(config: config), new SystemPromptBuilder(repo.Root, config, ""));
+            var result = await agent.RunAsync("Read scenario.tsv and create result.txt.", NullAgentObserver.Instance, CancellationToken.None);
+            Assert.Contains(agent.Session.History, m => (m.Content ?? "").Contains("sourceSecsValid=true"));
+            Assert.NotEqual(AgentStopReason.Completed, result.Reason);
+            Assert.False(System.IO.File.Exists(repo.Path_("result.txt")));
+        }
+
         [Fact]
         public async Task Candidate_source_comparison_passes_exact_pair_but_not_reversed_or_missing_step()
         {

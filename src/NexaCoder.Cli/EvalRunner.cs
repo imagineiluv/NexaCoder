@@ -185,7 +185,7 @@ namespace NexaCoder.Cli
                 }
                 else
                 {
-                    agent = await app.Agent.RunAsync(task.Prompt, observer, clock.Token);
+                    agent = await app.Agent.RunAsync(Program.PreparePrompt(app.ClipboardTables, task.Prompt), observer, clock.Token);
                 }
 
                 promptTokens = app.Agent.Session.TotalPromptTokens;

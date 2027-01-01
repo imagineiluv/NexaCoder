@@ -20,8 +20,11 @@ namespace NexaCoder.Core.Tools
         // The parameters in the order they are shown; an empty text: the name says it.
         static readonly Dictionary<string, (string Description, (string Name, string Description)[] Parameters)> Texts = new(StringComparer.Ordinal)
         {
-            ["read"] = ("Read a file with line numbers, or list a folder.",
-                new[] { ("path", ""), ("offset", "First line."), ("limit", "Number of lines."), ("symbol", "Read only this C# type or \"Type.Member\".") }),
+            ["read"] = ("Read file or folder. TSV/TXT: table cells, scenario evidence or validate_scenario; raw for editing. Follow nextRow with sourceRevision.",
+                new[] { ("path", ""), ("offset", "First line/row."), ("limit", "Lines/rows."), ("symbol", "C# Type.Member."),
+                    ("view", "table, raw, scenario, validate_scenario."), ("sourceRevision", "From prior TSV page."),
+                    ("headerRow", "EQP/HCM/TC labels."), ("profileJson", "Candidate JSON."), ("scenario", "Candidate scenario ID."),
+                    ("mode", "Candidate mode ID."), ("participants", "EQP,HCM,TC IDs.") }),
             ["glob"] = ("Find files by name, such as \"*.csproj\" or \"src/**/*Service.cs\".", new[] { ("pattern", ""), ("path", "Folder.") }),
             ["grep"] = ("Search file contents with a .NET regular expression. Returns path:line: text.",
                 new[] { ("pattern", ""), ("path", "File or folder."), ("include", "File names, such as \"*.cs\"."), ("ignore_case", "") }),

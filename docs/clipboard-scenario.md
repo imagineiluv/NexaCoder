@@ -48,3 +48,11 @@ For an existing accessible .tsv file, `read(path)` presents a validated rectangu
 - `read(path, view="validate_scenario", headerRow=1, offset=2, limit=100, profileJson=..., scenario=..., mode=..., participants=...)` compares the current authorized file's source evidence with the proposed candidate; canonical tb_validate_draft remains required.
 - Each compact page identifies the sourceRevision (SHA-256 of the original file bytes). Continue with the returned nextRow as offset, the same view/options and sourceRevision. If the file changed, restart the read from the beginning rather than mixing revisions.
 - Explicit table views reject malformed/oversized rows or output budgets too small for a complete page. No row is silently split or clipped. Existing file permission checks and byte-size limits still apply.
+
+## CLI and evaluation prompt input
+
+An ordinary CLI run (piped UTF-8/Unicode or one quoted prompt argument) and ordinary eval use the same in-memory table provider as Desktop. For a large valid rectangular TSV block (4,096+ characters), put a blank line between the instruction and the copied cells. If adding prose after the grid, keep a blank line there too. Do not trim trailing tab delimiters. Logical row 1 is the first copied row, not a line of the surrounding request.
+
+A single clear block is replaced with a session-scoped marker; surrounding instructions and line endings are unchanged. Read the marker with clipboard_table_read, follow nextRow through end, and do not infer missing arrows. Ambiguous, malformed or multiple blocks remain the original prompt instead of discarding cells. No clipboard source is exported to a file. Existing transcript policies still cover any cells later read into the conversation. A handle is not durable across sessions/restarts: paste again if it expires. Durable goal/eval-as-goal modes retain their original prompt rather than installing an ephemeral handle.
+
+File scenario preview and validate_scenario produce hints or attestations, not full source cell contents. They do not unlock editing or count as the file-reference task's actual read evidence. For evidence use table or raw; for exact physical edit anchors use raw. Compact short tool schemas retain the table paging, sourceRevision and scenario arguments even on small-context models.

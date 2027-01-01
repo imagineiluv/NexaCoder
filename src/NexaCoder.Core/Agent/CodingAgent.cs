@@ -3283,7 +3283,11 @@ namespace NexaCoder.Core.Agent
             {
                 // A symbol call can redirect to another file; a successful response alone is not proof
                 // that the named reference was presented. A normal path/offset/limit read is sufficient.
-                return ParseArguments(call.Arguments)["symbol"] is not JsonValue v ||
+                var args = ParseArguments(call.Arguments);
+                // Scenario summaries/attestations do not present the underlying file cells.
+                if (args["view"] is JsonValue viewValue && viewValue.TryGetValue<string>(out var view) &&
+                    view is "scenario" or "validate_scenario") return false;
+                return args["symbol"] is not JsonValue v ||
                     v.TryGetValue<string>(out var symbol) && string.IsNullOrWhiteSpace(symbol);
             }
             catch (JsonException) { return false; }

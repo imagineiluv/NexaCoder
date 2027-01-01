@@ -102,6 +102,19 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public void Mac_mini_short_read_definition_keeps_table_paging_and_validation_arguments()
+        {
+            var config = new NexaConfig(); config.Llm.ContextWindow = 7936;
+            var full = StandardTools.Create().Definitions(AgentMode.Build);
+            var shortened = ShortTools.Fit(full, config);
+            var read = shortened.Single(t => t.Name == "read");
+            foreach (string name in new[] { "view", "sourceRevision", "headerRow", "profileJson", "scenario", "mode", "participants" })
+                Assert.NotNull(read.Parameters["properties"]![name]);
+            Assert.Contains("table", read.Description);
+            Assert.True(TokenEstimator.Estimate(shortened) < TokenEstimator.Estimate(full) * 0.6);
+        }
+
+        [Fact]
         public void Short_texts_know_every_parameter_they_name_and_leave_other_tools_alone()
         {
             var other = new ToolDefinition("mcp_find", "Finds.", Schema.Object(("query", Schema.String("What."), true)));

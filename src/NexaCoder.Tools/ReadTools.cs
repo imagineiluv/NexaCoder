@@ -116,7 +116,8 @@ namespace NexaCoder.Tools
             var tableResult = TryReadDelimitedFile(full, display, bytes, decoded, args, context, cancellationToken);
             if (tableResult is not null)
             {
-                if (!tableResult.IsError)
+                // Summary and validation attestations do not show source cells and must not unlock an edit.
+                if (!tableResult.IsError && args.GetString("view") is not ("scenario" or "validate_scenario"))
                 {
                     context.Tracker.Record(full, bytes);
                     context.Tracker.Shown(full);
