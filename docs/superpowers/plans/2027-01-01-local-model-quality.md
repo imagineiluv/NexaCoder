@@ -30,4 +30,3 @@
 - [x] Actual model same input validation: grade exact three four-minute holdouts at seed 5212, record each outcome, tokens, elapsed; no extrapolation from three samples.
 
 Verification disposition: the scoped implementation and native tests are complete; actual Excel completion remains unreliable, so remote merge is not approved by this report. See docs/evaluation/local-model-quality-2027-01-01.md.
-
