@@ -23,8 +23,11 @@
 - Checkpoint failure must prevent unsafe mutation; healthy session resumes unaffected.
 
 ## Tasks
-- [ ] Document parity: red existing ReadTool behavior, reuse ClipboardTable/ClipboardScenario with bounded logical rows, native focused tests.
-- [ ] Task guidance: red unsupported explicit file contract defaults and false completion; activate bounded existing guidance for Muse and require matching current verification receipt, native focused tests.
-- [ ] Recovery: red lost/ambiguous receipts and atomic storage collision; checkpoint request/intent and successful receipt, inspect-only crash resume; native focused tests.
-- [ ] Integrate exact commits in isolated branch, review diff, native Release full non-visible suite and focused real entry-point smoke. Report timing failures unmodified if they recur.
-- [ ] Actual model same input validation: grade exact three four-minute holdouts at seed 5212, record each outcome, tokens, elapsed; no extrapolation from three samples.
+- [x] Document parity: red existing ReadTool behavior, reuse ClipboardTable/ClipboardScenario with bounded logical rows, native focused tests.
+- [x] Task guidance: red unsupported explicit file contract defaults and false completion; activate bounded existing guidance for Muse and require matching current verification receipt, native focused tests.
+- [x] Recovery: red lost/ambiguous receipts and atomic storage collision; checkpoint request/intent and successful receipt, inspect-only crash resume; native focused tests.
+- [x] Integrate exact commits in isolated branch, review diff, native Release full non-visible suite and focused real entry-point smoke. Report timing failures unmodified if they recur.
+- [x] Actual model same input validation: grade exact three four-minute holdouts at seed 5212, record each outcome, tokens, elapsed; no extrapolation from three samples.
+
+Verification disposition: the scoped implementation and native tests are complete; actual Excel completion remains unreliable, so remote merge is not approved by this report. See docs/evaluation/local-model-quality-2027-01-01.md.
+
