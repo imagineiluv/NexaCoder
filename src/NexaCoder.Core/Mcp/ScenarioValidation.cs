@@ -11,7 +11,22 @@ namespace NexaCoder.Core.Mcp
 {
     public sealed record ScenarioValidation(int Plans, int Steps)
     {
-        public override string ToString() => $"TestBench MCP • {Plans} plans, {Steps} visible steps validated • no execution";
+        public int? DeviceConflictCount { get; init; }
+        public string DeviceIssues { get; init; } = "";
+        public override string ToString() => $"TestBench MCP • {Plans} plans, {Steps} visible steps validated • no execution"+
+            (DeviceConflictCount>0 ? $" • 장치 충돌 {DeviceConflictCount}건\n"+DeviceIssues : "");
+
+        internal static ScenarioValidation WithDevices(int plans,int steps,JsonObject report)
+        {
+            if (!report.ContainsKey("deviceConflictCount") && !report.ContainsKey("deviceConflicts"))
+                return new ScenarioValidation(plans,steps);
+            if (report["deviceConflictCount"] is not JsonValue value || !value.TryGetValue<int>(out var count) ||
+                count<0 || report["deviceConflicts"] is not JsonArray items || items.Count!=Math.Min(count,12) ||
+                items.Any(i=>i is not JsonValue entry || !entry.TryGetValue<string>(out var reason) || string.IsNullOrWhiteSpace(reason)))
+                throw new InvalidDataException("Incomplete device conflict report.");
+            return new ScenarioValidation(plans,steps) { DeviceConflictCount=count,
+                DeviceIssues=string.Join("\n",items.Select(i=>(string)i!))+(count>12?$"\n외 {count-12}건":"") };
+        }
 
         public static async Task<ScenarioValidation> CheckAsync(McpServerConnection server, string draft, CancellationToken token)
         {
@@ -43,7 +58,7 @@ namespace NexaCoder.Core.Mcp
                 !string.Equals(BackupStore.HashBytes(Encoding.UTF8.GetBytes(draft)),
                     report["profileRevision"]?.GetValue<string>(),StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException("Incomplete validation or draft revision mismatch.");
-            return new ScenarioValidation(plans,steps);
+            return WithDevices(plans,steps,report);
         }
     }
 }

@@ -45,6 +45,20 @@ namespace NexaCoder.Tests
             Assert.Contains("duplicate-listener",blocked.Report);
         }
 
+        [Fact]
+        public void DeviceConflictSummaryDistinguishesOldServerFromZeroAndRejectsMissingDetails()
+        {
+            var report=new JsonObject();
+            Assert.Null(ScenarioValidation.WithDevices(2,5,report).DeviceConflictCount);
+            report["deviceConflictCount"]=0;
+            report["deviceConflicts"]=new JsonArray();
+            Assert.Equal(0,ScenarioValidation.WithDevices(2,5,report).DeviceConflictCount);
+            report["deviceConflictCount"]=1;
+            Assert.Throws<InvalidDataException>(()=>ScenarioValidation.WithDevices(2,5,report));
+            report["deviceConflicts"]!.AsArray().Add("dual / T1 • duplicate-listener");
+            Assert.Contains("dual / T1",ScenarioValidation.WithDevices(2,5,report).ToString());
+        }
+
         static string Install(TempRepo pc)
         {
             var exe = pc.Write("apps/NexaCoder/dist/NexaTestBench.Cli.exe", "fixture");

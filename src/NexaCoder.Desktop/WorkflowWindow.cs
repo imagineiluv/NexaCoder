@@ -1305,7 +1305,7 @@ namespace NexaCoder.Desktop
             panel.Children.Add(controls);
             panel.Children.Add(report);
             var header=new TextBlock {Text="연결 ID · 프로토콜 · 접속 방향 (클라이언트 → 서버) · 포트\n"+
-                "고정 127.0.0.1 연결만 표시합니다. 변경은 프로필 전체에 적용됩니다. 실행 가능 여부는 "+mode+" / "+source.ScenarioId+" 기준입니다.",
+                "고정 127.0.0.1 연결만 표시합니다. 전체 모드의 장치 충돌을 검사합니다. 실행 가능 여부는 "+mode+" / "+source.ScenarioId+" 기준입니다.",
                 TextWrapping=TextWrapping.Wrap,Margin=new Thickness(5)};
             DockPanel.SetDock(header,Dock.Top);
             panel.Children.Add(header);
@@ -1348,8 +1348,15 @@ namespace NexaCoder.Desktop
                     if (!Current()) return;
                     var result=await ScenarioExecution.InspectDevicesAsync(server,candidate.Text,mode,candidate.ScenarioId);
                     if (!Current()) return;
-                    report.Text=result.Report+"\n"+validation;
-                    if (result.Eligible && candidate!=source) { reviewed=candidate; apply.IsEnabled=true; }
+                    string overall=validation.DeviceConflictCount switch
+                    {
+                        null=>"적용 불가 • 전체 장치 검사를 지원하는 TestBench로 업데이트하세요.",
+                        0=>"전체 장치 충돌 없음",
+                        _=>"적용 불가 • 장치 충돌을 먼저 해결하세요."
+                    };
+                    report.Text=overall+"\n"+validation+"\n\n선택한 모드와 시나리오\n"+result.Report;
+
+                    if (result.Eligible && validation.DeviceConflictCount==0 && candidate!=source) { reviewed=candidate; apply.IsEnabled=true; }
                 }
                 catch(Exception ex) { report.Text=ex.Message; }
                 finally { check.IsEnabled=rows.IsEnabled=true; }
