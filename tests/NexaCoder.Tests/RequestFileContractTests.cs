@@ -139,9 +139,33 @@ namespace NexaCoder.Tests
         }
 
         [Theory]
+        [InlineData("Don't touch docs.md. Edit target.txt and run all tests.")]
+        [InlineData("Do not touch docs.md! Edit target.txt and run all tests.")]
+        [InlineData("Do not touch docs.md. Edit target.txt. Run all tests.")]
+        public async Task Prior_unrelated_negation_does_not_cancel_an_explicit_full_suite(string request)
+        {
+            using var repo = new TempRepo();
+            repo.Write("target.txt", "one");
+            repo.Write("docs.md", "preserve");
+            var llm = new ScriptedLlm().ThenCall("read", new { path = "target.txt" })
+                .ThenCall("edit", new { path = "target.txt", old_string = "one", new_string = "two" })
+                .ThenAnswer("Done.").ThenAnswer("Done.").ThenAnswer("Done.");
+            var result = await Agent(repo, llm).RunAsync(request, NullAgentObserver.Instance, CancellationToken.None);
+            Assert.Equal(AgentStopReason.CheckFailed, result.Reason);
+            Assert.Contains("all tests", result.FinalText);
+            Assert.Equal("preserve", repo.Read("docs.md"));
+        }
+
+        [Theory]
         [InlineData("Edit target.txt and do not run all tests.")]
         [InlineData("Edit target.txt; tests may be run only if needed.")]
         [InlineData("Edit target.txt and show how to run all tests.")]
+        [InlineData("Edit target.txt and don't, e.g. run all tests.")]
+        [InlineData("Edit target.txt and don't, e.g. keep 'legacy', and run all tests.")]
+        [InlineData("Edit target.txt and do not, i.e. run all tests.")]
+        [InlineData("Edit target.txt with an example e.g. run all tests.")]
+        [InlineData("Edit target.txt and do not touch other.cs and run all tests.")]
+        [InlineData("Edit target.txt to keep the text \u0022Don't test. Run all tests.\u0022")]
         [InlineData("Edit target.txt to include the phrase 'and run all tests.'")]
         [InlineData("target.txt 수정하고 전체 테스트를 실행하지 마.")]
         public async Task Non_required_test_language_does_not_require_full_suite(string request)

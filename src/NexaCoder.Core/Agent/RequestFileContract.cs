@@ -62,8 +62,24 @@ namespace NexaCoder.Core.Agent
         // Deliberately require a direct, terminal request for the whole suite. Do not
         // infer that a request for a specific filter or an explanation needs every test.
         static readonly Regex FullSuite = new(
-            @"(?:^|[.;\n]|\b(?:and|then)\s+)(?:\s*(?:then\s+)?(?:run|execute)\s+(?:the\s+)?all\s+(?:the\s+)?(?:unit\s+)?tests?\b)(?=\s*(?:[.!;,]|$))|(?:전체\s*(?:회귀\s*)?테스트|테스트\s*모두)(?:를|도)?\s*(?:실행|진행|돌려)(?:해\s*(?:줘|주세요)?|해요|주세요|줘|하기)?(?=\s*(?:[.!;,]|$))",
+            @"(?:^|[.!?;\n]|\b(?:and|then)\s+)(?:\s*(?:then\s+)?(?:run|execute)\s+(?:the\s+)?all\s+(?:the\s+)?(?:unit\s+)?tests?\b)(?=\s*(?:[.!;,]|$))|(?:전체\s*(?:회귀\s*)?테스트|테스트\s*모두)(?:를|도)?\s*(?:실행|진행|돌려)(?:해\s*(?:줘|주세요)?|해요|주세요|줘|하기)?(?=\s*(?:[.!;,]|$))",
             Options, TimeSpan.FromMilliseconds(100));
+
+        static readonly Regex Abbreviation = new(
+            @"(?:\b(?:[a-z]\.){1,4}|\b(?:mr|mrs|ms|dr|prof|sr|jr|vs|etc|no|fig|ref|rev|approx|dept|incl|ex)\.)$",
+            Options, TimeSpan.FromMilliseconds(100));
+
+        // Only sentence punctuation, not the dot inside a filename, a version or an
+        // abbreviation, can end the scope of a previous negation.
+        static bool SuiteClauseBoundary(string text, int index)
+        {
+            char c = text[index];
+            if (c is ';' or '\r' or '\n') return true;
+            if (c is not ('.' or '!' or '?') || index + 1 < text.Length && !char.IsWhiteSpace(text[index + 1])) return false;
+            if (c != '.') return true;
+            int start = Math.Max(0, index - 32);
+            return !Abbreviation.IsMatch(text.Substring(start, index + 1 - start));
+        }
 
         readonly List<Entry> _files;
         readonly bool _requiresFullSuite;
@@ -128,10 +144,18 @@ namespace NexaCoder.Core.Agent
                     else entries.Add(new Entry(full == null ? name : context.Display(full), full, read, write, create, modify));
                 }
                 // Quoted examples and inline code can be the desired file contents, not instructions to execute.
-                var testProse = Regex.Replace(prose, @"(?:""[^""\r\n]*""|\x60[^\x60\r\n]*\x60|'[^'\r\n]*')", " ", Options, TimeSpan.FromMilliseconds(100));
+                // Apostrophes inside words (e.g. don't) are not the start of quoted text.
+                var testProse = Regex.Replace(prose,
+                    @"(?:""[^""\r\n]*""|\x60[^\x60\r\n]*\x60|(?<![\p{L}\p{N}])'(?:[^'\r\n]|(?<=\p{L})'(?=\p{L}))*'(?![\p{L}\p{N}]))",
+                    " ", Options, TimeSpan.FromMilliseconds(100));
                 bool requiresFullSuite = !conditional && entries.Any(e => e.Write) && FullSuite.Matches(testProse).Cast<Match>().Any(m =>
                 {
-                    int start = Math.Max(testProse.LastIndexOf(';', m.Index), testProse.LastIndexOf('\n', m.Index)) + 1;
+                    // The regex can match a period before "run all tests"; reject it if that
+                    // is the period in e.g. instead of a new imperative sentence.
+                    if (testProse[m.Index] is '.' or '!' or '?' && !SuiteClauseBoundary(testProse, m.Index)) return false;
+                    int start = m.Index;
+                    while (start >= 0 && !SuiteClauseBoundary(testProse, start)) start--;
+                    start++;
                     var clause = testProse.Substring(start, m.Index + m.Length - start);
                     return !NoBefore.IsMatch(clause) && !NegativeAfter.IsMatch(clause);
                 });
