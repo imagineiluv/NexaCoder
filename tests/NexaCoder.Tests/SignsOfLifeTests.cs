@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -106,16 +106,86 @@ namespace NexaCoder.Tests
             Assert.Equal((TimeSpan.FromSeconds(12), (TimeSpan?)null), (signs.Every(false), signs.Every(true)));
         }
 
+        [Fact]
+        public async Task Buffered_terminal_returned_after_idle_disposal_is_not_success()
+        {
+            using var client = new OpenAiChatClient(new LlmOptions { IdleTimeoutSeconds = 60 }, new Replies(new[] { new[] { (Never, End) } }, returnAfterClose: true)) { LostAfter = TimeSpan.FromSeconds(1) };
+            LearnSigns(client);
+            var ex = await Assert.ThrowsAsync<LlmException>(() => AskAsync(client));
+            Assert.Contains("not even the sign", ex.Message);
+        }
+
+        [Fact]
+        public async Task Caller_cancellation_still_wins_over_a_buffered_terminal()
+        {
+            using var client = new OpenAiChatClient(new LlmOptions { IdleTimeoutSeconds = 60 }, new Replies(new[] { new[] { (Never, End) } }, returnAfterClose: true));
+            using var cancel = new CancellationTokenSource(TimeSpan.FromMilliseconds(150));
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => client.CompleteAsync(new ChatRequest { Messages = new[] { ChatMessage.User("hello") } }, NullStreamObserver.Instance, cancel.Token));
+        }
+
+        [Fact]
+        public async Task Missed_monotonic_deadline_cannot_be_reset_by_late_terminal_before_timer_dispatch()
+        {
+            var clock = new FakeClock();
+            using var client = VirtualClient(clock, 60, (2000, End));
+            LearnSigns(client);
+            var ex = await Assert.ThrowsAsync<LlmException>(() => AskAsync(client));
+            Assert.Contains("not even the sign", ex.Message);
+        }
+
+        [Fact]
+        public async Task Repeated_keepalive_cannot_renew_expired_no_progress_budget()
+        {
+            var clock = new FakeClock();
+            using var client = VirtualClient(clock, 5, (4000, Comment), (4000, Comment), (4000, Comment), (0, End));
+            client.KeepAliveSpans = 2;
+            var ex = await Assert.ThrowsAsync<LlmException>(() => AskAsync(client));
+            Assert.Contains("progress", ex.Message, StringComparison.OrdinalIgnoreCase);
+        }
+
+        [Fact]
+        public async Task Slow_prompt_keepalive_within_budget_and_accepted_terminal_survives_late_optional_tail()
+        {
+            var clock = new FakeClock();
+            using var client = VirtualClient(clock, 5, (4000, Comment), (4000, Comment), (1000, End), (9000, "data: [DONE]\n\n"));
+            client.KeepAliveSpans = 2;
+            Assert.Equal("end", (await AskAsync(client)).Content);
+        }
+
+        static void LearnSigns(OpenAiChatClient client)
+        {
+            client.Signs.Apart = TimeSpan.FromMilliseconds(50);
+            var count = new SignsOfLife.Count();
+            client.Signs.Seen(count, false, TimeSpan.FromMilliseconds(150));
+            client.Signs.Seen(count, false, TimeSpan.FromMilliseconds(150));
+            Assert.NotNull(client.Signs.Every(false));
+        }
+
+        sealed class FakeClock
+        {
+            public TimeSpan Now { get; private set; }
+            public void Advance(int millis) => Now += TimeSpan.FromMilliseconds(millis);
+        }
+
+        static OpenAiChatClient VirtualClient(FakeClock clock, int idle, params (int, string)[] reply)
+        {
+            var client = new OpenAiChatClient(new LlmOptions { IdleTimeoutSeconds = idle }, new Replies(new[] { reply }, advance: clock.Advance)) { LostAfter = TimeSpan.FromSeconds(1) };
+            client.MonotonicClock = () => clock.Now;
+            return client;
+        }
+
         /// <summary>One list of lines for each request, each line after a pause (ms).</summary>
         sealed class Replies : HttpMessageHandler
         {
             readonly (int Pause, string Line)[][] _replies;
             int _next;
-            public Replies((int, string)[][] replies) => _replies = replies;
+            readonly bool _returnAfterClose;
+            readonly Action<int>? _advance;
+            public Replies((int, string)[][] replies, bool returnAfterClose = false, Action<int>? advance = null) { _replies = replies; _returnAfterClose = returnAfterClose; _advance = advance; }
 
             protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
             {
-                var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new Lines(_replies[_next++])) };
+                var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new Lines(_replies[_next++], _returnAfterClose, _advance)) };
                 response.Content.Headers.ContentType = new MediaTypeHeaderValue("text/event-stream");
                 return Task.FromResult(response);
             }
@@ -125,7 +195,9 @@ namespace NexaCoder.Tests
                 readonly (int Pause, string Line)[] _lines;
                 readonly CancellationTokenSource _closed = new();
                 int _at;
-                public Lines((int, string)[] lines) => _lines = lines;
+                readonly bool _returnAfterClose;
+                readonly Action<int>? _advance;
+                public Lines((int, string)[] lines, bool returnAfterClose, Action<int>? advance) { _lines = lines; _returnAfterClose = returnAfterClose; _advance = advance; }
 
                 public override async Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken token)
                 {
@@ -133,11 +205,12 @@ namespace NexaCoder.Tests
                     var (pause, line) = _lines[_at++];
                     try
                     {
-                        if (pause > 0) await Task.Delay(pause, _closed.Token);
+                        if (_advance != null) _advance(pause);
+                        else if (pause > 0) await Task.Delay(pause == Never ? Timeout.Infinite : pause, _closed.Token).ConfigureAwait(false);
                     }
                     catch (OperationCanceledException)
                     {
-                        return 0; // as .NET Framework does at times when a response is closed during a read
+                        if (!_returnAfterClose) return 0; // response closed during a read
                     }
 
                     return Encoding.UTF8.GetBytes(line, 0, line.Length, buffer, offset);
