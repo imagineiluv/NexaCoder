@@ -1159,6 +1159,7 @@
                             <TextBlock><Run Text="Open another folder" Foreground="{DynamicResource PrimaryBrush}" /><Run Text="  ctrl+o" Foreground="{DynamicResource MutedBrush}" /></TextBlock>
                         </StackPanel>
                     </Button>
+                    <Button Style="{StaticResource Link}" HorizontalAlignment="Left" Margin="0,6,0,0" Foreground="{DynamicResource PrimaryBrush}" Click="OpenTemplates" Content="Process templates…" />
                     <Button Style="{StaticResource Link}" HorizontalAlignment="Left" Margin="0,6,0,0" Foreground="{DynamicResource PrimaryBrush}" Click="OpenWorkflow" Content="Open workflow, scenario or PLC MAP…" />
                 </StackPanel>
             </ScrollViewer>

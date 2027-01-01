@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -15,6 +16,105 @@ namespace NexaCoder.Desktop
 {
     public partial class MainWindow
     {
+        async void OpenTemplates(object sender, RoutedEventArgs args)
+        {
+            const string catalog = "tb_template_catalog", preview = "tb_template_preview";
+            var server = _vm.ScenarioServer;
+            bool Allowed(string tool) => server != null && server == _vm.ScenarioServer &&
+                server.Options.BuiltIn != null && server.Options.Url == null && server.IsConnected &&
+                server.Name == BuiltInMcpRegistry.TestBench && _vm.GraphToolsAllowed(tool) &&
+                server.Tools.Any(t => t.Name == tool && t.ReadOnlyHint);
+            if (!Allowed(catalog) || !Allowed(preview))
+            {
+                MessageBox.Show(this,"Connect a local TestBench MCP server with template preview enabled.");
+                return;
+            }
+            var panel = new DockPanel { Margin = new Thickness(16) };
+            var window = new Window { Owner = this, Title = "Process templates • local preview", Width = 860, Height = 630,
+                WindowStartupLocation = WindowStartupLocation.CenterOwner, Content = panel };
+            var search = new TextBox { ToolTip = "Search by device, version or runner" };
+            var choices = new ListBox { Height = 105 };
+            var actions = new WrapPanel();
+            Button ButtonFor(Panel parent,string label)
+            {
+                var button = new Button { Content = label, Margin = new Thickness(4), Padding = new Thickness(8,4,8,4) };
+                parent.Children.Add(button);
+                return button;
+            }
+            var add = ButtonFor(actions,"Insert template");
+            var check = ButtonFor(actions,"Validate and preview");
+            var input = new TextBox { Text = "[]", AcceptsReturn = true, Height = 180, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+            var output = new TextBox { IsReadOnly = true, TextWrapping = TextWrapping.Wrap, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+            foreach (var control in new FrameworkElement[]{search,choices,actions,input})
+            {
+                control.Margin = new Thickness(0,4,0,4);
+                DockPanel.SetDock(control,Dock.Top);
+                panel.Children.Add(control);
+            }
+            panel.Children.Add(output);
+            using var cancel = new CancellationTokenSource();
+            window.Closed += (_,__) => cancel.Cancel();
+            var token = cancel.Token;
+            async System.Threading.Tasks.Task<JsonNode> Read(string tool, JsonObject data)
+            {
+                if (!Allowed(tool)) throw new IOException("TestBench connection changed.");
+                var reply = await server!.CallAsync(tool,data,token);
+                token.ThrowIfCancellationRequested();
+                if (!Allowed(tool) || reply.IsError) throw new IOException(reply.IsError ? reply.Text : "TestBench connection changed.");
+                return JsonNode.Parse(reply.Text) ?? throw new IOException("Empty TestBench response.");
+            }
+            try
+            {
+                var templates = (await Read(catalog,new JsonObject()))["templates"]!.AsArray();
+                void Filter()
+                {
+                    choices.Items.Clear();
+                    foreach (var t in templates)
+                    {
+                        var label = $"{t!["title"]}   •   {t["id"]}   v{t["version"]}   •   {t["runner"]}";
+                        if (label.IndexOf(search.Text,StringComparison.OrdinalIgnoreCase)>=0)
+                            choices.Items.Add(new ListBoxItem { Content = label, Tag = t });
+                    }
+                    if (choices.Items.Count>0) choices.SelectedIndex = 0;
+                }
+                search.TextChanged += (_,__) => Filter();
+                Filter();
+                input.TextChanged += (_,__) => output.Clear();
+                var options = new System.Text.Json.JsonSerializerOptions { WriteIndented = true };
+                add.Click += (_,__) =>
+                {
+                    try
+                    {
+                        if (choices.SelectedItem is not ListBoxItem item) return;
+                        var t = (JsonNode)item.Tag;
+                        var array = JsonNode.Parse(input.Text)!.AsArray();
+                        int n = array.Count+1;
+                        var row = new JsonObject { ["template"]=t["id"]!.DeepClone(), ["version"]=t["version"]!.DeepClone(),
+                            ["runner"]=t["runner"]!.DeepClone(), ["name"]="Cell"+n, ["tag"]="Ready"+n, ["address"]="M"+n };
+                        if (t["parameters"]!["readerPort"]!=null) row["readerPort"]=10300+n;
+                        if (t["parameters"]!["printerPort"]!=null) row["printerPort"]=9100+n;
+                        array.Add(row);
+                        input.Text=array.ToJsonString(options);
+                        input.ScrollToEnd();
+                    }
+                    catch (Exception e) { output.Text=e.Message; }
+                };
+                check.Click += async (_,__) =>
+                {
+                    string request=input.Text;
+                    check.IsEnabled=false;
+                    try
+                    {
+                        var result=await Read(preview,new JsonObject { ["json"]=request });
+                        if (request==input.Text) output.Text=result.ToJsonString(options);
+                    }
+                    catch (Exception e) { if (request==input.Text) output.Text=e.Message; }
+                    finally { check.IsEnabled=true; }
+                };
+                window.ShowDialog();
+            }
+            catch (Exception e) { MessageBox.Show(this,e.Message); }
+        }
         void OpenMap(string path)
         {
             var server = _vm.ScenarioServer ?? throw new InvalidOperationException("Connect the local TestBench MCP server.");
