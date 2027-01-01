@@ -474,6 +474,72 @@ Actual:   (No exception was thrown)</Message>
         }
 
         [Fact]
+        public async Task Already_cancelled_run_does_not_start_the_process()
+        {
+            using var repo = new TempRepo();
+            using var stop = new CancellationTokenSource();
+            stop.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ProcessRunner.RunShellAsync(
+                "echo unexpected>started.txt", repo.Root, TimeSpan.FromSeconds(10), stop.Token));
+            Assert.False(File.Exists(repo.Path_("started.txt")));
+        }
+        [Fact]
+        public async Task Cancelling_does_not_inline_block_caller_on_real_process_tree_cleanup()
+        {
+            using var repo = new TempRepo();
+            using var stop = new CancellationTokenSource();
+            using var release = new ManualResetEventSlim(false);
+            var entered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            string marker = repo.Path_("ready.txt");
+            string script = "$ErrorActionPreference='Stop'\n" +
+                "$child=Start-Process -WindowStyle Hidden -FilePath (Join-Path $env:SystemRoot 'System32\\ping.exe') -ArgumentList '-n','45','127.0.0.1' -PassThru\n" +
+                "$marker='" + marker.Replace("'", "''") + "'\n" +
+                "[IO.File]::WriteAllText($marker+'.tmp', \"$PID,$($child.Id)\")\n" +
+                "[IO.File]::Move($marker+'.tmp',$marker)\n" +
+                "Start-Sleep -Seconds 45\n";
+            var run = ProcessRunner.RunCoreAsync(Path.Combine(Environment.SystemDirectory, "WindowsPowerShell\\v1.0\\powershell.exe"),
+                "-NoProfile -NonInteractive -EncodedCommand " + Convert.ToBase64String(Encoding.Unicode.GetBytes(script)), repo.Root,
+                TimeSpan.FromSeconds(60), stop.Token, null, 100, (process, budget) =>
+                {
+                    entered.TrySetResult(true);
+                    release.Wait(TimeSpan.FromSeconds(15));
+                    ProcessRunner.KillTree(process);
+                });
+            Process? parent = null, descendant = null;
+            Task? cancelled = null;
+            try
+            {
+                var wait = Stopwatch.StartNew();
+                while (!File.Exists(marker) && wait.Elapsed < TimeSpan.FromSeconds(15)) await Task.Delay(30);
+                Assert.True(File.Exists(marker), "Synthetic process tree did not start.");
+                var pids = File.ReadAllText(marker).Split(',').Select(int.Parse).ToArray();
+                parent = Process.GetProcessById(pids[0]);
+                descendant = Process.GetProcessById(pids[1]);
+                _ = parent.Handle; _ = descendant.Handle; // pin only the synthetic fixture processes
+                Assert.False(parent.HasExited); Assert.False(descendant.HasExited);
+                cancelled = Task.Run(() => stop.Cancel());
+                Assert.Same(entered.Task, await Task.WhenAny(entered.Task, Task.Delay(10000)));
+                // While the real cleanup has not yet been allowed to proceed, the cancellation caller must return.
+                Assert.Same(cancelled, await Task.WhenAny(cancelled, Task.Delay(2000)));
+            }
+            finally
+            {
+                release.Set();
+                if (cancelled is null) stop.Cancel();
+                else await cancelled;
+                try { await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await run); }
+                finally
+                {
+                    // The captured handles belong only to this fixture's own synthetic processes.
+                    bool parentExited = parent?.WaitForExit(3000) ?? false;
+                    bool descendantExited = descendant?.WaitForExit(3000) ?? false;
+                    try { if (parent is not null && !parent.HasExited) parent.Kill(); } finally { parent?.Dispose(); }
+                    try { if (descendant is not null && !descendant.HasExited) descendant.Kill(); } finally { descendant?.Dispose(); }
+                    Assert.True(parentExited && descendantExited, "The synthetic tree remained alive after cancellation cleanup.");
+                }
+            }
+        }
+        [Fact]
         public async Task Decodes_each_line_as_utf8_or_the_fallback_code_page()
         {
             if (TextFile.FallbackCodePage != 949) return; // The legacy line is only meaningful on Korean Windows.

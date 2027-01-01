@@ -39,10 +39,12 @@ namespace NexaCoder.Core.Build
     /// <summary>
     /// Runs a console program without a window and collects its output. Standard input is closed, so a program
     /// that asks a question gets end-of-file instead of waiting forever. On timeout or cancellation termination of the
-    /// process tree is attempted (MSBuild and test hosts start child processes). This is best-effort cleanup, not a sandbox.
+    /// process tree is attempted (MSBuild and test hosts start child processes). RunAsync cleanup waits share a ten-second budget;
+    /// scheduler/OS delays and an escaped or inaccessible descendant may still prevent prompt cleanup. This is best effort, not a sandbox.
     /// </summary>
     public static class ProcessRunner
     {
+        static readonly TimeSpan CleanupBudget = TimeSpan.FromSeconds(10); // shared by termination, exit and output drain
         static readonly Regex AnsiEscape = new("\u001B\\[[0-9;?]*[ -/]*[@-~]", RegexOptions.Compiled);
 
         /// <summary>Environment for every child: English messages (models know them best), no banners, no prompts.</summary>
@@ -59,14 +61,19 @@ namespace NexaCoder.Core.Build
             ["GIT_PAGER"] = "cat",
         };
 
-        public static async Task<ProcessResult> RunAsync(
+        public static Task<ProcessResult> RunAsync(
             string fileName,
             string arguments,
             string workingDirectory,
             TimeSpan timeout,
             CancellationToken cancellationToken,
             IReadOnlyDictionary<string, string>? environment = null,
-            int maxLines = 20000)
+            int maxLines = 20000) => RunCoreAsync(fileName, arguments, workingDirectory, timeout, cancellationToken, environment, maxLines, KillTree);
+
+        // Internal test seam to observe a slow cleanup while still running real child processes.
+        internal static async Task<ProcessResult> RunCoreAsync(string fileName, string arguments, string workingDirectory,
+            TimeSpan timeout, CancellationToken cancellationToken, IReadOnlyDictionary<string, string>? environment,
+            int maxLines, Action<Process, TimeSpan> terminate)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var psi = new ProcessStartInfo(fileName, arguments)
@@ -85,13 +92,14 @@ namespace NexaCoder.Core.Build
             }
 
             var sink = new LineSink(Math.Max(100, maxLines));
-            var exited = new TaskCompletionSource<bool>();
+            var exited = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             using var process = new Process { StartInfo = psi, EnableRaisingEvents = true };
             process.Exited += (_, _) => exited.TrySetResult(true);
 
             var watch = Stopwatch.StartNew();
             try
             {
+                cancellationToken.ThrowIfCancellationRequested(); // recheck after preparing the start info
                 process.Start();
             }
             catch (Win32Exception ex)
@@ -108,29 +116,38 @@ namespace NexaCoder.Core.Build
                 // The program exited already.
             }
 
-            var stdout = PumpAsync(process.StandardOutput.BaseStream, sink);
-            var stderr = PumpAsync(process.StandardError.BaseStream, sink);
+            // Accessing Process output transfers reader lifetime to the caller; dispose it after the bounded drain,
+            // even if a descendant still holds the other end of the pipe.
+            using var outputReader = process.StandardOutput;
+            using var errorReader = process.StandardError;
+            var stdout = PumpAsync(outputReader.BaseStream, sink);
+            var stderr = PumpAsync(errorReader.BaseStream, sink);
             if (process.HasExited) exited.TrySetResult(true);
 
             bool timedOut = false;
+            Stopwatch? cleanupClock = null;
             using (var timer = new CancellationTokenSource(timeout))
             using (var stop = CancellationTokenSource.CreateLinkedTokenSource(timer.Token, cancellationToken))
             {
-                var stopped = new TaskCompletionSource<bool>();
+                var stopped = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
                 using (stop.Token.Register(() => stopped.TrySetResult(true)))
                 {
                     if (await Task.WhenAny(exited.Task, stopped.Task).ConfigureAwait(false) != exited.Task)
                     {
                         timedOut = !cancellationToken.IsCancellationRequested;
-                        KillTree(process);
-                        await Task.WhenAny(exited.Task, Task.Delay(5000)).ConfigureAwait(false);
+                        cleanupClock = Stopwatch.StartNew();
+                        terminate(process, RemainingCleanup(cleanupClock));
+                        // Use the same deadline rather than adding another five-second wait after taskkill.
+                        await Task.WhenAny(exited.Task, Task.Delay(RemainingCleanup(cleanupClock))).ConfigureAwait(false);
                     }
                 }
             }
 
             // Give the readers a moment to drain. A child that inherited the output pipes (a build server)
             // can keep them open after the program exits, so do not wait for end-of-file forever.
-            await Task.WhenAny(Task.WhenAll(stdout, stderr), Task.Delay(3000)).ConfigureAwait(false);
+            var drain = TimeSpan.FromSeconds(3);
+            if (cleanupClock is not null && RemainingCleanup(cleanupClock) < drain) drain = RemainingCleanup(cleanupClock);
+            await Task.WhenAny(Task.WhenAll(stdout, stderr), Task.Delay(drain)).ConfigureAwait(false);
             watch.Stop();
             cancellationToken.ThrowIfCancellationRequested();
 
@@ -218,12 +235,31 @@ namespace NexaCoder.Core.Build
             if (line.Length > 0) sink.Add(line.ToArray());
         }
 
-        public static void KillTree(Process process)
+        static async Task DiscardAsync(Stream stream)
         {
-            if (Compat.IsWindows)
+            var buffer = new byte[4096];
+            try { while (await stream.ReadAsync(buffer, 0, buffer.Length).ConfigureAwait(false) != 0) { } }
+            catch (Exception ex) when (ex is IOException or ObjectDisposedException or InvalidOperationException) { }
+        }
+
+        static TimeSpan RemainingCleanup(Stopwatch clock)
+        {
+            var remaining = CleanupBudget - clock.Elapsed;
+            return remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero;
+        }
+
+        public static void KillTree(Process process) => KillTree(process, CleanupBudget);
+
+        static void KillTree(Process process, TimeSpan budget)
+        {
+            var clock = Stopwatch.StartNew();
+            if (Compat.IsWindows && budget > TimeSpan.Zero)
             {
                 try
                 {
+                    // Do not send taskkill an already-exited process ID (which may later be reused).
+                    _ = process.Handle; // keep the original process handle open through the cleanup attempt
+                    if (process.HasExited) return;
                     var psi = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "taskkill.exe"), $"/PID {process.Id} /T /F")
                     {
                         UseShellExecute = false,
@@ -231,10 +267,44 @@ namespace NexaCoder.Core.Build
                         RedirectStandardOutput = true,
                         RedirectStandardError = true,
                     };
-                    using var kill = Process.Start(psi);
-                    kill?.WaitForExit(10000);
+                    using var kill = new Process { StartInfo = psi };
+                    if (kill.Start())
+                    {
+                        StreamReader? output = null, error = null;
+                        try
+                        {
+                            // Raw fixed-size discard (no per-line buffering), so full pipes cannot stall cleanup.
+                            output = kill.StandardOutput;
+                            error = kill.StandardError;
+                            _ = DiscardAsync(output.BaseStream);
+                            _ = DiscardAsync(error.BaseStream);
+                            // Reserve part of the existing deadline to stop the helper and verify its exit.
+                            int waitMs = (int)Math.Max(0, (budget - clock.Elapsed - TimeSpan.FromSeconds(1)).TotalMilliseconds);
+                            kill.WaitForExit(waitMs);
+                        }
+                        finally
+                        {
+                            // This helper belongs to this invocation. Attempt to terminate it on timeout/error
+                            // before its target PID can become stale. Do not wait unboundedly for the helper.
+                            try
+                            {
+                                if (!kill.HasExited)
+                                {
+                                    kill.Kill();
+                                    kill.WaitForExit((int)Math.Max(0, (budget - clock.Elapsed).TotalMilliseconds));
+                                }
+                            }
+                            catch (Exception ex) when (ex is Win32Exception or InvalidOperationException) { }
+                            finally
+                            {
+                                // Close the pipe readers even when the helper was inaccessible or still running.
+                                try { output?.Dispose(); }
+                                finally { error?.Dispose(); }
+                            }
+                        }
+                    }
                 }
-                catch (Exception ex) when (ex is Win32Exception or InvalidOperationException)
+                catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or IOException)
                 {
                     // Fall back to killing the main process only.
                 }
@@ -246,7 +316,7 @@ namespace NexaCoder.Core.Build
             }
             catch (Exception ex) when (ex is Win32Exception or InvalidOperationException)
             {
-                // It exited meanwhile.
+                // It exited meanwhile, or termination was denied.
             }
         }
 
