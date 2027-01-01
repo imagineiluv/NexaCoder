@@ -365,7 +365,7 @@ namespace NexaCoder.Core.Llm
             TimeSpan _deadline;
             readonly SignsOfLife _signs;
             readonly SignsOfLife.Count _count = new();
-            TimeSpan _lastLine;
+            TimeSpan? _lastLine;
             int _pieces;
 
             /// <param name="maxTokens">The longest reply when it may call tools, 0 when it cannot.</param>
@@ -378,7 +378,6 @@ namespace NexaCoder.Core.Llm
                 _maxTokens = maxTokens;
                 _signs = signs;
                 _clock = clock;
-                _lastLine = Now;
                 Wait(idle);
             }
 
@@ -427,7 +426,8 @@ namespace NexaCoder.Core.Llm
             public void Sign()
             {
                 var now = Now;
-                _signs.Seen(_count, _pieces > 0, now - _lastLine);
+                // Latency from request startup to first line is not evidence of an inter-sign cadence.
+                if (_lastLine is { } previous) _signs.Seen(_count, _pieces > 0, now - previous);
                 _lastLine = now;
             }
         }
@@ -439,7 +439,9 @@ namespace NexaCoder.Core.Llm
             using var reader = new StreamReader(stream, Encoding.UTF8);
             while (true)
             {
-                var line = await reader.ReadLineAsync();
+                // Observe transport cadence without waiting for a busy caller/UI synchronization context.
+                // Stream observers marshal presentation themselves; callbacks remain ordered within a response.
+                var line = await reader.ReadLineAsync().ConfigureAwait(false);
                 // A read may still return buffered data as the response is disposed, or a timer callback
                 // may be delayed. Do not reset an already-expired observed deadline with that data.
                 if (idle.IsCancellationRequested || flow.Expired)

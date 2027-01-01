@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
@@ -157,6 +157,7 @@ namespace NexaCoder.Core.Llm
         public TokenUsage? Usage { get; init; }
     }
 
+    /// <summary>Receives ordered deltas from the streaming worker; callbacks need not run on the caller synchronization context. UI observers marshal presentation themselves.</summary>
     public interface IStreamObserver
     {
         void OnTextDelta(string text);
