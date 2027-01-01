@@ -235,5 +235,24 @@ namespace NexaCoder.Tests
             Assert.DoesNotContain(transport.Sent,m=>McpClient.Str(m["method"])=="tools/list");
             Assert.Empty(manager.Tools);
         }
+        [Fact]
+        public async Task Isolation_requirement_refuses_context_preview_even_on_existing_connection()
+        {
+            using var repo = new TempRepo();
+            var config = new NexaConfig { AutoApprove = true };
+            config.McpServers["srv"] = new McpServerOptions { Command = "unused" };
+            var transport = new FakeMcpTransport((m, p) => m == "initialize" ? Init() :
+                new JsonObject { ["contents"] = new JsonArray(new JsonObject { ["uri"] = "memo://one", ["text"] = "DATA" }) });
+            var approval = new FixedApproval(ApprovalAnswer.Yes);
+            using var manager = new McpManager(config, repo.Root, _ => transport);
+            await manager.StartAsync(approval, None);
+            Assert.True(manager.Servers[0].IsConnected);
+            config.RequireOsIsolation = true;
+            var error = await Assert.ThrowsAsync<McpException>(() => manager.PreviewContextAsync(McpContextCommand.Parse("resource srv memo://one"), None));
+            Assert.Contains(PermissionEngine.IsolationUnavailableReason, error.Message);
+            Assert.Empty(approval.Requests);
+            Assert.DoesNotContain(transport.Sent, m => McpClient.Str(m["method"]) == "resources/read");
+        }
+
     }
 }

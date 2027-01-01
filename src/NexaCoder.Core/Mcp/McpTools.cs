@@ -668,14 +668,15 @@ namespace NexaCoder.Core.Mcp
             if (!(command.Method.StartsWith("resources/",StringComparison.Ordinal) ? client.SupportsResources : client.SupportsPrompts))
                 throw new McpException("The server did not declare this capability.");
             var parameters=command.Parameters?.DeepClone() as JsonObject;
-            var permissions=new PermissionEngine(_config.Permissions,_prompt,_config.AutoApprove,_config.DefaultPermissions);
+            var permissions=new PermissionEngine(_config.Permissions,_prompt,_config.AutoApprove,_config.DefaultPermissions,_config.RequireOsIsolation,_config.OwnerConfigPaths);
             if (permissions.Evaluate(PermissionEngine.McpStartAction,server.Name)==PermissionEffect.Deny)
-                throw new McpException("MCP server is blocked by its start permission.");
+                throw new McpException(permissions.IsolationBlocks(PermissionEngine.McpStartAction) ? PermissionEngine.IsolationUnavailableReason : "MCP server is blocked by its start permission.");
             var permission=await permissions.RequestAsync(
                 new PermissionRequest(PermissionEngine.McpAction,server.Name+"/"+command.Method,
                     $"Preview {command.Method} from MCP server {server.Name}? Arguments will be sent to that server. Do not send secrets.",
                     parameters?.ToJsonString() ?? "(no arguments)") { EveryTime=true },token).ConfigureAwait(false);
             if (!permission.Allowed) throw new McpException(permission.Reason ?? "MCP preview not approved.");
+            if (_config.RequireOsIsolation) throw new McpException(PermissionEngine.IsolationUnavailableReason);
             if (!ReferenceEquals(client,server.ContextClient) ||
                 permissions.Evaluate(PermissionEngine.McpStartAction,server.Name)==PermissionEffect.Deny)
                 throw new McpException("MCP connection changed after approval; retry explicitly.");
