@@ -266,7 +266,7 @@ namespace NexaCoder.Core.Mcp
         }
 
         /// <summary>Calls a tool; a server that has exited since is started again once.</summary>
-        public async Task<McpCallResult> CallAsync(string tool, JsonObject arguments, CancellationToken cancellationToken)
+        public async Task<McpCallResult> CallAsync(string tool, JsonObject arguments, CancellationToken cancellationToken,Action<string>? progress=null)
         {
             var client = _client;
             if (State == McpServerState.Stopped) throw new McpException("the user stopped this server");
@@ -281,7 +281,7 @@ namespace NexaCoder.Core.Mcp
                 client = _client!;
             }
 
-            return await client.CallToolAsync(tool, arguments, TimeSpan.FromSeconds(Math.Max(1, Options.TimeoutSeconds)), cancellationToken).ConfigureAwait(false);
+            return await client.CallToolAsync(tool, arguments, TimeSpan.FromSeconds(Math.Max(1, Options.TimeoutSeconds)), cancellationToken,progress).ConfigureAwait(false);
         }
 
         public void Dispose()

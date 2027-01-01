@@ -1043,6 +1043,28 @@ namespace NexaCoder.Desktop
                     var loaded = await LabelCoverage.PlanAsync(server,snapshot,cancel.Token);
                     if (cancel.IsCancellationRequested) return;
                     loaded.Restore(path);
+                    var station=new StackPanel { Orientation=Orientation.Horizontal, Visibility=Visibility.Collapsed };
+                    DockPanel.SetDock(station,Dock.Top);
+                    panel.Children.Insert(panel.Children.Count-1,station);
+                    var devices=new Dictionary<string,Button>();
+                    var updates=new List<LabelCoverage.LineUpdate>();
+                    string? filter=null;
+                    string finalReport="";
+                    void ShowEvents()
+                    {
+                        log.Text=filter==null && finalReport.Length>0 ? finalReport : string.Join("\n",updates.Where(u=>filter==null || u.Device==filter)
+                            .Select(u=>$"{u.Sequence}  {u.Job}  {u.Product}  {u.Device}  {u.State}  {u.Value}"));
+                        log.ScrollToHome();
+                    }
+                    foreach (string device in new[]{"plc-mock","printer","reader"})
+                    {
+                        if (devices.Count>0) station.Children.Add(new TextBlock { Text=" → ",VerticalAlignment=VerticalAlignment.Center });
+                        var tile=Add(station,device,()=>{filter=filter==device?null:device; ShowEvents();});
+                        tile.Width=185;
+                        tile.ToolTip="Click to filter events. Click again to show all.";
+                        devices.Add(device,tile);
+                    }
+                    var back=Add(station,"Coverage",()=>{station.Visibility=Visibility.Collapsed; list.Visibility=Visibility.Visible; Refresh();});
                     foreach (var line in new[]{"line-reconnect","line-misread"})
                     {
                         var button=Add(actions,line=="line-reconnect"?"PLC mock • reconnect":"PLC mock • misread",()=>{});
@@ -1054,13 +1076,41 @@ namespace NexaCoder.Desktop
                             try
                             {
                                 summary.Text="Running "+line;
-                                var report=await loaded.RunLineAsync(server,line,()=>LabelRunAllowed?.Invoke()==true && CurrentServer()==server,cancel.Token);
-                                log.Text=report+"\n\n"+log.Text;
+                                back.IsEnabled=false; list.Visibility=Visibility.Collapsed;
+                                station.Visibility=Visibility.Visible;
+                                updates.Clear();
+                                filter=null;
+                                finalReport="";
+                                log.Clear();
+                                foreach (var pair in devices)
+                                {
+                                    pair.Value.Content=pair.Key+"\nReady";
+                                    pair.Value.Background=Brushes.LightGray;
+                                    pair.Value.Foreground=Brushes.Black;
+                                }
+                                int good=0,bad=0;
+                                bool ended=false;
+                                var live=new Progress<LabelCoverage.LineUpdate>(u=>{
+                                    if (ended || cancel.IsCancellationRequested || !devices.TryGetValue(u.Device,out var tile)) return;
+                                    updates.Add(u);
+                                    if (u.State=="OK") good++;
+                                    if (u.State=="NG") bad++;
+                                    string name=u.Device=="printer"?"Printer • ZPL/TCP":u.Device=="reader"?"Reader • DMCC/TCP":"PLC • mock";
+                                    tile.Content=name+"\n"+u.State+"  "+u.Product;
+                                    tile.Background=u.State is "NG" or "불일치" or "연결 해제" ? Brushes.LightSalmon :
+                                        u.State is "OK" or "일치" ? Brushes.PaleGreen : Brushes.LightSteelBlue;
+                                    summary.Text=$"{u.Job} • {u.Product} • OK {good} • NG {bad} • Pending {2-good-bad}";
+                                    ShowEvents();
+                                });
+                                var report=await loaded.RunLineAsync(server,line,()=>LabelRunAllowed?.Invoke()==true && CurrentServer()==server,cancel.Token,live);
+                                ended=true;
+                                finalReport=report;
+                                ShowEvents();
                                 log.ScrollToHome();
-                                summary.Text="Verified two PLC responses • "+line;
+                                summary.Text=$"Verified two PLC responses • {line} • OK {good} • NG {bad} • Pending 0";
                             }
                             catch (Exception ex) { summary.Text=ex.Message; }
-                            finally { actions.IsEnabled=rows.IsEnabled=requirements.IsEnabled=true; stop.Visibility=Visibility.Collapsed; }
+                            finally { back.IsEnabled=true; actions.IsEnabled=rows.IsEnabled=requirements.IsEnabled=true; stop.Visibility=Visibility.Collapsed; }
                         };
                     }
                     suggest.IsEnabled = true;

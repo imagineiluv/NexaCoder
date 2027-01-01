@@ -121,12 +121,12 @@ namespace NexaCoder.Core.Mcp
             return attempt;
         }
 
-        static async Task<JsonNode> Call(McpServerConnection server,string tool,JsonObject args,CancellationToken token)
+        static async Task<JsonNode> Call(McpServerConnection server,string tool,JsonObject args,CancellationToken token,Action<string>? progress=null)
         {
             if (!server.IsConnected || server.Name != BuiltInMcpRegistry.TestBench || server.Options.BuiltIn == null ||
                 !server.Tools.Any(t => t.Name == tool && t.ReadOnlyHint == (tool == "tb_label_plan")))
                 throw new InvalidOperationException("Connect an updated local TestBench server.");
-            var result = await server.CallAsync(tool,args,token);
+            var result = await server.CallAsync(tool,args,token,progress);
             token.ThrowIfCancellationRequested();
             if (result.IsError) throw new IOException(result.Text);
             return JsonNode.Parse(result.Text) ?? throw new IOException("Missing TestBench result.");
@@ -135,18 +135,32 @@ namespace NexaCoder.Core.Mcp
         public static async Task<LabelCoverage> PlanAsync(McpServerConnection server,string profile,CancellationToken token) =>
             new LabelCoverage(profile,await Call(server,"tb_label_plan",new JsonObject { ["json"] = profile },token));
 
-        public async Task<string> RunLineAsync(McpServerConnection server,string id,Func<bool> approved,CancellationToken token)
+        public sealed record LineUpdate(int Sequence,string Job,string Product,string Device,string State,string? Value);
+        public async Task<string> RunLineAsync(McpServerConnection server,string id,Func<bool> approved,CancellationToken token,
+            IProgress<LineUpdate>? progress=null)
         {
             token.ThrowIfCancellationRequested();
             if (id is not ("line-reconnect" or "line-misread") || !server.Options.Args.Contains("--allow-local-run") || !approved())
                 throw new InvalidOperationException("Line simulation not approved.");
+            var received=new JsonArray();
+            void Observe(string raw)
+            {
+                if (token.IsCancellationRequested || received.Count>=13 || raw.Length>4096) return;
+                var e=JsonNode.Parse(raw)!;
+                if ((int)e["sequence"]! !=received.Count+1) return;
+                received.Add(e);
+                progress?.Report(new LineUpdate(received.Count,Field(e,"job"),Field(e,"product"),Field(e,"device"),
+                    Field(e,"state"),(string?)e["value"]));
+            }
             var data=await Call(server,"tb_label_case",new JsonObject
-                { ["json"]=Profile,["caseId"]=id,["confirm"]=true },token);
+                { ["json"]=Profile,["caseId"]=id,["confirm"]=true },token,progress==null ? null : Observe);
             string run=Field(data,"runId");
             bool reconnect=id=="line-reconnect";
             if (Field(data,"id")!=id || (int)data["pending"]! !=0 || (int)data["good"]! !=(reconnect?2:1) ||
                 (int)data["rejected"]! !=(reconnect?0:1)) throw new InvalidDataException("Unexpected line counters.");
             var events=data["events"]!.AsArray();
+            if (progress!=null && !JsonNode.DeepEquals(received,events))
+                throw new InvalidDataException("Live events differ from the line report. Check the TestBench version.");
             var lines=new List<string>{"PLC mock → ZPL/TCP → DMCC/TCP → PLC mock • "+run};
             int cursor=0;
             string first="";
