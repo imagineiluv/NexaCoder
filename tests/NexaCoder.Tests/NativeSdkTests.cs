@@ -19,10 +19,11 @@ namespace NexaCoder.Tests
         {
             readonly ApprovalAnswer _answer;
             public int Calls;
+            public List<PermissionRequest> Requests { get; } = new();
             public CountApproval(ApprovalAnswer answer) => _answer = answer;
             public Task<ApprovalDecision> AskAsync(PermissionRequest request, CancellationToken token)
             {
-                Calls++; return Task.FromResult(new ApprovalDecision(_answer));
+                Calls++; Requests.Add(request); return Task.FromResult(new ApprovalDecision(_answer));
             }
         }
 
@@ -98,6 +99,112 @@ namespace NexaCoder.Tests
             Assert.False(stale.Recipe!.Passed);
             Assert.True(stale.Recipe.CannotRun);
             Assert.False(Directory.Exists(repo.Path_(".nexacoder")));
+        }
+        [Fact]
+        public async Task Fresh_approval_displays_tail_of_61_line_creation_without_truncation()
+        {
+            using var repo = new TempRepo();
+            var content = string.Join("\n", Enumerable.Repeat("normal", 60).Concat(new[] { "TAIL_MUST_BE_VISIBLE" }));
+            var model = new ScriptedLlm().ThenCall("write", new { path = "result.txt", content }).ThenAnswer("Done.").ThenAnswer("Done.").ThenAnswer("Done.");
+            var config = new NexaCoder.Core.Config.NexaConfig();
+            config.Agent.SelfReview = false;
+            var prompt = new CountApproval(ApprovalAnswer.Yes);
+            var runner = new NativeSdkRunner(repo.Root, config, () => model);
+            await runner.RunAsync(new SdkRequest("tail", "Create result.txt.", NexaCoder.Core.Tools.AgentMode.Build, 30), prompt, new NullAgentObserver(), CancellationToken.None);
+            Assert.Contains("TAIL_MUST_BE_VISIBLE", Assert.Single(prompt.Requests).Preview);
+            Assert.Equal(content, repo.Read("result.txt").Replace("\r\n", "\n").TrimEnd('\n'));
+        }
+
+        [Fact]
+        public async Task Fresh_approval_displays_entire_large_diff_or_refuses_before_prompt()
+        {
+            using var repo = new TempRepo();
+            var original = string.Join("\n", Enumerable.Repeat("old", 130));
+            var content = string.Join("\n", Enumerable.Repeat("new", 129).Concat(new[] { "TAIL_DIFF_MUST_BE_VISIBLE" }));
+            repo.Write("result.txt", original);
+            var model = new ScriptedLlm().ThenCall("read", new { path = "result.txt" }).ThenCall("write", new { path = "result.txt", content }).ThenAnswer("Done.").ThenAnswer("Done.").ThenAnswer("Done.");
+            var config = new NexaCoder.Core.Config.NexaConfig();
+            config.Agent.SelfReview = false;
+            var prompt = new CountApproval(ApprovalAnswer.Yes);
+            var runner = new NativeSdkRunner(repo.Root, config, () => model);
+            await runner.RunAsync(new SdkRequest("diff", "Replace result.txt.", NexaCoder.Core.Tools.AgentMode.Build, 30), prompt, new NullAgentObserver(), CancellationToken.None);
+            if (prompt.Calls == 0) Assert.Equal(original, repo.Read("result.txt"));
+            else Assert.Contains("TAIL_DIFF_MUST_BE_VISIBLE", Assert.Single(prompt.Requests).Preview);
+        }
+
+        [Fact]
+        public async Task Ambiguous_whitespace_path_cannot_write_canonical_target()
+        {
+            using var repo = new TempRepo();
+            var config = new NexaCoder.Core.Config.NexaConfig();
+            config.Agent.SelfReview = false;
+            var model = new ScriptedLlm().ThenCall("write", new { path = " target.txt", content = "wrong-target" }).ThenAnswer("Done.").ThenAnswer("Done.").ThenAnswer("Done.");
+            var prompt = new CountApproval(ApprovalAnswer.Yes);
+            var runner = new NativeSdkRunner(repo.Root, config, () => model);
+            await runner.RunAsync(new SdkRequest("ambiguous", "Create target.txt.", NexaCoder.Core.Tools.AgentMode.Build, 30), prompt, new NullAgentObserver(), CancellationToken.None);
+            Assert.False(File.Exists(repo.Path_("target.txt")));
+            Assert.False(File.Exists(repo.Path_(" target.txt")));
+            Assert.Equal(0, prompt.Calls);
+        }
+        [Fact]
+        public void Endpoint_change_never_reuses_generic_credential_but_explicit_sdk_key_is_supported()
+        {
+            var llm = new NexaCoder.Core.Llm.LlmOptions { BaseUrl = "http://localhost:8000/v1", ApiKey = "SYNTHETIC-OWNER-KEY" };
+            NativeSdkCommand.ApplyEndpoint(llm, new Uri("http://localhost:8000/v1/"), "m1", null);
+            Assert.Equal("SYNTHETIC-OWNER-KEY", llm.ApiKey);
+            NativeSdkCommand.ApplyEndpoint(llm, new Uri("http://localhost:8001/v1"), "m2", null);
+            Assert.Null(llm.ApiKey);
+            NativeSdkCommand.ApplyEndpoint(llm, new Uri("http://localhost:8002/v1"), "m3", "SYNTHETIC-SDK-KEY");
+            Assert.Equal("SYNTHETIC-SDK-KEY", llm.ApiKey);
+        }
+
+        [Fact]
+        public void Explicit_and_user_configuration_cannot_be_in_the_sdk_workspace()
+        {
+            using var repo = new TempRepo();
+            using var owner = new TempRepo();
+            var fake = repo.Write("custom.json", "{\"fake\":true}");
+            Assert.Throws<ArgumentException>(() => NativeSdkCommand.ValidateConfigLocations(repo.Root, fake, owner.Root));
+            Assert.Throws<ArgumentException>(() => NativeSdkCommand.ValidateConfigLocations(repo.Root, null, repo.Path_("owner-config")));
+            var outside = owner.Write("custom.json", "{\"fake\":true}");
+            NativeSdkCommand.ValidateConfigLocations(repo.Root, outside, owner.Root);
+        }
+
+        [Fact]
+        public async Task Oversize_complete_preview_refuses_without_approval_or_file()
+        {
+            using var repo = new TempRepo();
+            var content = string.Join("\n", Enumerable.Range(0, 600).Select(i => "line " + i + " more text"));
+            var model = new ScriptedLlm().ThenCall("write", new { path = "result.txt", content }).ThenAnswer("Done.").ThenAnswer("Done.").ThenAnswer("Done.");
+            var config = new NexaCoder.Core.Config.NexaConfig();
+            config.Agent.SelfReview = false;
+            var prompt = new CountApproval(ApprovalAnswer.Yes);
+            var runner = new NativeSdkRunner(repo.Root, config, () => model);
+            var result = await runner.RunAsync(new SdkRequest("large", "Create result.txt.", NexaCoder.Core.Tools.AgentMode.Build, 30), prompt, new NullAgentObserver(), CancellationToken.None);
+            Assert.False(File.Exists(repo.Path_("result.txt")));
+            Assert.Equal(0, prompt.Calls);
+            Assert.True(result.PermissionRefusals > 0, string.Join("\n", model.Requests.SelectMany(r => r.Messages).Where(m => m.Role == "tool").Select(m => m.Content)));
+        }
+
+        [Fact]
+        public async Task Plan_protected_read_finishes_checkfailed_even_if_model_says_done()
+        {
+            using var repo = new TempRepo();
+            repo.Write("nexacoder.json", "{\"fake\":true}");
+            var model = new ScriptedLlm().ThenCall("read", new { path = "nexacoder.json" }).ThenAnswer("Done.").ThenAnswer("Done.").ThenAnswer("Done.");
+            var config = new NexaCoder.Core.Config.NexaConfig();
+            config.Agent.SelfReview = false;
+            var runner = new NativeSdkRunner(repo.Root, config, () => model);
+            var session = new NativeSdkSession(runner.RunAsync);
+            var input = new Input(); var output = new Output();
+            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            var task = session.ServeAsync(input, output, limit.Token);
+            input.Send(Init()); await output.Response("i");
+            input.Send(Run());
+            var final = await output.Event("run.final");
+            Assert.Equal("CheckFailed", (string?)final["status"]);
+            Assert.True((int?)final["permissionRefusals"] > 0);
+            input.Send(Stop()); await task;
         }
         static SdkWorkResult Done() => new(new AgentRunResult("model says done", 2, AgentStopReason.Completed), Array.Empty<SdkFileEvidence>(), 0);
         static string Init(string id = "i", int version = 1) => "{\"id\":\"" + id + "\",\"method\":\"initialize\",\"params\":{\"version\":" + version + "}}";

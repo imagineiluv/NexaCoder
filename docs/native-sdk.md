@@ -12,7 +12,7 @@ nexacoder.exe sdk-stdio -C C:\Dev\Sandbox --base-url http://127.0.0.1:8000/v1 --
 The application operator sets the one workspace, endpoint and model; messages
 cannot change any of them. Existing owner/company policy is checked, and no
 LLM request occurs until an explicit run. Authentication comes from the
-existing config for the same endpoint, or NEXACODER_API_KEY. Supply secrets
+existing config for the same endpoint, or NEXACODER_SDK_API_KEY intentionally set for this endpoint. Switching endpoints clears the inherited generic key. The explicit owner config and user configuration folder must be outside the workspace. Supply secrets
 through the environment/approved configuration rather than the process argument
 list or protocol. Raw extraBody configuration is disabled in this restricted
 mode. The caller must be trusted: neither the child process nor this protocol
@@ -34,7 +34,7 @@ per request:
 Wait for initialize's response, then inspect its capability list.
 For run.build, use mode "build"; each actual edit asks once even if ordinary
 owner preferences would auto-approve. The application displays the complete
-bounded preview and must collect a decision. Never auto-respond yes because a
+complete normalized before/after JSON preview and must collect a decision. If the complete preview exceeds 8,192 characters, no approval is offered and the edit is refused. The preview preserves line breaks and marker-like text as escaped data rather than interpreting it as a diff marker. Never auto-respond yes because a
 model requested approval.
 
 ```json
@@ -46,7 +46,7 @@ model requested approval.
 Only an issued, pending approval for the exact current run can be answered;
 approval is not remembered. Closing stdin or cancelling releases pending
 approvals. Wait for the terminal event before closing the pipe when possible.
-There is one concurrent run per process, a 64 KiB input frame limit, 24,000
+There is one concurrent run per process, a 64 KiB input / 128 KiB output frame limits, 24,000
 prompt characters, 1–900s run timeout, and at most 16 approvals.
 
 Responses are correlated by id, and events by runId/sequence. Event kinds:

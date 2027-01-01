@@ -1,8 +1,9 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using NexaCoder.Core.Build;
@@ -235,7 +236,9 @@ namespace NexaCoder.Tools.Editing
                 }
             }
             var diff = usings.Count + kept.Count + controls.Count == 0 && spaces is null ? own : LineDiff.Unified(original.Text, updated, display);
-            var denied = await context.AuthorizeAsync("edit", fullPath, $"Edit {display}", diff.Text, cancellationToken);
+            var permissionPreview = CompletePermissionPreview(context, original.Text, updated, diff.Text);
+            if (permissionPreview is null) return ToolResult.Error("Complete edit preview exceeds caller limit; split the edit into reviewable changes.");
+            var denied = await context.AuthorizeAsync("edit", fullPath, $"Edit {display}", permissionPreview, cancellationToken);
             if (denied is not null) return ToolResult.Error(denied);
             if (context.Tracker.CheckBeforeWrite(fullPath, display) is { } stale) return ToolResult.Error(stale);
             if (!MatchesOriginal(fullPath, original.SourceHash)) return ToolResult.Error($"{display} changed on disk while preparing or approving the edit. Nothing was changed.");
@@ -280,6 +283,16 @@ namespace NexaCoder.Tools.Editing
             return ToolResult.Ok(sb.ToString());
         }
 
+        // Full escaped text avoids diff/context truncation, hidden tails, missing newline changes,
+        // and marker-looking content. No model-controlled text is parsed as a truncation marker.
+        static string? CompletePermissionPreview(ToolContext context, string? before, string after, string normalPreview)
+        {
+            int limit = context.CompleteEditPreviewMaxChars;
+            if (limit <= 0) return normalPreview;
+            if ((long)(before?.Length ?? 0) + after.Length > limit) return null;
+            string complete = JsonSerializer.Serialize(new { format = "complete-normalized-text-v1", before, after });
+            return complete.Length <= limit ? complete : null;
+        }
         public static async Task<ToolResult> CreateAsync(ToolContext context, string fullPath, string content, CancellationToken cancellationToken, SemanticEditCheck? semantic = null)
         {
             var display = context.Display(fullPath);
@@ -333,7 +346,9 @@ namespace NexaCoder.Tools.Editing
             foreach (var line in lines.Take(60)) preview.Append('+').Append(line).Append('\n');
             if (lines.Count > 60) preview.Append($"... ({lines.Count - 60} more lines)\n");
 
-            var denied = await context.AuthorizeAsync("edit", fullPath, $"Create {display}", preview.ToString(), cancellationToken);
+            var permissionPreview = CompletePermissionPreview(context, null, content, preview.ToString());
+            if (permissionPreview is null) return ToolResult.Error("Complete edit preview exceeds caller limit; split the edit into reviewable changes.");
+            var denied = await context.AuthorizeAsync("edit", fullPath, $"Create {display}", permissionPreview, cancellationToken);
             if (denied is not null) return ToolResult.Error(denied);
             if (!MatchesOriginal(fullPath, null) || Directory.Exists(fullPath) || context.Tracker.HasRead(fullPath))
                 return ToolResult.Error($"{display} changed on disk while preparing or approving the creation. Nothing was changed.");

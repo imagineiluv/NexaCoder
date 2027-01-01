@@ -27,7 +27,7 @@ namespace NexaCoder.Cli
         const int MaxPromptChars = 24000;
         const int MaxProgressEvents = 192;
         const int MaxApprovals = 16;
-        const int MaxApprovalPreview = 8192;
+        internal const int MaxApprovalPreview = 8192;
         const int MaxFinalText = 4000;
         static readonly Regex IdPattern = new(@"\A[A-Za-z0-9_.-]{1,64}\z", RegexOptions.CultureInvariant);
         static readonly Regex Digest = new(@"\A[A-Fa-f0-9]{64}\z", RegexOptions.CultureInvariant);
@@ -127,7 +127,7 @@ namespace NexaCoder.Cli
                         Ok(id, new
                         {
                             protocol = "nexa-native-stdio", version = 1, acpCompatible = false,
-                            maxActiveRuns = 1, maxFrameBytes = MaxFrameBytes, maxPromptChars = MaxPromptChars,
+                            maxActiveRuns = 1, maxFrameBytes = MaxFrameBytes, maxOutputFrameBytes = 128 * 1024, maxPromptChars = MaxPromptChars,
                             maxTimeoutSeconds = 900, maxApprovals = MaxApprovals,
                             capabilities = new[] { "run.plan", "run.build", "approval.respond", "cancel", "recipe.check", "typed_final_evidence" },
                             excluded = new[] { "acp", "shell", "build_process", "test_process", "mcp", "web", "screen", "subagents", "resume", "reasoning_stream" }
@@ -245,7 +245,7 @@ namespace NexaCoder.Cli
                     agent.Reason != AgentStopReason.Completed ? agent.Reason.ToString() :
                     agent.Refused || agent.ServerFailed ? "Error" :
                     result.Recipe is { Passed: false } || run.Request.RecipePath != null && result.Recipe == null ? "CheckFailed" :
-                    run.Request.Mode == AgentMode.Build && result.PermissionRefusals > 0 ? "CheckFailed" : "Completed";
+                    result.PermissionRefusals > 0 ? "CheckFailed" : "Completed";
 
                 string text = agent?.FinalText ?? "";
                 var changes = result?.Changes ?? Array.Empty<SdkFileEvidence>();
