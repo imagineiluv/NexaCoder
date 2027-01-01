@@ -240,6 +240,46 @@ namespace NexaCoder.Core.Mcp
 
     public static class ScenarioExecution
     {
+        public static async Task<(bool Eligible,string Report)> InspectDevicesAsync(McpServerConnection server,string draft,string mode,string scenario)
+        {
+            var response=await server.CallAsync("tb_validate_draft",new JsonObject
+                { ["json"]=draft,["mode"]=mode,["scenario"]=scenario },CancellationToken.None);
+            if (response.IsError) throw new IOException(response.Text);
+            var data=JsonNode.Parse(response.Text)!.AsObject();
+            string revision=BackupStore.HashBytes(Encoding.UTF8.GetBytes(draft)).ToLowerInvariant();
+            return DeviceReport(data,revision,mode,scenario);
+        }
+
+        internal static (bool Eligible,string Report) DeviceReport(JsonObject data,string revision,string mode,string scenario)
+        {
+            if ((bool?)data["workflowValid"]!=true || (bool?)data["valid"]!=true)
+                throw new InvalidDataException(data["problems"]?.ToJsonString() ?? "Validate the scenario first.");
+            if ((string?)data["profileRevision"]!=revision || (string?)data["mode"]!=mode || (string?)data["scenario"]!=scenario ||
+                (bool?)data["saved"]!=false || (bool?)data["executed"]!=false)
+                throw new InvalidDataException("The device report does not match the selected draft.");
+            var issues=data["blockers"]!.AsArray().Select(x=>(string)x!).ToList();
+            var lines=new List<string> {mode+" • "+scenario};
+            if (data["devices"] is JsonObject plan && data["links"] is JsonArray links)
+            {
+                issues.AddRange(plan["conflicts"]!.AsArray().Select(x=>(string)x!));
+                foreach (var link in links)
+                    lines.Add($"{link!["id"]}  {link["protocol"]}  {link["role"]}  {((bool)link["localOnly"]!?"loopback":"external")}  {link["port"]}");
+                string Order(string key)=>string.Join(" → ",plan[key]!.AsArray().Select(x=>(string)x!));
+                if ((string?)plan["startPolicy"]=="step-driven") lines.Add("단계별 연결 • 각 단계의 연결 조건 확인");
+                else
+                {
+                    lines.Add("시작 순서  "+Order("startOrder"));
+                    lines.Add("준비 조건  "+((string?)plan["readyWhen"]=="all-connected"?"모든 장치 연결":(string?)plan["readyWhen"]));
+                    lines.Add("종료 순서  "+Order("disconnectOrder"));
+                }
+            }
+            else lines.Add("Update TestBench to see device order and port conflicts.");
+            bool eligible=(bool?)data["localRunEligible"]==true && issues.Count==0;
+            lines.Insert(0,eligible?"구성 검사 통과 • 실제 포트 점유 상태는 실행 시 확인":"로컬 실행 차단");
+            lines.InsertRange(1,issues.Distinct());
+            return (eligible,string.Join("\n",lines));
+        }
+
         internal static string[] RegressionOrder(string json,string mode,string scenario)
         {
             var cases = JsonNode.Parse(json)!["scenarios"]!.AsArray()
@@ -251,7 +291,7 @@ namespace NexaCoder.Core.Mcp
         }
 
         public static async Task VerifyCandidateAsync(McpServerConnection server,string path,string savedHash,string mode,
-            string scenario,string priorOutput,string candidate,Func<string,bool> approve,Action<string,ScenarioProgress> show,Func<bool> stop)
+            string scenario,string priorOutput,string candidate,Func<string,bool> approve,Action<string,ScenarioProgress> show,Func<bool> stop,Func<bool>? inspect=null)
         {
             if (string.IsNullOrWhiteSpace(priorOutput) || new[]{"tb_run_retest","tb_run_start"}.Any(name =>
                 !server.Tools.Any(t => t.Name == name && t.InputSchema["properties"]?["candidateJson"] != null)))
@@ -261,18 +301,18 @@ namespace NexaCoder.Core.Mcp
                 if (stop()) throw new OperationCanceledException("Verification stopped.");
                 ScenarioProgress? final = null;
                 await RunCoreAsync(server,path,savedHash,mode,id,approve,p => { final = p; show(id,p); },
-                    stop,null,candidate,id == scenario ? priorOutput : null);
+                    stop,null,candidate,id == scenario ? priorOutput : null,inspect);
                 if (final?.State != "pass") throw new InvalidOperationException($"Verification stopped at {id} • {final?.State}");
             }
         }
 
 
         public static Task RunAsync(McpServerConnection server,string path,string savedHash,string mode,string scenario,
-            Func<string,bool> approve,Action<ScenarioProgress> show,Func<bool> stop, ScenarioDebugger? debug = null) =>
-            RunCoreAsync(server,path,savedHash,mode,scenario,approve,show,stop,debug,null,null);
+            Func<string,bool> approve,Action<ScenarioProgress> show,Func<bool> stop, ScenarioDebugger? debug = null,Func<bool>? inspect=null) =>
+            RunCoreAsync(server,path,savedHash,mode,scenario,approve,show,stop,debug,null,null,inspect);
 
         private static async Task RunCoreAsync(McpServerConnection server,string path,string savedHash,string mode,string scenario,
-            Func<string,bool> approve,Action<ScenarioProgress> show,Func<bool> stop,ScenarioDebugger? debug,string? candidate,string? prior)
+            Func<string,bool> approve,Action<ScenarioProgress> show,Func<bool> stop,ScenarioDebugger? debug,string? candidate,string? prior,Func<bool>? inspect)
         {
             if (server.Options.BuiltIn == null || server.Name != BuiltInMcpRegistry.TestBench ||
                 !server.IsConnected || !server.Options.Args.Contains("--allow-local-run") ||
@@ -297,6 +337,12 @@ namespace NexaCoder.Core.Mcp
             string confirmation = candidate == null ? "" :
                 (prior != null ? "Retest failed run " + prior : "Regression test") +
                 "\nConfirm that you reset the isolated simulator for this case. The draft will run without replacing the original.\n";
+            if (!stop() && inspect?.Invoke()==true)
+            {
+                var result=await InspectDevicesAsync(server,draft,mode,scenario);
+                if (!result.Eligible) throw new InvalidOperationException(result.Report);
+                confirmation+=result.Report.Length<=900 ? result.Report+"\n\n" : result.Report.Substring(0,880)+"… (Device plan)\n\n";
+            }
             if (stop() || !approve(confirmation + $"Start one local TCP/simulator run?\n{path}\nMode {mode} • Scenario {scenario}\n" +
                 $"Revision {revision}\nOnly isolated loopback services should be listening. Results are written inside the project."))
                 throw new OperationCanceledException("Run not started.");

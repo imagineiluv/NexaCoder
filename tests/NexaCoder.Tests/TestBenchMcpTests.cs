@@ -15,6 +15,36 @@ namespace NexaCoder.Tests
 {
     public class TestBenchMcpTests
     {
+        [Fact]
+        public void Device_report_checks_identity_and_conflicts_before_approval()
+        {
+            var data=new JsonObject
+            {
+                ["valid"]=true, ["workflowValid"]=true, ["saved"]=false, ["executed"]=false,
+                ["profileRevision"]="rev", ["mode"]="m", ["scenario"]="s", ["localRunEligible"]=true,
+                ["blockers"]=new JsonArray(), ["links"]=new JsonArray(new JsonObject
+                {
+                    ["id"]="reader", ["protocol"]="tcp", ["role"]="Listen", ["localOnly"]=true, ["port"]="9100"
+                }),
+                ["devices"]=new JsonObject
+                {
+                    ["startPolicy"]="listeners-first", ["readyWhen"]="all-connected", ["conflicts"]=new JsonArray(),
+                    ["startOrder"]=new JsonArray("reader","client"), ["disconnectOrder"]=new JsonArray("client","reader")
+                }
+            };
+            var ready=ScenarioExecution.DeviceReport(data,"rev","m","s");
+            Assert.True(ready.Eligible);
+            Assert.Contains("9100",ready.Report);
+            Assert.Contains("reader → client",ready.Report);
+            Assert.Contains("client → reader",ready.Report);
+            Assert.Throws<InvalidDataException>(()=>ScenarioExecution.DeviceReport(data,"other","m","s"));
+            Assert.Throws<InvalidDataException>(()=>ScenarioExecution.DeviceReport(data,"rev","m","other"));
+            data["devices"]!["conflicts"]!.AsArray().Add("duplicate-listener");
+            var blocked=ScenarioExecution.DeviceReport(data,"rev","m","s");
+            Assert.False(blocked.Eligible);
+            Assert.Contains("duplicate-listener",blocked.Report);
+        }
+
         static string Install(TempRepo pc)
         {
             var exe = pc.Write("apps/NexaCoder/dist/NexaTestBench.Cli.exe", "fixture");

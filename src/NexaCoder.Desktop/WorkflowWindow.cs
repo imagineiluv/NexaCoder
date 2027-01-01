@@ -251,6 +251,7 @@ namespace NexaCoder.Desktop
                 PlcServer = () => _vm.PlcDebugServer,
                 QualityServer = () => _vm.GraphToolsAllowed("tb_workflow_quality") ? _vm.ScenarioServer : null,
                 ImpactAllowed = () => _vm.GraphToolsAllowed("tb_signal_impact"),
+                InspectAllowed = () => _vm.GraphToolsAllowed("tb_validate_draft"),
                 LabelPlanAllowed = () => _vm.GraphToolsAllowed("tb_label_plan"),
                 LabelRunAllowed = () => _vm.GraphToolsAllowed("tb_label_case"),
                 RetestAllowed = () => _vm.GraphToolsAllowed("tb_run_retest"),
@@ -265,6 +266,7 @@ namespace NexaCoder.Desktop
         public Func<LlmOptions?>? Model { get; set; }
         public Func<McpServerConnection?>? Server { get; set; }
         public Func<bool>? RetestAllowed { get; set; }
+        public Func<bool>? InspectAllowed { get; set; }
         public Func<bool>? RunAllowed { get; set; }
         readonly List<System.Windows.Shapes.Polyline> transitions = new();
         readonly List<Button> vertices = new();
@@ -490,6 +492,24 @@ namespace NexaCoder.Desktop
                     },failedMode,failure.Output);
                 });
                 diagnose.Visibility = Visibility.Collapsed;
+                Add(bar,"Device plan",async () =>
+                {
+                    try
+                    {
+                        if (running || editor.Text!=initial || modes.SelectedItem is not string mode || InspectAllowed?.Invoke()!=true)
+                            throw new InvalidOperationException("Apply edits, select a mode and check tb_validate_draft permissions.");
+                        var server=CurrentServer();
+                        var snapshot=graph.Text;
+                        var scenario=graph.ScenarioId;
+                        var result=await ScenarioExecution.InspectDevicesAsync(server,snapshot,mode,scenario);
+                        if (!IsVisible || running || CurrentServer()!=server || snapshot!=graph.Text || scenario!=graph.ScenarioId ||
+                            editor.Text!=initial || modes.SelectedItem as string!=mode || InspectAllowed?.Invoke()!=true) return;
+                        new Window {Owner=this,Title="Device plan",Width=680,Height=400,WindowStartupLocation=WindowStartupLocation.CenterOwner,
+                            Content=new TextBox {IsReadOnly=true,Text=result.Report,Padding=new Thickness(12),TextWrapping=TextWrapping.Wrap,
+                                VerticalScrollBarVisibility=ScrollBarVisibility.Auto} }.ShowDialog();
+                    }
+                    catch(Exception ex) { status.Text=ex.Message; }
+                });
                 var start = Add(bar,"Run locally",() => Launch(false));
                 var debugStart = Add(bar,"Debug  F5",() => Launch(true));
                 async void Launch(bool debug,ScenarioTrace? trace = null)
@@ -574,7 +594,7 @@ namespace NexaCoder.Desktop
                                 if (debugger?.Problem != null) status.Text = debugger.Problem;
                                 resume.IsEnabled = move.IsEnabled = runTo.IsEnabled = step.IsEnabled = progress.State == "paused";
                                 pause.IsEnabled = progress.State == "running";
-                            },() => stopRequested,debugger);
+                            },() => stopRequested,debugger,()=>InspectAllowed?.Invoke()==true && CurrentServer()==server);
                         if (completedRun?.Visible != null)
                             new ScenarioCoverage(path,graph.Text,mode,graph.ScenarioId).Save(completedRun);
                         else status.Text += " • Step coverage unavailable on this server";
@@ -1480,7 +1500,7 @@ namespace NexaCoder.Desktop
                                 info.Text = id + " • " + p.State + " • " + p.Results.Count + " completed";
                                 if (p.State != "running" && p.State != "cancelling" && recorded.Add(p.RunId))
                                     after.AppendText("\n\n" + id + " • " + p.State + " • " + p.RunId + "\n" + p.Output);
-                            },() => halt || !Allowed());
+                            },() => halt || !Allowed(),()=>InspectAllowed?.Invoke()==true && Allowed());
                         if (halt || !Allowed()) throw new OperationCanceledException("Verification stopped.");
                         info.Text = $"Retest and same-mode suite passed • {recorded.Count} runs. Review before applying.";
                     }
