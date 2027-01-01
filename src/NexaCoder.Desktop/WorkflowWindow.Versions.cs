@@ -1,0 +1,252 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using NexaCoder.Core.Files;
+using NexaCoder.Core.Mcp;
+using NexaCoder.Desktop.Services;
+
+namespace NexaCoder.Desktop
+{
+    internal sealed partial class WorkflowWindow
+    {
+        public Func<McpServerConnection?>? CompareServer { get; set; }
+
+        async Task<string> GitVersion(string args)
+        {
+            var dir=Path.GetDirectoryName(Path.GetFullPath(path))!;
+            var git=(Environment.GetEnvironmentVariable("PATH")??"").Split(';')
+                .Where(p=>p.Length>=3 && p[1]==':' && p[2]=='\\').Select(p=>Path.Combine(p,"git.exe")).FirstOrDefault(File.Exists)
+                ?? throw new IOException("Install Git for Windows.");
+            var start=new ProcessStartInfo(git,"--no-pager --literal-pathspecs "+args)
+            {
+                UseShellExecute=false, CreateNoWindow=true, WorkingDirectory=dir,
+                RedirectStandardOutput=true, RedirectStandardError=true,
+                StandardOutputEncoding=new UTF8Encoding(false,true)
+            };
+            start.EnvironmentVariables["GIT_TERMINAL_PROMPT"]="0";
+            start.EnvironmentVariables["GIT_NO_LAZY_FETCH"]="1";
+            using var proc=Process.Start(start) ?? throw new IOException("Cannot start Git.");
+            var read=proc.StandardOutput.ReadToEndAsync();
+            var error=proc.StandardError.ReadToEndAsync();
+            if (!await Task.Run(()=>proc.WaitForExit(8000)))
+            {
+                proc.Kill();
+                throw new IOException("Git timed out.");
+            }
+            if (proc.ExitCode!=0) throw new IOException((await error).Trim());
+            return await read;
+        }
+
+        async Task<string> ReadBlob(string sha)
+        {
+            if (!System.Text.RegularExpressions.Regex.IsMatch(sha,@"\A[0-9a-f]{40}([0-9a-f]{24})?\z"))
+                throw new InvalidDataException("Select a Git revision.");
+            string name="\""+sha+":./"+Path.GetFileName(path)+"\"";
+            if (!long.TryParse(await GitVersion("cat-file -s "+name),out var length) || length>524288)
+                throw new InvalidDataException("Select a Git blob up to 512 KiB.");
+            return (await GitVersion("cat-file blob "+name)).TrimStart('\uFEFF');
+        }
+
+        void CompareVersions()
+        {
+            if (running || editor.Text!=initial) throw new InvalidOperationException("Apply node edits before comparing.");
+            var server=CompareServer?.Invoke() ?? throw new InvalidOperationException("Enable tb_workflow_compare on local TestBench.");
+            var source=graph;
+            var panel=new DockPanel {Margin=new Thickness(12)};
+            var dialog=new Window {Owner=this,Title="Versions • "+Path.GetFileName(path),Content=panel,
+                Width=1080,Height=700,WindowStartupLocation=WindowStartupLocation.CenterOwner};
+            var tools=new WrapPanel();
+            var info=new TextBox {IsReadOnly=true,TextWrapping=TextWrapping.Wrap,Height=88,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};
+            var changes=new ListBox {Height=170,SelectionMode=SelectionMode.Multiple};
+            var panes=new System.Windows.Controls.Primitives.UniformGrid {Columns=2};
+            TextBox Pane()
+            {
+                var pane=new TextBox {IsReadOnly=true,FontFamily=new FontFamily("Consolas"),Margin=new Thickness(3),
+                    HorizontalScrollBarVisibility=ScrollBarVisibility.Auto,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};
+                panes.Children.Add(pane);
+                return pane;
+            }
+            var left=Pane();var right=Pane();
+            foreach (var el in new FrameworkElement[]{tools,info,changes}) { DockPanel.SetDock(el,Dock.Top); panel.Children.Add(el); }
+            var host=new Grid();
+            host.Children.Add(panes);
+            panel.Children.Add(host);
+            var choices=new List<Func<Task<string>>> {()=>Task.FromResult(saved),()=>Task.FromResult(source.Text)};
+            var a=new ComboBox {Width=180}; var b=new ComboBox {Width=180};
+            void Choice(string title,Func<Task<string>> get)
+            {
+                choices.Add(get); a.Items.Add(title); b.Items.Add(title);
+            }
+            foreach (var box in new[]{a,b}) { box.Items.Add("저장본"); box.Items.Add("현재 편집본"); tools.Children.Add(box); }
+            a.SelectedIndex=0;b.SelectedIndex=1;
+            var hide=new CheckBox {Content="좌표 숨기기",Foreground=Brushes.SteelBlue,VerticalAlignment=VerticalAlignment.Center};
+            tools.Children.Add(hide);
+            string baseline="",current="";
+            JsonArray? delta=null;
+            bool compatible=false;
+            WorkflowGraph? reviewed=null;
+            using var cancel=new CancellationTokenSource();
+            dialog.Closed+=(_,__)=>cancel.Cancel();
+            bool Active()=>dialog.IsVisible && source==graph && !running && CompareServer?.Invoke()==server;
+            static string Pretty(string json)=>JsonNode.Parse(json)!.ToJsonString(new JsonSerializerOptions {
+                WriteIndented=true,Encoder=System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
+            async Task<JsonObject> Call(JsonArray? selected)
+            {
+                if (!Active()) throw new InvalidOperationException("Reconnect and compare again.");
+                var args=new JsonObject {["baseline"]=baseline,["current"]=current};
+                if (selected!=null) args["restore"]=selected;
+                var response=await server.CallAsync("tb_workflow_compare",args,cancel.Token);
+                if (response.IsError) throw new IOException(response.Text);
+                var data=JsonNode.Parse(response.Text)!.AsObject();
+                if (!Active() || (bool?)data["saved"]!=false || (bool?)data["executed"]!=false)
+                    throw new InvalidDataException("Invalid comparison response.");
+                return data;
+            }
+            Button ActionButton(string caption,Func<Task> action)
+            {
+                var button=new Button {Content=caption,Margin=new Thickness(3),Padding=new Thickness(7,4,7,4)};
+                tools.Children.Add(button);
+                button.Click+=async (_,__)=>
+                {
+                    tools.IsEnabled=changes.IsEnabled=false;
+                    try { await action(); }
+                    catch(Exception ex) { info.Text=ex.Message; }
+                    finally { tools.IsEnabled=changes.IsEnabled=true; }
+                };
+                return button;
+            }
+            ActionButton("파일 열기",()=>{
+                var file=new Microsoft.Win32.OpenFileDialog {Filter="JSON|*.json|All|*.*"};
+                if (file.ShowDialog(dialog)==true)
+                {
+                    if (new FileInfo(file.FileName).Length>524288) throw new IOException("Select a file up to 512 KiB.");
+                    string json=TextFile.Decode(File.ReadAllBytes(file.FileName)).Text;
+                    Choice(Path.GetFileName(file.FileName),()=>Task.FromResult(json)); a.SelectedIndex=a.Items.Count-1;
+                }
+                return Task.CompletedTask;
+            });
+            ActionButton("Git 이력",async ()=>{
+                string log=await GitVersion("log -50 --no-show-signature --format=%H%x09%cs%x09%s -- \""+Path.GetFileName(path)+"\"");
+                foreach (var row in log.Split(new[]{'\r','\n'},StringSplitOptions.RemoveEmptyEntries))
+                {
+                    var parts=row.Split('\t');
+                    var sha=parts[0];
+                    Choice(sha.Substring(0,8)+" "+string.Join(" ",parts.Skip(1)),()=>ReadBlob(sha));
+                }
+                info.Text="Git • "+(GitInfo.Branch(Path.GetDirectoryName(path)!)??"")+" • "+(choices.Count-2)+" versions";
+            });
+            var view=new ComboBox {ItemsSource=new[]{"JSON","그래프 좌우 비교","그래프 겹쳐 보기"},SelectedIndex=0,Width=195};
+            var graphs=new List<VersionGraph>();
+            void RenderGraphs()
+            {
+                graphs.Clear();
+                host.Children.Clear();
+                if (view.SelectedIndex==0 || delta==null || reviewed!=null) { host.Children.Add(panes);return; }
+                try
+                {
+                    void SelectPath(string prefix)
+                    {
+                        var matches=changes.Items.Cast<ListBoxItem>().Where(row=>{
+                            var path=(string)delta[(int)row.Tag]!["path"]!;
+                            return path==prefix || path.StartsWith(prefix+"/",StringComparison.Ordinal) ||
+                                prefix.StartsWith(path+"/",StringComparison.Ordinal);
+                        }).ToList();
+                        if (matches.Count==0) return;
+                        changes.UnselectAll();
+                        foreach (var item in matches) item.IsSelected=true;
+                        changes.ScrollIntoView(matches[0]);
+                    }
+                    var grid=new System.Windows.Controls.Primitives.UniformGrid {Columns=view.SelectedIndex==1?2:1};
+                    foreach (var side in view.SelectedIndex==1?new[]{0,1}:new[]{2})
+                    {
+                        var diagram=new VersionGraph(baseline,current,side,hide.IsChecked==true,delta,SelectPath);
+                        graphs.Add(diagram);grid.Children.Add(diagram);
+                    }
+                    host.Children.Add(grid);
+                }
+                catch(Exception ex) { info.Text=ex.Message;host.Children.Add(panes); }
+            }
+            void ListChanges()
+            {
+                changes.Items.Clear();
+                if (delta==null) return;
+                foreach (var entry in delta)
+                {
+                    if (hide.IsChecked==true && (string?)entry!["category"]=="layout") continue;
+                    changes.Items.Add(new ListBoxItem {Tag=(int)entry!["index"]!,
+                        Content=$"{entry["kind"]}   •   {entry["category"]}   {entry["path"]}"});
+                }
+            }
+            ActionButton("비교",async ()=>{
+                delta=null; reviewed=null; changes.Items.Clear(); RenderGraphs();
+                baseline=await choices[a.SelectedIndex]();
+                current=await choices[b.SelectedIndex]();
+                left.Text=Pretty(baseline);right.Text=Pretty(current);
+                var data=await Call(null);
+                delta=data["changes"]!.AsArray();
+                compatible=(bool)data["compatible"]!;
+                ListChanges(); RenderGraphs();
+                info.Text=$"{delta.Count} changes • "+(compatible?"":"Schema mismatch • restore blocked\n")+
+                    ((bool)data["all"]!?"전체 관련 시험 확인":data["affected"]!.ToJsonString())+"\n"+(string?)data["limits"];
+            });
+            async Task Preview(bool full)
+            {
+                reviewed=null;
+                if (delta==null || !compatible || b.SelectedIndex!=1) throw new InvalidOperationException("Compare against the current draft on the right first.");
+                var indices=full?Enumerable.Range(0,delta.Count):changes.SelectedItems.Cast<ListBoxItem>().Select(row=>(int)row.Tag);
+                var selection=new JsonArray();
+                foreach (int i in indices) selection.Add(i);
+                if (selection.Count==0) throw new InvalidOperationException("Select changes to restore.");
+                var result=await Call(selection);
+                if (!JsonNode.DeepEquals(delta,result["changes"])) throw new InvalidDataException("Comparison changed. Retry.");
+                var candidate=new WorkflowGraph((string)result["candidate"]!,source.Scenario);
+                if (candidate.Errors.Count!=0 || candidate.Sequence!=source.Sequence ||
+                    !candidate.Scenarios.SequenceEqual(source.Scenarios) || !candidate.Modes.SequenceEqual(source.Modes))
+                    throw new InvalidOperationException("Check structure, scenario list and modes before applying.");
+                left.Text=Pretty(current);right.Text=Pretty(candidate.Text);
+                info.Text=$"복원 미리보기 • {selection.Count} / {delta.Count} • 현재 편집본 → 복원 후보\n적용 시 선택한 변경이 교체됩니다. 파일 저장과 Git 변경은 수행하지 않습니다.";
+                reviewed=candidate;
+                view.SelectedIndex=0; RenderGraphs();
+            }
+            ActionButton("선택 복원 미리보기",()=>Preview(false));
+            ActionButton("전체 복원 미리보기",()=>Preview(true));
+            ActionButton("초안에 적용",()=>{
+                if (!Active() || reviewed==null) throw new InvalidOperationException("Review a restore candidate first.");
+                undo.Push(source.Text);redo.Clear();
+                graph=reviewed;
+                breakpoints.Clear();conditions.Clear();dataPoints.Clear();
+                dialog.Close();Draw();
+                return Task.CompletedTask;
+            });
+            void ResetPreview()
+            {
+                if (reviewed==null) return;
+                reviewed=null;left.Text=Pretty(baseline);right.Text=Pretty(current);info.Text="다시 미리보기 하세요.";
+            }
+            tools.Children.Add(view);
+            view.SelectionChanged+=(_,__)=>{if (view.SelectedIndex!=0) ResetPreview();RenderGraphs();};
+            changes.SelectionChanged+=(_,e)=>{
+                ResetPreview();
+                if (e.AddedItems.Count==0 || delta==null) return;
+                var path=(string)delta[(int)((ListBoxItem)e.AddedItems[0]).Tag]!["path"]!;
+                foreach (var diagram in graphs) diagram.FocusChange(path);
+            };
+            hide.Click+=(_,__)=>{ ResetPreview();ListChanges();RenderGraphs(); };
+            foreach (var box in new[]{a,b}) box.SelectionChanged+=(_,__)=>{
+                reviewed=null;delta=null;changes.Items.Clear();left.Clear();right.Clear();info.Clear();RenderGraphs();
+            };
+            info.Text="좌우 버전을 선택하고 비교하세요. 비교할 문서는 로컬 TestBench MCP에 전송됩니다.";
+            dialog.ShowDialog();
+        }
+    }
+}

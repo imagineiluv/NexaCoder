@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -15,6 +15,50 @@ namespace NexaCoder.Tests
 {
     public class TestBenchMcpTests
     {
+        [Fact]
+        public void Device_report_checks_identity_and_conflicts_before_approval()
+        {
+            var data=new JsonObject
+            {
+                ["valid"]=true, ["workflowValid"]=true, ["saved"]=false, ["executed"]=false,
+                ["profileRevision"]="rev", ["mode"]="m", ["scenario"]="s", ["localRunEligible"]=true,
+                ["blockers"]=new JsonArray(), ["links"]=new JsonArray(new JsonObject
+                {
+                    ["id"]="reader", ["protocol"]="tcp", ["role"]="Listen", ["localOnly"]=true, ["port"]="9100"
+                }),
+                ["devices"]=new JsonObject
+                {
+                    ["startPolicy"]="listeners-first", ["readyWhen"]="all-connected", ["conflicts"]=new JsonArray(),
+                    ["startOrder"]=new JsonArray("reader","client"), ["disconnectOrder"]=new JsonArray("client","reader")
+                }
+            };
+            var ready=ScenarioExecution.DeviceReport(data,"rev","m","s");
+            Assert.True(ready.Eligible);
+            Assert.Contains("9100",ready.Report);
+            Assert.Contains("reader → client",ready.Report);
+            Assert.Contains("client → reader",ready.Report);
+            Assert.Throws<InvalidDataException>(()=>ScenarioExecution.DeviceReport(data,"other","m","s"));
+            Assert.Throws<InvalidDataException>(()=>ScenarioExecution.DeviceReport(data,"rev","m","other"));
+            data["devices"]!["conflicts"]!.AsArray().Add("duplicate-listener");
+            var blocked=ScenarioExecution.DeviceReport(data,"rev","m","s");
+            Assert.False(blocked.Eligible);
+            Assert.Contains("duplicate-listener",blocked.Report);
+        }
+
+        [Fact]
+        public void DeviceConflictSummaryDistinguishesOldServerFromZeroAndRejectsMissingDetails()
+        {
+            var report=new JsonObject();
+            Assert.Null(ScenarioValidation.WithDevices(2,5,report).DeviceConflictCount);
+            report["deviceConflictCount"]=0;
+            report["deviceConflicts"]=new JsonArray();
+            Assert.Equal(0,ScenarioValidation.WithDevices(2,5,report).DeviceConflictCount);
+            report["deviceConflictCount"]=1;
+            Assert.Throws<InvalidDataException>(()=>ScenarioValidation.WithDevices(2,5,report));
+            report["deviceConflicts"]!.AsArray().Add("dual / T1 • duplicate-listener");
+            Assert.Contains("dual / T1",ScenarioValidation.WithDevices(2,5,report).ToString());
+        }
+
         static string Install(TempRepo pc, string folder = "apps/NexaCoder/dist", string name = "NexaTestBench.Console.exe")
         {
             var exe = pc.Write(folder + "/" + name, "fixture");
@@ -57,6 +101,327 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public void WorkflowQualitySeparatesPersistingAndNewRulesWithoutClaimingPartialResultsAreFixed()
+        {
+            QualityReport Report(bool partial,params string[] rules)
+            {
+                var findings = new JsonArray();
+                foreach (var rule in rules)
+                    findings.Add(new JsonObject { ["rule"]=rule,["severity"]="review",["nodes"]=new JsonArray("a","b"),["reason"]="check" });
+                return new QualityReport(new JsonObject { ["runner"]="plc",["executed"]=false,["saved"]=false,
+                    ["findings"]=findings,["limits"]="static",["truncated"]=partial });
+            }
+            var before = Report(false,"PLC.TIMEOUT","PLC.WRITE_RACE");
+            var diff = Report(false,"PLC.WRITE_RACE","PLC.JOIN").Compare(before).ToArray();
+            Assert.Equal(new[]{"Existing","New","No longer reported"},diff.Select(c=>c.State));
+            Assert.Equal("PLC.TIMEOUT",diff.Last().Item.Rule);
+            Assert.Empty(Report(true).Compare(before));
+            Assert.Equal("Found",Assert.Single(Report(false,"PLC.JOIN").Compare(Report(true))).State);
+        }
+
+        [Fact]
+        public void InterlockReviewRequiresBoundedVersionedRules()
+        {
+            using var repo = new TempRepo();
+            string doc = "{\"schema\":\"nexa-interlocks/1\",\"workflow\":\"demo\",\"rules\":[{\"id\":\"I1\"}]}";
+            var path = repo.Write("spec.json",doc);
+            Assert.Equal(doc,QualityReport.ReadRequirements(path));
+            File.WriteAllText(path,doc.Replace("/1","/2"));
+            Assert.Throws<InvalidDataException>(()=>QualityReport.ReadRequirements(path));
+            File.WriteAllText(path,new string('x',32769));
+            Assert.Throws<IOException>(()=>QualityReport.ReadRequirements(path));
+        }
+
+        [Fact]
+        public void NestedQualityFindingsResolveSelectedSourcesAndOnlyAcceptReviewedSaves()
+        {
+            using var repo = new TempRepo();
+            string root = "{'nodes':[{'id':'invoke','typeId':'flow.call','properties':{'workflow':'station'}}]}".Replace((char)39,'"');
+            string body = "{'metadata':{'id':'A','name':'Station'},'graph':{'nodes':[{'id':'loop','typeId':'flow.repeat','properties':{'workflow':'B'}}]}}".Replace((char)39,'"');
+            string leaf = "{'metadata':{'id':'B'},'nodes':[{'id':'run'}]}".Replace((char)39,'"');
+            string a = repo.Write("a.workflow",body), b = repo.Write("b.workflow",leaf);
+            var library = new QualityLibrary(new[]{a,b});
+            Assert.Equal((b,"run"),library.Resolve(root,"invoke/loop/run"));
+            File.WriteAllText(b,leaf+" ");
+            Assert.Throws<IOException>(()=>library.Verify());
+            Assert.Throws<IOException>(()=>library.AfterSave(b,leaf));
+            library.AfterSave(b,leaf+" ").Verify();
+            File.WriteAllText(a,body+" ");
+            Assert.Throws<IOException>(()=>library.AfterSave(b,leaf+" "));
+        }
+
+        [Theory]
+        [InlineData("{'start':-1,'reason':'before'}")]
+        [InlineData("{'start':5,'reason':'after'}")]
+        [InlineData("{'start':1,'reason':'test','write':1}")]
+        public async Task TraceRejectsOutOfScopePlans(string response)
+        {
+            var llm = new ScriptedLlm().ThenAnswer(response.Replace('\'','"'));
+            await Assert.ThrowsAsync<InvalidDataException>(() => ScenarioTrace.PlanAsync(llm,4,"failure","items",default));
+        }
+
+        [Fact]
+        public void BatchRenamePreflightsAllInputsRollsBackAndUndoes()
+        {
+            using var pc = new TempRepo();
+            string one = pc.Write("one.xml","one");
+            string two = pc.Write("two.workflow","two");
+            string config = pc.Write("emulator.yaml","settings");
+            var revisions = new[]{one,two,config}.ToDictionary(p => p,
+                p => NexaCoder.Core.Files.BackupStore.HashBytes(File.ReadAllBytes(p)));
+            var edits = new MapFileSet(revisions,pc.Path_("backups"));
+            byte[] a = File.ReadAllBytes(one), b = File.ReadAllBytes(two);
+            edits.Prepare(one,a,new byte[]{1,2});
+            edits.Prepare(two,b,new byte[]{3,4});
+            Assert.Throws<IOException>(() => edits.Commit(false,n =>
+            {
+                if (n == 1) throw new IOException("write failure");
+            }));
+            Assert.Equal(a,File.ReadAllBytes(one));
+            Assert.Equal(b,File.ReadAllBytes(two));
+            edits.Commit(false);
+            Assert.Equal(new byte[]{1,2},File.ReadAllBytes(one));
+            Assert.Equal(new byte[]{3,4},File.ReadAllBytes(two));
+            edits.Commit(true);
+            Assert.Equal(a,File.ReadAllBytes(one));
+            Assert.Equal(b,File.ReadAllBytes(two));
+            File.AppendAllText(config,"changed");
+            Assert.Throws<IOException>(() => edits.Commit(false));
+            Assert.Equal(a,File.ReadAllBytes(one));
+            Assert.Equal(b,File.ReadAllBytes(two));
+        }
+        [Fact]
+        public void WordMapRelocationProtectsScopeAndRejectsChangedDependencies()
+        {
+            using var pc = new TempRepo();
+            string xml = "<PLCDriver>\n<BlockMap><Block Name='A' HeadDevice='100' DeviceCode='D'/><Block Name='B' HeadDevice='1000' DeviceCode='D'/></BlockMap></PLCDriver>";
+            string path = pc.Write("a.xml",xml.Replace("\n","\r\n"),new System.Text.UTF8Encoding(true));
+            string other = pc.Write("b.xml",xml);
+            string input = pc.Write("one.workflow","{}");
+            var bytes = File.ReadAllBytes(path);
+            string Hash(string text) => NexaCoder.Core.Files.BackupStore.HashBytes(System.Text.Encoding.UTF8.GetBytes(text)).ToLowerInvariant();
+            string Fingerprint(string file) => NexaCoder.Core.Files.BackupStore.HashBytes(File.ReadAllBytes(file));
+            var observed = new Dictionary<string,string>{{path,Fingerprint(path)},{input,Fingerprint(input)}};
+            var move = new JsonObject { ["before"]="D100",["after"]="D200",["block"]="A",["points"]=1,
+                ["sourceRevision"]=Hash(xml),["targetRevision"]=Hash(xml.Replace("'100'","'200'")),
+                ["offset"]=xml.IndexOf("100",StringComparison.Ordinal),["original"]="100",["replacement"]="200",
+                ["items"]=new JsonArray(),["conflicts"]=new JsonArray() };
+            var report = new JsonObject { ["device"]="A",["move"]=move,["hits"]=new JsonArray(),["saved"]=false,["executed"]=false };
+            MapRelocation Build() => new MapRelocation(path,observed,report,"A",pc.Path_("backups"));
+            var edit = Build();
+            edit.Commit(false);
+            Assert.Contains("HeadDevice='200'",File.ReadAllText(path));
+            Assert.Contains("HeadDevice='1000'",File.ReadAllText(path));
+            Assert.Equal(xml,File.ReadAllText(other));
+            edit.Commit(true);
+            Assert.Equal(bytes,File.ReadAllBytes(path));
+            File.AppendAllText(input," ");
+            Assert.Throws<IOException>(() => edit.Commit(false));
+            Assert.Equal(bytes,File.ReadAllBytes(path));
+            move["offset"]=xml.LastIndexOf("1000",StringComparison.Ordinal);
+            move["targetRevision"]=Hash(xml.Replace("1000","2000"));
+            Assert.Throws<InvalidDataException>(() => Build());
+        }
+
+        [Fact]
+        public void AddressPreviewChangesOnlyTheSelectedBindingAndRequiresTheSameRevision()
+        {
+            var json = "{'schema':'nexa-scenario/0.1','signals':{'Ready':'M100','Other':'M1000'},'scenarios':[{'id':'s','steps':[{'t':0,'from':'a','to':'b','sig':'Ready','text':'M100'}]}]}".Replace('\'','"');
+            var graph = new NexaCoder.Core.Files.WorkflowGraph(json);
+            var report = JsonNode.Parse("{'scope':'profile','saved':false,'executed':false,'impact':{'tag':'Ready','before':'M100','after':'M200','conflicts':[],'links':['plc'],'references':[{'mode':'test','scenario':'s','index':0,'kind':'Auto','reason':'sig'}]}}".Replace('\'','"'))!;
+            report["profileRevision"] = NexaCoder.Core.Files.BackupStore.HashBytes(System.Text.Encoding.UTF8.GetBytes(json));
+            var preview = SignalChange.Preview(graph,"Ready",report);
+            Assert.Equal("M200",preview.Draft.AddressOf("Ready"));
+            Assert.Equal("M100",graph.AddressOf("Ready"));
+            Assert.Equal("M1000",preview.Draft.AddressOf("Other"));
+            Assert.Equal(graph.Nodes[0].Json,preview.Draft.Nodes[0].Json);
+            Assert.Equal("s",Assert.Single(preview.Tests));
+            Assert.Throws<InvalidDataException>(() => SignalChange.Preview(preview.Draft,"Ready",report));
+            report["impact"]!["conflicts"] = new JsonArray("Alias");
+            Assert.Throws<InvalidDataException>(() => SignalChange.Preview(graph,"Ready",report));
+        }
+        [Fact]
+        public void RestoredLabelRunsAreScopedToPathRevisionAndPlanAndExcludePayloads()
+        {
+            using var pc = new TempRepo();
+            var path = pc.Path_("profile.json");
+            var cases = new JsonArray();
+            foreach (var id in new[]{"normal","misread","timeout","no-read","reconnect"})
+                cases.Add(new JsonObject { ["id"]=id,["fault"]=id,["expected"]="ok",["remaining"]=0,["path"]=new JsonArray("print","ok") });
+            var plan = new JsonObject { ["cases"]=cases };
+            LabelCoverage Load(string file,string profile = "private-input")
+            {
+                var restored = new LabelCoverage(profile,plan);
+                restored.Restore(file,pc.Root);
+                return restored;
+            }
+            var first = Load(path);
+            var second = Load(path);
+            JsonObject Result(string id,bool pass) => new JsonObject { ["id"]=id,["runId"]=Guid.NewGuid().ToString("N"),
+                ["passed"]=pass,["actual"]="ok",["remaining"]=0,["path"]=new JsonArray("print","ok"),["raw"]="private-payload" };
+            first.Record("normal",Result("normal",true));
+            second.Record("timeout",Result("timeout",false));
+            var next = Load(path);
+            Assert.Equal(2,next.History.Count);
+            Assert.Equal("timeout",Assert.Single(next.Pending(true)));
+            next.Record("timeout",Result("timeout",true));
+            Assert.Equal(3,Load(path).History.Count);
+            Assert.Empty(Load(path).Pending(true));
+            Assert.Empty(Load(pc.Path_("other.json")).History);
+            Assert.Empty(Load(path,"revision-2").History);
+            cases[0]!["fault"]="different";
+            Assert.Empty(Load(path).History);
+            foreach (var file in Directory.GetFiles(pc.Root,"*.json",SearchOption.AllDirectories))
+                Assert.DoesNotContain("private",File.ReadAllText(file));
+        }
+
+        [Fact]
+        public void StepCoverageShowsNotRunAndModifiedWithoutLoggingEvidenceOrExcludedSteps()
+        {
+            using var pc = new TempRepo();
+            var file = pc.Path_("test.json");
+            ScenarioCoverage Load(string mode) => new ScenarioCoverage(file,"private-profile",mode,"one",pc.Root);
+            var progress = new ScenarioProgress("run","fail",null,new Dictionary<int,string>{{0,"Done"},{2,"Fail"},{3,"SKIP"}},"private-output")
+                { Visible = new[]{0,2,3,4}, Modified = true, Evidence = "private-watch" };
+            Load("line").Save(progress);
+            var run = Assert.Single(Load("line").Read());
+            new ScenarioCoverage(file,"abc\r\ndef","line","new",pc.Root).Save(progress);
+            Assert.Single(new ScenarioCoverage(file,"abc\ndef","line","new",pc.Root).Read());
+            Assert.Equal(1,run.Completed);
+            Assert.True(run.Modified);
+            Assert.Equal("Not run",run.Steps[4]);
+            Assert.DoesNotContain(1,run.Steps.Keys);
+            Assert.Empty(Load("other").Read());
+            Assert.Throws<InvalidOperationException>(() => Load("line").Save(progress with { State = "paused" }));
+            var record = Directory.GetFiles(pc.Root,"*.json",SearchOption.AllDirectories).First();
+            Assert.DoesNotContain("private",File.ReadAllText(record));
+            foreach (var saved in Directory.GetFiles(pc.Root,"*.json",SearchOption.AllDirectories)) File.AppendAllText(saved," ");
+            Assert.Throws<InvalidDataException>(() => Load("line").Read());
+        }
+
+        [Fact]
+        public async Task LabelSuggestionOnlySelectsKnownCasesAndPreservesPriorEvidence()
+        {
+            using var repo = new TempRepo();
+            var file = repo.Write("profile.json","{}");
+            var cases = new JsonArray();
+            var extra = new JsonArray();
+            foreach (var id in new[]{"normal","misread","timeout","no-read","reconnect","retry-timeout","retry-no-read","repeat-print"})
+                (cases.Count < 5 ? cases : extra).Add(new JsonObject { ["id"]=id,["fault"]=id,["expected"]="ok",["remaining"]=0,["path"]=new JsonArray("print","ok") });
+            var json = new JsonObject { ["cases"]=cases };
+            var prior = new LabelCoverage("private-profile",json);
+            prior.Restore(file,Path.GetDirectoryName(file));
+            prior.Record("normal",new JsonObject { ["id"]="normal",["runId"]="old",["passed"]=true,["actual"]="ok",
+                ["remaining"]=0,["path"]=new JsonArray("print","ok") });
+            json["extendedCases"]=extra;
+            var plan = new LabelCoverage("private-profile",json);
+            plan.Restore(file,Path.GetDirectoryName(file));
+            var llm = new ScriptedLlm().ThenAnswer("{\"ids\":[\"retry-timeout\",\"retry-timeout\"],\"review\":\"retry\"}");
+            Assert.Equal("retry-timeout",Assert.Single((await plan.SuggestAsync(llm,"retry",default)).Ids));
+            Assert.DoesNotContain("private-profile",System.Text.Json.JsonSerializer.Serialize(llm.Requests.Single().Messages));
+            Assert.Equal("old",Assert.Single(plan.History).RunId);
+            Assert.Equal(7,plan.Pending(false).Length);
+            foreach (var bad in new[]{"{\"ids\":[\"unknown\"],\"review\":\"x\"}","{\"ids\":[],\"review\":\"x\",\"expected\":\"fail\"}"})
+                await Assert.ThrowsAsync<InvalidDataException>(() => plan.SuggestAsync(new ScriptedLlm().ThenAnswer(bad),"retry",default));
+        }
+
+        [Fact]
+        public void LabelCoverageSeparatesUntestedAndFailedAndRetainsPriorEvidence()
+        {
+            var cases = new JsonArray();
+            foreach (var id in new[]{"normal","misread","timeout","no-read","reconnect"})
+                cases.Add(new JsonObject { ["id"]=id,["fault"]=id,["expected"]="ok",["remaining"]=0,["path"]=new JsonArray("print","ok") });
+            var plan = new LabelCoverage("profile",new JsonObject { ["cases"]=cases });
+            JsonObject Result(string id,string run,string start) => new JsonObject { ["id"]=id,["runId"]=run,
+                ["actual"]="ok",["passed"]=true,["remaining"]=0,["path"]=new JsonArray(start,"ok") };
+            plan.Record("normal",Result("normal","1","print"));
+            Assert.False(plan.Record("timeout",Result("timeout","2","skip")).Passed);
+            Assert.Equal("timeout",Assert.Single(plan.Pending(true)));
+            Assert.Equal(4,plan.Pending(false).Length);
+            plan.Record("timeout",Result("timeout","3","print"));
+            Assert.Empty(plan.Pending(true));
+            Assert.Equal(3,plan.Pending(false).Length);
+            Assert.Equal(3,plan.History.Count);
+            Assert.Equal("1",plan.Latest("normal")!.RunId);
+            Assert.Throws<InvalidDataException>(() => plan.Record("timeout",Result("timeout","3","print")));
+        }
+        [Fact]
+        public void ChangeBreakpointsRoundTripAndClear()
+        {
+            var debug = new ScenarioDebugger();
+            debug.ReplaceBreakpoints(new[]{2},null,new[]{"tag.Ready","var.Command"});
+            Assert.Equal("breakpoints",debug.Take());
+            Assert.Equal("change:tag.Ready",(string?)debug.Points()[1]);
+            debug.Reconcile(new JsonArray(2),null,new JsonArray("var.Command"));
+            Assert.Equal("var.Command",Assert.Single(debug.DataPoints));
+            debug.Observe(JsonNode.Parse("{'dataHits':[{'target':'var.Command','before':1,'after':2,'origin':'debugger'}]}".Replace('\'','"'))!.AsObject());
+            Assert.Contains("DATA BREAKPOINT",debug.WatchText);
+            Assert.Contains("1 → 2",debug.WatchText);
+            Assert.Throws<ArgumentException>(() => debug.ReplaceBreakpoints(new[]{1},null,new[]{"var.secret"}));
+            Assert.Contains(2,debug.Breakpoints);
+            debug.ReplaceBreakpoints(Array.Empty<int>(),null,Array.Empty<string>());
+            Assert.Empty(debug.Points());
+        }
+        [Fact]
+        public void ObservedTagChangesAreNotAttributedToTheObservingStep()
+        {
+            var debug = new ScenarioDebugger();
+            debug.Observe(JsonNode.Parse("{'changes':[{'index':1,'origin':'observed','target':'tag.Run','before':0,'after':1},{'index':2,'origin':'confirmed-write','target':'tag.Stop','after':1}]}".Replace('\'','"'))!.AsObject());
+            Assert.Contains("Step 2 • observed • writer unknown • tag.Run",debug.WatchText);
+            Assert.Contains("Step 3 • confirmed-write • tag.Stop",debug.WatchText);
+        }
+        [Fact]
+        public void RegressionStartsWithFailedCaseAndOnlyIncludesSameMode()
+        {
+            var json = "{'scenarios':[{'id':'normal'},{'id':'manual','modes':['other']},{'id':'bad','modes':['test']},{'id':'timeout'}]}".Replace('\'','"');
+            Assert.Equal(new[]{"bad","normal","timeout"},ScenarioExecution.RegressionOrder(json,"test","bad"));
+            Assert.Throws<InvalidDataException>(() => ScenarioExecution.RegressionOrder(json,"other","bad"));
+        }
+        [Fact]
+        public async Task TraceRecordsEachPauseOnceAndYieldsPendingStep()
+        {
+            var llm = new ScriptedLlm().ThenAnswer("{\"start\":1,\"reason\":\"check PLC\"}");
+            var trace = await ScenarioTrace.PlanAsync(llm,2,"failure","items",default);
+            var debug = new ScenarioDebugger();
+            var progress = new ScenarioProgress("run","paused",1,new Dictionary<int,string>(),"");
+            debug.Update(7);
+            debug.Observe(JsonNode.Parse("{\"watch\":{\"tag.Ready\":1,\"text\":\"secret\"}}")!.AsObject());
+            Assert.Null(trace.Observe(debug,progress));
+            Assert.Equal("step",debug.Take());
+            Assert.Null(trace.Observe(debug,progress));
+            Assert.Null(debug.Take());
+            debug.Update(8);
+            Assert.Null(trace.Observe(debug,progress with { Current = 2 }));
+            Assert.Equal(2,trace.Count);
+            Assert.Contains("tag.Ready",trace.Evidence("{}"));
+            Assert.DoesNotContain("secret",trace.Evidence("{}"));
+            trace.Release(debug);
+            Assert.Null(debug.Take());
+            debug.Update(9);
+            trace.Observe(debug,progress with { Current = 3 });
+            Assert.Null(debug.Take());
+        }
+
+        [Fact]
+        public void TraceStopsAtLimitAndRejectsUnexpectedPositions()
+        {
+            var debug = new ScenarioDebugger();
+            var trace = new ScenarioTrace(0,31,"watch");
+            var progress = new ScenarioProgress("run","paused",0,new Dictionary<int,string>(),"");
+            for (int i = 0; i < 32; i++)
+            {
+                debug.Update(i+1);
+                Assert.Null(trace.Observe(debug,progress with { Current = i }));
+                Assert.Equal("step",debug.Take());
+            }
+            debug.Update(33);
+            Assert.NotNull(trace.Observe(debug,progress with { Current = 32 }));
+            Assert.Null(debug.Take());
+            Assert.Throws<InvalidDataException>(() => new ScenarioTrace(0,32,"watch"));
+            Assert.NotNull(new ScenarioTrace(1,1,"watch").Observe(debug,progress));
+            Assert.Null(debug.Take());
+        }
+        [Fact]
         public void Trusted_installation_is_on_demand_and_read_only_by_default()
         {
             using var pc = new TempRepo();
@@ -98,6 +463,86 @@ namespace NexaCoder.Tests
             Assert.Equal("onRequest", server.Offer);
         }
 
+        [Theory]
+        [InlineData(true, true, false)]
+        [InlineData(false, true, false)]
+        [InlineData(true, false, false)]
+        [InlineData(true, true, true)]
+        public async Task Graph_checks_require_current_revision_and_read_only_server(bool readOnly, bool matches, bool executed)
+        {
+            using var pc = new TempRepo();
+            using var repo = new TempRepo();
+            var config = TestBenchConfig(Install(pc), repo.Root, false, false);
+            const string draft = "{\"id\":\"한글\"}";
+            int checks = 0;
+            var transport = new FakeMcpTransport((method, parameters) =>
+            {
+                if (method == "tools/list") return new JsonObject
+                {
+                    ["tools"] = new JsonArray(FakeMcpTransport.Tool("authoring_catalog", readOnly: true),
+                        FakeMcpTransport.Tool("tb_authoring_guide", readOnly: true),
+                        FakeMcpTransport.Tool("tb_validate_draft", readOnly: true),
+                        FakeMcpTransport.Tool("tb_validate_all", readOnly: readOnly))
+                };
+                if (method != "tools/call") return FakeMcpTransport.DefaultHandler(method, parameters);
+                string text;
+                if (McpClient.Str(parameters!["name"]) == "authoring_catalog")
+                    text = System.Text.Json.JsonSerializer.Serialize(new { version = 1, skills = new[] {
+                        new { skillId = "testbench-scenario", artifactKind = "scenario", format = "nexa-scenario/0.1",
+                            guideTool = "tb_authoring_guide", checkTool = "tb_validate_draft", version = "1.0" } } });
+                else
+                {
+                    Assert.Equal("tb_validate_all",McpClient.Str(parameters["name"]));
+                    Assert.Equal(draft,McpClient.Str(parameters["arguments"]!["json"]));
+                    checks++;
+                    text = System.Text.Json.JsonSerializer.Serialize(new { valid = true, workflowValid = true, plans = 2,
+                        visibleSteps = 5, saved = false, executed, profileRevision = NexaCoder.Core.Files.BackupStore.HashBytes(
+                            System.Text.Encoding.UTF8.GetBytes(matches ? draft : "old")) });
+                }
+                return new JsonObject { ["content"] = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = text }) };
+            });
+            using var manager = new McpManager(config, repo.Root, _ => transport);
+            var server = manager.Servers.Single(s => s.Name == BuiltInMcpRegistry.TestBench);
+            var check = ScenarioValidation.CheckAsync(server,draft,CancellationToken.None);
+            if (!readOnly) await Assert.ThrowsAsync<InvalidOperationException>(() => check);
+            else if (!matches || executed) await Assert.ThrowsAsync<InvalidDataException>(() => check);
+            else Assert.Equal(new ScenarioValidation(2,5),await check);
+            Assert.Equal(readOnly ? 1 : 0,checks);
+        }
+
+        [Theory]
+        [InlineData("1.0", "TestBench scenario v1.0")]
+        [InlineData("invalid", "Scenario guide unavailable")]
+        public async Task Trusted_catalog_matches_only_installed_tools_and_disconnect_clears_status(string version, string expected)
+        {
+            using var pc = new TempRepo();
+            using var repo = new TempRepo();
+            var config = TestBenchConfig(Install(pc), repo.Root, false, false);
+            var transport = new FakeMcpTransport((method, parameters) =>
+            {
+                if (method == "tools/list") return new JsonObject
+                {
+                    ["tools"] = new JsonArray(FakeMcpTransport.Tool("authoring_catalog", readOnly: true),
+                        FakeMcpTransport.Tool("tb_authoring_guide", readOnly: true),
+                        FakeMcpTransport.Tool("tb_validate_draft", readOnly: true))
+                };
+                if (method != "tools/call") return FakeMcpTransport.DefaultHandler(method, parameters);
+                Assert.Equal("authoring_catalog", McpClient.Str(parameters!["name"]));
+                var catalog = System.Text.Json.JsonSerializer.Serialize(new { version = 1, skills = new[] {
+                    new { skillId = "testbench-scenario", version, artifactKind = "scenario", format = "nexa-scenario/0.1",
+                        guideTool = "tb_authoring_guide", checkTool = "tb_validate_draft" }
+                } });
+                return new JsonObject { ["content"] = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = catalog }) };
+            });
+            using var manager = new McpManager(config, repo.Root, _ => transport);
+            await manager.PrepareAsync("NexaTestBench 시나리오", _ => { }, CancellationToken.None);
+            var server = manager.Servers.Single(s => s.Name == BuiltInMcpRegistry.TestBench);
+            Assert.StartsWith(expected, server.AuthoringStatus);
+            Assert.Equal(1, Calls(transport));
+            await server.StopAsync();
+            Assert.Empty(server.AuthoringStatus);
+        }
+
         static FakeMcpTransport RetestServer() => new((method, parameters) => method == "tools/list"
             ? new JsonObject
             {
@@ -123,6 +568,44 @@ namespace NexaCoder.Tests
 
         static object RetestArguments(bool confirm = true, bool resetConfirmed = true) =>
             new { priorResult = "out/old/result.json", profile = "profiles/demo.json", mode = "hcm", scenario = "H01", confirm, resetConfirmed };
+
+        [Fact]
+        public void Debug_writes_are_bound_to_current_watch_and_pause()
+        {
+            var debug = new ScenarioDebugger();
+            debug.Update(3);
+            debug.Observe(JsonNode.Parse("{\"watch\":{\"tag.Ready\":0,\"step.index\":1},\"writable\":{\"tag.Ready\":\"bool\"},\"versions\":{\"tag.Ready\":2}}")!.AsObject());
+            var target = Assert.Single(debug.Writable);
+            Assert.False(debug.SetValue(target,2));
+            Assert.False(debug.SetValue(target with { Version = 1 },1));
+            Assert.True(debug.SetValue(target,1));
+            Assert.False(debug.SetValue(target,1));
+            debug.Update(4);
+            Assert.Null(debug.Take());
+            Assert.NotNull(debug.Problem);
+            Assert.False(debug.SetValue(target,1));
+        }
+
+        [Fact]
+        public void Position_change_never_implies_traversing_skipped_edges()
+        {
+            var debug = new ScenarioDebugger();
+            Assert.False(debug.MoveTo(2));
+            debug.Update(1);
+            Assert.True(debug.MoveTo(2));
+            Assert.False(debug.MoveTo(1));
+            Assert.Equal("move",debug.Take());
+            debug.Observe(JsonNode.Parse(@"{'moves':1,'currentStepIndex':2,'history':[
+                {'kind':'step','index':0},{'kind':'move','from':1,'index':2}]}".Replace('\'','"'))!.AsObject());
+            Assert.Equal(2,debug.MovedTo);
+            Assert.Empty(debug.TraversedAfterMove!);
+            Assert.False(debug.CleanupComplete);
+            debug.Observe(JsonNode.Parse(@"{'moves':1,'cleanupComplete':true,'history':[
+                {'kind':'move','from':1,'index':2},{'kind':'step','index':2},{'kind':'step','index':3}]}".Replace('\'','"'))!.AsObject());
+            Assert.Null(debug.MovedTo);
+            Assert.Equal(2,Assert.Single(debug.TraversedAfterMove!));
+            Assert.True(debug.CleanupComplete);
+        }
 
         static int Calls(FakeMcpTransport transport) => transport.Sent.Count(m => McpClient.Str(m["method"]) == "tools/call");
 

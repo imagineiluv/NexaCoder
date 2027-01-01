@@ -6,7 +6,7 @@
         xmlns:t="clr-namespace:NexaCoder.Desktop.Text"
         Title="{Binding WindowTitle}" Icon="Assets/nexacoder.ico" Width="1280" Height="840" MinWidth="720" MinHeight="480"
         WindowStartupLocation="CenterScreen"
-        Background="{StaticResource BgBrush}" Foreground="{StaticResource TextBrush}"
+        Background="{DynamicResource BgBrush}" Foreground="{DynamicResource TextBrush}"
         FontFamily="{StaticResource MonoFont}" FontSize="13"
         TextOptions.TextFormattingMode="Display" UseLayoutRounding="True">
     <Window.Resources>
@@ -32,12 +32,12 @@
 
         <!-- A diff's line number: muted, and a link to that line. -->
         <Style x:Key="LineNumber" TargetType="Button" BasedOn="{StaticResource FileLink}">
-            <Setter Property="Foreground" Value="{StaticResource MutedBrush}" />
+            <Setter Property="Foreground" Value="{DynamicResource MutedBrush}" />
             <Setter Property="HorizontalContentAlignment" Value="Right" />
             <Setter Property="Padding" Value="0,0,8,0" />
             <Style.Triggers>
                 <Trigger Property="IsMouseOver" Value="True">
-                    <Setter Property="Foreground" Value="{StaticResource PrimaryBrush}" />
+                    <Setter Property="Foreground" Value="{DynamicResource PrimaryBrush}" />
                 </Trigger>
             </Style.Triggers>
         </Style>
@@ -65,25 +65,25 @@
             </Grid>
             <DataTemplate.Triggers>
                 <DataTrigger Binding="{Binding Kind}" Value="Added">
-                    <Setter TargetName="Row" Property="Background" Value="{StaticResource AddedLineBrush}" />
-                    <Setter TargetName="Sign" Property="Foreground" Value="{StaticResource SuccessBrush}" />
+                    <Setter TargetName="Row" Property="Background" Value="{DynamicResource AddedLineBrush}" />
+                    <Setter TargetName="Sign" Property="Foreground" Value="{DynamicResource SuccessBrush}" />
                 </DataTrigger>
                 <DataTrigger Binding="{Binding Kind}" Value="Removed">
-                    <Setter TargetName="Row" Property="Background" Value="{StaticResource RemovedLineBrush}" />
-                    <Setter TargetName="Sign" Property="Foreground" Value="{StaticResource ErrorBrush}" />
+                    <Setter TargetName="Row" Property="Background" Value="{DynamicResource RemovedLineBrush}" />
+                    <Setter TargetName="Sign" Property="Foreground" Value="{DynamicResource ErrorBrush}" />
                 </DataTrigger>
                 <DataTrigger Binding="{Binding Kind}" Value="Hunk">
-                    <Setter TargetName="Code" Property="Foreground" Value="{StaticResource InfoBrush}" />
+                    <Setter TargetName="Code" Property="Foreground" Value="{DynamicResource InfoBrush}" />
                 </DataTrigger>
                 <DataTrigger Binding="{Binding Kind}" Value="Note">
-                    <Setter TargetName="Code" Property="Foreground" Value="{StaticResource MutedBrush}" />
+                    <Setter TargetName="Code" Property="Foreground" Value="{DynamicResource MutedBrush}" />
                 </DataTrigger>
             </DataTemplate.Triggers>
         </DataTemplate>
 
         <!-- A request: the bar takes the color of the agent it went to. -->
         <DataTemplate DataType="{x:Type vm:UserItem}">
-            <Border Style="{StaticResource AgentBar}" Background="{StaticResource PanelBrush}" Padding="14,10" Margin="0,16,0,10">
+            <Border Style="{StaticResource AgentBar}" Background="{DynamicResource PanelBrush}" Padding="14,10" Margin="0,16,0,10">
                 <StackPanel>
                     <TextBox Style="{StaticResource PlainText}" Text="{Binding Text, Mode=OneWay}" />
                     <!-- The files named with @: sent with the request, or why not. -->
@@ -97,16 +97,16 @@
                         <ItemsControl.ItemTemplate>
                             <DataTemplate>
                                 <!-- A click opens the file in the editor (not one that was not found: it keeps its tooltip). -->
-                                <Border x:Name="Chip" Background="{StaticResource ElementBrush}" Padding="8,2" Margin="0,2,6,0" VerticalAlignment="Top" ToolTip="{Binding Tooltip}" Cursor="Hand">
+                                <Border x:Name="Chip" Background="{DynamicResource ElementBrush}" Padding="8,2" Margin="0,2,6,0" VerticalAlignment="Top" ToolTip="{Binding Tooltip}" Cursor="Hand">
                                     <Border.InputBindings>
                                         <MouseBinding Gesture="LeftClick" Command="{x:Static c:EditorCommands.Open}" CommandParameter="{Binding Location}" />
                                     </Border.InputBindings>
                                     <StackPanel>
                                         <!-- Why a file was not attached can be long: it wraps. -->
                                         <DockPanel>
-                                            <TextBlock Text="{x:Static c:Glyphs.Attach}" Style="{StaticResource Icon}" Foreground="{StaticResource AccentBrush}" Margin="0,2,6,0" VerticalAlignment="Top" />
+                                            <TextBlock Text="{x:Static c:Glyphs.Attach}" Style="{StaticResource Icon}" Foreground="{DynamicResource AccentBrush}" Margin="0,2,6,0" VerticalAlignment="Top" />
                                             <TextBlock x:Name="Name" Text="{Binding Path}" />
-                                            <TextBlock x:Name="Detail" Text="{Binding Detail}" Margin="8,0,0,0" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" />
+                                            <TextBlock x:Name="Detail" Text="{Binding Detail}" Margin="8,0,0,0" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
                                         </DockPanel>
                                         <!-- A picture shows itself, read in the background. -->
                                         <Image Source="{Binding Preview, IsAsync=True}" MaxHeight="180" MaxWidth="420" HorizontalAlignment="Left" Margin="0,4,0,4"
@@ -115,11 +115,11 @@
                                 </Border>
                                 <DataTemplate.Triggers>
                                     <Trigger SourceName="Chip" Property="IsMouseOver" Value="True">
-                                        <Setter TargetName="Name" Property="Foreground" Value="{StaticResource PrimaryBrush}" />
+                                        <Setter TargetName="Name" Property="Foreground" Value="{DynamicResource PrimaryBrush}" />
                                     </Trigger>
                                     <DataTrigger Binding="{Binding IsError}" Value="True">
-                                        <Setter TargetName="Detail" Property="Foreground" Value="{StaticResource WarningBrush}" />
-                                        <Setter TargetName="Name" Property="Foreground" Value="{StaticResource TextBrush}" />
+                                        <Setter TargetName="Detail" Property="Foreground" Value="{DynamicResource WarningBrush}" />
+                                        <Setter TargetName="Name" Property="Foreground" Value="{DynamicResource TextBrush}" />
                                         <Setter TargetName="Chip" Property="Cursor" Value="Arrow" />
                                     </DataTrigger>
                                 </DataTemplate.Triggers>
@@ -131,18 +131,18 @@
         </DataTemplate>
 
         <DataTemplate DataType="{x:Type vm:AssistantItem}">
-            <c:MarkdownBox Markdown="{Binding Text, Mode=OneWay}" Margin="17,4,0,8" Foreground="{StaticResource TextBrush}"
-                           SelectionBrush="{StaticResource BuildBrush}" />
+            <c:MarkdownBox Markdown="{Binding Text, Mode=OneWay}" Margin="17,4,0,8" Foreground="{DynamicResource TextBrush}"
+                           SelectionBrush="{DynamicResource BuildBrush}" />
         </DataTemplate>
 
         <DataTemplate DataType="{x:Type vm:ReasoningItem}">
             <StackPanel Margin="17,2,0,6">
                 <Button Style="{StaticResource Link}" Command="{Binding ToggleCommand}" HorizontalAlignment="Left">
-                    <TextBlock Text="{Binding Header}" Foreground="{StaticResource MutedBrush}" FontStyle="Italic" />
+                    <TextBlock Text="{Binding Header}" Foreground="{DynamicResource MutedBrush}" FontStyle="Italic" />
                 </Button>
-                <Border BorderBrush="{StaticResource BorderBrush}" BorderThickness="1,0,0,0" Padding="10,0,0,0" Margin="2,4,0,0"
+                <Border BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1,0,0,0" Padding="10,0,0,0" Margin="2,4,0,0"
                         Visibility="{Binding IsExpanded, Converter={StaticResource Vis}}">
-                    <c:GrowingTextBox Style="{StaticResource PlainText}" GrowingText="{Binding Text, Mode=OneWay}" Foreground="{StaticResource MutedBrush}" FontStyle="Italic" />
+                    <c:GrowingTextBox Style="{StaticResource PlainText}" GrowingText="{Binding Text, Mode=OneWay}" Foreground="{DynamicResource MutedBrush}" FontStyle="Italic" />
                 </Border>
             </StackPanel>
         </DataTemplate>
@@ -151,19 +151,19 @@
         <DataTemplate DataType="{x:Type vm:StepsItem}">
             <StackPanel Margin="17,2,0,4">
                 <Button Style="{StaticResource Link}" Command="{Binding ToggleCommand}" HorizontalAlignment="Left" Padding="0,1">
-                    <TextBlock x:Name="Header" Text="{Binding Header}" Foreground="{StaticResource MutedBrush}" TextTrimming="CharacterEllipsis" />
+                    <TextBlock x:Name="Header" Text="{Binding Header}" Foreground="{DynamicResource MutedBrush}" TextTrimming="CharacterEllipsis" />
                 </Button>
-                <Border BorderBrush="{StaticResource BorderBrush}" BorderThickness="1,0,0,0" Margin="4,4,0,2"
+                <Border BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1,0,0,0" Margin="4,4,0,2"
                         Visibility="{Binding IsExpanded, Converter={StaticResource Vis}}">
                     <ItemsControl ItemsSource="{Binding Steps}" ItemsPanel="{StaticResource InViewFirst}" Focusable="False" Margin="-6,0,0,0" />
                 </Border>
             </StackPanel>
             <DataTemplate.Triggers>
                 <DataTrigger Binding="{Binding HasErrors}" Value="True">
-                    <Setter TargetName="Header" Property="Foreground" Value="{StaticResource WarningBrush}" />
+                    <Setter TargetName="Header" Property="Foreground" Value="{DynamicResource WarningBrush}" />
                 </DataTrigger>
                 <DataTrigger Binding="{Binding IsActive}" Value="True">
-                    <Setter TargetName="Header" Property="Foreground" Value="{StaticResource PrimaryBrush}" />
+                    <Setter TargetName="Header" Property="Foreground" Value="{DynamicResource PrimaryBrush}" />
                 </DataTrigger>
             </DataTemplate.Triggers>
         </DataTemplate>
@@ -177,8 +177,8 @@
                     <Button x:Name="Open" DockPanel.Dock="Right" Style="{StaticResource FileLink}" Padding="8,1" Margin="8,0,0,0" VerticalAlignment="Top"
                             Visibility="Collapsed">
                         <StackPanel Orientation="Horizontal">
-                            <TextBlock Text="{x:Static c:Glyphs.Open}" Style="{StaticResource Icon}" FontSize="13" Foreground="{StaticResource PrimaryBrush}" Margin="0,0,6,0" />
-                            <TextBlock Text="open" Foreground="{StaticResource PrimaryBrush}" />
+                            <TextBlock Text="{x:Static c:Glyphs.Open}" Style="{StaticResource Icon}" FontSize="13" Foreground="{DynamicResource PrimaryBrush}" Margin="0,0,6,0" />
+                            <TextBlock Text="open" Foreground="{DynamicResource PrimaryBrush}" />
                         </StackPanel>
                     </Button>
                     <Button Style="{StaticResource Link}" Command="{Binding ToggleCommand}" Padding="0,1" HorizontalContentAlignment="Stretch">
@@ -193,28 +193,28 @@
                             </Grid.RowDefinitions>
                             <TextBlock x:Name="Icon" Text="{Binding Icon}" Style="{StaticResource Icon}" />
                             <TextBlock Grid.Column="1" Text="{Binding Summary}" TextTrimming="CharacterEllipsis" />
-                            <TextBlock x:Name="Hint" Grid.Row="1" Grid.Column="1" Text="{Binding ResultHint}" Foreground="{StaticResource MutedBrush}"
+                            <TextBlock x:Name="Hint" Grid.Row="1" Grid.Column="1" Text="{Binding ResultHint}" Foreground="{DynamicResource MutedBrush}"
                                        TextTrimming="CharacterEllipsis" Visibility="{Binding HasHint, Converter={StaticResource Vis}}" />
                         </Grid>
                     </Button>
                 </DockPanel>
-                <Border Background="{StaticResource PanelBrush}" Padding="0,6" Margin="24,4,0,6" Visibility="{Binding HasDiff, Converter={StaticResource Vis}}">
+                <Border Background="{DynamicResource PanelBrush}" Padding="0,6" Margin="24,4,0,6" Visibility="{Binding HasDiff, Converter={StaticResource Vis}}">
                     <ItemsControl ItemsSource="{Binding Diff}" ItemTemplate="{StaticResource DiffRow}" ItemsPanel="{StaticResource InViewFirst}" Focusable="False" />
                 </Border>
-                <Border Background="{StaticResource PanelBrush}" Padding="12,8" Margin="24,4,0,6" MaxHeight="420"
+                <Border Background="{DynamicResource PanelBrush}" Padding="12,8" Margin="24,4,0,6" MaxHeight="420"
                         Visibility="{Binding IsExpanded, Converter={StaticResource Vis}}">
                     <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-                        <TextBox Style="{StaticResource PlainText}" Text="{Binding Output, Mode=OneWay}" Foreground="{StaticResource MutedBrush}" />
+                        <TextBox Style="{StaticResource PlainText}" Text="{Binding Output, Mode=OneWay}" Foreground="{DynamicResource MutedBrush}" />
                     </ScrollViewer>
                 </Border>
             </StackPanel>
             <DataTemplate.Triggers>
                 <DataTrigger Binding="{Binding IsRunning}" Value="True">
-                    <Setter TargetName="Icon" Property="Foreground" Value="{StaticResource PrimaryBrush}" />
+                    <Setter TargetName="Icon" Property="Foreground" Value="{DynamicResource PrimaryBrush}" />
                 </DataTrigger>
                 <DataTrigger Binding="{Binding IsError}" Value="True">
-                    <Setter TargetName="Icon" Property="Foreground" Value="{StaticResource ErrorBrush}" />
-                    <Setter TargetName="Hint" Property="Foreground" Value="{StaticResource ErrorBrush}" />
+                    <Setter TargetName="Icon" Property="Foreground" Value="{DynamicResource ErrorBrush}" />
+                    <Setter TargetName="Hint" Property="Foreground" Value="{DynamicResource ErrorBrush}" />
                 </DataTrigger>
                 <DataTrigger Binding="{Binding HasLocation}" Value="True">
                     <Setter TargetName="Open" Property="Visibility" Value="Hidden" />
@@ -230,12 +230,12 @@
         </DataTemplate>
 
         <DataTemplate DataType="{x:Type vm:NoticeItem}">
-            <Border x:Name="Box" BorderThickness="3,0,0,0" BorderBrush="{StaticResource BorderBrush}" Background="{StaticResource PanelBrush}"
+            <Border x:Name="Box" BorderThickness="3,0,0,0" BorderBrush="{DynamicResource BorderBrush}" Background="{DynamicResource PanelBrush}"
                     Padding="14,8" Margin="0,6">
                 <DockPanel>
                     <TextBlock x:Name="Icon" DockPanel.Dock="Left" Text="{Binding Icon}" Style="{StaticResource Icon}" FontSize="15" VerticalAlignment="Top" Margin="0,1,10,0" />
                     <StackPanel>
-                        <TextBox x:Name="Message" Style="{StaticResource PlainText}" Text="{Binding Text, Mode=OneWay}" Foreground="{StaticResource MutedBrush}" />
+                        <TextBox x:Name="Message" Style="{StaticResource PlainText}" Text="{Binding Text, Mode=OneWay}" Foreground="{DynamicResource MutedBrush}" />
                         <Button Style="{StaticResource Chip}" Command="{Binding ActionCommand}" HorizontalAlignment="Left" Margin="0,8,0,2"
                                 Visibility="{Binding ActionText, Converter={StaticResource Vis}}">
                             <TextBlock Text="{Binding ActionText, Mode=OneWay}" />
@@ -245,60 +245,60 @@
             </Border>
             <DataTemplate.Triggers>
                 <DataTrigger Binding="{Binding Level}" Value="Warning">
-                    <Setter TargetName="Box" Property="BorderBrush" Value="{StaticResource WarningBrush}" />
-                    <Setter TargetName="Message" Property="Foreground" Value="{StaticResource WarningBrush}" />
-                    <Setter TargetName="Icon" Property="Foreground" Value="{StaticResource WarningBrush}" />
+                    <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource WarningBrush}" />
+                    <Setter TargetName="Message" Property="Foreground" Value="{DynamicResource WarningBrush}" />
+                    <Setter TargetName="Icon" Property="Foreground" Value="{DynamicResource WarningBrush}" />
                 </DataTrigger>
                 <DataTrigger Binding="{Binding Level}" Value="Error">
-                    <Setter TargetName="Box" Property="BorderBrush" Value="{StaticResource ErrorBrush}" />
-                    <Setter TargetName="Message" Property="Foreground" Value="{StaticResource ErrorBrush}" />
-                    <Setter TargetName="Icon" Property="Foreground" Value="{StaticResource ErrorBrush}" />
+                    <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource ErrorBrush}" />
+                    <Setter TargetName="Message" Property="Foreground" Value="{DynamicResource ErrorBrush}" />
+                    <Setter TargetName="Icon" Property="Foreground" Value="{DynamicResource ErrorBrush}" />
                 </DataTrigger>
                 <DataTrigger Binding="{Binding Level}" Value="Success">
-                    <Setter TargetName="Box" Property="BorderBrush" Value="{StaticResource SuccessBrush}" />
-                    <Setter TargetName="Message" Property="Foreground" Value="{StaticResource TextBrush}" />
-                    <Setter TargetName="Icon" Property="Foreground" Value="{StaticResource SuccessBrush}" />
+                    <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource SuccessBrush}" />
+                    <Setter TargetName="Message" Property="Foreground" Value="{DynamicResource TextBrush}" />
+                    <Setter TargetName="Icon" Property="Foreground" Value="{DynamicResource SuccessBrush}" />
                 </DataTrigger>
             </DataTemplate.Triggers>
         </DataTemplate>
 
         <!-- /mcp: every server with its state; it changes while it is shown. -->
         <DataTemplate DataType="{x:Type vm:McpStatusItem}">
-            <Border BorderThickness="3,0,0,0" BorderBrush="{StaticResource PrimaryBrush}" Background="{StaticResource PanelBrush}" Padding="14,10,14,12" Margin="0,6">
+            <Border BorderThickness="3,0,0,0" BorderBrush="{DynamicResource PrimaryBrush}" Background="{DynamicResource PanelBrush}" Padding="14,10,14,12" Margin="0,6">
                 <StackPanel>
                     <StackPanel Orientation="Horizontal">
-                        <TextBlock Text="{x:Static c:Glyphs.Plug}" Style="{StaticResource Icon}" FontSize="15" Foreground="{StaticResource PrimaryBrush}" Margin="0,0,10,0" />
+                        <TextBlock Text="{x:Static c:Glyphs.Plug}" Style="{StaticResource Icon}" FontSize="15" Foreground="{DynamicResource PrimaryBrush}" Margin="0,0,10,0" />
                         <TextBlock Text="MCP servers" FontWeight="Bold" />
-                        <TextBlock Text="{Binding Summary}" Foreground="{StaticResource MutedBrush}" Margin="12,0,0,0" />
+                        <TextBlock Text="{Binding Summary}" Foreground="{DynamicResource MutedBrush}" Margin="12,0,0,0" />
                     </StackPanel>
                     <ItemsControl ItemsSource="{Binding Servers}" Focusable="False" Margin="0,4,0,0">
                         <ItemsControl.ItemTemplate>
                             <DataTemplate DataType="{x:Type vm:McpEntry}">
-                                <Border BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,0,0,1" Padding="0,8,0,10">
+                                <Border BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,0,1" Padding="0,8,0,10">
                                     <Grid>
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="25" />
                                             <ColumnDefinition Width="*" />
                                             <ColumnDefinition Width="Auto" />
                                         </Grid.ColumnDefinitions>
-                                        <Ellipse x:Name="Dot" Width="8" Height="8" Fill="{StaticResource MutedBrush}" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="3,5,0,0" />
+                                        <Ellipse x:Name="Dot" Width="8" Height="8" Fill="{DynamicResource MutedBrush}" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="3,5,0,0" />
                                         <StackPanel Grid.Column="1" Margin="0,0,16,0">
                                             <WrapPanel>
                                                 <Button Style="{StaticResource Link}" Command="{Binding EditSettingsCommand}" Content="{Binding Name}" FontWeight="Bold" Margin="0,0,10,0" Padding="0" ToolTip="Open MCP settings" />
-                                                <TextBlock x:Name="State" Text="{Binding State}" Foreground="{StaticResource MutedBrush}" Margin="0,0,10,0" />
-                                                <TextBlock Text="{Binding Title}" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" />
+                                                <TextBlock x:Name="State" Text="{Binding State}" Foreground="{DynamicResource MutedBrush}" Margin="0,0,10,0" />
+                                                <TextBlock Text="{Binding Title}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
                                             </WrapPanel>
-                                            <TextBox x:Name="Detail" Style="{StaticResource PlainText}" Text="{Binding Detail, Mode=OneWay}" Foreground="{StaticResource MutedBrush}" Margin="0,3,0,0"
+                                            <TextBox x:Name="Detail" Style="{StaticResource PlainText}" Text="{Binding Detail, Mode=OneWay}" Foreground="{DynamicResource MutedBrush}" Margin="0,3,0,0"
                                                      Visibility="{Binding Detail, Converter={StaticResource Vis}}" />
-                                            <TextBox Style="{StaticResource PlainText}" Text="{Binding Target, Mode=OneWay}" Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="0,3,0,0"
+                                            <TextBox Style="{StaticResource PlainText}" Text="{Binding Target, Mode=OneWay}" Foreground="{DynamicResource MutedBrush}" FontSize="11" Margin="0,3,0,0"
                                                      Visibility="{Binding Target, Converter={StaticResource Vis}}" />
-                                            <TextBox x:Name="Command" Style="{StaticResource PlainText}" Text="{Binding Command, Mode=OneWay}" Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="0,3,0,0"
+                                            <TextBox x:Name="Command" Style="{StaticResource PlainText}" Text="{Binding Command, Mode=OneWay}" Foreground="{DynamicResource MutedBrush}" FontSize="11" Margin="0,3,0,0"
                                                      Visibility="{Binding Command, Converter={StaticResource Vis}}" />
                                             <Button x:Name="Toggle" Style="{StaticResource Link}" Command="{Binding ToggleToolsCommand}" HorizontalAlignment="Left" Margin="0,4,0,0" ToolTip="The tools of this server"
                                                     Visibility="{Binding ToolsText, Converter={StaticResource Vis}}">
                                                 <StackPanel Orientation="Horizontal">
-                                                    <TextBlock Text="{x:Static c:Glyphs.Tools}" Style="{StaticResource Icon}" FontSize="12" Foreground="{StaticResource PrimaryBrush}" Margin="0,0,6,0" />
-                                                    <TextBlock Text="{Binding ToolsText}" Foreground="{StaticResource PrimaryBrush}" />
+                                                    <TextBlock Text="{x:Static c:Glyphs.Tools}" Style="{StaticResource Icon}" FontSize="12" Foreground="{DynamicResource PrimaryBrush}" Margin="0,0,6,0" />
+                                                    <TextBlock Text="{Binding ToolsText}" Foreground="{DynamicResource PrimaryBrush}" />
                                                 </StackPanel>
                                             </Button>
                                             <ItemsControl ItemsSource="{Binding Tools}" Focusable="False" Margin="0,4,0,0" Visibility="{Binding ShowTools, Converter={StaticResource Vis}}">
@@ -311,9 +311,9 @@
                                                                 <ColumnDefinition Width="*" />
                                                             </Grid.ColumnDefinitions>
                                                             <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" />
-                                                            <TextBlock Grid.Column="1" Text="read-only" Foreground="{StaticResource SuccessBrush}" FontSize="11" VerticalAlignment="Center"
+                                                            <TextBlock Grid.Column="1" Text="read-only" Foreground="{DynamicResource SuccessBrush}" FontSize="11" VerticalAlignment="Center"
                                                                        Visibility="{Binding IsReadOnly, Converter={StaticResource Vis}}" />
-                                                            <TextBlock Grid.Column="2" Text="{Binding Description}" Foreground="{StaticResource MutedBrush}" TextTrimming="CharacterEllipsis" />
+                                                            <TextBlock Grid.Column="2" Text="{Binding Description}" Foreground="{DynamicResource MutedBrush}" TextTrimming="CharacterEllipsis" />
                                                         </Grid>
                                                     </DataTemplate>
                                                 </ItemsControl.ItemTemplate>
@@ -335,28 +335,28 @@
                                 <DataTemplate.Triggers>
                                     <!-- The link says how many tools there are. -->
                                     <DataTrigger Binding="{Binding IsConnected}" Value="True">
-                                        <Setter TargetName="Dot" Property="Fill" Value="{StaticResource SuccessBrush}" />
-                                        <Setter TargetName="State" Property="Foreground" Value="{StaticResource SuccessBrush}" />
+                                        <Setter TargetName="Dot" Property="Fill" Value="{DynamicResource SuccessBrush}" />
+                                        <Setter TargetName="State" Property="Foreground" Value="{DynamicResource SuccessBrush}" />
                                         <Setter TargetName="Detail" Property="Visibility" Value="Collapsed" />
                                     </DataTrigger>
                                     <DataTrigger Binding="{Binding IsStarting}" Value="True">
-                                        <Setter TargetName="Dot" Property="Fill" Value="{StaticResource WarningBrush}" />
-                                        <Setter TargetName="State" Property="Foreground" Value="{StaticResource WarningBrush}" />
+                                        <Setter TargetName="Dot" Property="Fill" Value="{DynamicResource WarningBrush}" />
+                                        <Setter TargetName="State" Property="Foreground" Value="{DynamicResource WarningBrush}" />
                                     </DataTrigger>
                                     <!-- The reason names the program already. -->
                                     <DataTrigger Binding="{Binding IsMissing}" Value="True">
                                         <Setter TargetName="Command" Property="Visibility" Value="Collapsed" />
                                     </DataTrigger>
                                     <DataTrigger Binding="{Binding IsProblem}" Value="True">
-                                        <Setter TargetName="Dot" Property="Fill" Value="{StaticResource ErrorBrush}" />
-                                        <Setter TargetName="State" Property="Foreground" Value="{StaticResource ErrorBrush}" />
-                                        <Setter TargetName="Detail" Property="Foreground" Value="{StaticResource ErrorBrush}" />
+                                        <Setter TargetName="Dot" Property="Fill" Value="{DynamicResource ErrorBrush}" />
+                                        <Setter TargetName="State" Property="Foreground" Value="{DynamicResource ErrorBrush}" />
+                                        <Setter TargetName="Detail" Property="Foreground" Value="{DynamicResource ErrorBrush}" />
                                     </DataTrigger>
                                 </DataTemplate.Triggers>
                             </DataTemplate>
                         </ItemsControl.ItemTemplate>
                     </ItemsControl>
-                    <TextBlock Text="{Binding Hint}" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" FontSize="12" Margin="0,10,0,0" />
+                    <TextBlock Text="{Binding Hint}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" FontSize="12" Margin="0,10,0,0" />
                     <WrapPanel Margin="0,8,0,0">
                         <Button Style="{StaticResource Chip}" Command="{Binding SettingsCommand}" Focusable="False" Margin="0,0,8,0" ToolTip="Open detailed settings (/settings)">
                             <StackPanel Orientation="Horizontal">
@@ -377,28 +377,28 @@
 
         <!-- /permissions -->
         <DataTemplate DataType="{x:Type vm:PermissionsItem}">
-            <Border BorderThickness="3,0,0,0" BorderBrush="{StaticResource PrimaryBrush}" Background="{StaticResource PanelBrush}" Padding="14,10,14,12" Margin="0,6">
+            <Border BorderThickness="3,0,0,0" BorderBrush="{DynamicResource PrimaryBrush}" Background="{DynamicResource PanelBrush}" Padding="14,10,14,12" Margin="0,6">
                 <StackPanel>
                     <StackPanel Orientation="Horizontal">
-                        <TextBlock Text="{x:Static c:Glyphs.Shield}" Style="{StaticResource Icon}" FontSize="15" Foreground="{StaticResource PrimaryBrush}" Margin="0,0,10,0" />
+                        <TextBlock Text="{x:Static c:Glyphs.Shield}" Style="{StaticResource Icon}" FontSize="15" Foreground="{DynamicResource PrimaryBrush}" Margin="0,0,10,0" />
                         <TextBlock Text="Permissions" FontWeight="Bold" />
-                        <TextBlock Text="{Binding Summary}" Foreground="{StaticResource MutedBrush}" Margin="12,0,0,0" />
+                        <TextBlock Text="{Binding Summary}" Foreground="{DynamicResource MutedBrush}" Margin="12,0,0,0" />
                     </StackPanel>
-                    <TextBlock Text="{Binding Problem}" Foreground="{StaticResource ErrorBrush}" TextWrapping="Wrap" Margin="0,8,0,0" Visibility="{Binding Problem, Converter={StaticResource Vis}}" />
+                    <TextBlock Text="{Binding Problem}" Foreground="{DynamicResource ErrorBrush}" TextWrapping="Wrap" Margin="0,8,0,0" Visibility="{Binding Problem, Converter={StaticResource Vis}}" />
                     <ItemsControl ItemsSource="{Binding Approvals}" Focusable="False" Margin="0,4,0,0">
                         <ItemsControl.ItemTemplate>
                             <DataTemplate DataType="{x:Type vm:ApprovalEntry}">
-                                <Border BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,0,0,1" Padding="0,8">
+                                <Border BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,0,1" Padding="0,8">
                                     <Grid>
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="25" />
                                             <ColumnDefinition Width="*" />
                                             <ColumnDefinition Width="Auto" />
                                         </Grid.ColumnDefinitions>
-                                        <TextBlock Text="{Binding Icon}" Style="{StaticResource Icon}" FontSize="13" Foreground="{StaticResource MutedBrush}" VerticalAlignment="Top" Margin="0,2,0,0" />
+                                        <TextBlock Text="{Binding Icon}" Style="{StaticResource Icon}" FontSize="13" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Top" Margin="0,2,0,0" />
                                         <StackPanel Grid.Column="1" Margin="0,0,16,0">
                                             <TextBox Style="{StaticResource PlainText}" Text="{Binding Text, Mode=OneWay}" />
-                                            <TextBlock Text="{Binding Detail}" Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="2,2,0,0" TextWrapping="Wrap" />
+                                            <TextBlock Text="{Binding Detail}" Foreground="{DynamicResource MutedBrush}" FontSize="11" Margin="2,2,0,0" TextWrapping="Wrap" />
                                         </StackPanel>
                                         <Button Grid.Column="2" Style="{StaticResource Chip}" Command="{Binding ForgetCommand}" Focusable="False" VerticalAlignment="Center" ToolTip="Ask about it again from now on">
                                             <TextBlock Text="Delete" />
@@ -409,8 +409,8 @@
                         </ItemsControl.ItemTemplate>
                     </ItemsControl>
                     <TextBlock Text="An &quot;Always&quot; answer to a question is saved here, for this project on this PC. Files with passwords or keys and commands that chain or redirect are asked about each time."
-                               Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" FontSize="12" Margin="0,10,0,0" />
-                    <TextBlock Text="{Binding Defaults}" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" FontSize="12" Margin="0,8,0,0" />
+                               Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" FontSize="12" Margin="0,10,0,0" />
+                    <TextBlock Text="{Binding Defaults}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" FontSize="12" Margin="0,8,0,0" />
                     <WrapPanel Margin="0,10,0,0">
                         <Button Style="{StaticResource Chip}" Command="{Binding ForgetAllCommand}" Focusable="False" Margin="0,0,8,0" ToolTip="Ask about all of them again (/permissions forget all)"
                                 Visibility="{Binding HasSeveral, Converter={StaticResource Vis}}">
@@ -430,17 +430,17 @@
         <!-- An approval request; once answered it shrinks to one line. Keys are handled in MainWindow.OnPreviewKeyDown. -->
         <DataTemplate DataType="{x:Type vm:PermissionItem}">
             <Grid Margin="0,8">
-                <Border BorderThickness="3,0,0,0" BorderBrush="{StaticResource WarningBrush}" Background="{StaticResource PanelBrush}" Padding="14,10"
+                <Border BorderThickness="3,0,0,0" BorderBrush="{DynamicResource WarningBrush}" Background="{DynamicResource PanelBrush}" Padding="14,10"
                         Visibility="{Binding IsPending, Converter={StaticResource Vis}}">
                     <StackPanel>
                         <StackPanel Orientation="Horizontal">
-                            <TextBlock Text="{x:Static c:Glyphs.Shield}" Style="{StaticResource Icon}" FontSize="15" Foreground="{StaticResource WarningBrush}" Margin="0,0,8,0" />
+                            <TextBlock Text="{x:Static c:Glyphs.Shield}" Style="{StaticResource Icon}" FontSize="15" Foreground="{DynamicResource WarningBrush}" Margin="0,0,8,0" />
                             <TextBlock Text="Permission required" FontWeight="Bold" />
                         </StackPanel>
                         <TextBlock Text="{Binding Title}" Margin="0,6,0,0" TextWrapping="Wrap" />
-                        <TextBlock Text="{Binding ApprovalReason}" Foreground="{StaticResource MutedBrush}" FontSize="11"
+                        <TextBlock Text="{Binding ApprovalReason}" Foreground="{DynamicResource MutedBrush}" FontSize="11"
                                    TextWrapping="Wrap" Margin="0,4,0,0" Visibility="{Binding ApprovalReason, Converter={StaticResource Vis}}" />
-                        <Border Background="{StaticResource BgBrush}" Padding="0,6" Margin="0,8,0,0" MaxHeight="420"
+                        <Border Background="{DynamicResource BgBrush}" Padding="0,6" Margin="0,8,0,0" MaxHeight="420"
                                 Visibility="{Binding HasDiff, Converter={StaticResource Vis}}">
                             <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                                 <ItemsControl ItemsSource="{Binding Diff}" ItemTemplate="{StaticResource DiffRow}" ItemsPanel="{StaticResource InViewFirst}" Focusable="False" />
@@ -449,46 +449,46 @@
                         <WrapPanel Margin="0,10,0,0">
                             <Button Style="{StaticResource Chip}" Command="{Binding AllowCommand}" Loaded="PermissionButton_Loaded" Margin="0,0,8,4">
                                 <StackPanel Orientation="Horizontal">
-                                    <TextBlock Text="{x:Static c:Glyphs.Check}" Style="{StaticResource Icon}" FontSize="13" Foreground="{StaticResource SuccessBrush}" Margin="0,0,6,0" />
-                                    <TextBlock><Run Text="Allow once" /><Run Text="  enter" Foreground="{StaticResource MutedBrush}" /></TextBlock>
+                                    <TextBlock Text="{x:Static c:Glyphs.Check}" Style="{StaticResource Icon}" FontSize="13" Foreground="{DynamicResource SuccessBrush}" Margin="0,0,6,0" />
+                                    <TextBlock><Run Text="Allow once" /><Run Text="  enter" Foreground="{DynamicResource MutedBrush}" /></TextBlock>
                                 </StackPanel>
                             </Button>
                             <Button Style="{StaticResource Chip}" Command="{Binding AlwaysCommand}" Margin="0,0,8,4" ToolTip="{Binding AlwaysHint}"
                                     Visibility="{Binding CanAlways, Converter={StaticResource Vis}}">
                                 <StackPanel Orientation="Horizontal">
-                                    <TextBlock Text="{x:Static c:Glyphs.Pin}" Style="{StaticResource Icon}" FontSize="13" Foreground="{StaticResource InfoBrush}" Margin="0,0,6,0" />
-                                    <TextBlock><Run Text="{Binding AlwaysLabel, Mode=OneWay}" /><Run Text="  a" Foreground="{StaticResource MutedBrush}" /></TextBlock>
+                                    <TextBlock Text="{x:Static c:Glyphs.Pin}" Style="{StaticResource Icon}" FontSize="13" Foreground="{DynamicResource InfoBrush}" Margin="0,0,6,0" />
+                                    <TextBlock><Run Text="{Binding AlwaysLabel, Mode=OneWay}" /><Run Text="  a" Foreground="{DynamicResource MutedBrush}" /></TextBlock>
                                 </StackPanel>
                             </Button>
                             <Button Style="{StaticResource Chip}" Command="{Binding RejectCommand}" Margin="0,0,12,4">
                                 <StackPanel Orientation="Horizontal">
-                                    <TextBlock Text="{x:Static c:Glyphs.Cancel}" Style="{StaticResource Icon}" FontSize="13" Foreground="{StaticResource ErrorBrush}" Margin="0,0,6,0" />
-                                    <TextBlock><Run Text="Reject" /><Run Text="  esc" Foreground="{StaticResource MutedBrush}" /></TextBlock>
+                                    <TextBlock Text="{x:Static c:Glyphs.Cancel}" Style="{StaticResource Icon}" FontSize="13" Foreground="{DynamicResource ErrorBrush}" Margin="0,0,6,0" />
+                                    <TextBlock><Run Text="Reject" /><Run Text="  esc" Foreground="{DynamicResource MutedBrush}" /></TextBlock>
                                 </StackPanel>
                             </Button>
-                            <TextBlock Text="asked each time" Foreground="{StaticResource MutedBrush}" VerticalAlignment="Center" Margin="0,0,12,4"
+                            <TextBlock Text="asked each time" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center" Margin="0,0,12,4"
                                        ToolTip="It holds passwords or keys, the command chains or redirects, the project's own file asks for it, or web content was read before"
                                        Visibility="{Binding CanAlways, Converter={StaticResource Vis}, ConverterParameter=not}" />
-                            <Border Background="{StaticResource ElementBrush}" Padding="8,4" Width="320" Margin="0,0,0,4"
+                            <Border Background="{DynamicResource ElementBrush}" Padding="8,4" Width="320" Margin="0,0,0,4"
                                     Visibility="{Binding CanExplain, Converter={StaticResource Vis}}">
                                 <Grid>
                                     <TextBox Style="{StaticResource InputBox}" Text="{Binding Feedback, UpdateSourceTrigger=PropertyChanged}" Tag="reason" />
-                                    <TextBlock Text="why not? (optional, sent with reject)" Foreground="{StaticResource MutedBrush}" IsHitTestVisible="False"
+                                    <TextBlock Text="why not? (optional, sent with reject)" Foreground="{DynamicResource MutedBrush}" IsHitTestVisible="False"
                                                Visibility="{Binding Feedback, Converter={StaticResource Vis}, ConverterParameter=not}" />
                                 </Grid>
                             </Border>
                         </WrapPanel>
                     </StackPanel>
                 </Border>
-                <TextBlock x:Name="Result" Text="{Binding ResultText}" Foreground="{StaticResource MutedBrush}" Margin="17,0,0,0" TextWrapping="Wrap"
+                <TextBlock x:Name="Result" Text="{Binding ResultText}" Foreground="{DynamicResource MutedBrush}" Margin="17,0,0,0" TextWrapping="Wrap"
                            Visibility="{Binding IsPending, Converter={StaticResource Vis}, ConverterParameter=not}" />
             </Grid>
             <DataTemplate.Triggers>
                 <DataTrigger Binding="{Binding State}" Value="AllowedAutomatically">
-                    <Setter TargetName="Result" Property="Foreground" Value="{StaticResource SuccessBrush}" />
+                    <Setter TargetName="Result" Property="Foreground" Value="{DynamicResource SuccessBrush}" />
                 </DataTrigger>
                 <DataTrigger Binding="{Binding State}" Value="Rejected">
-                    <Setter TargetName="Result" Property="Foreground" Value="{StaticResource ErrorBrush}" />
+                    <Setter TargetName="Result" Property="Foreground" Value="{DynamicResource ErrorBrush}" />
                 </DataTrigger>
             </DataTemplate.Triggers>
         </DataTemplate>
@@ -496,44 +496,44 @@
         <!-- Where a piece of work is to be done; once answered it shrinks to one line. esc is "this conversation" (MainWindow.OnPreviewKeyDown). -->
         <DataTemplate DataType="{x:Type vm:WorkPlaceItem}">
             <Grid Margin="0,8">
-                <Border BorderThickness="3,0,0,0" BorderBrush="{StaticResource InfoBrush}" Background="{StaticResource PanelBrush}" Padding="14,10"
+                <Border BorderThickness="3,0,0,0" BorderBrush="{DynamicResource InfoBrush}" Background="{DynamicResource PanelBrush}" Padding="14,10"
                         Visibility="{Binding IsPending, Converter={StaticResource Vis}}">
                     <StackPanel>
                         <StackPanel Orientation="Horizontal">
-                            <TextBlock Text="{x:Static c:Glyphs.Subagent}" Style="{StaticResource Icon}" FontSize="15" Foreground="{StaticResource InfoBrush}" Margin="0,0,8,0" />
+                            <TextBlock Text="{x:Static c:Glyphs.Subagent}" Style="{StaticResource Icon}" FontSize="15" Foreground="{DynamicResource InfoBrush}" Margin="0,0,8,0" />
                             <TextBlock Text="Where should this be done?" FontWeight="Bold" />
                         </StackPanel>
                         <TextBlock Text="{Binding Reason}" Margin="0,6,0,0" TextWrapping="Wrap" />
-                        <Border Background="{StaticResource BgBrush}" Padding="10,6" Margin="0,8,0,0" MaxHeight="160" Visibility="{Binding Task, Converter={StaticResource Vis}}">
+                        <Border Background="{DynamicResource BgBrush}" Padding="10,6" Margin="0,8,0,0" MaxHeight="160" Visibility="{Binding Task, Converter={StaticResource Vis}}">
                             <TextBox Style="{StaticResource PlainText}" Text="{Binding Task, Mode=OneWay}" VerticalScrollBarVisibility="Auto" />
                         </Border>
                         <WrapPanel Margin="0,10,0,0">
                             <Button Style="{StaticResource Chip}" Command="{Binding SubagentCommand}" Loaded="ChoiceButton_Loaded" Margin="0,0,8,4"
                                     ToolTip="It works in a conversation of its own, which you can watch, stop and ask more">
                                 <StackPanel Orientation="Horizontal">
-                                    <TextBlock Text="{x:Static c:Glyphs.Subagent}" Style="{StaticResource Icon}" FontSize="13" Foreground="{StaticResource InfoBrush}" Margin="0,0,6,0" />
-                                    <TextBlock><Run Text="Subagent" /><Run Text="  enter" Foreground="{StaticResource MutedBrush}" /></TextBlock>
+                                    <TextBlock Text="{x:Static c:Glyphs.Subagent}" Style="{StaticResource Icon}" FontSize="13" Foreground="{DynamicResource InfoBrush}" Margin="0,0,6,0" />
+                                    <TextBlock><Run Text="Subagent" /><Run Text="  enter" Foreground="{DynamicResource MutedBrush}" /></TextBlock>
                                 </StackPanel>
                             </Button>
                             <Button Style="{StaticResource Chip}" Command="{Binding HereCommand}" Margin="0,0,20,4" ToolTip="The agent does it itself; what it reads stays in this conversation">
                                 <StackPanel Orientation="Horizontal">
-                                    <TextBlock Text="{x:Static c:Glyphs.Chat}" Style="{StaticResource Icon}" FontSize="13" Foreground="{StaticResource PrimaryBrush}" Margin="0,0,6,0" />
-                                    <TextBlock><Run Text="This conversation" /><Run Text="  esc" Foreground="{StaticResource MutedBrush}" /></TextBlock>
+                                    <TextBlock Text="{x:Static c:Glyphs.Chat}" Style="{StaticResource Icon}" FontSize="13" Foreground="{DynamicResource PrimaryBrush}" Margin="0,0,6,0" />
+                                    <TextBlock><Run Text="This conversation" /><Run Text="  esc" Foreground="{DynamicResource MutedBrush}" /></TextBlock>
                                 </StackPanel>
                             </Button>
-                            <TextBlock Text="don't ask again:" Foreground="{StaticResource MutedBrush}" VerticalAlignment="Center" Margin="0,0,8,4" />
+                            <TextBlock Text="don't ask again:" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center" Margin="0,0,8,4" />
                             <Button Style="{StaticResource Link}" Command="{Binding AlwaysSubagentCommand}" VerticalAlignment="Center" Margin="0,0,12,4"
                                     ToolTip="Saved for this project; /permissions shows it and forgets it">
-                                <TextBlock Text="always subagent" Foreground="{StaticResource PrimaryBrush}" />
+                                <TextBlock Text="always subagent" Foreground="{DynamicResource PrimaryBrush}" />
                             </Button>
                             <Button Style="{StaticResource Link}" Command="{Binding AlwaysHereCommand}" VerticalAlignment="Center" Margin="0,0,0,4"
                                     ToolTip="Saved for this project; /permissions shows it and forgets it">
-                                <TextBlock Text="always here" Foreground="{StaticResource PrimaryBrush}" />
+                                <TextBlock Text="always here" Foreground="{DynamicResource PrimaryBrush}" />
                             </Button>
                         </WrapPanel>
                     </StackPanel>
                 </Border>
-                <TextBlock Text="{Binding ResultText}" Foreground="{StaticResource MutedBrush}" Margin="17,0,0,0" TextWrapping="Wrap"
+                <TextBlock Text="{Binding ResultText}" Foreground="{DynamicResource MutedBrush}" Margin="17,0,0,0" TextWrapping="Wrap"
                            Visibility="{Binding IsPending, Converter={StaticResource Vis}, ConverterParameter=not}" />
             </Grid>
         </DataTemplate>
@@ -543,19 +543,19 @@
             <Setter Property="Width" Value="8" />
             <Setter Property="Height" Value="8" />
             <Setter Property="VerticalAlignment" Value="Center" />
-            <Setter Property="Fill" Value="{StaticResource MutedBrush}" />
+            <Setter Property="Fill" Value="{DynamicResource MutedBrush}" />
             <Style.Triggers>
                 <DataTrigger Binding="{Binding State}" Value="Running">
-                    <Setter Property="Fill" Value="{StaticResource PrimaryBrush}" />
+                    <Setter Property="Fill" Value="{DynamicResource PrimaryBrush}" />
                 </DataTrigger>
                 <DataTrigger Binding="{Binding State}" Value="Done">
-                    <Setter Property="Fill" Value="{StaticResource SuccessBrush}" />
+                    <Setter Property="Fill" Value="{DynamicResource SuccessBrush}" />
                 </DataTrigger>
                 <DataTrigger Binding="{Binding State}" Value="Unfinished">
-                    <Setter Property="Fill" Value="{StaticResource WarningBrush}" />
+                    <Setter Property="Fill" Value="{DynamicResource WarningBrush}" />
                 </DataTrigger>
                 <DataTrigger Binding="{Binding State}" Value="Failed">
-                    <Setter Property="Fill" Value="{StaticResource ErrorBrush}" />
+                    <Setter Property="Fill" Value="{DynamicResource ErrorBrush}" />
                 </DataTrigger>
             </Style.Triggers>
         </Style>
@@ -563,11 +563,11 @@
         <DataTemplate DataType="{x:Type vm:FooterItem}">
             <StackPanel Orientation="Horizontal" Margin="17,4,0,14">
                 <TextBlock Text="{x:Static c:Glyphs.Agent}" FontFamily="{StaticResource IconFont}" FontSize="14" VerticalAlignment="Center" Margin="0,0,8,0" Style="{StaticResource AgentText}" />
-                <TextBlock x:Name="Text" Text="{Binding Text}" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" />
+                <TextBlock x:Name="Text" Text="{Binding Text}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
             </StackPanel>
             <DataTemplate.Triggers>
                 <DataTrigger Binding="{Binding IsProblem}" Value="True">
-                    <Setter TargetName="Text" Property="Foreground" Value="{StaticResource WarningBrush}" />
+                    <Setter TargetName="Text" Property="Foreground" Value="{DynamicResource WarningBrush}" />
                 </DataTrigger>
             </DataTemplate.Triggers>
         </DataTemplate>
@@ -580,17 +580,17 @@
                     <Button Style="{StaticResource FileLink}">
                         <TextBlock Text="{Binding Path}" />
                     </Button>
-                    <TextBlock Text="{Binding Stats}" Foreground="{StaticResource MutedBrush}" Margin="16,0,0,0" />
+                    <TextBlock Text="{Binding Stats}" Foreground="{DynamicResource MutedBrush}" Margin="16,0,0,0" />
                     <Button Style="{StaticResource Link}" Command="{Binding RevertCommand}" Focusable="False" Padding="6,0" Margin="12,0,0,0"
                             ToolTip="Take back NexaCoder's changes to this file"
                             Visibility="{Binding RevertCommand, Converter={StaticResource Vis}}">
                         <StackPanel Orientation="Horizontal">
-                            <TextBlock Text="{x:Static c:Glyphs.Undo}" Style="{StaticResource Icon}" FontSize="13" Foreground="{StaticResource PrimaryBrush}" Margin="0,0,6,0" />
-                            <TextBlock Text="Revert" Foreground="{StaticResource PrimaryBrush}" />
+                            <TextBlock Text="{x:Static c:Glyphs.Undo}" Style="{StaticResource Icon}" FontSize="13" Foreground="{DynamicResource PrimaryBrush}" Margin="0,0,6,0" />
+                            <TextBlock Text="Revert" Foreground="{DynamicResource PrimaryBrush}" />
                         </StackPanel>
                     </Button>
                 </StackPanel>
-                <Border Background="{StaticResource PanelBrush}" Padding="0,6" Margin="20,4,0,0">
+                <Border Background="{DynamicResource PanelBrush}" Padding="0,6" Margin="20,4,0,0">
                     <ItemsControl ItemsSource="{Binding Diff}" ItemTemplate="{StaticResource DiffRow}" ItemsPanel="{StaticResource InViewFirst}" Focusable="False" />
                 </Border>
             </StackPanel>
@@ -607,7 +607,7 @@
                     </Grid.ColumnDefinitions>
                     <TextBlock Text="{Binding Icon}" Style="{StaticResource Icon}" Margin="0,0,10,0" />
                     <TextBlock Grid.Column="1" Text="{Binding Title}" TextTrimming="CharacterEllipsis" />
-                    <TextBlock Grid.Column="2" Text="{Binding Detail}" Foreground="{StaticResource MutedBrush}" Margin="16,0,0,0" MaxWidth="320"
+                    <TextBlock Grid.Column="2" Text="{Binding Detail}" Foreground="{DynamicResource MutedBrush}" Margin="16,0,0,0" MaxWidth="320"
                                TextTrimming="CharacterEllipsis" />
                 </Grid>
             </Button>
@@ -637,20 +637,20 @@
             </Grid.RowDefinitions>
 
             <!-- Over the conversation of a subagent: which one it is, how it goes, and the way back. -->
-            <Border Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource InfoBrush}" BorderThickness="0,0,0,1" Padding="28,8,28,8"
+            <Border Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource InfoBrush}" BorderThickness="0,0,0,1" Padding="28,8,28,8"
                     DataContext="{Binding ShownSubagent}" Visibility="{Binding Converter={StaticResource Vis}}">
                 <DockPanel>
                     <Button DockPanel.Dock="Left" Style="{StaticResource Chip}" VerticalAlignment="Center" Margin="0,0,14,0" ToolTip="Back to the main conversation (esc)"
                             Command="{Binding DataContext.CloseSubagentCommand, RelativeSource={RelativeSource AncestorType=Window}}">
                         <StackPanel Orientation="Horizontal">
-                            <TextBlock Text="{x:Static c:Glyphs.Back}" Style="{StaticResource Icon}" FontSize="12" Foreground="{StaticResource PrimaryBrush}" Margin="0,0,8,0" />
-                            <TextBlock><Run Text="Back" /><Run Text="  esc" Foreground="{StaticResource MutedBrush}" /></TextBlock>
+                            <TextBlock Text="{x:Static c:Glyphs.Back}" Style="{StaticResource Icon}" FontSize="12" Foreground="{DynamicResource PrimaryBrush}" Margin="0,0,8,0" />
+                            <TextBlock><Run Text="Back" /><Run Text="  esc" Foreground="{DynamicResource MutedBrush}" /></TextBlock>
                         </StackPanel>
                     </Button>
                     <Button DockPanel.Dock="Right" Style="{StaticResource Chip}" Command="{Binding StopCommand}" VerticalAlignment="Center" Margin="14,0,0,0"
                             ToolTip="Stop only this subagent; the main conversation goes on" Visibility="{Binding IsRunning, Converter={StaticResource Vis}}">
                         <StackPanel Orientation="Horizontal">
-                            <TextBlock Text="{x:Static c:Glyphs.Stop}" Style="{StaticResource Icon}" FontSize="12" Foreground="{StaticResource ErrorBrush}" Margin="0,0,8,0" />
+                            <TextBlock Text="{x:Static c:Glyphs.Stop}" Style="{StaticResource Icon}" FontSize="12" Foreground="{DynamicResource ErrorBrush}" Margin="0,0,8,0" />
                             <TextBlock Text="Stop" />
                         </StackPanel>
                     </Button>
@@ -658,9 +658,9 @@
                         <StackPanel Orientation="Horizontal">
                             <Ellipse Style="{StaticResource SubagentDot}" Margin="0,0,8,0" />
                             <TextBlock><Run Text="Subagent " FontWeight="Bold" /><Run Text="{Binding Name, Mode=OneWay}" FontWeight="Bold" /></TextBlock>
-                            <TextBlock Text="{Binding FullStatus}" Foreground="{StaticResource MutedBrush}" Margin="14,0,0,0" />
+                            <TextBlock Text="{Binding FullStatus}" Foreground="{DynamicResource MutedBrush}" Margin="14,0,0,0" />
                         </StackPanel>
-                        <TextBlock Text="{Binding Detail}" Foreground="{StaticResource MutedBrush}" TextTrimming="CharacterEllipsis" Margin="16,2,0,0"
+                        <TextBlock Text="{Binding Detail}" Foreground="{DynamicResource MutedBrush}" TextTrimming="CharacterEllipsis" Margin="16,2,0,0"
                                    Visibility="{Binding Detail, Converter={StaticResource Vis}}" />
                     </StackPanel>
                 </DockPanel>
@@ -675,13 +675,13 @@
                     <StackPanel Visibility="{Binding IsHome, Converter={StaticResource Vis}}" Margin="0,40,0,24" HorizontalAlignment="Center" Width="620">
                         <Image Source="{StaticResource LogoImage}" Height="76" Margin="0,0,0,6" HorizontalAlignment="Center" />
                         <TextBlock HorizontalAlignment="Center" FontSize="44" FontWeight="Bold">
-                            <Run Text="nexa" Foreground="{StaticResource MutedBrush}" /><Run Text="coder" />
+                            <Run Text="nexa" Foreground="{DynamicResource MutedBrush}" /><Run Text="coder" />
                         </TextBlock>
-                        <TextBlock Text="{Binding VersionText}" HorizontalAlignment="Center" Foreground="{StaticResource MutedBrush}" Margin="0,2,0,30" />
+                        <TextBlock Text="{Binding VersionText}" HorizontalAlignment="Center" Foreground="{DynamicResource MutedBrush}" Margin="0,2,0,30" />
 
                         <StackPanel Visibility="{Binding HasFolder, Converter={StaticResource Vis}}">
                             <TextBlock Text="{Binding FolderName}" HorizontalAlignment="Center" FontWeight="Bold" />
-                            <TextBlock Text="{Binding Root}" HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" Foreground="{StaticResource MutedBrush}" Margin="0,2,0,0" />
+                            <TextBlock Text="{Binding Root}" HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" Margin="0,2,0,0" />
                             <TextBlock Text="Recent sessions" Style="{StaticResource SectionTitle}" Margin="8,26,0,6"
                                        Visibility="{Binding RecentSessions.Count, Converter={StaticResource Vis}}" />
                             <ItemsControl ItemsSource="{Binding RecentSessions}" ItemTemplate="{StaticResource LinkRow}" Focusable="False" />
@@ -690,8 +690,8 @@
                         <StackPanel Visibility="{Binding HasFolder, Converter={StaticResource Vis}, ConverterParameter=not}">
                             <Button Style="{StaticResource Chip}" Command="{Binding OpenFolderCommand}" HorizontalAlignment="Center" Padding="18,8">
                                 <StackPanel Orientation="Horizontal">
-                                    <TextBlock Text="{x:Static c:Glyphs.Folder}" Style="{StaticResource Icon}" FontSize="16" Foreground="{StaticResource PrimaryBrush}" Margin="0,0,10,0" />
-                                    <TextBlock><Run Text="Open a project folder" /><Run Text="  ctrl+o" Foreground="{StaticResource MutedBrush}" /></TextBlock>
+                                    <TextBlock Text="{x:Static c:Glyphs.Folder}" Style="{StaticResource Icon}" FontSize="16" Foreground="{DynamicResource PrimaryBrush}" Margin="0,0,10,0" />
+                                    <TextBlock><Run Text="Open a project folder" /><Run Text="  ctrl+o" Foreground="{DynamicResource MutedBrush}" /></TextBlock>
                                 </StackPanel>
                             </Button>
                             <TextBlock Text="Recent folders" Style="{StaticResource SectionTitle}" Margin="8,26,0,6"
@@ -699,7 +699,7 @@
                             <ItemsControl ItemsSource="{Binding RecentFolders}" ItemTemplate="{StaticResource LinkRow}" Focusable="False" />
                         </StackPanel>
 
-                        <TextBlock Foreground="{StaticResource MutedBrush}" Margin="0,30,0,0" HorizontalAlignment="Center" TextAlignment="Center" LineHeight="20">
+                        <TextBlock Foreground="{DynamicResource MutedBrush}" Margin="0,30,0,0" HorizontalAlignment="Center" TextAlignment="Center" LineHeight="20">
                             <Run Text="enter send · shift+enter new line · tab Build/Plan · esc stop" /><LineBreak />
                             <Run Text="ctrl+p commands · ctrl+l sessions · / commands and @ files in the prompt" />
                         </TextBlock>
@@ -711,7 +711,7 @@
 
             <StackPanel Grid.Row="2" Margin="28,0,28,6">
                 <!-- Commands matching what is typed after '/' -->
-                <Border Background="{StaticResource ElementBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" Margin="0,0,0,4" Padding="0,4"
+                <Border Background="{DynamicResource ElementBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" Margin="0,0,0,4" Padding="0,4"
                         Visibility="{Binding Suggestions.Count, Converter={StaticResource Vis}}">
                     <ListBox x:Name="SuggestionList" Style="{StaticResource PlainList}" ItemsSource="{Binding Suggestions}"
                              SelectedItem="{Binding SelectedSuggestion}" MaxHeight="280" Focusable="False"
@@ -726,18 +726,18 @@
                                     </Grid.ColumnDefinitions>
                                     <TextBlock Text="{Binding Icon}" Style="{StaticResource Icon}" />
                                     <TextBlock Grid.Column="1" Text="{Binding Usage}" TextTrimming="CharacterEllipsis" Margin="0,0,12,0" />
-                                    <TextBlock Grid.Column="2" Text="{Binding Description}" Foreground="{StaticResource MutedBrush}" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Grid.Column="2" Text="{Binding Description}" Foreground="{DynamicResource MutedBrush}" TextTrimming="CharacterEllipsis" />
                                 </Grid>
                             </DataTemplate>
                         </ListBox.ItemTemplate>
                     </ListBox>
                 </Border>
 
-                <TextBlock Text="{Binding FilesNote}" Foreground="{StaticResource MutedBrush}" FontSize="12" Margin="12,0,0,6"
+                <TextBlock Text="{Binding FilesNote}" Foreground="{DynamicResource MutedBrush}" FontSize="12" Margin="12,0,0,6"
                            Visibility="{Binding FilesNote, Converter={StaticResource Vis}}" />
 
                 <!-- The pictures the request names, and what happens with them when the model may not see any. -->
-                <Border Background="{StaticResource ElementBrush}" Padding="10,8,10,2" Margin="0,0,0,4"
+                <Border Background="{DynamicResource ElementBrush}" Padding="10,8,10,2" Margin="0,0,0,4"
                         Visibility="{Binding PromptPictures.Count, Converter={StaticResource Vis}}">
                     <StackPanel>
                         <ItemsControl ItemsSource="{Binding PromptPictures}" Focusable="False">
@@ -748,7 +748,7 @@
                             </ItemsControl.ItemsPanel>
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate DataType="{x:Type vm:PromptPicture}">
-                                    <Border Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" Padding="6" Margin="0,0,8,6" ToolTip="{Binding Display}">
+                                    <Border Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" Padding="6" Margin="0,0,8,6" ToolTip="{Binding Display}">
                                         <StackPanel>
                                             <Grid Height="72" MinWidth="72">
                                                 <TextBlock Text="{x:Static c:Glyphs.Picture}" Style="{StaticResource Icon}" FontSize="22" HorizontalAlignment="Center" />
@@ -769,15 +769,15 @@
                         <DockPanel Margin="0,0,0,6" Visibility="{Binding PictureNote, Converter={StaticResource Vis}}">
                             <Button DockPanel.Dock="Right" Style="{StaticResource Link}" Command="{Binding TryPicturesCommand}" Focusable="False" VerticalAlignment="Top" Margin="12,0,0,0"
                                     ToolTip="Send the model a test picture again" Visibility="{Binding CanTryPictures, Converter={StaticResource Vis}}">
-                                <TextBlock Text="try again" FontSize="12" Foreground="{StaticResource PrimaryBrush}" />
+                                <TextBlock Text="try again" FontSize="12" Foreground="{DynamicResource PrimaryBrush}" />
                             </Button>
                             <TextBlock Text="{Binding PictureNote}" FontSize="12" TextWrapping="Wrap">
                                 <TextBlock.Style>
                                     <Style TargetType="TextBlock">
-                                        <Setter Property="Foreground" Value="{StaticResource MutedBrush}" />
+                                        <Setter Property="Foreground" Value="{DynamicResource MutedBrush}" />
                                         <Style.Triggers>
                                             <DataTrigger Binding="{Binding HasPictureProblem}" Value="True">
-                                                <Setter Property="Foreground" Value="{StaticResource WarningBrush}" />
+                                                <Setter Property="Foreground" Value="{DynamicResource WarningBrush}" />
                                             </DataTrigger>
                                         </Style.Triggers>
                                     </Style>
@@ -788,64 +788,64 @@
                 </Border>
 
                 <!-- Requests typed while the agent works: sent one by one when it finishes. -->
-                <Border Background="{StaticResource ElementBrush}" Padding="12,6" Margin="0,0,0,4"
+                <Border Background="{DynamicResource ElementBrush}" Padding="12,6" Margin="0,0,0,4"
                         Visibility="{Binding HasQueue, Converter={StaticResource Vis}}">
                     <DockPanel>
                         <Button DockPanel.Dock="Right" Style="{StaticResource Link}" Command="{Binding EditQueueCommand}" Margin="12,0,0,0"
                                 ToolTip="Take the queued requests back into the prompt">
-                            <TextBlock Text="edit" Foreground="{StaticResource PrimaryBrush}" />
+                            <TextBlock Text="edit" Foreground="{DynamicResource PrimaryBrush}" />
                         </Button>
-                        <TextBlock DockPanel.Dock="Left" Text="{x:Static c:Glyphs.History}" Style="{StaticResource Icon}" Foreground="{StaticResource WarningBrush}" Margin="0,0,8,0" />
+                        <TextBlock DockPanel.Dock="Left" Text="{x:Static c:Glyphs.History}" Style="{StaticResource Icon}" Foreground="{DynamicResource WarningBrush}" Margin="0,0,8,0" />
                         <TextBlock TextTrimming="CharacterEllipsis">
-                            <Run Text="queued " Foreground="{StaticResource WarningBrush}" /><Run Text="{Binding QueuedText, Mode=OneWay}" /><Run Text="  sent when the agent finishes" Foreground="{StaticResource MutedBrush}" />
+                            <Run Text="queued " Foreground="{DynamicResource WarningBrush}" /><Run Text="{Binding QueuedText, Mode=OneWay}" /><Run Text="  sent when the agent finishes" Foreground="{DynamicResource MutedBrush}" />
                         </TextBlock>
                     </DockPanel>
                 </Border>
 
                 <!-- A subagent works: what it does, and the way to its conversation. The sidebar may be hidden. -->
-                <Border Background="{StaticResource ElementBrush}" Padding="12,6" Margin="0,0,0,4"
+                <Border Background="{DynamicResource ElementBrush}" Padding="12,6" Margin="0,0,0,4"
                         Visibility="{Binding HasRunningSubagent, Converter={StaticResource Vis}}">
                     <DockPanel>
                         <Button DockPanel.Dock="Right" Style="{StaticResource Link}" Command="{Binding RunningSubagent.StopCommand}" Focusable="False" Margin="12,0,0,0"
                                 ToolTip="Stop only this subagent; the main conversation goes on">
-                            <TextBlock Text="stop" Foreground="{StaticResource PrimaryBrush}" />
+                            <TextBlock Text="stop" Foreground="{DynamicResource PrimaryBrush}" />
                         </Button>
                         <Button DockPanel.Dock="Right" Style="{StaticResource Link}" Command="{Binding RunningSubagent.OpenCommand}" Focusable="False" Margin="12,0,0,0"
                                 ToolTip="See its conversation while it works">
-                            <TextBlock Text="watch" Foreground="{StaticResource PrimaryBrush}" />
+                            <TextBlock Text="watch" Foreground="{DynamicResource PrimaryBrush}" />
                         </Button>
-                        <TextBlock DockPanel.Dock="Left" Text="{x:Static c:Glyphs.Subagent}" Style="{StaticResource Icon}" Foreground="{StaticResource InfoBrush}" Margin="0,0,8,0" />
+                        <TextBlock DockPanel.Dock="Left" Text="{x:Static c:Glyphs.Subagent}" Style="{StaticResource Icon}" Foreground="{DynamicResource InfoBrush}" Margin="0,0,8,0" />
                         <TextBlock TextTrimming="CharacterEllipsis" ToolTip="{Binding RunningSubagent.Task}">
-                            <Run Text="subagent " Foreground="{StaticResource InfoBrush}" /><Run Text="{Binding RunningSubagentText, Mode=OneWay}" />
+                            <Run Text="subagent " Foreground="{DynamicResource InfoBrush}" /><Run Text="{Binding RunningSubagentText, Mode=OneWay}" />
                         </TextBlock>
                     </DockPanel>
                 </Border>
 
                 <!-- The running goal: its round and what its checks said last. -->
-                <Border Background="{StaticResource ElementBrush}" Padding="12,6" Margin="0,0,0,4"
+                <Border Background="{DynamicResource ElementBrush}" Padding="12,6" Margin="0,0,0,4"
                         Visibility="{Binding HasGoal, Converter={StaticResource Vis}}">
                     <DockPanel>
                         <Button DockPanel.Dock="Right" Style="{StaticResource Link}" Command="{Binding StopCommand}" Margin="12,0,0,0"
                                 ToolTip="Stop the goal; /goal resume goes on with it">
-                            <TextBlock Text="stop" Foreground="{StaticResource PrimaryBrush}" />
+                            <TextBlock Text="stop" Foreground="{DynamicResource PrimaryBrush}" />
                         </Button>
-                        <TextBlock DockPanel.Dock="Left" Text="{x:Static c:Glyphs.Flag}" Style="{StaticResource Icon}" Foreground="{StaticResource PrimaryBrush}" Margin="0,0,8,0" />
+                        <TextBlock DockPanel.Dock="Left" Text="{x:Static c:Glyphs.Flag}" Style="{StaticResource Icon}" Foreground="{DynamicResource PrimaryBrush}" Margin="0,0,8,0" />
                         <TextBlock TextTrimming="CharacterEllipsis" ToolTip="{Binding GoalText}">
-                            <Run Text="goal " Foreground="{StaticResource PrimaryBrush}" /><Run Text="{Binding GoalText, Mode=OneWay}" />
+                            <Run Text="goal " Foreground="{DynamicResource PrimaryBrush}" /><Run Text="{Binding GoalText, Mode=OneWay}" />
                         </TextBlock>
                     </DockPanel>
                 </Border>
 
                 <!-- Runs along the top of the prompt while the agent works. -->
                 <Canvas x:Name="BusyTrack" Height="2" ClipToBounds="True">
-                    <Rectangle x:Name="BusyBar" Width="180" Height="2" Fill="{StaticResource PrimaryBrush}" Visibility="Hidden">
+                    <Rectangle x:Name="BusyBar" Width="180" Height="2" Fill="{DynamicResource PrimaryBrush}" Visibility="Hidden">
                         <Rectangle.RenderTransform>
                             <TranslateTransform x:Name="BusyShift" X="-180" />
                         </Rectangle.RenderTransform>
                     </Rectangle>
                 </Canvas>
 
-                <Border Style="{StaticResource AgentBar}" Background="{StaticResource PanelBrush}" Padding="14,10,14,8">
+                <Border Style="{StaticResource AgentBar}" Background="{DynamicResource PanelBrush}" Padding="14,10,14,8">
                     <Grid>
                         <Grid.RowDefinitions>
                             <RowDefinition />
@@ -857,7 +857,7 @@
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
                             <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Bottom" Margin="12,0,0,0">
-                                <Button Style="{StaticResource IconButton}" Content="{x:Static c:Glyphs.Stop}" Command="{Binding StopCommand}" Foreground="{StaticResource ErrorBrush}"
+                                <Button Style="{StaticResource IconButton}" Content="{x:Static c:Glyphs.Stop}" Command="{Binding StopCommand}" Foreground="{DynamicResource ErrorBrush}"
                                         Margin="0,0,6,0" ToolTip="Stop (esc)" AutomationProperties.Name="Stop" Visibility="{Binding IsBusy, Converter={StaticResource Vis}}" />
                                 <Button Content="{x:Static c:Glyphs.Send}" Click="Send_Click" ToolTip="Send (enter)" AutomationProperties.Name="Send">
                                     <Button.Style>
@@ -874,12 +874,12 @@
                             <TextBox x:Name="PromptBox" Style="{StaticResource InputBox}" Text="{Binding Prompt, UpdateSourceTrigger=PropertyChanged}"
                                      AcceptsReturn="True" TextWrapping="Wrap" MinHeight="40" MaxHeight="260" VerticalContentAlignment="Top"
                                      PreviewKeyDown="PromptBox_PreviewKeyDown" SelectionChanged="PromptBox_SelectionChanged" />
-                            <TextBlock Text="{Binding PromptPlaceholder}" Foreground="{StaticResource MutedBrush}" IsHitTestVisible="False"
+                            <TextBlock Text="{Binding PromptPlaceholder}" Foreground="{DynamicResource MutedBrush}" IsHitTestVisible="False"
                                        TextTrimming="CharacterEllipsis" Visibility="{Binding Prompt, Converter={StaticResource Vis}, ConverterParameter=not}" />
                         </Grid>
                         <DockPanel Grid.Row="1" Margin="0,8,0,0">
                             <TextBlock DockPanel.Dock="Right" Margin="16,0,0,0" Visibility="{Binding IsBusy, Converter={StaticResource Vis}}" VerticalAlignment="Center">
-                                <Run Text="{Binding BusyStatus, Mode=OneWay}" Foreground="{StaticResource PrimaryBrush}" /><Run Text="{Binding EscapeText, Mode=OneWay}" Foreground="{StaticResource MutedBrush}" />
+                                <Run Text="{Binding BusyStatus, Mode=OneWay}" Foreground="{DynamicResource PrimaryBrush}" /><Run Text="{Binding EscapeText, Mode=OneWay}" Foreground="{DynamicResource MutedBrush}" />
                             </TextBlock>
                             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="4,0,0,0">
                                 <Button Style="{StaticResource Link}" Command="{Binding AttachCommand}" Focusable="False" Padding="4,0" Margin="8,0,0,0" ToolTip="Attach files or pictures to the request (ctrl+u, drop them on the window, or paste a screenshot with ctrl+v)">
@@ -893,13 +893,13 @@
                                     <Button Style="{StaticResource Link}" Command="{Binding ToggleModeCommand}" Focusable="False" Padding="4,0" Margin="8,0,0,0" ToolTip="Switch between Build (edits files) and Plan (only reads)">
                                         <StackPanel Orientation="Horizontal">
                                             <TextBlock Text="{x:Static c:Glyphs.Compare}" Style="{StaticResource Icon}" Margin="0,0,6,0" />
-                                            <TextBlock><Run Text="tab " Foreground="{StaticResource MutedBrush}" /><Run Text="agents" /></TextBlock>
+                                            <TextBlock><Run Text="tab " Foreground="{DynamicResource MutedBrush}" /><Run Text="agents" /></TextBlock>
                                         </StackPanel>
                                     </Button>
                                     <Button Style="{StaticResource Link}" Command="{Binding CommandsCommand}" Focusable="False" Padding="4,0" Margin="8,0,0,0" ToolTip="All commands; / in the prompt lists them too, and @ the files">
                                         <StackPanel Orientation="Horizontal">
                                             <TextBlock Text="{x:Static c:Glyphs.Commands}" Style="{StaticResource Icon}" Margin="0,0,6,0" />
-                                            <TextBlock><Run Text="ctrl+p " Foreground="{StaticResource MutedBrush}" /><Run Text="commands" /></TextBlock>
+                                            <TextBlock><Run Text="ctrl+p " Foreground="{DynamicResource MutedBrush}" /><Run Text="commands" /></TextBlock>
                                         </StackPanel>
                                     </Button>
                                 </StackPanel>
@@ -907,8 +907,8 @@
                             <TextBlock DockPanel.Dock="Left" Text="{x:Static c:Glyphs.Agent}" Style="{StaticResource AgentText}" FontFamily="{StaticResource IconFont}" FontSize="15" VerticalAlignment="Center" Margin="0,0,8,0" />
                             <TextBlock DockPanel.Dock="Left" Text="{Binding AgentName}" Style="{StaticResource AgentText}" FontWeight="Bold" />
                             <!-- Fills what is left; trimmed rather than running under the keys on the right. -->
-                            <TextBlock Foreground="{StaticResource MutedBrush}" TextTrimming="CharacterEllipsis" Visibility="{Binding ModelName, Converter={StaticResource Vis}}">
-                                <Run Text="  " /><Run Text="{Binding ModelName, Mode=OneWay}" Foreground="{StaticResource TextBrush}" /><Run Text="  " /><Run Text="{Binding ServerUrl, Mode=OneWay}" />
+                            <TextBlock Foreground="{DynamicResource MutedBrush}" TextTrimming="CharacterEllipsis" Visibility="{Binding ModelName, Converter={StaticResource Vis}}">
+                                <Run Text="  " /><Run Text="{Binding ModelName, Mode=OneWay}" Foreground="{DynamicResource TextBrush}" /><Run Text="  " /><Run Text="{Binding ServerUrl, Mode=OneWay}" />
                             </TextBlock>
                         </DockPanel>
                     </Grid>
@@ -917,15 +917,15 @@
         </Grid>
 
         <!-- Sidebar: session, context, agent, MCP, changed files, settings -->
-        <Border Grid.Column="1" Width="310" Background="{StaticResource PanelBrush}" Visibility="{Binding SidebarVisible, Converter={StaticResource Vis}}">
+        <Border Grid.Column="1" Width="310" Background="{DynamicResource PanelBrush}" Visibility="{Binding SidebarVisible, Converter={StaticResource Vis}}">
             <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
                 <StackPanel Margin="20,16,20,16">
                     <StackPanel Visibility="{Binding SessionId, Converter={StaticResource Vis}}">
                         <DockPanel>
-                            <TextBlock DockPanel.Dock="Left" Text="{x:Static c:Glyphs.Chat}" Style="{StaticResource Icon}" FontSize="15" Foreground="{StaticResource InfoBrush}" VerticalAlignment="Top" Margin="0,1,8,0" />
+                            <TextBlock DockPanel.Dock="Left" Text="{x:Static c:Glyphs.Chat}" Style="{StaticResource Icon}" FontSize="15" Foreground="{DynamicResource InfoBrush}" VerticalAlignment="Top" Margin="0,1,8,0" />
                             <TextBlock Text="{Binding SessionTitle}" FontWeight="Bold" TextWrapping="Wrap" />
                         </DockPanel>
-                        <TextBlock Text="{Binding SessionId}" Foreground="{StaticResource MutedBrush}" Margin="0,2,0,0" />
+                        <TextBlock Text="{Binding SessionId}" Foreground="{DynamicResource MutedBrush}" Margin="0,2,0,0" />
 
                         <StackPanel Orientation="Horizontal">
                             <TextBlock Text="{x:Static c:Glyphs.Context}" Style="{StaticResource SectionIcon}" />
@@ -934,10 +934,10 @@
                         <TextBlock Text="{Binding ContextText}" />
                         <Grid Height="4" Margin="0,6,0,6">
                             <ProgressBar Value="{Binding ContextPercent, Mode=OneWay}" Maximum="100" Height="4" BorderThickness="0"
-                                         Background="{StaticResource ElementBrush}" Foreground="{StaticResource PrimaryBrush}" />
+                                         Background="{DynamicResource ElementBrush}" Foreground="{DynamicResource PrimaryBrush}" />
                         </Grid>
-                        <TextBlock Text="{Binding ContextPercentText}" Foreground="{StaticResource MutedBrush}" />
-                        <TextBlock Text="{Binding TotalTokensText}" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap"
+                        <TextBlock Text="{Binding ContextPercentText}" Foreground="{DynamicResource MutedBrush}" />
+                        <TextBlock Text="{Binding TotalTokensText}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap"
                                    Visibility="{Binding TotalTokensText, Converter={StaticResource Vis}}" />
 
                         <StackPanel Orientation="Horizontal">
@@ -945,51 +945,51 @@
                             <TextBlock Text="Agent" Style="{StaticResource SectionTitle}" />
                         </StackPanel>
                         <TextBlock>
-                            <Run Text="{Binding AgentName, Mode=OneWay}" FontWeight="Bold" /><Run Text="   tab to switch" Foreground="{StaticResource MutedBrush}" />
+                            <Run Text="{Binding AgentName, Mode=OneWay}" FontWeight="Bold" /><Run Text="   tab to switch" Foreground="{DynamicResource MutedBrush}" />
                         </TextBlock>
                         <TextBlock Text="{Binding ModelName}" Margin="0,4,0,0" TextWrapping="Wrap" />
-                        <TextBlock Text="{Binding ServerUrl}" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" />
+                        <TextBlock Text="{Binding ServerUrl}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
                         <!-- What GET /models said when the folder was opened. -->
                         <DockPanel Margin="0,4,0,0" Visibility="{Binding ServerText, Converter={StaticResource Vis}}">
                             <Ellipse Width="7" Height="7" VerticalAlignment="Top" Margin="0,5,8,0">
                                 <Ellipse.Style>
                                     <Style TargetType="Ellipse">
-                                        <Setter Property="Fill" Value="{StaticResource MutedBrush}" />
+                                        <Setter Property="Fill" Value="{DynamicResource MutedBrush}" />
                                         <Style.Triggers>
                                             <DataTrigger Binding="{Binding Server}" Value="Connected">
-                                                <Setter Property="Fill" Value="{StaticResource SuccessBrush}" />
+                                                <Setter Property="Fill" Value="{DynamicResource SuccessBrush}" />
                                             </DataTrigger>
                                             <DataTrigger Binding="{Binding Server}" Value="ModelMissing">
-                                                <Setter Property="Fill" Value="{StaticResource WarningBrush}" />
+                                                <Setter Property="Fill" Value="{DynamicResource WarningBrush}" />
                                             </DataTrigger>
                                             <DataTrigger Binding="{Binding Server}" Value="Unreachable">
-                                                <Setter Property="Fill" Value="{StaticResource ErrorBrush}" />
+                                                <Setter Property="Fill" Value="{DynamicResource ErrorBrush}" />
                                             </DataTrigger>
                                         </Style.Triggers>
                                     </Style>
                                 </Ellipse.Style>
                             </Ellipse>
-                            <TextBlock Text="{Binding ServerText}" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" />
+                            <TextBlock Text="{Binding ServerText}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
                         </DockPanel>
                         <Button Style="{StaticResource Link}" Command="{Binding ModelCommand}" Margin="0,4,0,0" HorizontalAlignment="Left">
                             <StackPanel Orientation="Horizontal">
-                                <TextBlock Text="{x:Static c:Glyphs.Model}" Style="{StaticResource Icon}" Foreground="{StaticResource PrimaryBrush}" Margin="0,0,8,0" />
-                                <TextBlock><Run Text="Change model" Foreground="{StaticResource PrimaryBrush}" /><Run Text="  /model" Foreground="{StaticResource MutedBrush}" /></TextBlock>
+                                <TextBlock Text="{x:Static c:Glyphs.Model}" Style="{StaticResource Icon}" Foreground="{DynamicResource PrimaryBrush}" Margin="0,0,8,0" />
+                                <TextBlock><Run Text="Change model" Foreground="{DynamicResource PrimaryBrush}" /><Run Text="  /model" Foreground="{DynamicResource MutedBrush}" /></TextBlock>
                             </StackPanel>
                         </Button>
                         <CheckBox Style="{StaticResource Toggle}" IsChecked="{Binding AutoApprove, Mode=TwoWay}" IsEnabled="{Binding AutoApproveAvailable}" Margin="0,10,0,0" Content="Auto-approve (ordinary tools)"
                                   ToolTip="Current project session. On: ordinary edits, builds and tests proceed. Raw commands, MCP and protected actions remain guarded. Defaults can be configured in Permissions." />
-                        <TextBlock Text="{Binding AutoApproveScopeText}" Foreground="{StaticResource MutedBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                        <TextBlock Text="{Binding AutoApproveScopeText}" Foreground="{DynamicResource MutedBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,4,0,0"/>
                         <Button Style="{StaticResource Link}" Command="{Binding PermissionsCommand}" Focusable="False" HorizontalAlignment="Left" Margin="0,4,0,0" ToolTip="Review approval scope and exact Always grants in this project (/permissions)"
                                 Visibility="{Binding HasFolder, Converter={StaticResource Vis}}">
                             <StackPanel Orientation="Horizontal">
-                                <TextBlock Text="{x:Static c:Glyphs.Pin}" Style="{StaticResource Icon}" FontSize="12" Foreground="{StaticResource PrimaryBrush}" Margin="0,0,6,0" />
-                                <TextBlock Text="Permissions  " Foreground="{StaticResource PrimaryBrush}" FontSize="12" /><TextBlock Text="{Binding ApprovalsText}" Foreground="{StaticResource MutedBrush}" FontSize="11" />
+                                <TextBlock Text="{x:Static c:Glyphs.Pin}" Style="{StaticResource Icon}" FontSize="12" Foreground="{DynamicResource PrimaryBrush}" Margin="0,0,6,0" />
+                                <TextBlock Text="Permissions  " Foreground="{DynamicResource PrimaryBrush}" FontSize="12" /><TextBlock Text="{Binding ApprovalsText}" Foreground="{DynamicResource MutedBrush}" FontSize="11" />
                             </StackPanel>
                         </Button>
                         <CheckBox Style="{StaticResource Toggle}" IsChecked="{Binding WebEnabled}" Margin="0,8,0,0" Content="Web lookups"
                                   ToolTip="On: the agent may fetch web pages (web_fetch) and search (web_search, when web.search is set). Each page asks first unless web.allowDomains or Always allows its host; after web content is read, commands ask again. Leave it off on PCs without internet." />
-                        <TextBlock Text="{Binding WebText}" Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="0,2,0,0" TextWrapping="Wrap" />
+                        <TextBlock Text="{Binding WebText}" Foreground="{DynamicResource MutedBrush}" FontSize="11" Margin="0,2,0,0" TextWrapping="Wrap" />
                     </StackPanel>
 
                     <!-- The subagents of the session. A click shows the conversation of one, also while it works. -->
@@ -1004,7 +1004,7 @@
                                     <DockPanel>
                                         <Button x:Name="Stop" DockPanel.Dock="Right" Style="{StaticResource Link}" Command="{Binding StopCommand}" Focusable="False" Padding="6,2" VerticalAlignment="Top"
                                                 ToolTip="Stop only this subagent; the main conversation goes on" Visibility="{Binding IsRunning, Converter={StaticResource Vis}}">
-                                            <TextBlock Text="{x:Static c:Glyphs.Stop}" Style="{StaticResource Icon}" FontSize="12" Foreground="{StaticResource ErrorBrush}" />
+                                            <TextBlock Text="{x:Static c:Glyphs.Stop}" Style="{StaticResource Icon}" FontSize="12" Foreground="{DynamicResource ErrorBrush}" />
                                         </Button>
                                         <Button Style="{StaticResource Link}" Command="{Binding OpenCommand}" Focusable="False" HorizontalContentAlignment="Stretch" ToolTip="{Binding Tooltip}">
                                             <Grid>
@@ -1015,10 +1015,10 @@
                                                 <Ellipse Style="{StaticResource SubagentDot}" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="0,5,0,0" />
                                                 <StackPanel Grid.Column="1">
                                                     <TextBlock x:Name="Title" Text="{Binding TaskLine}" TextTrimming="CharacterEllipsis" />
-                                                    <TextBlock Foreground="{StaticResource MutedBrush}" FontSize="12" TextTrimming="CharacterEllipsis">
+                                                    <TextBlock Foreground="{DynamicResource MutedBrush}" FontSize="12" TextTrimming="CharacterEllipsis">
                                                         <Run Text="{Binding Name, Mode=OneWay}" /><Run Text=" · " /><Run Text="{Binding ShortStatus, Mode=OneWay}" />
                                                     </TextBlock>
-                                                    <TextBlock Text="{Binding Detail}" Foreground="{StaticResource MutedBrush}" FontSize="12" TextTrimming="CharacterEllipsis"
+                                                    <TextBlock Text="{Binding Detail}" Foreground="{DynamicResource MutedBrush}" FontSize="12" TextTrimming="CharacterEllipsis"
                                                                Visibility="{Binding Detail, Converter={StaticResource Vis}}" />
                                                 </StackPanel>
                                             </Grid>
@@ -1027,10 +1027,10 @@
                                 </Border>
                                 <DataTemplate.Triggers>
                                     <Trigger SourceName="Row" Property="IsMouseOver" Value="True">
-                                        <Setter TargetName="Title" Property="Foreground" Value="{StaticResource PrimaryBrush}" />
+                                        <Setter TargetName="Title" Property="Foreground" Value="{DynamicResource PrimaryBrush}" />
                                     </Trigger>
                                     <DataTrigger Binding="{Binding IsShown}" Value="True">
-                                        <Setter TargetName="Row" Property="Background" Value="{StaticResource ElementBrush}" />
+                                        <Setter TargetName="Row" Property="Background" Value="{DynamicResource ElementBrush}" />
                                     </DataTrigger>
                                 </DataTemplate.Triggers>
                             </DataTemplate>
@@ -1045,34 +1045,34 @@
                             <TextBlock Text="MCP" Style="{StaticResource SectionTitle}" />
                         </StackPanel>
                     </DockPanel>
-                    <TextBlock Text="{Binding McpSidebarSummary}" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" Margin="0,0,0,6" />
+                    <TextBlock Text="{Binding McpSidebarSummary}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Margin="0,0,0,6" />
                     <ItemsControl ItemsSource="{Binding McpServers}" Focusable="False">
                         <ItemsControl.ItemTemplate>
                             <DataTemplate DataType="{x:Type vm:McpEntry}">
                                 <StackPanel Margin="0,2">
                                     <DockPanel LastChildFill="True">
-                                        <Ellipse DockPanel.Dock="Left" x:Name="Dot" Width="7" Height="7" Fill="{StaticResource MutedBrush}" VerticalAlignment="Top" Margin="0,5,8,0" />
+                                        <Ellipse DockPanel.Dock="Left" x:Name="Dot" Width="7" Height="7" Fill="{DynamicResource MutedBrush}" VerticalAlignment="Top" Margin="0,5,8,0" />
                                         <Button DockPanel.Dock="Right" Style="{StaticResource Link}" Command="{Binding EditSettingsCommand}" Content="Settings" Padding="3,0" ToolTip="Edit this MCP server settings" />
                                         <Button DockPanel.Dock="Left" Style="{StaticResource Link}" Command="{Binding EditSettingsCommand}" Content="{Binding Name}" FontWeight="SemiBold" ToolTip="Open MCP settings" MaxWidth="115" Padding="0" />
-                                        <TextBlock x:Name="StateLabel" Text="{Binding SidebarState}" ToolTip="{Binding State}" TextWrapping="Wrap" Foreground="{StaticResource MutedBrush}" Margin="8,0,0,0" />
+                                        <TextBlock x:Name="StateLabel" Text="{Binding SidebarState}" ToolTip="{Binding State}" TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" Margin="8,0,0,0" />
                                     </DockPanel>
-                                    <TextBlock Text="{Binding Detail}" Foreground="{StaticResource MutedBrush}" Margin="15,0,0,0" TextWrapping="Wrap"
+                                    <TextBlock Text="{Binding Detail}" Foreground="{DynamicResource MutedBrush}" Margin="15,0,0,0" TextWrapping="Wrap"
                                                Visibility="{Binding Detail, Converter={StaticResource Vis}}" />
-                                    <TextBlock Text="{Binding Target}" Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="15,0,0,0" TextTrimming="CharacterEllipsis" ToolTip="{Binding Target}"
+                                    <TextBlock Text="{Binding Target}" Foreground="{DynamicResource MutedBrush}" FontSize="11" Margin="15,0,0,0" TextTrimming="CharacterEllipsis" ToolTip="{Binding Target}"
                                                Visibility="{Binding Target, Converter={StaticResource Vis}}" />
                                 </StackPanel>
                                 <DataTemplate.Triggers>
                                     <DataTrigger Binding="{Binding IsConnected}" Value="True">
-                                        <Setter TargetName="Dot" Property="Fill" Value="{StaticResource SuccessBrush}" />
-                                        <Setter TargetName="StateLabel" Property="Foreground" Value="{StaticResource SuccessBrush}" />
+                                        <Setter TargetName="Dot" Property="Fill" Value="{DynamicResource SuccessBrush}" />
+                                        <Setter TargetName="StateLabel" Property="Foreground" Value="{DynamicResource SuccessBrush}" />
                                     </DataTrigger>
                                     <DataTrigger Binding="{Binding IsStarting}" Value="True">
-                                        <Setter TargetName="Dot" Property="Fill" Value="{StaticResource WarningBrush}" />
-                                        <Setter TargetName="StateLabel" Property="Foreground" Value="{StaticResource WarningBrush}" />
+                                        <Setter TargetName="Dot" Property="Fill" Value="{DynamicResource WarningBrush}" />
+                                        <Setter TargetName="StateLabel" Property="Foreground" Value="{DynamicResource WarningBrush}" />
                                     </DataTrigger>
                                     <DataTrigger Binding="{Binding IsProblem}" Value="True">
-                                        <Setter TargetName="Dot" Property="Fill" Value="{StaticResource ErrorBrush}" />
-                                        <Setter TargetName="StateLabel" Property="Foreground" Value="{StaticResource ErrorBrush}" />
+                                        <Setter TargetName="Dot" Property="Fill" Value="{DynamicResource ErrorBrush}" />
+                                        <Setter TargetName="StateLabel" Property="Foreground" Value="{DynamicResource ErrorBrush}" />
                                     </DataTrigger>
                                 </DataTemplate.Triggers>
                             </DataTemplate>
@@ -1084,14 +1084,14 @@
                             <Button DockPanel.Dock="Right" Style="{StaticResource Link}" Command="{Binding RevertAllCommand}" Focusable="False" Padding="6,0" VerticalAlignment="Bottom" Margin="0,0,0,4"
                                     ToolTip="Take back NexaCoder's changes to every file below (asks first)"
                                     Visibility="{Binding ChangedFiles.Count, Converter={StaticResource Vis}}">
-                                <TextBlock Text="Revert all" Foreground="{StaticResource PrimaryBrush}" FontSize="12" />
+                                <TextBlock Text="Revert all" Foreground="{DynamicResource PrimaryBrush}" FontSize="12" />
                             </Button>
                             <StackPanel Orientation="Horizontal">
                                 <TextBlock Text="{x:Static c:Glyphs.Edit}" Style="{StaticResource SectionIcon}" />
                                 <TextBlock Text="Modified Files" Style="{StaticResource SectionTitle}" />
                             </StackPanel>
                         </DockPanel>
-                        <TextBlock Text="None yet" Foreground="{StaticResource MutedBrush}"
+                        <TextBlock Text="None yet" Foreground="{DynamicResource MutedBrush}"
                                    Visibility="{Binding ChangedFiles.Count, Converter={StaticResource Vis}, ConverterParameter=not}" />
                         <ItemsControl ItemsSource="{Binding ChangedFiles}" Focusable="False">
                             <ItemsControl.ItemTemplate>
@@ -1100,15 +1100,15 @@
                                     <DockPanel x:Name="Root" Background="Transparent">
                                         <Grid DockPanel.Dock="Right" Margin="6,0,0,0">
                                             <StackPanel x:Name="Counts" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,6,0">
-                                                <TextBlock Text="{Binding Added}" Foreground="{StaticResource SuccessBrush}" />
-                                                <TextBlock x:Name="Removed" Text="{Binding Removed}" Foreground="{StaticResource ErrorBrush}" Margin="6,0,0,0" />
+                                                <TextBlock Text="{Binding Added}" Foreground="{DynamicResource SuccessBrush}" />
+                                                <TextBlock x:Name="Removed" Text="{Binding Removed}" Foreground="{DynamicResource ErrorBrush}" Margin="6,0,0,0" />
                                             </StackPanel>
                                             <StackPanel x:Name="Actions" Orientation="Horizontal" HorizontalAlignment="Right" Visibility="Hidden">
                                                 <Button Style="{StaticResource Link}" Command="{Binding RevertCommand}" Focusable="False" Padding="6,2" ToolTip="{Binding RevertTip}">
-                                                    <TextBlock Text="{x:Static c:Glyphs.Undo}" Style="{StaticResource Icon}" FontSize="13" Foreground="{StaticResource PrimaryBrush}" />
+                                                    <TextBlock Text="{x:Static c:Glyphs.Undo}" Style="{StaticResource Icon}" FontSize="13" Foreground="{DynamicResource PrimaryBrush}" />
                                                 </Button>
                                                 <Button x:Name="Open" Style="{StaticResource FileLink}" Padding="6,2">
-                                                    <TextBlock Text="{x:Static c:Glyphs.Open}" Style="{StaticResource Icon}" FontSize="13" Foreground="{StaticResource PrimaryBrush}" />
+                                                    <TextBlock Text="{x:Static c:Glyphs.Open}" Style="{StaticResource Icon}" FontSize="13" Foreground="{DynamicResource PrimaryBrush}" />
                                                 </Button>
                                             </StackPanel>
                                         </Grid>
@@ -1145,53 +1145,54 @@
                         <TextBlock Text="{x:Static c:Glyphs.Settings}" Style="{StaticResource SectionIcon}" />
                         <TextBlock Text="Settings" Style="{StaticResource SectionTitle}" />
                     </StackPanel>
-                    <TextBlock Text="{Binding ConfigSources}" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" FontSize="11"
+                    <TextBlock Text="{Binding ConfigSources}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" FontSize="11"
                                Visibility="{Binding ConfigSources, Converter={StaticResource Vis}}" />
                     <Button Style="{StaticResource Link}" Command="{Binding SettingsCommand}" Margin="0,6,0,0" HorizontalAlignment="Left">
                         <StackPanel Orientation="Horizontal">
-                            <TextBlock Text="{x:Static c:Glyphs.Edit}" Style="{StaticResource Icon}" Foreground="{StaticResource PrimaryBrush}" Margin="0,0,8,0" />
-                            <TextBlock Text="Open settings" Foreground="{StaticResource PrimaryBrush}" />
+                            <TextBlock Text="{x:Static c:Glyphs.Edit}" Style="{StaticResource Icon}" Foreground="{DynamicResource PrimaryBrush}" Margin="0,0,8,0" />
+                            <TextBlock Text="Open settings" Foreground="{DynamicResource PrimaryBrush}" />
                         </StackPanel>
                     </Button>
                     <Button Style="{StaticResource Link}" Command="{Binding OpenFolderCommand}" Margin="0,4,0,0" HorizontalAlignment="Left">
                         <StackPanel Orientation="Horizontal">
-                            <TextBlock Text="{x:Static c:Glyphs.Folder}" Style="{StaticResource Icon}" Foreground="{StaticResource PrimaryBrush}" Margin="0,0,8,0" />
-                            <TextBlock><Run Text="Open another folder" Foreground="{StaticResource PrimaryBrush}" /><Run Text="  ctrl+o" Foreground="{StaticResource MutedBrush}" /></TextBlock>
+                            <TextBlock Text="{x:Static c:Glyphs.Folder}" Style="{StaticResource Icon}" Foreground="{DynamicResource PrimaryBrush}" Margin="0,0,8,0" />
+                            <TextBlock><Run Text="Open another folder" Foreground="{DynamicResource PrimaryBrush}" /><Run Text="  ctrl+o" Foreground="{DynamicResource MutedBrush}" /></TextBlock>
                         </StackPanel>
                     </Button>
+                    <Button Style="{StaticResource Link}" HorizontalAlignment="Left" Margin="0,6,0,0" Foreground="{DynamicResource PrimaryBrush}" Click="OpenWorkflow" Content="Open workflow, scenario or PLC MAP…" />
                 </StackPanel>
             </ScrollViewer>
         </Border>
 
         <!-- Status bar -->
         <DockPanel Grid.Row="1" Grid.ColumnSpan="2" Margin="28,3,20,5">
-            <TextBlock DockPanel.Dock="Right" Text="{Binding VersionText}" Foreground="{StaticResource MutedBrush}" Margin="24,0,0,0" />
+            <TextBlock DockPanel.Dock="Right" Text="{Binding VersionText}" Foreground="{DynamicResource MutedBrush}" Margin="24,0,0,0" />
             <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" Margin="0,0,18,0" Visibility="{Binding Branch, Converter={StaticResource Vis}}" ToolTip="Git branch">
-                <Path Data="{StaticResource BranchGeometry}" Stroke="{StaticResource PrimaryBrush}" StrokeThickness="1.2" Width="14" Height="17" VerticalAlignment="Center" Margin="0,0,6,0" />
-                <TextBlock Text="{Binding Branch}" Foreground="{StaticResource PrimaryBrush}" VerticalAlignment="Center" />
+                <Path Data="{StaticResource BranchGeometry}" Stroke="{DynamicResource PrimaryBrush}" StrokeThickness="1.2" Width="14" Height="17" VerticalAlignment="Center" Margin="0,0,6,0" />
+                <TextBlock Text="{Binding Branch}" Foreground="{DynamicResource PrimaryBrush}" VerticalAlignment="Center" />
             </StackPanel>
             <TextBlock DockPanel.Dock="Left" Text="{x:Static c:Glyphs.Folder}" Style="{StaticResource Icon}" Margin="0,0,8,0" Visibility="{Binding Root, Converter={StaticResource Vis}}" />
-            <TextBlock Text="{Binding Root}" Foreground="{StaticResource MutedBrush}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+            <TextBlock Text="{Binding Root}" Foreground="{DynamicResource MutedBrush}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
         </DockPanel>
 
         <!-- Command palette, sessions, recent folders -->
-        <Grid x:Name="Overlay" Grid.RowSpan="2" Grid.ColumnSpan="2" Background="{StaticResource OverlayBrush}"
+        <Grid x:Name="Overlay" Grid.RowSpan="2" Grid.ColumnSpan="2" Background="{DynamicResource OverlayBrush}"
               Visibility="{Binding Picker, Converter={StaticResource Vis}}" MouseLeftButtonDown="Overlay_MouseDown">
             <Border DataContext="{Binding Picker}" Width="640" MaxHeight="540" VerticalAlignment="Top" Margin="0,90,0,0"
-                    Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" Padding="0,14,0,10"
+                    Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" Padding="0,14,0,10"
                     MouseLeftButtonDown="Dialog_MouseDown">
                 <DockPanel>
                     <Grid DockPanel.Dock="Top" Margin="16,0,16,10">
                         <TextBlock Text="{Binding Title}" FontWeight="Bold" />
-                        <TextBlock Text="esc" Foreground="{StaticResource MutedBrush}" HorizontalAlignment="Right" />
+                        <TextBlock Text="esc" Foreground="{DynamicResource MutedBrush}" HorizontalAlignment="Right" />
                     </Grid>
                     <Grid DockPanel.Dock="Top" Margin="16,0,16,10">
                         <TextBox x:Name="PickerSearch" Style="{StaticResource InputBox}" Text="{Binding Query, UpdateSourceTrigger=PropertyChanged}"
                                  PreviewKeyDown="PickerSearch_PreviewKeyDown" />
-                        <TextBlock Text="{Binding Placeholder}" Foreground="{StaticResource MutedBrush}" IsHitTestVisible="False"
+                        <TextBlock Text="{Binding Placeholder}" Foreground="{DynamicResource MutedBrush}" IsHitTestVisible="False"
                                    Visibility="{Binding Query, Converter={StaticResource Vis}, ConverterParameter=not}" />
                     </Grid>
-                    <TextBlock DockPanel.Dock="Top" Text="No matches" Foreground="{StaticResource MutedBrush}" Margin="16,0,16,6"
+                    <TextBlock DockPanel.Dock="Top" Text="No matches" Foreground="{DynamicResource MutedBrush}" Margin="16,0,16,6"
                                Visibility="{Binding IsEmpty, Converter={StaticResource Vis}}" />
                     <ListBox x:Name="PickerList" Style="{StaticResource PlainList}" ItemsSource="{Binding Visible}" SelectedItem="{Binding Selected}"
                              Focusable="False" PreviewMouseLeftButtonUp="PickerList_Click" SelectionChanged="List_SelectionChanged">
@@ -1206,10 +1207,10 @@
                                     <TextBlock Text="{Binding Icon}" Style="{StaticResource Icon}" FontSize="16" VerticalAlignment="Top" Margin="0,1,0,0" />
                                     <StackPanel Grid.Column="1">
                                         <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis" />
-                                        <TextBlock Text="{Binding Detail}" Foreground="{StaticResource MutedBrush}" TextTrimming="CharacterEllipsis"
+                                        <TextBlock Text="{Binding Detail}" Foreground="{DynamicResource MutedBrush}" TextTrimming="CharacterEllipsis"
                                                    Visibility="{Binding Detail, Converter={StaticResource Vis}}" />
                                     </StackPanel>
-                                    <TextBlock Grid.Column="2" Text="{Binding Hint}" Foreground="{StaticResource MutedBrush}" Margin="16,0,0,0" VerticalAlignment="Top" />
+                                    <TextBlock Grid.Column="2" Text="{Binding Hint}" Foreground="{DynamicResource MutedBrush}" Margin="16,0,0,0" VerticalAlignment="Top" />
                                 </Grid>
                             </DataTemplate>
                         </ListBox.ItemTemplate>

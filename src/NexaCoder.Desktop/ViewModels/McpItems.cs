@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
@@ -149,7 +149,7 @@ namespace NexaCoder.Desktop.ViewModels
             }
             else if (_tools.Count > 0) Tools = Array.Empty<McpToolEntry>();
 
-            Detail = IsConnected ? Count(_tools.Count) : _server.Problem ?? "";
+            Detail = IsConnected ? Count(_tools.Count) + (_server.AuthoringStatus.Length > 0 ? " · " + _server.AuthoringStatus : "") : _server.Problem ?? "";
             OnPropertyChanged(nameof(CanStart));
             OnPropertyChanged(nameof(CanStop));
         }

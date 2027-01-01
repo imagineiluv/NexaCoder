@@ -28,6 +28,11 @@
     <OutputPath>bin\Release\</OutputPath>
     <DefineConstants>TRACE</DefineConstants>
   </PropertyGroup>
+  <ItemGroup Condition="'$(NexaSplashDirectory)' != '' and Exists('$(NexaSplashDirectory)\NexaCoder.jpg')">
+    <EmbeddedResource Include="$(NexaSplashDirectory)\NexaCoder.jpg">
+      <LogicalName>Nexa.Startup.jpg</LogicalName>
+    </EmbeddedResource>
+  </ItemGroup>
   <ItemGroup>
     <Reference Include="System" />
     <Reference Include="System.Core" />
@@ -37,6 +42,15 @@
     <Reference Include="WindowsBase" />
     <Reference Include="PresentationCore" />
     <Reference Include="PresentationFramework" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- The look of the window: theme, controls and dialogs. The DLLs are in the repository, see lib\README.md. -->
+    <Reference Include="NexaFramework.Design.Core">
+      <HintPath>..\..\lib\NexaFramework\NexaFramework.Design.Core.dll</HintPath>
+    </Reference>
+    <Reference Include="NexaFramework.Design.Wpf">
+      <HintPath>..\..\lib\NexaFramework\NexaFramework.Design.Wpf.dll</HintPath>
+    </Reference>
   </ItemGroup>
   <ItemGroup>
     <!-- Edge (WebView2) for Google search: Google gives results only to a browser that runs JavaScript. The runtime is part of
@@ -66,6 +80,10 @@
       <Generator>MSBuild:Compile</Generator>
       <SubType>Designer</SubType>
     </Page>
+    <Page Include="Palette.xaml">
+      <Generator>MSBuild:Compile</Generator>
+      <SubType>Designer</SubType>
+    </Page>
     <Page Include="Theme.xaml">
       <Generator>MSBuild:Compile</Generator>
       <SubType>Designer</SubType>
@@ -78,9 +96,15 @@
     <Resource Include="Assets\nexacoder.ico" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="VersionGraph.cs" />
+    <Compile Include="WorkflowWindow.Versions.cs" />
+
+    <Compile Include="WorkflowWindow.Plc.cs" />
+    <Compile Include="WorkflowWindow.cs" />
     <Compile Include="..\SharedAssemblyInfo.cs">
       <Link>Properties\SharedAssemblyInfo.cs</Link>
     </Compile>
+    <Compile Include="StartupImage.cs" />
     <Compile Include="App.xaml.cs">
       <DependentUpon>App.xaml</DependentUpon>
       <SubType>Code</SubType>
@@ -92,6 +116,7 @@
     <Compile Include="Commands\PromptSuggestion.cs" />
     <Compile Include="Commands\SlashCommands.cs" />
     <Compile Include="Controls\ChatPanel.cs" />
+    <Compile Include="Controls\AppColors.cs" />
     <Compile Include="Controls\Converters.cs" />
     <Compile Include="Controls\EditorCommands.cs" />
     <Compile Include="Controls\Glyphs.cs" />

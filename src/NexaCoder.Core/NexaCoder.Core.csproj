@@ -38,6 +38,20 @@
     <PackageReference Include="YamlDotNet" Version="18.1.2" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="Mcp\PlcDebugger.cs" />
+    <Compile Include="Mcp\QualityReport.cs" />
+    <Compile Include="Mcp\SignalProposal.cs" />
+    <Compile Include="Mcp\SignalDraft.cs" />
+    <Compile Include="Mcp\MapFileSet.cs" />
+    <Compile Include="Mcp\MapRelocation.cs" />
+    <Compile Include="Mcp\SignalChange.cs" />
+    <Compile Include="Mcp\CoverageJournal.cs" />
+    <Compile Include="Mcp\LabelCoverage.cs" />
+    <Compile Include="Mcp\ScenarioTrace.cs" />
+    <Compile Include="Mcp\ScenarioExecution.cs" />
+    <Compile Include="Mcp\ScenarioValidation.cs" />
+    <Compile Include="Files\GraphRevision.cs" />
+    <Compile Include="Files\WorkflowGraph.cs" />
     <Compile Include="..\SharedAssemblyInfo.cs">
       <Link>Properties\SharedAssemblyInfo.cs</Link>
     </Compile>

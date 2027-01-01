@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
@@ -92,6 +92,16 @@ namespace NexaCoder.Desktop.Controls
         }
 
         Brush Resource(string key, Brush fallback) => TryFindResource(key) as Brush ?? fallback;
+
+        protected override void OnPropertyChanged(DependencyPropertyChangedEventArgs e)
+        {
+            base.OnPropertyChanged(e);
+            if (e.Property == ForegroundProperty && IsLoaded)
+            {
+                Replace(0, MarkdownParser.Parse(Markdown));
+                FitTables();
+            }
+        }
 
         internal void Render()
         {

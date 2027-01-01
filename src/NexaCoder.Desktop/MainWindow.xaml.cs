@@ -13,6 +13,9 @@ using NexaCoder.Desktop.Controls;
 using NexaCoder.Desktop.Services;
 using NexaCoder.Desktop.Text;
 using NexaCoder.Desktop.ViewModels;
+using NexaFramework.Design;
+using NexaFramework.Design.ViewModels;
+using NexaFramework.Design.Wpf;
 
 namespace NexaCoder.Desktop
 {
@@ -43,7 +46,7 @@ namespace NexaCoder.Desktop
             {
                 PickFolder = () => NativeMethods.PickFolder(this, _vm!.HasFolder ? _vm.Root : null),
                 PickFiles = PickFiles,
-                Confirm = (title, message) => MessageBox.Show(this, message, title, MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes,
+                Confirm = (title, message) => title == "Goal" ? Ask(title, message, "Start", false) : Ask(title, message, title),
                 CloseWindow = Close,
             };
             DataObject.AddPastingHandler(PromptBox, PromptBox_Pasting);
@@ -108,6 +111,13 @@ namespace NexaCoder.Desktop
             if (settings.Maximized) WindowState = WindowState.Maximized;
         }
 
+        /// <summary>
+        /// Asks first: the button says what it does. When the answer can lose work, the button is red and enter answers Cancel
+        /// until the user moves to it.
+        /// </summary>
+        bool Ask(string title, string text, string accept, bool canLoseWork = true) =>
+            MessageDialog.Show(this, new DialogQuestion(title, text) { AcceptText = accept, IsDestructive = canLoseWork }) == DialogAnswer.Accept;
+
         /// <summary>Set once the user agreed to stop the agent and quit; a second close while it stops closes at once.</summary>
         bool _quitting;
 
@@ -118,8 +128,7 @@ namespace NexaCoder.Desktop
                 // Closing at once would skip what stopping does: end the commands the agent started (builds, tests) and
                 // save the last step, so /undo still works after -c. So stop first, wait for it, then close.
                 e.Cancel = true;
-                if (MessageBox.Show(this, "The agent is still working. Stop it and quit?\n(The session is saved; what it already changed stays changed.)",
-                        "NexaCoder", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
+                if (!Ask("Stop the agent and quit?", "The agent is still working. The session is saved; what it already changed stays changed.", "Stop and quit"))
                 {
                     return;
                 }

@@ -174,17 +174,26 @@ namespace NexaCoder.Core.Mcp
             return tools;
         }
 
-        public async Task<McpCallResult> CallToolAsync(string name, JsonObject arguments, TimeSpan timeout, CancellationToken cancellationToken)
-        {
-            var result = await RequestAsync(
-                "tools/call",
-                new JsonObject { ["name"] = name, ["arguments"] = arguments.DeepClone() },
-                timeout,
-                cancellationToken).ConfigureAwait(false);
-            bool isError = result["isError"] is JsonValue flag && flag.TryGetValue<bool>(out var e) && e;
-            return new McpCallResult(FormatContent(result), isError);
-        }
+        readonly ConcurrentDictionary<string,Action<string>> _progress=new();
 
+        public async Task<McpCallResult> CallToolAsync(string name, JsonObject arguments, TimeSpan timeout,
+            CancellationToken cancellationToken,Action<string>? progress=null)
+        {
+            var parameters=new JsonObject { ["name"]=name,["arguments"]=arguments.DeepClone() };
+            string key=Guid.NewGuid().ToString("N");
+            if (progress!=null)
+            {
+                parameters["_meta"]=new JsonObject { ["progressToken"]=key };
+                _progress[key]=progress;
+            }
+            try
+            {
+                var result=await RequestAsync("tools/call",parameters,timeout,cancellationToken).ConfigureAwait(false);
+                bool isError=result["isError"] is JsonValue flag && flag.TryGetValue<bool>(out var e) && e;
+                return new McpCallResult(FormatContent(result),isError);
+            }
+            finally { if (progress!=null) _progress.TryRemove(key,out _); }
+        }
         /// <summary>Text for the model: text blocks as they are, other blocks described in one line.</summary>
         public static string FormatContent(JsonObject result)
         {
@@ -332,7 +341,14 @@ namespace NexaCoder.Core.Mcp
                 if (id is null)
                 {
                     if (method == "notifications/tools/list_changed") ToolsChanged?.Invoke();
-                    return; // logging, progress and other notifications are not used
+                    if (method=="notifications/progress" && message["params"] is JsonObject p &&
+                        Str(p["progressToken"]) is string key && Str(p["message"]) is string update &&
+                        _progress.TryGetValue(key,out var report))
+                    {
+                        try { report(update); }
+                        catch (Exception) { /* An observer cannot terminate the MCP read loop. */ }
+                    }
+                    return;
                 }
 
                 // A request from the server. NexaCoder declares no client capabilities, so only ping is answered.

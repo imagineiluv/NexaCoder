@@ -3,8 +3,12 @@ using System.IO;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Threading;
+using NexaCoder.Desktop.Controls;
 using NexaCoder.Desktop.Services;
 using NexaCoder.Desktop.Text;
+using NexaFramework.Design;
+using NexaFramework.Design.ViewModels;
+using NexaFramework.Design.Wpf;
 
 namespace NexaCoder.Desktop
 {
@@ -24,6 +28,8 @@ namespace NexaCoder.Desktop
                 args.SetObserved();
             };
             TextCopy.Register();
+            WidgetTexts.Current = WidgetTexts.CreateEnglish();
+            AppColors.Follow(Resources);
 
             // web.search.provider "google" searches in Edge, which only this app has.
             NexaCoder.Tools.WebTools.Browser = new EdgeGoogleSearch();
@@ -38,7 +44,9 @@ namespace NexaCoder.Desktop
                 else if (!arg.StartsWith("-", StringComparison.Ordinal)) folder = arg;
             }
 
-            var window = new MainWindow(folder, continueLatest);
+            MainWindow window;
+            using (Nexa.Startup.StartupImage.Show("NexaCoder"))
+                window = new MainWindow(folder, continueLatest);
             MainWindow = window;
             window.Show();
 
@@ -49,10 +57,18 @@ namespace NexaCoder.Desktop
         void OnUnhandledException(object sender, DispatcherUnhandledExceptionEventArgs e)
         {
             var path = Log(e.Exception);
-            MessageBox.Show(
-                $"{e.Exception.Message}\n\nNexaCoder keeps running; the details are in {path ?? "(could not write the log)"}.",
-                "NexaCoder: unexpected error", MessageBoxButton.OK, MessageBoxImage.Error);
             e.Handled = true;
+            var text = $"{e.Exception.Message}\n\nNexaCoder keeps running; the details are in {path ?? "(could not write the log)"}.";
+            try
+            {
+                new WindowDialogs().Ask(new DialogQuestion("Unexpected error", text) { Tone = VisualTone.Danger, CancelText = null });
+            }
+            catch (Exception ex)
+            {
+                // The error may be in the theme or in drawing, which the dialog needs as well: then the system's own box.
+                Log(ex);
+                MessageBox.Show(text, "NexaCoder: unexpected error", MessageBoxButton.OK, MessageBoxImage.Error);
+            }
         }
 
         /// <summary>Appends the error to ~/.nexacoder/desktop-errors.log; returns its path, or null when it could not be written.</summary>

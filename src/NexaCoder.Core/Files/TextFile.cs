@@ -89,7 +89,7 @@ namespace NexaCoder.Core.Files
             stream.Write(bytes, 0, bytes.Length);
         }
 
-        static byte[] Encoded(string normalizedText, TextFileFormat format)
+        internal static byte[] Encoded(string normalizedText, TextFileFormat format)
         {
             var text = format.NewLine == "\n" ? normalizedText : normalizedText.Replace("\n", format.NewLine);
             var encoding = format.Encoding;

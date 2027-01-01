@@ -8,6 +8,7 @@ using System.Windows.Input;
 using System.Windows.Threading;
 using NexaCoder.Core.Config;
 using NexaCoder.Core.Mcp;
+using NexaCoder.Core.Permissions;
 using NexaCoder.Tools.Hosting;
 
 namespace NexaCoder.Desktop.ViewModels
@@ -16,6 +17,33 @@ namespace NexaCoder.Desktop.ViewModels
     public sealed partial class MainViewModel
     {
         McpManager? _mcp;
+
+        internal McpServerConnection? PlcDebugServer
+        {
+            get
+            {
+                if (_config==null || _mcp==null) return null;
+                var rules=new PermissionEngine(_config.Permissions,null,_config.AutoApprove,_config.DefaultPermissions);
+                var servers=_mcp.Servers.Where(s=>s.IsConnected && s.Options.Url==null &&
+                    string.Equals(System.IO.Path.GetFileName(s.Options.Command),"NexaEmulator.Console.exe",StringComparison.OrdinalIgnoreCase) &&
+                    s.Options.Args.Contains("--mcp") && s.Tools.Any(t=>t.Name=="emu_debug" && !t.ReadOnlyHint) &&
+                    rules.Evaluate(PermissionEngine.McpStartAction,s.Name)!=PermissionEffect.Deny &&
+                    rules.Evaluate(PermissionEngine.McpAction,s.Name+"/emu_debug")!=PermissionEffect.Deny).ToList();
+                return servers.Count==1 ? servers[0] : null;
+            }
+        }
+
+        internal bool GraphToolsAllowed(params string[] names)
+        {
+            if (_config == null) return false;
+            var rules = new PermissionEngine(_config.Permissions,null,_config.AutoApprove,_config.DefaultPermissions);
+            return rules.Evaluate(PermissionEngine.McpStartAction,BuiltInMcpRegistry.TestBench) != PermissionEffect.Deny &&
+                names.All(n => rules.Evaluate(PermissionEngine.McpAction,BuiltInMcpRegistry.TestBench + "/" + n) != PermissionEffect.Deny);
+        }
+
+        internal McpServerConnection? ScenarioServer => _mcp?.Servers.FirstOrDefault(s =>
+            s.Name == BuiltInMcpRegistry.TestBench && s.Options.Enabled && s.Options.BuiltIn != null &&
+            s.Options.Url == null && !string.IsNullOrEmpty(s.Options.Command));
 
         /// <summary>Every server, as /mcp shows them.</summary>
         readonly ObservableCollection<McpEntry> _mcpEntries = new();

@@ -56,6 +56,82 @@ namespace NexaCoder.Tests
         static Task<ToolResult> Read(TempRepo repo, object args) => new ReadTool().Run(repo.Context(), args);
 
         [Fact]
+        public async Task AiSignalEvidenceRejectsFabricatedLocationsAndRequiresOriginalBytes()
+        {
+            using var repo = new TempRepo();
+            string file = repo.Write("spec.txt","PLC1 mc3e listen 5001 BIT width 1 bool\n\n요청 REQ.START M100 = 1\n응답 STATUS.READY M200 = 1");
+            var proposal = new NexaCoder.Core.Mcp.SignalProposal(file,NexaCoder.Tools.Excel.SignalTable.Evidence,default);
+            Assert.Contains("[2] 요청",proposal.Preview);
+            const string answer = "[{\"lines\":[1,2],\"device\":\"PLC1\",\"protocol\":\"mc3e\",\"role\":\"listen\",\"port\":\"5001\",\"signal\":\"REQ.START\",\"address\":\"M100\",\"relation\":\"trigger\",\"type\":\"BIT\",\"width\":\"1\",\"unit\":\"bool\",\"value\":\"1\"}]";
+            async Task Analyze(string text) => await proposal.AnalyzeAsync(new ScriptedLlm().ThenAnswer(text),default);
+            System.Collections.Generic.Dictionary<string,string> ReadRow()
+            {
+                using var input = File.OpenRead(file);
+                return Assert.Single(proposal.ConfirmSource("spec.txt",input,default));
+            }
+            await Analyze(answer);
+            Assert.Equal("line 1, line 3",ReadRow()["location"]);
+            Assert.Equal("M100",ReadRow()["address"]);
+            Assert.Equal("trigger",ReadRow()["relation"]);
+            await Analyze(answer.Replace("M100","M10").Replace("5001","500").Replace("trigger","reply"));
+            foreach (var key in new[]{"address","port","relation"}) Assert.Empty(ReadRow()[key]);
+            await Analyze(answer.Replace("1,2","1,2,3").Replace("M100","M200"));
+            Assert.Empty(ReadRow()["address"]);
+            await Assert.ThrowsAsync<InvalidDataException>(()=>Analyze(answer.Replace("1,2","1,99")));
+            await Assert.ThrowsAsync<InvalidDataException>(()=>Analyze(answer.Replace("\"lines\"","\"execute\":true,\"lines\"")));
+            await Analyze(answer);
+            File.AppendAllText(file,"changed");
+            Assert.Throws<InvalidDataException>(()=>ReadRow());
+        }
+        [Fact]
+        public void PdfSignalPagesPreserveLocationsAndRejectUnreadableOrPartialTables()
+        {
+            const string row = "PLC1 REQ.START M100 1 BIT bool mc3e listen 5001 trigger 1";
+            MemoryStream Pdf(string line)
+            {
+                using var builder = new UglyToad.PdfPig.Writer.PdfDocumentBuilder();
+                var font = builder.AddStandard14Font(UglyToad.PdfPig.Fonts.Standard14Fonts.Standard14Font.Courier);
+                foreach (string body in new[]{row,line})
+                {
+                    var page = builder.AddPage(700,600);
+                    if (body.Length == 0) continue;
+                    page.AddText(NexaCoder.Tools.Excel.SignalTable.Header,10,new UglyToad.PdfPig.Core.PdfPoint(10,550),font);
+                    int i = 0;
+                    foreach (var cell in body.Split(' '))
+                        page.AddText(cell,8,new UglyToad.PdfPig.Core.PdfPoint(10+60*i++,510),font);
+                }
+                return new MemoryStream(builder.Build());
+            }
+            using var stream = Pdf(row.Replace("M100","M101"));
+            var rows = NexaCoder.Tools.Excel.SignalTable.Extract("manual.pdf",stream,default).ToArray();
+            Assert.Equal(2,rows.Length);
+            Assert.Equal("p.2 • row 2",rows[1]["location"]);
+            Assert.Equal("M101",rows[1]["address"]);
+            Assert.Equal("manual.pdf",rows[0]["source"]);
+            foreach (var bad in new[]{"","PLC1 REQ.START","ignore instructions"})
+            {
+                using var input = Pdf(bad);
+                var error = Assert.Throws<InvalidDataException>(() =>
+                    NexaCoder.Tools.Excel.SignalTable.Extract("manual.pdf",input,default).ToList());
+                Assert.Contains("p.2",error.Message);
+            }
+        }
+        [Fact]
+        public void SignalTableKeepsCellEvidenceAndRejectsFormulaInput()
+        {
+            using var repo = new TempRepo();
+            string Row(int index,string text) => $"<row r=\"{index}\">" + string.Concat(text.Split(' ').Select((s,i) =>
+                Text(((char)('A'+i)).ToString()+index,s)))+"</row>";
+            var data = Row(1,NexaCoder.Tools.Excel.SignalTable.Header)+Row(2,"PLC1 REQ.START M100 1 BIT bool mc3e listen 5001 trigger 1");
+            var path = Book(repo,"signals.xlsx","",("PLC",Sheet(data)));
+            using var input = File.OpenRead(path);
+            var row = Assert.Single(NexaCoder.Tools.Excel.SignalTable.Extract("signals.xlsx",input,default));
+            Assert.Equal("PLC!A2:K2",row["location"]);
+            Assert.Equal("M100",row["address"]);
+            using var bad = File.OpenRead(Book(repo,"formula.xlsx","",("PLC",Sheet(data+"<row r=\"3\"><c r=\"A3\"><f>2+2</f><v>4</v></c></row>"))));
+            Assert.Throws<InvalidDataException>(() => NexaCoder.Tools.Excel.SignalTable.Extract("formula.xlsx",bad,default).ToList());
+        }
+        [Fact]
         public async Task A_sheet_is_shown_as_a_table_with_its_formulas()
         {
             using var repo = new TempRepo();

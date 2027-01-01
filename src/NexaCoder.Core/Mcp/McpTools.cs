@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -101,6 +101,46 @@ namespace NexaCoder.Core.Mcp
 
         public bool IsConnected => _client?.IsConnected == true;
 
+        public string AuthoringStatus => IsConnected ? _authoring : "";
+        string _authoring = "";
+
+        // Only the built-in local TestBench has a fixed, read-only discovery contract.
+        // A remote tool's readOnlyHint alone must never trigger an automatic invocation.
+        async Task<string> InspectAuthoringAsync(McpClient client, IReadOnlyList<McpToolInfo> tools, TimeSpan timeout, CancellationToken token)
+        {
+            if (Options.BuiltIn == null) return "";
+            bool Has(string name) => tools.Any(t => t.Name == name && t.ReadOnlyHint);
+            if (Has("emu_nodes") && Has("emu_check")) return "Workflow · emu_nodes → emu_check";
+            if (Has("sim_guide") && Has("sim_check")) return "SECS scenario · sim_guide → sim_check";
+            if (Name != BuiltInMcpRegistry.TestBench || !Has("authoring_catalog") || Options.Url != null) return "";
+            const string unavailable = "Scenario guide unavailable";
+            try
+            {
+                var answer = await client.CallToolAsync("authoring_catalog", new JsonObject(), timeout, token).ConfigureAwait(false);
+                if (answer.IsError || answer.Text.Length > 16384) return unavailable;
+                var root = JsonNode.Parse(answer.Text) as JsonObject;
+                if (root?["version"]?.ToJsonString() != "1" || root["skills"] is not JsonArray skills) return unavailable;
+                if (skills.Count == 0) return "No authoring skills";
+                foreach (var item in skills.OfType<JsonObject>())
+                {
+                    if (McpClient.Str(item["skillId"]) != "testbench-scenario" ||
+                        McpClient.Str(item["artifactKind"]) != "scenario" ||
+                        McpClient.Str(item["format"]) != "nexa-scenario/0.1" ||
+                        McpClient.Str(item["guideTool"]) != "tb_authoring_guide" ||
+                        McpClient.Str(item["checkTool"]) != "tb_validate_draft" ||
+                        !Has("tb_authoring_guide") || !Has("tb_validate_draft")) continue;
+                    var version = McpClient.Str(item["version"]);
+                    if (version is null || !Regex.IsMatch(version, @"\A[0-9]{1,4}(\.[0-9]{1,4}){1,3}\z")) return unavailable;
+                    return $"TestBench scenario v{version} · tb_authoring_guide → tb_validate_draft";
+                }
+                return unavailable;
+            }
+            catch (Exception ex) when (ex is JsonException or McpException or InvalidOperationException or ArgumentException or IOException)
+            {
+                return unavailable;
+            }
+        }
+
         public string? ServerInfo => _client?.ServerName is { } n ? n + (_client.ServerVersion is { } v ? " " + v : "") : null;
 
         /// <summary>Raised when the server's tool list changed (after tools/list_changed and a fresh tools/list).</summary>
@@ -153,6 +193,7 @@ namespace NexaCoder.Core.Mcp
                     var timeout = TimeSpan.FromSeconds(Math.Max(1, Options.StartupTimeoutSeconds));
                     await client.InitializeAsync(ClientVersion, timeout, cancellationToken).ConfigureAwait(false);
                     var tools = Filter(await client.ListToolsAsync(timeout, cancellationToken).ConfigureAwait(false));
+                    _authoring = await InspectAuthoringAsync(client, tools, timeout, cancellationToken).ConfigureAwait(false);
                     client.ToolsChanged += () => _ = RefreshToolsAsync(client);
                     _client = client;
                     Volatile.Write(ref _tools, tools);
@@ -212,7 +253,9 @@ namespace NexaCoder.Core.Mcp
             try
             {
                 var tools = Filter(await client.ListToolsAsync(TimeSpan.FromSeconds(Math.Max(1, Options.StartupTimeoutSeconds)), CancellationToken.None).ConfigureAwait(false));
+                var status = await InspectAuthoringAsync(client, tools, TimeSpan.FromSeconds(Math.Max(1, Options.StartupTimeoutSeconds)), CancellationToken.None).ConfigureAwait(false);
                 if (!ReferenceEquals(client, _client)) return;
+                _authoring = status;
                 Volatile.Write(ref _tools, tools);
                 ToolsChanged?.Invoke();
             }
@@ -223,7 +266,7 @@ namespace NexaCoder.Core.Mcp
         }
 
         /// <summary>Calls a tool; a server that has exited since is started again once.</summary>
-        public async Task<McpCallResult> CallAsync(string tool, JsonObject arguments, CancellationToken cancellationToken)
+        public async Task<McpCallResult> CallAsync(string tool, JsonObject arguments, CancellationToken cancellationToken,Action<string>? progress=null)
         {
             var client = _client;
             if (State == McpServerState.Stopped) throw new McpException("the user stopped this server");
@@ -238,7 +281,7 @@ namespace NexaCoder.Core.Mcp
                 client = _client!;
             }
 
-            return await client.CallToolAsync(tool, arguments, TimeSpan.FromSeconds(Math.Max(1, Options.TimeoutSeconds)), cancellationToken).ConfigureAwait(false);
+            return await client.CallToolAsync(tool, arguments, TimeSpan.FromSeconds(Math.Max(1, Options.TimeoutSeconds)), cancellationToken,progress).ConfigureAwait(false);
         }
 
         public void Dispose()
@@ -265,6 +308,9 @@ namespace NexaCoder.Core.Mcp
             var description = info.Description.Trim().Length > 0 ? info.Description.Trim() : info.Title ?? info.Name;
             if (description.Length > MaxDescription) description = description.Substring(0, MaxDescription) + "...";
             Description = $"[MCP server {server.Name}] {description}";
+            if (IsBuiltInTestBench && server.AuthoringStatus.StartsWith("TestBench scenario v", StringComparison.Ordinal)
+                && info.Name is "tb_profiles" or "tb_validate_draft" or "tb_authoring_guide" or "tb_create_draft")
+                Description += $" For scenario authoring, read {McpManager.ToolName(server.Name, "tb_authoring_guide")} first, then check each candidate with {McpManager.ToolName(server.Name, "tb_validate_draft")}. Check valid and workflowValid separately from execution.";
             if (IsTestBenchRetest) Description += " Separate operator confirmation and reset acknowledgement are required. Never resend on unknown state.";
             if (IsTestBenchRunStart) Description += " A group-derived case requires a matching group preview, reset acknowledgement and separate operator confirmation. Never resend on unknown state.";
             Parameters = CleanSchema(info.InputSchema);
@@ -278,7 +324,7 @@ namespace NexaCoder.Core.Mcp
 
         /// <summary>The server's readOnlyHint: such tools are offered in plan mode too (and still ask before running).</summary>
         public bool IsReadOnly => _info.ReadOnlyHint && !(IsBuiltInTestBench &&
-            (_info.Name is "tb_create_draft" or "tb_run_cancel" || IsTestBenchRunStart || IsTestBenchRetest));
+            (_info.Name is "tb_create_draft" or "tb_label_case" or "tb_run_cancel" or "tb_debug_control" or "tb_debug_write" || IsTestBenchRunStart || IsTestBenchRetest));
 
         bool IsBuiltInTestBench => _server.Options.BuiltIn is not null &&
             _server.Name.Equals(BuiltInMcpRegistry.TestBench, StringComparison.OrdinalIgnoreCase);
@@ -371,14 +417,18 @@ namespace NexaCoder.Core.Mcp
             // Keep legacy single-case starts on their existing permission path if no group fields are supplied.
             var retest = IsTestBenchRetest;
             var grouped = (IsTestBenchRunStart || retest) && HasGroupPlanFields(args.Raw);
-            var freshApproval = retest || grouped;
+            var debugWrite = IsBuiltInTestBench && _info.Name == "tb_debug_write";
+            var label = IsBuiltInTestBench && _info.Name == "tb_label_case";
+            if (label && !TrueFlag(args.Raw,"confirm")) return ToolResult.Error("Confirm the local label simulation first.");
+            var freshApproval = retest || grouped || debugWrite || label;
             // Freeze the exact arguments presented for approval before awaiting the operator.
             var arguments = freshApproval ? (JsonObject)args.Raw.DeepClone() : args.Raw;
             if (freshApproval && !LocalRunEnabled)
                 return ToolResult.Error("Local TestBench runs are not enabled in the owner's settings.");
             if (grouped && !ValidGroupPlanArguments(arguments))
                 return ToolResult.Error("Group-derived execution requires exactly one group or ungrouped=true, an exact scenario, a 64-character lowercase hexadecimal planFingerprint and an optional valid skipScenarioIds array. Preview the group first.");
-            if (freshApproval && (!TrueFlag(arguments, "confirm") || !TrueFlag(arguments, "resetConfirmed")))
+            if (debugWrite && !TrueFlag(arguments,"confirm")) return ToolResult.Error("Explicit confirmation is required for debug writes.");
+            if ((retest || grouped) && (!TrueFlag(arguments, "confirm") || !TrueFlag(arguments, "resetConfirmed")))
                 return ToolResult.Error("TestBench retest or group-derived execution requires confirm=true and resetConfirmed=true after the operator confirms the local test state was reset.");
 
             var preview = arguments.ToJsonString(new JsonSerializerOptions { WriteIndented = true }).Replace("\r\n", "\n");
