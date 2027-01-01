@@ -107,6 +107,9 @@ namespace NexaCoder.Core.Tools
             };
         }
 
+        /// <summary>Recognizes only this native in-memory reader, not another provider using the same name.</summary>
+        public static bool IsNativeReader(ITool? tool) => tool is TableRead;
+
         sealed class TableRead : ITool
         {
             readonly ClipboardTables _owner;

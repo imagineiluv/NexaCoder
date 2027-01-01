@@ -23,6 +23,15 @@ namespace NexaCoder.Core.Text
         public int NonEmptyCells { get; }
         public int InputChars { get; }
 
+        /// <summary>The exact source cell (relative one-based row and column), or an empty string for a blank cell.</summary>
+        public string CellValue(int row, int column)
+        {
+            if (row < 1 || row > RowCount) throw new ArgumentOutOfRangeException(nameof(row));
+            if (column < 1 || column > ColumnCount) throw new ArgumentOutOfRangeException(nameof(column));
+            foreach (var cell in _cells[row - 1]) if (cell.Column == column) return cell.Value;
+            return "";
+        }
+
         ClipboardTable(string[] rows, string[]? denseRows, Cell[][] cells, int columns, int nonEmpty, int inputChars)
         { _rows = rows; _denseRows = denseRows; _cells = cells; ColumnCount = columns; NonEmptyCells = nonEmpty; InputChars = inputChars; }
 

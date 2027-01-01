@@ -474,6 +474,72 @@ Actual:   (No exception was thrown)</Message>
         }
 
         [Fact]
+        public async Task Already_cancelled_run_does_not_start_the_process()
+        {
+            using var repo = new TempRepo();
+            using var stop = new CancellationTokenSource();
+            stop.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ProcessRunner.RunShellAsync(
+                "echo unexpected>started.txt", repo.Root, TimeSpan.FromSeconds(10), stop.Token));
+            Assert.False(File.Exists(repo.Path_("started.txt")));
+        }
+        [Fact]
+        public async Task Cancelling_does_not_inline_block_caller_on_real_process_tree_cleanup()
+        {
+            using var repo = new TempRepo();
+            using var stop = new CancellationTokenSource();
+            using var release = new ManualResetEventSlim(false);
+            var entered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            string marker = repo.Path_("ready.txt");
+            string script = "$ErrorActionPreference='Stop'\n" +
+                "$child=Start-Process -WindowStyle Hidden -FilePath (Join-Path $env:SystemRoot 'System32\\ping.exe') -ArgumentList '-n','45','127.0.0.1' -PassThru\n" +
+                "$marker='" + marker.Replace("'", "''") + "'\n" +
+                "[IO.File]::WriteAllText($marker+'.tmp', \"$PID,$($child.Id)\")\n" +
+                "[IO.File]::Move($marker+'.tmp',$marker)\n" +
+                "Start-Sleep -Seconds 45\n";
+            var run = ProcessRunner.RunCoreAsync(Path.Combine(Environment.SystemDirectory, "WindowsPowerShell\\v1.0\\powershell.exe"),
+                "-NoProfile -NonInteractive -EncodedCommand " + Convert.ToBase64String(Encoding.Unicode.GetBytes(script)), repo.Root,
+                TimeSpan.FromSeconds(60), stop.Token, null, 100, (process, budget) =>
+                {
+                    entered.TrySetResult(true);
+                    release.Wait(TimeSpan.FromSeconds(15));
+                    ProcessRunner.KillTree(process);
+                });
+            Process? parent = null, descendant = null;
+            Task? cancelled = null;
+            try
+            {
+                var wait = Stopwatch.StartNew();
+                while (!File.Exists(marker) && wait.Elapsed < TimeSpan.FromSeconds(15)) await Task.Delay(30);
+                Assert.True(File.Exists(marker), "Synthetic process tree did not start.");
+                var pids = File.ReadAllText(marker).Split(',').Select(int.Parse).ToArray();
+                parent = Process.GetProcessById(pids[0]);
+                descendant = Process.GetProcessById(pids[1]);
+                _ = parent.Handle; _ = descendant.Handle; // pin only the synthetic fixture processes
+                Assert.False(parent.HasExited); Assert.False(descendant.HasExited);
+                cancelled = Task.Run(() => stop.Cancel());
+                Assert.Same(entered.Task, await Task.WhenAny(entered.Task, Task.Delay(10000)));
+                // While the real cleanup has not yet been allowed to proceed, the cancellation caller must return.
+                Assert.Same(cancelled, await Task.WhenAny(cancelled, Task.Delay(2000)));
+            }
+            finally
+            {
+                release.Set();
+                if (cancelled is null) stop.Cancel();
+                else await cancelled;
+                try { await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await run); }
+                finally
+                {
+                    // The captured handles belong only to this fixture's own synthetic processes.
+                    bool parentExited = parent?.WaitForExit(3000) ?? false;
+                    bool descendantExited = descendant?.WaitForExit(3000) ?? false;
+                    try { if (parent is not null && !parent.HasExited) parent.Kill(); } finally { parent?.Dispose(); }
+                    try { if (descendant is not null && !descendant.HasExited) descendant.Kill(); } finally { descendant?.Dispose(); }
+                    Assert.True(parentExited && descendantExited, "The synthetic tree remained alive after cancellation cleanup.");
+                }
+            }
+        }
+        [Fact]
         public async Task Decodes_each_line_as_utf8_or_the_fallback_code_page()
         {
             if (TextFile.FallbackCodePage != 949) return; // The legacy line is only meaningful on Korean Windows.
@@ -542,6 +608,134 @@ Actual:   (No exception was thrown)</Message>
         }
     }
 
+    public class RequiredIsolationTests
+    {
+        [Fact]
+        public async Task Required_isolation_blocks_command_before_any_write_even_with_owner_allow()
+        {
+            using var repo = new TempRepo();
+            var owner = repo.Write("owner.json", "{\"requireOsIsolation\":true,\"autoApprove\":true}");
+            var config = NexaConfig.Load(repo.Root, appConfigPath: owner);
+            var prompt = new FixedApproval(ApprovalAnswer.Yes);
+            var context = repo.Context(config: config, autoApprove: true, prompt: prompt,
+                rules: new[] { new PermissionRule("command", "*", PermissionEffect.Allow) });
+            var result = await new RunCommandTool().Run(context, new { command = "echo synthetic>marker.txt" });
+            Assert.True(result.IsError, result.Output);
+            Assert.Contains("isolation", result.Output, StringComparison.OrdinalIgnoreCase);
+            Assert.False(File.Exists(repo.Path_("marker.txt")));
+            Assert.Empty(prompt.Requests);
+            Assert.Contains(context.Permissions.Audit, a => a.Event == "authorization" && a.Outcome == "isolation-unavailable");
+        }
+    }
+    public class IsolationPolicyTests
+    {
+        [Theory]
+        [InlineData("command")]
+        [InlineData("build")]
+        [InlineData("test")]
+        [InlineData("mcp_start")]
+        [InlineData("mcp")]
+        [InlineData("screen_act")]
+        [InlineData("screen")]
+        [InlineData("screen_vision")]
+        public async Task Isolation_requirement_beats_owner_allow_and_always_approval(string action)
+        {
+            var prompt = new FixedApproval(ApprovalAnswer.Always);
+            var engine = new PermissionEngine(new[] { new PermissionRule("*", "*", PermissionEffect.Allow) }, prompt, true, defaults: null, requireOsIsolation: true);
+            Assert.Equal(PermissionEffect.Deny, engine.Evaluate(action, "synthetic"));
+            Assert.False((await engine.RequestAsync(new PermissionRequest(action, "synthetic-secret", "secret-preview", "secret-preview"), CancellationToken.None)).Allowed);
+            Assert.Empty(prompt.Requests);
+            var audit = Assert.Single(engine.Audit);
+            Assert.Equal("isolation-unavailable", audit.Outcome);
+            Assert.DoesNotContain("secret", audit.ToString());
+        }
+
+        [Fact]
+        public async Task Build_and_test_abstain_before_toolchain_planning()
+        {
+            using var repo = new TempRepo();
+            var c = new NexaConfig { RequireOsIsolation = true };
+            var context = repo.Context(config: c);
+            var build = await new BuildTool().Run(context, new { });
+            var test = await new TestTool().Run(context, new { });
+            Assert.True(build.IsError);
+            Assert.True(test.IsError);
+            Assert.Contains(PermissionEngine.IsolationUnavailableReason, build.Output);
+            Assert.Contains(PermissionEngine.IsolationUnavailableReason, test.Output);
+            Assert.Null(context.Verification.LastReport);
+            Assert.Equal(2, context.Permissions.Audit.Count(a => a.Outcome == "isolation-unavailable"));
+        }
+
+        [Fact]
+        public async Task Window_discovery_does_not_start_screen_helper_when_isolation_required()
+        {
+            using var repo = new TempRepo();
+            var context = repo.Context(config: new NexaConfig { RequireOsIsolation = true });
+            using var helper = new IsolationScreen();
+            var windows = new OpenWindows(helper);
+            await Assert.ThrowsAsync<NexaCoder.Tools.Screen.ScreenException>(() => windows.ListAsync(context, CancellationToken.None));
+            Assert.Equal(0, helper.Calls);
+            Assert.Contains(context.Permissions.Audit, a => a.Outcome == "isolation-unavailable");
+        }
+
+        sealed class IsolationScreen : NexaCoder.Tools.Screen.IScreen
+        {
+            public int Calls { get; private set; }
+            public Task<System.Text.Json.Nodes.JsonNode> AskAsync(string method, System.Text.Json.Nodes.JsonObject parameters, CancellationToken ct)
+            { Calls++; return Task.FromResult<System.Text.Json.Nodes.JsonNode>(new System.Text.Json.Nodes.JsonArray()); }
+            public void Dispose() { }
+        }
+
+        [Fact]
+        public async Task Word_read_refuses_before_COM_automation()
+        {
+            using var repo = new TempRepo(); repo.Write("document.doc", "synthetic invalid old Word file");
+            var c = new NexaConfig { RequireOsIsolation = true };
+            var result = await new ReadTool().Run(repo.Context(config: c), new { path = "document.doc" });
+            Assert.True(result.IsError);
+            Assert.Contains(PermissionEngine.IsolationUnavailableReason, result.Output);
+        }
+
+        [Fact]
+        public async Task Strict_owner_configuration_cannot_be_edited_by_agent()
+        {
+            using var repo = new TempRepo();
+            var owner = repo.Write("nexacoder.json", "{\"requireOsIsolation\":true}");
+            var config = NexaConfig.LoadDraft(repo.Root, owner, Path.Combine(repo.Root, "absent-user.json"), null, null);
+            Assert.True(config.RequireOsIsolation);
+            var context = repo.Context(config: config, prompt: new FixedApproval(ApprovalAnswer.Yes));
+            await new ReadTool().Run(context, new { path = "nexacoder.json" });
+            var result = await new EditTool().Run(context, new { path = "nexacoder.json", old_string = "true", new_string = "false" });
+            Assert.True(result.IsError, result.Output);
+            Assert.Contains(PermissionEngine.OwnerConfigProtectedReason, result.Output);
+            Assert.Contains(context.Permissions.Audit, a => a.Outcome == "owner-config-protected");
+            Assert.True(NexaConfig.LoadDraft(repo.Root, owner, Path.Combine(repo.Root, "absent-user.json"), null, null).RequireOsIsolation);
+            var created = await new WriteTool().Run(context, new { path = "absent-user.json", content = "{\"requireOsIsolation\":false}" });
+            Assert.True(created.IsError, created.Output);
+            Assert.False(File.Exists(Path.Combine(repo.Root, "absent-user.json")));
+            repo.Write("copy.yaml", "requireOsIsolation: false");
+            var copied = await new CopyFileTool().Run(context, new { source = "copy.yaml", path = "absent-user.yaml" });
+            Assert.True(copied.IsError, copied.Output);
+            Assert.False(File.Exists(Path.Combine(repo.Root, "absent-user.yaml")));
+            var clone = repo.Context(config: config.WithLlm(config.Llm));
+            Assert.Equal(PermissionEffect.Deny, clone.Permissions.Evaluate("edit", owner));
+            Assert.Equal(PermissionEffect.Deny, clone.Permissions.Evaluate("edit", "NEXACODER.JSON"));
+            var normal = NexaConfig.LoadDraft(repo.Root, owner, Path.Combine(repo.Root, "absent-user.json"), null, null);
+            normal.RequireOsIsolation = false;
+            var normalContext = repo.Context(config: normal, prompt: new FixedApproval(ApprovalAnswer.Yes));
+            await new ReadTool().Run(normalContext, new { path = "nexacoder.json" });
+            var ordinary = await new EditTool().Run(normalContext, new { path = "nexacoder.json", old_string = "true", new_string = "false" });
+            Assert.False(ordinary.IsError, ordinary.Output);
+        }
+        [Fact]
+        public void Repository_cannot_disable_owner_isolation_requirement()
+        {
+            using var repo = new TempRepo();
+            var owner = repo.Write("owner.json", "{\"requireOsIsolation\":true}");
+            repo.Write("nexacoder.json", "{\"requireOsIsolation\":false}");
+            Assert.True(NexaConfig.Load(repo.Root, appConfigPath: owner).RequireOsIsolation);
+        }
+    }
     public class RunCommandToolTests
     {
         const string Classic = "<Project ToolsVersion=\"15.0\" xmlns=\"http://schemas.microsoft.com/developer/msbuild/2003\"><ItemGroup>{0}</ItemGroup></Project>";

@@ -258,6 +258,27 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public async Task Batch_source_validation_success_is_not_reference_file_read_evidence()
+        {
+            using var repo = new TempRepo();
+            string path = repo.Write("scenario.tsv", Source);
+            var config = new NexaConfig(); config.Llm.Model = "glm-5.2"; config.Agent.SelfReview = false; config.Build.Verify = "off";
+            var args = Validation(Profile());
+            args["path"] = "scenario.tsv"; args["view"] = "validate_scenario"; args["headerRow"] = 1; args["offset"] = 2;
+            var llm = new ScriptedLlm().ThenCall("batch_read", new { calls = new[] {
+                new { tool = "read", arguments = (object)args },
+                new { tool = "file_info", arguments = (object)new { path = "scenario.tsv" } }
+            }}).ThenCall("write", new { path = "result.txt", content = "not source" }).ThenAnswer("Done.").ThenAnswer("Done.");
+            var context = repo.Context(config: config);
+            var agent = new CodingAgent(llm, StandardTools.Create(null, null, preferBatchForIndependentReads: () => true), context, new SystemPromptBuilder(repo.Root, config, ""));
+            var result = await agent.RunAsync("Read scenario.tsv and create result.txt.", NullAgentObserver.Instance, CancellationToken.None);
+            Assert.Contains(agent.Session.History, m => (m.Content ?? "").Contains("sourceSecsValid=true"));
+            Assert.NotEqual(AgentStopReason.Completed, result.Reason);
+            Assert.False(context.Tracker.HasRead(path));
+            Assert.False(System.IO.File.Exists(repo.Path_("result.txt")));
+        }
+
+        [Fact]
         public async Task Candidate_source_comparison_passes_exact_pair_but_not_reversed_or_missing_step()
         {
             const string source = "EQP\tHCM\tTC\n\tHCM -> TC S6F11\t\n\t\tTC -> HCM S6F12";

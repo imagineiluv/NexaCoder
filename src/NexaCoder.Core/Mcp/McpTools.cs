@@ -101,6 +101,11 @@ namespace NexaCoder.Core.Mcp
 
         public bool IsConnected => _client?.IsConnected == true;
 
+        internal McpClient? ContextClient => IsConnected ? _client : null;
+        public string ContextStatus => !IsConnected || !(_client?.SupportsResources == true || _client?.SupportsPrompts == true) ? "" :
+            "Resources: " + (_client?.SupportsResources == true ? "preview" : "not declared") +
+            "; prompts: " + (_client?.SupportsPrompts == true ? "preview" : "not declared") + "; elicitation: disabled";
+
         public string AuthoringStatus => IsConnected ? _authoring : "";
         string _authoring = "";
 
@@ -192,9 +197,10 @@ namespace NexaCoder.Core.Mcp
                     client = new McpClient(_transportFactory(this));
                     var timeout = TimeSpan.FromSeconds(Math.Max(1, Options.StartupTimeoutSeconds));
                     await client.InitializeAsync(ClientVersion, timeout, cancellationToken).ConfigureAwait(false);
-                    var tools = Filter(await client.ListToolsAsync(timeout, cancellationToken).ConfigureAwait(false));
+                    var tools = !client.ShouldListTools
+                        ? Array.Empty<McpToolInfo>() : Filter(await client.ListToolsAsync(timeout, cancellationToken).ConfigureAwait(false));
                     _authoring = await InspectAuthoringAsync(client, tools, timeout, cancellationToken).ConfigureAwait(false);
-                    client.ToolsChanged += () => _ = RefreshToolsAsync(client);
+                    if (client.ShouldListTools) client.ToolsChanged += () => _ = RefreshToolsAsync(client);
                     _client = client;
                     Volatile.Write(ref _tools, tools);
                     Problem = null;
@@ -250,6 +256,7 @@ namespace NexaCoder.Core.Mcp
 
         async Task RefreshToolsAsync(McpClient client)
         {
+            if (!client.ShouldListTools) return;
             try
             {
                 var tools = Filter(await client.ListToolsAsync(TimeSpan.FromSeconds(Math.Max(1, Options.StartupTimeoutSeconds)), CancellationToken.None).ConfigureAwait(false));
@@ -547,11 +554,11 @@ namespace NexaCoder.Core.Mcp
         {
             // Deny also applies to trusted built-ins; only repository programs require startup approval by default.
             var prompt = _prompt;
-            var permissions = new PermissionEngine(_config.Permissions, prompt, _config.AutoApprove, _config.DefaultPermissions);
+            var permissions = new PermissionEngine(_config.Permissions, prompt, _config.AutoApprove, _config.DefaultPermissions, _config.RequireOsIsolation, _config.OwnerConfigPaths);
             var effect = permissions.Evaluate(PermissionEngine.McpStartAction, server.Name);
             if (effect == PermissionEffect.Deny)
             {
-                return Refuse(server, "blocked by a permission rule (mcp_start)");
+                return Refuse(server, permissions.IsolationBlocks(PermissionEngine.McpStartAction) ? PermissionEngine.IsolationUnavailableReason : "blocked by a permission rule (mcp_start)");
             }
 
             if (!_config.RepositoryMcpServers.Contains(server.Name) || effect == PermissionEffect.Allow) return true;
@@ -650,6 +657,30 @@ namespace NexaCoder.Core.Mcp
             var name = Safe(server) + "_" + Safe(tool);
             if (name.Length + suffix.Length > 64) name = name.Substring(0, 64 - suffix.Length);
             return name + suffix;
+        }
+
+        /// <summary>Operator-only preview. Never offers these actions to the model or starts a disconnected server.</summary>
+        public async Task<string> PreviewContextAsync(McpContextCommand command, CancellationToken token)
+        {
+            McpContextCommand.Validate(command.Method,command.Parameters);
+            var server=Find(command.Server) ?? throw new McpException("MCP server not found.");
+            var client=server.ContextClient ?? throw new McpException("MCP server is not connected. Start it explicitly using /mcp start.");
+            if (!(command.Method.StartsWith("resources/",StringComparison.Ordinal) ? client.SupportsResources : client.SupportsPrompts))
+                throw new McpException("The server did not declare this capability.");
+            var parameters=command.Parameters?.DeepClone() as JsonObject;
+            var permissions=new PermissionEngine(_config.Permissions,_prompt,_config.AutoApprove,_config.DefaultPermissions,_config.RequireOsIsolation,_config.OwnerConfigPaths);
+            if (permissions.Evaluate(PermissionEngine.McpStartAction,server.Name)==PermissionEffect.Deny)
+                throw new McpException(permissions.IsolationBlocks(PermissionEngine.McpStartAction) ? PermissionEngine.IsolationUnavailableReason : "MCP server is blocked by its start permission.");
+            var permission=await permissions.RequestAsync(
+                new PermissionRequest(PermissionEngine.McpAction,server.Name+"/"+command.Method,
+                    $"Preview {command.Method} from MCP server {server.Name}? Arguments will be sent to that server. Do not send secrets.",
+                    parameters?.ToJsonString() ?? "(no arguments)") { EveryTime=true },token).ConfigureAwait(false);
+            if (!permission.Allowed) throw new McpException(permission.Reason ?? "MCP preview not approved.");
+            if (_config.RequireOsIsolation) throw new McpException(PermissionEngine.IsolationUnavailableReason);
+            if (!ReferenceEquals(client,server.ContextClient) ||
+                permissions.Evaluate(PermissionEngine.McpStartAction,server.Name)==PermissionEffect.Deny)
+                throw new McpException("MCP connection changed after approval; retry explicitly.");
+            return await client.PreviewContextAsync(command.Method,parameters,TimeSpan.FromSeconds(Math.Max(1,server.Options.TimeoutSeconds)),token).ConfigureAwait(false);
         }
 
         public void Dispose()

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 
@@ -8,7 +8,7 @@ namespace NexaCoder.Cli
     {
         static readonly HashSet<string> Commands = new(StringComparer.OrdinalIgnoreCase)
         {
-            "chat", "run", "ping", "toolcheck", "imagecheck", "eval", "check", "sessions", "projects", "refs", "flow", "mcp", "policy", "export-trajectories", "init", "help", "version",
+            "chat", "run", "ping", "toolcheck", "imagecheck", "eval", "check", "recipe", "sdk-stdio", "worktree", "sessions", "projects", "refs", "flow", "mcp", "policy", "export-trajectories", "init", "help", "version",
         };
 
         public string Command { get; private set; } = "chat";
@@ -139,6 +139,14 @@ Usage:
   nexacoder imagecheck                  check whether the model sees pictures (llm.vision)
   nexacoder eval [tasks-dir]            score the model on the evaluation tasks: build, tests, changed files (0-100)
   nexacoder check [project] [--test]    show how the build/test tools build this repository and run them once
+  nexacoder sdk-stdio -C <root> --base-url <url> --model <id>   native bounded integration (not ACP)
+  nexacoder recipe check <file>         check a typed local recipe, with JSON evidence and no LLM or writes
+  nexacoder recipe run-due <schedule>   explicitly run due one-shot local checks, record receipts
+  nexacoder recipe run-event <schedule> <event>  explicitly run matching event checks
+  nexacoder recipe preview <file>       validate an exact local TSV-to-CSV transform without creating output
+  nexacoder recipe run <file>           create a new CSV with permission, hashes and a recovery receipt
+  nexacoder worktree create <task-id>   create an explicitly approved independent Git task checkout
+  nexacoder worktree status <task-id>   inspect a task checkout without merging or removing it
   nexacoder sessions                    list the saved sessions of this repository
   nexacoder projects                    show how the C# projects compile in memory (for find_references)
   nexacoder refs <name>|<file>:<line>   find the references of a C# symbol, as the find_references tool does
@@ -171,7 +179,7 @@ Options:
       --out <file>       export-trajectories: the file to write (default: .nexacoder/trajectories.jsonl)
       --goal             run: go on until every --check passes, at most agent.goal.maxRounds requests (exit code 0 when they pass)
       --persistent       run --goal: keep original cumulative limits across resumes, refuse interrupted checkpoints
-      --check <check>    run --goal: build | test | ""test <filter>"" | ""run <command>"" | ""file <path> has <regex>"" (repeatable)
+      --check <check>    run --goal: build | test | ""test <filter>"" | ""run <command>"" | ""file <path> has <regex>"" | ""recipe <path> sha256 <digest>"" (repeatable)
       --attempts <n>     run --goal, eval: try n times in copies of the repository and take over the smallest change that passes (agent.goal.attempts)
       --test             check: run the tests instead of only building
 

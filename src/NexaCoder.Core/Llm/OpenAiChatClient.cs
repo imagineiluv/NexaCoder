@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
@@ -253,8 +253,8 @@ namespace NexaCoder.Core.Llm
 
             var idleSpan = TimeSpan.FromSeconds(Math.Max(5, _options.IdleTimeoutSeconds));
             using var idle = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            var flow = new Flow(idleSpan, LostAfter, request.Tools.Count == 0 ? 0 : request.MaxTokens ?? _options.ReservedOutputTokens, _options.StreamPauseSeconds, Signs);
-            idle.CancelAfter(flow.Waiting);
+            var flow = new Flow(idleSpan, LostAfter, request.Tools.Count == 0 ? 0 : request.MaxTokens ?? _options.ReservedOutputTokens, _options.StreamPauseSeconds, Signs, MonotonicClock);
+            flow.Arm(idle, flow.Waiting);
             ResponseAccumulator? acc = null;
             try
             {
@@ -345,6 +345,9 @@ namespace NexaCoder.Core.Llm
 
         internal SignsOfLife Signs { get; } = new();
 
+        // Use a monotonic elapsed clock, not wall-clock UTC, for all observed streaming deadlines.
+        internal Func<TimeSpan> MonotonicClock { get; set; } = () => TimeSpan.FromSeconds((double)Stopwatch.GetTimestamp() / Stopwatch.Frequency);
+
         /// <summary>
         /// How long to wait for the next piece of a reply. Before the first one a server may read a long prompt for minutes. Once they
         /// come, silence means that the connection was lost on the way (a VPN, a proxy): the server had long finished, and NexaCoder
@@ -357,25 +360,37 @@ namespace NexaCoder.Core.Llm
             readonly TimeSpan _idle, _lost;
             readonly TimeSpan? _pause;
             readonly int _maxTokens;
-            readonly Stopwatch _sinceFirst = new();
+            readonly Func<TimeSpan> _clock;
+            TimeSpan? _first;
+            TimeSpan _deadline;
             readonly SignsOfLife _signs;
             readonly SignsOfLife.Count _count = new();
-            readonly Stopwatch _sinceLine = Stopwatch.StartNew();
+            TimeSpan? _lastLine;
             int _pieces;
 
             /// <param name="maxTokens">The longest reply when it may call tools, 0 when it cannot.</param>
             /// <param name="pauseSeconds">llm.streamPauseSeconds: the longest pause once the reply has begun, 0 when it is to be found out here.</param>
-            public Flow(TimeSpan idle, TimeSpan lost, int maxTokens, int pauseSeconds, SignsOfLife signs)
+            public Flow(TimeSpan idle, TimeSpan lost, int maxTokens, int pauseSeconds, SignsOfLife signs, Func<TimeSpan> clock)
             {
                 if (pauseSeconds > 0) _pause = TimeSpan.FromSeconds(Math.Min(idle.TotalSeconds, Math.Max(5, pauseSeconds)));
                 _idle = idle;
                 _lost = lost;
                 _maxTokens = maxTokens;
                 _signs = signs;
+                _clock = clock;
                 Wait(idle);
             }
 
             public TimeSpan Waiting { get; private set; }
+            public TimeSpan Now => _clock();
+            public bool Expired => Now >= _deadline;
+
+            // CancelAfter is a wakeup mechanism; a delayed timer callback is not permission to accept a late line.
+            public void Arm(CancellationTokenSource idle, TimeSpan wait)
+            {
+                _deadline = Now + wait;
+                idle.CancelAfter(wait);
+            }
 
             /// <summary>How far apart the signs of life are, when it is them that are waited for; else null.</summary>
             public TimeSpan? MissesSigns { get; private set; }
@@ -392,12 +407,13 @@ namespace NexaCoder.Core.Llm
 
             public TimeSpan Next()
             {
-                _sinceFirst.Start();
-                _sinceLine.Restart();
+                var now = Now;
+                _first ??= now;
+                _lastLine = now;
                 _pieces++;
                 if (_pause is { } pause) return Wait(pause);
                 if (_pieces < Enough) return Wait(_idle);
-                double each = _sinceFirst.Elapsed.TotalSeconds / (_pieces - 1);
+                double each = (now - _first.Value).TotalSeconds / (_pieces - 1);
                 double wait = Math.Max(_lost.TotalSeconds, 40 * each);
                 if (_maxTokens > 0) wait = Math.Max(wait, 30 + 1.5 * each * Math.Max(0, _maxTokens - _pieces));
                 return Wait(wait < _idle.TotalSeconds ? TimeSpan.FromSeconds(wait) : _idle);
@@ -409,19 +425,35 @@ namespace NexaCoder.Core.Llm
             /// <summary>The line that came is only that: a sign of life.</summary>
             public void Sign()
             {
-                _signs.Seen(_count, _pieces > 0, _sinceLine.Elapsed);
-                _sinceLine.Restart();
+                var now = Now;
+                // Latency from request startup to first line is not evidence of an inter-sign cadence.
+                if (_lastLine is { } previous) _signs.Seen(_count, _pieces > 0, now - previous);
+                _lastLine = now;
             }
         }
 
         async Task ReadEventStreamAsync(Stream stream, ResponseAccumulator acc, CancellationTokenSource idle, TimeSpan idleSpan, Flow flow)
         {
             var longest = TimeSpan.FromTicks(idleSpan.Ticks * Math.Max(1, KeepAliveSpans));
-            var sinceProgress = Stopwatch.StartNew();
+            var lastProgress = flow.Now;
             using var reader = new StreamReader(stream, Encoding.UTF8);
             while (true)
             {
-                var line = await reader.ReadLineAsync();
+                // Observe transport cadence without waiting for a busy caller/UI synchronization context.
+                // Stream observers marshal presentation themselves; callbacks remain ordered within a response.
+                var line = await reader.ReadLineAsync().ConfigureAwait(false);
+                // A read may still return buffered data as the response is disposed, or a timer callback
+                // may be delayed. Do not reset an already-expired observed deadline with that data.
+                if (idle.IsCancellationRequested || flow.Expired)
+                {
+                    if (acc.HasTerminal)
+                    {
+                        // The terminal was accepted on time; do not wait for optional usage/[DONE].
+                        idle.Cancel();
+                        return;
+                    }
+                    Expire();
+                }
                 if (line is null)
                 {
                     if (acc.HasTerminal) return;
@@ -450,11 +482,11 @@ namespace NexaCoder.Core.Llm
                 else if (line[0] == '{') Dispatch(line, acc);
 
                 if (!hadTerminal && acc.HasTerminal)
-                    idle.CancelAfter(TimeSpan.FromSeconds(Math.Min(5, idleSpan.TotalSeconds)));
+                    flow.Arm(idle, TimeSpan.FromSeconds(Math.Min(5, idleSpan.TotalSeconds)));
                 else if (!acc.HasTerminal && acc.ProgressVersion != progress)
                 {
-                    sinceProgress.Restart();
-                    idle.CancelAfter(flow.Next());
+                    lastProgress = flow.Now;
+                    flow.Arm(idle, flow.Next());
                 }
                 else if (!acc.HasTerminal)
                 {
@@ -463,12 +495,20 @@ namespace NexaCoder.Core.Llm
                 }
             }
 
+            void Expire()
+            {
+                idle.Cancel();
+                throw new OperationCanceledException(idle.Token);
+            }
+
             void WaitOn()
             {
-                if (acc.HasTerminal || longest - sinceProgress.Elapsed is var left && left <= TimeSpan.Zero) return;
+                if (acc.HasTerminal) return;
+                var left = longest - (flow.Now - lastProgress);
+                if (left <= TimeSpan.Zero) { flow.Stuck(); Expire(); }
                 var alive = flow.Alive();
                 if (left < alive) flow.Stuck();
-                idle.CancelAfter(left < alive ? left : alive);
+                flow.Arm(idle, left < alive ? left : alive);
             }
         }
 

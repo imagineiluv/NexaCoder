@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
@@ -23,7 +23,7 @@ namespace NexaCoder.Desktop.ViewModels
             get
             {
                 if (_config==null || _mcp==null) return null;
-                var rules=new PermissionEngine(_config.Permissions,null,_config.AutoApprove,_config.DefaultPermissions);
+                var rules=new PermissionEngine(_config.Permissions,null,_config.AutoApprove,_config.DefaultPermissions, _config.RequireOsIsolation, _config.OwnerConfigPaths);
                 var servers=_mcp.Servers.Where(s=>s.IsConnected && s.Options.Url==null &&
                     string.Equals(System.IO.Path.GetFileName(s.Options.Command),"NexaEmulator.Console.exe",StringComparison.OrdinalIgnoreCase) &&
                     s.Options.Args.Contains("--mcp") && s.Tools.Any(t=>t.Name=="emu_debug" && !t.ReadOnlyHint) &&
@@ -36,7 +36,7 @@ namespace NexaCoder.Desktop.ViewModels
         internal bool GraphToolsAllowed(params string[] names)
         {
             if (_config == null) return false;
-            var rules = new PermissionEngine(_config.Permissions,null,_config.AutoApprove,_config.DefaultPermissions);
+            var rules = new PermissionEngine(_config.Permissions,null,_config.AutoApprove,_config.DefaultPermissions, _config.RequireOsIsolation, _config.OwnerConfigPaths);
             return rules.Evaluate(PermissionEngine.McpStartAction,BuiltInMcpRegistry.TestBench) != PermissionEffect.Deny &&
                 names.All(n => rules.Evaluate(PermissionEngine.McpAction,BuiltInMcpRegistry.TestBench + "/" + n) != PermissionEffect.Deny);
         }
@@ -176,6 +176,21 @@ namespace NexaCoder.Desktop.ViewModels
 
             var words = argument.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
             var action = words.Length > 0 ? words[0].ToLowerInvariant() : "";
+            if (McpContextCommand.IsContextCommand(action))
+            {
+                var manager=_mcp;
+                if (manager == null) { Feed.AddNotice("No MCP servers configured.", NoticeLevel.Warning); return; }
+                try
+                {
+                    var command=McpContextCommand.Parse(argument);
+                    var (preview, cancelled, error)=await RunTaskAsync("MCP preview", ct=>manager.PreviewContextAsync(command,ct));
+                    if (error != null) Feed.AddNotice(error is McpException ? "MCP preview: " + error.Message : "MCP preview failed.", NoticeLevel.Warning);
+                    else if (!cancelled && preview != null && ReferenceEquals(manager,_mcp)) Feed.AddNotice(preview);
+                }
+                catch (McpException ex) { Feed.AddNotice("MCP preview: " + ex.Message, NoticeLevel.Warning); }
+                return;
+            }
+
             var entry = words.Length == 2 ? _mcpEntries.FirstOrDefault(e => e.Name.Equals(words[1], StringComparison.OrdinalIgnoreCase)) : null;
             if (words.Length > 0 && (entry is null || action is not ("start" or "stop" or "restart")))
             {

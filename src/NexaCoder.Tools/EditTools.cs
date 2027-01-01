@@ -432,11 +432,15 @@ namespace NexaCoder.Tools
         /// <summary>The default tool set. Order is fixed so the tool list (and the prompt cache) never changes.</summary>
         /// <param name="workspace">The compiler's view of the projects, to share it with what looks at a request before the model does.</param>
         public static ToolRegistry Create(SymbolIndex? index = null, SemanticWorkspace? workspace = null)
+            => Create(index, workspace, null);
+
+        /// <summary>Optional live serial-model policy for native read batching.</summary>
+        public static ToolRegistry Create(SymbolIndex? index, SemanticWorkspace? workspace, Func<bool>? preferBatchForIndependentReads)
         {
             workspace ??= new SemanticWorkspace();
             var check = new SemanticEditCheck(workspace);
             index ??= new SymbolIndex();
-            return new ToolRegistry()
+            var tools = new ToolRegistry()
                 .Add(new ReadTool(index))
                 .Add(new FileInfoTool())
                 .Add(new GlobTool())
@@ -457,6 +461,7 @@ namespace NexaCoder.Tools
                 .Add(new RunCommandTool())
                 .Add(new SqliteQueryTool())
                 .Add(new SqliteExecuteTool());
+            return tools.AddProvider(new BatchReadProvider(tools, preferBatchForIndependentReads));
         }
     }
 }

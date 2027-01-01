@@ -27,7 +27,7 @@ namespace NexaCoder.Core.Agent.Goals
     public static class GoalChecks
     {
         public const string Help =
-            "Checks: build; test; test <filter> (\"related\": of the changed code); run <command> (exit code 0); file <path>; file <path> has <regex>; file <path> lacks <regex>; judge (ask the model whether a part is missing).";
+            "Checks: build; test; test <filter> (\"related\": of the changed code); run <command> (exit code 0); file <path>; file <path> has <regex>; file <path> lacks <regex>; recipe <path> sha256 <digest> (typed read-only assertions); judge (ask the model whether a part is missing).";
 
         static readonly Regex FileForm = new(@"^(?<path>.+?)(?:\s+(?<verb>has|lacks)\s+(?<regex>.+))?$", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
 
@@ -47,6 +47,11 @@ namespace NexaCoder.Core.Agent.Goals
                     return new ToolCheck(rest.Length == 0 ? "test" : "test " + rest, "test", rest.Length == 0 ? new JsonObject() : new JsonObject { ["filter"] = rest });
                 case "run" when rest.Length > 0:
                     return new ToolCheck("run " + rest, "run_command", new JsonObject { ["command"] = rest });
+                case "recipe":
+                    if (rest.Length > 320) throw new ArgumentException("Recipe goal check exceeds its path/digest limit.");
+                    var pinned = Regex.Match(rest, @"^(?<path>.+?)\s+sha256\s+(?<sha>[A-Fa-f0-9]{64})$", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(100));
+                    if (!pinned.Success) throw new ArgumentException("A recipe goal check needs an explicit pinned digest: recipe <relative path> sha256 <64 hex>");
+                    return new RecipeCheck(pinned.Groups["path"].Value, pinned.Groups["sha"].Value.ToUpperInvariant());
                 case "file" when rest.Length > 0:
                     var match = FileForm.Match(rest);
                     Regex? regex = null;
@@ -66,6 +71,19 @@ namespace NexaCoder.Core.Agent.Goals
                 default:
                     throw new ArgumentException($"\"{text}\" is not a check. " + Help);
             }
+        }
+    }
+
+    /// <summary>An explicitly selected, immutable-definition recipe. No model or mutation is invoked by this goal check.</summary>
+    sealed class RecipeCheck : IGoalCheck
+    {
+        readonly string _path, _digest;
+        public RecipeCheck(string path, string digest) => (_path, _digest) = (path, digest);
+        public string Text => "recipe " + _path + " sha256 " + _digest;
+        public async Task<GoalCheckResult> RunAsync(ToolContext context, ToolRegistry tools, IAgentObserver observer, CancellationToken cancellationToken)
+        {
+            var result = await ExecutableRecipe.RunAsync(_path, context, cancellationToken, _digest).ConfigureAwait(false);
+            return new GoalCheckResult(result.Passed, result.ToJson(), result.CannotRun);
         }
     }
 

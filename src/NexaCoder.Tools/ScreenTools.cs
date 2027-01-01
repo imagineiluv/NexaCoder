@@ -35,7 +35,7 @@ namespace NexaCoder.Tools
             _tools = new ITool[] { new ScreenWindowsTool(windows), new ScreenReadTool(windows), new ScreenTableTool(windows), new ScreenLookTool(windows), new ScreenActTool(windows) };
         }
 
-        public IReadOnlyList<ITool> Tools => _config.Computer.Enabled ? _tools : Array.Empty<ITool>();
+        public IReadOnlyList<ITool> Tools => _config.Computer.Enabled && !_config.RequireOsIsolation ? _tools : Array.Empty<ITool>();
 
         static readonly Regex OfWindow = new(@"창|화면|윈도우|대화\s?상자|\b(?:window|screen|dialog)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
@@ -66,7 +66,7 @@ namespace NexaCoder.Tools
         public static bool IsOne(string? tool) => tool is "screen_windows" or "screen_read" or "screen_table" or ScreenLookTool.ToolName or ScreenActTool.ToolName;
 
         /// <summary>What /computer says after it changed or not.</summary>
-        public static string StateText(NexaConfig config) => config.Computer.Enabled
+        public static string StateText(NexaConfig config) => config.RequireOsIsolation ? PermissionEngine.IsolationUnavailableReason : config.Computer.Enabled
             ? "Computer on: the agent can read the open windows as text, look at them, and press and fill in their controls, without your mouse. " +
               "Each program asks first, once for reading and once for working in it; buttons such as Start, Stop or Delete ask every time. " +
               "Password fields are never read or filled in. Working in the window yourself, or cancelling the request, stops it."
@@ -95,6 +95,11 @@ namespace NexaCoder.Tools
         /// <summary>Without those of programs that a rule keeps from being read.</summary>
         public async Task<List<OpenWindow>> ListAsync(ToolContext context, CancellationToken cancellationToken)
         {
+            if (context.Permissions.IsolationBlocks(PermissionEngine.ScreenAction))
+            {
+                var refused = await context.Permissions.RequestAsync(new PermissionRequest(PermissionEngine.ScreenAction, "windows", "Require OS isolation", null), cancellationToken);
+                throw new ScreenException(refused.Reason ?? PermissionEngine.IsolationUnavailableReason);
+            }
             var found = await _screen.AskAsync("windows", new JsonObject(), cancellationToken);
             var windows = new List<OpenWindow>();
             foreach (var window in (found as JsonArray ?? new JsonArray()).OfType<JsonObject>())
