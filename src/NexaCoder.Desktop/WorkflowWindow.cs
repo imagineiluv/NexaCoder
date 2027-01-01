@@ -32,6 +32,8 @@ namespace NexaCoder.Desktop
             var panel = new DockPanel { Margin = new Thickness(16) };
             var window = new Window { Owner = this, Title = "Process templates • local preview", Width = 860, Height = 630,
                 WindowStartupLocation = WindowStartupLocation.CenterOwner, Content = panel };
+            window.SetResourceReference(BackgroundProperty,"BgBrush");
+            window.SetResourceReference(ForegroundProperty,"TextBrush");
             var search = new TextBox { ToolTip = "Search by device, version or runner" };
             var choices = new ListBox { Height = 105 };
             var actions = new WrapPanel();
@@ -56,6 +58,11 @@ namespace NexaCoder.Desktop
                 DockPanel.SetDock(control,Dock.Top);
                 panel.Children.Add(control);
             }
+            var showRaw = new CheckBox { Content="MCP response · JSON", Margin=new Thickness(4) };
+            string raw="", summary="";
+            showRaw.Click += (_,__) => output.Text=showRaw.IsChecked==true ? raw : summary;
+            DockPanel.SetDock(showRaw,Dock.Top);
+            panel.Children.Add(showRaw);
             panel.Children.Add(output);
             using var cancel = new CancellationTokenSource();
             window.Closed += (_,__) => cancel.Cancel();
@@ -88,7 +95,7 @@ namespace NexaCoder.Desktop
                 var import = ButtonFor(actions,"Import package");
                 var export = ButtonFor(actions,"Export references");
                 export.IsEnabled = false;
-                input.TextChanged += (_,__) => { output.Clear(); validated=null; export.IsEnabled=false; };
+                input.TextChanged += (_,__) => { output.Clear(); raw=summary=""; validated=null; export.IsEnabled=false; };
                 import.Click += (_,__) =>
                 {
                     try
@@ -180,6 +187,8 @@ namespace NexaCoder.Desktop
                 check.Click += async (_,__) =>
                 {
                     validated=null;
+                    raw=summary="";
+                    output.Clear();
                     export.IsEnabled=false;
                     string request=input.Text;
                     check.IsEnabled=false;
@@ -189,7 +198,18 @@ namespace NexaCoder.Desktop
                         if (request==input.Text)
                         {
                             validated=TemplatePackage.Export(request,result);
-                            output.Text=result.ToJsonString(options);
+                            var lines=new List<string> { "Validated • local simulation only • no execution", "" };
+                            foreach (var item in result["instances"]!.AsArray())
+                            {
+                                var profile=JsonNode.Parse((string)item!["profileJson"]!)!;
+                                var signals=string.Join(", ",profile["signals"]!.AsObject().Select(p=>p.Key+" → "+p.Value));
+                                var links=string.Join("   ",profile["links"]!.AsArray().Select(l=>l!["id"]+" "+l["address"]));
+                                lines.Add(item["name"]+"   •   "+signals+"   •   "+profile["scenarios"]![0]!["steps"]!.AsArray().Count+" steps");
+                                lines.Add(links);
+                            }
+                            summary=string.Join(Environment.NewLine,lines);
+                            raw=result.ToJsonString(options);
+                            output.Text=showRaw.IsChecked==true ? raw : summary;
                             export.IsEnabled=true;
                         }
                     }
@@ -1066,7 +1086,10 @@ namespace NexaCoder.Desktop
             DockPanel.SetDock(controls,Dock.Top);
             panel.Children.Add(controls);
             var signal = new ComboBox { ItemsSource = graph.TagNames.ToList(), SelectedIndex = 0, MinWidth = 140, MaxWidth = 200 };
-            var address = new TextBox { MinWidth = 90, Margin = new Thickness(4), ToolTip = "New PLC bit address" };
+            var address = new ComboBox { Width=145, IsEditable=true, IsTextSearchEnabled=false, MaxDropDownHeight=240,
+                Margin=new Thickness(4), ToolTip="Choose an unused M bit or enter another supported PLC address" };
+            var taken = new HashSet<string>(graph.TagNames.Select(graph.AddressOf), StringComparer.OrdinalIgnoreCase);
+            address.ItemsSource=Enumerable.Range(0,65536).Select(i=>"M"+i).Where(a=>!taken.Contains(a)).Take(256).ToArray();
             controls.Children.Add(signal);
             controls.Children.Add(address);
             var info = new TextBox { IsReadOnly = true, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap,
@@ -1090,10 +1113,10 @@ namespace NexaCoder.Desktop
                 change = null;
                 apply.IsEnabled = false;
                 info.Text = "Current address • " + graph.AddressOf((string)signal.SelectedItem) +
-                    "\nEnter a replacement address. All uses of this signal within the profile share the mapping.";
+                    "\nChoose an available address or enter a custom address. All uses of this signal within the profile share the mapping.";
             }
-            signal.SelectionChanged += (_,__) => Reset();
-            address.TextChanged += (_,__) => Reset();
+            signal.SelectionChanged += (_,__) => { address.Text=""; Reset(); };
+            address.AddHandler(System.Windows.Controls.Primitives.TextBoxBase.TextChangedEvent,new TextChangedEventHandler((_,__)=>Reset()),true);
             Reset();
             using var cancel = new CancellationTokenSource();
             dialog.Closed += (_,__) => cancel.Cancel();
@@ -1456,11 +1479,21 @@ namespace NexaCoder.Desktop
                 var kind=new ComboBox {ItemsSource=new[]{"tcp","hsms","mc3e"},SelectedItem=link.Protocol,Width=110};
                 var direction=new ComboBox {ItemsSource=new[]{link.Client+" → "+link.Server,link.Server+" → "+link.Client},
                     SelectedIndex=0,Width=300};
-                var port=new TextBox {Text=link.Port.ToString(),Width=95,MaxLength=5};
+                var port=new ComboBox { Text=link.Port.ToString(), Width=115, IsEditable=true, IsTextSearchEnabled=false,
+                    MaxDropDownHeight=220, ToolTip="Choose an unused TCP port or enter a custom port" };
+                port.DropDownOpened+=(_,__) =>
+                {
+                    string before=port.Text;
+                    var occupied=new HashSet<string>(rows.Children.OfType<WrapPanel>().Select(r=>r.Children.OfType<ComboBox>().Last())
+                        .Where(other=>other!=port).Select(other=>other.Text));
+                    port.ItemsSource=new[]{"9100","10023","5000","15000"}.Concat(Enumerable.Range(Math.Max(1,Math.Min(65472,link.Port-4)),64)
+                        .Select(i=>i.ToString())).Distinct().Where(p=>!occupied.Contains(p)).ToArray();
+                    port.Text=before;
+                };
                 row.Children.Add(new TextBlock {Text=link.Id,ToolTip=link.Id,Width=160,TextTrimming=TextTrimming.CharacterEllipsis});
                 row.Children.Add(kind); row.Children.Add(direction); row.Children.Add(port);
                 rows.Children.Add(row);
-                port.TextChanged+=(_,__)=>Invalidate();
+                port.AddHandler(System.Windows.Controls.Primitives.TextBoxBase.TextChangedEvent,new TextChangedEventHandler((_,__)=>Invalidate()),true);
                 kind.SelectionChanged+=(_,__)=>Invalidate();
                 direction.SelectionChanged+=(_,__)=>Invalidate();
                 read.Add(()=>
