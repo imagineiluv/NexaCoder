@@ -149,7 +149,7 @@ namespace NexaCoder.Desktop.ViewModels
             }
             else if (_tools.Count > 0) Tools = Array.Empty<McpToolEntry>();
 
-            Detail = IsConnected ? Count(_tools.Count) + (_server.AuthoringStatus.Length > 0 ? " · " + _server.AuthoringStatus : "") : _server.Problem ?? "";
+            Detail = IsConnected ? Count(_tools.Count) + (_server.AuthoringStatus.Length > 0 ? " · " + _server.AuthoringStatus : "") + (_server.ContextStatus.Length > 0 ? " | " + _server.ContextStatus : "") : _server.Problem ?? "";
             OnPropertyChanged(nameof(CanStart));
             OnPropertyChanged(nameof(CanStop));
         }
@@ -181,7 +181,7 @@ namespace NexaCoder.Desktop.ViewModels
         /// <summary>How to use it, or how to add a server.</summary>
         public string Hint => Servers.Count == 0
             ? "An MCP server gives the agent more tools: an issue tracker, a document search, a database. Add one under \"mcpServers\" in nexacoder.json (nexacoder.example.json shows how), then reload."
-            : "The agent uses these tools by itself when a request needs them; calls that change something ask first. /mcp restart <name> does the same as the buttons. More servers: \"mcpServers\" in nexacoder.json.";
+            : "The agent uses these tools by itself when a request needs them; calls that change something ask first. /mcp restart <name> does the same as the buttons. More servers: \"mcpServers\" in nexacoder.json. " + McpContextCommand.Help;
 
         public void Refresh()
         {

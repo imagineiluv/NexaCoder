@@ -72,6 +72,7 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="WorkflowGraphTests.cs" />
+    <Compile Include="OwnedWorktreeTests.cs" />
     <Compile Include="..\..\src\SharedAssemblyInfo.cs">
       <Link>Properties\SharedAssemblyInfo.cs</Link>
     </Compile>
@@ -142,6 +143,8 @@
     <Compile Include="CSharpToolTests.cs" />
     <Compile Include="DesktopTests.cs" />
     <Compile Include="ClipboardTableTests.cs" />
+    <Compile Include="TableTransformRecipeTests.cs" />
+    <Compile Include="BatchReadTests.cs" />
     <Compile Include="ClipboardScenarioTests.cs" />
     <Compile Include="IconTests.cs" />
     <Compile Include="OutputLimitTests.cs" />
@@ -157,6 +160,7 @@
     <Compile Include="LargeCodeTests.cs" />
     <Compile Include="LlmClientTests.cs" />
     <Compile Include="McpTests.cs" />
+    <Compile Include="McpContextTests.cs" />
     <Compile Include="McpSettingsEditorTests.cs" />
     <Compile Include="GeneralSettingsTests.cs" />
     <Compile Include="GeneralSettingsWindowTests.cs" />
@@ -230,6 +234,9 @@
     <Compile Include="ImageTests.cs" />
     <Compile Include="ToolRouterTests.cs" />
     <Compile Include="RecipeTests.cs" />
+    <Compile Include="NativeSdkTests.cs" />
+    <Compile Include="ExecutableRecipeTests.cs" />
+    <Compile Include="RecipeScheduleTests.cs" />
     <Compile Include="TrajectoryTests.cs" />
     <Compile Include="UndoTests.cs" />
     <Compile Include="WebTests.cs" />

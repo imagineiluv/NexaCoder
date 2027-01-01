@@ -192,7 +192,7 @@ namespace NexaCoder.Tools.Hosting
                 Others = session.Folders,
                 Root = root,
                 Config = config,
-                Permissions = new PermissionEngine(config.Permissions, prompt, config.AutoApprove, config.DefaultPermissions) { Saved = new SavedApprovals(root, config.ApprovalsFile), Root = root },
+                Permissions = new PermissionEngine(config.Permissions, prompt, config.AutoApprove, config.DefaultPermissions, config.RequireOsIsolation, config.OwnerConfigPaths) { Saved = new SavedApprovals(root, config.ApprovalsFile), Root = root },
                 Tracker = new FileTracker(),
                 Backups = backups,
                 Walker = walker,
@@ -208,15 +208,17 @@ namespace NexaCoder.Tools.Hosting
             }.Where(s => s.Length > 0));
             var memory = new ProjectMemory(root);
             var instructions = new ProjectInstructions(root, ProjectInstructions.UserFilePath, memory: config.Agent.Memory ? memory : null);
-            _toolchain ??= Task.Run(() => SystemPromptBuilder.DescribeToolchainAsync(config.Build, CancellationToken.None));
+            Task<string> toolchain = config.RequireOsIsolation
+                ? Task.FromResult(PermissionEngine.IsolationUnavailableReason)
+                : (_toolchain ??= Task.Run(() => SystemPromptBuilder.DescribeToolchainAsync(config.Build, CancellationToken.None)));
             var typeMapChars = Math.Min(config.Agent.TypeMapChars, config.Llm.ContextWindow / 3);
             var typeMap = typeMapChars > 0 ? Task.Run(() => ProjectScanner.BuildTypeMap(root, new FileWalker(root), typeMapChars)) : null;
-            var promptBuilder = new SystemPromptBuilder(root, config, projectContext, _toolchain, instructions, typeMap) { Folders = session.Folders, Code = new CodeInReach(context) };
+            var promptBuilder = new SystemPromptBuilder(root, config, projectContext, toolchain, instructions, typeMap) { Folders = session.Folders, Code = new CodeInReach(context) };
             var llm = new OpenAiChatClient(config.Llm);
             var log = new TranscriptLog(store.LogPathFor(session.Id));
             var index = new SymbolIndex();
             var workspace = new SemanticWorkspace();
-            var tools = StandardTools.Create(index, workspace);
+            var tools = StandardTools.Create(index, workspace, () => config.Llm.ParallelToolCalls == false);
             var clipboardTables = new ClipboardTables();
             tools.AddProvider(clipboardTables);
             if (config.Agent.Memory) tools.Add(new RememberTool(memory));

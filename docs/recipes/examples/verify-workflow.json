@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "steps": [
+    {
+      "id": "workflow_table",
+      "kind": "csv",
+      "path": "docs/recipes/examples/workflow.csv",
+      "header": ["Id", "Direction", "Note"],
+      "rowCount": 2,
+      "rows": [
+        {"row": 1, "values": ["1", "UNKNOWN", "Needs operator confirmation"]},
+        {"row": 2, "values": ["2", "EQP_TO_TC", "Known, verified direction"]}
+      ],
+      "unknownCells": [{"row": 1, "column": 2}],
+      "onFailure": "continue"
+    },
+    {
+      "id": "draft_json",
+      "kind": "json",
+      "path": "docs/recipes/examples/workflow.json",
+      "expected": {"count": 2, "status": "DRAFT", "unknown": [1]}
+    }
+  ]
+}

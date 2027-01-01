@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -50,6 +50,9 @@ namespace NexaCoder.Cli
                     "imagecheck" => await Diagnostics.ImageCheckAsync(options),
                     "eval" => await EvalRunner.RunAsync(options),
                     "check" => await CheckCommand.RunAsync(options),
+                    "recipe" => await RecipeCommand.RunAsync(options),
+                    "sdk-stdio" => await NativeSdkCommand.RunAsync(options),
+                    "worktree" => await WorktreeCommand.RunAsync(options),
                     "sessions" => ListSessions(options),
                     "projects" => await CodeCommands.ProjectsAsync(options),
                     "refs" => await CodeCommands.RefsAsync(options),

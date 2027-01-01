@@ -299,6 +299,34 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public async Task Strict_goal_copy_retains_owner_configuration_authority()
+        {
+            using var repo = new TempRepo(); using var outside = new TempRepo();
+            var owner = repo.Write("nexacoder.json", "{\"requireOsIsolation\":true}");
+            var external = outside.Write("owner.json", "{}");
+            var config = NexaConfig.LoadDraft(repo.Root, owner, external, null, null);
+            config.Agent.Goal.Attempts = 2;
+            using var app = AppHost.Create(repo.Root, config, new FixedApproval(ApprovalAnswer.Yes));
+            using var copy = RepositoryCopy.Create(repo.Root, Path.Combine(Path.GetTempPath(), "nexacoder-tests", "copy-" + Guid.NewGuid().ToString("N")), CancellationToken.None);
+            var attemptConfig = app.Agent.GoalAttempts!.ConfigFor(copy, 1);
+            using var attemptApp = AppHost.Create(copy.Root, attemptConfig, new FixedApproval(ApprovalAnswer.Yes));
+            await new ReadTool().Run(attemptApp.Context, new { path = "nexacoder.json" });
+            var edit = await new EditTool().Run(attemptApp.Context, new { path = "nexacoder.json", old_string = "true", new_string = "false" });
+            Assert.True(edit.IsError, edit.Output);
+            Assert.Contains(PermissionEngine.OwnerConfigProtectedReason, edit.Output);
+            Assert.Equal(PermissionEffect.Deny, attemptApp.Context.Permissions.Evaluate("edit", external));
+            Assert.Equal(PermissionEffect.Deny, attemptApp.Context.Permissions.Evaluate("edit", owner));
+            Assert.Contains("true", File.ReadAllText(owner));
+            Assert.Contains("true", File.ReadAllText(Path.Combine(copy.Root, "nexacoder.json")));
+            // Even if an outside actor changed the attempt, the original adoption must refuse.
+            var copiedOwner = Path.Combine(copy.Root, "nexacoder.json");
+            File.WriteAllText(copiedOwner, "{\"requireOsIsolation\":false}");
+            using var attempt = new GoalAttempts.Attempt(1, copy) { Changes = copy.Changes(new[] { copiedOwner }) };
+            Assert.Single(attempt.Changes.Files);
+            Assert.NotNull(await app.Agent.GoalAttempts.ApplyAsync(attempt, 2, "Edit configuration", "done", CancellationToken.None));
+            Assert.Contains("true", File.ReadAllText(owner));
+        }
+        [Fact]
         public void The_host_can_try_a_goal_in_copies()
         {
             using var repo = new TempRepo();

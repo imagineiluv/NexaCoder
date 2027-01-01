@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -60,9 +60,15 @@ namespace NexaCoder.Core.Tools
     /// <summary>Bounded in-memory image evidence from an authorized workbook read; never persisted in tool output.</summary>
     public sealed record WorkbookPicture(string Source, byte[] Bytes);
 
+    /// <summary>Exact authorized text-file bytes whose source output is included in a native read batch.</summary>
+    public sealed record PresentedFileRead(string Path, string Hash);
+
     public sealed record ToolResult(string Output, bool IsError = false)
     {
         public IReadOnlyList<WorkbookPicture>? WorkbookPictures { get; init; }
+
+        /// <summary>Trusted client-side evidence, committed only when the entire batch result is presented.</summary>
+        public IReadOnlyList<PresentedFileRead>? PresentedReads { get; init; }
 
         /// <summary>What a window looks like: it goes to the model after the results of the round, when the model sees pictures.</summary>
         public ChatImage? Picture { get; init; }
@@ -231,6 +237,9 @@ namespace NexaCoder.Core.Tools
         /// <summary>Set: the edit tools only add here what they would write. Nothing is written, asked about or counted.</summary>
         public List<ChangePreview>? Previews { get; init; }
 
+        /// <summary>Optional strict caller limit: present complete normalized before/after content or refuse edits.</summary>
+        public int CompleteEditPreviewMaxChars { get; init; }
+
         /// <summary>
         /// Set after the final review named something in the changes: what of it is still there. An edit that changes nothing is answered with it. An 8B
         /// model that corrected one of three points sent the next code as it was, heard that nothing was left to do, and answered OK.
@@ -244,8 +253,24 @@ namespace NexaCoder.Core.Tools
         {
             OnlyCompares = onlyCompares,
             Root = Root, Config = Config, Permissions = Permissions, Tracker = Tracker, Backups = Backups, Walker = Walker,
-            Verification = Verification, Others = Others, Previews = previews, Request = Request, Said = Said, CurrentRequest = CurrentRequest, MutationScope = MutationScope,
+            Verification = Verification, Others = Others, Previews = previews, Request = Request, Said = Said, CurrentRequest = CurrentRequest, MutationScope = MutationScope, CompleteEditPreviewMaxChars = CompleteEditPreviewMaxChars,
         };
+
+        /// <summary>Repository-local read batch context. Share authorization and state, but defer file-read evidence until output is shown.</summary>
+        public ToolContext ForBatchRead(FileTracker tracker)
+        {
+            var read = new ToolContext
+            {
+                Root = Root, Config = Config, Permissions = Permissions, Tracker = tracker, Backups = Backups, Walker = Walker,
+                Verification = Verification, Stats = Stats, Request = Request, Said = Said, CurrentRequest = CurrentRequest,
+                MutationScope = MutationScope, CompleteEditPreviewMaxChars = CompleteEditPreviewMaxChars, CodeStays = CodeStays
+            };
+            // Batch scope is repository-local: deliberately do not inherit extra search folders.
+            foreach (var path in HandedOver) read.HandOver(path);
+            foreach (var item in _refused) read._refused.Add(item.Key, item.Value);
+            read.DoNotCompile.UnionWith(DoNotCompile);
+            return read;
+        }
 
         readonly HashSet<string> _handedOver = new(PathUtil.Comparer);
 

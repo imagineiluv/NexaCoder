@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
@@ -79,7 +79,7 @@ namespace NexaCoder.Core.Mcp
     /// A minimal MCP client (JSON-RPC 2.0): initialize, tools/list, tools/call; it answers ping and
     /// reports tools/list_changed. No SDK, so it builds on .NET Framework 4.8 without new packages.
     /// </summary>
-    public sealed class McpClient : IDisposable
+    public sealed partial class McpClient : IDisposable
     {
         public const string LatestProtocolVersion = "2025-06-18";
 
@@ -134,6 +134,9 @@ namespace NexaCoder.Core.Mcp
                 throw new McpException($"the server uses MCP protocol version {version ?? "(none)"}; NexaCoder supports {string.Join(", ", SupportedProtocolVersions)}");
             }
 
+            SupportsResources = result["capabilities"] is JsonObject caps && caps["resources"] is JsonObject;
+            SupportsPrompts = result["capabilities"] is JsonObject caps2 && caps2["prompts"] is JsonObject;
+            DeclaresTools = result["capabilities"] is JsonObject caps3 && caps3["tools"] is JsonObject;
             ProtocolVersion = version;
             _transport.ProtocolVersion = version;
             if (result["serverInfo"] is JsonObject info)
@@ -340,7 +343,7 @@ namespace NexaCoder.Core.Mcp
             {
                 if (id is null)
                 {
-                    if (method == "notifications/tools/list_changed") ToolsChanged?.Invoke();
+                    if (method == "notifications/tools/list_changed" && ShouldListTools) ToolsChanged?.Invoke();
                     if (method=="notifications/progress" && message["params"] is JsonObject p &&
                         Str(p["progressToken"]) is string key && Str(p["message"]) is string update &&
                         _progress.TryGetValue(key,out var report))
@@ -354,7 +357,7 @@ namespace NexaCoder.Core.Mcp
                 // A request from the server. NexaCoder declares no client capabilities, so only ping is answered.
                 var reply = new JsonObject { ["jsonrpc"] = "2.0", ["id"] = id.DeepClone() };
                 if (method == "ping") reply["result"] = new JsonObject();
-                else reply["error"] = new JsonObject { ["code"] = -32601, ["message"] = "Method not found: " + method };
+                else reply["error"] = new JsonObject { ["code"] = -32601, ["message"] = method == "elicitation/create" ? "Elicitation is disabled: no user data or URL will be forwarded." : "Method not found" };
                 _ = SendQuietlyAsync(reply);
                 return;
             }

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -17,6 +17,7 @@ namespace NexaCoder.Cli
         {
             var root = CliHost.ResolveRoot(options);
             var config = CliHost.LoadConfig(options, root);
+            if (config.RequireOsIsolation) { Console.Error.WriteLine(NexaCoder.Core.Permissions.PermissionEngine.IsolationUnavailableReason); return 1; }
             var ui = new ConsoleUi(showReasoning: false);
             var runner = new BuildRunner(root, config.Build, new FileWalker(root));
 

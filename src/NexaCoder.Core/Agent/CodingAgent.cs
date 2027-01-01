@@ -1701,6 +1701,16 @@ namespace NexaCoder.Core.Agent
                     }
                     if (_fileContract is not null && toolName == "read" && readResultPresented && IsFileRead(call))
                         _fileContract?.ReadPresented(PathArgument(call), _context);
+                    // A native batch may have run several reads, but an omitted result is not file/reference evidence.
+                    if (toolName == "batch_read" && readResultPresented && result.PresentedReads is { } reads)
+                    {
+                        foreach (var read in reads)
+                        {
+                            _context.Tracker.RecordHash(read.Path, read.Hash);
+                            _context.Tracker.Shown(read.Path);
+                            _fileContract?.ReadPresented(read.Path, _context);
+                        }
+                    }
                     hasLooked |= !result.IsError;
                     if (!result.IsError) worked.Add(toolName);
                     failedLook = result.IsError && _tools.Find(call.Name) is { IsReadOnly: true } && !OutcomeTools.Contains(toolName) && !worked.Contains(toolName) &&
@@ -2937,7 +2947,7 @@ namespace NexaCoder.Core.Agent
             int max = Math.Max(1000, Config.Limits.ToolOutputMaxChars);
             if (result.Output.Length > max)
             {
-                result = result with { Output = result.Output.Substring(0, max) + $"\n...[output truncated at {max} characters; narrow the request]" };
+                result = result with { Output = result.Output.Substring(0, max) + $"\n...[output truncated at {max} characters; narrow the request]", PresentedReads = null };
             }
 
             observer.OnToolResult(call, result);

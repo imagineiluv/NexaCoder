@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -29,6 +29,12 @@ namespace NexaCoder.Tools
 
         public static async Task<ToolResult> RunAsync(bool test, ToolArgs args, ToolContext context, CancellationToken cancellationToken, SemanticWorkspace? workspace = null, SemanticEditCheck? check = null)
         {
+            var action = test ? "test" : "build";
+            if (context.Permissions.IsolationBlocks(action))
+            {
+                var refused = await context.Permissions.RequestAsync(new PermissionRequest(action, context.Root, "Require OS isolation", null), cancellationToken);
+                return ToolResult.Error(refused.Reason ?? PermissionEngine.IsolationUnavailableReason);
+            }
             var runner = new BuildRunner(context.Root, context.Config.Build, context.Walker);
 
             // What this request changed; before it changed anything, what the session did.
@@ -228,7 +234,7 @@ namespace NexaCoder.Tools
 
             var sb = new StringBuilder();
             sb.Append(result.TimedOut
-                ? $"Timed out after {seconds}s and was stopped. Pass a larger timeout_seconds (up to {maxSeconds}) if it needs longer."
+                ? $"Timed out after {seconds}s; process-tree termination was attempted, not verified. Pass a larger timeout_seconds (up to {maxSeconds}) if it needs longer."
                 : $"Exit code {result.ExitCode}").Append(' ')
               .Append('(').Append(result.Duration.TotalSeconds.ToString("0.0", CultureInfo.InvariantCulture)).Append("s).\n");
             AppendOutput(sb, result.Lines, Math.Max(2000, context.Limits.ToolOutputMaxChars - 500));

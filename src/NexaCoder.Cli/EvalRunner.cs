@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -49,6 +49,7 @@ namespace NexaCoder.Cli
             if (tasks.Count == 0) throw new ArgumentException($"No tasks (folders with task.json) in {tasksDir}" + (options.Filter is null ? "" : $" matching '{options.Filter}'"));
 
             var config = CliHost.LoadConfig(options, root);
+            if (config.RequireOsIsolation) { Console.Error.WriteLine(NexaCoder.Core.Permissions.PermissionEngine.IsolationUnavailableReason); return 1; }
             config.AutoApprove = true;
 
             // A task is about its own folder: the solution of a task, or another task, must not be found beside it.
