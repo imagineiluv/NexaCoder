@@ -33,7 +33,7 @@ per request:
 
 Wait for initialize's response, then inspect its capability list.
 For run.build, use mode "build"; each actual edit asks once even if ordinary
-owner preferences would auto-approve. The application displays the complete
+owner preferences would auto-approve. The application displays the
 complete normalized before/after JSON preview and must collect a decision. If the complete preview exceeds 8,192 characters, no approval is offered and the edit is refused. The preview preserves line breaks and marker-like text as escaped data rather than interpreting it as a diff marker. Never auto-respond yes because a
 model requested approval.
 
