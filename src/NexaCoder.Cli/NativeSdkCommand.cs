@@ -132,7 +132,7 @@ namespace NexaCoder.Cli
             foreach (var name in new[] { ".git", ".nexacoder", "nexacoder.json", "nexacoder.yml", "nexacoder.yaml", "*~*" })
                 foreach (var pattern in new[] { "**/" + name, "**/" + name + "/**" })
                     rules.Add(new PermissionRule("read", pattern, PermissionEffect.Deny) { RestrictsOnly = true });
-            var permissions = new PermissionEngine(rules, prompt, false, _config.DefaultPermissions) { Root = _root };
+            var permissions = new PermissionEngine(rules, prompt, false, _config.DefaultPermissions, _config.RequireOsIsolation, _config.OwnerConfigPaths) { Root = _root };
             var context = new ToolContext
             {
                 Root = _root, Config = _config, Permissions = permissions, CompleteEditPreviewMaxChars = NativeSdkSession.MaxApprovalPreview,

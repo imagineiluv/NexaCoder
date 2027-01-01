@@ -27,7 +27,7 @@ namespace NexaCoder.Cli
             var context = new ToolContext
             {
                 Root = root, Config = config,
-                Permissions = new PermissionEngine(config.Permissions, null, false, config.DefaultPermissions) { Root = root },
+                Permissions = new PermissionEngine(config.Permissions, null, false, config.DefaultPermissions, config.RequireOsIsolation, config.OwnerConfigPaths) { Root = root },
                 Backups = new BackupStore(Path.Combine(Path.GetTempPath(), "nexacoder-schedule-" + Guid.NewGuid().ToString("N"))),
                 Tracker = new FileTracker(), Walker = new FileWalker(root),
             };
