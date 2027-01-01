@@ -61,11 +61,25 @@ namespace NexaCoder.Core.Build
         // of a request, including when the requested file is not a normal build input.
         internal long FullSuiteReceiptCount { get; private set; }
         int _fullSuiteReceiptVersion = -1;
+        int _recipeBuildVersion = -1, _recipeTestVersion = -1;
 
         internal bool FullSuiteVerifiedAfter(long start, BackupStore backups, IEnumerable<string> explicitTargets) =>
             FullSuiteReceiptCount > start && _fullSuiteReceiptVersion == _testsPassed &&
             !backups.ChangedSince(_fullSuiteReceiptVersion).Intersect(explicitTargets, PathUtil.Comparer).Any() &&
             Verified(backups) == "test";
+
+        // A recipe consumes only a structured, stable, current default-target receipt
+        // already obtained by the ordinary build/test tools. It never starts a process.
+        internal (string Fingerprint, int Version)? CurrentRecipeReceipt(bool test, string root, BackupStore backups)
+        {
+            if (_root is null || !PathUtil.Comparer.Equals(PathUtil.Normalize(_root), PathUtil.Normalize(root))) return null;
+            int version = test ? _testsPassed : _buildPassed;
+            string? fingerprint = test ? _testFingerprint : _buildFingerprint;
+            if (version < 0 || fingerprint is null || (test ? _recipeTestVersion : _recipeBuildVersion) != version ||
+                backups.ChangedSince(version).Any(IsBuildInput) || !Matches(fingerprint) || Verified(backups) is null)
+                return null;
+            return (fingerprint, version);
+        }
 
         bool Matches(string? fingerprint) => _root is null ? fingerprint is null : fingerprint is not null && fingerprint == VerificationInputs.Capture(_root);
 
@@ -188,6 +202,7 @@ namespace NexaCoder.Core.Build
                     TestedVersion = version;
                     _testAttemptFingerprint = report.InputFingerprint;
                     _testsPassed = -1;
+                    _recipeTestVersion = -1;
                     if (job.IsFullTestScope && report.Outcome == CheckOutcome.Passed && report.Tests is { Passed: > 0, Failed: 0, Skipped: 0, RunFailed: false } && usable)
                     {
                         _testsPassed = version;
@@ -196,6 +211,7 @@ namespace NexaCoder.Core.Build
                         {
                             FullSuiteReceiptCount++;
                             _fullSuiteReceiptVersion = version;
+                            if (job.Tool is "dotnet" or "msbuild") _recipeTestVersion = version;
                         }
                         _failed = -1;
                         _testFailureVersion = -1;
@@ -207,10 +223,12 @@ namespace NexaCoder.Core.Build
                     BuiltVersion = version;
                     _buildAttemptFingerprint = report.InputFingerprint;
                     _buildPassed = -1;
+                    _recipeBuildVersion = -1;
                     if (report.Outcome == CheckOutcome.Passed && usable)
                     {
                         _buildPassed = version;
                         _buildFingerprint = report.InputFingerprint;
+                        if (report.InputFingerprint is not null && (job.Tool is "dotnet" or "msbuild")) _recipeBuildVersion = version;
                     }
                 }
             }

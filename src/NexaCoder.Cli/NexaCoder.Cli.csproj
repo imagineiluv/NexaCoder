@@ -56,6 +56,7 @@
     <Compile Include="CliHost.cs" />
     <Compile Include="CheckCommand.cs" />
     <Compile Include="RecipeTransformCommand.cs" />
+    <Compile Include="RecipeCommand.cs" />
     <Compile Include="CliOptions.cs" />
     <Compile Include="CodeCommands.cs" />
     <Compile Include="ConsoleUi.cs" />

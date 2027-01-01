@@ -232,6 +232,7 @@
     <Compile Include="ImageTests.cs" />
     <Compile Include="ToolRouterTests.cs" />
     <Compile Include="RecipeTests.cs" />
+    <Compile Include="ExecutableRecipeTests.cs" />
     <Compile Include="TrajectoryTests.cs" />
     <Compile Include="UndoTests.cs" />
     <Compile Include="WebTests.cs" />

@@ -96,6 +96,7 @@
     <Compile Include="Agent\InternalQuery.cs" />
     <Compile Include="Agent\Goals\GoalAttempts.cs" />
     <Compile Include="Agent\Goals\GoalChecks.cs" />
+    <Compile Include="Agent\Goals\ExecutableRecipe.cs" />
     <Compile Include="Agent\Goals\GoalJudge.cs" />
     <Compile Include="Agent\Goals\BugReproduction.cs" />
     <Compile Include="Agent\Goals\GoalRunner.cs" />
