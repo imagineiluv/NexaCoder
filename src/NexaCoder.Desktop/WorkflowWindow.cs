@@ -961,7 +961,7 @@ namespace NexaCoder.Desktop
             using var cancel = new CancellationTokenSource();
             var panel = new DockPanel { Margin = new Thickness(14) };
             var dialog = new Window { Owner = this, Content = panel, Title = "Print and read • simulator branch coverage",
-                Width = 960, Height = 620, WindowStartupLocation = WindowStartupLocation.CenterOwner };
+                Width = 1080, Height = Math.Min(840,SystemParameters.WorkArea.Height), WindowStartupLocation = WindowStartupLocation.CenterOwner };
             var summary = new TextBlock { Text = "Loading TestBench plan…", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(4) };
             var rows = new StackPanel();
             var actions = new WrapPanel { IsEnabled = false };
@@ -1081,7 +1081,7 @@ namespace NexaCoder.Desktop
                             try
                             {
                                 summary.Text="Running "+line;
-                                station.Editing=false; list.Visibility=Visibility.Collapsed;
+                                station.BeginBatch(); station.Editing=false; list.Visibility=Visibility.Collapsed;
                                 station.Visibility=Visibility.Visible;
                                 updates.Clear();
                                 filter=null;
@@ -1097,7 +1097,7 @@ namespace NexaCoder.Desktop
                                 bool ended=false;
                                 var live=new Progress<LabelCoverage.LineUpdate>(u=>{
                                     if (ended || cancel.IsCancellationRequested || !devices.TryGetValue(u.Device,out var tile)) return;
-                                    updates.Add(u);
+                                    updates.Add(u); station.Observe(u);
                                     if (u.State=="OK") good++;
                                     if (u.State=="NG") bad++;
                                     string name=u.Device=="printer"?"Printer • ZPL/TCP":u.Device=="reader"?"Reader • DMCC/TCP":"PLC • mock";

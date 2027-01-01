@@ -29,6 +29,53 @@ namespace NexaCoder.Desktop
         public bool Ready => linked.All(x=>x) && source<0;
         public bool Editing { set { foreach (var c in controls) c.IsEnabled=value; } }
 
+        readonly UniformGrid labels=new() { Columns=2, Rows=1, Visibility=Visibility.Collapsed };
+        readonly Dictionary<string,(Image Image, TextBlock Printed, TextBlock Read)> jobs=new();
+
+        public void BeginBatch()
+        {
+            jobs.Clear();
+            labels.Children.Clear();
+            labels.Visibility=Visibility.Visible;
+        }
+
+        public void Observe(NexaCoder.Core.Mcp.LabelCoverage.LineUpdate update)
+        {
+            if (update.State=="request" && jobs.Count<2 && !jobs.ContainsKey(update.Job))
+            {
+                var card=new StackPanel { Background=Brushes.White, Margin=new Thickness(5,2,5,2),ToolTip=update.Job };
+                var printed=new TextBlock { Text=$"#{jobs.Count+1}   인쇄 대기",Foreground=Brushes.Black,
+                    TextAlignment=TextAlignment.Center, TextTrimming=TextTrimming.CharacterEllipsis };
+                var image=new Image { Height=56,Margin=new Thickness(6,2,6,2),Stretch=Stretch.Fill,SnapsToDevicePixels=true };
+                RenderOptions.SetBitmapScalingMode(image,BitmapScalingMode.NearestNeighbor);
+                var read=new TextBlock { Text="판독 대기",Foreground=Brushes.SlateGray,FontWeight=FontWeights.Bold,
+                    Padding=new Thickness(4),TextAlignment=TextAlignment.Center,TextTrimming=TextTrimming.CharacterEllipsis };
+                card.Children.Add(printed);
+                card.Children.Add(image);
+                card.Children.Add(read);
+                labels.Children.Add(card);
+                jobs[update.Job]=(image,printed,read);
+            }
+            if (!jobs.TryGetValue(update.Job,out var job)) return;
+            if (update.Device=="printer" && update.Code128 is string bars && bars.Length is >0 and <=2048)
+            {
+                var row=bars.Select(bit=>bit=='1'?(byte)0:(byte)255).ToArray();
+                var bitmap=System.Windows.Media.Imaging.BitmapSource.Create(row.Length,1,96,96,PixelFormats.Gray8,null,row,row.Length);
+                bitmap.Freeze();
+                job.Image.Source=bitmap;
+                job.Printed.Text=$"Code 128   •   {update.Value}";
+                job.Printed.ToolTip=update.Value;
+            }
+            if (update.Device=="reader")
+            {
+                bool match=update.Value==update.Product;
+                job.Read.Text=update.Value==null ? update.State : $"{(match?"일치":"불일치")}   •   Cognex   {update.Value}";
+                job.Read.ToolTip=job.Read.Text;
+                job.Read.Foreground=update.Value==null ? Brushes.SlateGray : match?Brushes.DarkGreen:Brushes.DarkRed;
+                job.Read.Background=update.Value==null ? Brushes.WhiteSmoke : match?Brushes.Honeydew:Brushes.MistyRose;
+            }
+        }
+
         public LabelLineCanvas(string path,Action<string> filter,Action back)
         {
             using var sha=System.Security.Cryptography.SHA256.Create();
@@ -40,6 +87,7 @@ namespace NexaCoder.Desktop
             Children.Add(toolbar);
             Children.Add(new ScrollViewer { Content=surface,Height=254,HorizontalScrollBarVisibility=ScrollBarVisibility.Auto,
                 VerticalScrollBarVisibility=ScrollBarVisibility.Auto });
+            Children.Add(labels);
             Button Command(Panel parent,string text,Action action)
             {
                 var button=new Button {Content=text,Margin=new Thickness(2),Padding=new Thickness(5,2,5,2)};

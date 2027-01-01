@@ -135,7 +135,7 @@ namespace NexaCoder.Core.Mcp
         public static async Task<LabelCoverage> PlanAsync(McpServerConnection server,string profile,CancellationToken token) =>
             new LabelCoverage(profile,await Call(server,"tb_label_plan",new JsonObject { ["json"] = profile },token));
 
-        public sealed record LineUpdate(int Sequence,string Job,string Product,string Device,string State,string? Value);
+        public sealed record LineUpdate(int Sequence,string Job,string Product,string Device,string State,string? Value,string? Code128);
         public async Task<string> RunLineAsync(McpServerConnection server,string id,Func<bool> approved,CancellationToken token,
             IProgress<LineUpdate>? progress=null)
         {
@@ -150,7 +150,7 @@ namespace NexaCoder.Core.Mcp
                 if ((int)e["sequence"]! !=received.Count+1) return;
                 received.Add(e);
                 progress?.Report(new LineUpdate(received.Count,Field(e,"job"),Field(e,"product"),Field(e,"device"),
-                    Field(e,"state"),(string?)e["value"]));
+                    Field(e,"state"),(string?)e["value"],(string?)e["code128"]));
             }
             var data=await Call(server,"tb_label_case",new JsonObject
                 { ["json"]=Profile,["caseId"]=id,["confirm"]=true },token,progress==null ? null : Observe);
@@ -180,6 +180,9 @@ namespace NexaCoder.Core.Mcp
                         throw new InvalidDataException("Unexpected line event "+cursor);
                     if (device=="printer")
                     {
+                        var bars=Field(e,"code128");
+                        if (bars.Length>2048 || bars.Any(c=>c!='0' && c!='1') || !bars.Contains("1"))
+                            throw new InvalidDataException("Invalid Code 128 image.");
                         label=(long)e["label"]!;
                         if (!labels.Add(label.Value)) throw new InvalidDataException("Duplicate printed label.");
                     }
