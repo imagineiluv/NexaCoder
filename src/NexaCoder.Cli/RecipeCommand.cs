@@ -16,6 +16,8 @@ namespace NexaCoder.Cli
     {
         public static async Task<int> RunAsync(CliOptions options)
         {
+            if (options.Arguments.Count > 0 && (options.Arguments[0].Equals("run-due", StringComparison.OrdinalIgnoreCase) || options.Arguments[0].Equals("run-event", StringComparison.OrdinalIgnoreCase)))
+                return await RecipeScheduleCommand.RunAsync(options);
             if (options.Arguments.Count == 2 && options.Arguments[0].Equals("run", StringComparison.OrdinalIgnoreCase))
                 return await RecipeTransformCommand.RunAsync(options, preview: false);
             if (options.Arguments.Count == 2 && options.Arguments[0].Equals("preview", StringComparison.OrdinalIgnoreCase))

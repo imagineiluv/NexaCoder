@@ -59,6 +59,7 @@
     <Compile Include="NativeSdkCommand.cs" />
     <Compile Include="RecipeTransformCommand.cs" />
     <Compile Include="RecipeCommand.cs" />
+    <Compile Include="RecipeScheduleCommand.cs" />
     <Compile Include="CliOptions.cs" />
     <Compile Include="CodeCommands.cs" />
     <Compile Include="ConsoleUi.cs" />

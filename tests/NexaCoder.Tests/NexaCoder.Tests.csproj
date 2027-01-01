@@ -235,6 +235,7 @@
     <Compile Include="RecipeTests.cs" />
     <Compile Include="NativeSdkTests.cs" />
     <Compile Include="ExecutableRecipeTests.cs" />
+    <Compile Include="RecipeScheduleTests.cs" />
     <Compile Include="TrajectoryTests.cs" />
     <Compile Include="UndoTests.cs" />
     <Compile Include="WebTests.cs" />

@@ -141,6 +141,8 @@ Usage:
   nexacoder check [project] [--test]    show how the build/test tools build this repository and run them once
   nexacoder sdk-stdio -C <root> --base-url <url> --model <id>   native bounded integration (not ACP)
   nexacoder recipe check <file>         check a typed local recipe, with JSON evidence and no LLM or writes
+  nexacoder recipe run-due <schedule>   explicitly run due one-shot local checks, record receipts
+  nexacoder recipe run-event <schedule> <event>  explicitly run matching event checks
   nexacoder recipe preview <file>       validate an exact local TSV-to-CSV transform without creating output
   nexacoder recipe run <file>           create a new CSV with permission, hashes and a recovery receipt
   nexacoder sessions                    list the saved sessions of this repository
