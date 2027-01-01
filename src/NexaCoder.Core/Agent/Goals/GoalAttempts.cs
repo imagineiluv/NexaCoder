@@ -249,6 +249,7 @@ namespace NexaCoder.Core.Agent.Goals
             var permissions = _agent.Context.Permissions;
             var text = JsonSerializer.Serialize(main, new JsonSerializerOptions(NexaConfig.JsonOptions) { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
             var config = JsonSerializer.Deserialize<NexaConfig>(copy.Rebase(text), NexaConfig.JsonOptions)!;
+            config.PreserveOwnerConfigPathsForCopy(main, _agent.Context.Root, copy.Root);
             config.Llm = Vary(main.Llm, number);
             config.Agent.Goal.Attempts = 1;
             config.Agent.ExamplesFolder = main.Agent.ExamplesFolder ?? _agent.Store?.Folder;

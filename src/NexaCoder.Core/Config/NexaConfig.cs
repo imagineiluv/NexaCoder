@@ -47,6 +47,18 @@ namespace NexaCoder.Core.Config
         [JsonIgnore]
         public IReadOnlyList<string> OwnerConfigPaths { get; private set; } = Array.Empty<string>();
 
+        // The goal copy config is JSON-cloned, which intentionally cannot deserialize this owner authority.
+        // Preserve trusted originals (including external owner paths) and rebase only descendants into the copy.
+        internal void PreserveOwnerConfigPathsForCopy(NexaConfig source, string originalRoot, string copyRoot)
+        {
+            originalRoot = PathUtil.Normalize(originalRoot);
+            copyRoot = PathUtil.Normalize(copyRoot);
+            var paths = new HashSet<string>(source.OwnerConfigPaths, PathUtil.Comparer);
+            foreach (var path in source.OwnerConfigPaths.Where(path => PathUtil.IsBelow(originalRoot, path)))
+                paths.Add(PathUtil.Normalize(Path.Combine(copyRoot, PathUtil.Below(originalRoot, path))));
+            OwnerConfigPaths = Array.AsReadOnly(paths.ToArray());
+        }
+
         /// <summary>The optional web tools (off by default).</summary>
         public WebOptions Web { get; set; } = new();
 
