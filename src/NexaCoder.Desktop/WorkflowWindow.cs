@@ -45,7 +45,12 @@ namespace NexaCoder.Desktop
             var check = ButtonFor(actions,"Validate and preview");
             var input = new TextBox { Text = "[]", AcceptsReturn = true, Height = 180, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
             var output = new TextBox { IsReadOnly = true, TextWrapping = TextWrapping.Wrap, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
-            foreach (var control in new FrameworkElement[]{search,choices,actions,input})
+            var bindings = new StackPanel();
+            var list = new ScrollViewer { Content=bindings, MaxHeight=175, VerticalScrollBarVisibility=ScrollBarVisibility.Auto };
+            var advanced = new Expander { Header="Advanced · JSON", Content=input };
+            advanced.Expanded += (_,__) => list.Visibility=Visibility.Collapsed;
+            advanced.Collapsed += (_,__) => list.Visibility=Visibility.Visible;
+            foreach (var control in new FrameworkElement[]{search,choices,actions,list,advanced})
             {
                 control.Margin = new Thickness(0,4,0,4);
                 DockPanel.SetDock(control,Dock.Top);
@@ -110,6 +115,54 @@ namespace NexaCoder.Desktop
                     catch (Exception e) { MessageBox.Show(window,e.Message); }
                 };
                 var options = new System.Text.Json.JsonSerializerOptions { WriteIndented = true };
+                void RefreshBindings()
+                {
+                    bindings.Children.Clear();
+                    try
+                    {
+                        var draft = JsonNode.Parse(input.Text)!.AsArray();
+                        foreach (var node in draft)
+                        {
+                            var row = node!.AsObject();
+                            var line = new WrapPanel { Margin=new Thickness(0,4,0,4) };
+                            line.Children.Add(new TextBlock { Text=row["name"]+" · "+row["template"], Width=150, VerticalAlignment=VerticalAlignment.Center });
+                            void Select(string key,string title,IEnumerable<string> candidates,bool number=false)
+                            {
+                                if (row[key]==null) return;
+                                string current=row[key]!.ToString();
+                                bool Used(string value) => draft.Any(other => other!=row &&
+                                    (number ? new[]{"readerPort","printerPort"} : new[]{key}).Any(k =>
+                                        string.Equals(other![k]?.ToString(),value,StringComparison.OrdinalIgnoreCase))) ||
+                                    (number && row[key=="readerPort"?"printerPort":"readerPort"]?.ToString()==value);
+                                var choicesForKey=new[]{current}.Concat(candidates.Where(c => !Used(c))).Distinct().ToArray();
+                                var box=new ComboBox { ItemsSource=choicesForKey, SelectedIndex=0, Width=115, MaxDropDownHeight=235, ToolTip=title };
+                                var field=new StackPanel { Margin=new Thickness(3) };
+                                field.Children.Add(new TextBlock { Text=title });
+                                field.Children.Add(box);
+                                line.Children.Add(field);
+                                box.SelectionChanged += (_,__) =>
+                                {
+                                    if (box.SelectedItem is not string value || value==current) return;
+                                    if (number) row[key]=int.Parse(value); else row[key]=value;
+                                    input.Text=draft.ToJsonString(options);
+                                };
+                            }
+                            var numbers=Enumerable.Range(1,64);
+                            Select("tag","Signal",numbers.SelectMany(n => new[]{"Ready"+n,"Busy"+n,"Done"+n,"Error"+n}));
+                            Select("address","PLC",Enumerable.Range(0,256).Select(n => "M"+n));
+                            Select("readerPort","Reader port",numbers.Select(n => (10300+n).ToString()));
+                            Select("printerPort","Printer port",numbers.Select(n => (9100+n).ToString()));
+                            var remove = ButtonFor(line,"Remove");
+                            remove.Click += (_,__) => { draft.Remove(row); input.Text=draft.ToJsonString(options); };
+                            bindings.Children.Add(line);
+                        }
+                        if (draft.Count==0) bindings.Children.Add(new TextBlock { Text="Select a template and click Insert template." });
+                    }
+                    catch (Exception e) { bindings.Children.Clear(); bindings.Children.Add(new TextBlock { Text=e.Message }); }
+                }
+                input.TextChanged += (_,__) => { if (!advanced.IsExpanded) RefreshBindings(); };
+                advanced.Collapsed += (_,__) => RefreshBindings();
+                RefreshBindings();
                 add.Click += (_,__) =>
                 {
                     try
@@ -117,11 +170,7 @@ namespace NexaCoder.Desktop
                         if (choices.SelectedItem is not ListBoxItem item) return;
                         var t = (JsonNode)item.Tag;
                         var array = JsonNode.Parse(input.Text)!.AsArray();
-                        int n = array.Count+1;
-                        var row = new JsonObject { ["template"]=t["id"]!.DeepClone(), ["version"]=t["version"]!.DeepClone(),
-                            ["runner"]=t["runner"]!.DeepClone(), ["name"]="Cell"+n, ["tag"]="Ready"+n, ["address"]="M"+n };
-                        if (t["parameters"]!["readerPort"]!=null) row["readerPort"]=10300+n;
-                        if (t["parameters"]!["printerPort"]!=null) row["printerPort"]=9100+n;
+                        var row = TemplatePackage.NewBinding(array,t);
                         array.Add(row);
                         input.Text=array.ToJsonString(options);
                         input.ScrollToEnd();

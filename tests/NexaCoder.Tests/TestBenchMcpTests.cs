@@ -27,6 +27,9 @@ namespace NexaCoder.Tests
             var draft = TemplatePackage.Append("[]", package.ToJsonString(),catalog);
             Assert.Equal(10301,(int)draft[0]!["readerPort"]!);
             Assert.Equal(10302,(int)draft[1]!["readerPort"]!);
+            draft[0]!["address"]="M3";
+            draft[0]!["readerPort"]=10304;
+            Assert.Equal("Cell5",(string?)TemplatePackage.NewBinding(draft,template)["name"]);
             draft[0]!["tag"]="PrivateSignal";
             Assert.Equal("Ready2",(string?)draft[1]!["tag"]);
             var json = draft.ToJsonString();

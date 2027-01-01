@@ -49,6 +49,24 @@ namespace NexaCoder.Core.Mcp
                 .ToJsonString(new JsonSerializerOptions { WriteIndented=true });
         }
 
+        public static JsonObject NewBinding(JsonArray rows, JsonNode template)
+        {
+            if (rows.Count >= 16) throw new InvalidDataException("Maximum 16 profiles.");
+            bool Used(string key, string value) => rows.Any(r =>
+                string.Equals(r![key]?.ToString(),value,StringComparison.OrdinalIgnoreCase));
+            for (int i=1;i<=128;i++)
+            {
+                if (Used("name","Cell"+i) || Used("tag","Ready"+i) || Used("address","M"+i)) continue;
+                var row = new JsonObject { ["template"]=template["id"]!.DeepClone(), ["version"]=template["version"]!.DeepClone(),
+                    ["runner"]=template["runner"]!.DeepClone(), ["name"]="Cell"+i, ["tag"]="Ready"+i, ["address"]="M"+i };
+                if ((string?)template["id"]!="printer") row["readerPort"]=10300+i;
+                if ((string?)template["id"]!="cognex") row["printerPort"]=9100+i;
+                if (new[]{"readerPort","printerPort"}.Any(key => row[key] is JsonNode port &&
+                    (Used("readerPort",port.ToString()) || Used("printerPort",port.ToString())))) continue;
+                return row;
+            }
+            throw new InvalidDataException("No available device binding.");
+        }
         public static JsonArray Append(string request, string package, JsonArray catalog)
         {
             if (package.Length > 65536) throw new InvalidDataException("Package exceeds 64 KiB.");
@@ -60,11 +78,7 @@ namespace NexaCoder.Core.Mcp
                 var id = Known(item!);
                 if (!catalog.Any(t => (string?)t!["id"] == id && (string?)t["version"] == "1.0.0" && (string?)t["runner"] == Runner))
                     throw new InvalidDataException($"Missing {id} v1.0.0 on the connected TestBench server.");
-                int n = rows.Count + 1;
-                var row = new JsonObject { ["template"]=id, ["version"]="1.0.0", ["runner"]=Runner,
-                    ["name"]="Cell"+n, ["tag"]="Ready"+n, ["address"]="M"+n };
-                if (id != "printer") row["readerPort"]=10300+n;
-                if (id != "cognex") row["printerPort"]=9100+n;
+                var row = NewBinding(rows, catalog.First(t => (string?)t!["id"] == id && (string?)t["version"] == "1.0.0" && (string?)t["runner"] == Runner)!);
                 rows.Add(row);
             }
             return rows;
