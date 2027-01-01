@@ -175,6 +175,7 @@
     <Compile Include="WebTools.cs" />
     <Compile Include="PlanningTools.cs" />
     <Compile Include="SkillTool.cs" />
+    <Compile Include="TableTransformRecipe.cs" />
   </ItemGroup>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
 </Project>
