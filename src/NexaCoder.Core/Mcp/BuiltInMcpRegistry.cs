@@ -96,7 +96,7 @@ namespace NexaCoder.Core.Mcp
                 "SECS/PLC testbench (explicit local run opt-in)" : "SECS/PLC testbench (local inspection)",
                 (request, inUse) => TestBenchRequest.IsMatch(request))
                 { SettingsFile = root, SettingsSource = "opened project (MCP root)" };
-            var tools = new List<string> { "authoring_catalog", "tb_authoring_guide", "tb_profiles", "tb_validate", "tb_plan", "tb_workflow_export", "tb_import_native", "tb_validate_draft", "tb_validate_all", "tb_label_plan", "tb_signal_impact", "tb_map_impact", "tb_map_rename", "tb_spec_preview", "tb_workflow_quality", "tb_diagnose", "tb_retest_plan", "tb_result", "tb_trace_compare", "tb_replay_preview" };
+            var tools = new List<string> { "authoring_catalog", "tb_authoring_guide", "tb_profiles", "tb_validate", "tb_plan", "tb_workflow_export", "tb_import_native", "tb_validate_draft", "tb_validate_all", "tb_label_plan", "tb_signal_impact", "tb_map_impact", "tb_map_rename", "tb_spec_preview", "tb_workflow_quality", "tb_workflow_compare", "tb_diagnose", "tb_retest_plan", "tb_result", "tb_trace_compare", "tb_replay_preview" };
             if (settings.AllowDraftWrite) tools.Add("tb_create_draft");
             if (settings.AllowLocalRun) tools.AddRange(new[] { "tb_run_start", "tb_label_case", "tb_run_status", "tb_run_cancel", "tb_run_retest", "tb_debug_control", "tb_debug_write" });
             var options = new McpServerOptions

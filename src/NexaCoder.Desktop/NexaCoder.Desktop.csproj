@@ -96,6 +96,7 @@
     <Resource Include="Assets\nexacoder.ico" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="WorkflowWindow.Versions.cs" />
     <Compile Include="LabelLineCanvas.cs" />
     <Compile Include="WorkflowWindow.Plc.cs" />
     <Compile Include="WorkflowWindow.cs" />

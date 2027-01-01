@@ -249,6 +249,7 @@ namespace NexaCoder.Desktop
                 }
                 new WorkflowWindow(dialog.FileName) { Owner = this, Model = () => _vm.Settings?.Llm, Server = () => _vm.GraphToolsAllowed("tb_validate_all") ? _vm.ScenarioServer : null,
                 PlcServer = () => _vm.PlcDebugServer,
+                CompareServer = () => _vm.GraphToolsAllowed("tb_workflow_compare") ? _vm.ScenarioServer : null,
                 QualityServer = () => _vm.GraphToolsAllowed("tb_workflow_quality") ? _vm.ScenarioServer : null,
                 ImpactAllowed = () => _vm.GraphToolsAllowed("tb_signal_impact"),
                 InspectAllowed = () => _vm.GraphToolsAllowed("tb_validate_draft"),
@@ -317,6 +318,7 @@ namespace NexaCoder.Desktop
             var bar = new WrapPanel();
             DockPanel.SetDock(bar,Dock.Top);
             layout.Children.Add(bar);
+            Add(bar,"Versions",CompareVersions);
             DockPanel.SetDock(status,Dock.Bottom);
             layout.Children.Add(status);
             if (!graph.Sequence)
