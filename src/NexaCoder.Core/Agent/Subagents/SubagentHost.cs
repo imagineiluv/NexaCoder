@@ -42,7 +42,8 @@ namespace NexaCoder.Core.Agent.Subagents
         /// <summary>Runs a request where the user wants it: asks for one that a subagent can do as well, without filling the conversation.</summary>
         public async Task<DelegatedResult> RunAsync(string input, IAgentObserver observer, CancellationToken cancellationToken)
         {
-            if (Offer(input) is { } offer && await Places.InSubagentAsync(offer, cancellationToken)) return await StartAsync(offer.Kind, input, observer, cancellationToken);
+            if (Offer(input) is { } offer && await Places.InSubagentAsync(offer, cancellationToken) && _agent.Session.RecoveryPendingCount == 0)
+                return await StartAsync(offer.Kind, input, observer, cancellationToken);
             return new DelegatedResult(await _agent.RunAsync(input, observer, cancellationToken), null);
         }
 
@@ -52,7 +53,7 @@ namespace NexaCoder.Core.Agent.Subagents
         /// </summary>
         public SubagentOffer? Offer(string input)
         {
-            if (Places.Settled == false || !RuleClassifier.TakesManyFiles(input) || Mentions.Find(input).Count > 0) return null;
+            if (_agent.Session.RecoveryPendingCount > 0 || Places.Settled == false || !RuleClassifier.TakesManyFiles(input) || Mentions.Find(input).Count > 0) return null;
             int percent = UsedPercent();
             if (percent < 25) return null;
             return new SubagentOffer(SubagentKind.Explore, input,
@@ -71,7 +72,7 @@ namespace NexaCoder.Core.Agent.Subagents
         /// <summary>Has a subagent do <paramref name="task"/>, whatever agent.subagent.kinds says: the user asked for it.</summary>
         public Task<DelegatedResult> StartAsync(SubagentKind kind, string task, IAgentObserver observer, CancellationToken cancellationToken)
         {
-            if (kind.ChangesFiles && _agent.Session.Mode == AgentMode.Plan) throw new InvalidOperationException("Plan mode changes no files: /build first.");
+            CheckDelegation(kind);
             if (task.Trim().Length == 0)
             {
                 if (kind.Base != SubagentKind.Review) throw new ArgumentException("A subagent needs a task.");
@@ -90,8 +91,19 @@ namespace NexaCoder.Core.Agent.Subagents
         }
 
         /// <summary>Asks a subagent that is done something more.</summary>
-        public Task<DelegatedResult> AskAsync(SubagentRun run, string question, IAgentObserver observer, CancellationToken cancellationToken) =>
-            DoAsync(run, question, observer, (watched, ct) => _runner.AskMoreAsync(run, question, _agent.Context, watched, ct), cancellationToken);
+        public Task<DelegatedResult> AskAsync(SubagentRun run, string question, IAgentObserver observer, CancellationToken cancellationToken)
+        {
+            CheckDelegation(run.Kind);
+            return DoAsync(run, question, observer, (watched, ct) => _runner.AskMoreAsync(run, question, _agent.Context, watched, ct), cancellationToken);
+        }
+
+        // Host entry points do not go through the parent's tool-call guard, and an older child may still be in Build mode.
+        void CheckDelegation(SubagentKind kind)
+        {
+            if (_agent.Session.RecoveryPendingCount > 0)
+                throw new InvalidOperationException("Recovery review is pending. Inspect current files in this conversation; switch to Build explicitly after review before delegating work.");
+            if (kind.ChangesFiles && _agent.Session.Mode == AgentMode.Plan) throw new InvalidOperationException("Plan mode changes no files: /build first.");
+        }
 
         /// <summary>Shows the subagent as a tool call of this conversation, and its report as the answer.</summary>
         async Task<DelegatedResult> DoAsync(SubagentRun run, string input, IAgentObserver observer, Func<IAgentObserver, CancellationToken, Task<(ToolResult Result, bool Finished)>> work, CancellationToken cancellationToken)

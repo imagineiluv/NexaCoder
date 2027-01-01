@@ -728,6 +728,35 @@ namespace NexaCoder.Tests
             Assert.Equal(AgentMode.Build, reviewed.Session.Mode);
         }
 
+        sealed class CountingOnDemandProvider : IOnDemandToolProvider
+        {
+            public int Prepares { get; private set; }
+            public IReadOnlyList<ITool> Tools => Array.Empty<ITool>();
+            public Task PrepareAsync(string request, Action<string> tell, CancellationToken cancellationToken)
+            {
+                Prepares++;
+                return Task.CompletedTask;
+            }
+        }
+
+        [Fact]
+        public async Task Recovery_inspection_does_not_auto_start_on_demand_providers()
+        {
+            using var repo = new TempRepo();
+            var config = SmallConfig();
+            var provider = new CountingOnDemandProvider();
+            var session = new AgentSession();
+            session.RequireRecoveryReview(1);
+            var llm = new ScriptedLlm().ThenAnswer("Inspected.").ThenAnswer("Done.");
+            var agent = new CodingAgent(llm, new ToolRegistry().AddProvider(provider), repo.Context(config: config),
+                new SystemPromptBuilder(repo.Root, config, ""), session);
+            await agent.RunAsync("Inspect PLC and SECS work.", NullAgentObserver.Instance, CancellationToken.None);
+            Assert.Equal(0, provider.Prepares);
+            session.SetModeByUser(AgentMode.Build);
+            await agent.RunAsync("Inspect PLC and SECS work.", NullAgentObserver.Instance, CancellationToken.None);
+            Assert.Equal(1, provider.Prepares);
+        }
+
         [Fact]
         public async Task Every_turn_is_saved_and_can_be_continued()
         {

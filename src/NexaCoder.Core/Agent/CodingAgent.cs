@@ -518,7 +518,7 @@ namespace NexaCoder.Core.Agent
             }
             else
             {
-                if (_childSteps is null) await _tools.PrepareAsync(input, observer.OnNotice, cancellationToken);
+                if (_childSteps is null && Session.RecoveryPendingCount == 0) await _tools.PrepareAsync(input, observer.OnNotice, cancellationToken);
                 _route = _router.Start(input, Session);
             }
 

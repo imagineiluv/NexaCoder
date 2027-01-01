@@ -211,6 +211,67 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public async Task Pending_recovery_keeps_a_wide_inspection_in_the_parent_conversation()
+        {
+            using var repo = new TempRepo();
+            var chooser = new Chooser(subagent: true);
+            var llm = new ScriptedLlm().ThenAnswer("Inspected here.");
+            var session = new Session(repo, llm, chooser).Talked();
+            session.Agent.Session.RequireRecoveryReview(1);
+            var result = await session.Host.RunAsync(Question, NullAgentObserver.Instance, CancellationToken.None);
+            Assert.Null(result.Run);
+            Assert.Empty(chooser.Offers);
+            Assert.Empty(session.Host.Runs.All);
+            Assert.Equal("Inspected here.", result.Result.FinalText);
+            Assert.Equal(1, session.Agent.Session.RecoveryPendingCount);
+        }
+
+        [Theory]
+        [InlineData("explore")]
+        [InlineData("review")]
+        [InlineData("edit")]
+        public async Task Pending_recovery_blocks_every_explicit_subagent_kind(string role)
+        {
+            using var repo = new TempRepo();
+            var llm = new ScriptedLlm().ThenAnswer("Should not run.");
+            var session = new Session(repo, llm);
+            session.Agent.Session.RequireRecoveryReview(1);
+            var kind = role == "edit" ? SubagentKind.Edit : role == "review" ? SubagentKind.Review : SubagentKind.Explore;
+            var denied = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                session.Host.StartAsync(kind, "Inspect this workspace.", NullAgentObserver.Instance, CancellationToken.None));
+            Assert.Contains("Recovery review", denied.Message);
+            Assert.Empty(llm.Requests);
+            Assert.Empty(session.Host.Runs.All);
+        }
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task Review_or_plan_does_not_let_a_preexisting_edit_child_resume_in_build_mode(bool recovery)
+        {
+            using var repo = new TempRepo();
+            repo.Write("a.txt", "one");
+            var llm = new ScriptedLlm()
+                .ThenCall("read", new { path = "a.txt" })
+                .ThenCall("edit", new { path = "a.txt", old_string = "one", new_string = "two" })
+                .ThenAnswer("Done.")
+                .ThenCall("edit", new { path = "a.txt", old_string = "two", new_string = "three" })
+                .ThenAnswer("Done again.");
+            var session = new Session(repo, llm, autoApprove: true);
+            var first = await session.Host.StartAsync(SubagentKind.Edit, "Set a.txt to two.", NullAgentObserver.Instance, CancellationToken.None);
+            Assert.Equal("two", repo.Read("a.txt"));
+            Assert.True(first.Run!.CanAsk);
+            int calls = llm.Requests.Count;
+            if (recovery) session.Agent.Session.RequireRecoveryReview(1);
+            else session.Agent.Session.Mode = AgentMode.Plan;
+            var denied = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                session.Host.AskAsync(first.Run, "Now set it to three.", NullAgentObserver.Instance, CancellationToken.None));
+            Assert.Contains(recovery ? "Recovery review" : "Plan mode", denied.Message);
+            Assert.Equal("two", repo.Read("a.txt"));
+            Assert.Equal(calls, llm.Requests.Count);
+        }
+
+        [Fact]
         public async Task The_user_keeps_the_work_here()
         {
             using var repo = new TempRepo();
