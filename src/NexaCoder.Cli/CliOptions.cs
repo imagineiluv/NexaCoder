@@ -8,7 +8,7 @@ namespace NexaCoder.Cli
     {
         static readonly HashSet<string> Commands = new(StringComparer.OrdinalIgnoreCase)
         {
-            "chat", "run", "ping", "toolcheck", "imagecheck", "eval", "check", "recipe", "sdk-stdio", "sessions", "projects", "refs", "flow", "mcp", "policy", "export-trajectories", "init", "help", "version",
+            "chat", "run", "ping", "toolcheck", "imagecheck", "eval", "check", "recipe", "sdk-stdio", "worktree", "sessions", "projects", "refs", "flow", "mcp", "policy", "export-trajectories", "init", "help", "version",
         };
 
         public string Command { get; private set; } = "chat";
@@ -145,6 +145,8 @@ Usage:
   nexacoder recipe run-event <schedule> <event>  explicitly run matching event checks
   nexacoder recipe preview <file>       validate an exact local TSV-to-CSV transform without creating output
   nexacoder recipe run <file>           create a new CSV with permission, hashes and a recovery receipt
+  nexacoder worktree create <task-id>   create an explicitly approved independent Git task checkout
+  nexacoder worktree status <task-id>   inspect a task checkout without merging or removing it
   nexacoder sessions                    list the saved sessions of this repository
   nexacoder projects                    show how the C# projects compile in memory (for find_references)
   nexacoder refs <name>|<file>:<line>   find the references of a C# symbol, as the find_references tool does
