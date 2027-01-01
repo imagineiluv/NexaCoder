@@ -3320,7 +3320,7 @@ namespace NexaCoder.Core.Agent
             // Keep the compact ordinary read schema in small windows; once the current request actually
             // needs table paging, preserve the arguments through this turn even if its evidence is compacted.
             if (ShortTools.IsOn(Config) && _expandedTableReadTurn != Session.Turns &&
-                ShortTools.NeedsTableRead(Session.CurrentRequest, Session.History.Where(message => message.Turn == Session.Turns)))
+                ShortTools.NeedsTableRead(Session.CurrentRequest, Session.History.Where(message => message.Turn == Session.Turns), _tools))
                 _expandedTableReadTurn = Session.Turns;
             return ShortTools.Fit(tools, Config, _expandedTableReadTurn == Session.Turns);
         }

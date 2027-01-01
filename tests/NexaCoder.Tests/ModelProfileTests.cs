@@ -133,13 +133,20 @@ namespace NexaCoder.Tests
             Assert.NotNull(read.Parameters["properties"]!["sourceRevision"]);
         }
 
-        [Fact]
-        public async Task Unknown_table_read_expands_schema_on_result_and_not_the_next_unrelated_turn()
+        [Theory]
+        [InlineData("read")]
+        [InlineData("read_file")]
+        [InlineData("open")]
+        [InlineData("cat")]
+        [InlineData("view")]
+        [InlineData("Read")]
+        [InlineData("READ_FILE")]
+        public async Task Unknown_table_read_expands_schema_on_result_and_not_the_next_unrelated_turn(string toolName)
         {
             using var repo = new TempRepo();
             repo.Write("input.txt", string.Concat(Enumerable.Range(1, 166).Select(i => "item" + i + new string('\t', 41) + "\n")));
             var config = new NexaConfig(); config.Llm.ContextWindow = 7936; config.Agent.SelfReview = false; config.Build.Verify = "off";
-            var llm = new ScriptedLlm().ThenCall("read", new { path = "input.txt" }).ThenAnswer("Done.").ThenAnswer("Done.");
+            var llm = new ScriptedLlm().ThenCall(toolName, new { path = "input.txt" }).ThenAnswer("Done.").ThenAnswer("Done.");
             var agent = new CodingAgent(llm, StandardTools.Create(), repo.Context(config: config), new SystemPromptBuilder(repo.Root, config, ""));
             await agent.RunAsync("Inspect input.txt.", NullAgentObserver.Instance, CancellationToken.None);
             var first = llm.Requests[0].Tools.Single(t => t.Name == "read");

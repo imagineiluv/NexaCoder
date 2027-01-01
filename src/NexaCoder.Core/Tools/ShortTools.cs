@@ -60,7 +60,7 @@ namespace NexaCoder.Core.Tools
         static readonly string[] TableMarkers = { ".tsv", ".csv", ".xlsx", ".xlsm", "엑셀", "스프레드시트", "클립보드", "시나리오" };
 
         /// <summary>Budget the extra read arguments only for a table request or current-turn source evidence.</summary>
-        public static bool NeedsTableRead(string? request, IEnumerable<ChatMessage> currentTurnMessages)
+        public static bool NeedsTableRead(string? request, IEnumerable<ChatMessage> currentTurnMessages, ToolRegistry registry)
         {
             if (!string.IsNullOrEmpty(request))
             {
@@ -74,7 +74,7 @@ namespace NexaCoder.Core.Tools
             foreach (var message in currentTurnMessages)
             {
                 if (message.Pruned || message.Content is not { } content) continue;
-                if (message.Role == Roles.Tool && message.ToolName == "read")
+                if (message.Role == Roles.Tool && message.ToolName is { } name && registry.Find(name)?.Name == "read")
                 {
                     // The leading header, not arbitrary cell content, signals the resolved table view.
                     int end = content.IndexOf('\n');
