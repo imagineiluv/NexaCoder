@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "kind": "tsv_to_csv",
+  "source": "docs/recipes/examples/workflow-input.tsv",
+  "output": "docs/recipes/examples/generated-workflow.csv",
+  "expectedColumns": 3,
+  "rows": [2, 3],
+  "columns": [
+    {"name": "row", "rowNumber": true},
+    {"name": "name", "column": 1},
+    {"name": "value", "column": 2},
+    {"name": "direction", "column": 3, "empty": "UNKNOWN"}
+  ]
+}

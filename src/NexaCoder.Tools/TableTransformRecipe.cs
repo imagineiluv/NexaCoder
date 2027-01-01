@@ -111,7 +111,7 @@ namespace NexaCoder.Tools
                 string sourceHash = BackupStore.HashBytes(sourceBytes), manifestHash = BackupStore.HashBytes(manifestBytes);
                 if (manifest.SourceSha256 is not null && !string.Equals(manifest.SourceSha256, sourceHash, StringComparison.OrdinalIgnoreCase))
                     return Fail("Source SHA-256 does not match the manifest; no write.");
-                var grid = ClipboardTable.TryParse(Decode(sourceBytes)) ?? throw new ArgumentException("Source is not a valid bounded rectangular TSV.");
+                var grid = ClipboardTable.TryParse(Decode(sourceBytes)) ?? throw new ArgumentException("Source must be a valid bounded rectangular TSV with at least two columns and two logical rows.");
                 if (grid.ColumnCount != manifest.ExpectedColumns) return Fail("Source column count does not match expectedColumns.");
                 if (manifest.Rows.Any(row => row > grid.RowCount)) return Fail("A selected row is outside the source table.");
                 if (manifest.Columns.Any(c => c.Source is int col && col > grid.ColumnCount)) return Fail("A selected column is outside the source table.");
@@ -150,7 +150,16 @@ namespace NexaCoder.Tools
 
                 if (!CreateNew(context, output, outputBytes, hash, token)) return Fail("Output changed before creating it, or output could not be verified. Review the workspace; do not replay blindly.");
                 var result = new TableTransformResult(true, false, "Created and verified " + display + "; " + description, sourceHash, hash, display, manifest.Rows.Length, manifest.Columns.Length);
-                try { receipt.AfterCommit(result); }
+                try
+                {
+                    // A second process may replace the file after File.Move/first hash. Re-open and hold
+                    // the exact output through the receipt boundary. Windows forbids competing writes/deletes.
+                    if (!context.IsInsideRoot(output)) throw new IOException("Output path changed.");
+                    using var verified = new FileStream(output, FileMode.Open, FileAccess.Read, FileShare.Read);
+                    if (BackupStore.HashBytes(ReadBounded(verified, MaxOutputBytes, CancellationToken.None)) != hash)
+                        throw new IOException("Output changed before the durable receipt.");
+                    receipt.AfterCommit(result);
+                }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or JsonException)
                 { return result with { Passed = false, Report = "Output was created and verified, but durable receipt failed; review the workspace and session before continuing: " + ex.Message }; }
                 return result;
@@ -163,7 +172,7 @@ namespace NexaCoder.Tools
         static string Resolve(ToolContext context, string value, params string[] extensions)
         {
             if (string.IsNullOrWhiteSpace(value) || value != value.Trim() || Path.IsPathRooted(value) || value.Contains(':') || value.Any(char.IsControl) ||
-                value.IndexOfAny(new[] { '"', '\'', '`', '~', '*', '?' }) >= 0 || value.Split('/', '\\').Any(s => s.Length == 0 || s == "." || s == ".."))
+                value.IndexOfAny(new[] { '"', '\'', '`', '~', '*', '?' }) >= 0 || value.Split('/', '\\').Any(s => s.Length == 0 || s == "." || s == ".." || s.EndsWith(" ", StringComparison.Ordinal) || s.EndsWith(".", StringComparison.Ordinal) || s.Equals(".git", StringComparison.OrdinalIgnoreCase) || s.Equals(".nexacoder", StringComparison.OrdinalIgnoreCase) || s.Equals(".svn", StringComparison.OrdinalIgnoreCase) || s.Equals(".hg", StringComparison.OrdinalIgnoreCase)))
                 throw new ArgumentException("Invalid relative recipe path.");
             string path = Path.GetFullPath(Path.Combine(context.Root, value));
             if (!context.IsInsideRoot(path) || !extensions.Any(ext => ext.Equals(Path.GetExtension(path), StringComparison.OrdinalIgnoreCase)))
@@ -210,7 +219,7 @@ namespace NexaCoder.Tools
             Keys(obj, "version", "kind", "source", "output", "expectedColumns", "rows", "columns", "sourceSha256");
             if (Int(obj, "version") != 1 || Str(obj, "kind") != "tsv_to_csv") throw new ArgumentException("Unsupported recipe version or kind.");
             int width = Int(obj, "expectedColumns");
-            if (width < 1 || width > 16384) throw new ArgumentException("Invalid expected column count.");
+            if (width < 2 || width > 16384) throw new ArgumentException("expectedColumns must be between 2 and 16384.");
             var rs = Need(obj, "rows");
             if (rs.ValueKind != JsonValueKind.Array || rs.GetArrayLength() < 1 || rs.GetArrayLength() > MaxRows) throw new ArgumentException("Select 1-500 rows.");
             int[] rows = rs.EnumerateArray().Select(v => v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var n) && n > 0 ? n : throw new ArgumentException("Invalid row index.")).ToArray();
@@ -276,8 +285,20 @@ namespace NexaCoder.Tools
             }
             return sb.ToString();
         }
-        static string Csv(string text) => text.IndexOfAny(new[] { ',', '"', '\t', '\r', '\n' }) >= 0 || text != text.Trim()
-            ? "\"" + text.Replace("\"", "\"\"") + "\"" : text;
+        static string Csv(string text)
+        {
+            // Preserve bytes rather than silently prefixing apostrophes. Refuse formula-like values,
+            // which could execute when a CSV is opened as a spreadsheet; signed literal numbers are safe.
+            string leading = text.TrimStart();
+            if (leading.Length > 0 && "=+-@".IndexOf(leading[0]) >= 0 &&
+                !((leading[0] == '+' || leading[0] == '-') &&
+                  double.TryParse(leading, NumberStyles.Float, CultureInfo.InvariantCulture, out var number) &&
+                  !double.IsNaN(number) && !double.IsInfinity(number)))
+                throw new ArgumentException("CSV formula-like selected cell or header; no write. Use plain literal data.");
+            if (text.IndexOf('\0') >= 0) throw new ArgumentException("CSV contains a NUL character; no write.");
+            return text.IndexOfAny(new[] { ',', '"', '\t', '\r', '\n' }) >= 0 || text != text.Trim()
+                ? "\"" + text.Replace("\"", "\"\"") + "\"" : text;
+        }
 
         static bool CreateNew(ToolContext context, string output, byte[] bytes, string hash, CancellationToken token)
         {

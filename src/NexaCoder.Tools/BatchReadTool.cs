@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -27,7 +27,8 @@ namespace NexaCoder.Tools
 
         public Task PrepareAsync(string request, Action<string> tell, CancellationToken cancellationToken)
         {
-            cancellationToken.ThrowIfCancellationRequested();
+            // Optional schema discovery must not throw before the agent handles cancellation.
+            if (cancellationToken.IsCancellationRequested) { _active = false; return Task.CompletedTask; }
             _active = request.IndexOf("batch_read", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 request.IndexOf("batch read", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 request.IndexOf("배치", StringComparison.Ordinal) >= 0 ||

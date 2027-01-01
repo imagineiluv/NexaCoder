@@ -178,6 +178,73 @@ namespace NexaCoder.Tests
             Assert.Equal(Expected, repo.Read("workflow.csv"));
         }
 
+        sealed class CompetingOutputReceipt : ITableTransformReceipt
+        {
+            readonly string _output;
+            readonly ITableTransformReceipt _inner;
+            public CompetingOutputReceipt(string output, ITableTransformReceipt inner) { _output = output; _inner = inner; }
+            public void BeforeCommit(TableTransformIntent intent) => _inner.BeforeCommit(intent);
+            public void AfterCommit(TableTransformResult result)
+            {
+                File.WriteAllText(_output, "external");
+                _inner.AfterCommit(result);
+            }
+        }
+
+        [Fact]
+        public async Task Competing_output_mutation_cannot_be_recorded_as_verified_success()
+        {
+            using var repo = new TempRepo();
+            Setup(repo);
+            var context = repo.Context();
+            var receipt = new SessionTableTransformReceipt(context);
+            var result = await TableTransformRecipe.RunAsync("recipe.json", context, false, CancellationToken.None,
+                new CompetingOutputReceipt(repo.Path_("workflow.csv"), receipt));
+            Assert.False(result.Passed);
+            Assert.Contains("review", result.Report);
+            var reopened = NexaCoder.Core.Agent.SessionStore.ForRepository(repo.Root).Load(receipt.SessionId);
+            Assert.True(reopened.UncertainToolCalls > 0);
+            Assert.Equal(Expected, repo.Read("workflow.csv"));
+        }
+
+        [Theory]
+        [InlineData("=1+1")]
+        [InlineData("  +SUM(1,2)")]
+        [InlineData("@SUM(1,2)")]
+        [InlineData("-SUM(1,2)")]
+        public async Task Formula_like_values_are_rejected_without_mutating_exact_cells(string value)
+        {
+            using var repo = new TempRepo();
+            Setup(repo);
+            repo.Write("source.tsv", "name\tvalue\tdirection\r\n" + value + "\t1\t\r\nknown\t2\tHCM -> TC\r\n");
+            var result = await TableTransformRecipe.RunAsync("recipe.json", repo.Context(), false, CancellationToken.None, new TestReceipt());
+            Assert.False(result.Passed);
+            Assert.Contains("formula", result.Report);
+            Assert.False(File.Exists(repo.Path_("workflow.csv")));
+        }
+
+        [Fact]
+        public async Task Negative_numeric_value_is_preserved()
+        {
+            using var repo = new TempRepo();
+            Setup(repo);
+            repo.Write("source.tsv", "name\tvalue\tdirection\r\nknown\t-2.50\t\r\nknown\t2\tHCM -> TC\r\n");
+            var result = await TableTransformRecipe.RunAsync("recipe.json", repo.Context(), false, CancellationToken.None, new TestReceipt());
+            Assert.True(result.Passed, result.Report);
+            Assert.Contains("known,-2.50,UNKNOWN", repo.Read("workflow.csv"));
+        }
+
+        [Fact]
+        public async Task Internal_state_directory_is_not_a_recipe_output_target()
+        {
+            using var repo = new TempRepo();
+            Setup(repo, Manifest.Replace("workflow.csv", ".nexacoder/workflow.csv"));
+            Directory.CreateDirectory(repo.Path_(".nexacoder"));
+            var result = await TableTransformRecipe.RunAsync("recipe.json", repo.Context(), false, CancellationToken.None, new TestReceipt());
+            Assert.False(result.Passed);
+            Assert.False(File.Exists(repo.Path_(".nexacoder/workflow.csv")));
+        }
+
         [Fact]
         public async Task No_durable_receipt_means_no_write()
         {

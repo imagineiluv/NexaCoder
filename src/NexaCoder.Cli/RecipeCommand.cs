@@ -16,8 +16,12 @@ namespace NexaCoder.Cli
     {
         public static async Task<int> RunAsync(CliOptions options)
         {
+            if (options.Arguments.Count == 2 && options.Arguments[0].Equals("run", StringComparison.OrdinalIgnoreCase))
+                return await RecipeTransformCommand.RunAsync(options, preview: false);
+            if (options.Arguments.Count == 2 && options.Arguments[0].Equals("preview", StringComparison.OrdinalIgnoreCase))
+                return await RecipeTransformCommand.RunAsync(options, preview: true);
             if (options.Arguments.Count != 2 || !options.Arguments[0].Equals("check", StringComparison.OrdinalIgnoreCase))
-                throw new ArgumentException("Use: nexacoder recipe check <relative recipe.json> [-C <workspace>]");
+                throw new ArgumentException("Use: nexacoder recipe check|preview|run <relative recipe.json> [-C <workspace>]");
             var root = CliHost.ResolveRoot(options);
             // The ordinary CLI loader creates a template on first run. The verifier must not write even that file.
             var config = NexaConfig.Load(root, options.ConfigPath, appConfigPath: AppHost.AppConfigPath, baseUrl: options.BaseUrl);
