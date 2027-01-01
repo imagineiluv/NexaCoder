@@ -16,6 +16,32 @@ namespace NexaCoder.Tests
     public class TestBenchMcpTests
     {
         [Fact]
+        public void Evidence_review_preserves_failure_and_rejects_missing_rounds()
+        {
+            JsonObject Trial(int round,string verdict)=>new(){["scenario"]="A",["round"]=round,["verdict"]=verdict,["steps"]=1};
+            var data=new JsonObject
+            {
+                ["schema"]="nexa-evidence/1",["profile"]="cell",["mode"]="local",["partial"]=true,["scenarioCount"]=1,
+                ["failedAttempts"]=1,["retests"]=1,["containsRawPayload"]=false,
+                ["nodes"]=new JsonObject{["total"]=4,["executed"]=3,["percent"]=75},
+                ["branches"]=new JsonObject{["executed"]=0},
+                ["trials"]=new JsonArray(Trial(1,"Fail"),Trial(2,"Pass"))
+            };
+            data["profileVersion"]="1.2.3";
+            data["trials"]![0]!["group"]="Line A";
+            var evidence=new EvidenceHistory(data);
+            Assert.Contains("1.2.3",evidence.Heading);
+            Assert.Equal("Line A",evidence.Trials[0].Group);
+            Assert.Contains("3/4 (75%)",evidence.Summary);
+            Assert.Contains("Branches unavailable",evidence.Summary);
+            Assert.Equal(new[]{"Fail","Pass"},evidence.Trials.Select(t=>t.Verdict));
+            data["trials"]![0]!["round"]=3;
+            Assert.Throws<InvalidDataException>(()=>new EvidenceHistory(data));
+            data["trials"]![0]!["round"]=1;
+            data["failedAttempts"]=0;
+            Assert.Throws<InvalidDataException>(()=>new EvidenceHistory(data));
+        }
+        [Fact]
         public void Process_package_roundtrip_rebinds_and_excludes_local_state()
         {
             var template = new JsonObject { ["id"]="cognex", ["version"]="1.0.0", ["runner"]="testbench.label.tcp" };

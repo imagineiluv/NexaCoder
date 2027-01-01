@@ -1,0 +1,88 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text.Json.Nodes;
+using System.Threading;
+using System.Threading.Tasks;
+using NexaCoder.Core.Files;
+
+namespace NexaCoder.Core.Mcp
+{
+    public sealed class EvidenceHistory
+    {
+        public const string Tool = "tb_evidence_report";
+        public sealed record Attempt(string Scenario,int Round,string Verdict,double? Seconds,int Steps,string? Group);
+        public string Heading { get; }
+        public string Summary { get; }
+        public IReadOnlyList<Attempt> Trials { get; }
+        public static string Project(McpServerConnection server)
+        {
+            int i=server.Options.Args.IndexOf("--root");
+            if (server.Options.BuiltIn==null || server.Name!=BuiltInMcpRegistry.TestBench || server.Options.Url!=null ||
+                i<0 || i+1>=server.Options.Args.Count || !server.IsConnected || !server.Tools.Any(t=>t.ReadOnlyHint && t.Name==Tool))
+                throw new InvalidOperationException("Connect the local TestBench server with report support.");
+            return server.Options.Args[i+1];
+        }
+
+        public static async Task<EvidenceHistory> ReadAsync(McpServerConnection server,string file,CancellationToken token)
+        {
+            var root=Project(server);
+            if (!PathUtil.IsUnder(root,file)) throw new IOException("Choose a record inside the connected TestBench project.");
+            var response=await server.CallAsync(Tool,new JsonObject{["path"]=PathUtil.Relative(root,file)},token);
+            token.ThrowIfCancellationRequested();
+            if (response.IsError) throw new IOException(response.Text);
+            if (root!=Project(server)) throw new IOException("TestBench project changed.");
+            return new EvidenceHistory(JsonNode.Parse(response.Text)!);
+        }
+
+        public EvidenceHistory(JsonNode result)
+        {
+            InvalidDataException Invalid()=>new InvalidDataException("Incomplete or inconsistent TestBench history.");
+            string Id(JsonNode obj,string key) => (string?)obj[key] is string id && id.Length is >0 and <=96 &&
+                id.All(c=>char.IsLetterOrDigit(c) || c is '-' or '_' or '.') ? id : throw Invalid();
+            if ((string?)result["schema"]!="nexa-evidence/1" || (bool?)result["containsRawPayload"]!=false ||
+                result["trials"] is not JsonArray rows || rows.Count==0 || result["partial"]==null) throw Invalid();
+            string? Label(JsonNode? node)
+            {
+                var value=(string?)node;
+                if (value==null) return null;
+                if (value.Length is <1 or >96 || !value.All(c=>char.IsLetterOrDigit(c) || "-_. ".IndexOf(c)>=0)) throw Invalid();
+                return value;
+            }
+            var next=new Dictionary<string,int>(StringComparer.Ordinal);
+            var trials=new List<Attempt>();
+            foreach (var row in rows)
+            {
+                if (row==null) throw Invalid();
+                var scenario=Id(row,"scenario");
+                var verdict=Id(row,"verdict");
+                int round=(int?)row["round"]??-1, steps=(int?)row["steps"]??-1;
+                double? seconds=(double?)row["seconds"];
+                if (verdict is not ("Pass" or "Fail" or "Stopped" or "Incomplete" or "Unchecked" or "NotRun") ||
+                    steps<0 || seconds<0 || (seconds.HasValue && (double.IsInfinity(seconds.Value) || double.IsNaN(seconds.Value)))) throw Invalid();
+                bool known=next.TryGetValue(scenario,out int expected);
+                if (verdict=="NotRun" ? known || round!=0 || steps!=0 || seconds!=null : round!=(known?expected:1)) throw Invalid();
+                next[scenario]=round==0?-1:round+1;
+                trials.Add(new Attempt(scenario,round,verdict,seconds,steps,Label(row["group"])));
+            }
+            int failed=trials.Count(t=>t.Verdict=="Fail"), retries=trials.Count(t=>t.Round>1);
+            if (failed!=(int?)result["failedAttempts"] || retries!=(int?)result["retests"] || next.Count!=(int?)result["scenarioCount"]) throw Invalid();
+            string Coverage(string key)
+            {
+                var item=result[key]??throw Invalid();
+                int? total=(int?)item["total"];
+                int done=(int?)item["executed"]??-1;
+                if (done<0 || total<done) throw Invalid();
+                return total is >0 && item["percent"]!=null ? $"{done}/{total} ({100d*done/total.Value:0.##}%)" : "unavailable";
+            }
+            string Time(string key)=>((double?)result[key])?.ToString("0.###")+" s";
+            Trials=trials;
+            var revision=Label(result["profileVersion"]);
+            Heading=Id(result,"profile")+(revision==null?"":"  v"+revision)+"  /  "+Id(result,"mode")+"   •   "+((bool)result["partial"]!?"Partial results":"All scenarios");
+            Summary=$"Scenarios {next.Count}    •    Failed attempts {failed}    •    Retests {retries}    •    Not run {trials.Count(t=>t.Round==0)}\n"+
+                $"Steps {Coverage("nodes")}    •    Branches {Coverage("branches")}"+
+                (result["averageSeconds"]==null?"":$"    •    Mean {Time("averageSeconds")}    •    Max {Time("maximumSeconds")}");
+        }
+    }
+}

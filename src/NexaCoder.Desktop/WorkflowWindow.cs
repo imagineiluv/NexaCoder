@@ -16,6 +16,76 @@ namespace NexaCoder.Desktop
 {
     public partial class MainWindow
     {
+        async void OpenEvidenceHistory(object sender,RoutedEventArgs args)
+        {
+            try
+            {
+                var server=_vm.ScenarioServer??throw new IOException("Connect the local TestBench server.");
+                bool Allowed()=>server==_vm.ScenarioServer && _vm.GraphToolsAllowed(EvidenceHistory.Tool);
+                if (!Allowed()) throw new IOException("TestBench evidence access is denied.");
+                var file=new Microsoft.Win32.OpenFileDialog { Title="Choose a saved TestBench session",Filter="TestBench record|*.json",
+                    InitialDirectory=EvidenceHistory.Project(server) };
+                if (file.ShowDialog(this)!=true || !Allowed()) return;
+                using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                var report=await EvidenceHistory.ReadAsync(server,file.FileName,timeout.Token);
+                if (!Allowed()) throw new IOException("TestBench connection or permissions changed.");
+                ShowHistory(report);
+            }
+            catch (Exception e) { MessageBox.Show(this,e.Message,"TestBench results"); }
+        }
+
+        void ShowHistory(EvidenceHistory report)
+        {
+            var panel=new DockPanel { Margin=new Thickness(20) };
+            var window=new Window { Title="TestBench • recorded results", Owner=this, Width=820,Height=560,MinWidth=580,MinHeight=380,
+                WindowStartupLocation=WindowStartupLocation.CenterOwner,Content=panel };
+            window.SetResourceReference(BackgroundProperty,"BgBrush");
+            window.SetResourceReference(ForegroundProperty,"TextBrush");
+            var header=new TextBlock { Text=report.Heading,FontSize=18,FontWeight=FontWeights.SemiBold,TextWrapping=TextWrapping.Wrap };
+            header.SetResourceReference(TextBlock.ForegroundProperty,"PrimaryBrush");
+            var stats=new TextBlock { Text=report.Summary,TextWrapping=TextWrapping.Wrap,LineHeight=23,Margin=new Thickness(0,10,0,14) };
+            var filters=new WrapPanel { Margin=new Thickness(0,0,0,12) };
+            var scenario=new ComboBox { MinWidth=205, MaxWidth=370,Margin=new Thickness(0,0,12,0),
+                ItemsSource=new[]{"All scenarios"}.Concat(report.Trials.Select(t=>t.Scenario).Distinct()).ToArray(), SelectedIndex=0 };
+            var failures=new CheckBox { Content="Only scenarios with failures (include retests)", VerticalAlignment=VerticalAlignment.Center };
+            var groups=new ComboBox { MinWidth=120,MaxWidth=170,Margin=new Thickness(0,0,10,0),
+                ItemsSource=new[]{"All groups"}.Concat(report.Trials.Select(t=>t.Group).OfType<string>().Distinct()).ToArray(), SelectedIndex=0 };
+            filters.Children.Add(scenario);
+            filters.Children.Add(groups);
+            filters.Children.Add(failures);
+            foreach (var part in new FrameworkElement[]{header,stats,filters})
+            {
+                DockPanel.SetDock(part,Dock.Top);
+                panel.Children.Add(part);
+            }
+            var table=new ListBox();
+            panel.Children.Add(table);
+            var failed=new HashSet<string>(report.Trials.Where(t=>t.Verdict=="Fail").Select(t=>t.Scenario));
+            void Refresh()
+            {
+                table.Items.Clear();
+                foreach (var trial in report.Trials.Where(t=>(scenario.SelectedIndex==0 || (string)scenario.SelectedItem==t.Scenario) &&
+                    (groups.SelectedIndex==0 || (string)groups.SelectedItem==t.Group) &&
+                    (failures.IsChecked!=true || failed.Contains(t.Scenario))))
+                {
+                    var row=new DockPanel { Margin=new Thickness(8,6,8,6) };
+                    var status=new TextBlock { Text=trial.Verdict,Width=115,FontWeight=FontWeights.SemiBold };
+                    status.SetResourceReference(TextBlock.ForegroundProperty,trial.Verdict=="Pass"?"SuccessBrush":trial.Verdict=="Fail"?"ErrorBrush":"MutedBrush");
+                    row.Children.Add(status);
+                    row.Children.Add(new TextBlock { Text=trial.Round==0?"—":"Trial "+trial.Round,Width=98 });
+                    row.Children.Add(new TextBlock { Text=trial.Seconds.HasValue?$"{trial.Seconds:0.###} s":"—",Width=100 });
+                    row.Children.Add(new TextBlock { Text=trial.Steps+(trial.Steps==1?" step":" steps"),Width=98 });
+                    row.Children.Add(new TextBlock { Text=trial.Scenario,TextWrapping=TextWrapping.Wrap,MaxWidth=310 });
+                    table.Items.Add(row);
+                }
+                if (table.Items.Count==0) table.Items.Add("No matching trials.");
+            }
+            scenario.SelectionChanged+=(_,__)=>Refresh();
+            groups.SelectionChanged+=(_,__)=>Refresh();
+            failures.Click+=(_,__)=>Refresh();
+            Refresh();
+            window.ShowDialog();
+        }
         async void OpenTemplates(object sender, RoutedEventArgs args)
         {
             const string catalog = "tb_template_catalog", preview = "tb_template_preview";
