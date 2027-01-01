@@ -3311,11 +3311,18 @@ namespace NexaCoder.Core.Agent
             for (int j = from; j < calls.Count; j++) Append(ChatMessage.Tool(calls[j].Id, calls[j].Name, "ERROR: " + message));
         }
 
+        int _expandedTableReadTurn = -1;
+
         IReadOnlyList<ToolDefinition> OfferedTools()
         {
             var tools = _router.Definitions(_route, Session.Mode);
             if (_prompt.Code?.IsMissing(Config) == true) tools = tools.Where(t => !CodeInReach.IsForCode(t.Name, Config)).ToList();
-            return ShortTools.Fit(tools, Config);
+            // Keep the compact ordinary read schema in small windows; once the current request actually
+            // needs table paging, preserve the arguments through this turn even if its evidence is compacted.
+            if (ShortTools.IsOn(Config) && _expandedTableReadTurn != Session.Turns &&
+                ShortTools.NeedsTableRead(Session.CurrentRequest, Session.History.Where(message => message.Turn == Session.Turns)))
+                _expandedTableReadTurn = Session.Turns;
+            return ShortTools.Fit(tools, Config, _expandedTableReadTurn == Session.Turns);
         }
 
         /// <summary>What the next prompt starts with, before the conversation, for /status. Not while a request runs.</summary>

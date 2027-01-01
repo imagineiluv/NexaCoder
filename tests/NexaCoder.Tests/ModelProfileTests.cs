@@ -1,4 +1,6 @@
 ﻿using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Text.Json.Nodes;
 using NexaCoder.Core.Agent;
 using NexaCoder.Core.Build;
@@ -106,12 +108,48 @@ namespace NexaCoder.Tests
         {
             var config = new NexaConfig(); config.Llm.ContextWindow = 7936;
             var full = StandardTools.Create().Definitions(AgentMode.Build);
-            var shortened = ShortTools.Fit(full, config);
+            var ordinary = ShortTools.Fit(full, config);
+            Assert.Null(ordinary.Single(t => t.Name == "read").Parameters["properties"]!["view"]);
+            var shortened = ShortTools.Fit(full, config, tableRead: true);
             var read = shortened.Single(t => t.Name == "read");
             foreach (string name in new[] { "view", "sourceRevision", "headerRow", "profileJson", "scenario", "mode", "participants" })
                 Assert.NotNull(read.Parameters["properties"]![name]);
             Assert.Contains("table", read.Description);
             Assert.True(TokenEstimator.Estimate(shortened) < TokenEstimator.Estimate(full) * 0.6);
+        }
+
+        [Theory]
+        [InlineData("Read input.tsv")]
+        [InlineData("엑셀 시나리오를 분석해줘")]
+        [InlineData("Analyze ClipboardTable abcdef")]
+        public async Task Table_requests_offer_expanded_short_schema_before_any_tool_call(string prompt)
+        {
+            using var repo = new TempRepo();
+            var config = new NexaConfig(); config.Llm.ContextWindow = 7936; config.Agent.SelfReview = false;
+            var llm = new ScriptedLlm().ThenAnswer("Done.");
+            var agent = new CodingAgent(llm, StandardTools.Create(), repo.Context(config: config), new SystemPromptBuilder(repo.Root, config, ""));
+            await agent.RunAsync(prompt, NullAgentObserver.Instance, CancellationToken.None);
+            var read = llm.Requests[0].Tools.Single(t => t.Name == "read");
+            Assert.NotNull(read.Parameters["properties"]!["sourceRevision"]);
+        }
+
+        [Fact]
+        public async Task Unknown_table_read_expands_schema_on_result_and_not_the_next_unrelated_turn()
+        {
+            using var repo = new TempRepo();
+            repo.Write("input.txt", string.Concat(Enumerable.Range(1, 166).Select(i => "item" + i + new string('\t', 41) + "\n")));
+            var config = new NexaConfig(); config.Llm.ContextWindow = 7936; config.Agent.SelfReview = false; config.Build.Verify = "off";
+            var llm = new ScriptedLlm().ThenCall("read", new { path = "input.txt" }).ThenAnswer("Done.").ThenAnswer("Done.");
+            var agent = new CodingAgent(llm, StandardTools.Create(), repo.Context(config: config), new SystemPromptBuilder(repo.Root, config, ""));
+            await agent.RunAsync("Inspect input.txt.", NullAgentObserver.Instance, CancellationToken.None);
+            var first = llm.Requests[0].Tools.Single(t => t.Name == "read");
+            Assert.Null(first.Parameters["properties"]!["view"]);
+            var after = llm.Requests[1];
+            Assert.Contains(after.Messages, m => (m.Content ?? "").Contains("logical TSV rows"));
+            Assert.NotNull(after.Tools.Single(t => t.Name == "read").Parameters["properties"]!["sourceRevision"]);
+            int nextTurn = llm.Requests.Count;
+            await agent.RunAsync("Inspect README.md.", NullAgentObserver.Instance, CancellationToken.None);
+            Assert.Null(llm.Requests[nextTurn].Tools.Single(t => t.Name == "read").Parameters["properties"]!["view"]);
         }
 
         [Fact]
