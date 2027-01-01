@@ -78,7 +78,9 @@ namespace NexaCoder.Desktop
             }
             var left=Pane();var right=Pane();
             foreach (var el in new FrameworkElement[]{tools,info,changes}) { DockPanel.SetDock(el,Dock.Top); panel.Children.Add(el); }
-            panel.Children.Add(panes);
+            var host=new Grid();
+            host.Children.Add(panes);
+            panel.Children.Add(host);
             var choices=new List<Func<Task<string>>> {()=>Task.FromResult(saved),()=>Task.FromResult(source.Text)};
             var a=new ComboBox {Width=180}; var b=new ComboBox {Width=180};
             void Choice(string title,Func<Task<string>> get)
@@ -87,7 +89,7 @@ namespace NexaCoder.Desktop
             }
             foreach (var box in new[]{a,b}) { box.Items.Add("저장본"); box.Items.Add("현재 편집본"); tools.Children.Add(box); }
             a.SelectedIndex=0;b.SelectedIndex=1;
-            var hide=new CheckBox {Content="좌표 숨기기",VerticalAlignment=VerticalAlignment.Center};
+            var hide=new CheckBox {Content="좌표 숨기기",Foreground=Brushes.SteelBlue,VerticalAlignment=VerticalAlignment.Center};
             tools.Children.Add(hide);
             string baseline="",current="";
             JsonArray? delta=null;
@@ -143,6 +145,37 @@ namespace NexaCoder.Desktop
                 }
                 info.Text="Git • "+(GitInfo.Branch(Path.GetDirectoryName(path)!)??"")+" • "+(choices.Count-2)+" versions";
             });
+            var view=new ComboBox {ItemsSource=new[]{"JSON","그래프 좌우 비교","그래프 겹쳐 보기"},SelectedIndex=0,Width=195};
+            var graphs=new List<VersionGraph>();
+            void RenderGraphs()
+            {
+                graphs.Clear();
+                host.Children.Clear();
+                if (view.SelectedIndex==0 || delta==null || reviewed!=null) { host.Children.Add(panes);return; }
+                try
+                {
+                    void SelectPath(string prefix)
+                    {
+                        var matches=changes.Items.Cast<ListBoxItem>().Where(row=>{
+                            var path=(string)delta[(int)row.Tag]!["path"]!;
+                            return path==prefix || path.StartsWith(prefix+"/",StringComparison.Ordinal) ||
+                                prefix.StartsWith(path+"/",StringComparison.Ordinal);
+                        }).ToList();
+                        if (matches.Count==0) return;
+                        changes.UnselectAll();
+                        foreach (var item in matches) item.IsSelected=true;
+                        changes.ScrollIntoView(matches[0]);
+                    }
+                    var grid=new System.Windows.Controls.Primitives.UniformGrid {Columns=view.SelectedIndex==1?2:1};
+                    foreach (var side in view.SelectedIndex==1?new[]{0,1}:new[]{2})
+                    {
+                        var diagram=new VersionGraph(baseline,current,side,hide.IsChecked==true,delta,SelectPath);
+                        graphs.Add(diagram);grid.Children.Add(diagram);
+                    }
+                    host.Children.Add(grid);
+                }
+                catch(Exception ex) { info.Text=ex.Message;host.Children.Add(panes); }
+            }
             void ListChanges()
             {
                 changes.Items.Clear();
@@ -155,14 +188,14 @@ namespace NexaCoder.Desktop
                 }
             }
             ActionButton("비교",async ()=>{
-                delta=null; reviewed=null; changes.Items.Clear();
+                delta=null; reviewed=null; changes.Items.Clear(); RenderGraphs();
                 baseline=await choices[a.SelectedIndex]();
                 current=await choices[b.SelectedIndex]();
                 left.Text=Pretty(baseline);right.Text=Pretty(current);
                 var data=await Call(null);
                 delta=data["changes"]!.AsArray();
                 compatible=(bool)data["compatible"]!;
-                ListChanges();
+                ListChanges(); RenderGraphs();
                 info.Text=$"{delta.Count} changes • "+(compatible?"":"Schema mismatch • restore blocked\n")+
                     ((bool)data["all"]!?"전체 관련 시험 확인":data["affected"]!.ToJsonString())+"\n"+(string?)data["limits"];
             });
@@ -183,6 +216,7 @@ namespace NexaCoder.Desktop
                 left.Text=Pretty(current);right.Text=Pretty(candidate.Text);
                 info.Text=$"복원 미리보기 • {selection.Count} / {delta.Count} • 현재 편집본 → 복원 후보\n적용 시 선택한 변경이 교체됩니다. 파일 저장과 Git 변경은 수행하지 않습니다.";
                 reviewed=candidate;
+                view.SelectedIndex=0; RenderGraphs();
             }
             ActionButton("선택 복원 미리보기",()=>Preview(false));
             ActionButton("전체 복원 미리보기",()=>Preview(true));
@@ -199,10 +233,17 @@ namespace NexaCoder.Desktop
                 if (reviewed==null) return;
                 reviewed=null;left.Text=Pretty(baseline);right.Text=Pretty(current);info.Text="다시 미리보기 하세요.";
             }
-            changes.SelectionChanged+=(_,__)=>ResetPreview();
-            hide.Click+=(_,__)=>{ ResetPreview();ListChanges(); };
+            tools.Children.Add(view);
+            view.SelectionChanged+=(_,__)=>{if (view.SelectedIndex!=0) ResetPreview();RenderGraphs();};
+            changes.SelectionChanged+=(_,e)=>{
+                ResetPreview();
+                if (e.AddedItems.Count==0 || delta==null) return;
+                var path=(string)delta[(int)((ListBoxItem)e.AddedItems[0]).Tag]!["path"]!;
+                foreach (var diagram in graphs) diagram.FocusChange(path);
+            };
+            hide.Click+=(_,__)=>{ ResetPreview();ListChanges();RenderGraphs(); };
             foreach (var box in new[]{a,b}) box.SelectionChanged+=(_,__)=>{
-                reviewed=null;delta=null;changes.Items.Clear();left.Clear();right.Clear();info.Clear();
+                reviewed=null;delta=null;changes.Items.Clear();left.Clear();right.Clear();info.Clear();RenderGraphs();
             };
             info.Text="좌우 버전을 선택하고 비교하세요. 비교할 문서는 로컬 TestBench MCP에 전송됩니다.";
             dialog.ShowDialog();
