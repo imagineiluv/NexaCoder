@@ -121,7 +121,82 @@ namespace NexaCoder.Tests
             Assert.Equal(new[] { Roles.User, Roles.Assistant, Roles.Tool, Roles.Tool }, history.Select(m => m.Role));
             Assert.Equal("content", history[2].Content);
             Assert.Equal("b", history[3].ToolCallId);
-            Assert.StartsWith("ERROR: NexaCoder stopped before this tool ran", history[3].Content);
+            Assert.StartsWith("ERROR: No durable receipt was saved; the outcome is unknown.", history[3].Content);
+        }
+
+        [Fact]
+        public void A_missing_receipt_is_unknown_and_opens_the_saved_session_for_review()
+        {
+            using var repo = new TempRepo();
+            var store = Store(repo);
+            var session = new AgentSession { Mode = AgentMode.Build };
+            session.History.Add(ChatMessage.User("change A"));
+            session.History.Add(ChatMessage.Assistant("", new[] { Call("known", "read"), Call("unknown", "edit") }));
+            session.History.Add(ChatMessage.Tool("known", "read", "known receipt"));
+            store.Save(session);
+
+            var recovered = store.Load(session.Id);
+            Assert.Equal(1, recovered.Repairs);
+            Assert.Equal(AgentMode.Plan, recovered.Session.Mode);
+            Assert.Equal("known receipt", recovered.Session.History[2].Content);
+            var unknown = recovered.Session.History[3];
+            Assert.Equal("unknown", unknown.ToolCallId);
+            Assert.Contains("outcome is unknown", unknown.Content);
+            Assert.Contains("Do not repeat", unknown.Content);
+            Assert.DoesNotContain("before this tool ran", unknown.Content);
+        }
+
+        [Fact]
+        public void A_dangling_temporary_save_does_not_block_the_next_checkpoint()
+        {
+            using var repo = new TempRepo();
+            var store = Store(repo);
+            var session = new AgentSession();
+            session.History.Add(ChatMessage.User("first"));
+            store.Save(session);
+            // A leftover old-format temp or a concurrent writer cannot own this save's unique temp path.
+            var oldTemp = store.PathFor(session.Id) + ".tmp";
+            File.WriteAllText(oldTemp, "unrelated");
+            using (var locked = new FileStream(oldTemp, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                session.History.Add(ChatMessage.Assistant("second"));
+                store.Save(session);
+            }
+            Assert.Equal("unrelated", File.ReadAllText(oldTemp));
+            Assert.Equal("second", store.Load(session.Id).Session.History.Last().Content);
+        }
+
+        [Fact]
+        public void An_orphan_result_alone_does_not_change_a_healthy_session_mode()
+        {
+            using var repo = new TempRepo();
+            var store = Store(repo);
+            var session = new AgentSession { Mode = AgentMode.Build };
+            session.History.Add(ChatMessage.User("read it"));
+            session.History.Add(ChatMessage.Tool("orphan", "read", "unmatched"));
+            session.History.Add(ChatMessage.Assistant("answer"));
+            store.Save(session);
+            var recovered = store.Load(session.Id);
+            Assert.Equal(1, recovered.Repairs);
+            Assert.Equal(AgentMode.Build, recovered.Session.Mode);
+        }
+
+        [Fact]
+        public void Unreviewed_recovery_survives_another_checkpoint()
+        {
+            using var repo = new TempRepo();
+            var store = Store(repo);
+            var session = new AgentSession();
+            session.History.Add(ChatMessage.User("write"));
+            session.History.Add(ChatMessage.Assistant("", new[] { Call("unknown", "edit") }));
+            store.Save(session);
+            var recovered = store.Load(session.Id);
+            Assert.Equal(1, recovered.UncertainToolCalls);
+
+            store.Save(recovered.Session);
+            var reopened = store.Load(session.Id);
+            Assert.Equal(1, reopened.UncertainToolCalls);
+            Assert.Equal(AgentMode.Plan, reopened.Session.Mode);
         }
 
         [Fact]
@@ -460,6 +535,197 @@ namespace NexaCoder.Tests
             }
 
             return session;
+        }
+
+        sealed class LoadAtCalls : NullAgentObserver
+        {
+            readonly SessionStore _store;
+            readonly AgentSession _session;
+            public Dictionary<string, SavedSession?> Seen { get; } = new();
+            public LoadAtCalls(SessionStore store, AgentSession session) => (_store, _session) = (store, session);
+            public override void OnToolCall(ToolCall call, string summary)
+            {
+                if (call.Id == "first-edit" || call.Id == "second-edit")
+                    Seen[call.Id] = File.Exists(_store.PathFor(_session.Id)) ? _store.Load(_session.Id) : null;
+            }
+        }
+
+        [Fact]
+        public async Task A_long_first_request_is_saved_before_waiting_for_the_model()
+        {
+            using var repo = new TempRepo();
+            SavedSession? beforeModel = null;
+            var session = new AgentSession();
+            var store = new SessionStore(repo.Root, repo.Path_(".nexacoder/sessions"));
+            var llm = new ScriptedLlm().Then(_ =>
+            {
+                if (File.Exists(store.PathFor(session.Id))) beforeModel = store.Load(session.Id);
+                return new ChatResponse { Content = "OK." };
+            });
+            var (agent, _) = Create(repo, llm, SmallConfig(), session);
+            await agent.RunAsync("Explain the current project.", NullAgentObserver.Instance, CancellationToken.None);
+            Assert.NotNull(beforeModel);
+            Assert.Equal("Explain the current project.", beforeModel!.Session.CurrentRequest);
+            Assert.Contains(beforeModel.Session.History, m => m.Role == Roles.User && m.Content == "Explain the current project.");
+        }
+
+        [Fact]
+        public async Task A_mutating_batch_checkpoints_intent_and_the_first_receipt_before_the_second_write()
+        {
+            using var repo = new TempRepo();
+            var a = repo.Write("A.cs", "class A { int X = 1; }\n");
+            var b = repo.Write("B.cs", "class B { int X = 1; }\n");
+            var llm = new ScriptedLlm()
+                .ThenCall("read", new { path = "A.cs" })
+                .ThenCall("read", new { path = "B.cs" })
+                .Then(new ChatResponse { ToolCalls = new[]
+                {
+                    new ToolCall("first-edit", "edit", "{\"path\":\"A.cs\",\"old_string\":\"int X = 1;\",\"new_string\":\"int X = 2;\"}"),
+                    new ToolCall("second-edit", "edit", "{\"path\":\"B.cs\",\"old_string\":\"int X = 1;\",\"new_string\":\"int X = 2;\"}"),
+                } })
+                .ThenAnswer("Done.");
+            var (agent, store) = Create(repo, llm, SmallConfig());
+            var observer = new LoadAtCalls(store, agent.Session);
+            await agent.RunAsync("Change both values to 2 in A.cs and B.cs.", observer, CancellationToken.None);
+
+            Assert.Contains("X = 2", File.ReadAllText(a));
+            Assert.Contains("X = 2", File.ReadAllText(b));
+            var first = observer.Seen["first-edit"];
+            Assert.NotNull(first);
+            Assert.Contains(first!.Session.History, m => m.ToolCallId == "first-edit" && m.Content!.Contains("outcome is unknown"));
+            Assert.Empty(first.Undo);
+            var second = observer.Seen["second-edit"];
+            Assert.NotNull(second);
+            Assert.Contains(second!.Session.History, m => m.ToolCallId == "first-edit" && !m.Content!.StartsWith("ERROR:"));
+            Assert.Contains(second.Session.History, m => m.ToolCallId == "second-edit" && m.Content!.Contains("outcome is unknown"));
+            Assert.Equal(a, Assert.Single(second.Undo).Target);
+            Assert.Equal(0, store.Load(agent.Session.Id).Repairs);
+        }
+
+        sealed class LockAfterFirstEdit : NullAgentObserver, IDisposable
+        {
+            readonly string _path;
+            FileStream? _lock;
+            public LockAfterFirstEdit(string path) => _path = path;
+            public override void OnToolResult(ToolCall call, ToolResult result)
+            {
+                if (call.Id == "first-edit" && !result.IsError)
+                    _lock = new FileStream(_path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            }
+            public void Dispose() => _lock?.Dispose();
+        }
+
+        [Fact]
+        public async Task A_failed_recovery_checkpoint_stops_the_remaining_mutations()
+        {
+            using var repo = new TempRepo();
+            var a = repo.Write("A.cs", "class A { int X = 1; }\n");
+            var b = repo.Write("B.cs", "class B { int X = 1; }\n");
+            var llm = new ScriptedLlm()
+                .ThenCall("read", new { path = "A.cs" })
+                .ThenCall("read", new { path = "B.cs" })
+                .Then(new ChatResponse { ToolCalls = new[]
+                {
+                    new ToolCall("first-edit", "edit", "{\"path\":\"A.cs\",\"old_string\":\"int X = 1;\",\"new_string\":\"int X = 2;\"}"),
+                    new ToolCall("second-edit", "edit", "{\"path\":\"B.cs\",\"old_string\":\"int X = 1;\",\"new_string\":\"int X = 2;\"}"),
+                } })
+                .ThenAnswer("Done.");
+            var (agent, store) = Create(repo, llm, SmallConfig());
+            AgentRunResult outcome;
+            using (var observer = new LockAfterFirstEdit(store.PathFor(agent.Session.Id)))
+                outcome = await agent.RunAsync("Change both values to 2 in A.cs and B.cs.", observer, CancellationToken.None);
+
+            Assert.Equal(AgentStopReason.Error, outcome.Reason);
+            Assert.Contains("checkpoint", outcome.FinalText);
+            Assert.Contains("X = 2", File.ReadAllText(a));
+            Assert.Contains("X = 1", File.ReadAllText(b));
+            var recovered = store.Load(agent.Session.Id);
+            Assert.Equal(AgentMode.Plan, recovered.Session.Mode);
+            Assert.Contains(recovered.Session.History, m => m.ToolCallId == "first-edit" && m.Content!.Contains("outcome is unknown"));
+        }
+
+        sealed class InterruptedEdit : ITool
+        {
+            readonly string _path;
+            readonly CancellationTokenSource _stop;
+            public InterruptedEdit(string path, CancellationTokenSource stop) => (_path, _stop) = (path, stop);
+            public string Name => "edit";
+            public string Description => "Synthetic interrupted write.";
+            public bool IsReadOnly => false;
+            public JsonObject Parameters { get; } = Schema.Object(("path", Schema.String("File"), true));
+            public string Summarize(ToolArgs args) => "synthetic edit";
+            public Task<ToolResult> ExecuteAsync(ToolArgs args, ToolContext context, CancellationToken cancellationToken)
+            {
+                File.WriteAllText(_path, "changed");
+                _stop.Cancel();
+                cancellationToken.ThrowIfCancellationRequested();
+                return Task.FromResult(ToolResult.Ok("changed"));
+            }
+        }
+
+        [Fact]
+        public async Task Cancellation_after_a_side_effect_does_not_turn_an_unknown_result_into_a_receipt()
+        {
+            using var repo = new TempRepo();
+            using var stop = new CancellationTokenSource();
+            var path = repo.Write("A.cs", "original");
+            var config = SmallConfig();
+            var store = SessionStore.ForRepository(repo.Root);
+            var llm = new ScriptedLlm().ThenCall("edit", new { path = "A.cs" });
+            var context = repo.Context(config: config);
+            var agent = new CodingAgent(llm, new ToolRegistry().Add(new InterruptedEdit(path, stop)),
+                context, new SystemPromptBuilder(repo.Root, config, ""), store: store);
+
+            var outcome = await agent.RunAsync("Change the file.", NullAgentObserver.Instance, stop.Token);
+            Assert.Equal(AgentStopReason.Cancelled, outcome.Reason);
+            Assert.Equal("changed", File.ReadAllText(path));
+            var reopened = store.Load(agent.Session.Id);
+            Assert.Equal(AgentMode.Plan, reopened.Session.Mode);
+            Assert.Equal(1, reopened.UncertainToolCalls);
+            Assert.Contains(reopened.Session.History, m => m.Role == Roles.Tool && m.Content!.Contains("outcome is unknown"));
+        }
+
+        sealed class InspectOnlyCheck : ITool
+        {
+            public int Calls { get; private set; }
+            public string Name => "build";
+            public string Description => "Synthetic check.";
+            public bool IsReadOnly => true;
+            public JsonObject Parameters { get; } = Schema.Object();
+            public string Summarize(ToolArgs args) => "synthetic check";
+            public Task<ToolResult> ExecuteAsync(ToolArgs args, ToolContext context, CancellationToken cancellationToken)
+            {
+                Calls++;
+                return Task.FromResult(ToolResult.Ok("passed"));
+            }
+        }
+
+        [Fact]
+        public async Task Recovered_plan_mode_blocks_even_read_only_builds_until_explicit_build_mode()
+        {
+            using var repo = new TempRepo();
+            var store = SessionStore.ForRepository(repo.Root);
+            var initial = new AgentSession();
+            initial.History.Add(ChatMessage.User("previous check"));
+            initial.History.Add(ChatMessage.Assistant("", new[] { new ToolCall("pending", "build", "{}") }));
+            store.Save(initial);
+            var recovered = store.Load(initial.Id).Session;
+            var config = SmallConfig();
+            var check = new InspectOnlyCheck();
+            var llm = new ScriptedLlm().ThenCall("build", new { }).ThenAnswer("I cannot run it.");
+            var agent = new CodingAgent(llm, new ToolRegistry().Add(check), repo.Context(config: config),
+                new SystemPromptBuilder(repo.Root, config, ""), recovered, store: store);
+            await agent.RunAsync("Inspect the saved work.", NullAgentObserver.Instance, CancellationToken.None);
+
+            Assert.Equal(0, check.Calls);
+            Assert.Contains(agent.Session.History, m => m.Role == Roles.Tool && m.Content!.Contains("Recovery review is pending"));
+            Assert.Equal(1, store.Load(initial.Id).UncertainToolCalls);
+
+            agent.Session.SetModeByUser(AgentMode.Build);
+            agent.Checkpoint();
+            var reviewed = store.Load(initial.Id);
+            Assert.Equal(0, reviewed.UncertainToolCalls);
+            Assert.Equal(AgentMode.Build, reviewed.Session.Mode);
         }
 
         [Fact]

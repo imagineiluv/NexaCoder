@@ -17,7 +17,11 @@ namespace NexaCoder.Core.Agent
     public sealed record SessionInfo(string Id, string Title, DateTimeOffset Created, DateTimeOffset Updated, int Messages, int Summaries, AgentMode Mode, string? Model);
 
     /// <summary>A session read back from disk, with its undo entries.</summary>
-    public sealed record SavedSession(AgentSession Session, IReadOnlyList<FileChange> Undo, DateTimeOffset Updated, string? Model, int Repairs);
+    public sealed record SavedSession(AgentSession Session, IReadOnlyList<FileChange> Undo, DateTimeOffset Updated, string? Model, int Repairs)
+    {
+        /// <summary>Calls with no durable receipt. They may have run, so they cannot be replayed based on history alone.</summary>
+        public int UncertainToolCalls { get; init; }
+    }
 
     /// <summary>
     /// Saves sessions to .nexacoder/sessions/&lt;id&gt;.json so they can be continued later (nexacoder -c). The file holds
@@ -28,6 +32,7 @@ namespace NexaCoder.Core.Agent
     public sealed class SessionStore
     {
         const int FormatVersion = 1;
+        internal const string UnknownReceipt = "ERROR: No durable receipt was saved; the outcome is unknown. This operation may already have run. Do not repeat it or assume it failed. Inspect the current state with read-only checks and ask the user to review before resuming changes.";
 
         static readonly JsonSerializerOptions WriteOptions = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
@@ -123,6 +128,7 @@ namespace NexaCoder.Core.Agent
                 ["created"] = session.Created.ToString("O", CultureInfo.InvariantCulture),
                 ["updated"] = DateTimeOffset.Now.ToString("O", CultureInfo.InvariantCulture),
                 ["mode"] = session.Mode.ToString().ToLowerInvariant(),
+                ["recoveryPending"] = session.RecoveryPendingCount,
                 ["model"] = model,
                 ["currentRequest"] = session.CurrentRequest,
                 ["summaries"] = session.Summaries,
@@ -142,33 +148,27 @@ namespace NexaCoder.Core.Agent
 
             Directory.CreateDirectory(Folder);
             var path = PathFor(session.Id);
-            if (session.Goal?.PersistentBudget is not null)
+            // Both ordinary and persistent work need a durable receipt. Never replace a valid checkpoint via
+            // a copy that could be interrupted, and never let two saves share a temporary file.
+            var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            if (!PathUtil.IsUnder(Folder, path) || !PathUtil.IsUnder(Folder, temp)) throw new IOException("Unsafe session checkpoint path.");
+            try
             {
-                // Persistent work cannot rely on a fallback that may overwrite a valid reservation with a partial copy.
-                var strictTemp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-                if (!PathUtil.IsUnder(Folder, path) || !PathUtil.IsUnder(Folder, strictTemp)) throw new IOException("Unsafe persistent goal checkpoint path.");
-                try
+                var bytes = new UTF8Encoding(false).GetBytes(o.ToJsonString(WriteOptions));
+                using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 {
-                    var bytes = new UTF8Encoding(false).GetBytes(o.ToJsonString(WriteOptions));
-                    using (var stream = new FileStream(strictTemp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                    {
-                        stream.Write(bytes, 0, bytes.Length);
-                        stream.Flush(true);
-                    }
-                    if (!PathUtil.IsUnder(Folder, path) || !PathUtil.IsUnder(Folder, strictTemp)) throw new IOException("Unsafe persistent goal checkpoint path.");
-                    if (File.Exists(path)) File.Replace(strictTemp, path, null);
-                    else File.Move(strictTemp, path);
+                    stream.Write(bytes, 0, bytes.Length);
+                    stream.Flush(true);
                 }
-                finally
-                {
-                    try { if (PathUtil.IsUnder(Folder, strictTemp) && File.Exists(strictTemp)) File.Delete(strictTemp); }
-                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
-                }
-                return;
+                if (!PathUtil.IsUnder(Folder, path) || !PathUtil.IsUnder(Folder, temp)) throw new IOException("Unsafe session checkpoint path.");
+                if (File.Exists(path)) File.Replace(temp, path, null);
+                else File.Move(temp, path);
             }
-            var temp = path + ".tmp";
-            File.WriteAllText(temp, o.ToJsonString(WriteOptions), new UTF8Encoding(false));
-            ReplaceFile(temp, path);
+            finally
+            {
+                try { if (PathUtil.IsUnder(Folder, temp) && File.Exists(temp)) File.Delete(temp); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            }
         }
 
         /// <summary>Reads a saved session. Throws FileNotFoundException or InvalidDataException.</summary>
@@ -209,7 +209,11 @@ namespace NexaCoder.Core.Agent
                     }
                 }
 
-                int repairs = Repair(session.History);
+                int repairs = Repair(session.History, out int missingReceipts);
+                // A missing receipt never establishes that an operation did not run. Resume in inspection mode,
+                // not in a mode that would allow the model to repeat a side effect under an old approval.
+                session.RequireRecoveryReview(Math.Max(0, (int?)o["recoveryPending"] ?? 0));
+                session.RequireRecoveryReview(missingReceipts);
                 var undo = new List<FileChange>();
                 if (o["undo"] is JsonArray entries)
                 {
@@ -222,7 +226,7 @@ namespace NexaCoder.Core.Agent
                 }
 
                 var updated = ParseTime((string?)o["updated"]) ?? File.GetLastWriteTime(path);
-                return new SavedSession(session, undo, updated, (string?)o["model"], repairs);
+                return new SavedSession(session, undo, updated, (string?)o["model"], repairs) { UncertainToolCalls = session.RecoveryPendingCount };
             }
             catch (Exception ex) when (ex is JsonException or InvalidOperationException or FormatException or InvalidCastException)
             {
@@ -267,9 +271,12 @@ namespace NexaCoder.Core.Agent
         /// Makes a loaded history valid for the next request: every tool call gets a result (the program may have
         /// stopped while a tool ran), and results without a matching call are dropped. Returns the number of fixes.
         /// </summary>
-        public static int Repair(List<ChatMessage> history)
+        public static int Repair(List<ChatMessage> history) => Repair(history, out _);
+
+        static int Repair(List<ChatMessage> history, out int missingReceipts)
         {
             int fixes = 0;
+            missingReceipts = 0;
             var result = new List<ChatMessage>(history.Count);
             for (int i = 0; i < history.Count; i++)
             {
@@ -294,7 +301,8 @@ namespace NexaCoder.Core.Agent
                 foreach (var call in calls)
                 {
                     if (answered.Contains(call.Id)) continue;
-                    result.Add(ChatMessage.Tool(call.Id, call.Name, "ERROR: NexaCoder stopped before this tool ran. Run it again if you still need it."));
+                    result.Add(ChatMessage.Tool(call.Id, call.Name, UnknownReceipt));
+                    missingReceipts++;
                     fixes++;
                 }
             }

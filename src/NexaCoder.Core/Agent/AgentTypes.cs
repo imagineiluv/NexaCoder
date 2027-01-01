@@ -77,6 +77,23 @@ namespace NexaCoder.Core.Agent
         public List<ChatMessage> History { get; } = new();
         public AgentMode Mode { get; set; } = AgentMode.Build;
 
+        /// <summary>Operations whose recovery still needs the user's review, even after the repaired transcript is saved again.</summary>
+        public int RecoveryPendingCount { get; private set; }
+
+        internal void RequireRecoveryReview(int count)
+        {
+            if (count <= 0) return;
+            RecoveryPendingCount = (int)Math.Min(int.MaxValue, (long)RecoveryPendingCount + count);
+            Mode = AgentMode.Plan;
+        }
+
+        /// <summary>Only the user's explicit Build command after inspection acknowledges recovery; switching internally does not.</summary>
+        public void SetModeByUser(AgentMode mode)
+        {
+            if (mode == AgentMode.Build) RecoveryPendingCount = 0;
+            Mode = mode;
+        }
+
         public DateTimeOffset Created { get; set; } = DateTimeOffset.Now;
 
         /// <summary>The first line of the first request, shown when listing sessions.</summary>

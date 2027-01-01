@@ -1109,7 +1109,9 @@ namespace NexaCoder.Desktop.ViewModels
                     if (message.Role == Roles.User && message.Kind == MessageKind.Normal && !string.IsNullOrWhiteSpace(message.Content)) Remember(message.Content!.Trim());
                 }
 
-                var repairs = saved.Repairs > 0 ? $" Fixed {saved.Repairs} unfinished tool call(s): NexaCoder stopped while a tool ran." : "";
+                var repairs = saved.UncertainToolCalls > 0
+                    ? $" Recovery: {saved.UncertainToolCalls} tool outcome(s) unknown. Inspect the workspace in Plan mode; switch to Build only after review. Do not retry unknown operations blindly."
+                    : saved.Repairs > 0 ? $" Repaired {saved.Repairs} unmatched tool record(s)." : "";
                 Feed.AddNotice($"Continuing session {session.Id} (last used {saved.Updated.LocalDateTime:yyyy-MM-dd HH:mm}).{repairs}" +
                                (session.Folders.Added.Count == 0 ? "" : $"\nAlso open: {string.Join(", ", session.Folders.Added)} (/add-dir remove closes one)."));
             }
@@ -1184,7 +1186,7 @@ namespace NexaCoder.Desktop.ViewModels
             if (!Ready() || BusyGuard()) return;
             var app = _app!;
             if (app.Agent.Session.Mode == mode) return;
-            app.Agent.Session.Mode = mode;
+            app.Agent.Session.SetModeByUser(mode);
             app.Agent.Checkpoint(_observer);
             OnPropertyChanged(nameof(IsPlan));
             OnPropertyChanged(nameof(AgentName));

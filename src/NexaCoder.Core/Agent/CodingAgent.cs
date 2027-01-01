@@ -634,8 +634,9 @@ namespace NexaCoder.Core.Agent
             if (pipeline is { Messages: { Count: > 0 } looked })
             {
                 foreach (var message in looked) Append(message);
-                Checkpoint(observer);
             }
+            // Keep the request itself before the first ordinary model wait, including a slow local model.
+            Checkpoint(observer);
 
             var stuck = new StuckDetector();
             bool noProgressStop = false;
@@ -1458,6 +1459,14 @@ namespace NexaCoder.Core.Agent
                 }
 
                 Append(reply);
+                // Preserve an intent before commands, writes, checks and delegated work, and a receipt after
+                // each call in that batch. On interruption the last incomplete receipt is unknown, not a retry cue.
+                bool checkpointBatch = _store is not null && response.ToolCalls.Any(NeedsRecoveryCheckpoint);
+                if (checkpointBatch && !TryCheckpoint(observer))
+                {
+                    AnswerRemaining(response.ToolCalls, 0, "not run: recovery checkpoint could not be saved.");
+                    return new AgentRunResult("Stopped before performing work: the recovery checkpoint could not be saved.", step, AgentStopReason.Error);
+                }
                 toolAttempted = true;
                 answer.Clear();
                 answerRetries = 0; // the model works again
@@ -1478,7 +1487,9 @@ namespace NexaCoder.Core.Agent
                     if (cancellationToken.IsCancellationRequested)
                     {
                         await Task.WhenAll(alongside.Values.Select(Settled));
-                        AnswerRemaining(response.ToolCalls, i, "cancelled by the user before it ran.");
+                        if (checkpointBatch)
+                            FinishInterruptedBatch(response.ToolCalls, i, alongside, false, "cancelled by the user before it ran.", observer);
+                        else AnswerRemaining(response.ToolCalls, i, "cancelled by the user before it ran.");
                         return new AgentRunResult("", step, AgentStopReason.Cancelled);
                     }
 
@@ -1510,7 +1521,9 @@ namespace NexaCoder.Core.Agent
                         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                         {
                             await Task.WhenAll(alongside.Values.Select(Settled));
-                            AnswerRemaining(response.ToolCalls, i, "cancelled by the user.");
+                            if (checkpointBatch)
+                                FinishInterruptedBatch(response.ToolCalls, i, alongside, true, "cancelled by the user before it ran.", observer);
+                            else AnswerRemaining(response.ToolCalls, i, "cancelled by the user.");
                             return new AgentRunResult("", step, AgentStopReason.Cancelled);
                         }
                     }
@@ -1554,7 +1567,9 @@ namespace NexaCoder.Core.Agent
                         }
                         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                         {
-                            AnswerRemaining(response.ToolCalls, i, "cancelled by the user.");
+                            if (checkpointBatch)
+                                FinishInterruptedBatch(response.ToolCalls, i, alongside, true, "cancelled by the user before it ran.", observer);
+                            else AnswerRemaining(response.ToolCalls, i, "cancelled by the user.");
                             return new AgentRunResult("", step, AgentStopReason.Cancelled);
                         }
                     }
@@ -1720,6 +1735,15 @@ namespace NexaCoder.Core.Agent
 
                     Append(ChatMessage.Tool(call.Id, asSent.Name, result.Output));
                     if (result.Picture is not null) pictures.Add(result.Picture);
+                    if (checkpointBatch && !TryCheckpoint(observer))
+                    {
+                        await Task.WhenAll(alongside.Values.Select(Settled));
+                        // The current receipt was not durable and already-started parallel calls may have finished.
+                        // Only later, unstarted calls can honestly be marked as not run.
+                        Session.RequireRecoveryReview(1);
+                        FinishInterruptedBatch(response.ToolCalls, i + 1, alongside, false, "not run: recovery checkpoint could not be saved.", observer);
+                        return new AgentRunResult("Stopped after a recovery checkpoint failed. Some work may already have happened; review the workspace in Plan mode before continuing.", step, AgentStopReason.Error);
+                    }
                 }
 
                 if (pictures.Count > 0)
@@ -2659,19 +2683,47 @@ namespace NexaCoder.Core.Agent
             return changes.ToString();
         }
 
-        /// <summary>Saves the session so it can be continued later. A failure is reported once and never stops the agent.</summary>
-        public void Checkpoint(IAgentObserver? observer = null)
+        bool NeedsRecoveryCheckpoint(ToolCall call)
         {
-            if (_store is null || Session.History.Count == 0) return;
+            var actual = Config.Agent.FixToolCalls ? ToolCallFixer.Fix(call, _tools).Call : call;
+            var tool = _tools.Find(actual.Name);
+            return tool is null || !tool.IsReadOnly || tool is Subagents.SubagentTool or Mcp.McpTool || OutcomeTools.Contains(tool.Name) || tool.Name == "remember";
+        }
+
+        // The batch may have already started some calls in parallel. A cancellation/failure does not establish that
+        // an operation did not happen, even if its result was never read by the outer loop.
+        void FinishInterruptedBatch(IReadOnlyList<ToolCall> calls, int from, Dictionary<int, Task<ToolResult>> alongside,
+            bool firstStarted, string notRun, IAgentObserver observer)
+        {
+            int unknown = 0;
+            for (int j = from; j < calls.Count; j++)
+            {
+                bool mayHaveRun = (j == from && firstStarted) || alongside.ContainsKey(j);
+                Append(ChatMessage.Tool(calls[j].Id, calls[j].Name, mayHaveRun ? SessionStore.UnknownReceipt : "ERROR: " + notRun));
+                if (mayHaveRun) unknown++;
+            }
+            Session.RequireRecoveryReview(unknown);
+            if (Session.RecoveryPendingCount > 0)
+                observer.OnNotice("Recovery review required: some operations may already have run. Inspect in Plan mode; switch to Build explicitly after review.");
+        }
+
+        /// <summary>Saves the session so it can be continued later. A failure is reported once; callers at a recovery boundary must check it.</summary>
+        public void Checkpoint(IAgentObserver? observer = null) => TryCheckpoint(observer);
+
+        bool TryCheckpoint(IAgentObserver? observer)
+        {
+            if (_store is null || Session.History.Count == 0) return true;
             try
             {
                 _store.Save(Session, _context.Backups, _context.Config.Llm.Model);
                 _saveError = null;
+                return true;
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
             {
                 if (_saveError is null) observer?.OnNotice("Could not save the session: " + ex.Message);
                 _saveError = ex.Message;
+                return false;
             }
         }
 
@@ -2804,6 +2856,9 @@ namespace NexaCoder.Core.Agent
                     (meant is null ? "" : $"Did you mean {meant.Name}? Its parameters: {meant.Parameters.ToJsonString()} ") + $"Available tools: {names}.");
                 return Refuse(call, call.Name, unknown, observer);
             }
+
+            if (Session.RecoveryPendingCount > 0 && NeedsRecoveryCheckpoint(call))
+                return Refuse(call, tool.Name, ToolResult.Error("Recovery review is pending. Inspect current files/state first; only the user can switch to Build after review. Do not repeat an unknown operation."), observer);
 
             if (Session.Mode == AgentMode.Plan && !tool.IsReadOnly)
             {

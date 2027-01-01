@@ -341,7 +341,9 @@ namespace NexaCoder.Cli
                 (session.Summaries > 0 ? $", {session.Summaries} summar{(session.Summaries == 1 ? "y" : "ies")}" : "") +
                 $"{(session.Mode == AgentMode.Plan ? ", plan mode" : "")}): {session.Title}",
                 ConsoleColor.Cyan);
-            if (saved.Repairs > 0) ui.WriteLine($"  Fixed {saved.Repairs} unfinished tool call(s): NexaCoder stopped while a tool ran.", ConsoleColor.Yellow);
+            if (saved.UncertainToolCalls > 0)
+                ui.WriteLine($"  Recovery: {saved.UncertainToolCalls} tool outcome(s) unknown. Inspect the workspace in Plan mode; switch to Build only after review. Do not retry unknown operations blindly.", ConsoleColor.Yellow);
+            else if (saved.Repairs > 0) ui.WriteLine($"  Repaired {saved.Repairs} unmatched tool record(s).", ConsoleColor.Yellow);
             if (session.Folders.Added.Count > 0) ui.WriteLine("  Also open: " + string.Join(", ", session.Folders.Added) + " (/add-dir remove closes one)", ConsoleColor.DarkGray);
             if (brief) return;
 
@@ -501,12 +503,12 @@ namespace NexaCoder.Cli
                 case "/exit" or "/quit" or "/q":
                     return new CommandOutcome { Exit = true };
                 case "/plan":
-                    session.Mode = AgentMode.Plan;
+                    session.SetModeByUser(AgentMode.Plan);
                     app.Agent.Checkpoint(ui);
                     ui.WriteLine("Plan mode: read-only tools. /build to allow edits again.", ConsoleColor.Yellow);
                     break;
                 case "/build":
-                    session.Mode = AgentMode.Build;
+                    session.SetModeByUser(AgentMode.Build);
                     app.Agent.Checkpoint(ui);
                     ui.WriteLine("Build mode: edits allowed (with approval).", ConsoleColor.Yellow);
                     break;

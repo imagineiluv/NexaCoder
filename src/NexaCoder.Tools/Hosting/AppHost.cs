@@ -180,7 +180,7 @@ namespace NexaCoder.Tools.Hosting
             var store = SessionStore.ForRepository(root);
             var resumed = resumeId is null ? null : store.Load(resumeId);
             var session = resumed?.Session ?? new AgentSession();
-            if (mode is AgentMode m) session.Mode = m;
+            if (mode is AgentMode m && (resumed?.UncertainToolCalls ?? 0) == 0) session.Mode = m;
             foreach (var folder in folders ?? Enumerable.Empty<string>()) session.Folders.Add(folder);
 
             var backups = new BackupStore(Path.Combine(stateDir, "backups", session.Id));
