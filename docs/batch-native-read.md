@@ -1,6 +1,6 @@
 # Native independent read batches
 
-When a request names at least two files or explicitly asks for a batch/multiple-file read, NexaCoder exposes the read-only C# `batch_read` tool. Unrelated ordinary prompts keep the existing small tool schema.
+NexaCoder exposes the read-only C# `batch_read` tool when the operator explicitly asks for bundled reads, or when the selected model is configured for serial tool calls (`llm.parallelToolCalls: false`) and the request names multiple files. Ordinary multi-file requests on parallel-capable or unknown models keep the existing schema: measured Muse Glimmer already sends multiple native read calls in one response, so automatically advertising a batch would waste input tokens. The setting is read live at each request; no server or model configuration is modified by NexaCoder.
 
 Example:
 

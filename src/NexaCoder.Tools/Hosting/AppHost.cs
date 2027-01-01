@@ -216,7 +216,7 @@ namespace NexaCoder.Tools.Hosting
             var log = new TranscriptLog(store.LogPathFor(session.Id));
             var index = new SymbolIndex();
             var workspace = new SemanticWorkspace();
-            var tools = StandardTools.Create(index, workspace);
+            var tools = StandardTools.Create(index, workspace, () => config.Llm.ParallelToolCalls == false);
             var clipboardTables = new ClipboardTables();
             tools.AddProvider(clipboardTables);
             if (config.Agent.Memory) tools.Add(new RememberTool(memory));

@@ -44,9 +44,36 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
-        public async Task Batch_is_read_only_core_and_available_only_for_relevant_requests()
+        public async Task Default_or_parallel_model_does_not_pay_batch_schema_for_normal_named_files()
         {
             var registry = StandardTools.Create();
+            await registry.PrepareAsync("Read A.cs and B.cs.", _ => { }, CancellationToken.None);
+            Assert.Null(registry.Find("batch_read"));
+            await registry.PrepareAsync("Use batch_read to read A.cs and B.cs.", _ => { }, CancellationToken.None);
+            Assert.NotNull(registry.Find("batch_read"));
+            await registry.PrepareAsync("Read A.cs and B.cs.", _ => { }, CancellationToken.None);
+            Assert.Null(registry.Find("batch_read"));
+        }
+
+        [Fact]
+        public async Task Switching_model_capability_does_not_leave_a_stale_batch_schema()
+        {
+            bool serial = false;
+            var registry = StandardTools.Create(null, null, preferBatchForIndependentReads: () => serial);
+            await registry.PrepareAsync("Read A.cs and B.cs.", _ => { }, CancellationToken.None);
+            Assert.Null(registry.Find("batch_read"));
+            serial = true;
+            await registry.PrepareAsync("Read A.cs and B.cs.", _ => { }, CancellationToken.None);
+            Assert.NotNull(registry.Find("batch_read"));
+            serial = false;
+            await registry.PrepareAsync("Read A.cs and B.cs.", _ => { }, CancellationToken.None);
+            Assert.Null(registry.Find("batch_read"));
+        }
+
+        [Fact]
+        public async Task Batch_is_read_only_core_and_available_only_for_relevant_requests()
+        {
+            var registry = StandardTools.Create(null, null, preferBatchForIndependentReads: () => true);
             await registry.PrepareAsync("hello", _ => { }, CancellationToken.None);
             Assert.Null(registry.Find("batch_read"));
             await registry.PrepareAsync("Read A.cs and B.cs.", _ => { }, CancellationToken.None);
@@ -131,7 +158,7 @@ namespace NexaCoder.Tests
             var c = Config();
             var llm = new ScriptedLlm().ThenCall("batch_read", new { calls = new[] { Call("read", new { path = "first.txt" }), Call("read", new { path = "second.txt" }) } })
                 .ThenCall("write", new { path = "output.txt", content = "83" }).ThenAnswer("Done.").ThenAnswer("Done.");
-            var context = repo.Context(config: c); var registry = StandardTools.Create();
+            var context = repo.Context(config: c); var registry = StandardTools.Create(null, null, preferBatchForIndependentReads: () => true);
             var agent = new CodingAgent(llm, registry, context, new SystemPromptBuilder(repo.Root, c, ""));
             var result = await agent.RunAsync("Read first.txt and second.txt and create output.txt.", NullAgentObserver.Instance, CancellationToken.None);
             Assert.Equal(AgentStopReason.Completed, result.Reason);
@@ -156,7 +183,7 @@ namespace NexaCoder.Tests
                 else
                     llm.ThenCall("read", new { path = "first.txt" }).ThenCall("read", new { path = "second.txt" });
                 llm.ThenCall("write", new { path = "output.txt", content = "83" }).ThenAnswer("Done.").ThenAnswer("Done.");
-                var agent = new CodingAgent(llm, StandardTools.Create(), repo.Context(config: c), new SystemPromptBuilder(repo.Root, c, ""));
+                var agent = new CodingAgent(llm, StandardTools.Create(null, null, preferBatchForIndependentReads: () => batch), repo.Context(config: c), new SystemPromptBuilder(repo.Root, c, ""));
                 var result = await agent.RunAsync("Read first.txt and second.txt and create output.txt.", NullAgentObserver.Instance, CancellationToken.None);
                 Assert.Equal(AgentStopReason.Completed, result.Reason);
                 Assert.Equal("83", repo.Read("output.txt"));
@@ -181,7 +208,7 @@ namespace NexaCoder.Tests
             var llm = new ScriptedLlm().ThenCall("batch_read", new { calls = new[] {
                 Call("read", new { path = "large.txt" }), Call("file_info", new { path = "large.txt" })
             }}).ThenCall("write", new { path = "output.txt", content = "guess" }).ThenAnswer("Done.").ThenAnswer("Done.");
-            var context = repo.Context(config: c); var registry = StandardTools.Create();
+            var context = repo.Context(config: c); var registry = StandardTools.Create(null, null, preferBatchForIndependentReads: () => true);
             var agent = new CodingAgent(llm, registry, context, new SystemPromptBuilder(repo.Root, c, ""));
             var result = await agent.RunAsync("Read large.txt and create output.txt.", NullAgentObserver.Instance, CancellationToken.None);
             Assert.NotEqual(AgentStopReason.Completed, result.Reason);
@@ -202,7 +229,7 @@ namespace NexaCoder.Tests
                 Call("read", new { path = "scenario.tsv", view = "scenario", headerRow = 1, offset = 2 }),
                 Call("file_info", new { path = "scenario.tsv" })
             }}).ThenCall("write", new { path = "output.txt", content = "wrong" }).ThenAnswer("Done.").ThenAnswer("Done.");
-            var context = repo.Context(config: c); var agent = new CodingAgent(llm, StandardTools.Create(), context, new SystemPromptBuilder(repo.Root, c, ""));
+            var context = repo.Context(config: c); var agent = new CodingAgent(llm, StandardTools.Create(null, null, preferBatchForIndependentReads: () => true), context, new SystemPromptBuilder(repo.Root, c, ""));
             var result = await agent.RunAsync("Read scenario.tsv and create output.txt.", NullAgentObserver.Instance, CancellationToken.None);
             Assert.NotEqual(AgentStopReason.Completed, result.Reason);
             Assert.False(File.Exists(repo.Path_("output.txt")));

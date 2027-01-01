@@ -270,7 +270,7 @@ namespace NexaCoder.Tests
                 new { tool = "file_info", arguments = (object)new { path = "scenario.tsv" } }
             }}).ThenCall("write", new { path = "result.txt", content = "not source" }).ThenAnswer("Done.").ThenAnswer("Done.");
             var context = repo.Context(config: config);
-            var agent = new CodingAgent(llm, StandardTools.Create(), context, new SystemPromptBuilder(repo.Root, config, ""));
+            var agent = new CodingAgent(llm, StandardTools.Create(null, null, preferBatchForIndependentReads: () => true), context, new SystemPromptBuilder(repo.Root, config, ""));
             var result = await agent.RunAsync("Read scenario.tsv and create result.txt.", NullAgentObserver.Instance, CancellationToken.None);
             Assert.Contains(agent.Session.History, m => (m.Content ?? "").Contains("sourceSecsValid=true"));
             Assert.NotEqual(AgentStopReason.Completed, result.Reason);

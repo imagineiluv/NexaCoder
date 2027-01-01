@@ -20,22 +20,33 @@ namespace NexaCoder.Tools
         static readonly Regex Files = new(@"(?<![\w.])([\p{L}\p{N}_./\\-]+\.(?:cs|csproj|sln|txt|tsv|csv|json|xml|yaml|yml|md|ini|config|log|xaml))(?![A-Za-z0-9_-]|\.[A-Za-z0-9_])",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
         readonly ITool[] _tools;
+        readonly Func<bool> _serialModel;
         volatile bool _active;
 
-        public BatchReadProvider(ToolRegistry registry) => _tools = new ITool[] { new BatchReadTool(registry) };
+        public BatchReadProvider(ToolRegistry registry, Func<bool>? serialModel)
+        {
+            _tools = new ITool[] { new BatchReadTool(registry) };
+            _serialModel = serialModel ?? (() => false);
+        }
         public IReadOnlyList<ITool> Tools => _active ? _tools : Array.Empty<ITool>();
 
         public Task PrepareAsync(string request, Action<string> tell, CancellationToken cancellationToken)
         {
             // Optional schema discovery must not throw before the agent handles cancellation.
             if (cancellationToken.IsCancellationRequested) { _active = false; return Task.CompletedTask; }
+            // Parallel-capable and unknown models already emit several native reads in one response.
+            // Do not charge them a larger schema unless the operator explicitly asks for the batch.
+            bool serial = _serialModel();
             _active = request.IndexOf("batch_read", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 request.IndexOf("batch read", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                request.IndexOf("배치", StringComparison.Ordinal) >= 0 ||
-                request.IndexOf("multiple files", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                request.IndexOf("several files", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                request.IndexOf("여러 파일", StringComparison.Ordinal) >= 0;
-            if (!_active && request.Length <= 32768)
+                request.IndexOf("배치 읽", StringComparison.Ordinal) >= 0 ||
+                request.IndexOf("묶음 읽", StringComparison.Ordinal) >= 0 ||
+                request.IndexOf("한꺼번에 읽", StringComparison.Ordinal) >= 0 ||
+                request.IndexOf("한 번에 읽", StringComparison.Ordinal) >= 0 ||
+                (serial && (request.IndexOf("multiple files", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            request.IndexOf("several files", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            request.IndexOf("여러 파일", StringComparison.Ordinal) >= 0));
+            if (!_active && serial && request.Length <= 32768)
             {
                 try
                 {
