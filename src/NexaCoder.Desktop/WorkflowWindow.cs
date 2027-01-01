@@ -79,7 +79,36 @@ namespace NexaCoder.Desktop
                 }
                 search.TextChanged += (_,__) => Filter();
                 Filter();
-                input.TextChanged += (_,__) => output.Clear();
+                string? validated = null;
+                var import = ButtonFor(actions,"Import package");
+                var export = ButtonFor(actions,"Export references");
+                export.IsEnabled = false;
+                input.TextChanged += (_,__) => { output.Clear(); validated=null; export.IsEnabled=false; };
+                import.Click += (_,__) =>
+                {
+                    try
+                    {
+                        var file = new Microsoft.Win32.OpenFileDialog { Filter = "Process package|*.json" };
+                        if (file.ShowDialog(window) != true || !Allowed(preview)) return;
+                        if (new FileInfo(file.FileName).Length > 65536) throw new IOException("Package exceeds 64 KiB.");
+                        var draft = TemplatePackage.Append(input.Text,File.ReadAllText(file.FileName),templates);
+                        input.Text = draft.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented=true });
+                        output.Text = "Appended with new local defaults. Review the bindings before validation.";
+                    }
+                    catch (Exception e) { output.Text=e.Message; }
+                };
+                export.Click += (_,__) =>
+                {
+                    try
+                    {
+                        var file = new Microsoft.Win32.SaveFileDialog { Title = "Save references only to a new file", FileName="templates.json", Filter="Process package|*.json" };
+                        if (file.ShowDialog(window) != true || validated == null || !Allowed(preview)) return;
+                        using var stream = new FileStream(file.FileName,FileMode.CreateNew,FileAccess.Write);
+                        using var writer = new StreamWriter(stream);
+                        writer.Write(validated);
+                    }
+                    catch (Exception e) { MessageBox.Show(window,e.Message); }
+                };
                 var options = new System.Text.Json.JsonSerializerOptions { WriteIndented = true };
                 add.Click += (_,__) =>
                 {
@@ -101,12 +130,19 @@ namespace NexaCoder.Desktop
                 };
                 check.Click += async (_,__) =>
                 {
+                    validated=null;
+                    export.IsEnabled=false;
                     string request=input.Text;
                     check.IsEnabled=false;
                     try
                     {
                         var result=await Read(preview,new JsonObject { ["json"]=request });
-                        if (request==input.Text) output.Text=result.ToJsonString(options);
+                        if (request==input.Text)
+                        {
+                            validated=TemplatePackage.Export(request,result);
+                            output.Text=result.ToJsonString(options);
+                            export.IsEnabled=true;
+                        }
                     }
                     catch (Exception e) { if (request==input.Text) output.Text=e.Message; }
                     finally { check.IsEnabled=true; }

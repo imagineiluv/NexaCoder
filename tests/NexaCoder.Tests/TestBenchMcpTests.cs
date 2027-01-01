@@ -16,6 +16,28 @@ namespace NexaCoder.Tests
     public class TestBenchMcpTests
     {
         [Fact]
+        public void Process_package_roundtrip_rebinds_and_excludes_local_state()
+        {
+            var template = new JsonObject { ["id"]="cognex", ["version"]="1.0.0", ["runner"]="testbench.label.tcp" };
+            var catalog = new JsonArray(template);
+            var pin = new JsonObject { ["template"]="cognex", ["version"]="1.0.0" };
+            var package = new JsonObject { ["schema"]="nexa-process-library/1", ["runner"]="testbench.label.tcp",
+                ["templates"]=new JsonArray(pin,pin.DeepClone()) };
+            var preview = new JsonObject { ["saved"]=false, ["executed"]=false, ["package"]=package, ["history"]="private" };
+            var draft = TemplatePackage.Append("[]", package.ToJsonString(),catalog);
+            Assert.Equal(10301,(int)draft[0]!["readerPort"]!);
+            Assert.Equal(10302,(int)draft[1]!["readerPort"]!);
+            draft[0]!["tag"]="PrivateSignal";
+            Assert.Equal("Ready2",(string?)draft[1]!["tag"]);
+            var json = draft.ToJsonString();
+            Assert.True(JsonNode.DeepEquals(package,JsonNode.Parse(TemplatePackage.Export(json,preview))));
+            Assert.Throws<InvalidDataException>(() => TemplatePackage.Append("[]",package.ToJsonString(),new JsonArray()));
+            Assert.Throws<InvalidDataException>(() => TemplatePackage.Append("[]",package.ToJsonString().Replace("1.0.0","2.0.0"),catalog));
+            Assert.Throws<InvalidDataException>(() => TemplatePackage.Export(json.Replace("cognex","combined"),preview));
+            pin["password"]="secret";
+            Assert.Throws<InvalidDataException>(() => TemplatePackage.Export(json,preview));
+        }
+        [Fact]
         public void Device_report_checks_identity_and_conflicts_before_approval()
         {
             var data=new JsonObject
