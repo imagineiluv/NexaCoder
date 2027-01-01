@@ -137,7 +137,7 @@ namespace NexaCoder.Core.Mcp
 
         public sealed record LineUpdate(int Sequence,string Job,string Product,string Device,string State,string? Value,string? Code128);
         public async Task<string> RunLineAsync(McpServerConnection server,string id,Func<bool> approved,CancellationToken token,
-            IProgress<LineUpdate>? progress=null,string? secondCode=null,string? readerTrigger=null)
+            IProgress<LineUpdate>? progress=null,string? secondCode=null,string? readerTrigger=null,string? feedMode=null)
         {
             token.ThrowIfCancellationRequested();
             if (id is not ("line-reconnect" or "line-misread") || !server.Options.Args.Contains("--allow-local-run") || !approved())
@@ -145,7 +145,7 @@ namespace NexaCoder.Core.Mcp
             var received=new JsonArray();
             void Observe(string raw)
             {
-                if (token.IsCancellationRequested || received.Count>=13 || raw.Length>4096) return;
+                if (token.IsCancellationRequested || received.Count>=31 || raw.Length>4096) return;
                 var e=JsonNode.Parse(raw)!;
                 if ((int)e["sequence"]! !=received.Count+1) return;
                 received.Add(e);
@@ -154,6 +154,7 @@ namespace NexaCoder.Core.Mcp
             }
             var args=new JsonObject { ["json"]=Profile,["caseId"]=id,["confirm"]=true };
             if (secondCode!=null) args["secondCode"]=secondCode;
+            if (feedMode!=null) args["feedMode"]=feedMode;
             if (readerTrigger!=null) args["readerTrigger"]=readerTrigger;
             var data=await Call(server,"tb_label_case",args,token,progress==null ? null : Observe);
             if (readerTrigger!=null && Field(data,"readerTrigger")!=readerTrigger)
@@ -166,6 +167,7 @@ namespace NexaCoder.Core.Mcp
             if (progress!=null && !JsonNode.DeepEquals(received,events))
                 throw new InvalidDataException("Live events differ from the line report. Check the TestBench version.");
             var lines=new List<string>{"PLC mock → ZPL/TCP → DMCC/TCP → PLC mock • "+run};
+            if (feedMode!=null) lines.Insert(0,"PC → robot → conveyor → sensor → PLC • mock • "+feedMode);
             int cursor=0;
             string first="";
             var labels=new HashSet<long>();
@@ -194,6 +196,20 @@ namespace NexaCoder.Core.Mcp
                     if ((long?)e["label"]!=label) throw new InvalidDataException("Mismatched label.");
                     lines.Add($"{Field(e,"time")}  Job {i}  {product}  {device}  {state}  {value}");
                 }
+                if (feedMode!=null)
+                {
+                    Expect("pc-mock","dispatch",product);
+                    Expect("robot-mock","load",product);
+                    if (feedMode=="sensor-retry" && i==2)
+                    {
+                        Expect("conveyor-mock","move",product);
+                        Expect("sensor-mock","timeout",null);
+                        Expect("conveyor-mock","stop",product);
+                    }
+                    Expect("conveyor-mock","move",product);
+                    Expect("sensor-mock","present",product);
+                    Expect("conveyor-mock","stop",product);
+                }
                 Expect("plc-mock","request",product);
                 Expect("printer","판독 대기",product);
                 if (i==2 && reconnect) { Expect("reader","연결 해제",null); Expect("reader","재접속",null); }
@@ -201,6 +217,12 @@ namespace NexaCoder.Core.Mcp
                 bool ok=i==1 || reconnect;
                 Expect("reader",ok?"일치":"불일치",ok?product:first);
                 Expect("plc-mock",ok?"OK":"NG",ok?product:first);
+                if (feedMode!=null)
+                {
+                    Expect("robot-mock",ok?"pack":"reject",product);
+                    Expect("sensor-mock","clear",null);
+                    Expect("pc-mock",ok?"accepted":"rejected",ok?product:first);
+                }
             }
             if (cursor!=events.Count) throw new InvalidDataException("Unexpected extra line events.");
             lines.Add($"OK {data["good"]} • NG {data["rejected"]} • Pending 0");

@@ -23,6 +23,8 @@ namespace NexaCoder.Desktop
         readonly TextBlock message=new() { Margin=new Thickness(6),VerticalAlignment=VerticalAlignment.Center };
         readonly List<Control> controls=new();
         readonly string file;
+        readonly ComboBox feed=new() {ItemsSource=new[]{"이송 없음","모의 이송","모의 이송 • 센서 재시도"},SelectedIndex=0,MinWidth=160};
+        public string? FeedMode => feed.SelectedIndex switch { 1=>"normal",2=>"sensor-retry",_=>null };
         readonly TextBox second=new() {Width=150,MaxLength=128,ToolTip="Blank uses the default second product"};
         readonly TextBox trigger=new() {Width=210,MaxLength=256,ToolTip="Blank uses the profile trigger"};
         public string? SecondCode => second.Text.Length==0 ? null : second.Text;
@@ -110,6 +112,20 @@ namespace NexaCoder.Desktop
                 controls.Add(button);
                 return button;
             }
+            settings.Children.Add(feed);
+            controls.Add(feed);
+            var transport=new WrapPanel {HorizontalAlignment=HorizontalAlignment.Center,Visibility=Visibility.Collapsed};
+            Children.Add(transport);
+            foreach (var device in new[]{"pc-mock","robot-mock","conveyor-mock","sensor-mock"})
+            {
+                var tile=Command(transport,device,()=>filter(device));
+                tile.Width=W;
+                tile.Height=48;
+                Devices.Add(device,tile);
+                transport.Children.Add(new TextBlock {Text=" → ",VerticalAlignment=VerticalAlignment.Center});
+            }
+            transport.Children.Add(new TextBlock {Text="PLC",VerticalAlignment=VerticalAlignment.Center});
+            feed.SelectionChanged+=(_,__)=>transport.Visibility=FeedMode==null ? Visibility.Collapsed : Visibility.Visible;
             Command(toolbar,"Coverage",back);
             Command(toolbar,"Save layout",Save);
             Command(toolbar,"Reset",Reset);
@@ -163,6 +179,8 @@ namespace NexaCoder.Desktop
                     throw new InvalidDataException("Invalid layout.");
                 if (!legacy)
                 {
+                    if (root.TryGetProperty("feedMode",out var mode))
+                        feed.SelectedIndex=mode.GetString() switch { "normal"=>1,"sensor-retry"=>2,_=>0 };
                     second.Text=root.GetProperty("secondCode").GetString() ?? "";
                     trigger.Text=root.GetProperty("readerTrigger").GetString() ?? "";
                 }
@@ -216,7 +234,7 @@ namespace NexaCoder.Desktop
             string temp=file+"."+Guid.NewGuid().ToString("N")+".tmp";
             try
             {
-                File.WriteAllText(temp,JsonSerializer.Serialize(new { positions=values,secondCode=SecondCode,readerTrigger=ReaderTrigger }));
+                File.WriteAllText(temp,JsonSerializer.Serialize(new { positions=values,secondCode=SecondCode,readerTrigger=ReaderTrigger,feedMode=FeedMode }));
                 if (File.Exists(file)) File.Replace(temp,file,null); else File.Move(temp,file);
                 message.Text="Layout saved on this computer.";
             }

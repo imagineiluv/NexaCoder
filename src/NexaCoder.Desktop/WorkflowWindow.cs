@@ -1050,7 +1050,7 @@ namespace NexaCoder.Desktop
                     {
                         log.Text=filter==null && finalReport.Length>0 ? finalReport : string.Join("\n",updates.Where(u=>filter==null || u.Device==filter)
                             .Select(u=>$"{u.Sequence}  {u.Job}  {u.Product}  {u.Device}  {u.State}  {u.Value}"));
-                        log.ScrollToHome();
+                        log.ScrollToEnd();
                     }
                     LabelLineCanvas station=null!;
                     void CoverageView()
@@ -1100,14 +1100,14 @@ namespace NexaCoder.Desktop
                                     updates.Add(u); station.Observe(u);
                                     if (u.State=="OK") good++;
                                     if (u.State=="NG") bad++;
-                                    string name=u.Device=="printer"?"Printer • ZPL/TCP":u.Device=="reader"?"Reader • DMCC/TCP":"PLC • mock";
+                                    string name=u.Device=="printer"?"Printer • ZPL/TCP":u.Device=="reader"?"Reader • DMCC/TCP":u.Device=="plc-mock"?"PLC • mock":u.Device;
                                     tile.Content=name+"\n"+u.State+"  "+u.Product;
-                                    tile.Background=u.State is "NG" or "불일치" or "연결 해제" ? Brushes.LightSalmon :
-                                        u.State is "OK" or "일치" ? Brushes.PaleGreen : Brushes.LightSteelBlue;
+                                    tile.Background=u.State is "timeout" or "reject" or "rejected" or "NG" or "불일치" or "연결 해제" ? Brushes.LightSalmon :
+                                        u.State is "accepted" or "pack" or "OK" or "일치" ? Brushes.PaleGreen : Brushes.LightSteelBlue;
                                     summary.Text=$"{u.Job} • {u.Product} • OK {good} • NG {bad} • Pending {2-good-bad}";
                                     ShowEvents();
                                 });
-                                var report=await loaded.RunLineAsync(server,line,()=>LabelRunAllowed?.Invoke()==true && CurrentServer()==server,cancel.Token,live,station.SecondCode,station.ReaderTrigger);
+                                var report=await loaded.RunLineAsync(server,line,()=>LabelRunAllowed?.Invoke()==true && CurrentServer()==server,cancel.Token,live,station.SecondCode,station.ReaderTrigger,station.FeedMode);
                                 ended=true;
                                 finalReport=report;
                                 ShowEvents();
