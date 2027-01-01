@@ -5,6 +5,8 @@ using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using NexaCoder.Core.Config;
+using NexaCoder.Core.Agent;
+using NexaCoder.Tools;
 using NexaCoder.Core.Text;
 using NexaCoder.Core.Tools;
 using Xunit;
@@ -78,6 +80,111 @@ namespace NexaCoder.Tests
         public async Task Duplicate_or_missing_lane_is_not_guessed()
         {
             Assert.True((await Call("EQP\tHCM\tHCM\n\tS6F11\t", "scenario")).IsError);
+        }
+
+        [Fact]
+        public async Task Long_sparse_text_file_uses_same_exact_table_coordinates_without_wasting_blank_columns()
+        {
+            using var repo = new TempRepo();
+            var rows = Enumerable.Range(1,166).Select(i =>
+            {
+                var cells = new string[42];
+                cells[40] = "value-" + i;
+                return string.Join("\t", cells);
+            });
+            repo.Write("scenario.txt", string.Join("\n", rows));
+            var context = repo.Context();
+            var compact = await new ReadTool().Run(context, new { path = "scenario.txt" });
+            var physical = await new ReadTool().Run(context, new { path = "scenario.txt", view = "raw" });
+            Assert.False(compact.IsError);
+            Assert.Contains("rows=166 columns=42", compact.Output);
+            Assert.Contains("R1 C41=\"value-1\"", compact.Output);
+            Assert.Contains("R166 C41=\"value-166\"", compact.Output);
+            Assert.Contains("nextRow=end", compact.Output);
+            Assert.Contains("view=raw", compact.Output);
+            Assert.DoesNotContain("\t", compact.Output);
+            Assert.Contains("lines 1-166 of 166", physical.Output);
+            Assert.True(TokenEstimator.Estimate(compact.Output) < TokenEstimator.Estimate(physical.Output) * 0.8, compact.Output);
+        }
+
+        [Fact]
+        public async Task Table_view_pages_logical_rows_preserving_quoted_CRLF_and_trailing_empty_columns()
+        {
+            using var repo = new TempRepo();
+            repo.Write("scenario.tsv", "EQP\tHCM\tTC\t\r\n\" A\tB \"\t\"one\r\ntwo\"\t\"a\"\"b\"\t\r\n\t\t\t\r\n");
+            var context = repo.Context();
+            var first = await new ReadTool().Run(context, new { path = "scenario.tsv", view = "table", offset = 2, limit = 1 });
+            Assert.False(first.IsError);
+            Assert.Contains("rows=3 columns=4", first.Output);
+            Assert.Contains("range=2..2", first.Output);
+            Assert.Contains("C1=\" A\\tB \"", first.Output);
+            Assert.Contains("C2=\"one\\r\\ntwo\"", first.Output);
+            Assert.Contains("C3=\"a\\\"b\"", first.Output);
+            Assert.Contains("nextRow=3", first.Output);
+            var next = await new ReadTool().Run(context, new { path = "scenario.tsv", view = "table", offset = 3, limit = 1 });
+            Assert.Contains("range=3..3", next.Output);
+            Assert.Contains("nextRow=end", next.Output);
+            Assert.DoesNotContain("R3 C", next.Output);
+        }
+
+        [Fact]
+        public async Task File_scenario_view_preserves_explicit_arrow_and_unknown_direction()
+        {
+            using var repo = new TempRepo();
+            repo.Write("scenario.txt", "EQP\tHCM\tTC\n\tHCM -> TC S6F11\t\n\t\tS6F12");
+            var result = await new ReadTool().Run(repo.Context(), new { path = "scenario.txt", view = "scenario", headerRow = 1, offset = 2 });
+            Assert.False(result.IsError);
+            Assert.Contains("R2 C2 HCM S6F11 HCM->TC explicit", result.Output);
+            Assert.Contains("R3 C3 TC S6F12 direction-unknown", result.Output);
+            Assert.Contains("view=table", result.Output);
+        }
+
+        [Fact]
+        public async Task File_scenario_validation_refuses_unknown_direction()
+        {
+            using var repo = new TempRepo();
+            repo.Write("scenario.tsv", Source);
+            var args = Validation(Profile());
+            args["path"] = "scenario.tsv"; args["view"] = "validate_scenario"; args["headerRow"] = 1; args["offset"] = 2;
+            var read = new ReadTool();
+            var good = await read.ExecuteAsync(new ToolArgs(args), repo.Context(), CancellationToken.None);
+            Assert.False(good.IsError);
+            Assert.Contains("canonicalValidation=required", good.Output);
+            repo.Write("scenario.tsv", Source.Replace("TC -> HCM S6F12", "S6F12"));
+            var bad = await read.ExecuteAsync(new ToolArgs(args), repo.Context(), CancellationToken.None);
+            Assert.True(bad.IsError);
+            Assert.Contains("R5", bad.Output);
+        }
+
+        [Fact]
+        public async Task Raw_file_read_remains_physical_and_malformed_table_cannot_be_guessed()
+        {
+            using var repo = new TempRepo();
+            repo.Write("scenario.tsv", "a\tb\nc\n");
+            var read = new ReadTool();
+            var context = repo.Context();
+            var bad = await read.Run(context, new { path = "scenario.tsv", view = "table" });
+            Assert.True(bad.IsError);
+            Assert.Contains("rectangular", bad.Output);
+            var raw = await read.Run(context, new { path = "scenario.tsv", offset = 2, limit = 1 });
+            Assert.False(raw.IsError);
+            Assert.Contains("lines", raw.Output);
+            Assert.DoesNotContain("encoding=", raw.Output);
+        }
+
+        [Fact]
+        public async Task Table_view_rejects_stale_source_revision_and_tiny_output_budget()
+        {
+            using var repo = new TempRepo();
+            repo.Write("scenario.tsv", "a\tb\nc\td");
+            var context = repo.Context();
+            var read = new ReadTool();
+            var stale = await read.Run(context, new { path = "scenario.tsv", view = "table", sourceRevision = new string('0',64) });
+            Assert.True(stale.IsError);
+            Assert.Contains("changed", stale.Output);
+            context.Config.Limits.ToolOutputMaxChars = 50;
+            var tiny = await read.Run(context, new { path = "scenario.tsv", view = "table" });
+            Assert.True(tiny.IsError);
         }
 
         [Fact]

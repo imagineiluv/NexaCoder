@@ -39,17 +39,23 @@ namespace NexaCoder.Tools
 
         public string Description =>
             "Read a text file with line numbers, or list a directory. For large files use offset/limit, " +
-            "or symbol to read one C# type or member (\"Type.Member\"). Word documents (.docx, .doc) are shown as text, Excel workbooks (.xlsx, with their drawings) and SQLite databases (.db) as tables.";
+            "or symbol to read one C# type or member (\"Type.Member\"). Word documents (.docx, .doc) are shown as text, Excel workbooks (.xlsx, with their drawings) and SQLite databases (.db) as tables. For TSV or sparse spreadsheet text, use view=table and follow nextRow, or view=raw for physical lines. For scenario evidence use view=scenario, then validate_scenario before canonical tb_validate_draft.";
 
         public bool IsReadOnly => true;
 
         public JsonObject Parameters { get; } = Schema.Object(
             ("path", Schema.String("File or directory path, relative to the repository root."), true),
-            ("offset", Schema.Integer("First line to read (1-based)."), false),
-            ("limit", Schema.Integer("Maximum number of lines to read."), false),
+            ("offset", Schema.Integer("First line, or logical row in TSV table/scenario views (1-based)."), false),
+            ("limit", Schema.Integer("Maximum lines or logical rows to read."), false),
             ("symbol", Schema.String("C# type or member to read instead of a line range."), false),
             ("sheet", Schema.String("Excel: sheet or range, e.g. \"Sheet1\" or \"Sheet1!C5:H40\" (default: the first sheet). SQLite: table (default: list the tables)."), false),
-            ("view", Schema.String("Excel: \"diagram\" shows only the drawings of the sheet."), false),
+            ("view", Schema.String("Excel: diagram. TSV/TXT: table (compact rows), raw (physical lines), scenario, validate_scenario."), false),
+            ("headerRow", Schema.Integer("Scenario: row with EQP/PLC, HCM and TC headings."), false),
+            ("sourceRevision", Schema.String("TSV/TXT: sourceRevision from a previous table page; refuse changed files."), false),
+            ("profileJson", Schema.String("validate_scenario: complete candidate JSON."), false),
+            ("scenario", Schema.String("validate_scenario: exact candidate scenario ID."), false),
+            ("mode", Schema.String("validate_scenario: exact candidate mode ID."), false),
+            ("participants", new JsonObject { ["type"] = "object", ["description"] = "validate_scenario: EQP,HCM,TC to exact candidate IDs." }, false),
             ("include_images", Schema.Boolean("Excel: also describe the pictures in the sheet."), false));
 
         public string Summarize(ToolArgs args)
@@ -104,7 +110,19 @@ namespace NexaCoder.Tools
             cancellationToken.ThrowIfCancellationRequested();
             var bytes = File.ReadAllBytes(full);
             if (TextFile.LooksBinary(bytes)) return ToolResult.Error($"{display} is a binary file.");
-            var text = TextFile.Decode(bytes).Text;
+            var decoded = TextFile.Decode(bytes);
+            var text = decoded.Text;
+            // Preserve the file's actual line endings inside quoted cells, not the normalized edit representation.
+            var tableResult = TryReadDelimitedFile(full, display, bytes, decoded, args, context, cancellationToken);
+            if (tableResult is not null)
+            {
+                if (!tableResult.IsError)
+                {
+                    context.Tracker.Record(full, bytes);
+                    context.Tracker.Shown(full);
+                }
+                return tableResult;
+            }
             bool first = !context.Tracker.IsShown(full);
             context.Tracker.Record(full, bytes);
             context.Tracker.Shown(full);
@@ -185,6 +203,61 @@ namespace NexaCoder.Tools
 
             var connected = SyntaxChecker.IsCSharp(full) ? await ConnectedAsync(context, full, text, start, end, cancellationToken) : null;
             return ToolResult.Ok(sb.ToString().TrimEnd() + (connected is null ? "" : "\n\n" + connected));
+        }
+
+        static ToolResult? TryReadDelimitedFile(string full, string display, byte[] bytes, TextFileContent decoded, ToolArgs args,
+            ToolContext context, CancellationToken token)
+        {
+            string extension = Path.GetExtension(full);
+            bool tsv = extension.Equals(".tsv", StringComparison.OrdinalIgnoreCase);
+            bool txt = extension.Equals(".txt", StringComparison.OrdinalIgnoreCase);
+            string? view = args.GetString("view");
+            bool explicitTable = view is "table" or "scenario" or "validate_scenario";
+            if (!tsv && !txt)
+                return explicitTable ? ToolResult.Error("Table/scenario views require a TSV or TXT file.") : null;
+            bool hasSymbol = !string.IsNullOrWhiteSpace(args.GetString("symbol"));
+            if (explicitTable && hasSymbol) return ToolResult.Error("Choose a table view or a symbol, not both.");
+            // Explicit physical line requests (including edits) keep the existing read behavior.
+            if (!explicitTable && (args.Raw.ContainsKey("view") || args.Raw.ContainsKey("offset") ||
+                args.Raw.ContainsKey("limit") || hasSymbol)) return null;
+            if (!explicitTable && (decoded.Text.IndexOf('\t') < 0 || decoded.Text.IndexOf('\n') < 0)) return null;
+
+            ClipboardTable? table;
+            try
+            {
+                var encoding = Encoding.GetEncoding(decoded.Format.Encoding.CodePage, EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback);
+                int bom = decoded.Format.Bom ? decoded.Format.Encoding.GetPreamble().Length : 0;
+                table = ClipboardTable.TryParse(encoding.GetString(bytes, bom, bytes.Length - bom));
+            }
+            catch (DecoderFallbackException) { table = null; }
+            token.ThrowIfCancellationRequested();
+            if (table is null)
+                return explicitTable ? ToolResult.Error("Cannot read as a bounded rectangular TSV table. Use view=raw for physical lines or correct the file.") : null;
+
+            // TXT may be ordinary tab-indented text. Only automatically compact a long, mostly empty rectangle.
+            if (!explicitTable && !tsv && (!ClipboardTable.IsLargeCandidate(decoded.Text) && table.RowCount < 100 ||
+                table.RowCount < 32 || 2L * table.NonEmptyCells > (long)table.RowCount * table.ColumnCount)) return null;
+
+            string revision = decoded.SourceHash ?? BackupStore.HashBytes(bytes);
+            if (args.Raw.ContainsKey("sourceRevision") && !string.Equals(args.GetString("sourceRevision"), revision, StringComparison.OrdinalIgnoreCase))
+                return ToolResult.Error("TSV source changed or sourceRevision does not match. Restart the table read at the first row.");
+
+            view ??= "table";
+            int start = args.Raw.ContainsKey("offset") ? args.GetInt("offset") ?? 0 : view == "table" ? 1 : (args.GetInt("headerRow") ?? 0) + 1;
+            int count = args.Raw.ContainsKey("limit") ? args.GetInt("limit") ?? 0 : Math.Min(ClipboardTable.MaxPageRows, Math.Max(1, context.Limits.ReadMaxLines));
+            int budget = Math.Min(MaxChars(context), Math.Min(context.Limits.ToolOutputMaxChars, Math.Max(1000, context.Config.Llm.ContextWindow / 2)));
+            string header = FormattableString.Invariant($"{display} (logical TSV rows, not physical line numbers) sourceRevision={revision}\n") +
+                "Continue with view=" + view + ", offset=nextRow, same header/options and sourceRevision. Use view=raw for physical lines/editing.\n";
+            int pageBudget = Math.Min(ClipboardTable.MaxPageChars, budget - header.Length);
+            if (pageBudget < 1000) return ToolResult.Error("Configured output limit is too small for a complete TSV page.");
+            try
+            {
+                string result = ClipboardTables.RenderPage(table, args, view == "table" ? "raw" : view, start, count, pageBudget, fileSource: true);
+                return result.Length > pageBudget ? ToolResult.Error("TSV result exceeds the configured output limit.") : ToolResult.Ok(header + result);
+            }
+            catch (System.Text.Json.JsonException) { return ToolResult.Error("Invalid candidate JSON."); }
+            catch (ArgumentException ex) { return ToolResult.Error(ex.Message); }
+            catch (InvalidOperationException ex) { return ToolResult.Error(ex.Message); }
         }
 
         /// <summary>One read takes no more than about a third of a small context window: with more, it pushes out what it is needed with.</summary>

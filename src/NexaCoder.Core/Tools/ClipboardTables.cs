@@ -37,6 +37,21 @@ namespace NexaCoder.Core.Tools
             }
         }
 
+        /// <summary>Render existing clipboard or authorized file evidence with the same bounded semantics.</summary>
+        public static string RenderPage(ClipboardTable table, ToolArgs args, string view, int start, int count, int budget, bool fileSource = false)
+        {
+            if (start < 1 || start > table.RowCount || count < 1 || count > ClipboardTable.MaxPageRows)
+                throw new ArgumentException("Invalid range; first row must be within the table, row count 1-500.");
+            return view switch
+            {
+                "raw" => table.Read(start, count, budget, adaptive: true).Text,
+                "scenario" => ClipboardScenario.Preview(table, args.GetInt("headerRow") ?? 0, start, count, budget, fileSource),
+                "validate_scenario" => ClipboardScenario.Validate(table, args.GetInt("headerRow") ?? 0, start, count,
+                    args.GetString("profileJson"), args.GetString("scenario"), args.GetString("mode"), args.Raw["participants"] as JsonObject),
+                _ => throw new ArgumentException("Unknown clipboard table view.")
+            };
+        }
+
         sealed class TableRead : ITool
         {
             readonly ClipboardTables _owner;
@@ -67,14 +82,7 @@ namespace NexaCoder.Core.Tools
                 try
                 {
                     var view = args.GetString("view") ?? (args.Raw.ContainsKey("view") ? throw new ArgumentException("Clipboard view must be a string.") : "raw");
-                    string result = view switch
-                    {
-                        "raw" => table.Read(start, count, budget, adaptive: true).Text,
-                        "scenario" => ClipboardScenario.Preview(table, args.GetInt("headerRow") ?? 0, start, count, budget),
-                        "validate_scenario" => ClipboardScenario.Validate(table, args.GetInt("headerRow") ?? 0, start, count,
-                            args.GetString("profileJson"), args.GetString("scenario"), args.GetString("mode"), args.Raw["participants"] as JsonObject),
-                        _ => throw new ArgumentException("Unknown clipboard table view.")
-                    };
+                    string result = RenderPage(table, args, view, start, count, budget);
                     return Task.FromResult(result.Length > budget ? ToolResult.Error("Result exceeds the configured output limit.") : ToolResult.Ok(result));
                 }
                 catch (System.Text.Json.JsonException) { return Task.FromResult(ToolResult.Error("Invalid candidate JSON.")); }

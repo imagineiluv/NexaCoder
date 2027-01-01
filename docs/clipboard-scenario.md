@@ -38,3 +38,13 @@ Only after manual review, use the existing tb_create_draft opt-in and its separa
 Windows native C# build and targeted suites: ClipboardScenarioTests 8/8 and preserved ClipboardTableTests 16/16. Full regression and live GLM 5.2/physical equipment tests not performed in this isolated phase.
 
 The optional synthetic-only script evals/clipboard-scenario-canonical.ps1 accepts a trusted existing TestBench CLI executable. It performs read-only stdio initialize/tools/list/tb_validate_draft, and checks matching and reversed candidate fixtures. On the independently built historical TestBench candidate 85e64824e both were valid/workflowValid with saved=false and executed=false, while the C# source checker rejects the reversed candidate. This demonstrates that canonical structure alone does not prove source fidelity. Exact latest TestBench CLI, real customer spreadsheets and model accuracy are not tested by the fixture.
+
+## Already-authorized TSV/TXT files
+
+For an existing accessible .tsv file, `read(path)` presents a validated rectangular table instead of repeating every empty column. Ordinary .txt files automatically use the compact view only when the grid is rectangular, long (at least 32 rows and either 4,096 characters or 100 rows) and at least half empty. Other text, explicit physical offset/limit, and malformed automatic candidates retain the normal text reader. No protected document export is requested or performed.
+
+- `read(path, view="table", offset=1, limit=100)` reads exact logical rows; quoted embedded tab/CR/LF and trailing empty columns are retained. The returned coordinates refer to table cells, not physical lines. For editing lines use `view="raw"`.
+- `read(path, view="scenario", headerRow=1, offset=2, limit=100)` produces the same source evidence as clipboard_table_read; ambiguous directions remain unknown.
+- `read(path, view="validate_scenario", headerRow=1, offset=2, limit=100, profileJson=..., scenario=..., mode=..., participants=...)` compares the current authorized file's source evidence with the proposed candidate; canonical tb_validate_draft remains required.
+- Each compact page identifies the sourceRevision (SHA-256 of the original file bytes). Continue with the returned nextRow as offset, the same view/options and sourceRevision. If the file changed, restart the read from the beginning rather than mixing revisions.
+- Explicit table views reject malformed/oversized rows or output budgets too small for a complete page. No row is silently split or clipped. Existing file permission checks and byte-size limits still apply.
