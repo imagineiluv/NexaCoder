@@ -41,7 +41,7 @@ namespace NexaCoder.Cli
                 var context = new ToolContext
                 {
                     Root = root, Config = config,
-                    Permissions = new PermissionEngine(config.Permissions, ui, config.AutoApprove, config.DefaultPermissions, config.RequireOsIsolation)
+                    Permissions = new PermissionEngine(config.Permissions, ui, config.AutoApprove, config.DefaultPermissions, config.RequireOsIsolation, config.OwnerConfigPaths)
                     { Root = root, Saved = new SavedApprovals(root, config.ApprovalsFile) },
                     Tracker = new FileTracker(), Backups = new BackupStore(backups), Walker = new FileWalker(root)
                 };

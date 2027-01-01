@@ -43,6 +43,10 @@ namespace NexaCoder.Core.Config
         /// <summary>Owner-only fail-closed admission: require a verified OS isolation backend for execution. None is currently available.</summary>
         public bool RequireOsIsolation { get; set; }
 
+        /// <summary>Canonical owner configuration files and possible higher-priority app/user format alternatives. Never serialized from repository input.</summary>
+        [JsonIgnore]
+        public IReadOnlyList<string> OwnerConfigPaths { get; private set; } = Array.Empty<string>();
+
         /// <summary>The optional web tools (off by default).</summary>
         public WebOptions Web { get; set; } = new();
 
@@ -187,6 +191,21 @@ namespace NexaCoder.Core.Config
                 defaults[action] = pair.Value;
             }
 
+            // Protect absent JSON/YAML alternatives too: creating a higher-priority owner file could
+            // otherwise replace the strict setting on the next startup. Explicit files are exact paths.
+            var ownerPaths = new HashSet<string>(PathUtil.Comparer);
+            void RememberOwner(string? path, bool alternatives)
+            {
+                if (path is null) return;
+                ownerPaths.Add(PathUtil.Normalize(path));
+                if (alternatives)
+                    foreach (var extension in new[] { ".json", ".yaml", ".yml" })
+                        ownerPaths.Add(PathUtil.Normalize(Path.ChangeExtension(path, extension)));
+            }
+            RememberOwner(appConfigPath, true);
+            RememberOwner(userPath, true);
+            RememberOwner(explicitPath, false);
+            config.OwnerConfigPaths = Array.AsReadOnly(ownerPaths.ToArray());
             config.DefaultPermissions = defaults;
             if (config._autoApprove && !policy.AllowsAutoApprove) notices.Add("autoApprove is off: " + policy.AutoApproveRefused);
             NexaCoder.Core.Agent.ModelProfile.ValidateRules(config.Agent.ModelProfiles);

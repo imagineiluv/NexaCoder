@@ -547,7 +547,7 @@ namespace NexaCoder.Core.Mcp
         {
             // Deny also applies to trusted built-ins; only repository programs require startup approval by default.
             var prompt = _prompt;
-            var permissions = new PermissionEngine(_config.Permissions, prompt, _config.AutoApprove, _config.DefaultPermissions, _config.RequireOsIsolation);
+            var permissions = new PermissionEngine(_config.Permissions, prompt, _config.AutoApprove, _config.DefaultPermissions, _config.RequireOsIsolation, _config.OwnerConfigPaths);
             var effect = permissions.Evaluate(PermissionEngine.McpStartAction, server.Name);
             if (effect == PermissionEffect.Deny)
             {

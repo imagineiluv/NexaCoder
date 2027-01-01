@@ -192,7 +192,7 @@ namespace NexaCoder.Tools.Hosting
                 Others = session.Folders,
                 Root = root,
                 Config = config,
-                Permissions = new PermissionEngine(config.Permissions, prompt, config.AutoApprove, config.DefaultPermissions, config.RequireOsIsolation) { Saved = new SavedApprovals(root, config.ApprovalsFile), Root = root },
+                Permissions = new PermissionEngine(config.Permissions, prompt, config.AutoApprove, config.DefaultPermissions, config.RequireOsIsolation, config.OwnerConfigPaths) { Saved = new SavedApprovals(root, config.ApprovalsFile), Root = root },
                 Tracker = new FileTracker(),
                 Backups = backups,
                 Walker = walker,

@@ -82,7 +82,7 @@ namespace NexaCoder.Tests
             {
                 Root = Root,
                 Config = config,
-                Permissions = new PermissionEngine(rules ?? config.Permissions, prompt, autoApprove, config.DefaultPermissions, config.RequireOsIsolation) { Root = Root },
+                Permissions = new PermissionEngine(rules ?? config.Permissions, prompt, autoApprove, config.DefaultPermissions, config.RequireOsIsolation, config.OwnerConfigPaths) { Root = Root },
                 Tracker = new FileTracker(),
                 Backups = new BackupStore(Path.Combine(Root, ".nexacoder", "backups", "test")),
                 Walker = new FileWalker(Root),

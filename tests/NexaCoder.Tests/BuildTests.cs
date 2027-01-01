@@ -631,6 +631,37 @@ Actual:   (No exception was thrown)</Message>
         }
 
         [Fact]
+        public async Task Strict_owner_configuration_cannot_be_edited_by_agent()
+        {
+            using var repo = new TempRepo();
+            var owner = repo.Write("nexacoder.json", "{\"requireOsIsolation\":true}");
+            var config = NexaConfig.LoadDraft(repo.Root, owner, Path.Combine(repo.Root, "absent-user.json"), null, null);
+            Assert.True(config.RequireOsIsolation);
+            var context = repo.Context(config: config, prompt: new FixedApproval(ApprovalAnswer.Yes));
+            await new ReadTool().Run(context, new { path = "nexacoder.json" });
+            var result = await new EditTool().Run(context, new { path = "nexacoder.json", old_string = "true", new_string = "false" });
+            Assert.True(result.IsError, result.Output);
+            Assert.Contains(PermissionEngine.OwnerConfigProtectedReason, result.Output);
+            Assert.Contains(context.Permissions.Audit, a => a.Outcome == "owner-config-protected");
+            Assert.True(NexaConfig.LoadDraft(repo.Root, owner, Path.Combine(repo.Root, "absent-user.json"), null, null).RequireOsIsolation);
+            var created = await new WriteTool().Run(context, new { path = "absent-user.json", content = "{\"requireOsIsolation\":false}" });
+            Assert.True(created.IsError, created.Output);
+            Assert.False(File.Exists(Path.Combine(repo.Root, "absent-user.json")));
+            repo.Write("copy.yaml", "requireOsIsolation: false");
+            var copied = await new CopyFileTool().Run(context, new { source = "copy.yaml", path = "absent-user.yaml" });
+            Assert.True(copied.IsError, copied.Output);
+            Assert.False(File.Exists(Path.Combine(repo.Root, "absent-user.yaml")));
+            var clone = repo.Context(config: config.WithLlm(config.Llm));
+            Assert.Equal(PermissionEffect.Deny, clone.Permissions.Evaluate("edit", owner));
+            Assert.Equal(PermissionEffect.Deny, clone.Permissions.Evaluate("edit", "NEXACODER.JSON"));
+            var normal = NexaConfig.LoadDraft(repo.Root, owner, Path.Combine(repo.Root, "absent-user.json"), null, null);
+            normal.RequireOsIsolation = false;
+            var normalContext = repo.Context(config: normal, prompt: new FixedApproval(ApprovalAnswer.Yes));
+            await new ReadTool().Run(normalContext, new { path = "nexacoder.json" });
+            var ordinary = await new EditTool().Run(normalContext, new { path = "nexacoder.json", old_string = "true", new_string = "false" });
+            Assert.False(ordinary.IsError, ordinary.Output);
+        }
+        [Fact]
         public void Repository_cannot_disable_owner_isolation_requirement()
         {
             using var repo = new TempRepo();

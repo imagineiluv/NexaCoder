@@ -98,6 +98,19 @@ namespace NexaCoder.Core.Permissions
         public const string CommandAction = "command";
         public const string IsolationUnavailableReason = "OS execution isolation is required, but no verified isolation backend is available. Execution was not started.";
         public bool RequireOsIsolation { get; }
+        public const string OwnerConfigProtectedReason = "Owner configuration is protected while OS execution isolation is required. Change it explicitly in owner settings, not with agent tools.";
+        readonly HashSet<string> _ownerConfigPaths;
+        public bool IsolationProtectsOwnerConfig(string action, string resource)
+        {
+            if (!RequireOsIsolation || !action.Equals("edit", StringComparison.OrdinalIgnoreCase) || _ownerConfigPaths.Count == 0) return false;
+            try
+            {
+                var full = PathUtil.Normalize(Path.IsPathRooted(resource) ? resource : Path.Combine(Root ?? Environment.CurrentDirectory, resource));
+                // Ancestor paths are also refused, in case a future mutation tool operates on directories.
+                return _ownerConfigPaths.Any(owner => PathUtil.IsAtOrBelow(full, owner));
+            }
+            catch (Exception ex) when (ex is ArgumentException or IOException or NotSupportedException or UnauthorizedAccessException) { return true; }
+        }
         public bool IsolationBlocks(string action) => RequireOsIsolation &&
             new[] { CommandAction, "build", "test", McpStartAction, McpAction, ScreenAction, ScreenVisionAction, ScreenActAction }.Contains(action, StringComparer.OrdinalIgnoreCase);
 
@@ -223,8 +236,12 @@ namespace NexaCoder.Core.Permissions
             : this(rules, prompt, autoApprove, defaults, false) { }
 
         public PermissionEngine(IEnumerable<PermissionRule> rules, IApprovalPrompt? prompt, bool autoApprove, IReadOnlyDictionary<string, PermissionEffect>? defaults, bool requireOsIsolation)
+            : this(rules, prompt, autoApprove, defaults, requireOsIsolation, Array.Empty<string>()) { }
+
+        public PermissionEngine(IEnumerable<PermissionRule> rules, IApprovalPrompt? prompt, bool autoApprove, IReadOnlyDictionary<string, PermissionEffect>? defaults, bool requireOsIsolation, IEnumerable<string> ownerConfigPaths)
         {
             RequireOsIsolation = requireOsIsolation;
+            _ownerConfigPaths = new HashSet<string>(ownerConfigPaths.Select(PathUtil.Normalize), PathUtil.Comparer);
             _customRules = rules.Concat(_policy.Rules).ToList();
             foreach (var pair in BuiltInDefaults) _defaults[pair.Key] = pair.Value;
             if (defaults is not null)
@@ -393,7 +410,7 @@ namespace NexaCoder.Core.Permissions
 
         public PermissionEffect Evaluate(string action, string resource)
         {
-            if (IsolationBlocks(action)) return PermissionEffect.Deny;
+            if (IsolationBlocks(action) || IsolationProtectsOwnerConfig(action, resource)) return PermissionEffect.Deny;
             var effect = PermissionEffect.Ask;
             if (_policy.RefuseFile(action, resource, Root) is not null) return PermissionEffect.Deny;
             if (_defaults.TryGetValue(action, out var initial) && initial == PermissionEffect.Deny) return PermissionEffect.Deny;
@@ -519,7 +536,7 @@ namespace NexaCoder.Core.Permissions
             {
                 var result = await RequestCoreAsync(request, cancellationToken);
                 if (!result.Allowed) Interlocked.Increment(ref _refusals);
-                AddAudit(request, "authorization", result.Allowed ? "allowed" : IsolationBlocks(request.Action) ? "isolation-unavailable" : "denied");
+                AddAudit(request, "authorization", result.Allowed ? "allowed" : IsolationBlocks(request.Action) ? "isolation-unavailable" : IsolationProtectsOwnerConfig(request.Action, request.Resource) ? "owner-config-protected" : "denied");
                 return result;
             }
             catch (OperationCanceledException)
@@ -589,6 +606,7 @@ namespace NexaCoder.Core.Permissions
         /// <summary>For a resource that <see cref="Evaluate"/> denies. The policy is named: no setting of the user's changes that answer.</summary>
         public string WhyDenied(string action, string resource) =>
             (IsolationBlocks(action) ? IsolationUnavailableReason : null) ??
+            (IsolationProtectsOwnerConfig(action, resource) ? OwnerConfigProtectedReason : null) ??
             _policy.RefuseFile(action, resource, Root) ??
             (_policy.Rules.Any(r => r.Effect == PermissionEffect.Deny && Matches(r, action, resource))
                 ? $"{action} of {resource} is blocked by the company policy ({_policy.Summary})."
