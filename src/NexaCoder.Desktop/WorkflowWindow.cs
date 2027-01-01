@@ -1043,10 +1043,6 @@ namespace NexaCoder.Desktop
                     var loaded = await LabelCoverage.PlanAsync(server,snapshot,cancel.Token);
                     if (cancel.IsCancellationRequested) return;
                     loaded.Restore(path);
-                    var station=new StackPanel { Orientation=Orientation.Horizontal, Visibility=Visibility.Collapsed };
-                    DockPanel.SetDock(station,Dock.Top);
-                    panel.Children.Insert(panel.Children.Count-1,station);
-                    var devices=new Dictionary<string,Button>();
                     var updates=new List<LabelCoverage.LineUpdate>();
                     string? filter=null;
                     string finalReport="";
@@ -1056,19 +1052,28 @@ namespace NexaCoder.Desktop
                             .Select(u=>$"{u.Sequence}  {u.Job}  {u.Product}  {u.Device}  {u.State}  {u.Value}"));
                         log.ScrollToHome();
                     }
-                    foreach (string device in new[]{"plc-mock","printer","reader"})
+                    LabelLineCanvas station=null!;
+                    void CoverageView()
                     {
-                        if (devices.Count>0) station.Children.Add(new TextBlock { Text=" → ",VerticalAlignment=VerticalAlignment.Center });
-                        var tile=Add(station,device,()=>{filter=filter==device?null:device; ShowEvents();});
-                        tile.Width=185;
-                        tile.ToolTip="Click to filter events. Click again to show all.";
-                        devices.Add(device,tile);
+                        station.Visibility=Visibility.Collapsed;
+                        list.Visibility=Visibility.Visible;
+                        Refresh();
                     }
-                    var back=Add(station,"Coverage",()=>{station.Visibility=Visibility.Collapsed; list.Visibility=Visibility.Visible; Refresh();});
+                    station=new LabelLineCanvas(path,device=>{filter=filter==device?null:device; ShowEvents();},CoverageView)
+                        {Visibility=Visibility.Collapsed};
+                    var devices=station.Devices;
+                    DockPanel.SetDock(station,Dock.Top);
+                    panel.Children.Insert(panel.Children.Count-1,station);
+                    Add(actions,"Line layout",()=>{
+                        list.Visibility=Visibility.Collapsed;
+                        station.Visibility=Visibility.Visible;
+                        ShowEvents();
+                    });
                     foreach (var line in new[]{"line-reconnect","line-misread"})
                     {
                         var button=Add(actions,line=="line-reconnect"?"PLC mock • reconnect":"PLC mock • misread",()=>{});
                         button.Click+=async (_,__)=>{
+                            if (!station.Ready) { summary.Text="Complete the PLC, printer and reader connections in Line layout first."; return; }
                             if (MessageBox.Show(dialog,"Run two products on local printer and reader TCP simulators with a mock PLC?",
                                 "Confirm line simulation",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes) return;
                             actions.IsEnabled=rows.IsEnabled=requirements.IsEnabled=false;
@@ -1076,7 +1081,7 @@ namespace NexaCoder.Desktop
                             try
                             {
                                 summary.Text="Running "+line;
-                                back.IsEnabled=false; list.Visibility=Visibility.Collapsed;
+                                station.Editing=false; list.Visibility=Visibility.Collapsed;
                                 station.Visibility=Visibility.Visible;
                                 updates.Clear();
                                 filter=null;
@@ -1110,7 +1115,7 @@ namespace NexaCoder.Desktop
                                 summary.Text=$"Verified two PLC responses • {line} • OK {good} • NG {bad} • Pending 0";
                             }
                             catch (Exception ex) { summary.Text=ex.Message; }
-                            finally { back.IsEnabled=true; actions.IsEnabled=rows.IsEnabled=requirements.IsEnabled=true; stop.Visibility=Visibility.Collapsed; }
+                            finally { station.Editing=true; actions.IsEnabled=rows.IsEnabled=requirements.IsEnabled=true; stop.Visibility=Visibility.Collapsed; }
                         };
                     }
                     suggest.IsEnabled = true;
