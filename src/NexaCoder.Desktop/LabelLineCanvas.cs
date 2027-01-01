@@ -23,6 +23,10 @@ namespace NexaCoder.Desktop
         readonly TextBlock message=new() { Margin=new Thickness(6),VerticalAlignment=VerticalAlignment.Center };
         readonly List<Control> controls=new();
         readonly string file;
+        readonly TextBox second=new() {Width=150,MaxLength=128,ToolTip="Blank uses the default second product"};
+        readonly TextBox trigger=new() {Width=210,MaxLength=256,ToolTip="Blank uses the profile trigger"};
+        public string? SecondCode => second.Text.Length==0 ? null : second.Text;
+        public string? ReaderTrigger => trigger.Text.Length==0 ? null : trigger.Text;
         int source=-1;
         bool[] linked={true,true,true};
         public readonly Dictionary<string,Button> Devices=new();
@@ -88,6 +92,16 @@ namespace NexaCoder.Desktop
             Children.Add(new ScrollViewer { Content=surface,Height=254,HorizontalScrollBarVisibility=ScrollBarVisibility.Auto,
                 VerticalScrollBarVisibility=ScrollBarVisibility.Auto });
             Children.Add(labels);
+            var settings=new WrapPanel {Margin=new Thickness(4)};
+            Children.Add(settings);
+            void Option(string label,TextBox field)
+            {
+                settings.Children.Add(new TextBlock {Text=label,Margin=new Thickness(8,3,6,3)});
+                settings.Children.Add(field);
+                controls.Add(field);
+            }
+            Option("두 번째 제품 코드",second);
+            Option("판독 트리거",trigger);
             Button Command(Panel parent,string text,Action action)
             {
                 var button=new Button {Content=text,Margin=new Thickness(2),Padding=new Thickness(5,2,5,2)};
@@ -141,9 +155,17 @@ namespace NexaCoder.Desktop
             if (!File.Exists(file)) return;
             try
             {
-                var values=JsonSerializer.Deserialize<double[]>(File.ReadAllText(file));
+                using var doc=JsonDocument.Parse(File.ReadAllText(file));
+                var root=doc.RootElement;
+                bool legacy=root.ValueKind==JsonValueKind.Array;
+                var values=JsonSerializer.Deserialize<double[]>((legacy ? root : root.GetProperty("positions")).GetRawText());
                 if (values==null || values.Length!=6 || values.Any(v=>double.IsInfinity(v)||double.IsNaN(v)))
                     throw new InvalidDataException("Invalid layout.");
+                if (!legacy)
+                {
+                    second.Text=root.GetProperty("secondCode").GetString() ?? "";
+                    trigger.Text=root.GetProperty("readerTrigger").GetString() ?? "";
+                }
                 for (int i=0;i<3;i++) Place(cards[names[i]],values[i*2],values[i*2+1]);
                 Draw();
             }
@@ -194,7 +216,7 @@ namespace NexaCoder.Desktop
             string temp=file+"."+Guid.NewGuid().ToString("N")+".tmp";
             try
             {
-                File.WriteAllText(temp,JsonSerializer.Serialize(values));
+                File.WriteAllText(temp,JsonSerializer.Serialize(new { positions=values,secondCode=SecondCode,readerTrigger=ReaderTrigger }));
                 if (File.Exists(file)) File.Replace(temp,file,null); else File.Move(temp,file);
                 message.Text="Layout saved on this computer.";
             }

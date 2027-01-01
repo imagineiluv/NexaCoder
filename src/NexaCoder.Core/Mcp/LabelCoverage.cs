@@ -137,7 +137,7 @@ namespace NexaCoder.Core.Mcp
 
         public sealed record LineUpdate(int Sequence,string Job,string Product,string Device,string State,string? Value,string? Code128);
         public async Task<string> RunLineAsync(McpServerConnection server,string id,Func<bool> approved,CancellationToken token,
-            IProgress<LineUpdate>? progress=null)
+            IProgress<LineUpdate>? progress=null,string? secondCode=null,string? readerTrigger=null)
         {
             token.ThrowIfCancellationRequested();
             if (id is not ("line-reconnect" or "line-misread") || !server.Options.Args.Contains("--allow-local-run") || !approved())
@@ -152,8 +152,12 @@ namespace NexaCoder.Core.Mcp
                 progress?.Report(new LineUpdate(received.Count,Field(e,"job"),Field(e,"product"),Field(e,"device"),
                     Field(e,"state"),(string?)e["value"],(string?)e["code128"]));
             }
-            var data=await Call(server,"tb_label_case",new JsonObject
-                { ["json"]=Profile,["caseId"]=id,["confirm"]=true },token,progress==null ? null : Observe);
+            var args=new JsonObject { ["json"]=Profile,["caseId"]=id,["confirm"]=true };
+            if (secondCode!=null) args["secondCode"]=secondCode;
+            if (readerTrigger!=null) args["readerTrigger"]=readerTrigger;
+            var data=await Call(server,"tb_label_case",args,token,progress==null ? null : Observe);
+            if (readerTrigger!=null && Field(data,"readerTrigger")!=readerTrigger)
+                throw new InvalidDataException("Reader trigger does not match the request.");
             string run=Field(data,"runId");
             bool reconnect=id=="line-reconnect";
             if (Field(data,"id")!=id || (int)data["pending"]! !=0 || (int)data["good"]! !=(reconnect?2:1) ||
@@ -170,6 +174,7 @@ namespace NexaCoder.Core.Mcp
                 string job=run+"-"+i;
                 string product=Field(events[cursor]!,"product");
                 if (i==1) first=product;
+                else if (secondCode!=null && product!=secondCode) throw new InvalidDataException("Unexpected second product.");
                 else if (first==product) throw new InvalidDataException("Duplicate product.");
                 long? label=null;
                 void Expect(string device,string state,string? value)

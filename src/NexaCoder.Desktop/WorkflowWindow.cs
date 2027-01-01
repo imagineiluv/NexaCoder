@@ -1107,7 +1107,7 @@ namespace NexaCoder.Desktop
                                     summary.Text=$"{u.Job} • {u.Product} • OK {good} • NG {bad} • Pending {2-good-bad}";
                                     ShowEvents();
                                 });
-                                var report=await loaded.RunLineAsync(server,line,()=>LabelRunAllowed?.Invoke()==true && CurrentServer()==server,cancel.Token,live);
+                                var report=await loaded.RunLineAsync(server,line,()=>LabelRunAllowed?.Invoke()==true && CurrentServer()==server,cancel.Token,live,station.SecondCode,station.ReaderTrigger);
                                 ended=true;
                                 finalReport=report;
                                 ShowEvents();
