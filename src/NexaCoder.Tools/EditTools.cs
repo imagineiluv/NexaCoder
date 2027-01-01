@@ -436,7 +436,7 @@ namespace NexaCoder.Tools
             workspace ??= new SemanticWorkspace();
             var check = new SemanticEditCheck(workspace);
             index ??= new SymbolIndex();
-            return new ToolRegistry()
+            var tools = new ToolRegistry()
                 .Add(new ReadTool(index))
                 .Add(new FileInfoTool())
                 .Add(new GlobTool())
@@ -457,6 +457,7 @@ namespace NexaCoder.Tools
                 .Add(new RunCommandTool())
                 .Add(new SqliteQueryTool())
                 .Add(new SqliteExecuteTool());
+            return tools.AddProvider(new BatchReadProvider(tools));
         }
     }
 }
