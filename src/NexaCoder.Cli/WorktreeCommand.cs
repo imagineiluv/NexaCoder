@@ -32,7 +32,8 @@ namespace NexaCoder.Cli
                 var config = NexaConfig.Load(root, options.ConfigPath, appConfigPath: AppHost.AppConfigPath, baseUrl: options.BaseUrl);
                 foreach (var notice in config.Notices) Console.Error.WriteLine("Warning: " + notice);
                 // All Git invocations also check command policy. -y cannot authorize this fresh operator action.
-                var permissions = new PermissionEngine(config.Permissions, new ConsoleUi(showReasoning: false), false, config.DefaultPermissions) { Root = root };
+                if (config.RequireOsIsolation) { Console.Error.WriteLine(PermissionEngine.IsolationUnavailableReason); return 1; }
+                var permissions = new PermissionEngine(config.Permissions, new ConsoleUi(showReasoning: false), false, config.DefaultPermissions, config.RequireOsIsolation, config.OwnerConfigPaths) { Root = root };
                 var report = create
                     ? await OwnedWorktreeCoordinator.CreateAsync(root, options.Arguments[1], permissions, stop.Token)
                     : await OwnedWorktreeCoordinator.StatusAsync(root, options.Arguments[1], permissions, stop.Token);
