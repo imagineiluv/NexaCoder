@@ -129,15 +129,20 @@ namespace NexaCoder.Cli
             using var stdin = Console.OpenStandardInput();
             using var buffer = new MemoryStream();
             await stdin.CopyToAsync(buffer);
-            return NexaCoder.Core.Files.TextFile.Decode(buffer.ToArray()).Text;
+            var bytes = buffer.ToArray();
+            var decoded = NexaCoder.Core.Files.TextFile.Decode(bytes);
+            int bom = decoded.Format.Bom ? decoded.Format.Encoding.GetPreamble().Length : 0;
+            return decoded.Format.Encoding.GetString(bytes, bom, bytes.Length - bom);
         }
+
+        internal static string PreparePrompt(ClipboardTables tables, string input) => tables.PreparePrompt(input);
 
         static async Task<int> RunOnceAsync(CliOptions options)
         {
-            var prompt = options.Prompt;
-            if (prompt.Length == 0 && Console.IsInputRedirected) prompt = (await ReadPipedInputAsync()).Trim();
-            if (prompt.Length == 0) throw new ArgumentException("run needs a task, e.g. nexacoder run \"add null checks to OrderService\"");
-            if (prompt.Equals("/init", StringComparison.OrdinalIgnoreCase)) prompt = ProjectInstructions.InitRequest;
+            var prompt = options.UntrimmedPrompt;
+            if (string.IsNullOrWhiteSpace(prompt) && Console.IsInputRedirected) prompt = await ReadPipedInputAsync();
+            if (string.IsNullOrWhiteSpace(prompt)) throw new ArgumentException("run needs a task, e.g. nexacoder run \"add null checks to OrderService\"");
+            if (prompt.Trim().Equals("/init", StringComparison.OrdinalIgnoreCase)) prompt = ProjectInstructions.InitRequest;
 
             if (options.Checks.Count > 0 && !options.Goal) throw new ArgumentException("--check goes with --goal.");
             if (options.Goal && options.Plan) throw new ArgumentException("--goal changes files: it does not go with --plan.");
@@ -174,7 +179,7 @@ namespace NexaCoder.Cli
             using var progress = ui.BeginOrdinaryProgress(budget, config.Agent.ProgressIntervalSeconds);
             try
             {
-                var result = await budget.RunAsync(ct => app.Agent.RunAsync(prompt, ui, ct));
+                var result = await budget.RunAsync(ct => app.Agent.RunAsync(PreparePrompt(app.ClipboardTables, prompt), ui, ct));
                 ui.EnsureNewLine();
                 PrintTurnFooter(ui, app, result, showSession: true);
                 return result.Reason == AgentStopReason.Completed && !result.Refused ? 0 : 1;
@@ -228,7 +233,7 @@ namespace NexaCoder.Cli
                     }
                 };
 
-                string? pending = options.Prompt.Length > 0 ? options.Prompt : null;
+                string? pending = string.IsNullOrWhiteSpace(options.UntrimmedPrompt) ? null : options.UntrimmedPrompt;
                 while (true)
                 {
                     string? input = pending;
@@ -240,16 +245,15 @@ namespace NexaCoder.Cli
                         if (input is null) break;
                     }
 
-                    input = input.Trim();
-                    if (input.Length == 0) continue;
+                    if (string.IsNullOrWhiteSpace(input)) continue;
 
                     using var cts = new CancellationTokenSource();
                     current = cts;
                     try
                     {
-                        if (PromptInput.IsSlashCommand(input))
+                        if (PromptInput.IsSlashCommand(input.Trim()))
                         {
-                            var outcome = await HandleCommandAsync(input, app, ui, cts.Token);
+                            var outcome = await HandleCommandAsync(input.Trim(), app, ui, cts.Token);
                             if (outcome.Next is not null)
                             {
                                 app.Dispose();
@@ -265,7 +269,7 @@ namespace NexaCoder.Cli
                         using var progress = ui.BeginOrdinaryProgress(budget, app.Config.Agent.ProgressIntervalSeconds);
                         try
                         {
-                            var done = await budget.RunAsync(ct => app.Subagents.RunAsync(input, ui, ct));
+                            var done = await budget.RunAsync(ct => app.Subagents.RunAsync(PreparePrompt(app.ClipboardTables, input), ui, ct));
                             ui.EnsureNewLine();
                             if (done.Run is { } run) PrintSubagent(ui, run);
                             else PrintTurnFooter(ui, app, done.Result);
@@ -341,7 +345,9 @@ namespace NexaCoder.Cli
                 (session.Summaries > 0 ? $", {session.Summaries} summar{(session.Summaries == 1 ? "y" : "ies")}" : "") +
                 $"{(session.Mode == AgentMode.Plan ? ", plan mode" : "")}): {session.Title}",
                 ConsoleColor.Cyan);
-            if (saved.Repairs > 0) ui.WriteLine($"  Fixed {saved.Repairs} unfinished tool call(s): NexaCoder stopped while a tool ran.", ConsoleColor.Yellow);
+            if (saved.UncertainToolCalls > 0)
+                ui.WriteLine($"  Recovery: {saved.UncertainToolCalls} tool outcome(s) unknown. Inspect the workspace in Plan mode; switch to Build only after review. Do not retry unknown operations blindly.", ConsoleColor.Yellow);
+            else if (saved.Repairs > 0) ui.WriteLine($"  Repaired {saved.Repairs} unmatched tool record(s).", ConsoleColor.Yellow);
             if (session.Folders.Added.Count > 0) ui.WriteLine("  Also open: " + string.Join(", ", session.Folders.Added) + " (/add-dir remove closes one)", ConsoleColor.DarkGray);
             if (brief) return;
 
@@ -501,12 +507,12 @@ namespace NexaCoder.Cli
                 case "/exit" or "/quit" or "/q":
                     return new CommandOutcome { Exit = true };
                 case "/plan":
-                    session.Mode = AgentMode.Plan;
+                    session.SetModeByUser(AgentMode.Plan);
                     app.Agent.Checkpoint(ui);
                     ui.WriteLine("Plan mode: read-only tools. /build to allow edits again.", ConsoleColor.Yellow);
                     break;
                 case "/build":
-                    session.Mode = AgentMode.Build;
+                    session.SetModeByUser(AgentMode.Build);
                     app.Agent.Checkpoint(ui);
                     ui.WriteLine("Build mode: edits allowed (with approval).", ConsoleColor.Yellow);
                     break;

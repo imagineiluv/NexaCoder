@@ -59,12 +59,37 @@ namespace NexaCoder.Core.Agent
             public bool Seen { get; set; }
             public string? ReadHash { get; set; }
         }
+        // Deliberately require a direct, terminal request for the whole suite. Do not
+        // infer that a request for a specific filter or an explanation needs every test.
+        static readonly Regex FullSuite = new(
+            @"(?:^|[.!?;\n]|\b(?:and|then)\s+)(?:\s*(?:then\s+)?(?:run|execute)\s+(?:the\s+)?all\s+(?:the\s+)?(?:unit\s+)?tests?\b)(?=\s*(?:[.!;,]|$))|(?:전체\s*(?:회귀\s*)?테스트|테스트\s*모두)(?:를|도)?\s*(?:실행|진행|돌려)(?:해\s*(?:줘|주세요)?|해요|주세요|줘|하기)?(?=\s*(?:[.!;,]|$))",
+            Options, TimeSpan.FromMilliseconds(100));
+
+        static readonly Regex Abbreviation = new(
+            @"(?:\b(?:[a-z]\.){1,4}|\b(?:mr|mrs|ms|dr|prof|sr|jr|vs|etc|no|fig|ref|rev|approx|dept|incl|ex)\.)$",
+            Options, TimeSpan.FromMilliseconds(100));
+
+        // Only sentence punctuation, not the dot inside a filename, a version or an
+        // abbreviation, can end the scope of a previous negation.
+        static bool SuiteClauseBoundary(string text, int index)
+        {
+            char c = text[index];
+            if (c is ';' or '\r' or '\n') return true;
+            if (c is not ('.' or '!' or '?') || index + 1 < text.Length && !char.IsWhiteSpace(text[index + 1])) return false;
+            if (c != '.') return true;
+            int start = Math.Max(0, index - 32);
+            return !Abbreviation.IsMatch(text.Substring(start, index + 1 - start));
+        }
+
         readonly List<Entry> _files;
-        RequestFileContract(List<Entry> files) => _files = files;
+        readonly bool _requiresFullSuite;
+        readonly long _suiteStart;
+        RequestFileContract(List<Entry> files, bool requiresFullSuite, long suiteStart) =>
+            (_files, _requiresFullSuite, _suiteStart) = (files, requiresFullSuite, suiteStart);
 
         internal static bool IsOn(NexaConfig config) => (config.Agent.FileTaskContract ?? "").Trim().ToLowerInvariant() switch
         {
-            "on" => true, "off" => false, _ => SamplingPresets.IsGlm52(config.Llm.Model)
+            "on" => true, "off" => false, _ => ModelProfile.NamedFileEvidence(config)
         };
 
         public static RequestFileContract? From(string input, ToolContext context)
@@ -118,7 +143,23 @@ namespace NexaCoder.Core.Agent
                     if (same != null) { same.Read |= read; same.Write |= write; same.Create |= create; same.Modify |= modify; }
                     else entries.Add(new Entry(full == null ? name : context.Display(full), full, read, write, create, modify));
                 }
-                return entries.Count == 0 ? null : new RequestFileContract(entries);
+                // Quoted examples and inline code can be the desired file contents, not instructions to execute.
+                // Apostrophes inside words (e.g. don't) are not the start of quoted text.
+                var testProse = Regex.Replace(prose,
+                    @"(?:""[^""\r\n]*""|\x60[^\x60\r\n]*\x60|(?<![\p{L}\p{N}])'(?:[^'\r\n]|(?<=\p{L})'(?=\p{L}))*'(?![\p{L}\p{N}]))",
+                    " ", Options, TimeSpan.FromMilliseconds(100));
+                bool requiresFullSuite = !conditional && entries.Any(e => e.Write) && FullSuite.Matches(testProse).Cast<Match>().Any(m =>
+                {
+                    // The regex can match a period before "run all tests"; reject it if that
+                    // is the period in e.g. instead of a new imperative sentence.
+                    if (testProse[m.Index] is '.' or '!' or '?' && !SuiteClauseBoundary(testProse, m.Index)) return false;
+                    int start = m.Index;
+                    while (start >= 0 && !SuiteClauseBoundary(testProse, start)) start--;
+                    start++;
+                    var clause = testProse.Substring(start, m.Index + m.Length - start);
+                    return !NoBefore.IsMatch(clause) && !NegativeAfter.IsMatch(clause);
+                });
+                return entries.Count == 0 ? null : new RequestFileContract(entries, requiresFullSuite, context.Verification.FullSuiteReceiptCount);
             }
             catch (RegexMatchTimeoutException) { return null; }
         }
@@ -211,18 +252,26 @@ namespace NexaCoder.Core.Agent
             return original != BackupStore.Unreadable && original != current;
         }
 
+        bool FullSuiteVerified(ToolContext context) =>
+            context.Verification.FullSuiteVerifiedAfter(_suiteStart, context.Backups, _files.Where(e => e.Write && e.Path != null).Select(e => e.Path!));
+
         public string Describe(ToolContext context) => "[file requirements, from explicit user wording; content correctness still needs verification] " +
             string.Join("; ", _files.Select(e => e.Name + ": " + (e.Path == null ? "unresolved or not permitted; clarify" :
                 (e.Read ? (e.Seen ? "read observed" : "read pending") : "") +
                 (e.Read && e.Write ? ", " : "") +
                 (e.Write ? (context.Backups.Changes.Any(c => c.Turn == context.Backups.CurrentTurn && PathUtil.Comparer.Equals(c.Target, e.Path)) ? "recorded write; verify at finish" : "write pending") : " (reference only)")))) +
-            ". Read references first. Create new files with write; prefer edit for existing files. Do not report missing work as complete.";
+            ". Read references first. Create new files with write; prefer edit for existing files." +
+            (_requiresFullSuite ? (FullSuiteVerified(context) ? " All tests: fresh full-suite pass observed." :
+                " All tests: pending. After editing, call test for the default target without a filter; do not claim success for skipped or unavailable tests.") : "") +
+            " Do not report missing work as complete.";
 
         public string? Missing(ToolContext context)
         {
             var pending = _files.SelectMany(e => e.Path == null ? new[] { e.Name + ": path unresolved or not permitted; clarify" } :
                 (e.Read && !SourceRead(e, context) ? new[] { e.Name + ": no verified reference read" } : Array.Empty<string>())
                 .Concat(e.Write && !VerifiedWrite(e, context) ? new[] { e.Name + ": " + (e.Conflict ?? "no verified net file change") } : Array.Empty<string>())).ToList();
+            if (_requiresFullSuite && !FullSuiteVerified(context))
+                pending.Add("all tests: no fresh, current, unfiltered default-target pass with nonzero tests and no failed or skipped cases");
             return pending.Count == 0 ? null : "File work is not verified: " + string.Join("; ", pending) + ".";
         }
     }

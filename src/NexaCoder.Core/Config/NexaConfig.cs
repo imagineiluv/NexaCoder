@@ -560,7 +560,7 @@ namespace NexaCoder.Core.Config
         /// </summary>
         public string NextStepHints { get; set; } = "auto";
 
-        /// <summary>Explicit file read/write completion evidence: auto for GLM 5.2, on, or off.</summary>
+        /// <summary>Explicit file read/write and requested full-suite completion evidence: auto for GLM 5.2 and Muse Glimmer, on, or off.</summary>
         public string FileTaskContract { get; set; } = "auto";
 
         /// <summary>

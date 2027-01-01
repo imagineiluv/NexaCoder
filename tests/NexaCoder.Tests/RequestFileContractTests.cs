@@ -4,6 +4,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using NexaCoder.Core.Agent;
+using NexaCoder.Core.Build;
 using NexaCoder.Core.Config;
 using NexaCoder.Core.Tools;
 using NexaCoder.Core.Permissions;
@@ -15,15 +16,167 @@ namespace NexaCoder.Tests
 {
     public sealed class RequestFileContractTests
     {
-        static CodingAgent Agent(TempRepo repo, ScriptedLlm llm)
+        static CodingAgent Agent(TempRepo repo, ScriptedLlm llm, string model = "glm-5.2", ITool? check = null)
         {
             var config = new NexaConfig();
-            config.Llm.Model = "glm-5.2";
+            config.Llm.Model = model;
             config.Agent.SelfReview = false;
             config.Agent.EditVotes = 1;
             config.Build.Verify = "off";
-            return new CodingAgent(llm, new ToolRegistry().Add(new ReadTool()).Add(new EditTool()).Add(new WriteTool()),
-                repo.Context(config: config), new SystemPromptBuilder(repo.Root, config, ""));
+            var tools = new ToolRegistry().Add(new ReadTool()).Add(new EditTool()).Add(new WriteTool());
+            if (check is not null) tools.Add(check);
+            return new CodingAgent(llm, tools, repo.Context(config: config), new SystemPromptBuilder(repo.Root, config, ""));
+        }
+
+        [Fact]
+        public async Task Muse_cannot_claim_a_named_target_is_changed_without_native_evidence()
+        {
+            using var repo = new TempRepo();
+            repo.Write("target.txt", "one");
+            var llm = new ScriptedLlm().ThenAnswer("Done.").ThenAnswer("Done.").ThenAnswer("Done.");
+            var result = await Agent(repo, llm, "Muse-Glimmer-1.5-30B-oQ2e").RunAsync(
+                "Edit target.txt.", NullAgentObserver.Instance, CancellationToken.None);
+            Assert.Equal(AgentStopReason.CheckFailed, result.Reason);
+            Assert.Equal("one", repo.Read("target.txt"));
+            Assert.Contains("target.txt", result.FinalText);
+        }
+
+        [Fact]
+        public void Muse_keeps_full_tools_and_gets_bounded_guidance_with_explicit_overrides()
+        {
+            using var repo = new TempRepo();
+            repo.Write("target.txt", "one");
+            var config = new NexaConfig();
+            config.Llm.Model = "g-oQ/Muse-Glimmer-1.5-30B-oQ2e";
+            var context = repo.Context(config: config);
+            Assert.Equal("full", ModelProfile.For(config).Name);
+            Assert.True(NextStep.IsOn(config));
+            Assert.True(NexaCoder.Tools.CSharp.ConnectedCode.IsOn(config));
+            Assert.InRange(ModelProfile.EffectiveRequestMapChars(config), 1, 1200);
+            Assert.NotNull(RequestFileContract.From("Edit target.txt.", context));
+            config.Agent.FileTaskContract = "off";
+            config.Agent.NextStepHints = "off";
+            config.Agent.ConnectedCode = "off";
+            config.Agent.RequestMapChars = 0;
+            Assert.Null(RequestFileContract.From("Edit target.txt.", context));
+            Assert.False(NextStep.IsOn(config));
+            Assert.False(NexaCoder.Tools.CSharp.ConnectedCode.IsOn(config));
+            Assert.Equal(0, ModelProfile.EffectiveRequestMapChars(config));
+        }
+
+        sealed class TestReceipt : ITool
+        {
+            readonly string _kind;
+            public TestReceipt(string kind) => _kind = kind;
+            public string Name => "test";
+            public string Description => "Test fixture; record a native test receipt.";
+            public bool IsReadOnly => true;
+            public JsonObject Parameters => Schema.Object(("filter", Schema.String("Filter"), false));
+            public string Summarize(ToolArgs args) => "test";
+            public Task<ToolResult> ExecuteAsync(ToolArgs args, ToolContext context, CancellationToken ct)
+            {
+                var job = new CheckJob
+                {
+                    IsTest = true, IsDefaultTarget = true, Filter = args.GetString("filter"),
+                    Tool = _kind == "custom" ? "custom" : "dotnet", WorkingDirectory = context.Root,
+                };
+                var tests = new TestRunSummary
+                {
+                    Total = _kind == "zero" ? 0 : 2, Passed = _kind == "zero" ? 0 : _kind == "skipped" ? 1 : 2,
+                    Skipped = _kind == "skipped" ? 1 : 0,
+                };
+                var report = context.Verification.Record(job, new CheckReport(CheckOutcome.Passed, "Tests passed")
+                {
+                    Tests = tests, NoTestMatched = _kind == "zero", InputFingerprint = VerificationInputs.Capture(context.Root),
+                }, context.Backups.Version);
+                return Task.FromResult(new ToolResult(report.Text, report.Outcome != CheckOutcome.Passed));
+            }
+        }
+
+        [Theory]
+        [InlineData("no-call", false)]
+        [InlineData("korean-no-call", false)]
+        [InlineData("scoped", false)]
+        [InlineData("zero", false)]
+        [InlineData("skipped", false)]
+        [InlineData("custom", false)]
+        [InlineData("stale-after-edit", false)]
+        [InlineData("full", true)]
+        public async Task Explicit_all_tests_must_have_current_full_nonempty_passing_evidence(string kind, bool completed)
+        {
+            using var repo = new TempRepo();
+            repo.Write("target.cs", "class C { int X = 1; }");
+            var llm = new ScriptedLlm().ThenCall("read", new { path = "target.cs" })
+                .ThenCall("edit", new { path = "target.cs", old_string = "X = 1", new_string = "X = 2" });
+            if (kind != "no-call" && kind != "korean-no-call")
+                llm.ThenCall("test", kind == "scoped" ? new { filter = "OneCase" } : (object)new { });
+            if (kind == "stale-after-edit")
+                llm.ThenCall("edit", new { path = "target.cs", old_string = "X = 2", new_string = "X = 3" });
+            llm.ThenAnswer("Done.").ThenAnswer("Done.").ThenAnswer("Done.").ThenAnswer("Done.");
+            var result = await Agent(repo, llm, "glm-5.2", new TestReceipt(kind)).RunAsync(
+                kind == "korean-no-call" ? "target.cs 파일을 수정하고 전체 테스트를 실행해줘!" : "Edit target.cs and run all tests.",
+                NullAgentObserver.Instance, CancellationToken.None);
+            Assert.Equal(completed ? AgentStopReason.Completed : AgentStopReason.CheckFailed, result.Reason);
+            if (!completed) Assert.Contains("all tests", result.FinalText);
+            else Assert.Equal(4, llm.Requests.Count);
+        }
+
+        [Fact]
+        public async Task Previously_verified_tests_are_not_a_receipt_for_a_new_request()
+        {
+            using var repo = new TempRepo();
+            repo.Write("target.txt", "one"); // Not a build input: passing old suite would otherwise still look current.
+            var test = new TestReceipt("full");
+            var llm = new ScriptedLlm().ThenCall("test", new { }).ThenAnswer("Tests passed.")
+                .ThenCall("read", new { path = "target.txt" })
+                .ThenCall("edit", new { path = "target.txt", old_string = "one", new_string = "two" })
+                .ThenAnswer("Done.").ThenAnswer("Done.").ThenAnswer("Done.");
+            var agent = Agent(repo, llm, "glm-5.2", test);
+            await agent.RunAsync("Run all tests.", NullAgentObserver.Instance, CancellationToken.None);
+            var result = await agent.RunAsync("Edit target.txt and run all tests.", NullAgentObserver.Instance, CancellationToken.None);
+            Assert.Equal(AgentStopReason.CheckFailed, result.Reason);
+            Assert.Contains("all tests", result.FinalText);
+        }
+
+        [Theory]
+        [InlineData("Don't touch docs.md. Edit target.txt and run all tests.")]
+        [InlineData("Do not touch docs.md! Edit target.txt and run all tests.")]
+        [InlineData("Do not touch docs.md. Edit target.txt. Run all tests.")]
+        public async Task Prior_unrelated_negation_does_not_cancel_an_explicit_full_suite(string request)
+        {
+            using var repo = new TempRepo();
+            repo.Write("target.txt", "one");
+            repo.Write("docs.md", "preserve");
+            var llm = new ScriptedLlm().ThenCall("read", new { path = "target.txt" })
+                .ThenCall("edit", new { path = "target.txt", old_string = "one", new_string = "two" })
+                .ThenAnswer("Done.").ThenAnswer("Done.").ThenAnswer("Done.");
+            var result = await Agent(repo, llm).RunAsync(request, NullAgentObserver.Instance, CancellationToken.None);
+            Assert.Equal(AgentStopReason.CheckFailed, result.Reason);
+            Assert.Contains("all tests", result.FinalText);
+            Assert.Equal("preserve", repo.Read("docs.md"));
+        }
+
+        [Theory]
+        [InlineData("Edit target.txt and do not run all tests.")]
+        [InlineData("Edit target.txt; tests may be run only if needed.")]
+        [InlineData("Edit target.txt and show how to run all tests.")]
+        [InlineData("Edit target.txt and don't, e.g. run all tests.")]
+        [InlineData("Edit target.txt and don't, e.g. keep 'legacy', and run all tests.")]
+        [InlineData("Edit target.txt and do not, i.e. run all tests.")]
+        [InlineData("Edit target.txt with an example e.g. run all tests.")]
+        [InlineData("Edit target.txt and do not touch other.cs and run all tests.")]
+        [InlineData("Edit target.txt to keep the text \u0022Don't test. Run all tests.\u0022")]
+        [InlineData("Edit target.txt to include the phrase 'and run all tests.'")]
+        [InlineData("target.txt 수정하고 전체 테스트를 실행하지 마.")]
+        public async Task Non_required_test_language_does_not_require_full_suite(string request)
+        {
+            using var repo = new TempRepo();
+            repo.Write("target.txt", "one");
+            var llm = new ScriptedLlm().ThenCall("read", new { path = "target.txt" })
+                .ThenCall("edit", new { path = "target.txt", old_string = "one", new_string = "two" })
+                .ThenAnswer("Done.").ThenAnswer("Done.");
+            var result = await Agent(repo, llm).RunAsync(request, NullAgentObserver.Instance, CancellationToken.None);
+            Assert.Equal(AgentStopReason.Completed, result.Reason);
         }
 
         [Theory]

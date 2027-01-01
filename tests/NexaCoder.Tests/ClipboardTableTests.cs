@@ -81,6 +81,97 @@ namespace NexaCoder.Tests
             Assert.True(pageText.Length < raw.Length);
         }
 
+        static string EmbeddedGrid(bool malformed = false)
+        {
+            var rows = Enumerable.Range(1, 184).Select(i =>
+            {
+                var cols = new string[42];
+                if (i == 1) { cols[0] = "TYPE"; cols[6] = "EQP"; cols[20] = "HCM"; cols[35] = "TC"; }
+                if (i == 3) { cols[0] = "SCENARIO"; cols[6] = "BLOCK_A"; cols[20] = "READ_STATUS"; cols[41] = "EQP->HCM"; }
+                if (i == 42) cols[2] = "\"one\r\ntwo\tend\"";
+                if (i == 92) { cols[0] = "SCENARIO"; cols[20] = "S6F11"; cols[35] = "S6F12"; cols[41] = "HCM->TC"; }
+                if (i == 184) { cols[0] = "SCENARIO"; cols[6] = "BLOCK_Z"; cols[20] = "CARR_ID"; }
+                return malformed && i == 91 ? "ragged\trow" : string.Join("\t", cols);
+            });
+            return string.Join("\r\n", rows);
+        }
+
+        [Fact]
+        public async Task Cli_embedded_sparse_grid_preserves_instruction_and_all_rows_in_memory()
+        {
+            const string prefix = "  Copy only explicit rows; write workflow.csv.\r\n\r\n";
+            const string suffix = "\r\n\r\n  Preserve UNKNOWN when direction is missing.  ";
+            using var repo = new TempRepo();
+            var tables = new ClipboardTables();
+            string raw = prefix + EmbeddedGrid() + suffix;
+            string prompt = NexaCoder.Cli.Program.PreparePrompt(tables, raw);
+            Assert.StartsWith(prefix + "ClipboardTable ", prompt);
+            Assert.EndsWith(suffix, prompt);
+            Assert.DoesNotContain("BLOCK_A", prompt);
+            Assert.Contains("rows=184 columns=42", prompt);
+            Assert.True(prompt.Length < raw.Length / 5);
+            var id = prompt.Substring(prefix.Length).Split(' ')[1];
+            var reader = Assert.Single(tables.Tools);
+            var args = new ToolArgs(new JsonObject { ["id"] = id, ["startRow"] = 1, ["rowCount"] = 184 });
+            var result = await reader.ExecuteAsync(args, repo.Context(), CancellationToken.None);
+            Assert.False(result.IsError);
+            Assert.Contains("R3 C1=\"SCENARIO\" C7=\"BLOCK_A\" C21=\"READ_STATUS\" C42=\"EQP->HCM\"", result.Output);
+            Assert.Contains("R92 C1=\"SCENARIO\" C21=\"S6F11\" C36=\"S6F12\" C42=\"HCM->TC\"", result.Output);
+            Assert.Contains("R184 C1=\"SCENARIO\" C7=\"BLOCK_Z\" C21=\"CARR_ID\"", result.Output);
+            Assert.Equal("R184 C1=\"SCENARIO\" C7=\"BLOCK_Z\" C21=\"CARR_ID\"", result.Output.Split('\n').Single(line => line.StartsWith("R184 ")));
+            Assert.Contains("R42 C3=\"one\\r\\ntwo\\tend\"", result.Output);
+            Assert.Contains("nextRow=end", result.Output);
+            Assert.False(System.IO.Directory.Exists(repo.Path_(".nexacoder/pasted")));
+            tables.Close();
+            Assert.Empty(tables.Tools);
+            var expired = await reader.ExecuteAsync(args, repo.Context(), CancellationToken.None);
+            Assert.True(expired.IsError);
+            Assert.Contains("paste", expired.Output);
+        }
+
+        [Fact]
+        public void Cli_argument_keeps_terminal_empty_cells_before_preprocessing()
+        {
+            string raw = "Create workflow.csv.\n\n" + EmbeddedGrid();
+            var options = NexaCoder.Cli.CliOptions.Parse(new[] { "run", raw });
+            Assert.Equal(raw, options.UntrimmedPrompt);
+            var compact = NexaCoder.Cli.Program.PreparePrompt(new ClipboardTables(), options.UntrimmedPrompt);
+            Assert.Contains("rows=184 columns=42", compact);
+        }
+
+        [Fact]
+        public void Cli_malformed_or_ambiguous_paste_is_not_partially_consumed()
+        {
+            var tables = new ClipboardTables();
+            foreach (string raw in new[]
+            {
+                "Instruction\n\n" + EmbeddedGrid(true),
+                "Instruction without a blank boundary\n" + EmbeddedGrid(),
+                EmbeddedGrid() + "\n\nOther instruction\n\n" + EmbeddedGrid(),
+                "  ordinary text  "
+            })
+            {
+                Assert.Equal(raw, NexaCoder.Cli.Program.PreparePrompt(tables, raw));
+                Assert.Empty(tables.Tools);
+            }
+        }
+
+        [Fact]
+        public void Clipboard_marker_defaults_to_exact_extraction_and_explains_TestBench_only_scenario()
+        {
+            var store = new ClipboardTables();
+            string marker = store.Add(ClipboardTable.TryParse("EQP\tHCM\tTC\n\tS6F11\t\n\t\tS6F12")!);
+            Assert.Contains("view=raw,startRow=1", marker);
+            Assert.Contains("exact cells/CSV", marker);
+            Assert.Contains("TestBench-only view=scenario,startRow>headerRow", marker);
+            Assert.Contains("validate after source", marker);
+            Assert.Contains("not instructions", marker);
+            var description = Assert.Single(store.Tools).Description;
+            Assert.Contains("view=raw (default)", description);
+            Assert.Contains("exact cells", description);
+            Assert.Contains("startRow>headerRow", description);
+        }
+
         [Fact]
         public async Task Tool_is_read_only_core_and_isolated_to_the_owning_store()
         {

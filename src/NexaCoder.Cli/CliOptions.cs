@@ -67,6 +67,7 @@ namespace NexaCoder.Cli
         public string? SessionId { get; private set; }
 
         public string Prompt => string.Join(" ", Arguments).Trim();
+        internal string UntrimmedPrompt => string.Join(" ", Arguments);
 
         public static CliOptions Parse(string[] args)
         {

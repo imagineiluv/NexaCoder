@@ -2,6 +2,7 @@
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using NexaCoder.Core.Config;
 using NexaCoder.Core.Llm;
 
@@ -46,6 +47,46 @@ namespace NexaCoder.Core.Tools
                 new[] { ("command", ""), ("workdir", "") }),
         };
 
+        static readonly (string Description, (string Name, string Description)[] Parameters) TableRead =
+            ("Read file or folder. TSV/TXT: table cells, scenario evidence or validate_scenario; raw for editing. Follow nextRow with sourceRevision.",
+                new[] { ("path", ""), ("offset", "First line/row."), ("limit", "Lines/rows."), ("symbol", "C# Type.Member."),
+                    ("view", "table, raw, scenario, validate_scenario; Excel diagram."), ("sourceRevision", "From prior TSV page."),
+                    ("sheet", "Excel sheet/range."), ("include_images", ""),
+                    ("headerRow", "EQP/HCM/TC labels."), ("profileJson", "Candidate JSON."), ("scenario", "Candidate scenario ID."),
+                    ("mode", "Candidate mode ID."), ("participants", "EQP,HCM,TC IDs.") });
+
+        static readonly Regex TableWords = new(@"\b(?:table|tables|tsv|csv|excel|spreadsheet|spreadsheets|clipboard|scenario|scenarios|nextRow|sourceRevision|ClipboardTable|clipboard_table_read)\b",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
+        static readonly string[] TableMarkers = { ".tsv", ".csv", ".xlsx", ".xlsm", "엑셀", "스프레드시트", "클립보드", "시나리오" };
+
+        /// <summary>Budget the extra read arguments only for a table request or current-turn source evidence.</summary>
+        public static bool NeedsTableRead(string? request, IEnumerable<ChatMessage> currentTurnMessages, ToolRegistry registry)
+        {
+            if (!string.IsNullOrEmpty(request))
+            {
+                if (TableMarkers.Any(marker => request!.IndexOf(marker, StringComparison.OrdinalIgnoreCase) >= 0) ||
+                    request!.IndexOf('\t') >= 0 && (request.IndexOf('\n') >= 0 || request.IndexOf('\r') >= 0)) return true;
+                try { if (TableWords.IsMatch(request)) return true; }
+                catch (RegexMatchTimeoutException) { }
+            }
+
+            const string source = "(logical TSV rows, not physical line numbers) sourceRevision=";
+            foreach (var message in currentTurnMessages)
+            {
+                if (message.Pruned || message.Content is not { } content) continue;
+                if (message.Role == Roles.Tool && message.ToolName is { } name && registry.Find(name)?.Name == "read")
+                {
+                    // The leading header, not arbitrary cell content, signals the resolved table view.
+                    int end = content.IndexOf('\n');
+                    string firstLine = end >= 0 ? content.Substring(0, end) : content;
+                    if (firstLine.IndexOf(source, StringComparison.Ordinal) >= 0) return true;
+                }
+                if (message.Role == Roles.User && message.Kind == MessageKind.Attachment &&
+                    content.IndexOf(source, StringComparison.Ordinal) >= 0) return true;
+            }
+            return false;
+        }
+
         /// <summary>Whether this configuration's model gets the short texts.</summary>
         public static bool IsOn(NexaConfig config) => (config.Agent.ShortTools ?? "").Trim().ToLowerInvariant() switch
         {
@@ -55,12 +96,13 @@ namespace NexaCoder.Core.Tools
         };
 
         /// <summary>The tools as this configuration's model gets them. Tools without a short text (MCP, wiki, web) stay as they are.</summary>
-        public static IReadOnlyList<ToolDefinition> Fit(IReadOnlyList<ToolDefinition> tools, NexaConfig config) =>
-            IsOn(config) ? tools.Select(Shorten).ToList() : tools;
+        public static IReadOnlyList<ToolDefinition> Fit(IReadOnlyList<ToolDefinition> tools, NexaConfig config, bool tableRead = false) =>
+            IsOn(config) ? tools.Select(tool => Shorten(tool, tableRead)).ToList() : tools;
 
-        internal static ToolDefinition Shorten(ToolDefinition tool)
+        internal static ToolDefinition Shorten(ToolDefinition tool, bool tableRead = false)
         {
             if (!Texts.TryGetValue(tool.Name, out var text) || tool.Parameters["properties"] is not JsonObject full) return tool;
+            if (tableRead && tool.Name == "read") text = TableRead;
             var properties = new JsonObject();
             foreach (var (name, description) in text.Parameters)
             {

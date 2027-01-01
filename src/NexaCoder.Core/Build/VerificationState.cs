@@ -57,6 +57,15 @@ namespace NexaCoder.Core.Build
         string? _root;
         int _testFailureVersion = -1;
         string? _testFailureFingerprint;
+        // Distinguish a new full-suite receipt from one already present at the beginning
+        // of a request, including when the requested file is not a normal build input.
+        internal long FullSuiteReceiptCount { get; private set; }
+        int _fullSuiteReceiptVersion = -1;
+
+        internal bool FullSuiteVerifiedAfter(long start, BackupStore backups, IEnumerable<string> explicitTargets) =>
+            FullSuiteReceiptCount > start && _fullSuiteReceiptVersion == _testsPassed &&
+            !backups.ChangedSince(_fullSuiteReceiptVersion).Intersect(explicitTargets, PathUtil.Comparer).Any() &&
+            Verified(backups) == "test";
 
         bool Matches(string? fingerprint) => _root is null ? fingerprint is null : fingerprint is not null && fingerprint == VerificationInputs.Capture(_root);
 
@@ -183,6 +192,11 @@ namespace NexaCoder.Core.Build
                     {
                         _testsPassed = version;
                         _testFingerprint = report.InputFingerprint;
+                        if (report.InputFingerprint is not null)
+                        {
+                            FullSuiteReceiptCount++;
+                            _fullSuiteReceiptVersion = version;
+                        }
                         _failed = -1;
                         _testFailureVersion = -1;
                         _testFailureFingerprint = null;
