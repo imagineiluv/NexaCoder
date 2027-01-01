@@ -178,6 +178,7 @@
     <Compile Include="Llm\ChannelFilter.cs" />
     <Compile Include="Llm\ThinkFilter.cs" />
     <Compile Include="Mcp\McpClient.cs" />
+    <Compile Include="Mcp\McpContextPreview.cs" />
     <Compile Include="Mcp\McpTools.cs" />
     <Compile Include="Mcp\McpTransports.cs" />
     <Compile Include="Mcp\SimulatorServers.cs" />

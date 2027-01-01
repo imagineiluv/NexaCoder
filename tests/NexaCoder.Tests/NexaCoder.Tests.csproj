@@ -159,6 +159,7 @@
     <Compile Include="LargeCodeTests.cs" />
     <Compile Include="LlmClientTests.cs" />
     <Compile Include="McpTests.cs" />
+    <Compile Include="McpContextTests.cs" />
     <Compile Include="McpSettingsEditorTests.cs" />
     <Compile Include="GeneralSettingsTests.cs" />
     <Compile Include="GeneralSettingsWindowTests.cs" />

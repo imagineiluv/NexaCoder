@@ -54,6 +54,18 @@ namespace NexaCoder.Cli
                 return;
             }
 
+            if (McpContextCommand.IsContextCommand(words[0].ToLowerInvariant()))
+            {
+                try
+                {
+                    if (Console.IsInputRedirected) throw new McpException("MCP previews require an interactive operator.");
+                    if (manager == null) throw new McpException("No MCP servers configured.");
+                    ui.WriteLine(await manager.PreviewContextAsync(McpContextCommand.Parse(argument), cancellationToken), ConsoleColor.Gray);
+                }
+                catch (McpException ex) { ui.WriteLine("MCP preview: " + ex.Message, ConsoleColor.Yellow); }
+                return;
+            }
+
             var server = words.Length == 2 ? manager?.Find(words[1]) : null;
             if (server is null || words[0].ToLowerInvariant() is not ("start" or "stop" or "restart"))
             {
@@ -76,6 +88,7 @@ namespace NexaCoder.Cli
             }
 
             foreach (var server in manager.Servers) PrintServer(manager, server, ui);
+            ui.WriteLine(McpContextCommand.Help, ConsoleColor.DarkGray);
             ui.WriteLine("Calls ask for approval unless a rule allows them, e.g. { \"action\": \"mcp\", \"path\": \"github/*\", \"effect\": \"allow\" }.", ConsoleColor.DarkGray);
         }
 
@@ -85,6 +98,7 @@ namespace NexaCoder.Cli
             var color = server.State == McpServerState.Connected ? ConsoleColor.Green : quiet ? ConsoleColor.DarkGray : ConsoleColor.Yellow;
             var info = server.ServerInfo ?? (server.Options.BuiltIn is { } known ? $"{known.Title}, {known.Purpose}" : null);
             ui.WriteLine($"{server.Name}: {server.StateText}{(info is null ? "" : $" ({info})")}  {server.Describe()}".TrimEnd(), color);
+            if (server.ContextStatus.Length > 0) ui.WriteLine("  " + server.ContextStatus, ConsoleColor.DarkGray);
             if (server.AuthoringStatus.Length > 0) ui.WriteLine("  " + server.AuthoringStatus, ConsoleColor.DarkGray);
             if (server.Problem is { } problem) ui.WriteLine("  " + problem, quiet ? ConsoleColor.DarkGray : ConsoleColor.Yellow);
 

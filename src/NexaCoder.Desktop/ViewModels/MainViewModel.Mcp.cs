@@ -176,6 +176,21 @@ namespace NexaCoder.Desktop.ViewModels
 
             var words = argument.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
             var action = words.Length > 0 ? words[0].ToLowerInvariant() : "";
+            if (McpContextCommand.IsContextCommand(action))
+            {
+                var manager=_mcp;
+                if (manager == null) { Feed.AddNotice("No MCP servers configured.", NoticeLevel.Warning); return; }
+                try
+                {
+                    var command=McpContextCommand.Parse(argument);
+                    var (preview, cancelled, error)=await RunTaskAsync("MCP preview", ct=>manager.PreviewContextAsync(command,ct));
+                    if (error != null) Feed.AddNotice(error is McpException ? "MCP preview: " + error.Message : "MCP preview failed.", NoticeLevel.Warning);
+                    else if (!cancelled && preview != null && ReferenceEquals(manager,_mcp)) Feed.AddNotice(preview);
+                }
+                catch (McpException ex) { Feed.AddNotice("MCP preview: " + ex.Message, NoticeLevel.Warning); }
+                return;
+            }
+
             var entry = words.Length == 2 ? _mcpEntries.FirstOrDefault(e => e.Name.Equals(words[1], StringComparison.OrdinalIgnoreCase)) : null;
             if (words.Length > 0 && (entry is null || action is not ("start" or "stop" or "restart")))
             {
