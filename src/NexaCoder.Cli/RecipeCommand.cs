@@ -31,7 +31,7 @@ namespace NexaCoder.Cli
                 Root = root, Config = config,
                 // No prompt and no saved approvals in this model-free read-only command:
                 // an Ask or Deny result fails closed, rather than broadening the caller's authority.
-                Permissions = new PermissionEngine(config.Permissions, null, false, config.DefaultPermissions) { Root = root },
+                Permissions = new PermissionEngine(config.Permissions, null, false, config.DefaultPermissions, config.RequireOsIsolation) { Root = root },
                 Backups = new BackupStore(Path.Combine(Path.GetTempPath(), "nexacoder-recipe-" + Guid.NewGuid().ToString("N"))),
                 Tracker = new FileTracker(), Walker = new FileWalker(root),
             };

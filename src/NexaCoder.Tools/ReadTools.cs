@@ -91,6 +91,11 @@ namespace NexaCoder.Tools
 
             if (WordText.IsDocument(full))
             {
+                if (context.Permissions.IsolationBlocks(PermissionEngine.CommandAction))
+                {
+                    var isolationRefused = await context.Permissions.RequestAsync(new PermissionRequest(PermissionEngine.CommandAction, display, "Word automation", null), cancellationToken);
+                    return ToolResult.Error(isolationRefused.Reason ?? PermissionEngine.IsolationUnavailableReason);
+                }
                 return await Task.Run(() => WordText.Read(full, display, args.GetInt("offset"), args.GetInt("limit"), context.Limits, MaxChars(context), cancellationToken), cancellationToken);
             }
 

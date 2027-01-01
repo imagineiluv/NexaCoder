@@ -542,6 +542,103 @@ Actual:   (No exception was thrown)</Message>
         }
     }
 
+    public class RequiredIsolationTests
+    {
+        [Fact]
+        public async Task Required_isolation_blocks_command_before_any_write_even_with_owner_allow()
+        {
+            using var repo = new TempRepo();
+            var owner = repo.Write("owner.json", "{\"requireOsIsolation\":true,\"autoApprove\":true}");
+            var config = NexaConfig.Load(repo.Root, appConfigPath: owner);
+            var prompt = new FixedApproval(ApprovalAnswer.Yes);
+            var context = repo.Context(config: config, autoApprove: true, prompt: prompt,
+                rules: new[] { new PermissionRule("command", "*", PermissionEffect.Allow) });
+            var result = await new RunCommandTool().Run(context, new { command = "echo synthetic>marker.txt" });
+            Assert.True(result.IsError, result.Output);
+            Assert.Contains("isolation", result.Output, StringComparison.OrdinalIgnoreCase);
+            Assert.False(File.Exists(repo.Path_("marker.txt")));
+            Assert.Empty(prompt.Requests);
+            Assert.Contains(context.Permissions.Audit, a => a.Event == "authorization" && a.Outcome == "isolation-unavailable");
+        }
+    }
+    public class IsolationPolicyTests
+    {
+        [Theory]
+        [InlineData("command")]
+        [InlineData("build")]
+        [InlineData("test")]
+        [InlineData("mcp_start")]
+        [InlineData("mcp")]
+        [InlineData("screen_act")]
+        [InlineData("screen")]
+        [InlineData("screen_vision")]
+        public async Task Isolation_requirement_beats_owner_allow_and_always_approval(string action)
+        {
+            var prompt = new FixedApproval(ApprovalAnswer.Always);
+            var engine = new PermissionEngine(new[] { new PermissionRule("*", "*", PermissionEffect.Allow) }, prompt, true, defaults: null, requireOsIsolation: true);
+            Assert.Equal(PermissionEffect.Deny, engine.Evaluate(action, "synthetic"));
+            Assert.False((await engine.RequestAsync(new PermissionRequest(action, "synthetic-secret", "secret-preview", "secret-preview"), CancellationToken.None)).Allowed);
+            Assert.Empty(prompt.Requests);
+            var audit = Assert.Single(engine.Audit);
+            Assert.Equal("isolation-unavailable", audit.Outcome);
+            Assert.DoesNotContain("secret", audit.ToString());
+        }
+
+        [Fact]
+        public async Task Build_and_test_abstain_before_toolchain_planning()
+        {
+            using var repo = new TempRepo();
+            var c = new NexaConfig { RequireOsIsolation = true };
+            var context = repo.Context(config: c);
+            var build = await new BuildTool().Run(context, new { });
+            var test = await new TestTool().Run(context, new { });
+            Assert.True(build.IsError);
+            Assert.True(test.IsError);
+            Assert.Contains(PermissionEngine.IsolationUnavailableReason, build.Output);
+            Assert.Contains(PermissionEngine.IsolationUnavailableReason, test.Output);
+            Assert.Null(context.Verification.LastReport);
+            Assert.Equal(2, context.Permissions.Audit.Count(a => a.Outcome == "isolation-unavailable"));
+        }
+
+        [Fact]
+        public async Task Window_discovery_does_not_start_screen_helper_when_isolation_required()
+        {
+            using var repo = new TempRepo();
+            var context = repo.Context(config: new NexaConfig { RequireOsIsolation = true });
+            using var helper = new IsolationScreen();
+            var windows = new OpenWindows(helper);
+            await Assert.ThrowsAsync<NexaCoder.Tools.Screen.ScreenException>(() => windows.ListAsync(context, CancellationToken.None));
+            Assert.Equal(0, helper.Calls);
+            Assert.Contains(context.Permissions.Audit, a => a.Outcome == "isolation-unavailable");
+        }
+
+        sealed class IsolationScreen : NexaCoder.Tools.Screen.IScreen
+        {
+            public int Calls { get; private set; }
+            public Task<System.Text.Json.Nodes.JsonNode> AskAsync(string method, System.Text.Json.Nodes.JsonObject parameters, CancellationToken ct)
+            { Calls++; return Task.FromResult<System.Text.Json.Nodes.JsonNode>(new System.Text.Json.Nodes.JsonArray()); }
+            public void Dispose() { }
+        }
+
+        [Fact]
+        public async Task Word_read_refuses_before_COM_automation()
+        {
+            using var repo = new TempRepo(); repo.Write("document.doc", "synthetic invalid old Word file");
+            var c = new NexaConfig { RequireOsIsolation = true };
+            var result = await new ReadTool().Run(repo.Context(config: c), new { path = "document.doc" });
+            Assert.True(result.IsError);
+            Assert.Contains(PermissionEngine.IsolationUnavailableReason, result.Output);
+        }
+
+        [Fact]
+        public void Repository_cannot_disable_owner_isolation_requirement()
+        {
+            using var repo = new TempRepo();
+            var owner = repo.Write("owner.json", "{\"requireOsIsolation\":true}");
+            repo.Write("nexacoder.json", "{\"requireOsIsolation\":false}");
+            Assert.True(NexaConfig.Load(repo.Root, appConfigPath: owner).RequireOsIsolation);
+        }
+    }
     public class RunCommandToolTests
     {
         const string Classic = "<Project ToolsVersion=\"15.0\" xmlns=\"http://schemas.microsoft.com/developer/msbuild/2003\"><ItemGroup>{0}</ItemGroup></Project>";

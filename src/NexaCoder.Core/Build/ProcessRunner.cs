@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
@@ -38,8 +38,8 @@ namespace NexaCoder.Core.Build
 
     /// <summary>
     /// Runs a console program without a window and collects its output. Standard input is closed, so a program
-    /// that asks a question gets end-of-file instead of waiting forever. On timeout or cancellation the whole
-    /// process tree is killed (MSBuild and test hosts start child processes).
+    /// that asks a question gets end-of-file instead of waiting forever. On timeout or cancellation termination of the
+    /// process tree is attempted (MSBuild and test hosts start child processes). This is best-effort cleanup, not a sandbox.
     /// </summary>
     public static class ProcessRunner
     {

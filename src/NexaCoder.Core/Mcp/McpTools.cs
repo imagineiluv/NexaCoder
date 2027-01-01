@@ -547,11 +547,11 @@ namespace NexaCoder.Core.Mcp
         {
             // Deny also applies to trusted built-ins; only repository programs require startup approval by default.
             var prompt = _prompt;
-            var permissions = new PermissionEngine(_config.Permissions, prompt, _config.AutoApprove, _config.DefaultPermissions);
+            var permissions = new PermissionEngine(_config.Permissions, prompt, _config.AutoApprove, _config.DefaultPermissions, _config.RequireOsIsolation);
             var effect = permissions.Evaluate(PermissionEngine.McpStartAction, server.Name);
             if (effect == PermissionEffect.Deny)
             {
-                return Refuse(server, "blocked by a permission rule (mcp_start)");
+                return Refuse(server, permissions.IsolationBlocks(PermissionEngine.McpStartAction) ? PermissionEngine.IsolationUnavailableReason : "blocked by a permission rule (mcp_start)");
             }
 
             if (!_config.RepositoryMcpServers.Contains(server.Name) || effect == PermissionEffect.Allow) return true;

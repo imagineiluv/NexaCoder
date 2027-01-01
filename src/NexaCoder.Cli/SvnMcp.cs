@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
@@ -73,7 +73,10 @@ namespace NexaCoder.Cli
                         default: throw new ArgumentException("Unknown SVN MCP option: " + option);
                     }
                 }
-                var server = new SvnMcp(root ?? throw new ArgumentException("--root required"),
+                if (root is null) throw new ArgumentException("--root required");
+                if (NexaCoder.Core.Config.NexaConfig.Load(root, appConfigPath: NexaCoder.Tools.Hosting.AppHost.AppConfigPath).RequireOsIsolation)
+                { Console.Error.WriteLine(NexaCoder.Core.Permissions.PermissionEngine.IsolationUnavailableReason); return 2; }
+                var server = new SvnMcp(root,
                     exe ?? throw new ArgumentException("--svn-exe required"), config, remote);
                 using var reader = new StreamReader(Console.OpenStandardInput(), Utf8, false);
                 using var writer = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true };

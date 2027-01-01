@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
@@ -23,7 +23,7 @@ namespace NexaCoder.Desktop.ViewModels
             get
             {
                 if (_config==null || _mcp==null) return null;
-                var rules=new PermissionEngine(_config.Permissions,null,_config.AutoApprove,_config.DefaultPermissions);
+                var rules=new PermissionEngine(_config.Permissions,null,_config.AutoApprove,_config.DefaultPermissions, _config.RequireOsIsolation);
                 var servers=_mcp.Servers.Where(s=>s.IsConnected && s.Options.Url==null &&
                     string.Equals(System.IO.Path.GetFileName(s.Options.Command),"NexaEmulator.Console.exe",StringComparison.OrdinalIgnoreCase) &&
                     s.Options.Args.Contains("--mcp") && s.Tools.Any(t=>t.Name=="emu_debug" && !t.ReadOnlyHint) &&
@@ -36,7 +36,7 @@ namespace NexaCoder.Desktop.ViewModels
         internal bool GraphToolsAllowed(params string[] names)
         {
             if (_config == null) return false;
-            var rules = new PermissionEngine(_config.Permissions,null,_config.AutoApprove,_config.DefaultPermissions);
+            var rules = new PermissionEngine(_config.Permissions,null,_config.AutoApprove,_config.DefaultPermissions, _config.RequireOsIsolation);
             return rules.Evaluate(PermissionEngine.McpStartAction,BuiltInMcpRegistry.TestBench) != PermissionEffect.Deny &&
                 names.All(n => rules.Evaluate(PermissionEngine.McpAction,BuiltInMcpRegistry.TestBench + "/" + n) != PermissionEffect.Deny);
         }

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -82,7 +82,7 @@ namespace NexaCoder.Tests
             {
                 Root = Root,
                 Config = config,
-                Permissions = new PermissionEngine(rules ?? config.Permissions, prompt, autoApprove, config.DefaultPermissions) { Root = Root },
+                Permissions = new PermissionEngine(rules ?? config.Permissions, prompt, autoApprove, config.DefaultPermissions, config.RequireOsIsolation) { Root = Root },
                 Tracker = new FileTracker(),
                 Backups = new BackupStore(Path.Combine(Root, ".nexacoder", "backups", "test")),
                 Walker = new FileWalker(Root),

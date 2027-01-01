@@ -40,6 +40,9 @@ namespace NexaCoder.Core.Config
         public ToolLimits Limits { get; set; } = new();
         public BuildOptions Build { get; set; } = new();
 
+        /// <summary>Owner-only fail-closed admission: require a verified OS isolation backend for execution. None is currently available.</summary>
+        public bool RequireOsIsolation { get; set; }
+
         /// <summary>The optional web tools (off by default).</summary>
         public WebOptions Web { get; set; } = new();
 
@@ -266,6 +269,11 @@ namespace NexaCoder.Core.Config
                     if (folder.Key is null) continue;
                     simulators.Remove(folder.Key);
                     if (folder.Value is not null) notices.Add($"{path}: simulators.folder is ignored in a repository's file, as programs are started from there; {Where}.");
+                }
+                else if (property.Key.Equals("requireOsIsolation", StringComparison.OrdinalIgnoreCase))
+                {
+                    config.Remove(property.Key);
+                    notices.Add($"{path}: requireOsIsolation is owner-controlled; {Where}.");
                 }
                 else if (property.Key.Equals("autoApprove", StringComparison.OrdinalIgnoreCase))
                 {

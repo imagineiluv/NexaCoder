@@ -96,6 +96,10 @@ namespace NexaCoder.Core.Permissions
     public sealed class PermissionEngine
     {
         public const string CommandAction = "command";
+        public const string IsolationUnavailableReason = "OS execution isolation is required, but no verified isolation backend is available. Execution was not started.";
+        public bool RequireOsIsolation { get; }
+        public bool IsolationBlocks(string action) => RequireOsIsolation &&
+            new[] { CommandAction, "build", "test", McpStartAction, McpAction, ScreenAction, ScreenVisionAction, ScreenActAction }.Contains(action, StringComparer.OrdinalIgnoreCase);
 
         /// <summary>Calling a tool of an MCP server; the resource is "server/tool".</summary>
         public const string McpAction = "mcp";
@@ -216,7 +220,11 @@ namespace NexaCoder.Core.Permissions
 
         /// <param name="defaults">Overrides <see cref="BuiltInDefaults"/> per action (nexacoder.json "defaultPermissions").</param>
         public PermissionEngine(IEnumerable<PermissionRule> rules, IApprovalPrompt? prompt, bool autoApprove, IReadOnlyDictionary<string, PermissionEffect>? defaults = null)
+            : this(rules, prompt, autoApprove, defaults, false) { }
+
+        public PermissionEngine(IEnumerable<PermissionRule> rules, IApprovalPrompt? prompt, bool autoApprove, IReadOnlyDictionary<string, PermissionEffect>? defaults, bool requireOsIsolation)
         {
+            RequireOsIsolation = requireOsIsolation;
             _customRules = rules.Concat(_policy.Rules).ToList();
             foreach (var pair in BuiltInDefaults) _defaults[pair.Key] = pair.Value;
             if (defaults is not null)
@@ -385,6 +393,7 @@ namespace NexaCoder.Core.Permissions
 
         public PermissionEffect Evaluate(string action, string resource)
         {
+            if (IsolationBlocks(action)) return PermissionEffect.Deny;
             var effect = PermissionEffect.Ask;
             if (_policy.RefuseFile(action, resource, Root) is not null) return PermissionEffect.Deny;
             if (_defaults.TryGetValue(action, out var initial) && initial == PermissionEffect.Deny) return PermissionEffect.Deny;
@@ -510,7 +519,7 @@ namespace NexaCoder.Core.Permissions
             {
                 var result = await RequestCoreAsync(request, cancellationToken);
                 if (!result.Allowed) Interlocked.Increment(ref _refusals);
-                AddAudit(request, "authorization", result.Allowed ? "allowed" : "denied");
+                AddAudit(request, "authorization", result.Allowed ? "allowed" : IsolationBlocks(request.Action) ? "isolation-unavailable" : "denied");
                 return result;
             }
             catch (OperationCanceledException)
@@ -579,6 +588,7 @@ namespace NexaCoder.Core.Permissions
 
         /// <summary>For a resource that <see cref="Evaluate"/> denies. The policy is named: no setting of the user's changes that answer.</summary>
         public string WhyDenied(string action, string resource) =>
+            (IsolationBlocks(action) ? IsolationUnavailableReason : null) ??
             _policy.RefuseFile(action, resource, Root) ??
             (_policy.Rules.Any(r => r.Effect == PermissionEffect.Deny && Matches(r, action, resource))
                 ? $"{action} of {resource} is blocked by the company policy ({_policy.Summary})."
