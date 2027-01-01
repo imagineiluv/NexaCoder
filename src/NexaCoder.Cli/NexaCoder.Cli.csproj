@@ -55,6 +55,8 @@
     </Compile>
     <Compile Include="CliHost.cs" />
     <Compile Include="CheckCommand.cs" />
+    <Compile Include="NativeSdkSession.cs" />
+    <Compile Include="NativeSdkCommand.cs" />
     <Compile Include="RecipeTransformCommand.cs" />
     <Compile Include="RecipeCommand.cs" />
     <Compile Include="CliOptions.cs" />

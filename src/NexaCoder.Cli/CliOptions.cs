@@ -8,7 +8,7 @@ namespace NexaCoder.Cli
     {
         static readonly HashSet<string> Commands = new(StringComparer.OrdinalIgnoreCase)
         {
-            "chat", "run", "ping", "toolcheck", "imagecheck", "eval", "check", "recipe", "sessions", "projects", "refs", "flow", "mcp", "policy", "export-trajectories", "init", "help", "version",
+            "chat", "run", "ping", "toolcheck", "imagecheck", "eval", "check", "recipe", "sdk-stdio", "sessions", "projects", "refs", "flow", "mcp", "policy", "export-trajectories", "init", "help", "version",
         };
 
         public string Command { get; private set; } = "chat";
@@ -139,6 +139,7 @@ Usage:
   nexacoder imagecheck                  check whether the model sees pictures (llm.vision)
   nexacoder eval [tasks-dir]            score the model on the evaluation tasks: build, tests, changed files (0-100)
   nexacoder check [project] [--test]    show how the build/test tools build this repository and run them once
+  nexacoder sdk-stdio -C <root> --base-url <url> --model <id>   native bounded integration (not ACP)
   nexacoder recipe check <file>         check a typed local recipe, with JSON evidence and no LLM or writes
   nexacoder recipe preview <file>       validate an exact local TSV-to-CSV transform without creating output
   nexacoder recipe run <file>           create a new CSV with permission, hashes and a recovery receipt
