@@ -878,6 +878,82 @@ namespace NexaCoder.Tests
         }
 
 
+        [Fact]
+        public async Task OwnerRuntimeObservationInitializationRequiresFreshApprovalAndExactRevision()
+        {
+            using var pc=new TempRepo();using var repo=new TempRepo();
+            var config=TestBenchConfig(Install(pc),repo.Root,true);var transport=RetestServer();
+            using var manager=new McpManager(config,repo.Root,_=>transport);await manager.PrepareAsync("TestBench HCM",_=>{},CancellationToken.None);
+            var tool=manager.Tools.Cast<McpTool>().Single(x=>x.ToolName=="tb_run_start");
+            var valid=new {profile="observer.json",mode="client",scenario="REPEAT",confirm=true,profileRevision=new string('a',64),observeSecsMetadata=true};
+            var allowed=new[]{new PermissionRule(PermissionEngine.McpAction,"testbench/*",PermissionEffect.Allow)};
+            Assert.True((await tool.Run(repo.Context(autoApprove:true,rules:allowed),valid)).IsError); // standing allowance not fresh consent
+            Assert.Equal(0,Calls(transport));
+            var approve=new FixedApproval(ApprovalAnswer.Yes);
+            Assert.True((await tool.Run(repo.Context(autoApprove:false,prompt:approve),new{profile="observer.json",mode="client",scenario="REPEAT",confirm=true,profileRevision="latest",observeSecsMetadata=true})).IsError);
+            Assert.True((await tool.Run(repo.Context(autoApprove:false,prompt:approve),new{profile="observer.json",mode="client",scenario="REPEAT",confirm=false,profileRevision=new string('a',64),observeSecsMetadata=true})).IsError);
+            Assert.Empty(approve.Requests);Assert.Equal(0,Calls(transport));
+            var deny=new FixedApproval(ApprovalAnswer.No);Assert.True((await tool.Run(repo.Context(autoApprove:false,prompt:deny),valid)).IsError);
+            Assert.True(Assert.Single(deny.Requests).EveryTime);Assert.Equal(0,Calls(transport));
+            Assert.False((await tool.Run(repo.Context(autoApprove:false,prompt:approve),valid)).IsError);
+            Assert.True(Assert.Single(approve.Requests).EveryTime);Assert.Equal(1,Calls(transport));
+            Assert.False((await tool.Run(repo.Context(autoApprove:false,prompt:new FixedApproval(ApprovalAnswer.Yes)),new{profile="observer.json",mode="client",scenario="REPEAT",confirm=true})).IsError);
+            Assert.Equal(2,Calls(transport)); // legacy valid start retains old permission path, not observation.
+        }
+
+        [Theory]
+        [InlineData(true,true)]
+        [InlineData(false,true)]
+        [InlineData(true,false)]
+        public async Task OwnerRuntimeObservationOnlyOnOptInReadOnlyConnection(bool allowLocalRun,bool readOnly)
+        {
+            using var pc=new TempRepo();using var repo=new TempRepo();
+            var config=TestBenchConfig(Install(pc),repo.Root,allowLocalRun,false);
+            var fields=new[]{"runId","observationRunId","profileId","profileRevision","effectiveBindingRevision","mode","scenario","afterCursor"};
+            var props=new JsonObject();foreach(var field in fields)props[field]=new JsonObject{["type"]=field=="afterCursor"?"integer":"string"};
+            var schema=new JsonObject{["type"]="object",["properties"]=props,["required"]=new JsonArray(fields.Select(x=>(JsonNode?)JsonValue.Create(x)).ToArray()),["additionalProperties"]=false};
+            var tool=FakeMcpTransport.Tool("tb_debug_inspect",readOnly:readOnly);tool["inputSchema"]=schema.DeepClone();
+            var receipt=new JsonObject{["type"]="object",["properties"]=new JsonObject{["schema"]=new JsonObject{["type"]="string"},
+                ["scope"]=new JsonObject{["type"]="object"},["cursor"]=new JsonObject{["type"]="integer"},["gap"]=new JsonObject{["type"]="boolean"},
+                ["completed"]=new JsonObject{["type"]="boolean"},["events"]=new JsonObject{["type"]="array",["items"]=new JsonObject{["type"]="object"}}},
+                ["required"]=new JsonArray("schema","scope","cursor","gap","completed","events")};
+            var description=new JsonObject{["schema"]="nexa-authoring/2",["items"]=new JsonArray(new JsonObject{
+                ["skillId"]="testbench-runtime-observation",["version"]="1.0",["artifactKind"]="runtime-observation",["formats"]=new JsonArray("nexa-secs-observation/1"),
+                ["capabilities"]=new JsonArray(new JsonObject{["key"]="readSecsObservation",["tool"]="tb_debug_inspect",["operation"]="read",
+                    ["requestSchema"]=schema.DeepClone(),["receiptSchema"]=receipt,["requiresExactRevision"]=false,["requiresFreshConfirmation"]=false})})}.ToJsonString();
+            JsonObject? sent=null;bool malformed=false;
+            var transport=new FakeMcpTransport((method,args)=>{
+                if(method=="tools/list")return new JsonObject{["tools"]=new JsonArray(FakeMcpTransport.Tool("authoring_catalog",readOnly:true),tool.DeepClone())};
+                if(method=="tools/call"){
+                    bool catalog=McpClient.Str(args!["name"])=="authoring_catalog";
+                    if(!catalog)sent=(JsonObject)args["arguments"]!.DeepClone();
+                    return new JsonObject{["content"]=new JsonArray(new JsonObject{["type"]="text",["text"]=catalog?description:
+                        malformed?"{}":"{\"schema\":\"nexa-secs-observation/1\",\"scope\":{},\"cursor\":1,\"gap\":false,\"completed\":false,\"events\":[]}"})};
+                }
+                return FakeMcpTransport.DefaultHandler(method,args);
+            });
+            using var manager=new McpManager(config,repo.Root,_=>transport);
+            await manager.PrepareAsync("TestBench HCM",_=>{},CancellationToken.None);
+            var server=manager.Find("testbench")!;bool expected=allowLocalRun&&readOnly;
+            Assert.Equal(expected,server.Tools.Any(t=>t.Name=="tb_debug_inspect"));
+            var matches=manager.FindAuthoringSkills("runtime-observation","nexa-secs-observation/1");
+            Assert.Equal(expected?1:0,matches.Count);
+            Assert.Equal(expected,new ToolRegistry().AddProvider(manager).ForMode(AgentMode.Plan).Any(t=>t.Name=="testbench_tb_debug_inspect"));
+            Assert.Null(sent);
+            if(!expected)return;
+            var cap=Assert.Single(Assert.Single(matches).Skill.Capabilities);
+            var request=new JsonObject{["runId"]=Guid.NewGuid().ToString("N"),["observationRunId"]=Guid.NewGuid().ToString(),["profileId"]="synthetic",
+                ["profileRevision"]=new string('a',64),["effectiveBindingRevision"]="",["mode"]="client",["scenario"]="REPEAT",["afterCursor"]=0};
+            var approved=repo.Context(autoApprove:false,prompt:new FixedApproval(ApprovalAnswer.Yes));
+            Assert.True((await server.InvokeAuthoringAsync(cap,request,repo.Context(autoApprove:false,prompt:new FixedApproval(ApprovalAnswer.No)),CancellationToken.None)).IsError);Assert.Null(sent);
+            var invalid=(JsonObject)request.DeepClone();invalid["afterCursor"]="0";
+            Assert.True((await server.InvokeAuthoringAsync(cap,invalid,approved,CancellationToken.None)).IsError);Assert.Null(sent);
+            Assert.False((await server.InvokeAuthoringAsync(cap,request,approved,CancellationToken.None)).IsError);Assert.True(JsonNode.DeepEquals(request,sent));
+            malformed=true;Assert.True((await server.InvokeAuthoringAsync(cap,request,approved,CancellationToken.None)).IsError);
+            await server.StopAsync();int count=Calls(transport);Assert.Empty(manager.FindAuthoringSkills("runtime-observation","nexa-secs-observation/1"));
+            Assert.True((await server.InvokeAuthoringAsync(cap,request,approved,CancellationToken.None)).IsError);Assert.Equal(count,Calls(transport));
+        }
+
         [Theory]
         [InlineData(false,true)]
         [InlineData(true,true)]
@@ -922,6 +998,31 @@ namespace NexaCoder.Tests
                 if(string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("NEXA_TESTBENCH_VERIFIED_EXE")))
                     Skip="Set NEXA_TESTBENCH_VERIFIED_EXE to the verified owner console for isolated read-only stdio integration.";
             }
+        }
+
+        [LocalOwnerCatalogFact]
+        public async Task OwnerRuntimeObservationActualStdioCatalogDoesNotStartRun()
+        {
+            string exe=Environment.GetEnvironmentVariable("NEXA_TESTBENCH_VERIFIED_EXE")!;Assert.True(File.Exists(exe));
+            using var repo=new TempRepo();
+            foreach(bool allow in new[]{false,true})
+            {
+                var config=TestBenchConfig(exe,repo.Root,allow,false);
+                using var manager=new McpManager(config,repo.Root);await manager.PrepareAsync("TestBench HCM",_=>{},CancellationToken.None);
+                var server=manager.Find("testbench")!;Assert.True(server.IsConnected,server.Problem);
+                var matches=manager.FindAuthoringSkills("runtime-observation","nexa-secs-observation/1");Assert.Equal(allow?1:0,matches.Count);
+                Assert.Equal(allow,server.Tools.Any(t=>t.Name=="tb_debug_inspect"&&t.ReadOnlyHint));
+                if(allow)
+                {
+                    var cap=Assert.Single(Assert.Single(matches).Skill.Capabilities);
+                    var query=new JsonObject{["runId"]=Guid.NewGuid().ToString("N"),["observationRunId"]=Guid.NewGuid().ToString(),["profileId"]="synthetic",
+                        ["profileRevision"]=new string('a',64),["effectiveBindingRevision"]="",["mode"]="client",["scenario"]="REPEAT",["afterCursor"]=0};
+                    var receipt=await server.InvokeAuthoringAsync(cap,query,repo.Context(autoApprove:false,prompt:new FixedApproval(ApprovalAnswer.Yes)),CancellationToken.None);
+                    Assert.True(receipt.IsError); // Owner has no admitted matching run; catalog discovery cannot create one.
+                }
+                await server.StopAsync();Assert.Empty(manager.FindAuthoringSkills("runtime-observation","nexa-secs-observation/1"));
+            }
+            Assert.False(Directory.Exists(Path.Combine(repo.Root,"mcp-results")));
         }
 
         [LocalOwnerCatalogFact]

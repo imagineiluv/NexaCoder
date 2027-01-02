@@ -185,6 +185,7 @@ namespace NexaCoder.Core.Mcp
             {
                 if(catalog==null||client==null||!ReferenceEquals(catalog,AuthoringCatalog)||!ReferenceEquals(client,_client)||
                     generation!=Volatile.Read(ref _catalogGeneration)||!Options.Enabled||Options.BuiltIn==null||Options.Url!=null||
+                    (capability.Tool=="tb_debug_inspect"&&!LocalObservationAllowed)||
                     State!=McpServerState.Connected||!client.IsConnected)return false;
                 return catalog.Skills.Any(s=>s.Capabilities.Any(c=>ReferenceEquals(c,capability))) &&
                        Tools.Count(t=>capability.Matches(t))==1;
@@ -329,12 +330,26 @@ namespace NexaCoder.Core.Mcp
             }
         }
 
+        internal bool LocalObservationAllowed => Options.BuiltIn!=null && Name.Equals(BuiltInMcpRegistry.TestBench,StringComparison.OrdinalIgnoreCase) &&
+            Options.Enabled && Options.Url==null && Options.Args.Contains("--allow-local-run",StringComparer.Ordinal) && Options.Tools.Contains("tb_debug_inspect",StringComparer.OrdinalIgnoreCase);
+        // An owner runtime scope must never survive a reconnect or an approval wait spanning a catalog generation.
+        internal int CurrentGeneration=>Volatile.Read(ref _catalogGeneration);
+        internal async Task<McpCallResult> CallCurrentAsync(string tool,JsonObject args,int generation,CancellationToken token)
+        {
+            var client=_client;
+            bool Current()=>client!=null && ReferenceEquals(client,_client) && generation==CurrentGeneration && IsConnected && LocalObservationAllowed;
+            if(!Current())throw new McpException("Owner runtime connection is unavailable or stale; no request was sent.");
+            var result=await client!.CallToolAsync(tool,args,TimeSpan.FromSeconds(Math.Max(1,Options.TimeoutSeconds)),token).ConfigureAwait(false);
+            if(!Current())throw new McpException("Owner runtime connection changed; outcome unknown, do not repeat.");
+            return result;
+        }
+
         IReadOnlyList<McpToolInfo> Filter(List<McpToolInfo> tools)
         {
             bool testBench=Options.BuiltIn!=null && Name.Equals(BuiltInMcpRegistry.TestBench,StringComparison.OrdinalIgnoreCase);
             return tools.Where(t=>(Options.Tools.Count==0 || Options.Tools.Contains(t.Name,StringComparer.OrdinalIgnoreCase)) &&
-                // Newly authorized review/plan tools are inspection-only regardless of server version.
-                (!testBench || !new[]{"tb_spec_review","tb_coverage_plan","tb_document_review"}.Contains(t.Name,StringComparer.OrdinalIgnoreCase) || t.ReadOnlyHint)).ToList();
+                (!testBench || !new[]{"tb_spec_review","tb_coverage_plan","tb_document_review","tb_debug_inspect"}.Contains(t.Name,StringComparer.OrdinalIgnoreCase) || t.ReadOnlyHint) &&
+                (!testBench || !t.Name.Equals("tb_debug_inspect",StringComparison.OrdinalIgnoreCase) || LocalObservationAllowed)).ToList();
         }
 
         async Task RefreshToolsAsync(McpClient client)
@@ -512,13 +527,24 @@ namespace NexaCoder.Core.Mcp
             // Local-run opt-in is separate from approval of each retest or group-derived case.
             // Keep legacy single-case starts on their existing permission path if no group fields are supplied.
             var retest = IsTestBenchRetest;
+            var inspection=IsBuiltInTestBench && _info.Name=="tb_debug_inspect";
+            bool observationFlag=false;
+            if(IsTestBenchRunStart && args.Raw.ContainsKey("observeSecsMetadata") &&
+               (args.Raw["observeSecsMetadata"] is not JsonValue observed || !observed.TryGetValue<bool>(out observationFlag)))
+                return ToolResult.Error("observeSecsMetadata must be boolean.");
+            int observationGeneration=_server.CurrentGeneration;
             var grouped = (IsTestBenchRunStart || retest) && HasGroupPlanFields(args.Raw);
             var debugWrite = IsBuiltInTestBench && _info.Name == "tb_debug_write";
             var label = IsBuiltInTestBench && _info.Name == "tb_label_case";
             if (label && !TrueFlag(args.Raw,"confirm")) return ToolResult.Error("Confirm the local label simulation first.");
-            var freshApproval = retest || grouped || debugWrite || label;
+            var freshApproval = retest || grouped || debugWrite || label || observationFlag;
             // Freeze the exact arguments presented for approval before awaiting the operator.
-            var arguments = freshApproval ? (JsonObject)args.Raw.DeepClone() : args.Raw;
+            var arguments = freshApproval || inspection ? (JsonObject)args.Raw.DeepClone() : args.Raw;
+            if((observationFlag||inspection)&&!_server.LocalObservationAllowed)
+                return ToolResult.Error("Owner SECS observation is not enabled for this isolated connection.");
+            if(observationFlag && (!TrueFlag(arguments,"confirm") || !TextValue(arguments["profileRevision"],out var revision) ||
+                revision.Length!=64 || !revision.All(c=>c>='0'&&c<='9'||c>='a'&&c<='f')))
+                return ToolResult.Error("SECS observation requires explicit confirmation and an exact profile revision.");
             if (freshApproval && !LocalRunEnabled)
                 return ToolResult.Error("Local TestBench runs are not enabled in the owner's settings.");
             if (grouped && !ValidGroupPlanArguments(arguments))
@@ -533,6 +559,7 @@ namespace NexaCoder.Core.Mcp
             if (preview.Length > 2000) preview = preview.Substring(0, 2000) + "\n...";
             var title = grouped ? (retest ? "Retest the selected local TestBench group case after confirming the test state was reset" : "Start the selected local TestBench group case after confirming the test state was reset")
                 : retest ? "Start a new local TestBench retest after confirming the test state was reset"
+                : observationFlag ? "Start the expressly approved isolated TestBench run with read-only SECS metadata observation"
                 : $"Call {_info.Name} of MCP server {_server.Name}";
             var permission = await context.Permissions.RequestAsync(
                 new PermissionRequest(PermissionEngine.McpAction, $"{_server.Name}/{_info.Name}", title, preview) { EveryTime = freshApproval },
@@ -543,7 +570,9 @@ namespace NexaCoder.Core.Mcp
 
             try
             {
-                var result = await _server.CallAsync(_info.Name, arguments, cancellationToken).ConfigureAwait(false);
+                var result = observationFlag||inspection
+                    ? await _server.CallCurrentAsync(_info.Name,arguments,observationGeneration,cancellationToken).ConfigureAwait(false)
+                    : await _server.CallAsync(_info.Name, arguments, cancellationToken).ConfigureAwait(false);
                 return result.IsError ? ToolResult.Error(result.Text) : ToolResult.Ok(result.Text);
             }
             catch (McpException ex)

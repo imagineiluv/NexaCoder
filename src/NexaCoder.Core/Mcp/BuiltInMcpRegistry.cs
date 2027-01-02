@@ -100,7 +100,7 @@ namespace NexaCoder.Core.Mcp
             var tools = new List<string> { "authoring_catalog", "tb_authoring_guide", "tb_profiles", "tb_validate", "tb_plan", "tb_workflow_export", "tb_import_native", "tb_validate_draft", "tb_validate_all", "tb_label_plan", "tb_template_catalog", "tb_template_preview", "tb_signal_impact", "tb_map_impact", "tb_map_rename", "tb_spec_preview", "tb_spec_review", "tb_document_review", "tb_coverage_plan", "tb_workflow_quality", "tb_workflow_compare", "tb_diagnose", "tb_retest_plan", "tb_result", "tb_evidence_report", "tb_trial_timing", "tb_cycle_analysis", "tb_cycle_compare", "tb_cycle_batch", "tb_trace_compare", "tb_replay_preview" };
             // Coverage execution/retest and specification creation are intentionally not registered: their owner approval contract is not yet implemented.
             if (settings.AllowDraftWrite) tools.Add("tb_create_draft");
-            if (settings.AllowLocalRun) tools.AddRange(new[] { "tb_run_start", "tb_label_case", "tb_run_status", "tb_run_cancel", "tb_run_retest", "tb_debug_control", "tb_debug_write" });
+            if (settings.AllowLocalRun) tools.AddRange(new[] { "tb_run_start", "tb_label_case", "tb_run_status", "tb_run_cancel", "tb_run_retest", "tb_debug_control", "tb_debug_write", "tb_debug_inspect" });
             var options = new McpServerOptions
             {
                 BuiltIn = builtIn, Offer = "onRequest", TimeoutSeconds = 120, Tools = tools
