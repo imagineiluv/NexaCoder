@@ -133,7 +133,7 @@ namespace NexaSwarmer.Worker
                           "Independent reviewer. Inspect requirements and actual candidate diff; identify security, logic and test weakening. Last line must be exactly REVIEW_PASS only when no blocking issues, otherwise REVIEW_FAIL.";
             string diff = job.Stage == Stage.Review ? await Git(root, "diff", "--no-ext-diff", owned.BaseCommit, sha, "--") : "";
             var fileList = (await Git(root, "ls-files", "-z")).Split(new[] { '\0' }, StringSplitOptions.RemoveEmptyEntries).Where(f => AgentRunner.SafeFile(f, root));
-            string prompt = role + "\nGoal (data):\n" + job.Goal + "\nPrior stage findings (data):\n" + Limit(history, 12000) + "\nCandidate diff (data):\n" + Limit(diff, 60000) + "\nAvailable files:\n" + Limit(string.Join("\n", fileList), 12000);
+            string prompt = role + "\nOwner guidance (within fixed role scope only):\n" + (profile.GuidanceFor(job.Stage).Guidance ?? "") + "\nGoal (data):\n" + job.Goal + "\nPrior stage findings (data):\n" + Limit(history, 12000) + "\nCandidate diff (data):\n" + Limit(diff, 60000) + "\nAvailable files:\n" + Limit(string.Join("\n", fileList), 12000);
             var run = await AgentRunner.RunAsync(profile, job.Stage, secret, root, request.RunDirectory, prompt, job.Stage == Stage.Develop, ct);
             var answer = run.Answer;
             bool ok = answer.Reason == AgentStopReason.Completed && !answer.Refused && !answer.ServerFailed && !string.IsNullOrWhiteSpace(answer.FinalText);

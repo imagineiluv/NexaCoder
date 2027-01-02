@@ -5,6 +5,7 @@ using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 
 namespace NexaSwarmer.Core
@@ -31,6 +32,24 @@ namespace NexaSwarmer.Core
         internal RoleModel Copy() => new RoleModel { Endpoint = Endpoint, Model = Model, ApiKeyEnvironment = ApiKeyEnvironment };
     }
 
+    public sealed class RoleGuidance
+    {
+        public string? DisplayName { get; set; }
+        public string? Guidance { get; set; }
+    }
+
+    public sealed class ModelProbeRequest
+    {
+        public string ProjectId { get; set; } = "";
+        public string Revision { get; set; } = "";
+        public Stage Role { get; set; }
+    }
+    public sealed class ModelProbeResult
+    {
+        public string Status { get; set; } = "";
+        public int? HttpStatus { get; set; }
+    }
+
     public sealed class ProjectProfile
     {
         public string Id { get; set; } = "";
@@ -46,6 +65,26 @@ namespace NexaSwarmer.Core
         public List<string> TestArguments { get; set; } = new List<string>();
         public bool AllowTrustedExecution { get; set; }
         public int StageTimeoutSeconds { get; set; } = 900;
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? TeamName { get; set; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public Dictionary<Stage, RoleGuidance>? RoleGuidance { get; set; }
+
+        public RoleGuidance GuidanceFor(Stage role)
+        {
+            if (!IsModelRole(role)) throw new ArgumentException("Invalid model role.");
+            return RoleGuidance != null && RoleGuidance.TryGetValue(role, out var info)
+                ? new RoleGuidance { DisplayName = info.DisplayName, Guidance = info.Guidance } : new RoleGuidance();
+        }
+        public Stage[] MissingCredentialRoles(Func<string, string?> lookup) =>
+            new[] { Stage.Plan, Stage.QaPlan, Stage.Develop, Stage.Review }
+                .Where(stage => stage != Stage.QaPlan || EnableQaPlan)
+                .Where(stage =>
+                {
+                    var key = ModelFor(stage).ApiKeyEnvironment;
+                    return !string.IsNullOrEmpty(key) && string.IsNullOrWhiteSpace(lookup(key!));
+                }).ToArray();
 
         public static bool IsModelRole(Stage stage) => stage == Stage.Plan || stage == Stage.QaPlan || stage == Stage.Develop || stage == Stage.Review;
         RoleModel DefaultModel() => new RoleModel { Endpoint = ModelEndpoint, Model = Model, ApiKeyEnvironment = ApiKeyEnvironment };
@@ -73,6 +112,12 @@ namespace NexaSwarmer.Core
                 throw new ArgumentException("Repository and executable paths must be existing absolute local paths.");
             if (RoleModels == null || RoleModels.Any(r => !IsModelRole(r.Key) || r.Value == null))
                 throw new ArgumentException("Model overrides are supported only for plan, QA design, developer and review.");
+            if (TeamName != null && (TeamName.Length > 100 || string.IsNullOrWhiteSpace(TeamName) || TeamName.Any(char.IsControl)))
+                throw new ArgumentException("Invalid team name.");
+            if (RoleGuidance != null && RoleGuidance.Any(r => !IsModelRole(r.Key) || r.Value == null ||
+                (r.Value.DisplayName != null && (r.Value.DisplayName.Length > 100 || string.IsNullOrWhiteSpace(r.Value.DisplayName) || r.Value.DisplayName.Any(char.IsControl))) ||
+                (r.Value.Guidance != null && (r.Value.Guidance.Length > 2000 || r.Value.Guidance.Any(c => char.IsControl(c) && c != '\r' && c != '\n' && c != '\t')))))
+                throw new ArgumentException("Invalid role guidance; only existing model roles are configurable.");
             ValidateCredentialBindings(Connections());
             if (TestArguments == null || TestArguments.Count > 64 || TestArguments.Any(s => s == null || s.Length > 2000 || s.IndexOf('\0') >= 0) ||
                 TestArguments.Sum(s => Regex.Matches(s, Regex.Escape("{trx}")).Count) != 1)

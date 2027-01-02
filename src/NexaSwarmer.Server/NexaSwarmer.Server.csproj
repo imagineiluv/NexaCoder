@@ -21,6 +21,7 @@
     <PackageReference Include="System.Text.Json" Version="10.0.16" />
   </ItemGroup>
   <ItemGroup>
+    <ProjectReference Include="..\NexaCoder.Core\NexaCoder.Core.csproj"><Project>{C1A6F70C-DF4E-4D1C-A55C-B9E70954500A}</Project><Name>NexaCoder.Core</Name></ProjectReference>
     <ProjectReference Include="..\NexaSwarmer.Core\NexaSwarmer.Core.csproj">
       <Project>{0973DF9E-C5CA-4AB5-8B6C-5D0D76CA474F}</Project>
       <Name>NexaSwarmer.Core</Name>

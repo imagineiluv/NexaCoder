@@ -9,6 +9,9 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using NexaSwarmer.Core;
+using NexaCoder.Core.Config;
+using System.Net.Http;
+using System.Net.Http.Headers;
 namespace NexaSwarmer.Server
 {
     internal sealed class Coordinator
@@ -44,8 +47,48 @@ namespace NexaSwarmer.Server
             {
                 var profile = catalog.Read().Config.Projects.FirstOrDefault(p => p.Id == request.ProjectId && p.AllowTrustedExecution) ?? throw new ArgumentException("Unknown or disabled owner-configured project.");
                 profile.Validate();
+                if (profile.MissingCredentialRoles(Environment.GetEnvironmentVariable).Length != 0)
+                    throw new ArgumentException("Configured role credential missing.");
                 return store.Create(profile.Id, request.Goal, profile.Revision(), profile.EnableQaPlan);
             }
+        }
+        public async Task<ModelProbeResult> ProbeModel(ModelProbeRequest request)
+        {
+            RoleModel model;
+            lock (configurationGate)
+            {
+                var snapshot = catalog.Read();
+                if (snapshot.Revision != request.Revision) throw new InvalidOperationException("Configuration changed.");
+                var profile = snapshot.Config.Projects.SingleOrDefault(p => p.Id == request.ProjectId) ?? throw new ArgumentException("Unknown project.");
+                profile.ValidateDefinition();
+                model = profile.ModelFor(request.Role);
+            }
+            var uri = new Uri(model.Endpoint.TrimEnd('/') + "/models");
+            if ((uri.Scheme != "https" && !uri.IsLoopback) || CompanyPolicy.Current.RefuseLlm(new Uri(model.Endpoint)) != null || CompanyPolicy.Current.RefuseLlm(uri) != null)
+                return new ModelProbeResult { Status = "policyDenied" };
+            var key = string.IsNullOrEmpty(model.ApiKeyEnvironment) ? null : Environment.GetEnvironmentVariable(model.ApiKeyEnvironment);
+            if (!string.IsNullOrEmpty(model.ApiKeyEnvironment) && string.IsNullOrWhiteSpace(key))
+                return new ModelProbeResult { Status = "missingCredential" };
+            try
+            {
+                using var client = new HttpClient(new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false })
+                { MaxResponseContentBufferSize = 1024 * 1024, Timeout = TimeSpan.FromSeconds(3) };
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+                using var req = new HttpRequestMessage(HttpMethod.Get, uri);
+                if (key != null) req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
+                using var response = await client.SendAsync(req, HttpCompletionOption.ResponseContentRead, timeout.Token);
+                var code = (int)response.StatusCode;
+                if (code == 401 || code == 403) return new ModelProbeResult { Status = "authenticationRejected", HttpStatus = code };
+                if (!response.IsSuccessStatusCode) return new ModelProbeResult { Status = "unverified", HttpStatus = code };
+                // ResponseContentRead applies the bounded buffer and timeout to the complete response.
+                using var doc = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync());
+                bool found = doc.RootElement.TryGetProperty("data", out var data) && data.ValueKind == JsonValueKind.Array &&
+                    data.EnumerateArray().Any(m => m.ValueKind == JsonValueKind.Object && m.TryGetProperty("id", out var id) &&
+                        id.ValueKind == JsonValueKind.String && id.GetString() == model.Model);
+                return new ModelProbeResult { Status = found ? "listed" : "notListed", HttpStatus = code };
+            }
+            catch (Exception e) when (e is HttpRequestException || e is OperationCanceledException || e is IOException || e is JsonException || e is FormatException || e is InvalidOperationException)
+            { return new ModelProbeResult { Status = "unverified" }; }
         }
         public Job Approve(string id, string candidateSha)
         {

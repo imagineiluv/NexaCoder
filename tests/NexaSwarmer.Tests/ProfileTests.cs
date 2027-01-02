@@ -126,6 +126,46 @@ namespace NexaSwarmer.Tests
             Assert.Throws<ArgumentException>(() => cfg.Validate());
         }
 
+        [Fact]
+        public void EffectiveCredentialsCheckedBeforeAdmission()
+        {
+            var p = Profile();
+            p.RoleModels[Stage.QaPlan] = new RoleModel { Endpoint = p.ModelEndpoint, Model = "qa", ApiKeyEnvironment = "QA_KEY" };
+            p.RoleModels[Stage.Develop] = new RoleModel { Endpoint = p.ModelEndpoint, Model = "dev" };
+            Assert.Empty(p.MissingCredentialRoles(name => name == "BASE_KEY" ? "dummy" : null));
+            p.EnableQaPlan = true;
+            Assert.Equal(new[] { Stage.QaPlan }, p.MissingCredentialRoles(name => name == "BASE_KEY" ? "dummy" : null));
+            Assert.Contains(Stage.Plan, p.MissingCredentialRoles(_ => null));
+        }
+
+        [Fact]
+        public void TeamMetadataPersistsAndCannotDefineAnExecutableRole()
+        {
+            var p = Profile();
+            var before = p.Revision();
+            p.TeamName = "Automation team";
+            p.RoleGuidance = new System.Collections.Generic.Dictionary<Stage, RoleGuidance>
+            { [Stage.Plan] = new RoleGuidance { DisplayName = "Architect", Guidance = "Prefer clear acceptance criteria." } };
+            p.Validate();
+            Assert.NotEqual(before, p.Revision());
+            var roundtrip = System.Text.Json.JsonSerializer.Deserialize<ProjectProfile>(
+                System.Text.Json.JsonSerializer.Serialize(p, JobStore.Json), JobStore.Json)!;
+            Assert.Equal("Architect", roundtrip.GuidanceFor(Stage.Plan).DisplayName);
+            Assert.Equal(p.Revision(), roundtrip.Revision());
+            roundtrip.RoleGuidance![Stage.Test] = new RoleGuidance { DisplayName = "Custom" };
+            Assert.Throws<ArgumentException>(() => roundtrip.Validate());
+        }
+
+        [Fact]
+        public void LegacyNullMetadataDoesNotChangeStoredRevision()
+        {
+            var p = Profile();
+            var serialized = System.Text.Json.JsonSerializer.Serialize(p, JobStore.Json);
+            Assert.DoesNotContain("teamName", serialized);
+            Assert.DoesNotContain("roleGuidance", serialized);
+            Assert.Null(p.GuidanceFor(Stage.Review).DisplayName);
+        }
+
         public void Dispose() { try { Directory.Delete(root, true); } catch { } }
     }
 }

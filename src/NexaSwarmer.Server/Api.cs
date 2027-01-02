@@ -53,6 +53,7 @@ namespace NexaSwarmer.Server
                 if (method == "GET" && path == "/api/v1/projects") { await Reply(c, 200, coordinator.Projects); return; }
                 if (method == "GET" && path == "/api/v1/config") { await Reply(c, 200, coordinator.Config()); return; }
                 if (method == "PUT" && path == "/api/v1/config") { await Reply(c, 200, coordinator.UpdateConfig(await Body<ConfigSnapshot>(c))); return; }
+                if (method == "POST" && path == "/api/v1/model-probe") { await Reply(c, 200, await coordinator.ProbeModel(await Body<ModelProbeRequest>(c))); return; }
                 if (method == "GET" && path == "/api/v1/jobs") { await Reply(c, 200, store.List()); return; }
                 if (method == "POST" && path == "/api/v1/jobs") { await Reply(c, 201, coordinator.Create(await Body<CreateJobRequest>(c))); return; }
                 var segments = path.Split('/');

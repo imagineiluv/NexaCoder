@@ -45,6 +45,7 @@ namespace NexaSwarmer.Desktop
             if (!result.IsSuccessStatusCode)
             {
                 if (result.StatusCode == System.Net.HttpStatusCode.Conflict && route == "config") throw new InvalidOperationException("다른 설정 변경 또는 진행 중 업무가 있습니다. 업무 완료/취소 후 설정을 다시 여세요.");
+                if (result.StatusCode == System.Net.HttpStatusCode.BadRequest && route == "jobs") throw new InvalidOperationException("업무를 등록하지 않았습니다. 프로젝트 설정과 모델 키 환경변수(서버 시작 시 적용)를 확인하세요.");
                 throw new InvalidOperationException("서버 응답: " + result.StatusCode);
             }
             return JsonSerializer.Deserialize<T>(await result.Content.ReadAsStringAsync(), JobStore.Json)!;
@@ -110,7 +111,7 @@ namespace NexaSwarmer.Desktop
                     return;
                 }
                 var snapshot = await Call<ConfigSnapshot>("config", HttpMethod.Get);
-                var dialog = new SettingsWindow(snapshot, next => Call<ConfigSnapshot>("config", HttpMethod.Put, next)) { Owner = this };
+                var dialog = new SettingsWindow(snapshot, next => Call<ConfigSnapshot>("config", HttpMethod.Put, next), request => Call<ModelProbeResult>("model-probe", HttpMethod.Post, request)) { Owner = this };
                 if (dialog.ShowDialog() == true) Status.Text = "설정이 저장되었습니다.";
             }
             catch (Exception ex) { MessageBox.Show(this, ex.Message, "설정 열기 실패"); }
@@ -129,7 +130,7 @@ namespace NexaSwarmer.Desktop
         }
         void ShowRoleCards(ProjectProfile? profile)
         {
-            TeamTitle.Text = profile == null ? "소프트웨어 개발팀 · 프로젝트 미선택" : "소프트웨어 개발팀 · " + profile.Id;
+            TeamTitle.Text = profile == null ? "소프트웨어 개발팀 · 프로젝트 미선택" : (profile.TeamName ?? "소프트웨어 개발팀") + " · " + profile.Id;
             string Model(Stage stage, string mode)
             {
                 if (profile == null) return mode + " · 프로젝트 미선택";
@@ -138,11 +139,11 @@ namespace NexaSwarmer.Desktop
             }
             TeamRoles.ItemsSource = new[]
             {
-                new { Badge = "PM", Name = "PM / Architect", Detail = "요구사항을 분석하고 구현 계획과 수용 기준을 작성합니다.", Mode = Model(Stage.Plan, "읽기 전용") },
-                new { Badge = "QAD", Name = "QA Designer", Detail = "구현 전 독립적으로 시험 항목, 경계 조건과 실패 시나리오를 설계합니다. 실제 시험 증거와는 구별됩니다.", Mode = Model(Stage.QaPlan, "읽기 전용") },
-                new { Badge = "DEV", Name = "Developer", Detail = "소스 작업은 독립 Git Worktree에서 수행하고 결과를 로컬 커밋으로 남깁니다.", Mode = Model(Stage.Develop, "제한된 편집") },
+                new { Badge = "PM", Name = profile?.GuidanceFor(Stage.Plan).DisplayName ?? "PM / Architect", Detail = "요구사항을 분석하고 구현 계획과 수용 기준을 작성합니다.", Mode = Model(Stage.Plan, "읽기 전용") },
+                new { Badge = "QAD", Name = profile?.GuidanceFor(Stage.QaPlan).DisplayName ?? "QA Designer", Detail = "구현 전 독립적으로 시험 항목, 경계 조건과 실패 시나리오를 설계합니다. 실제 시험 증거와는 구별됩니다.", Mode = Model(Stage.QaPlan, "읽기 전용") },
+                new { Badge = "DEV", Name = profile?.GuidanceFor(Stage.Develop).DisplayName ?? "Developer", Detail = "소스 작업은 독립 Git Worktree에서 수행하고 결과를 로컬 커밋으로 남깁니다.", Mode = Model(Stage.Develop, "제한된 편집") },
                 new { Badge = "QA", Name = "QA Tester", Detail = "소스 변경 없이 승인된 시험 명령을 실행하고 TRX, 결과 해시, 정확한 커밋을 기록합니다.", Mode = "결정론적 시험 Worker" },
-                new { Badge = "REV", Name = "Reviewer", Detail = "독립 모델로 변경 내역과 품질·보안·검증 약화 여부를 확인합니다.", Mode = Model(Stage.Review, "읽기 전용") },
+                new { Badge = "REV", Name = profile?.GuidanceFor(Stage.Review).DisplayName ?? "Reviewer", Detail = "독립 모델로 변경 내역과 품질·보안·검증 약화 여부를 확인합니다.", Mode = Model(Stage.Review, "읽기 전용") },
                 new { Badge = "REL", Name = "Release Approval", Detail = "검증된 후보를 담당자가 승인합니다. 이 미리보기는 원격 병합하지 않습니다.", Mode = "사람 승인 · 원격 변경 없음" }
             };
         }
