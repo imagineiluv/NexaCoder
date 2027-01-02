@@ -30,13 +30,40 @@ namespace NexaCoder.Core.Mcp
             return refs;
         }
 
-        public static string Export(string request, JsonNode preview)
+        public static string Digest(string text)
+        {
+            using var sha=System.Security.Cryptography.SHA256.Create();
+            return BitConverter.ToString(sha.ComputeHash(System.Text.Encoding.UTF8.GetBytes(text))).Replace("-","").ToLowerInvariant();
+        }
+
+        public static string Receipt(JsonNode preview)
+        {
+            string Field(JsonNode node,string key) => (string?)node[key] ?? throw new InvalidDataException("Missing receipt "+key);
+            var request=Field(preview,"requestRevision"); var catalog=Field(preview,"catalogRevision");
+            bool Valid(string value)=>value.Length==64 && value.All(c=>c is >= '0' and <= '9' or >= 'a' and <= 'f');
+            if(!Valid(request)||!Valid(catalog)||preview["instances"] is not JsonArray instances || instances.Count is <1 or >16)
+                throw new InvalidDataException("Invalid template receipt.");
+            var ids=new System.Collections.Generic.HashSet<string>(StringComparer.Ordinal);
+            var fields=new System.Collections.Generic.List<string>{request,catalog};
+            foreach(var row in instances)
+            {
+                string id=Field(row!,"id"), profile=Field(row!,"profileJson");
+                if(string.IsNullOrWhiteSpace(id)||!ids.Add(id)|| (string?)JsonNode.Parse(profile)?["id"]!=id)
+                    throw new InvalidDataException("Invalid or repeated instance identity.");
+                fields.Add(id);fields.Add(Digest(profile));
+            }
+            return Digest(string.Join("\n",fields));
+        }
+        public static string Export(string request, JsonNode preview) => Export(request,preview,null);
+        public static string Export(string request, JsonNode preview,string? expectedCatalogRevision)
         {
             if ((bool?)preview["saved"] != false || (bool?)preview["executed"] != false)
                 throw new InvalidDataException("Expected a read-only preview.");
+            if (expectedCatalogRevision!=null && (string?)preview["catalogRevision"]!=expectedCatalogRevision) throw new InvalidDataException("Catalog changed; refresh template catalog.");
+            if ((string?)preview["requestRevision"]!=Digest(request) || (string?)preview["previewRevision"]!=Receipt(preview)) throw new InvalidDataException("Stale or missing template receipt.");
             var refs = References(preview["package"]!);
             var input = JsonNode.Parse(request)!.AsArray();
-            if (input.Count != refs.Count) throw new InvalidDataException("Incomplete preview.");
+            if (input.Count != refs.Count || ((JsonArray)preview["instances"]!).Count!=refs.Count) throw new InvalidDataException("Incomplete preview.");
             var clean = new JsonArray();
             for (int i=0; i<input.Count; i++)
             {

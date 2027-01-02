@@ -506,7 +506,9 @@ namespace NexaCoder.Desktop
             }
             try
             {
-                var templates = (await Read(catalog,new JsonObject()))["templates"]!.AsArray();
+                var catalogResponse=await Read(catalog,new JsonObject());
+                string catalogRevision=(string?)catalogResponse["catalogRevision"]??throw new IOException("TestBench catalog revision unavailable; update TestBench.");
+                var templates=catalogResponse["templates"]!.AsArray();
                 void Filter()
                 {
                     choices.Items.Clear();
@@ -626,7 +628,7 @@ namespace NexaCoder.Desktop
                         var result=await Read(preview,new JsonObject { ["json"]=request });
                         if (request==input.Text)
                         {
-                            validated=TemplatePackage.Export(request,result);
+                            validated=TemplatePackage.Export(request,result,catalogRevision);
                             var lines=new List<string> { "Validated • local simulation only • no execution", "" };
                             foreach (var item in result["instances"]!.AsArray())
                             {

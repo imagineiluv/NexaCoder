@@ -266,6 +266,10 @@ namespace NexaCoder.Tests
             draft[0]!["tag"]="PrivateSignal";
             Assert.Equal("Ready2",(string?)draft[1]!["tag"]);
             var json = draft.ToJsonString();
+            preview["requestRevision"]=TemplatePackage.Digest(json);
+            preview["catalogRevision"]=new string('a',64);
+            preview["instances"]=new JsonArray(new JsonObject{["id"]="one",["profileJson"]="{\"id\":\"one\"}"},new JsonObject{["id"]="two",["profileJson"]="{\"id\":\"two\"}"});
+            preview["previewRevision"]=TemplatePackage.Receipt(preview);
             Assert.True(JsonNode.DeepEquals(package,JsonNode.Parse(TemplatePackage.Export(json,preview))));
             Assert.Throws<InvalidDataException>(() => TemplatePackage.Append("[]",package.ToJsonString(),new JsonArray()));
             Assert.Throws<InvalidDataException>(() => TemplatePackage.Append("[]",package.ToJsonString().Replace("1.0.0","2.0.0"),catalog));
@@ -1621,6 +1625,23 @@ namespace NexaCoder.Tests
             Assert.True(config.TestBench.AllowLocalRun);
             Assert.Equal(exe, config.TestBench.Executable);
             Assert.Equal(42, config.Agent.MaxSteps);
+        }
+        [Fact]
+        public void TemplateExportRefusesStaleOrMissingReceipt()
+        {
+            const string request="[{\"template\":\"cognex\",\"version\":\"1.0.0\",\"runner\":\"testbench.label.tcp\",\"name\":\"A\"}]";
+            var package=JsonNode.Parse("{\"schema\":\"nexa-process-library/1\",\"runner\":\"testbench.label.tcp\",\"templates\":[{\"template\":\"cognex\",\"version\":\"1.0.0\"}]}")!;
+            var instances=new JsonArray(new JsonObject{["id"]="instance-one",["profileJson"]="{\"id\":\"instance-one\"}"});
+            var preview=new JsonObject{["saved"]=false,["executed"]=false,["package"]=package,["instances"]=instances,
+                ["requestRevision"]=TemplatePackage.Digest(request),["catalogRevision"]=new string('a',64)};
+            preview["previewRevision"]=TemplatePackage.Receipt(preview);
+            Assert.Contains("cognex",TemplatePackage.Export(request,preview,new string('a',64)));
+            Assert.Throws<InvalidDataException>(()=>TemplatePackage.Export(request,preview,new string('c',64)));
+            Assert.Throws<InvalidDataException>(()=>TemplatePackage.Export(request.Replace("\"A\"","\"B\""),preview));
+            preview["previewRevision"]=new string('b',64);
+            Assert.Throws<InvalidDataException>(()=>TemplatePackage.Export(request,preview));
+            preview.Remove("requestRevision");
+            Assert.Throws<InvalidDataException>(()=>TemplatePackage.Export(request,preview));
         }
     }
 }
