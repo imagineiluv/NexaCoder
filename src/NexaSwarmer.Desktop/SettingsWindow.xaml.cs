@@ -3,6 +3,7 @@ using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Globalization;
 using System.Linq;
+using System.Text.Json;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
@@ -53,7 +54,7 @@ namespace NexaSwarmer.Desktop
             if (saving || probing) return;
             try
             {
-                var configuration = new ServerConfig { Port = original.Config.Port, Projects = Projects.Select(p => p.Build()).ToList() };
+                var configuration = JsonSerializer.Deserialize<ServerConfig>(JsonSerializer.Serialize(original.Config, JobStore.Json), JobStore.Json)!; configuration.Projects = Projects.Select(p => p.Build()).ToList();
                 configuration.Validate();
                 saving = true; Save.IsEnabled = Cancel.IsEnabled = false;
                 StatusText.Text = "서버에서 설정을 검증하고 저장하고 있습니다…";
@@ -105,6 +106,7 @@ namespace NexaSwarmer.Desktop
 
         public sealed class ProjectEditor : INotifyPropertyChanged
         {
+            readonly ProjectProfile original;
             string id;
             public string Id { get => id; set { id = value ?? ""; PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Id))); } }
             public event PropertyChangedEventHandler? PropertyChanged;
@@ -121,8 +123,27 @@ namespace NexaSwarmer.Desktop
             public bool AllowTrustedExecution { get; set; }
             public bool EnableQaPlan { get; set; }
             public RoleEditor[] Roles { get; }
+            public string TestLanesText { get; set; }
+            public string ModelTuningText { get; set; }
+            public string RoleTuningsText { get; set; }
+            public bool HasTestLanes => typeof(ProjectProfile).GetProperty("TestLanes") != null;
+            public bool HasModelTuning => typeof(ProjectProfile).GetProperty("ModelTuning") != null && typeof(ProjectProfile).GetProperty("RoleTunings") != null;
+            static string JsonField(ProjectProfile p, string name)
+            {
+                var val = typeof(ProjectProfile).GetProperty(name)?.GetValue(p);
+                if (val == null) return "";
+                return JsonSerializer.Serialize(val, new JsonSerializerOptions(JobStore.Json) { WriteIndented = true });
+            }
+            static void SetJsonField(ProjectProfile p, string name, string text)
+            {
+                var prop = typeof(ProjectProfile).GetProperty(name);
+                if (prop == null) return;
+                if (text.Length > 16000) throw new ArgumentException(name + " exceeds the editor limit.");
+                prop.SetValue(p, string.IsNullOrWhiteSpace(text) ? null : JsonSerializer.Deserialize(text, prop.PropertyType, JobStore.Json));
+            }
             public ProjectEditor(ProjectProfile p)
             {
+                original = JsonSerializer.Deserialize<ProjectProfile>(JsonSerializer.Serialize(p, JobStore.Json), JobStore.Json)!; TestLanesText = JsonField(original, "TestLanes"); ModelTuningText = JsonField(original, "ModelTuning"); RoleTuningsText = JsonField(original, "RoleTunings");
                 id = p.Id; TeamName = p.TeamName; Repository = p.Repository; GitExecutable = p.GitExecutable; TestExecutable = p.TestExecutable;
                 ArgumentsText = string.Join("\r\n", p.TestArguments); ProtectedPathsText = string.Join("\r\n", p.ProtectedTestPaths ?? new System.Collections.Generic.List<string>()); TimeoutText = p.StageTimeoutSeconds.ToString(CultureInfo.InvariantCulture);
                 ModelEndpoint = p.ModelEndpoint; Model = p.Model; ApiKeyEnvironment = p.ApiKeyEnvironment;
@@ -138,7 +159,7 @@ namespace NexaSwarmer.Desktop
             public ProjectProfile Build()
             {
                 if (!int.TryParse(TimeoutText, NumberStyles.None, CultureInfo.InvariantCulture, out var seconds)) throw new ArgumentException("단계 제한 시간을 숫자로 입력하세요.");
-                return new ProjectProfile
+                var edited = new ProjectProfile
                 {
                     Id = Id.Trim(), Repository = Repository.Trim(), GitExecutable = GitExecutable.Trim(), TestExecutable = TestExecutable.Trim(),
                     TestArguments = ArgumentsText.Replace("\r\n", "\n").Split('\n').ToList(), StageTimeoutSeconds = seconds,
@@ -151,6 +172,18 @@ namespace NexaSwarmer.Desktop
                         ? Roles.Where(r => Optional(r.DisplayName) != null || Optional(r.Guidance) != null)
                             .ToDictionary(r => r.Stage, r => new RoleGuidance { DisplayName = Optional(r.DisplayName), Guidance = Optional(r.Guidance) }) : null
                 };
+                var result = JsonSerializer.Deserialize<ProjectProfile>(JsonSerializer.Serialize(original, JobStore.Json), JobStore.Json)!;
+                // Ordinary profile edits preserve newer properties rather than rebuilding a partial profile.
+                foreach (var name in new[] { "Id", "Repository", "GitExecutable", "TestExecutable", "TestArguments",
+                    "StageTimeoutSeconds", "ModelEndpoint", "Model", "ApiKeyEnvironment", "AllowTrustedExecution",
+                    "EnableQaPlan", "RoleModels", "TeamName", "ProtectedTestPaths", "RoleGuidance" })
+                {
+                    var prop = typeof(ProjectProfile).GetProperty(name)!; prop.SetValue(result, prop.GetValue(edited));
+                }
+                SetJsonField(result, "TestLanes", TestLanesText);
+                SetJsonField(result, "ModelTuning", ModelTuningText);
+                SetJsonField(result, "RoleTunings", RoleTuningsText);
+                return result;
             }
         }
         public sealed class RoleEditor : INotifyPropertyChanged

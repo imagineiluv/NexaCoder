@@ -39,6 +39,7 @@
   <ItemGroup>
     <Compile Include="App.xaml.cs" />
     <Compile Include="MainWindow.xaml.cs" />
+    <Compile Include="DashboardProjection.cs" />
     <Compile Include="SettingsWindow.xaml.cs" />
     <Compile Include="..\SharedAssemblyInfo.cs"><Link>Properties\SharedAssemblyInfo.cs</Link></Compile>
   </ItemGroup>

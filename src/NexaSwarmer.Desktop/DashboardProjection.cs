@@ -1,0 +1,84 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using NexaSwarmer.Core;
+
+namespace NexaSwarmer.Desktop
+{
+    // Pure UI projection: never infer an active run merely from its planned stage.
+    public static class DashboardProjection
+    {
+        public sealed class Metric
+        {
+            public string Text { get; }
+            public Metric(string text) { Text = text; }
+        }
+        public static string State(Job job)
+        {
+            if (job.Stage == Stage.Cancelled && job.Lease != null) return "Cancelling";
+            if (job.Stage == Stage.AwaitingApproval) return "Approval";
+            if (job.Stage == Stage.Interrupted) return "Interrupted";
+            if (job.Stage == Stage.Approved) return "Approved";
+            if (job.Stage == Stage.Cancelled) return "Cancelled";
+            if (job.Stage == Stage.Failed) return "Failed";
+            return job.Lease != null ? "Running" : "Queued";
+        }
+        public static string StepState(Job? job, Stage step)
+        {
+            if (job == null) return "Waiting";
+            var last = job.History.LastOrDefault(h => h.Stage == step);
+            if (job.Stage == Stage.Interrupted && job.InterruptedStage == step) return "Interrupted";
+            // Cancellation is a job-level state. No exact active stage is exposed after cancellation.
+            if (job.Stage == step)
+            {
+                if (step == Stage.AwaitingApproval) return "Approval";
+                bool repair = step == Stage.Develop && (job.Attempts > 1 || job.History.Any(h => (h.Stage == Stage.Test || h.Stage == Stage.Review) && !h.Result.Success));
+                return repair ? (job.Lease != null ? "Repair running" : "Repair queued") : State(job);
+            }
+            if (job.Stage == Stage.Approved && step == Stage.AwaitingApproval) return "Complete";
+            if ((step == Stage.Test || step == Stage.Review) && last?.Result.Success == true &&
+                (job.VerifiedSha == null || !string.Equals(last.Result.CandidateSha, job.VerifiedSha, StringComparison.Ordinal))) return "Recheck";
+            if (last != null) return last.Result.Success ? "Complete" : "Attention";
+            return "Waiting";
+        }
+        public static bool Matches(Job job, string? query, string? filter)
+        {
+            if (!string.IsNullOrEmpty(filter) && filter != "All" && State(job) != filter) return false;
+            if (string.IsNullOrWhiteSpace(query)) return true;
+            var fields = new[] { job.Id, job.ProjectId, job.Goal, job.CandidateSha, job.VerifiedSha, State(job), job.Stage.ToString() };
+            return query!.Split(new[] {' ', '\t', '\r', '\n'}, StringSplitOptions.RemoveEmptyEntries)
+                .All(term => fields.Any(f => f != null && f.IndexOf(term, StringComparison.OrdinalIgnoreCase) >= 0));
+        }
+        public static string Revision(IEnumerable<Job> rows, string? query, string? filter)
+        {
+            return string.Join("|", rows.Select(j => j.Id + ":" + j.UpdatedUtc.ToString("o", CultureInfo.InvariantCulture) + ":" + j.Stage + ":" + j.Lease))
+                + "\n" + query + "\n" + filter;
+        }
+        public static Metric Tokens(Job? job)
+        {
+            if (job == null) return new Metric("Not reported");
+            var relevant = job.History.Select(h => h.Result)
+                .Where(r => r.RoleModel != null || r.PromptTokens.HasValue || r.CompletionTokens.HasValue).ToArray();
+            int reported = 0;
+            decimal count = 0;
+            bool incomplete = false;
+            foreach (var r in relevant)
+            {
+                if (r.PromptTokens >= 0) { count += r.PromptTokens.Value; reported++; }
+                if (r.CompletionTokens >= 0) { count += r.CompletionTokens.Value; reported++; }
+                incomplete |= !(r.PromptTokens >= 0 && r.CompletionTokens >= 0);
+            }
+            return new Metric(reported == 0 ? "Not reported" : count.ToString("N0", CultureInfo.InvariantCulture) + (incomplete ? "+" : ""));
+        }
+        public static Metric Elapsed(Job? job)
+        {
+            if (job == null) return new Metric("Not reported");
+            var history = job.History.ToArray();
+            var valid = history.Where(h => h.Result.ElapsedMilliseconds >= 0).ToArray();
+            if (valid.Length == 0) return new Metric("Not reported");
+            var seconds = valid.Sum(h => (decimal)h.Result.ElapsedMilliseconds!.Value / 1000);
+            return new Metric(seconds.ToString("N1", CultureInfo.InvariantCulture) + " s" + (valid.Length != history.Length ? "+" : ""));
+        }
+    }
+}
