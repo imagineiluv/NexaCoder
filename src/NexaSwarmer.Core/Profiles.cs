@@ -108,7 +108,7 @@ namespace NexaSwarmer.Core
         public RoleTuning TuningFor(Stage stage)
         {
             var model = ModelFor(stage).Model.ToLowerInvariant();
-            bool muse = model.Contains("muse-glimmer");
+            bool muse = Regex.IsMatch(model, @"muse[-_ ]*glimmer", RegexOptions.CultureInvariant);
             bool glm = Regex.IsMatch(model, @"(?:^|[/_-])glm[-_ ]?5[._-]2(?:$|[/_-])", RegexOptions.CultureInvariant);
             RoleTuning? role = RoleTunings != null && RoleTunings.TryGetValue(stage, out var found) ? found : null;
             role?.Validate(); ModelTuning?.Validate();
@@ -117,7 +117,7 @@ namespace NexaSwarmer.Core
                 MaxOutputTokens = role?.MaxOutputTokens ?? ModelTuning?.MaxOutputTokens ?? (muse ? 1024 : glm ? 2048 : 4096),
                 MaxSteps = role?.MaxSteps ?? ModelTuning?.MaxSteps ?? (muse ? 24 : 40),
                 TotalTokenBudget = role?.TotalTokenBudget ?? ModelTuning?.TotalTokenBudget ?? (muse ? 128000 : glm ? 256000 : 512000),
-                ReasoningEffort = role?.ReasoningEffort ?? ModelTuning?.ReasoningEffort ?? "none"
+                ReasoningEffort = role?.ReasoningEffort ?? ModelTuning?.ReasoningEffort ?? (muse ? "low" : "none")
             };
             if (tuning.MaxOutputTokens > tuning.ContextWindow / 2 || tuning.TotalTokenBudget < tuning.ContextWindow)
                 throw new ArgumentException("Output limit must fit half the context; stage budget must cover at least one context.");

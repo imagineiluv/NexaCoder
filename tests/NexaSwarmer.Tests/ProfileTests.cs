@@ -27,6 +27,8 @@ namespace NexaSwarmer.Tests
             p.RoleModels[Stage.Review] = new RoleModel { Endpoint = p.ModelEndpoint, Model = "glm-5.2" };
             p.RoleTunings = new System.Collections.Generic.Dictionary<Stage, RoleTuning> { [Stage.Develop] = new RoleTuning { MaxSteps = 12 } };
             Assert.Equal(4096, p.TuningFor(Stage.Plan).ContextWindow);
+            Assert.Equal("low", p.TuningFor(Stage.Plan).ReasoningEffort);
+            Assert.Equal("none", p.TuningFor(Stage.Review).ReasoningEffort);
             Assert.Equal(12, p.TuningFor(Stage.Develop).MaxSteps);
             Assert.Equal(8192, p.TuningFor(Stage.Review).ContextWindow);
             p.RoleTunings[Stage.Develop].MaxOutputTokens = 8192;
