@@ -114,6 +114,22 @@ namespace NexaSwarmer.Server
             }
             catch (Exception e) when (e is IOException || e is ArgumentException || e is InvalidOperationException || e is UnauthorizedAccessException) { return false; }
         }
+        public ReleaseManifest PrepareRelease(string id, PrepareReleaseRequest request)
+        {
+            lock (configurationGate)
+            {
+                var job = store.Get(id);
+                var profile = catalog.Read().Config.Projects.SingleOrDefault(p => p.Id == job.ProjectId && p.AllowTrustedExecution)
+                    ?? throw new InvalidOperationException("Project is no longer authorized.");
+                profile.Validate();
+                if (CompanyPolicy.Current.RefuseRoot(profile.Repository) != null ||
+                    !NexaCoder.Core.Files.PathUtil.IsSafePath(profile.Repository) ||
+                    !NexaCoder.Core.Files.PathUtil.IsSafePath(profile.GitExecutable))
+                    throw new InvalidOperationException("Owner policy refused release preparation.");
+                return new ReleasePreparation(directory).Prepare(job, profile, request, VerifyJobEvidence);
+            }
+        }
+
         public Job RetireInterrupted(string id, bool acknowledged)
         {
             if (!acknowledged || store.Get(id).Stage != Stage.Interrupted) throw new InvalidOperationException("Retirement requires explicit inspection.");

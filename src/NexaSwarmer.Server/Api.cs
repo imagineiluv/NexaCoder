@@ -69,6 +69,7 @@ namespace NexaSwarmer.Server
                         await Reply(c, 200, store.Cancel(id)); return;
                     }
                     if (segments[5] == "retire") { var body = await Body<RetireJobRequest>(c); await Reply(c, 200, coordinator.RetireInterrupted(id, body.Acknowledged)); return; }
+                    if (segments[5] == "prepare-release") { var body = await Body<PrepareReleaseRequest>(c); await Reply(c, 201, coordinator.PrepareRelease(id, body)); return; }
                     if (segments[5] == "approve") { var body = await Body<ApproveJobRequest>(c); await Reply(c, 200, coordinator.Approve(id, body.CandidateSha)); return; }
                 }
                 await Reply(c, 404, new { error = "Endpoint not found." });

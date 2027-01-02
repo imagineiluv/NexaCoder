@@ -33,6 +33,7 @@
   <ItemGroup>
     <Compile Include="EvidenceTests.cs" />
     <Compile Include="StageProgressTests.cs" />
+    <Compile Include="ReleaseTests.cs" />
     <Compile Include="WorkflowTests.cs" />
     <Compile Include="ProfileTests.cs" />
     <Compile Include="OwnedProcessTests.cs" />

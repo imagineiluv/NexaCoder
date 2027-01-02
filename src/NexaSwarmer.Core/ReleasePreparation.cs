@@ -1,0 +1,152 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Threading.Tasks;
+namespace NexaSwarmer.Core
+{
+    public sealed class PrepareReleaseRequest
+    {
+        public string CandidateSha { get; set; } = "";
+        public string TargetSha { get; set; } = "";
+    }
+    public sealed class ReleaseManifest
+    {
+        public int SchemaVersion { get; set; } = 1;
+        public string Status { get; set; } = "prepared-fast-forward-only";
+        public string ReleaseId { get; set; } = "";
+        public string JobId { get; set; } = "";
+        public string ProjectId { get; set; } = "";
+        public string CandidateSha { get; set; } = "";
+        public string BaselineSha { get; set; } = "";
+        public string TargetSha { get; set; } = "";
+        public string ProfileRevision { get; set; } = "";
+        public DateTimeOffset PreparedUtc { get; set; }
+        public DateTimeOffset ApprovedUtc { get; set; }
+        public string[] ChangedFiles { get; set; } = Array.Empty<string>();
+        public string ManifestPath { get; set; } = "";
+        public string PatchPath { get; set; } = "";
+        public string RollbackPatchPath { get; set; } = "";
+        public string PatchSha256 { get; set; } = "";
+        public string RollbackPatchSha256 { get; set; } = "";
+        public string? QaEvidenceSha256 { get; set; }
+        public string RollbackRequiresHead { get; set; } = "";
+    }
+
+    // Generates a local, auditable integration proposal. Never invokes merge, checkout, push, revert or apply.
+    public sealed class ReleasePreparation
+    {
+        readonly string directory;
+        const int PatchLimit = 16 * 1024 * 1024;
+        const int ListLimit = 1024 * 1024;
+        readonly UTF8Encoding utf8 = new UTF8Encoding(false, true);
+        public ReleasePreparation(string directory) { this.directory = Path.GetFullPath(directory); }
+        public ReleaseManifest Prepare(Job job, ProjectProfile profile, PrepareReleaseRequest request, Func<Job,bool> verifyEvidence)
+        {
+            if (job.Stage != Stage.Approved || job.Lease != null || !Guid.TryParseExact(job.Id,"N",out _) ||
+                !JobStore.IsCommit(request.CandidateSha) || request.CandidateSha != job.VerifiedSha || request.CandidateSha != job.CandidateSha ||
+                job.ProjectId != profile.Id || job.ProfileRevision != profile.Revision() || !verifyEvidence(job))
+                throw new InvalidOperationException("Exact approved candidate, unchanged configuration and validated QA evidence required.");
+            var baseline = job.History.FirstOrDefault(e=>e.Stage==Stage.Plan && e.Result.Success)?.Result.CandidateSha;
+            // Only exact baseline fast-forward is conflict-free without re-testing a new merge revision.
+            if (!JobStore.IsCommit(baseline) || baseline != request.TargetSha || baseline == request.CandidateSha)
+                throw new InvalidOperationException("Expected target must equal the tested source baseline.");
+            string root=Path.GetFullPath(profile.Repository).TrimEnd(Path.DirectorySeparatorChar,Path.AltDirectorySeparatorChar);
+            CheckPath(root); CheckPath(Path.GetFullPath(profile.GitExecutable));
+            string Text(params string[] a)=>utf8.GetString(Git(profile,root,ListLimit,a));
+            void CheckTarget()
+            {
+                if (Text("rev-parse","--show-toplevel").Trim().Replace('/','\\') != root.Replace('/','\\') &&
+                    !string.Equals(Text("rev-parse","--show-toplevel").Trim().Replace('/','\\'),root.Replace('/','\\'),StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("Repository must be its configured root.");
+                if (Text("rev-parse","HEAD").Trim()!=baseline || Text("status","--porcelain=v1","-z","--untracked-files=all","--ignore-submodules=none").Length!=0)
+                    throw new InvalidOperationException("Target moved or has local changes; qualify a new candidate before release.");
+            }
+            CheckTarget();
+            if (Text("rev-parse",request.CandidateSha+"^{commit}").Trim()!=request.CandidateSha)
+                throw new InvalidOperationException("Verified candidate object is not available.");
+            Git(profile,root,ListLimit,"merge-base","--is-ancestor",baseline!,request.CandidateSha);
+            var changes=Text("diff","--no-ext-diff","--no-textconv","--no-renames","--name-only","-z",baseline!,request.CandidateSha,"--").Split(new[]{'\0'},StringSplitOptions.RemoveEmptyEntries);
+            if (changes.Length==0 || changes.Length>10000 || changes.Any(x=>x.Any(char.IsControl)))
+                throw new InvalidOperationException("Empty or unsupported release file list.");
+            var args=new[]{"diff","--no-ext-diff","--no-textconv","--no-renames","--binary","--full-index","--no-color"};
+            var forward=Git(profile,root,PatchLimit,args.Concat(new[]{baseline!,request.CandidateSha,"--"}).ToArray());
+            var reverse=Git(profile,root,PatchLimit,args.Concat(new[]{request.CandidateSha,baseline!,"--"}).ToArray());
+            if(forward.Length==0 || reverse.Length==0) throw new InvalidOperationException("Missing patch data.");
+            CheckTarget();
+            if(!verifyEvidence(job)) throw new InvalidOperationException("QA evidence changed during preparation.");
+            CheckPath(directory);
+            string id=Guid.NewGuid().ToString("N");
+            string output=Path.Combine(directory,"releases",job.Id,id);
+            Directory.CreateDirectory(output); CheckPath(output);
+            var manifest=new ReleaseManifest{ReleaseId=id,JobId=job.Id,ProjectId=job.ProjectId,ProfileRevision=job.ProfileRevision!,
+                PreparedUtc=DateTimeOffset.UtcNow,ApprovedUtc=job.UpdatedUtc,TargetSha=request.TargetSha,BaselineSha=baseline!,CandidateSha=request.CandidateSha,
+                ChangedFiles=changes,ManifestPath=Path.Combine(output,"release-manifest.json"),PatchPath=Path.Combine(output,"candidate.patch"),
+                RollbackPatchPath=Path.Combine(output,"rollback.patch"),PatchSha256=Hash(forward),RollbackPatchSha256=Hash(reverse),
+                RollbackRequiresHead=request.CandidateSha,QaEvidenceSha256=job.History.LastOrDefault(e=>e.Stage==Stage.Test && e.Result.Success)?.Result.EvidenceSha256};
+            // Manifest published last: incomplete artifacts from an interrupted write are not valid receipts.
+            WriteNew(manifest.PatchPath,forward); WriteNew(manifest.RollbackPatchPath,reverse);
+            var temp=manifest.ManifestPath+".pending";
+            WriteNew(temp,JsonSerializer.SerializeToUtf8Bytes(manifest,JobStore.Json));
+            File.Move(temp,manifest.ManifestPath);
+            return manifest;
+        }
+        static void WriteNew(string path,byte[] bytes)
+        {
+            using var stream=new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.None);
+            stream.Write(bytes,0,bytes.Length); stream.Flush(true);
+        }
+        static string Hash(byte[] bytes)
+        {
+            using var hash=SHA256.Create(); return BitConverter.ToString(hash.ComputeHash(bytes)).Replace("-","").ToLowerInvariant();
+        }
+        static void CheckPath(string path)
+        {
+            for(string? p=path;!string.IsNullOrEmpty(p);p=Path.GetDirectoryName(p))
+                if((Directory.Exists(p)||File.Exists(p)) && (File.GetAttributes(p)&FileAttributes.ReparsePoint)!=0)
+                    throw new InvalidOperationException("Reparse path is not permitted for release preparation.");
+        }
+        static string Quote(string value)
+        {
+            var b=new StringBuilder("\""); int n=0;
+            foreach(char c in value){if(c=='\\'){n++;continue;}b.Append('\\',c=='"'?n*2+1:n).Append(c);n=0;}
+            return b.Append('\\',n*2).Append('"').ToString();
+        }
+        static byte[] Git(ProjectProfile profile,string root,int bound,params string[] args)
+        {
+            var fixedArgs=new[]{"-c","core.hooksPath=NUL","-c","core.fsmonitor=false","-c","core.quotePath=false","-c","diff.external="};
+            using var p=new Process{StartInfo=new ProcessStartInfo(profile.GitExecutable,string.Join(" ",fixedArgs.Concat(args).Select(Quote)))
+                {WorkingDirectory=root,UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true}};
+            p.StartInfo.EnvironmentVariables.Clear();
+            foreach(string name in new[]{"SystemRoot","WINDIR","PATH","TEMP","TMP","COMSPEC","SystemDrive","ProgramFiles","ProgramFiles(x86)"})
+            {
+                var value=Environment.GetEnvironmentVariable(name);
+                if(!string.IsNullOrWhiteSpace(value))p.StartInfo.EnvironmentVariables[name]=value;
+            }
+            p.StartInfo.EnvironmentVariables["GIT_CONFIG_NOSYSTEM"]="1";
+            p.StartInfo.EnvironmentVariables["GIT_CONFIG_GLOBAL"]="NUL";
+            p.StartInfo.EnvironmentVariables["GIT_ALLOW_PROTOCOL"]="";
+            p.StartInfo.EnvironmentVariables["GIT_OPTIONAL_LOCKS"]="0";
+            p.StartInfo.EnvironmentVariables["GIT_TERMINAL_PROMPT"]="0";
+            p.StartInfo.EnvironmentVariables["GIT_NO_LAZY_FETCH"]="1";
+            if(!p.Start())throw new IOException("Git could not start.");
+            var stdout=Drain(p.StandardOutput.BaseStream,bound); var stderr=Drain(p.StandardError.BaseStream,65536);
+            if(!p.WaitForExit(15000)){try{p.Kill();}catch(InvalidOperationException){}throw new IOException("Git preflight timed out.");}
+            if(!Task.WaitAll(new Task[]{stdout,stderr},3000)||p.ExitCode!=0)
+                throw new InvalidOperationException("Git preflight failed; no release receipt produced.");
+            return stdout.Result;
+        }
+        static async Task<byte[]> Drain(Stream input,int limit)
+        {
+            using var output=new MemoryStream(); var buffer=new byte[4096]; bool oversized=false;int n;
+            while((n=await input.ReadAsync(buffer,0,buffer.Length).ConfigureAwait(false))>0)
+            {if(n>limit-output.Length){oversized=true;continue;}if(!oversized)output.Write(buffer,0,n);}
+            if(oversized)throw new IOException("Git evidence exceeds release size limit.");
+            return output.ToArray();
+        }
+    }
+}
