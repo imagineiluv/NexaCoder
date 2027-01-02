@@ -20,9 +20,11 @@ namespace NexaSwarmer.Desktop
         bool saving;
         bool probing;
         public ObservableCollection<ProjectEditor> Projects { get; }
+        public bool HasParallelJobs => typeof(ServerConfig).GetProperty("MaxParallelJobs") != null;
+        public string ParallelJobsText { get; set; } = "1";
         public SettingsWindow(ConfigSnapshot snapshot, Func<ConfigSnapshot, Task<ConfigSnapshot>> save, Func<ModelProbeRequest, Task<ModelProbeResult>> probe)
         {
-            original = snapshot; this.save = save; this.probe = probe;
+            original = snapshot; this.save = save; this.probe = probe; ParallelJobsText = typeof(ServerConfig).GetProperty("MaxParallelJobs")?.GetValue(snapshot.Config)?.ToString() ?? "1";
             Projects = new ObservableCollection<ProjectEditor>(snapshot.Config.Projects.Select(p => new ProjectEditor(p)));
             InitializeComponent(); DataContext = this;
             ProjectList.SelectedIndex = Projects.Count > 0 ? 0 : -1;
@@ -55,6 +57,11 @@ namespace NexaSwarmer.Desktop
             try
             {
                 var configuration = JsonSerializer.Deserialize<ServerConfig>(JsonSerializer.Serialize(original.Config, JobStore.Json), JobStore.Json)!; configuration.Projects = Projects.Select(p => p.Build()).ToList();
+                if (HasParallelJobs)
+                {
+                    if (!int.TryParse(ParallelJobsText, NumberStyles.None, CultureInfo.InvariantCulture, out int jobs) || jobs < 1 || jobs > 4) throw new ArgumentException("Concurrent project jobs must be 1 to 4.");
+                    typeof(ServerConfig).GetProperty("MaxParallelJobs")!.SetValue(configuration, jobs);
+                }
                 configuration.Validate();
                 saving = true; Save.IsEnabled = Cancel.IsEnabled = false;
                 StatusText.Text = "서버에서 설정을 검증하고 저장하고 있습니다…";

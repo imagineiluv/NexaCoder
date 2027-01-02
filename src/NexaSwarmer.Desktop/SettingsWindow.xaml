@@ -55,6 +55,6 @@
 </StackPanel></ScrollViewer></TabItem></TabControl>
       </Grid></Border>
     </Grid>
-    <DockPanel Grid.Row="2" Margin="0,14,0,0"><StackPanel DockPanel.Dock="Right" Orientation="Horizontal"><Button x:Name="Cancel" Content="닫기" Click="CloseDialog" Margin="0,0,8,0"/><Button x:Name="Save" Content="설정 저장" Style="{StaticResource Primary}" Click="SaveSettings" AutomationProperties.Name="설정 저장"/></StackPanel><TextBlock x:Name="StatusText" Text="설정은 서버에서 검증한 후 원자적으로 저장됩니다." TextWrapping="Wrap" VerticalAlignment="Center" Foreground="#9AAABD" Margin="0,0,14,0"/></DockPanel>
+    <DockPanel Grid.Row="2" Margin="0,14,0,0"><StackPanel DockPanel.Dock="Left" Orientation="Horizontal" Margin="0,0,14,0" IsEnabled="{Binding HasParallelJobs}"><TextBlock Text="Parallel jobs (1-4)" Style="{StaticResource MutedText}" VerticalAlignment="Center" Margin="0,0,7,0"/><TextBox Text="{Binding ParallelJobsText, UpdateSourceTrigger=PropertyChanged}" Width="35" MaxLength="1" AutomationProperties.Name="Maximum parallel jobs" ToolTip="Across independent project checkouts only."/></StackPanel><StackPanel DockPanel.Dock="Right" Orientation="Horizontal"><Button x:Name="Cancel" Content="닫기" Click="CloseDialog" Margin="0,0,8,0"/><Button x:Name="Save" Content="설정 저장" Style="{StaticResource Primary}" Click="SaveSettings" AutomationProperties.Name="설정 저장"/></StackPanel><TextBlock x:Name="StatusText" Text="설정은 서버에서 검증한 후 원자적으로 저장됩니다." TextWrapping="Wrap" VerticalAlignment="Center" Foreground="#9AAABD" Margin="0,0,14,0"/></DockPanel>
   </Grid>
 </Window>
