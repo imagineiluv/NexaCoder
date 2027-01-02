@@ -48,3 +48,27 @@ The default model is used only when a role has no override. Plan, QA design, dev
 4. In 개발팀 · 역할 choose optional team and individual role display names/guidance. The guidance cannot change allowed tools. Independent QA design is a read-only plan; the actual test runner remains separate. Submit a small task, watch stage history, then inspect the verified SHA and fresh TRX before approving. No branch is automatically merged or pushed.
 5. Cancel stops subsequent stages; the current stage is allowed to finish within its configured time limit. A hard worker deadline (stage timeout + 15 seconds) parks uncertain work and does **not** assert descendants have stopped. A timeout or crash requires inspecting processes and the worktree before retiring. A controller restart with an outstanding lease parks rather than replaying that task.
 6. Scope protection compares tracked baseline and candidate paths independently of model review; this blocks direct weakening of selected tests/build files, but is not a sandbox or proof that malicious application code cannot interfere with a trusted test process. Only trusted repositories/commands are appropriate; production use requires stronger execution isolation. Actual closed-network GLM quality, long-run and multi-user intranet deployment are not qualified.
+
+### One-command disposable demo (Windows)
+
+From the repository root, in PowerShell:
+
+```powershell
+.\samples\NexaSwarmer\New-NexaSwarmerDemo.ps1
+```
+
+This creates a **new** temporary Git repository with a deliberately failing C# xUnit test.
+It does not modify any existing directory, model configuration, credentials, or remote
+branch. Copy the printed fields into the WPF project settings, including the protected
+test path. .NET 8 SDK, Git, and the xUnit/test SDK packages (either accessible NuGet
+source or preloaded package cache) are needed for the demo. The application itself is
+built using the .NET Framework 4.8 targeting pack. If the PowerShell script execution
+policy blocks the sample, follow your organization's approved script execution policy;
+do not disable it for the demo.
+
+You may use a model that exposes an OpenAI-compatible chat completions endpoint
+and supports tool calls. Set its endpoint/model in the WPF settings; the diagnostic
+only lists models. Submit the printed goal. The expected result is a separate task
+worktree with only Calc.cs changed, two passing tests, a recorded test result and
+candidate commit, and a reviewer outcome. The original demo remains intentionally
+failing. Approval does not merge or publish the code.
