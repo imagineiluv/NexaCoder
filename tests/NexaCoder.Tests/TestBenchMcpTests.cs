@@ -16,6 +16,29 @@ namespace NexaCoder.Tests
     public class TestBenchMcpTests
     {
         [Fact]
+        public void ProfileSignalMergeIsIdempotentAndDeviceScoped()
+        {
+            var profile=new JsonObject {["schema"]="nexa-scenario/0.1",["id"]="spec-PLC1",
+                ["links"]=new JsonArray(new JsonObject {["kind"]="mc3e",["signals"]=true,["address"]="127.0.0.1:5001"}),
+                ["signals"]=new JsonObject {["A.start"]="M100",["A.large"]="M1000"},["memo"]="keep"};
+            var draft=profile.DeepClone().AsObject();
+            Assert.Null(SignalDraft.MergePreview.Compare(profile,draft).Json);
+            draft["signals"]!["A.start"]="M200";
+            draft["signals"]!["A.new"]="M201";
+            var preview=SignalDraft.MergePreview.Compare(profile,draft);
+            Assert.Null(preview.Problem);
+            var result=JsonNode.Parse(preview.Json!)!.AsObject();
+            Assert.Equal("M1000",(string?)result["signals"]!["A.large"]);
+            Assert.Equal("M100",(string?)profile["signals"]!["A.start"]);
+            Assert.Equal("keep",(string?)result["memo"]);
+            Assert.Null(SignalDraft.MergePreview.Compare(result,draft).Json);
+            draft["signals"]!["A.start"]="M1000";
+            Assert.NotNull(SignalDraft.MergePreview.Compare(profile,draft).Problem);
+            draft["id"]="spec-PLC2";
+            Assert.Throws<InvalidDataException>(()=>SignalDraft.MergePreview.Compare(profile,draft));
+        }
+
+        [Fact]
         public void SignalLinksValidateExactAddressesActionsAndAssertionLines()
         {
             JsonObject Row(string sig,string address,string role,string value)=>new(){

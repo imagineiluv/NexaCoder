@@ -201,6 +201,83 @@ namespace NexaCoder.Core.Mcp
                 if (!Read(entry.Key).SequenceEqual(entry.Value)) throw new IOException("Source changed. Preview again.");
         }
 
+        public sealed record SignalDiff(string Signal,string? Before,string After,string Status);
+        public sealed class MergePreview
+        {
+            readonly string path;
+            readonly byte[] snapshot;
+            readonly SignalDraft draft;
+            readonly string? candidate;
+            public IReadOnlyList<SignalDiff> Changes { get; }
+            public string? Problem { get; }
+            public bool CanSave=>Problem==null && candidate!=null;
+            public string Summary=>string.Join("\n",Changes.Select(c=>$"{c.Status}   {c.Signal}   {c.Before??"—"} → {c.After}"))+
+                "\n\n"+(Problem??(CanSave?"신호 주소만 반영합니다. 기존 단계와 통신 설정은 유지됩니다.":"모든 신호가 동일합니다."));
+
+            internal static (SignalDiff[] Rows,string? Problem,string? Json) Compare(JsonObject profile,JsonObject incoming)
+            {
+                if((string?)profile["schema"]!="nexa-scenario/0.1" || profile["signals"] is not JsonObject signals ||
+                    incoming["signals"] is not JsonObject proposed || proposed.Count==0 ||
+                    (string?)profile["id"] is not string id || id!=(string?)incoming["id"])
+                    throw new InvalidDataException("같은 장비의 TestBench 사양서 프로필을 선택하세요.");
+                var copy=profile.DeepClone().AsObject();
+                var rows=new List<SignalDiff>();
+                string? problem=null;
+                if(profile["links"] is not JsonArray links || links.Count!=1 || (string?)links[0]?["kind"]!="mc3e" ||
+                    (bool?)links[0]?["signals"]!=true || (string?)links[0]?["address"]!=(string?)incoming["links"]?[0]?["address"])
+                    problem="PLC 연결 대상 또는 포트가 다릅니다. 연결 설정을 먼저 확인하세요.";
+                foreach(var pair in proposed)
+                {
+                    string next=(string?)pair.Value??throw new InvalidDataException();
+                    string? before=(string?)signals[pair.Key];
+                    bool collision=signals.Any(s=>s.Key!=pair.Key &&
+                        (string.Equals(s.Key,pair.Key,StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals((string?)s.Value,next,StringComparison.OrdinalIgnoreCase))) ||
+                        proposed.Any(s=>s.Key!=pair.Key && string.Equals((string?)s.Value,next,StringComparison.OrdinalIgnoreCase));
+                    if(collision)problem="이미 사용 중인 신호명 또는 주소가 있습니다.";
+                    rows.Add(new SignalDiff(pair.Key,before,next,collision?"충돌":before==null?"추가":before==next?"유지":"변경"));
+                    copy["signals"]![pair.Key]=next;
+                }
+                return (rows.ToArray(),problem,problem!=null || JsonNode.DeepEquals(profile,copy)?null:
+                    copy.ToJsonString(new JsonSerializerOptions{WriteIndented=true}));
+            }
+
+            internal MergePreview(SignalDraft draft,string path)
+            {
+                this.draft=draft;
+                this.path=path;
+                draft.VerifySources();
+                snapshot=Read(path);
+                var profile=JsonNode.Parse(System.Text.Encoding.UTF8.GetString(snapshot).TrimStart('\uFEFF'))!.AsObject();
+                var incoming=JsonNode.Parse(draft.files["scenario.json"])!.AsObject();
+                (Changes,Problem,candidate)=Compare(profile,incoming);
+            }
+
+            public async Task SaveAsync(McpServerConnection server,string destination,Func<bool> allowed,CancellationToken token)
+            {
+                if(!CanSave || !allowed() || File.Exists(destination) || Directory.Exists(destination))
+                    throw new IOException("검증 권한과 새 파일명을 확인하세요.");
+                var report=await ScenarioValidation.CheckAsync(server,candidate!,token);
+                if(report.DeviceConflictCount>0)throw new InvalidDataException(report.DeviceIssues);
+                string temp=destination+"."+Guid.NewGuid().ToString("N")+".tmp";
+                try
+                {
+                    File.WriteAllText(temp,candidate!);
+                    token.ThrowIfCancellationRequested();
+                    draft.VerifySources();
+                    if(!allowed() || !Read(path).SequenceEqual(snapshot))throw new IOException("원본 또는 연결이 변경되었습니다. 다시 비교하세요.");
+                    File.Move(temp,destination);
+                }
+                finally { if(File.Exists(temp))File.Delete(temp); }
+            }
+        }
+
+        public MergePreview PreviewMerge(string path)
+        {
+            if(!Valid)throw new InvalidOperationException("신호를 먼저 검증하세요.");
+            return new MergePreview(this,path);
+        }
+
         public void Export(string destination)
         {
             if (!Valid || Directory.Exists(destination) || File.Exists(destination))

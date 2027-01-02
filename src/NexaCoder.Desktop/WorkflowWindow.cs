@@ -710,6 +710,36 @@ namespace NexaCoder.Desktop
                     var export = ButtonFor(review,"승인 후 새 폴더로 내보내기…");
                     DockPanel.SetDock(export,Dock.Bottom);
                     export.IsEnabled = !ai && draft.Valid;
+                    var compare=ButtonFor(review,"기존 프로필과 신호 비교…");
+                    DockPanel.SetDock(compare,Dock.Bottom);
+                    compare.IsEnabled=export.IsEnabled;
+                    compare.Click+=async (_,__)=>{
+                        bool Allowed()=>!cancel.IsCancellationRequested && window.IsVisible && _vm.ScenarioServer==server &&
+                            _vm.GraphToolsAllowed("tb_validate_all") && _vm.GraphToolsAllowed("tb_spec_preview");
+                        try
+                        {
+                            if(!Allowed())throw new InvalidOperationException("TestBench 연결 및 검증 권한을 확인하세요.");
+                            var picker=new Microsoft.Win32.OpenFileDialog {Title="같은 장비의 기존 시나리오 선택",Filter="TestBench 시나리오|*.json"};
+                            if(picker.ShowDialog(window)!=true)return;
+                            var preview=draft.PreviewMerge(picker.FileName);
+                            if(!preview.CanSave)
+                            {
+                                MessageBox.Show(window,preview.Summary,"신호 비교");
+                                return;
+                            }
+                            if(MessageBox.Show(window,preview.Summary+"\n\n변경된 프로필을 검증한 뒤 사본으로 저장할까요?",
+                                "신호 변경 미리보기",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
+                            var save=new Microsoft.Win32.SaveFileDialog {Title="새 시나리오 파일로 저장",Filter="TestBench 시나리오|*.json",
+                                DefaultExt=".json",FileName=Path.GetFileNameWithoutExtension(picker.FileName)+"-reviewed.json"};
+                            if(save.ShowDialog(window)!=true)return;
+                            review.IsEnabled=false;
+                            await preview.SaveAsync(server,save.FileName,Allowed,cancel.Token);
+                            if(window.IsVisible)MessageBox.Show(window,"검증한 사본을 저장했습니다.\n"+save.FileName,"신호 비교");
+                        }
+                        catch(Exception ex){if(window.IsVisible)MessageBox.Show(window,ex.Message,"신호 비교");}
+                        finally{review.IsEnabled=true;}
+                    };
+
                     var recheck = ButtonFor(review,"선택한 신호 다시 검증  ·  제외한 행은 별도 기록으로 보관");
                     DockPanel.SetDock(recheck,Dock.Top);
                     window.Width=Math.Min(1260,SystemParameters.WorkArea.Width);
@@ -734,7 +764,7 @@ namespace NexaCoder.Desktop
                     {
                         export.IsEnabled=false;
                         links.IsChecked=false;
-                        links.IsEnabled=false;
+                        compare.IsEnabled=links.IsEnabled=false;
                         details.Text="선택이 변경되었습니다. 내보내기 전에 다시 검증하세요.";
                         Counts();
                     }
@@ -777,7 +807,7 @@ namespace NexaCoder.Desktop
                     recheck.Click += async (_,__) =>
                     {
                         links.IsChecked=false;
-                        links.IsEnabled=false;
+                        compare.IsEnabled=links.IsEnabled=false;
                         export.IsEnabled = recheck.IsEnabled = choices.IsEnabled = false;
                         try
                         {
@@ -787,7 +817,7 @@ namespace NexaCoder.Desktop
                             if(keep.Length==0)throw new InvalidOperationException("검증할 신호를 선택하세요.");
                             draft = await original.SelectAsync(server,keep,cancel.Token);
                             details.Text = "검증 결과의 행 번호는 선택한 행 기준입니다.\n" + draft.Review;
-                            links.IsEnabled = export.IsEnabled = draft.Valid && !cancel.IsCancellationRequested && _vm.ScenarioServer==server && _vm.GraphToolsAllowed("tb_spec_preview");
+                            compare.IsEnabled = links.IsEnabled = export.IsEnabled = draft.Valid && !cancel.IsCancellationRequested && _vm.ScenarioServer==server && _vm.GraphToolsAllowed("tb_spec_preview");
                         }
                         catch (Exception e) { details.Text = e.Message; }
                         finally { recheck.IsEnabled = choices.IsEnabled = true; }
