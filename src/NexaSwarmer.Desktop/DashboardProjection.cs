@@ -45,8 +45,17 @@ namespace NexaSwarmer.Desktop
             if (job.Stage == Stage.Approved && step == Stage.AwaitingApproval) return "Complete";
             if ((step == Stage.Test || step == Stage.Review) && last?.Result.Success == true &&
                 (job.VerifiedSha == null || !string.Equals(last.Result.CandidateSha, job.VerifiedSha, StringComparison.Ordinal))) return "Recheck";
-            if (last != null) return last.Result.Success ? "Complete" : "Attention";
+            if (last != null) return HistoricalState(last);
             return "Waiting";
+        }
+        public static string HistoricalState(StageEvent receipt)
+        {
+            // V3 adds an explicit durable outcome; older binary/history can have no such property.
+            string? outcome = typeof(StageEvent).GetProperty("Outcome")?.GetValue(receipt)?.ToString();
+            if (string.Equals(outcome,"Interrupted",StringComparison.OrdinalIgnoreCase)) return "Interrupted";
+            if (string.Equals(outcome,"Cancelled",StringComparison.OrdinalIgnoreCase)) return "Cancelled";
+            if (string.Equals(outcome,"Unmeasured",StringComparison.OrdinalIgnoreCase)) return "Unmeasured";
+            return receipt.Result.Success ? "Complete" : "Attention";
         }
         public static bool Matches(Job job, string? query, string? filter)
         {

@@ -142,6 +142,21 @@ namespace NexaSwarmer.Desktop
             else if (e.Key == Key.F && (Keyboard.Modifiers & ModifierKeys.Control) != 0)
             { e.Handled = true; SelectView(false); SearchJobs.Focus(); SearchJobs.SelectAll(); }
         }
+        void OpenWorkflows(object sender, RoutedEventArgs e) => OpenOperations(false);
+        void OpenPerformance(object sender, RoutedEventArgs e) => OpenOperations(true);
+        void OpenOperations(bool performance)
+        {
+            var panel = new OperationsWindow(async (route, method, data) => (await Call<JsonElement>(route, method, data)).GetRawText(), OpenObservedJob, performance) { Owner = this };
+            panel.ShowDialog();
+        }
+        async void OpenObservedJob(string id)
+        {
+            SelectView(false);
+            selectedJobId = id; lastJobRevision = "";
+            StatusFilter.SelectedIndex = 0; SearchJobs.Text = id;
+            ApplyFilter();
+            await Reload();
+        }
         void ShowBoard(object sender, RoutedEventArgs e) => SelectView(false);
         async void ShowTeam(object sender, RoutedEventArgs e) { SelectView(true); await RefreshTeam(); }
         void SelectView(bool team)
@@ -215,7 +230,7 @@ namespace NexaSwarmer.Desktop
         {
             if (!connectedNow || busy || Projects.SelectedItem is not string p || string.IsNullOrWhiteSpace(Goal.Text)) return;
             busy = true;
-            try { await Call<Job>("jobs", HttpMethod.Post, new CreateJobRequest { ProjectId = p, Goal = Goal.Text }); Goal.Clear(); }
+            try { await Call<Job>("jobs", HttpMethod.Post, new { projectId = p, goal = Goal.Text, provenance = (JobProvenance.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "unclassified" }); Goal.Clear(); }
             catch (Exception ex) { MessageBox.Show(ex.Message); }
             finally { busy = false; await Reload(); }
         }
@@ -230,7 +245,7 @@ namespace NexaSwarmer.Desktop
                 string state = DashboardProjection.StepState(job, stage);
                 string shade = state == "Running" || state == "Repair running" ? "#245B87" :
                     state == "Complete" ? "#245B52" :
-                    state == "Interrupted" || state == "Attention" ? "#773C42" :
+                    state == "Interrupted" || state == "Attention" || state == "Cancelled" ? "#773C42" :
                     state == "Queued" || state == "Repair queued" || state == "Approval" || state == "Recheck" || state == "Cancelling" ? "#5A4831" : "#25364A";
                 return new StageCard { Label = labels[i], State = state, Shade = shade };
             }).ToArray();
@@ -291,12 +306,12 @@ namespace NexaSwarmer.Desktop
             VerifiedText.ToolTip = j?.VerifiedSha;
             History.ItemsSource = j?.History.Select(h => new HistoryCard
             {
-                Headline = StageName(h.Stage) + (h.Result.Success ? "  ·  통과" : "  ·  점검 필요"),
+                Headline = StageName(h.Stage) + " | " + DashboardProjection.HistoricalState(h),
                 Time = h.AtUtc.ToLocalTime().ToString("HH:mm:ss"),
                 Detail = h.Result.Detail + Usage(h.Result) + (h.Stage == Stage.Test ? "\n시험 " + h.Result.Tests + " · 실패 " + h.Result.FailedTests + " · 건너뜀 " + h.Result.SkippedTests : ""),
-                DotColor = h.Result.Success ? "#70D3B3" : "#E4A16D"
+                DotColor = DashboardProjection.HistoricalState(h) == "Complete" ? "#70D3B3" : "#E4A16D"
             }).Reverse().ToArray();
-            Details.Text = j == null ? "" : string.Join("\n\n", j.History.Select(h => h.AtUtc.ToLocalTime().ToString("MM-dd HH:mm:ss") + "  " + h.Stage + "  " + (h.Result.Success ? "PASS" : "FAIL") + "\n" + h.Result.Detail +
+            Details.Text = j == null ? "" : string.Join("\n\n", j.History.Select(h => h.AtUtc.ToLocalTime().ToString("MM-dd HH:mm:ss") + "  " + h.Stage + "  " + DashboardProjection.HistoricalState(h) + "\n" + h.Result.Detail +
                 (h.Stage == Stage.Test ? "\n시험 " + h.Result.Tests + "개 / 실패 " + h.Result.FailedTests + " / 건너뜀 " + h.Result.SkippedTests : "")));
             ReleaseButton.IsEnabled = connectedNow && DashboardProjection.ReleaseRequest(j) != null; ApproveButton.IsEnabled = connectedNow && j?.Stage == Stage.AwaitingApproval; CancelButton.IsEnabled = connectedNow && j != null && j.Stage != Stage.Approved && j.Stage != Stage.Failed && j.Stage != Stage.Cancelled; CancelButton.Content = j?.Stage == Stage.Interrupted ? "점검 후 폐기" : "취소 (현재 단계 종료 후)";
         }
