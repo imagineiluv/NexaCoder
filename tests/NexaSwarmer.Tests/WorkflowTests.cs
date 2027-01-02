@@ -103,7 +103,13 @@ namespace NexaSwarmer.Tests
             Assert.Equal(Stage.Cancelled, cancelled.Stage);
             Assert.Null(cancelled.Lease);
             Assert.Null(cancelled.CandidateSha);
-            Assert.Empty(cancelled.History);
+            var receipt = Assert.Single(cancelled.History);
+            Assert.Equal(RunOutcome.Cancelled, receipt.Outcome);
+            Assert.Equal(claim.Lease, receipt.ExecutionId);
+            Assert.Equal(Stage.Plan, receipt.Stage);
+            Assert.False(receipt.Result.Success);
+            Assert.Null(receipt.Result.CandidateSha);
+            Assert.DoesNotContain("must not publish",receipt.Result.Detail);
             Assert.Throws<InvalidOperationException>(() => store.Finish(job.Id, claim.Lease!, new StageResult { Success = true }));
             Assert.NotNull(store.ClaimNext());
         }

@@ -25,6 +25,8 @@ namespace NexaSwarmer.Core
     public sealed class StageEvent
     {
         public Stage Stage { get; set; }
+        [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public RunOutcome? Outcome { get; set; }
         public string? ExecutionId { get; set; }
         public DateTimeOffset AtUtc { get; set; }
         public StageResult Result { get; set; } = new StageResult();
@@ -36,6 +38,10 @@ namespace NexaSwarmer.Core
         public string ProjectId { get; set; } = "";
         public string Goal { get; set; } = "";
         public string? ProfileRevision { get; set; }
+        [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public RunProvenance? Provenance { get; set; }
+        [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public Dictionary<Stage,string>? ConfiguredModels { get; set; }
         public bool RequiresQaPlan { get; set; }
         public Stage Stage { get; set; }
         public Stage? InterruptedStage { get; set; }
@@ -49,6 +55,7 @@ namespace NexaSwarmer.Core
     }
     public sealed class CreateJobRequest
     {
+        public RunProvenance? Provenance { get; set; }
         public string ProjectId { get; set; } = "";
         public string Goal { get; set; } = "";
     }

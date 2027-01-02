@@ -25,6 +25,7 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="Contracts.cs" />
+    <Compile Include="PerformanceProjection.cs" />
     <Compile Include="JobStore.cs" />
     <Compile Include="RepositoryLane.cs" />
     <Compile Include="NexaDbJobPersistence.cs" />

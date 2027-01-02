@@ -63,6 +63,7 @@ namespace NexaSwarmer.Core
                 foreach (var job in jobs.Values.Where(j => j.Lease != null).ToArray())
                 {
                     var next = Clone(job);
+                    RecordTermination(next, RunOutcome.Interrupted);
                     next.InterruptedStage = next.Stage;
                     next.Stage = Stage.Interrupted;
                     next.Lease = null;
@@ -96,14 +97,16 @@ namespace NexaSwarmer.Core
             if (!jobs.TryGetValue(id, out var job)) throw new KeyNotFoundException("Job not found.");
             return job;
         }
-        public Job Create(string projectId, string goal, string? profileRevision = null, bool requiresQaPlan = false)
+        public Job Create(string projectId, string goal, string? profileRevision = null, bool requiresQaPlan = false, RunProvenance? provenance = null, IReadOnlyDictionary<Stage,string>? configuredModels = null)
         {
             ValidateId(projectId);
+            if (provenance.HasValue && !Enum.IsDefined(typeof(RunProvenance),provenance.Value)) throw new ArgumentException("Invalid provenance.");
+            if (configuredModels != null && configuredModels.Any(x=>!ProjectProfile.IsModelRole(x.Key) || string.IsNullOrWhiteSpace(x.Value) || x.Value.Length>256 || x.Value.Any(char.IsControl))) throw new ArgumentException("Invalid model snapshot.");
             if (string.IsNullOrWhiteSpace(goal) || goal.Length > 16000) throw new ArgumentException("Goal is required (maximum 16000 chars).");
             lock (gate)
             {
                 CheckAlive();
-                var job = new Job { Id = Guid.NewGuid().ToString("N"), ProjectId = projectId, Goal = goal.Trim(), ProfileRevision = profileRevision, RequiresQaPlan = requiresQaPlan, Stage = Stage.Plan, CreatedUtc = DateTimeOffset.UtcNow };
+                var job = new Job { Id = Guid.NewGuid().ToString("N"), ProjectId = projectId, Goal = goal.Trim(), ProfileRevision = profileRevision, RequiresQaPlan = requiresQaPlan, Provenance = provenance, ConfiguredModels = configuredModels?.ToDictionary(x=>x.Key,x=>x.Value), Stage = Stage.Plan, CreatedUtc = DateTimeOffset.UtcNow };
                 Save(job); return Clone(job);
             }
         }
@@ -238,7 +241,7 @@ namespace NexaSwarmer.Core
                 var job = Lookup(id);
                 if (job.Stage == Stage.Approved || job.Stage == Stage.Failed || job.Stage == Stage.Cancelled || job.Stage == Stage.Interrupted)
                     throw new InvalidOperationException("Job is already terminal.");
-                var next = Clone(job); next.Stage = Stage.Cancelled; next.VerifiedSha = null; Save(next); return Clone(next);
+                var next = Clone(job); RecordTermination(next, RunOutcome.Cancelled); next.Stage = Stage.Cancelled; next.VerifiedSha = null; Save(next); return Clone(next);
             }
         }
         public Job RetireInterrupted(string id, bool acknowledged)
@@ -273,10 +276,22 @@ namespace NexaSwarmer.Core
                 if (job.Lease != lease) throw new InvalidOperationException("Stale lease.");
                 var next = Clone(job);
                 next.InterruptedStage = next.Stage;
-                next.History.Add(new StageEvent { Stage = next.Stage, AtUtc = DateTimeOffset.UtcNow, Result = new StageResult { Detail = detail } });
+                RecordTermination(next, RunOutcome.Interrupted, detail);
                 next.Stage = Stage.Interrupted; next.Lease = null; next.VerifiedSha = null; Save(next);
             }
         }
+        static void RecordTermination(Job job, RunOutcome outcome, string detail = "")
+        {
+            if (job.Lease == null || !PerformanceProjection.IsExecutionRole(job.Stage) ||
+                job.History.Any(e => string.Equals(e.ExecutionId,job.Lease,StringComparison.OrdinalIgnoreCase))) return;
+            job.History.Add(new StageEvent { ExecutionId=job.Lease,Stage=job.Stage,AtUtc=DateTimeOffset.UtcNow,
+                Outcome=outcome,Result=new StageResult { Detail=detail } });
+        }
+        public PerformanceRunsPage PerformanceRuns(PerformanceQuery query)
+        { lock(gate) { CheckAlive(); return PerformanceProjection.Runs(jobs.Values,query); } }
+        public PerformanceSummaryPage PerformanceSummary(PerformanceQuery query)
+        { lock(gate) { CheckAlive(); return PerformanceProjection.Summary(jobs.Values,query); } }
+
         void Save(Job next)
         {
             next.UpdatedUtc = DateTimeOffset.UtcNow;

@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Text;
 using System.Text.Json;
@@ -54,6 +55,13 @@ namespace NexaSwarmer.Server
                 if (method == "GET" && path == "/api/v1/config") { await Reply(c, 200, coordinator.Config()); return; }
                 if (method == "PUT" && path == "/api/v1/config") { await Reply(c, 200, coordinator.UpdateConfig(await Body<ConfigSnapshot>(c))); return; }
                 if (method == "POST" && path == "/api/v1/model-probe") { await Reply(c, 200, await coordinator.ProbeModel(await Body<ModelProbeRequest>(c))); return; }
+                if (method == "GET" && (path == "/api/v1/performance/summary" || path == "/api/v1/performance/runs"))
+                {
+                    var query = ReadPerformanceQuery(c.Request.QueryString);
+                    if(path.EndsWith("/summary",StringComparison.Ordinal)) await Reply(c,200,store.PerformanceSummary(query));
+                    else await Reply(c,200,store.PerformanceRuns(query));
+                    return;
+                }
                 if (method == "GET" && path == "/api/v1/jobs/page")
                 {
                     var q = c.Request.QueryString;
@@ -95,6 +103,32 @@ namespace NexaSwarmer.Server
             catch (InvalidOperationException) { await SafeReply(c, 409, "Operation not allowed in this state."); }
             catch (Exception) { await SafeReply(c, 500, "Server error; inspect local service."); }
             finally { try { c.Response.Close(); } catch (ObjectDisposedException) { } }
+        }
+        static PerformanceQuery ReadPerformanceQuery(System.Collections.Specialized.NameValueCollection q)
+        {
+            DateTimeOffset? Date(string key)
+            {
+                var raw=q[key]; if(raw==null)return null;
+                if(raw.Length>40 || !DateTimeOffset.TryParse(raw,System.Globalization.CultureInfo.InvariantCulture,
+                    System.Globalization.DateTimeStyles.AssumeUniversal,out var value))throw new ArgumentException("Invalid UTC date.");
+                return value.ToUniversalTime();
+            }
+            int Int(string key,int fallback)
+            {
+                var raw=q[key];if(raw==null)return fallback;
+                if(!int.TryParse(raw,out var value))throw new ArgumentException("Invalid page.");
+                return value;
+            }
+            T? EnumValue<T>(string key) where T:struct
+            {
+                var raw=q[key];if(raw==null)return null;
+                if(!Enum.TryParse<T>(raw,true,out var value)||!Enum.IsDefined(typeof(T),value))throw new ArgumentException("Invalid filter.");
+                return value;
+            }
+            if(q.Count>8 || q.AllKeys.Any(k=>k==null || !new[] {"fromUtc","toUtc","projectId","role","model","provenance","offset","limit"}.Contains(k,StringComparer.OrdinalIgnoreCase) || q.GetValues(k)!.Length!=1))
+                throw new ArgumentException("Invalid query parameter.");
+            return new PerformanceQuery { FromUtc=Date("fromUtc"),ToUtc=Date("toUtc"),ProjectId=q["projectId"],Role=EnumValue<Stage>("role"),
+                Model=q["model"],Provenance=EnumValue<RunProvenance>("provenance"),Offset=Int("offset",0),Limit=Int("limit",50) };
         }
         static async Task<T> Body<T>(HttpListenerContext c) where T : class
         {

@@ -50,7 +50,8 @@ namespace NexaSwarmer.Server
                 profile.ValidateTestProtection();
                 if (profile.MissingCredentialRoles(Environment.GetEnvironmentVariable).Length != 0)
                     throw new ArgumentException("Configured role credential missing.");
-                return store.Create(profile.Id, request.Goal, profile.Revision(), profile.EnableQaPlan);
+                return store.Create(profile.Id, request.Goal, profile.Revision(), profile.EnableQaPlan, request.Provenance,
+                    new[] { Stage.Plan, Stage.QaPlan, Stage.Develop, Stage.Review }.ToDictionary(role => role, role => profile.ModelFor(role).Model));
             }
         }
         public async Task<ModelProbeResult> ProbeModel(ModelProbeRequest request)
