@@ -132,6 +132,7 @@ namespace NexaSwarmer.Tests
             var report=Environment.GetEnvironmentVariable("NEXASWARMER_HISTORY_BENCHMARK");
             if(string.IsNullOrWhiteSpace(report)) return;
             var records=new List<object>();
+            var reference=new DateTimeOffset(2027,1,2,0,0,0,TimeSpan.Zero);
             foreach(int count in new[]{1000,10000})
             {
                 string root=Path.Combine(Path.GetTempPath(),"swarm-bench-"+Guid.NewGuid().ToString("N"));
@@ -144,25 +145,26 @@ namespace NexaSwarmer.Tests
                         var payload=cmd.Parameters.Add("@p",Microsoft.Data.Sqlite.SqliteType.Text);
                         for(int i=0;i<count;i++){
                             var j=Job(Event(Stage.Plan,true),Event(Stage.Develop,true,B),Event(Stage.Test,true,B),Event(Stage.Review,true,B));
-                            j.ProjectId="p"+(i%10); j.Goal="synthetic requirement "+i+" "+new string('x',512);
-                            j.CreatedUtc=Now.AddMinutes(-i-1);
-                            foreach(var e in j.History){e.AtUtc=j.CreatedUtc;e.Result.Detail=new string('x',2048);}
+                            j.Id=(i+1).ToString("x32");j.ProjectId="p"+(i%10); j.Goal="synthetic requirement "+i+" "+new string('x',512);
+                            j.CreatedUtc=reference.AddMinutes(-i-1);j.UpdatedUtc=j.CreatedUtc;
+                            for(int h=0;h<j.History.Count;h++){var e=j.History[h];e.ExecutionId=(i*4+h+1).ToString("x32");e.AtUtc=j.CreatedUtc;e.Result.Detail=new string('x',2048);}
                             id.Value=j.Id;payload.Value=System.Text.Json.JsonSerializer.Serialize(j,JobStore.Json);cmd.ExecuteNonQuery();
                         }
                         txn.Commit();
                     }
                     var sw=System.Diagnostics.Stopwatch.StartNew();
                     using var store=new JobStore(root); var startup=sw.Elapsed.TotalMilliseconds;
-                    var q=Query();q.Limit=50;q.FromUtc=Now.AddDays(-30);q.ToUtc=Now.AddMinutes(5);
+                    var q=Query();q.Limit=50;q.FromUtc=reference.AddDays(-30);q.ToUtc=reference.AddMinutes(5);
                     // warm JIT with a distinct filter, then measure cold/repeated user-facing query pair.
-                    var warm=Query();warm.ProjectId="p1";store.PerformanceRuns(warm);
+                    var warm=Query();warm.ProjectId="p1";warm.FromUtc=q.FromUtc;warm.ToUtc=q.ToUtc;store.PerformanceRuns(warm);
                     double Measure(Action a){var watch=System.Diagnostics.Stopwatch.StartNew();a();return watch.Elapsed.TotalMilliseconds;}
-                    var cold=Measure(()=>Assert.Equal(count*4,store.PerformanceSummary(q).MatchedCount));
+                    PerformanceSummaryPage? initialSummary=null;PerformanceRunsPage? initialRuns=null;JobPage? initialPage=null;
+                    var cold=Measure(()=>{initialSummary=store.PerformanceSummary(q);Assert.Equal(count*4,initialSummary.MatchedCount);});
                     var repeated=new List<double>();var pages=new List<double>();
                     for(int k=0;k<8;k++){
                         q.Offset=k*50;
-                        repeated.Add(Measure(()=>Assert.Equal(count*4,store.PerformanceRuns(q).MatchedCount)));
-                        pages.Add(Measure(()=>Assert.Equal(count/10,store.ListPage(k*10,50,"p1",search:"synthetic").Total)));
+                        repeated.Add(Measure(()=>{var r=store.PerformanceRuns(q);Assert.Equal(count*4,r.MatchedCount);if(k==0)initialRuns=r;}));
+                        pages.Add(Measure(()=>{var r=store.ListPage(k*10,50,"p1",search:"synthetic");Assert.Equal(count/10,r.Total);if(k==0)initialPage=r;}));
                     }
                     var writers=new List<double>();var readers=new List<double>();
                     for(int k=0;k<4;k++){
@@ -173,7 +175,9 @@ namespace NexaSwarmer.Tests
                         writers.Add(Measure(()=>store.Create("pending","write during read")));
                         readers.Add(reader.GetAwaiter().GetResult());
                     }
-                    records.Add(new{count,startup,cold,repeated,pages,writers,readers});
+                    using var digest=System.Security.Cryptography.SHA256.Create();
+                    string Hash(object o)=>Convert.ToBase64String(digest.ComputeHash(System.Text.Encoding.UTF8.GetBytes(System.Text.Json.JsonSerializer.Serialize(o,JobStore.Json))));
+                    records.Add(new{count,startup,cold,repeated,pages,writers,readers,summaryHash=Hash(initialSummary!),runsHash=Hash(initialRuns!),jobsHash=Hash(initialPage!.Jobs)});
                 } finally {if(Directory.Exists(root))Directory.Delete(root,true);}
             }
             File.WriteAllText(report,System.Text.Json.JsonSerializer.Serialize(records,JobStore.Json));
