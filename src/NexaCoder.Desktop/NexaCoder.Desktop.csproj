@@ -156,4 +156,9 @@
     <Compile Include="ViewModels\UiObserver.cs" />
   </ItemGroup>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
+  <ItemGroup Condition="Exists('Splash\NexaCoder.jpg') and ('$(NexaSplashDirectory)' == '' or !Exists('$(NexaSplashDirectory)\NexaCoder.jpg'))">
+    <EmbeddedResource Include="Splash\NexaCoder.jpg">
+      <LogicalName>Nexa.Startup.jpg</LogicalName>
+    </EmbeddedResource>
+  </ItemGroup>
 </Project>
