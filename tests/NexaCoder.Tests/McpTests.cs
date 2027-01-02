@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -444,6 +444,11 @@ namespace NexaCoder.Tests
         }
     }
 
+    // Synthetic protocol response timing is intentionally short; other fixtures must not starve the reader.
+    [CollectionDefinition("Protocol timing isolation", DisableParallelization = true)]
+    public class ProtocolTimingIsolation { }
+
+    [Collection("Protocol timing isolation")]
     public class McpHttpTests
     {
         sealed class RoutingHandler : HttpMessageHandler
