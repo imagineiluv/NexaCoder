@@ -57,6 +57,8 @@ namespace NexaSwarmer.Server
                 if (method == "GET" && path == "/api/v1/jobs") { await Reply(c, 200, store.List()); return; }
                 if (method == "POST" && path == "/api/v1/jobs") { await Reply(c, 201, coordinator.Create(await Body<CreateJobRequest>(c))); return; }
                 var segments = path.Split('/');
+                if (segments.Length == 6 && segments[1] == "api" && segments[2] == "v1" && segments[3] == "jobs" && segments[5] == "progress" && method == "GET")
+                { var progress = coordinator.Progress(segments[4]); if (progress == null) await Reply(c, 404, new { error = "No current progress." }); else await Reply(c, 200, progress); return; }
                 if (segments.Length == 6 && segments[1] == "api" && segments[2] == "v1" && segments[3] == "jobs" && method == "POST")
                 {
                     string id = segments[4];

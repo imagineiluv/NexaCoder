@@ -36,6 +36,7 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="AgentRunner.cs" />
+    <Compile Include="ProgressObserver.cs" />
     <Compile Include="ProcessRunner.cs" />
     <Compile Include="Program.cs" />
     <Compile Include="StageExecutor.cs" />

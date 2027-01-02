@@ -91,6 +91,7 @@ namespace NexaSwarmer.Server
             catch (Exception e) when (e is HttpRequestException || e is OperationCanceledException || e is IOException || e is JsonException || e is FormatException || e is InvalidOperationException)
             { return new ModelProbeResult { Status = "unverified" }; }
         }
+        public StageProgress? Progress(string id) => StageProgress.TryRead(Path.Combine(directory, "runs"), store.Get(id));
         public Job Approve(string id, string candidateSha)
         {
             var job = store.Get(id);

@@ -25,6 +25,7 @@ namespace NexaSwarmer.Worker
                 foreach (var name in request.Profile.SecretReferences().Concat(new[] { "NEXACODER_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GLM_API_KEY", "ZHIPUAI_API_KEY" }).Distinct(StringComparer.OrdinalIgnoreCase))
                     Environment.SetEnvironmentVariable(name, null);
                 var elapsed = Stopwatch.StartNew();
+                using var progress = new ProgressObserver(request);
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(request.Profile.StageTimeoutSeconds));
                 var result = await new StageExecutor(request, timeout.Token, secret).RunAsync();
                 result.ElapsedMilliseconds = elapsed.ElapsedMilliseconds;

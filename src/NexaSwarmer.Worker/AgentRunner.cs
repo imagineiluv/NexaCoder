@@ -72,7 +72,8 @@ namespace NexaSwarmer.Worker
             var session = new AgentSession { Mode = edit ? AgentMode.Build : AgentMode.Plan };
             var agent = new CodingAgent(new BudgetClient(llm, budget, tuning.MaxOutputTokens!.Value), tools, context, new SystemPromptBuilder(worktree, config,
                 "NexaSwarmer independent role. Use relative text paths only. No commands, network, MCP, arbitrary process or external paths. Never claim tests passed; controller verifies them."), session);
-            var answer = await agent.RunAsync(prompt, NullAgentObserver.Instance, ct).ConfigureAwait(false);
+            ProgressObserver.Current?.BeginSegment(worktree, inventory);
+            var answer = await agent.RunAsync(prompt, (IAgentObserver?)ProgressObserver.Current ?? NullAgentObserver.Instance, ct).ConfigureAwait(false);
             budget.ChargeSteps(answer.Steps);
             bool measured = session.LastUsage != null || session.TotalPromptTokens > 0 || session.TotalCompletionTokens > 0;
             return new RoleRunResult { Answer = answer, PromptTokens = measured ? session.TotalPromptTokens : (long?)null, CompletionTokens = measured ? session.TotalCompletionTokens : (long?)null };
