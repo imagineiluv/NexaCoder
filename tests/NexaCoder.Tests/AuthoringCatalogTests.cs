@@ -53,6 +53,17 @@ namespace NexaCoder.Tests
             Assert.False(cap.Accepts(new JsonObject{["json"]="{}",["round"]="2"}));
             Assert.False(cap.Accepts(new JsonObject{["json"]="{}",["round"]=2.5}));
         }
+        [Fact] public void ReceiptContractRejectsMissingRequiredAndWrongFieldTypes()
+        {
+            var data=Catalog();
+            data["items"]![0]!["capabilities"]![0]!["receiptSchema"]=new JsonObject{
+                ["type"]="object",["properties"]=new JsonObject{["valid"]=new JsonObject{["type"]="boolean"}},
+                ["required"]=new JsonArray("valid")};
+            var c=Assert.Single(Assert.Single(McpAuthoringCatalog.Parse(data.ToJsonString(),new[]{Tool()}).Skills).Capabilities);
+            Assert.True(c.AcceptsReceipt("{\"valid\":false,\"diagnostic\":\"fixture\"}"));
+            Assert.False(c.AcceptsReceipt("{\"unexpected\":true}"));
+            Assert.False(c.AcceptsReceipt("{\"valid\":\"true\"}"));
+        }
         [Theory]
         [InlineData("../escape")]
         [InlineData("C:\\unsafe")]
