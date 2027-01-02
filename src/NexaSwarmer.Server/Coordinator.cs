@@ -95,7 +95,7 @@ namespace NexaSwarmer.Server
                 foreach(var n in request.Nodes)
                 {
                     var p=config.Projects.SingleOrDefault(x=>x.Id==n.ProjectId && x.AllowTrustedExecution)??throw new ArgumentException("Unknown or disabled project.");
-                    n.ProfileRevision=p.Revision(); n.RequiresQaPlan=p.EnableQaPlan;
+                    n.ProfileRevision=p.Revision(); n.RequiresQaPlan=p.EnableQaPlan; n.ConfiguredModels=new[]{Stage.Plan,Stage.QaPlan,Stage.Develop,Stage.Review}.ToDictionary(role=>role,role=>p.ModelFor(role).Model);
                 }
                 JobStore.ValidateWorkflowDraft(request);
                 RequireTemplate(new WorkflowTemplate{Nodes=request.Nodes});

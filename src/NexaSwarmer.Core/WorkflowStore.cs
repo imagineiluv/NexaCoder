@@ -15,13 +15,14 @@ namespace NexaSwarmer.Core
         static T Parse<T>(string json) where T : class => JsonSerializer.Deserialize<T>(json, Json) ?? throw new InvalidDataException("Null workflow record.");
         static string TemplateKey(string id, int revision) => id + ":" + revision;
         static string ScheduledKey(string schedule, int sequence) => "s" + schedule + "-" + sequence;
+        static bool SameModels(Dictionary<Stage,string>? a,Dictionary<Stage,string>? b) => a==null||b==null ? a==null&&b==null : a.Count==b.Count && a.All(x=>b.TryGetValue(x.Key,out var value)&&value==x.Value);
         static string ManualKey(string request) => "m" + request;
         static WorkflowRecord Record<T>(string kind, string key, T value, bool update=false) => new WorkflowRecord(kind,key,JsonSerializer.Serialize(value, Json),update);
 
         public static void ValidateWorkflowDraft(SaveWorkflowTemplateRequest request)
         {
             if (request == null || string.IsNullOrWhiteSpace(request.Name) || request.Name.Length > 128 ||
-                request.Nodes == null || request.Nodes.Count < 1 || request.Nodes.Count > 32 || request.Nodes.Any(n=>n==null))
+                (request.Provenance.HasValue && !Enum.IsDefined(typeof(RunProvenance), request.Provenance.Value)) || request.Nodes == null || request.Nodes.Count < 1 || request.Nodes.Count > 32 || request.Nodes.Any(n=>n==null))
                 throw new ArgumentException("Template requires a name and 1–32 nodes.");
             var nodes = new Dictionary<string,WorkflowNode>(StringComparer.Ordinal);
             int edges=0;
@@ -30,7 +31,7 @@ namespace NexaSwarmer.Core
                 ValidateId(node.Id); ValidateId(node.ProjectId);
                 if (nodes.ContainsKey(node.Id) || string.IsNullOrWhiteSpace(node.Goal) || node.Goal.Length > 16000 ||
                     string.IsNullOrWhiteSpace(node.ProfileRevision) || node.ProfileRevision.Length > 128 ||
-                    node.Dependencies == null || node.Dependencies.Any(d=>d==null))
+                    (node.ConfiguredModels != null && node.ConfiguredModels.Any(m=>!ProjectProfile.IsModelRole(m.Key)||string.IsNullOrWhiteSpace(m.Value)||m.Value.Length>256||m.Value.Any(char.IsControl))) || node.Dependencies == null || node.Dependencies.Any(d=>d==null))
                     throw new ArgumentException("Invalid or duplicate workflow node.");
                 nodes.Add(node.Id,node);
                 if ((edges+=node.Dependencies.Count)>128) throw new ArgumentException("Maximum 128 dependency edges.");
@@ -67,7 +68,7 @@ namespace NexaSwarmer.Core
                     request.TemplateId==null && request.ExpectedRevision.HasValue) throw new InvalidOperationException("Template revision changed.");
                 if (latest==null && templates.Values.Select(t=>t.Id).Distinct().Count()>=100) throw new InvalidOperationException("Maximum 100 template IDs.");
                 if (latest?.Revision>=1000) throw new InvalidOperationException("Maximum 1000 revisions per template.");
-                var t=new WorkflowTemplate { Id=id, Revision=(latest?.Revision??0)+1, Name=request.Name.Trim(), CreatedUtc=DateTimeOffset.UtcNow, Nodes=Copy(request.Nodes) };
+                var t=new WorkflowTemplate { Id=id, Revision=(latest?.Revision??0)+1, Name=request.Name.Trim(), CreatedUtc=DateTimeOffset.UtcNow, Provenance=request.Provenance, Nodes=Copy(request.Nodes) };
                 var key=TemplateKey(t.Id,t.Revision); CommitWorkflow(new[]{Record("template",key,t)},Array.Empty<Job>());
                 templates.Add(key,Copy(t)); return Copy(t);
             }
@@ -220,7 +221,7 @@ namespace NexaSwarmer.Core
                 foreach(var n in template.Nodes)
                 {
                     var job=new Job{Id=Guid.NewGuid().ToString("N"),ProjectId=n.ProjectId,Goal=n.Goal,ProfileRevision=n.ProfileRevision,RequiresQaPlan=n.RequiresQaPlan,
-                        WorkflowOccurrenceId=o.Id,WorkflowNodeId=n.Id,Stage=Stage.Plan,CreatedUtc=o.CreatedUtc,UpdatedUtc=o.CreatedUtc};
+                        WorkflowOccurrenceId=o.Id,WorkflowNodeId=n.Id,Provenance=template.Provenance,ConfiguredModels=n.ConfiguredModels?.ToDictionary(m=>m.Key,m=>m.Value),Stage=Stage.Plan,CreatedUtc=o.CreatedUtc,UpdatedUtc=o.CreatedUtc};
                     o.NodeJobs.Add(n.Id,job.Id); created.Add(job);
                 }
             var records=new List<WorkflowRecord>{Record("occurrence",o.Id,o)};
@@ -290,7 +291,7 @@ namespace NexaSwarmer.Core
                 {
                     case "template":
                         var t=Parse<WorkflowTemplate>(record.Payload); ValidateId(t.Id);
-                        ValidateWorkflowDraft(new SaveWorkflowTemplateRequest{Name=t.Name,Nodes=t.Nodes});
+                        ValidateWorkflowDraft(new SaveWorkflowTemplateRequest{Name=t.Name,Nodes=t.Nodes,Provenance=t.Provenance});
                         if(t.Revision<1||record.Key!=TemplateKey(t.Id,t.Revision))throw new InvalidDataException("Invalid template key.");
                         templates.Add(record.Key,t);break;
                     case "schedule":
@@ -326,7 +327,7 @@ namespace NexaSwarmer.Core
                 if(o.State!="queued"||o.NodeJobs.Count!=t.Nodes.Count)throw new InvalidDataException("Incomplete occurrence.");
                 foreach(var n in t.Nodes)
                     if(!o.NodeJobs.TryGetValue(n.Id,out var id)||!jobs.TryGetValue(id,out var j)||!linked.Add(id)||
-                        j.WorkflowOccurrenceId!=o.Id||j.WorkflowNodeId!=n.Id||j.ProjectId!=n.ProjectId||j.ProfileRevision!=n.ProfileRevision||j.Goal!=n.Goal||j.RequiresQaPlan!=n.RequiresQaPlan)
+                        j.WorkflowOccurrenceId!=o.Id||j.WorkflowNodeId!=n.Id||j.ProjectId!=n.ProjectId||j.ProfileRevision!=n.ProfileRevision||j.Goal!=n.Goal||j.RequiresQaPlan!=n.RequiresQaPlan||j.Provenance!=t.Provenance||!SameModels(j.ConfiguredModels,n.ConfiguredModels))
                         throw new InvalidDataException("Workflow job binding corrupted.");
             }
             foreach(var job in jobs.Values)

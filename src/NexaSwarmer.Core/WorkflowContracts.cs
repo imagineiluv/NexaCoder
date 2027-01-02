@@ -16,6 +16,7 @@ namespace NexaSwarmer.Core
         public string Goal { get; set; } = "";
         public string ProfileRevision { get; set; } = "";
         public bool RequiresQaPlan { get; set; }
+        public Dictionary<Stage,string>? ConfiguredModels { get; set; }
         public List<WorkflowDependency> Dependencies { get; set; } = new List<WorkflowDependency>();
     }
     public sealed class WorkflowTemplate
@@ -24,6 +25,7 @@ namespace NexaSwarmer.Core
         public int Revision { get; set; }
         public string Name { get; set; } = "";
         public DateTimeOffset CreatedUtc { get; set; }
+        public RunProvenance? Provenance { get; set; }
         public List<WorkflowNode> Nodes { get; set; } = new List<WorkflowNode>();
     }
     public sealed class SaveWorkflowTemplateRequest
@@ -31,6 +33,7 @@ namespace NexaSwarmer.Core
         public string? TemplateId { get; set; }
         public int? ExpectedRevision { get; set; }
         public string Name { get; set; } = "";
+        public RunProvenance? Provenance { get; set; }
         public List<WorkflowNode> Nodes { get; set; } = new List<WorkflowNode>();
     }
     public sealed class RunWorkflowTemplateRequest

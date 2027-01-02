@@ -15,6 +15,23 @@ namespace NexaSwarmer.Tests
             Dependencies=dependencies.Select(x=>new WorkflowDependency{NodeId=x, Kind=WorkflowDependencyKind.OrderOnly}).ToList()
         };
         static SaveWorkflowTemplateRequest Draft(params WorkflowNode[] nodes) => new SaveWorkflowTemplateRequest { Name="test", Nodes=nodes.ToList() };
+        [Fact] public void WorkflowOccurrencePreservesOwnerProvenanceAndModelSnapshotAfterRestart()
+        {
+            string id;
+            using(var store=new JobStore(root))
+            {
+                var node=Node("a");node.ConfiguredModels=new System.Collections.Generic.Dictionary<Stage,string>{{Stage.Plan,"glm-5.2"},{Stage.Review,"Muse-Glimmer"}};
+                var draft=Draft(node);draft.Provenance=RunProvenance.Synthetic;
+                var template=store.SaveTemplate(draft);
+                var o=store.RunTemplate(new RunWorkflowTemplateRequest{TemplateId=template.Id,Revision=template.Revision,RequestId=Guid.NewGuid().ToString("N"),Confirmed=true});
+                id=o.NodeJobs["a"];
+                Assert.Equal(RunProvenance.Synthetic,store.Get(id).Provenance);
+                Assert.Equal("Muse-Glimmer",store.Get(id).ConfiguredModels![Stage.Review]);
+            }
+            using var restored=new JobStore(root);
+            Assert.Equal(RunProvenance.Synthetic,restored.Get(id).Provenance);
+            Assert.Equal("glm-5.2",restored.Get(id).ConfiguredModels![Stage.Plan]);
+        }
         [Fact] public void OccurrenceInsertFailureRollsBackEveryJobAndCursor()
         {
             var start=new DateTimeOffset(2027,1,1,0,0,0,TimeSpan.Zero);
