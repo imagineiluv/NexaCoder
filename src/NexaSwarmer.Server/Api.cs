@@ -79,7 +79,45 @@ namespace NexaSwarmer.Server
 
                 if (method == "GET" && path == "/api/v1/jobs") { await Reply(c, 200, store.List()); return; }
                 if (method == "POST" && path == "/api/v1/jobs") { await Reply(c, 201, coordinator.Create(await Body<CreateJobRequest>(c))); return; }
+                if (path == "/api/v1/templates" && method == "GET") { await Reply(c, 200, coordinator.Templates()); return; }
+                if (path == "/api/v1/templates" && method == "POST")
+                {
+                    var body = await WorkflowBody<SaveWorkflowTemplateRequest>(c, new[] { "name", "nodes" }, "templateId", "expectedRevision", "provenance");
+                    if (body.TemplateId == null ? body.ExpectedRevision.HasValue : !CanonicalId(body.TemplateId) || !body.ExpectedRevision.HasValue || body.ExpectedRevision.Value < 1)
+                        throw new ArgumentException("Template revision is required for update.");
+                    await Reply(c, 201, coordinator.SaveTemplate(body)); return;
+                }
+                if (path == "/api/v1/templates/run" && method == "POST")
+                {
+                    var body = await WorkflowBody<RunWorkflowTemplateRequest>(c, new[] { "templateId", "revision", "requestId", "confirmed" });
+                    if (!CanonicalId(body.TemplateId) || body.Revision < 1 || !CanonicalId(body.RequestId) || !body.Confirmed)
+                        throw new ArgumentException("Exact template revision, request ID and confirmation are required.");
+                    await Reply(c, 201, coordinator.RunTemplate(body)); return;
+                }
+                if (path == "/api/v1/schedules" && method == "GET") { await Reply(c, 200, coordinator.Schedules()); return; }
+                if (path == "/api/v1/schedules" && method == "POST")
+                {
+                    var body = await WorkflowBody<CreateWorkflowScheduleRequest>(c, new[] { "templateId", "revision", "startUtc", "intervalMinutes", "maxOccurrences", "graceMinutes", "confirmed" });
+                    if (!CanonicalId(body.TemplateId) || body.Revision < 1 || body.StartUtc == default)
+                        throw new ArgumentException("Exact template revision and UTC start are required.");
+                    await Reply(c, 201, coordinator.CreateSchedule(body)); return;
+                }
+                if (path == "/api/v1/occurrences" && method == "GET") { await Reply(c, 200, coordinator.Occurrences()); return; }
+
                 var segments = path.Split('/');
+                if (method == "POST" && segments.Length == 6 && segments[1] == "api" && segments[2] == "v1" && segments[3] == "schedules" && segments[5] == "enabled")
+                {
+                    if (!CanonicalId(segments[4])) throw new ArgumentException("Invalid schedule identifier.");
+                    var body = await WorkflowBody<SetWorkflowScheduleEnabledRequest>(c, new[] { "expectedVersion", "enabled", "confirmed" });
+                    if (body.ExpectedVersion < 1) throw new ArgumentException("Exact schedule version required.");
+                    await Reply(c, 200, coordinator.SetScheduleEnabled(segments[4], body)); return;
+                }
+                if (method == "GET" && segments.Length == 5 && segments[1] == "api" && segments[2] == "v1" && segments[3] == "occurrences")
+                {
+                    if (!OccurrenceId(segments[4])) throw new ArgumentException("Invalid occurrence identifier.");
+                    await Reply(c, 200, coordinator.Occurrence(segments[4])); return;
+                }
+
                 if (segments.Length == 6 && segments[1] == "api" && segments[2] == "v1" && segments[3] == "jobs" && segments[5] == "progress" && method == "GET")
                 { var progress = coordinator.Progress(segments[4]); if (progress == null) await Reply(c, 404, new { error = "No current progress." }); else await Reply(c, 200, progress); return; }
                 if (segments.Length == 6 && segments[1] == "api" && segments[2] == "v1" && segments[3] == "jobs" && method == "POST")
@@ -130,17 +168,78 @@ namespace NexaSwarmer.Server
             return new PerformanceQuery { FromUtc=Date("fromUtc"),ToUtc=Date("toUtc"),ProjectId=q["projectId"],Role=EnumValue<Stage>("role"),
                 Model=q["model"],Provenance=EnumValue<RunProvenance>("provenance"),Offset=Int("offset",0),Limit=Int("limit",50) };
         }
+        static bool CanonicalId(string? value) => Guid.TryParseExact(value, "N", out var id) && value == id.ToString("N");
+
+        static bool OccurrenceId(string value)
+        {
+            if (value.Length == 33 && value[0] == 'm') return CanonicalId(value.Substring(1));
+            if (value.Length < 35 || value.Length > 36 || value[0] != 's' || value[33] != '-' || !CanonicalId(value.Substring(1,32)))
+                return false;
+            string suffix = value.Substring(34);
+            return int.TryParse(suffix, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int sequence)
+                && sequence >= 0 && sequence < 100 && suffix == sequence.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        // Workflow mutations require explicit field presence. Default false must not silently pause a schedule
+        // if "enabled" was misspelled or omitted. Reject duplicate JSON members, including nested definitions.
+        static async Task<T> WorkflowBody<T>(HttpListenerContext c, string[] required, params string[] optional) where T : class
+        {
+            using var payload = await ReadBody(c);
+            using var doc = JsonDocument.Parse(payload);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) throw new ArgumentException("JSON object required.");
+            ValidateUniqueMembers(root);
+            var allowed = new System.Collections.Generic.HashSet<string>(required, StringComparer.OrdinalIgnoreCase);
+            allowed.UnionWith(optional);
+            var present = new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var member in root.EnumerateObject())
+            {
+                if (!allowed.Contains(member.Name)) throw new ArgumentException("Unknown workflow request property.");
+                present.Add(member.Name);
+            }
+            foreach (var name in required)
+                if (!present.Contains(name)) throw new ArgumentException("Missing workflow request property.");
+            payload.Position = 0;
+            return JsonSerializer.Deserialize<T>(payload, JobStore.Json) ?? throw new ArgumentException("JSON body required.");
+        }
+
+        static void ValidateUniqueMembers(JsonElement element)
+        {
+            if (element.ValueKind == JsonValueKind.Object)
+            {
+                var names = new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var member in element.EnumerateObject())
+                {
+                    if (!names.Add(member.Name)) throw new ArgumentException("Duplicate JSON property.");
+                    ValidateUniqueMembers(member.Value);
+                }
+            }
+            else if (element.ValueKind == JsonValueKind.Array)
+                foreach (var item in element.EnumerateArray()) ValidateUniqueMembers(item);
+        }
+
         static async Task<T> Body<T>(HttpListenerContext c) where T : class
+        {
+            using var body = await ReadBody(c);
+            return JsonSerializer.Deserialize<T>(body, JobStore.Json) ?? throw new ArgumentException("JSON body required.");
+        }
+
+        static async Task<MemoryStream> ReadBody(HttpListenerContext c)
         {
             if (c.Request.ContentLength64 < 0 || c.Request.ContentLength64 > 65536 || !(c.Request.ContentType ?? "").StartsWith("application/json", StringComparison.OrdinalIgnoreCase))
                 throw new ArgumentException("Bounded JSON body required.");
-            using var body = new MemoryStream();
-            var buf = new byte[4096]; int n;
-            while ((n = await c.Request.InputStream.ReadAsync(buf, 0, buf.Length)) > 0)
-            { if (body.Length + n > 65536) throw new IOException("Body too large."); body.Write(buf, 0, n); }
-            body.Position = 0;
-            return JsonSerializer.Deserialize<T>(body, JobStore.Json) ?? throw new ArgumentException("JSON body required.");
+            var body = new MemoryStream();
+            try
+            {
+                var buf = new byte[4096]; int n;
+                while ((n = await c.Request.InputStream.ReadAsync(buf, 0, buf.Length)) > 0)
+                { if (body.Length + n > 65536) throw new IOException("Body too large."); body.Write(buf, 0, n); }
+                body.Position = 0;
+                return body;
+            }
+            catch { body.Dispose(); throw; }
         }
+
         static async Task Reply(HttpListenerContext c, int status, object data)
         {
             var bytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(data, JobStore.Json));
