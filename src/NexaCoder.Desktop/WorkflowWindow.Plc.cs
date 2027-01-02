@@ -32,8 +32,22 @@ namespace NexaCoder.Desktop
             var points=new TextBox { AcceptsReturn=true,Height=76,VerticalScrollBarVisibility=ScrollBarVisibility.Auto };
             var watches=new TextBox {Margin=new Thickness(4),ToolTip="Set before starting. Comma-separated Block.Item names."};
             var output=new TextBox { IsReadOnly=true,TextWrapping=TextWrapping.Wrap,VerticalScrollBarVisibility=ScrollBarVisibility.Auto };
+            var watchRow=new DockPanel();
+            var known=new ComboBox {Width=200,Margin=new Thickness(3),ItemsSource=PlcDebugger.WatchChoices(graph.Nodes.Select(n=>n.Json)),
+                ToolTip="워크플로우에 직접 지정된 블록과 항목",IsTextSearchEnabled=true};
+            var addWatch=new Button {Content="감시 추가",Padding=new Thickness(8,3,8,3),IsEnabled=false};
+            string[] WatchList()=>watches.Text.Split(new[]{',','\r','\n'},StringSplitOptions.RemoveEmptyEntries)
+                .Select(x=>x.Trim()).Where(x=>x.Length>0).ToArray();
+            void RefreshWatch()=>addWatch.IsEnabled=known.SelectedItem is string key && WatchList().Length<16 &&
+                !WatchList().Contains(key,StringComparer.OrdinalIgnoreCase);
+            known.SelectionChanged+=(_,__)=>RefreshWatch();
+            watches.TextChanged+=(_,__)=>RefreshWatch();
+            addWatch.Click+=(_,__)=>watches.Text=string.Join(", ",WatchList().Concat(new[]{(string)known.SelectedItem}));
+            watchRow.Children.Add(known);
+            watchRow.Children.Add(addWatch);
+            watchRow.Children.Add(watches);
             foreach (var element in new FrameworkElement[]{heading,new TextBlock{Text="Device"},device,bar,
-                new TextBlock{Text="Breakpoints • workflowId/nodeId  or  workflowId/nodeId if $name == value  or  workflowId/nodeId if Block.Item != value"},points,frames,new TextBlock{Text="PLC watches at pause • Block.Item, Block.Item"},watches})
+                new TextBlock{Text="Breakpoints • workflowId/nodeId  or  workflowId/nodeId if $name == value  or  workflowId/nodeId if Block.Item != value"},points,frames,new TextBlock{Text="일시정지 시 감시할 PLC 태그  ·  최대 16개  ·  추가 항목은 Block.Item 형식으로 입력"},watchRow})
             {
                 DockPanel.SetDock(element,Dock.Top);
                 panel.Children.Add(element);
@@ -107,7 +121,8 @@ namespace NexaCoder.Desktop
             }
 
             var edit=new WrapPanel {IsEnabled=false};
-            var target=new TextBox {Width=165,Margin=new Thickness(3),ToolTip="Displayed $variable or watched Block.Item"};
+            var target=new ComboBox {Width=240,Margin=new Thickness(3),IsTextSearchEnabled=true,
+                ToolTip="일시정지 시 확인된 변수 또는 감시 태그와 현재 값"};
             var replacement=new TextBox {Width=100,MaxLength=256,Margin=new Thickness(3)};
             string PointId(string line)=>line.Split(new[]{" if "},2,StringSplitOptions.None)[0].Trim();
             void PaintMap()
@@ -156,7 +171,7 @@ namespace NexaCoder.Desktop
                 try
                 {
                     if (server!=PlcServer?.Invoke()) throw new InvalidOperationException("MCP connection or permission changed.");
-                    await debug.SendAsync(command,device.Text,traceStart==null ? points.Text : "",CancellationToken.None,watches.Text,target.Text,replacement.Text,destination.Text.Trim(),command=="start" ? traceStart : null);
+                    await debug.SendAsync(command,device.Text,traceStart==null ? points.Text : "",CancellationToken.None,watches.Text,(target.SelectedItem as PlcDebugger.Signal)?.Key??"",replacement.Text,destination.Text.Trim(),command=="start" ? traceStart : null);
                     output.Text=debug.Detail; PaintMap();
                     if (traceStart!=null)
                     {
@@ -197,7 +212,10 @@ namespace NexaCoder.Desktop
                         }
                         history.ScrollToRightEnd();
                     }
-                    device.IsEnabled=watches.IsEnabled=!debug.Active;
+                    device.IsEnabled=watchRow.IsEnabled=!debug.Active;
+                    target.SelectedIndex=-1;
+                    target.ItemsSource=debug.Signals;
+                    replacement.Clear();
                     frames.Children.Clear();
                     foreach (var frame in debug.Stack)
                         frames.Children.Add(new Border { Margin=new Thickness(3),Padding=new Thickness(6),Background=Brushes.LightSteelBlue,
@@ -262,7 +280,13 @@ namespace NexaCoder.Desktop
             edit.Children.Add(target);
             edit.Children.Add(new TextBlock {Text="=",VerticalAlignment=VerticalAlignment.Center});
             edit.Children.Add(replacement);
-            Add(edit,"Set simulated value",()=>Send("set"));
+            var setValue=Add(edit,"모의 값 변경",()=>Send("set"));
+            setValue.IsEnabled=false;
+            target.SelectionChanged+=(_,__)=>{
+                replacement.Clear();
+                setValue.IsEnabled=replacement.IsEnabled=target.SelectedItem is PlcDebugger.Signal;
+            };
+            replacement.IsEnabled=false;
             var confirmMove=new CheckBox {Content="Keep current values (no rollback)",Margin=new Thickness(5),
                 ToolTip="Moving may skip or repeat writes. Confirm each move in the current paused workflow."};
             bar.Children.Add(confirmMove);

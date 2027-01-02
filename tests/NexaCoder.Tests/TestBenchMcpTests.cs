@@ -334,6 +334,20 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public void PlcSelectorsUseOnlyLiteralSignalsAndCurrentPause()
+        {
+            var node="{ 'properties':{ 'tag':'Line','item':'Ready' }}".Replace((char)39,'"');
+            Assert.Equal("Line.Ready",Assert.Single(PlcDebugger.WatchChoices(new[]{node,node,node.Replace("Line","{tag}"),
+                node.Replace("Ready","A,B"),node.Replace("Line","A.B")})));
+            var at=JsonNode.Parse("{'variables':{'count':'2'},'tags':{'Line.Ready':'0'}}".Replace((char)39,'"'));
+            Assert.Empty(PlcDebugger.PausedSignals("running",at));
+            Assert.Empty(PlcDebugger.PausedSignals("paused",null));
+            var values=PlcDebugger.PausedSignals("paused",at);
+            Assert.Equal(new[]{"$count","Line.Ready"},values.Select(v=>v.Key));
+            Assert.Equal("0",values.Last().Value);
+        }
+
+        [Fact]
         public void QualityReviewPreservesRationaleAndExpiresOnScopeChanges()
         {
             using var pc=new TempRepo();

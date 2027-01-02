@@ -14,6 +14,41 @@ namespace NexaCoder.Core.Mcp
         readonly string workflow, filename, revision;
         string? session;
         int pause;
+        public sealed record Signal(string Key,string Value)
+        {
+            public override string ToString()=>Key+"  ·  "+Value.Replace("\r"," ").Replace("\n"," ");
+        }
+        public Signal[] Signals { get; private set; }=Array.Empty<Signal>();
+        internal static Signal[] PausedSignals(string state,JsonNode? location)
+        {
+            if (state!="paused" || location==null) return Array.Empty<Signal>();
+            IEnumerable<Signal> Read(string field,string prefix)
+            {
+                if (location[field] is not JsonObject values) yield break;
+                foreach (var pair in values)
+                    if (!string.IsNullOrWhiteSpace(pair.Key) && pair.Value is JsonValue value &&
+                        value.TryGetValue<string>(out var text))
+                        yield return new Signal(prefix+pair.Key,text);
+            }
+            return Read("variables","$").Concat(Read("tags","")).OrderBy(s=>s.Key,StringComparer.OrdinalIgnoreCase).ToArray();
+        }
+
+        public static string[] WatchChoices(IEnumerable<string> nodes)
+        {
+            var choices=new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var node in nodes)
+            {
+                if (JsonNode.Parse(node)?["properties"] is not JsonObject p ||
+                    p["tag"] is not JsonValue tag || !tag.TryGetValue<string>(out var block) ||
+                    p["item"] is not JsonValue item || !item.TryGetValue<string>(out var name)) continue;
+                string key=block+"."+name;
+                if (key.Length<=128 && !string.IsNullOrWhiteSpace(block) && !string.IsNullOrWhiteSpace(name) &&
+                    key.Count(c=>c=='.')==1 && key.IndexOfAny(new[]{',','{','}','$','\n','\r'})<0)
+                    choices.Add(key);
+            }
+            return choices.ToArray();
+        }
+
         public string State { get; private set; } = "idle";
         public string Current { get; private set; } = "";
         public string Detail { get; private set; } = "";
@@ -134,6 +169,8 @@ namespace NexaCoder.Core.Mcp
                 args["session"]=session ?? throw new InvalidOperationException("Start the simulation first.");
                 if (action=="set")
                 {
+                    if (State!="paused" || !Signals.Any(s=>s.Key==target))
+                        throw new InvalidOperationException("현재 일시정지 화면의 변수 또는 감시 태그를 선택하세요.");
                     args["target"]=target;
                     args["value"]=value;
                     args["confirm"]=true;
@@ -166,6 +203,7 @@ namespace NexaCoder.Core.Mcp
             Failure=data["firstError"]?.ToJsonString() ?? "";
             ErrorPath=data["firstError"]?["recent"]?.AsArray().Select(v=>v!.GetValue<string>()).ToArray() ?? Array.Empty<string>();
             var at=data["location"];
+            Signals=PausedSignals(State,at);
             CurrentDepth=(int?)at?["depth"] ?? 0;
             var child=data["child"];
             DisplayWorkflow=(string?)child?["workflow"] ?? workflow;
