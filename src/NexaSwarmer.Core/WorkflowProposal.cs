@@ -237,7 +237,7 @@ namespace NexaSwarmer.Core
             }
             catch(Exception ex)
             {
-                lock(gate)if(Pending(e.Value)) Seal(e,"failed",e.Stop.IsCancellationRequested?"timeout":
+                lock(gate)if(Pending(e.Value)) Seal(e,"failed",(e.Stop.IsCancellationRequested||e.Age.Elapsed>=TimeSpan.FromSeconds(seconds))?"timeout":
                     ex is WorkflowProposalException refusal?refusal.Code:"modelUnavailable");
             }
             finally

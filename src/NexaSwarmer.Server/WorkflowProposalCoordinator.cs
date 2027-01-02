@@ -36,6 +36,7 @@ namespace NexaSwarmer.Server
                     return p;
                 }
                 var planner=Profile(request.PlannerProjectId);
+                if(request.TimeoutSeconds>planner.StageTimeoutSeconds)throw new ArgumentException("Proposal timeout exceeds planner stage limit.");
                 var captured=request.AllowedProjectIds.Select(Profile).ToDictionary(p=>p.Id,p=>new ProposalProject{
                     Id=p.Id,Revision=p.Revision(),RequiresQaPlan=p.EnableQaPlan,
                     StandaloneKey=RepositoryLane.TryGetStandaloneKey(p.Repository),
@@ -83,7 +84,7 @@ namespace NexaSwarmer.Server
             var options=new LlmOptions {BaseUrl=model.Endpoint,Model=model.Model,ApiKey=key,ContextWindow=tuning.ContextWindow.Value,
                 MaxOutputTokens=output,ReasoningEffort=tuning.ReasoningEffort=="none"?null:tuning.ReasoningEffort,
                 Vision=false,ExtraBody=null,IdleTimeoutSeconds=request.TimeoutSeconds};
-            using var client=new OpenAiChatClient(options,new BoundedPlannerTransport(),forbidRedirects:true);
+            using var client=new OpenAiChatClient(options,new BoundedPlannerTransport((int)Math.Min(4,tuning.TotalTokenBudget.Value/estimate)),forbidRedirects:true);
             var observer=new PlannerObserver();
             ChatResponse response;
             try
@@ -125,11 +126,11 @@ namespace NexaSwarmer.Server
         sealed class BoundedPlannerTransport : DelegatingHandler
         {
             const int MaxBytes=1024*1024;
-            int sends;
-            public BoundedPlannerTransport():base(new HttpClientHandler{UseProxy=false,AllowAutoRedirect=false}){}
+            int sends; readonly int maxSends;
+            public BoundedPlannerTransport(int maxSends):base(new HttpClientHandler{UseProxy=false,AllowAutoRedirect=false}){this.maxSends=maxSends;}
             protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken ct)
             {
-                if(Interlocked.Increment(ref sends)>4)throw new WorkflowProposalException("modelUnavailable");
+                if(Interlocked.Increment(ref sends)>maxSends)throw new WorkflowProposalException("modelUnavailable");
                 var response=await base.SendAsync(request,ct).ConfigureAwait(false);
                 try
                 {
