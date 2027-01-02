@@ -10,6 +10,42 @@ using NexaCoder.Core.Llm;
 
 namespace NexaCoder.Core.Mcp
 {
+    public sealed class TrialCheckpoints
+    {
+        public const string Tool="tb_trial_timing";
+        public sealed record Point(int Step,string Kind,string Result,long At,long? Used,bool Missed,bool Late);
+        public Point[] Points { get; }
+        public bool Repositioned { get; }
+        public static async Task<TrialCheckpoints> ReadAsync(McpServerConnection server,string file,EvidenceHistory.Attempt trial,CancellationToken token)
+        {
+            string root=EvidenceHistory.Project(server,Tool);
+            if (!PathUtil.IsUnder(root,file) || trial.Round<1) throw new IOException("Select a recorded trial in the project.");
+            var args=new JsonObject {["path"]=PathUtil.Relative(root,file),["scenario"]=trial.Scenario,["round"]=trial.Round};
+            var result=await server.CallAsync(Tool,args,token);
+            token.ThrowIfCancellationRequested();
+            if(result.IsError || root!=EvidenceHistory.Project(server,Tool)) throw new IOException("Check the trial record and connection.");
+            return new TrialCheckpoints(JsonNode.Parse(result.Text)!,trial);
+        }
+        public TrialCheckpoints(JsonNode data,EvidenceHistory.Attempt trial)
+        {
+            InvalidDataException Invalid()=>new InvalidDataException("시험 기록과 일치하지 않습니다. 파일을 다시 여세요.");
+            if((string?)data["schema"]!="nexa-checkpoints/1" || (string?)data["scenario"]!=trial.Scenario ||
+                (int?)data["round"]!=trial.Round || (string?)data["verdict"]!=trial.Verdict ||
+                data["checkpoints"] is not JsonArray items) throw Invalid();
+            Repositioned=(bool?)data["positionChanged"]??throw Invalid();
+            Points=items.Select(item=>{
+                string Id(string key)=>(string?)item?[key] is string s && s.Length is >0 and <=40 && s.All(char.IsLetterOrDigit)?s:throw Invalid();
+                var p=new Point((int?)item?["step"]??0,Id("kind"),Id("result"),(long?)item?["atUs"]??-1,
+                    (long?)item?["usedUs"],(bool?)item?["missed"]??throw Invalid(),(bool?)item?["late"]??throw Invalid());
+                if(p.Step<1 || p.At is <0 or >9007199254740991L || p.Used is <0 or >9007199254740991L)throw Invalid();
+                return p;
+            }).ToArray();
+            if(Points.Select(p=>p.Step).Distinct().Count()!=Points.Length || Points.Count(p=>p.Result!="Stopped")!=trial.Steps ||
+                trial.Seconds is double seconds && Math.Abs(Points.Select(p=>p.At).DefaultIfEmpty().Max()/1000000d-seconds)>0.001)
+                throw Invalid();
+        }
+    }
+
     public sealed class CycleBreakdown
     {
         public const string Tool="tb_cycle_batch";

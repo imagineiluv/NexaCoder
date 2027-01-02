@@ -215,12 +215,45 @@ namespace NexaCoder.Desktop
                 using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(30));
                 var report=await EvidenceHistory.ReadAsync(server,file.FileName,timeout.Token);
                 if (!Allowed()) throw new IOException("TestBench connection or permissions changed.");
-                ShowHistory(report);
+                ShowHistory(report,server,file.FileName);
             }
             catch (Exception e) { MessageBox.Show(this,e.Message,"TestBench results"); }
         }
 
-        void ShowHistory(EvidenceHistory report)
+        void ShowCheckpoints(Window owner,EvidenceHistory.Attempt trial,TrialCheckpoints data)
+        {
+            var panel=new DockPanel { Margin=new Thickness(20) };
+            var window=new Window { Owner=owner,Title="단계별 시간 기록",Width=900,Height=520,MinWidth=520,MinHeight=340,
+                WindowStartupLocation=WindowStartupLocation.CenterOwner,Content=panel };
+            window.SetResourceReference(BackgroundProperty,"BgBrush");
+            window.SetResourceReference(ForegroundProperty,"TextBrush");
+            var title=new TextBlock { Text=$"{trial.Scenario}   ·   {trial.Round}회   ·   {trial.Verdict}"+
+                (data.Repositioned?"   ·   실행 위치 변경됨":""),FontSize=18,TextWrapping=TextWrapping.Wrap };
+            var note=new TextBlock { Text="막대는 시험 시작부터 단계 기록 시점까지입니다. 측정 구간은 서로 겹칠 수 있습니다.\n시간 초과 시 측정값은 설정한 제한 시간일 수 있습니다.",
+                TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,10,0,14) };
+            foreach(var item in new[]{title,note}){DockPanel.SetDock(item,Dock.Top);panel.Children.Add(item);}
+            var list=new StackPanel { MinWidth=780 };
+            panel.Children.Add(new ScrollViewer { Content=list,HorizontalScrollBarVisibility=ScrollBarVisibility.Auto });
+            long max=Math.Max(1,data.Points.Select(p=>p.At).DefaultIfEmpty().Max());
+            foreach(var p in data.Points)
+            {
+                var row=new DockPanel { Margin=new Thickness(0,5,0,5) };
+                var label=new TextBlock { Text=$"{p.Step:D2}   {p.Kind}   {p.Result}"+(p.Missed?"  시간 초과":"")+(p.Late?"  지연":""),
+                    Width=265,VerticalAlignment=VerticalAlignment.Center,TextWrapping=TextWrapping.Wrap };
+                var times=new TextBlock { Text=$"기록  {p.At/1000d:0.###} ms\n측정  "+(p.Used.HasValue?$"{p.Used/1000d:0.###} ms":"—"),
+                    TextAlignment=TextAlignment.Right,Width=180 };
+                DockPanel.SetDock(times,Dock.Right);
+                var bar=new ProgressBar { Value=p.At,Maximum=max,Height=12,VerticalAlignment=VerticalAlignment.Center,
+                    Background=new SolidColorBrush(Color.FromArgb(36,128,144,164)),BorderThickness=new Thickness(0) };
+                bar.SetResourceReference(Control.ForegroundProperty,p.Missed||p.Late?"PrimaryBrush":"SuccessBrush");
+                row.Children.Add(label);row.Children.Add(times);row.Children.Add(bar);
+                list.Children.Add(row);
+            }
+            if(data.Points.Length==0)list.Children.Add(new TextBlock {Text="기록된 단계가 없습니다."});
+            window.ShowDialog();
+        }
+
+        void ShowHistory(EvidenceHistory report,McpServerConnection server,string path)
         {
             var panel=new DockPanel { Margin=new Thickness(20) };
             var window=new Window { Title="TestBench • recorded results", Owner=this, Width=820,Height=560,MinWidth=580,MinHeight=380,
@@ -249,6 +282,8 @@ namespace NexaCoder.Desktop
                 DockPanel.SetDock(part,Dock.Top);
                 panel.Children.Add(part);
             }
+            using var lifetime=new CancellationTokenSource();
+            window.Closed+=(_,__)=>lifetime.Cancel();
             var table=new ListBox();
             panel.Children.Add(table);
             var failed=new HashSet<string>(report.Trials.Where(t=>t.Verdict=="Fail").Select(t=>t.Scenario));
@@ -272,6 +307,26 @@ namespace NexaCoder.Desktop
                     row.Children.Add(new TextBlock { Text=trial.Seconds.HasValue?$"{trial.Seconds:0.###} s":"—",Width=100 });
                     row.Children.Add(new TextBlock { Text=trial.Steps+(trial.Steps==1?" step":" steps"),Width=98 });
                     row.Children.Add(new TextBlock { Text=trial.Scenario,TextWrapping=TextWrapping.Wrap,MaxWidth=310 });
+                    if(trial.Round>0 && server.Tools.Any(t=>t.Name==TrialCheckpoints.Tool && t.ReadOnlyHint))
+                    {
+                        var inspect=new Button {Content="단계 시간",Padding=new Thickness(8,3,8,3),Margin=new Thickness(8,0,0,0)};
+                        DockPanel.SetDock(inspect,Dock.Right);
+                        row.Children.Insert(0,inspect);
+                        inspect.Click+=async (_,__)=>{
+                            bool Allowed()=>server==_vm.ScenarioServer && _vm.GraphToolsAllowed(TrialCheckpoints.Tool);
+                            if(!Allowed()){MessageBox.Show(window,"시험 시간 조회 권한과 연결을 확인하세요.");return;}
+                            inspect.IsEnabled=false;
+                            try
+                            {
+                                using var timeout=CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+                                timeout.CancelAfter(TimeSpan.FromSeconds(30));
+                                var data=await TrialCheckpoints.ReadAsync(server,path,trial,timeout.Token);
+                                if(window.IsVisible && Allowed())ShowCheckpoints(window,trial,data);
+                            }
+                            catch(Exception ex){if(window.IsVisible)MessageBox.Show(window,ex.Message);}
+                            finally{inspect.IsEnabled=true;}
+                        };
+                    }
                     table.Items.Add(row);
                 }
                 if (table.Items.Count==0) table.Items.Add("No matching trials.");

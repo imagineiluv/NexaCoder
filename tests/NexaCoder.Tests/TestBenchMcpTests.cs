@@ -16,6 +16,20 @@ namespace NexaCoder.Tests
     public class TestBenchMcpTests
     {
         [Fact]
+        public void TrialTimingChecksRoundAndKeepsOverlappingMeasurements()
+        {
+            var row=new JsonObject {["kind"]="Wait",["step"]=1,["atUs"]=500000L,["usedUs"]=900000L,
+                ["result"]="Pass",["late"]=false,["missed"]=false};
+            var data=new JsonObject {["schema"]="nexa-checkpoints/1",["scenario"]="test",["round"]=2,
+                ["verdict"]="Pass",["positionChanged"]=false,["checkpoints"]=new JsonArray(row)};
+            var trial=new EvidenceHistory.Attempt("test",2,"Pass",.5,1,null);
+            Assert.Equal(900000L,Assert.Single(new TrialCheckpoints(data,trial).Points).Used);
+            Assert.Throws<InvalidDataException>(()=>new TrialCheckpoints(data,trial with {Round=1}));
+            row["atUs"]=800000L;
+            Assert.Throws<InvalidDataException>(()=>new TrialCheckpoints(data,trial));
+        }
+
+        [Fact]
         public void DeviceTimingRejectsImpossibleCountsAndPercentiles()
         {
             var node=new JsonObject {["device"]="pc",["id"]="A",["kind"]="Processing",["count"]=1,
