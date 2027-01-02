@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -230,7 +230,7 @@ namespace NexaCoder.Tools.Hosting
             tools.AddProvider(web);
             var screen = new ScreenTools(config);
             tools.AddProvider(screen);
-            if (mcp is not null) tools.AddProvider(mcp);
+            if (mcp is not null) { tools.AddProvider(mcp); tools.Add(new AuthoringDiscoverTool(mcp)).Add(new AuthoringPreviewTool(mcp)); }
             tools.Hide(ModelProfile.For(config).WithoutTools);
             var subagentLlm = config.Agent.Subagent.Llm is { } other ? new OpenAiChatClient(config.Llm.With(other)) : null;
             var newLog = SubagentLogs(store, session);

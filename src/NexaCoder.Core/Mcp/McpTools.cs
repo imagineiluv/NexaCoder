@@ -176,7 +176,9 @@ namespace NexaCoder.Core.Mcp
 
         // Explicit generic authoring broker, read-only foundation. Never reconnect or reissue a bound capability.
         // Existing domain tool execution remains unchanged until the owner API provides full revision-safe mutation receipts.
-        public async Task<ToolResult> InvokeAuthoringAsync(McpAuthoringCapability capability,JsonObject arguments,ToolContext context,CancellationToken cancellationToken,McpArtifactRef? artifact=null)
+        public Task<ToolResult> InvokeAuthoringAsync(McpAuthoringCapability capability,JsonObject arguments,ToolContext context,CancellationToken cancellationToken,McpArtifactRef? artifact=null)
+            => InvokeAuthoringAsync(capability,arguments,context,cancellationToken,artifact,null);
+        public async Task<ToolResult> InvokeAuthoringAsync(McpAuthoringCapability capability,JsonObject arguments,ToolContext context,CancellationToken cancellationToken,McpArtifactRef? artifact,Func<bool>? sourceCurrent)
         {
             var catalog=AuthoringCatalog;var client=_client;int generation=Volatile.Read(ref _catalogGeneration);
             bool Current()
@@ -207,6 +209,7 @@ namespace NexaCoder.Core.Mcp
             if(!permission.Allowed)return ToolResult.Error(permission.Reason??"Not allowed.");
             if(!Current()||context.Permissions.Evaluate(PermissionEngine.McpAction,Name+"/"+capability.Tool)==PermissionEffect.Deny)
                 return ToolResult.Error("Authoring capability changed while approval was pending; refresh before calling.");
+            if(sourceCurrent!=null&&!sourceCurrent())return ToolResult.Error("Source changed while approval was pending; read evidence again.");
             try
             {
                 var result=await client!.CallToolAsync(capability.Tool,args,TimeSpan.FromSeconds(Math.Max(1,Options.TimeoutSeconds)),cancellationToken).ConfigureAwait(false);
@@ -331,7 +334,7 @@ namespace NexaCoder.Core.Mcp
             bool testBench=Options.BuiltIn!=null && Name.Equals(BuiltInMcpRegistry.TestBench,StringComparison.OrdinalIgnoreCase);
             return tools.Where(t=>(Options.Tools.Count==0 || Options.Tools.Contains(t.Name,StringComparer.OrdinalIgnoreCase)) &&
                 // Newly authorized review/plan tools are inspection-only regardless of server version.
-                (!testBench || !new[]{"tb_spec_review","tb_coverage_plan"}.Contains(t.Name,StringComparer.OrdinalIgnoreCase) || t.ReadOnlyHint)).ToList();
+                (!testBench || !new[]{"tb_spec_review","tb_coverage_plan","tb_document_review"}.Contains(t.Name,StringComparer.OrdinalIgnoreCase) || t.ReadOnlyHint)).ToList();
         }
 
         async Task RefreshToolsAsync(McpClient client)
@@ -745,6 +748,11 @@ namespace NexaCoder.Core.Mcp
             {
                 foreach (var info in server.Tools)
                 {
+                    // Evidence-bound owner previews are invoked only through the generic broker, never as raw model-supplied evidence.
+                    if(server.Options.BuiltIn!=null && server.Name.Equals(BuiltInMcpRegistry.TestBench,StringComparison.OrdinalIgnoreCase) && info.Name=="tb_document_review")continue;
+                    if(server.AuthoringCatalog?.Skills.SelectMany(s=>s.Capabilities).Any(c=>c.Matches(info) &&
+                        (string?)c.RequestSchema["properties"]?["evidence"]?["type"]=="string" &&
+                        c.RequestSchema["required"] is JsonArray required && required.Any(x=>(string?)x=="evidence"))==true)continue;
                     var name = ToolName(server.Name, info.Name);
                     for (int i = 2; !names.Add(name); i++) name = ToolName(server.Name, info.Name, "_" + i);
                     tools.Add(new McpTool(name, server, info));

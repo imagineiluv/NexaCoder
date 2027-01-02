@@ -32,7 +32,7 @@ namespace NexaCoder.Tools.Excel
                         for (int i=1;i<=pdf.NumberOfPages;i++)
                         {
                             token.ThrowIfCancellationRequested();
-                            var lines = PdfSignalTable.PageLines(pdf.GetPage(i),name+" • p."+i);
+                            var lines = PdfTextLayout.PageLines(pdf.GetPage(i),name+" • p."+i);
                             int row=0;
                             foreach (var line in lines) yield return ($"p.{i} • row {++row}",line);
                         }

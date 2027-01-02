@@ -56,6 +56,35 @@ namespace NexaCoder.Tests
         static Task<ToolResult> Read(TempRepo repo, object args) => new ReadTool().Run(repo.Context(), args);
 
         [Fact]
+        public async Task DocumentEvidenceReadViewPagesWithCurrentSourceRevision()
+        {
+            using var repo=new TempRepo();var file=repo.Write("spec.txt","left\t\t right\n\nsecond\nthird");
+            var first=await Read(repo,new{path="spec.txt",view="document-evidence",offset=1,limit=1});
+            Assert.False(first.IsError,first.Output);
+            var page=System.Text.Json.Nodes.JsonNode.Parse(first.Output)!;
+            Assert.Equal("nexa-document-evidence-page/1",(string?)page["schema"]);
+            Assert.True((bool)page["complete"]!);Assert.Equal(3,(int)page["totalFragments"]!);Assert.Equal(2,(int)page["nextOffset"]!);
+            var fragment=Assert.Single(page["fragments"]!.AsArray());Assert.Equal("f-000001",(string?)fragment!["fragmentId"]);Assert.Equal("left\t\t right",(string?)fragment["text"]);
+            string revision=(string)page["sourceSha256"]!;
+            Assert.True((await Read(repo,new{path="spec.txt",view="document-evidence",offset=2,limit=1})).IsError);
+            var next=await Read(repo,new{path="spec.txt",view="document-evidence",offset=2,limit=1,sourceRevision=revision});
+            Assert.False(next.IsError,next.Output);var second=System.Text.Json.Nodes.JsonNode.Parse(next.Output)!["fragments"]![0]!;
+            Assert.Equal("f-000002",(string?)second["fragmentId"]);Assert.Equal("line 3",(string?)second["location"]);
+            File.AppendAllText(file,"\nchanged");Assert.True((await Read(repo,new{path="spec.txt",view="document-evidence",offset=2,limit=1,sourceRevision=revision})).IsError);
+        }
+        [Fact]
+        public async Task DocumentEvidenceReadViewBoundsSerializedPagesAndRefusesUnsupportedSources()
+        {
+            using var repo=new TempRepo();repo.Write("large.txt",string.Join("\n",Enumerable.Range(0,60).Select(i=>i+":"+new string('x',1000))));
+            var response=await Read(repo,new{path="large.txt",view="document-evidence",offset=1,limit=60});Assert.False(response.IsError,response.Output);
+            Assert.True(Encoding.UTF8.GetByteCount(response.Output)<=65536);
+            var page=System.Text.Json.Nodes.JsonNode.Parse(response.Output)!;Assert.NotNull(page["nextOffset"]);Assert.Equal(60,(int)page["totalFragments"]!);
+            repo.Write("unsupported.json","{}");Assert.True((await Read(repo,new{path="unsupported.json",view="document-evidence"})).IsError);
+            var path=Book(repo,"review.xlsx","",("Visible",Sheet("<row r=\"1\"><c r=\"A1\"><f>2+2</f><v>4</v></c></row>")),("Hidden*",Sheet("<row r=\"1\">"+Text("A1","private")+"</row>")));
+            var review=await Read(repo,new{path="review.xlsx",view="document-evidence"});Assert.False(review.IsError,review.Output);var evidence=System.Text.Json.Nodes.JsonNode.Parse(review.Output)!;
+            Assert.False((bool)evidence["complete"]!);Assert.Contains("formula-unverified",review.Output);Assert.Contains("hidden-sheet",review.Output);Assert.DoesNotContain("private",review.Output);
+        }
+        [Fact]
         public void GenericDocumentEvidencePreservesSparseCellsAndMarksUnverifiedValues()
         {
             using var repo=new TempRepo();

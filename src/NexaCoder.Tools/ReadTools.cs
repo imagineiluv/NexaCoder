@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -39,7 +39,7 @@ namespace NexaCoder.Tools
 
         public string Description =>
             "Read a text file with line numbers, or list a directory. For large files use offset/limit, " +
-            "or symbol to read one C# type or member (\"Type.Member\"). Word documents (.docx, .doc) are shown as text, Excel workbooks (.xlsx, with their drawings) and SQLite databases (.db) as tables. For TSV or sparse spreadsheet text, use view=table and follow nextRow, or view=raw for physical lines. For scenario evidence use view=scenario, then validate_scenario before canonical tb_validate_draft.";
+            "or symbol to read one C# type or member (\"Type.Member\"). Word documents (.docx, .doc) are shown as text, Excel workbooks (.xlsx, with their drawings) and SQLite databases (.db) as tables. For TSV or sparse spreadsheet text, use view=table and follow nextRow, or view=raw for physical lines. For generic document evidence use view=document-evidence with sourceRevision on continuation. For scenario evidence use view=scenario, then validate_scenario before canonical tb_validate_draft.";
 
         public bool IsReadOnly => true;
 
@@ -49,9 +49,9 @@ namespace NexaCoder.Tools
             ("limit", Schema.Integer("Maximum lines or logical rows to read."), false),
             ("symbol", Schema.String("C# type or member to read instead of a line range."), false),
             ("sheet", Schema.String("Excel: sheet or range, e.g. \"Sheet1\" or \"Sheet1!C5:H40\" (default: the first sheet). SQLite: table (default: list the tables)."), false),
-            ("view", Schema.String("Excel: diagram. TSV/TXT: table (compact rows), raw (physical lines), scenario, validate_scenario."), false),
+            ("view", Schema.String("Excel: diagram. XLSX/PDF/TXT/MD: document-evidence (generic sparse provenance); TSV/TXT: table, raw, scenario, validate_scenario."), false),
             ("headerRow", Schema.Integer("Scenario: row with EQP/PLC, HCM and TC headings."), false),
-            ("sourceRevision", Schema.String("TSV/TXT: sourceRevision from a previous table page; refuse changed files."), false),
+            ("sourceRevision", Schema.String("Document evidence or TSV/TXT: exact sourceRevision from previous page; refuse changed files."), false),
             ("profileJson", Schema.String("validate_scenario: complete candidate JSON."), false),
             ("scenario", Schema.String("validate_scenario: exact candidate scenario ID."), false),
             ("mode", Schema.String("validate_scenario: exact candidate mode ID."), false),
@@ -83,6 +83,8 @@ namespace NexaCoder.Tools
 
             var denied = await context.AuthorizeAsync("read", full, $"Read {display}", null, cancellationToken);
             if (denied is not null) return ToolResult.Error(denied);
+            if (args.GetString("view")=="document-evidence")
+                return DocumentEvidenceView.Page(full,args,Math.Min(MaxChars(context),context.Limits.ToolOutputMaxChars),cancellationToken,context.Limits.MaxFileBytes);
             if (Workbook.IsWorkbook(full))
             {
                 var where = args.GetString("sheet") is { Length: > 0 } sheet ? sheet : args.GetString("symbol");

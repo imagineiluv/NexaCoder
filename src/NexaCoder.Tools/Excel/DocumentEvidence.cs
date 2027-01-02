@@ -85,7 +85,7 @@ namespace NexaCoder.Tools.Excel
                             try
                             {
                                 int row=0;
-                                foreach(var line in PdfSignalTable.PageLines(page,location))Add("line",location+" row "+(++row),line);
+                                foreach(var line in PdfTextLayout.PageLines(page,location))Add("line",location+" row "+(++row),line);
                                 if(page.NumberOfImages>0)Add("page",location,"","image-review");
                             }
                             catch(InvalidDataException){Add("page",location,"","unreadable-page");}
