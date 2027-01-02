@@ -150,6 +150,99 @@ namespace NexaSwarmer.Tests
         }
 
         [Fact]
+        public void KnownStoppedFailureDoesNotParkOtherLanesAndSurvivesRestart()
+        {
+            string failedId, nextId;
+            using (var store = new JobStore(dir))
+            {
+                failedId = store.Create("unavailable-model", "task").Id;
+                var claim = store.ClaimNext()!;
+                nextId = store.Create("healthy-project", "independent task").Id;
+                store.FailKnownStopped(claim.Id, claim.Lease!, "Execution failed (verified stopped).");
+                var failed = store.Get(failedId);
+                Assert.Equal(Stage.Failed, failed.Stage);
+                Assert.Null(failed.Lease);
+                Assert.Null(failed.VerifiedSha);
+                var receipt = Assert.Single(failed.History);
+                Assert.Equal(claim.Lease, receipt.ExecutionId);
+                Assert.Equal(RunOutcome.Unmeasured, receipt.Outcome);
+                var measured = Assert.Single(store.PerformanceRuns(new PerformanceQuery { Role = Stage.Plan, ToUtc = DateTimeOffset.UtcNow.AddMinutes(1) }).Rows);
+                Assert.Equal(RunOutcome.Unmeasured, measured.Outcome);
+                Assert.Null(measured.ElapsedMilliseconds);
+                Assert.Null(measured.PromptTokens);
+                Assert.Null(measured.CompletionTokens);
+                Assert.False(receipt.Result.Success);
+            }
+            using (var store = new JobStore(dir))
+            {
+                Assert.Equal(Stage.Failed, store.Get(failedId).Stage);
+                var next = store.ClaimNext()!;
+                Assert.Equal(nextId, next.Id);
+                // Uncertain exit still parks globally; the new path must not weaken this.
+                store.Interrupt(next.Id, next.Lease!, "Uncertain ownership.");
+                store.Create("third", "must not run");
+                Assert.Null(store.ClaimNext());
+            }
+        }
+
+        [Fact]
+        public void KnownStoppedFailureRespectsCancelAndExactLease()
+        {
+            using var store = new JobStore(dir);
+            var job = store.Create("p", "task");
+            var claim = store.ClaimNext()!;
+            store.Cancel(job.Id);
+            Assert.Throws<InvalidOperationException>(() => store.FailKnownStopped(job.Id, "wrong", "never publish"));
+            Assert.Equal(claim.Lease, store.Get(job.Id).Lease);
+            store.FailKnownStopped(job.Id, claim.Lease!, "must not publish after cancel");
+            var cancelled = store.Get(job.Id);
+            Assert.Equal(Stage.Cancelled, cancelled.Stage);
+            Assert.Null(cancelled.Lease);
+            var receipt = Assert.Single(cancelled.History);
+            Assert.Equal(RunOutcome.Cancelled, receipt.Outcome);
+            Assert.DoesNotContain("must not publish", receipt.Result.Detail);
+            Assert.Throws<InvalidOperationException>(() => store.FailKnownStopped(job.Id, claim.Lease!, "stale"));
+        }
+
+        [Fact]
+        public void KnownStoppedQaFailureDoesNotRetryOrQualifyCandidate()
+        {
+            using var store = new JobStore(dir);
+            var job = store.Create("p", "task");
+            var p = store.ClaimNext()!;
+            store.Finish(job.Id,p.Lease!,new StageResult { Success = true });
+            var d = store.ClaimNext()!;
+            store.Finish(job.Id,d.Lease!,new StageResult { Success = true, CandidateSha = Sha });
+            var qa = store.ClaimNext()!;
+            store.FailKnownStopped(job.Id,qa.Lease!,"Worker exited with invalid evidence.");
+            var failed=store.Get(job.Id);
+            Assert.Equal(Stage.Failed,failed.Stage);
+            Assert.Null(failed.VerifiedSha);
+            Assert.Equal(Sha,failed.CandidateSha); // preserve diagnostic candidate, not release authority
+            Assert.Equal(1,failed.Attempts);
+            Assert.Null(store.ClaimNext());
+            Assert.Throws<InvalidOperationException>(()=>store.Approve(job.Id,Sha));
+        }
+
+        [Fact]
+        public void KnownStoppedFailureCannotMaskPersistenceFault()
+        {
+            using var store = new JobStore(dir);
+            var job = store.Create("p","task");
+            var claim=store.ClaimNext()!;
+            var cs = new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder { DataSource=Path.Combine(dir,"jobs.db"),Pooling=false };
+            using(var connection=new Microsoft.Data.Sqlite.SqliteConnection(cs.ConnectionString))
+            {
+                connection.Open();
+                using var cmd=connection.CreateCommand();
+                cmd.CommandText="CREATE TRIGGER deny_failure BEFORE UPDATE ON swarm_jobs BEGIN SELECT RAISE(ABORT,'synthetic persistence failure'); END";
+                cmd.ExecuteNonQuery();
+            }
+            Assert.ThrowsAny<Exception>(()=>store.FailKnownStopped(job.Id,claim.Lease!,"known stopped"));
+            Assert.Throws<InvalidOperationException>(()=>store.ClaimNext());
+            Assert.Throws<InvalidOperationException>(()=>store.Get(job.Id));
+        }
+        [Fact]
         public void OwnerMustAcknowledgeInterruptedExecutionBeforeRetiring()
         {
             using var store = new JobStore(dir);

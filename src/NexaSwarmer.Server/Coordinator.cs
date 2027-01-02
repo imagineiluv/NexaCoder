@@ -311,7 +311,8 @@ namespace NexaSwarmer.Server
 
         async Task ExecuteClaimAsync(Job claim)
         {
-
+                StageResult result;
+                bool launchAttempted = false, ownershipUncertain = false;
                 try
                 {
                     var config = catalog.Read().Config;
@@ -334,6 +335,8 @@ namespace NexaSwarmer.Server
                         if (string.IsNullOrEmpty(value)) throw new InvalidOperationException("Selected role credential is unavailable.");
                         environment[selectedKey!] = value;
                     }
+                    // A launch exception alone is not proof that no process survives.
+                    launchAttempted = ownershipUncertain = true;
                     using var owner = OwnedProcess.Start(worker, new[] { input, output }, run, environment, false, process =>
                         File.WriteAllText(Path.Combine(run, "worker.pid"), process.Id + "|" + process.StartTime.ToUniversalTime().ToString("o")));
                     var process = owner.Process;
@@ -344,28 +347,66 @@ namespace NexaSwarmer.Server
                         if (deadline.Elapsed.TotalSeconds > p.StageTimeoutSeconds + 15)
                         {
                             owner.StopAndWait(TimeSpan.FromSeconds(3));
+                            ownershipUncertain = false;
                             throw new OperationCanceledException("Worker exceeded hard deadline; owned process tree stopped. Inspect worktree before retirement.");
                         }
                         // A graceful shutdown waits for the owned worker, maintaining the lease.
                         await Task.Delay(250);
                     }
                     owner.StopAndWait(TimeSpan.FromSeconds(3));
+                    ownershipUncertain = false;
                     if (process.ExitCode != 0 || !File.Exists(output)) throw new IOException("Worker exit/result not verified; inspect execution before retry.");
-                    var result = JsonSerializer.Deserialize<StageResult>(File.ReadAllText(output), JobStore.Json) ?? throw new IOException("Missing stage result.");
+                    result = ReadWorkerResult(output, claim);
                     if (claim.Stage == Stage.Test && result.Success)
                     {
                         string expected = Path.Combine(run, "qa-evidence.json");
                         if (!TestEvidence.VerifyManifest(result, expected, TestEvidence.ResolveLanes(p, p.Repository), Baseline(claim)))
                             throw new IOException("QA evidence mismatch.");
                     }
-                    store.Finish(claim.Id, claim.Lease!, result);
+                }
+                catch (Exception e) when (!ownershipUncertain && IsKnownInfrastructureFailure(e))
+                {
+                    // No launch happened, or the full owned tree was positively verified stopped.
+                    // No model outcome can be inferred from an invalid or unavailable receipt.
+                    store.FailKnownStopped(claim.Id, claim.Lease!, (launchAttempted ? "Execution failed after verified stop: " :
+                        "Execution failed before launch: ") + e.GetType().Name);
+                    return;
                 }
                 catch (Exception e)
                 {
-                    // Unexpected worker termination or timeout may leave a child alive. Stop scheduling pending operator inspection.
+                    // Uncertain ownership or unexpected faults park scheduling for operator inspection.
                     store.Interrupt(claim.Id, claim.Lease!, "Execution parked: " + e.GetType().Name);
+                    return;
                 }
+                // Persistence errors are not execution failures. Let them fault the scheduler;
+                // the store may no longer have authority to publish or release any lease.
+                store.Finish(claim.Id, claim.Lease!, result);
 
+        }
+
+        static bool IsKnownInfrastructureFailure(Exception e) =>
+            e is IOException || e is JsonException || e is ArgumentException ||
+            e is InvalidOperationException || e is UnauthorizedAccessException ||
+            e is OperationCanceledException || e is System.ComponentModel.Win32Exception ||
+            e is NotSupportedException;
+
+        static StageResult ReadWorkerResult(string output, Job claim)
+        {
+            using var stream = new FileStream(output, FileMode.Open, FileAccess.Read, FileShare.Read);
+            if (stream.Length > 64L * 1024 * 1024) throw new IOException("Stage result exceeds bound.");
+            using var document = JsonDocument.Parse(stream);
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) throw new JsonException("Stage result must be an object.");
+            var flags = root.EnumerateObject().Where(p => string.Equals(p.Name, "success", StringComparison.OrdinalIgnoreCase)).ToArray();
+            if (flags.Length != 1 || (flags[0].Value.ValueKind != JsonValueKind.True && flags[0].Value.ValueKind != JsonValueKind.False))
+                throw new JsonException("Stage result requires an explicit success flag.");
+            var result = JsonSerializer.Deserialize<StageResult>(root.GetRawText(), JobStore.Json) ?? throw new JsonException("Missing stage result.");
+            if (result.Success && !JobStore.IsCommit(result.CandidateSha))
+                throw new IOException("Successful stage result requires a candidate revision.");
+            if ((claim.Stage == Stage.Test || claim.Stage == Stage.Review) &&
+                (!JobStore.IsCommit(claim.CandidateSha) || result.CandidateSha != claim.CandidateSha))
+                throw new IOException("Stage result candidate does not match the claimed revision.");
+            return result;
         }
     }
 }

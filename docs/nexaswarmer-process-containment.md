@@ -29,3 +29,9 @@ isolation requires separate restricted identities/sandboxing and access policies
  
 Native tests exercise output capture, independent process preservation, job close
 after root exit, pre-resume failure, fast exit status and credential allowlisting.
+
+## Execution fault isolation
+
+A failure before process launch, or after the full owned Windows Job Object tree is verified stopped, may retire only the exact matching stage lease as Failed. Invalid or missing worker receipts, nonzero exit, verified hard timeout, unavailable credentials and malformed QA evidence do not trigger automatic repair or retry. They record a sanitized infrastructure exception category with an Unmeasured outcome, no model token or elapsed-time values, and no verified candidate. Valid worker failure receipts still use their existing controlled stage transitions, including QA repair when the candidate matches the claimed revision. Cancellation wins atomically and late outcomes are discarded.
+
+A failed launch attempt is not itself proof that the process tree stopped. Uncertain ownership, unexpected failures and restart interruption retain the global scheduling park. A state-persistence failure propagates without converting it into a successful lease release; the store fails closed. This isolation is a scheduling guarantee for known-stopped execution, not an OS security sandbox or an assertion that the failed worktree is clean. Inspect the preserved worktree before any fresh job.

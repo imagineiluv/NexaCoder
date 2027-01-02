@@ -342,6 +342,31 @@ namespace NexaSwarmer.Core
                 var next = Clone(job); next.Lease = null; Save(next);
             }
         }
+        /// <summary>Release an exact lease only after the caller proves no owned execution can remain.
+        /// Infrastructure failures are terminal but unmeasured; no repair or replay is authorized.</summary>
+        public void FailKnownStopped(string id, string lease, string detail)
+        {
+            lock (gate)
+            {
+                var job = Lookup(id);
+                if (job.Lease == null || !string.Equals(job.Lease, lease, StringComparison.Ordinal))
+                    throw new InvalidOperationException("Stale execution lease.");
+                var next = Clone(job);
+                if (job.Stage == Stage.Cancelled)
+                {
+                    next.Lease = null;
+                    Save(next);
+                    return;
+                }
+                if (!PerformanceProjection.IsExecutionRole(job.Stage))
+                    throw new InvalidOperationException("Stage cannot fail execution.");
+                RecordTermination(next, RunOutcome.Unmeasured, detail);
+                next.Stage = Stage.Failed;
+                next.Lease = null;
+                next.VerifiedSha = null;
+                Save(next);
+            }
+        }
         public void Interrupt(string id, string lease, string detail)
         {
             lock (gate)
