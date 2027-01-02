@@ -410,6 +410,19 @@ namespace NexaCoder.Tests
             Assert.Equal(b,File.ReadAllBytes(two));
         }
         [Fact]
+        public void MapInventoryRejectsAddedAndReplacedWorkflowsEvenFromEmptyFolder()
+        {
+            using var pc = new TempRepo();
+            var folder = Path.GetDirectoryName(pc.Write("settings.yaml",""))!;
+            MapRelocation.CheckInventory(folder,Array.Empty<string>());
+            var first = pc.Write("first.workflow","{}");
+            Assert.Throws<IOException>(() => MapRelocation.CheckInventory(folder,Array.Empty<string>()));
+            MapRelocation.CheckInventory(folder,new[]{first});
+            File.Move(first,pc.Path_("second.workflow"));
+            Assert.Throws<IOException>(() => MapRelocation.CheckInventory(folder,new[]{first}));
+        }
+
+        [Fact]
         public void WordMapRelocationProtectsScopeAndRejectsChangedDependencies()
         {
             using var pc = new TempRepo();

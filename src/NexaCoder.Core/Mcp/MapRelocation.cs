@@ -152,9 +152,30 @@ namespace NexaCoder.Core.Mcp
                 "\nOnly listed edits will be saved. Review dynamic and unselected references and run the full suite.";
         }
 
+        private Action? checkInventory;
+        private bool isRename;
+
+        internal static void CheckInventory(string directory,string[] expected)
+        {
+            const string message = "워크플로우 목록이 변경되었습니다. 영향 분석을 다시 실행하세요.";
+            for (var parent = new DirectoryInfo(directory); parent != null; parent = parent.Parent)
+                if ((parent.Attributes & FileAttributes.ReparsePoint) != 0) throw new IOException(message);
+
+            var remaining = new HashSet<string>(expected.Select(Path.GetFullPath),StringComparer.OrdinalIgnoreCase);
+            foreach (var path in Directory.EnumerateFiles(directory,"*.workflow",SearchOption.TopDirectoryOnly))
+                if (!remaining.Remove(path) || (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+                    throw new IOException(message);
+            if (remaining.Count != 0) throw new IOException(message);
+        }
+
         public void Commit(bool undo)
         {
             if (Applied != undo) throw new InvalidOperationException("Preview again.");
+            if (!undo)
+            {
+                if (isRename && IncompleteScope) throw new IOException("이름 변경 전에 장비 워크플로우 전체를 검사하세요.");
+                checkInventory?.Invoke();
+            }
             edits.Commit(undo);
             Applied = !undo;
         }
@@ -183,14 +204,28 @@ namespace NexaCoder.Core.Mcp
             var response = await server.CallAsync(tool,args,token);
             token.ThrowIfCancellationRequested();
             if (response.IsError) throw new IOException(response.Text);
+            var report = JsonNode.Parse(response.Text)!;
             MapRelocation change;
-            if(rename)change=new MapRelocation(map,config,root,observed,JsonNode.Parse(response.Text)!,block,destination,
+            if(rename)change=new MapRelocation(map,config,root,observed,report,block,destination,
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"NexaCoder","GraphBackups",Guid.NewGuid().ToString("N")));
-            else change=new MapRelocation(map,observed,JsonNode.Parse(response.Text)!,block,Path.Combine(
+            else change=new MapRelocation(map,observed,report,block,Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"NexaCoder","GraphBackups",Guid.NewGuid().ToString("N")));
             foreach(var file in workflows.Concat(expect==null?Array.Empty<string>():new[]{expect}))
                 change.sources.Add(PathUtil.Relative(root,file),(file,observed[file]));
-            if (JsonNode.Parse(response.Text)?["workflowScope"] is JsonObject scope && (bool?)scope["complete"] == false)
+            change.isRename = rename;
+            var scope = report["workflowScope"] as JsonObject;
+            if ((bool?)scope?["complete"] == true)
+            {
+                string? relative = (string?)scope!["directory"];
+                string? directory = relative == null ? Path.GetDirectoryName(workflows.FirstOrDefault() ?? "") :
+                    Path.GetFullPath(Path.Combine(root,relative));
+                if (string.IsNullOrEmpty(directory) || !PathUtil.IsUnder(root,directory!))
+                    throw new IOException("장비 폴더를 확인할 수 없습니다. TestBench를 업데이트하세요.");
+                var snapshot = workflows.ToArray();
+                change.checkInventory = () => CheckInventory(directory!,snapshot);
+                change.checkInventory();
+            }
+            else if (scope != null)
             {
                 change.IncompleteScope = true;
                 var missing = scope["missing"]!.AsArray();
