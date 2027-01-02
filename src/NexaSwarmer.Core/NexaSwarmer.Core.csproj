@@ -27,6 +27,7 @@
     <Compile Include="Profiles.cs" />
     <Compile Include="ProfileCatalog.cs" />
     <Compile Include="TestEvidence.cs" />
+    <Compile Include="StageProgress.cs" />
     <Compile Include="..\SharedAssemblyInfo.cs"><Link>Properties\SharedAssemblyInfo.cs</Link></Compile>
   </ItemGroup>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />

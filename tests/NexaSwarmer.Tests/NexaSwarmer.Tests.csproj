@@ -32,6 +32,7 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="EvidenceTests.cs" />
+    <Compile Include="StageProgressTests.cs" />
     <Compile Include="WorkflowTests.cs" />
     <Compile Include="ProfileTests.cs" />
     <Compile Include="..\..\src\SharedAssemblyInfo.cs"><Link>Properties\SharedAssemblyInfo.cs</Link></Compile>
