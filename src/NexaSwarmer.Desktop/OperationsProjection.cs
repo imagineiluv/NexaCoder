@@ -126,6 +126,26 @@ namespace NexaSwarmer.Desktop
         public PerformanceGroupDto[] Groups { get; set; } = Array.Empty<PerformanceGroupDto>();
         public PerformanceRunDto[] Rows { get; set; } = Array.Empty<PerformanceRunDto>();
     }
+    public sealed class ProposalDraftDto
+    {
+        public string Name { get; set; } = "";
+        public WorkflowNodeDraft[] Nodes { get; set; } = Array.Empty<WorkflowNodeDraft>();
+        public string? ExpectedConfigRevision { get; set; }
+        public string? TemplateId { get; set; }
+        public int? ExpectedRevision { get; set; }
+        public string? Provenance { get; set; }
+    }
+    public sealed class WorkflowProposalDto
+    {
+        public string Id { get; set; } = "";
+        public string State { get; set; } = "";
+        public DateTimeOffset CreatedUtc { get; set; }
+        public DateTimeOffset UpdatedUtc { get; set; }
+        public string ExpectedConfigRevision { get; set; } = "";
+        public string? ConfiguredModel { get; set; }
+        public ProposalDraftDto? Draft { get; set; }
+        public string? ErrorCode { get; set; }
+    }
     public static class OperationsProjection
     {
         public static string? Validate(IReadOnlyList<WorkflowNodeDraft> nodes)
@@ -150,6 +170,31 @@ namespace NexaSwarmer.Desktop
                 visiting.Remove(id);done.Add(id);return true;
             }
             return nodes.All(n=>Visit(n.Id)) ? null : "Dependency cycle detected.";
+        }
+        public static string[][] Topology(IReadOnlyList<WorkflowNodeDraft> nodes)
+        {
+            if(Validate(nodes)!=null)return Array.Empty<string[]>();
+            var completed=new HashSet<string>(StringComparer.Ordinal);
+            var result=new List<string[]>();
+            while(completed.Count<nodes.Count)
+            {
+                var level=nodes.Where(n=>!completed.Contains(n.Id) && n.Dependencies.All(d=>completed.Contains(d.NodeId)))
+                    .Select(n=>n.Id).OrderBy(x=>x,StringComparer.Ordinal).ToArray();
+                if(level.Length==0)return Array.Empty<string[]>();
+                result.Add(level);foreach(var id in level)completed.Add(id);
+            }
+            return result.ToArray();
+        }
+        public static string? ValidateProposal(ProposalDraftDto? draft,string expectedConfigRevision,IEnumerable<string> allowlist)
+        {
+            if(draft==null || string.IsNullOrWhiteSpace(expectedConfigRevision) || draft.ExpectedConfigRevision!=expectedConfigRevision ||
+                draft.TemplateId!=null || draft.ExpectedRevision.HasValue || (draft.Provenance!=null && !string.Equals(draft.Provenance,"unclassified",StringComparison.OrdinalIgnoreCase)))
+                return "Proposal is not a fresh draft for the reviewed configuration.";
+            if(string.IsNullOrWhiteSpace(draft.Name)||draft.Name.Trim().Length>128)return "Proposal has an invalid name.";
+            var allowed=new HashSet<string>(allowlist,StringComparer.Ordinal);
+            if(draft.Nodes==null || draft.Nodes.Any(n=>n==null || !allowed.Contains(n.ProjectId)))return "Proposal includes a project outside the allowlist.";
+            if(draft.Nodes.Any(n=>n.Dependencies==null || n.Dependencies.Any(d=>d==null)))return "Proposal dependencies are invalid.";
+            return Validate(draft.Nodes);
         }
         public static IEnumerable<DateTimeOffset> Preview(DateTimeOffset start, int intervalMinutes, int count)
         {

@@ -57,6 +57,37 @@ namespace NexaSwarmer.Desktop
             if (string.Equals(outcome,"Unmeasured",StringComparison.OrdinalIgnoreCase)) return "Unmeasured";
             return receipt.Result.Success ? "Complete" : "Attention";
         }
+        public static string PageQuery(int offset,string? query,string? status)
+        {
+            if(offset<0)throw new ArgumentOutOfRangeException(nameof(offset));
+            string route="jobs/page?offset="+offset.ToString(CultureInfo.InvariantCulture)+"&limit=50&compact=true";
+            if(!string.IsNullOrWhiteSpace(status) && !string.Equals(status,"All",StringComparison.OrdinalIgnoreCase))route+="&status="+Uri.EscapeDataString(status!.ToLowerInvariant());
+            if(!string.IsNullOrWhiteSpace(query))route+="&boardSearch="+Uri.EscapeDataString(query!);
+            return route;
+        }
+        public static bool CanApprove(Job? job,bool current) => current && job?.Stage==Stage.AwaitingApproval && job.Lease==null && JobStore.IsCommit(job.CandidateSha) && job.CandidateSha==job.VerifiedSha;
+        public static string NextAction(Job? job,bool current)
+        {
+            if(job==null)return "Select a job to inspect its current gate.";
+            if(!current)return "Job detail is stale or loading. Refresh before taking action.";
+            if(job.Stage==Stage.Cancelled && job.Lease!=null)return "Cancellation requested. Wait for verified worker termination.";
+            if(job.Stage==Stage.AwaitingApproval)return CanApprove(job,true)?"Review evidence and exact candidate before approving. Approval does not merge.":"Approval evidence is incomplete; refresh and reconcile the exact candidate.";
+            if(job.Stage==Stage.Approved)return "Approved, not integrated by this action. Prepare release evidence; integration is separate.";
+            if(job.Stage==Stage.Interrupted)return "Inspect uncertain worker and worktree; retire only after reconciliation.";
+            if(job.Stage==Stage.Failed)return "Stopped with a recorded failure. Inspect the latest issue before creating a new job.";
+            if(job.Stage==Stage.Cancelled)return "Cancelled. No further action is queued.";
+            if(job.Lease==null)return "Queued for "+job.Stage+". Waiting for a worker.";
+            return "Worker active: "+job.Stage+". Await stage evidence; no completion claim yet.";
+        }
+        public static string QaSummary(Job? job)
+        {
+            if(job==null)return "QA not measured";
+            var last=job.History.LastOrDefault(h=>h.Stage==Stage.Test);
+            if(last==null)return "QA not measured";
+            if(!last.Result.Success)return "Last QA not passed";
+            if(job.CandidateSha==null || job.VerifiedSha!=job.CandidateSha || last.Result.CandidateSha!=job.CandidateSha)return "QA recheck required";
+            return "QA evidence: "+last.Result.Tests.ToString(CultureInfo.InvariantCulture)+" tests, "+last.Result.FailedTests.ToString(CultureInfo.InvariantCulture)+" failed, "+last.Result.SkippedTests.ToString(CultureInfo.InvariantCulture)+" skipped";
+        }
         public static bool Matches(Job job, string? query, string? filter)
         {
             if (!string.IsNullOrEmpty(filter) && filter != "All" && State(job) != filter) return false;

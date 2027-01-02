@@ -20,9 +20,10 @@ namespace NexaSwarmer.Desktop
         readonly Action<string> openJob;
         readonly ObservableCollection<WorkflowNodeDraft> nodes = new ObservableCollection<WorkflowNodeDraft>();
         readonly Dictionary<string,string> pendingManualRuns = new Dictionary<string,string>(StringComparer.Ordinal);
+        readonly Dictionary<string,int> plannerTimeouts=new Dictionary<string,int>(StringComparer.Ordinal);
         readonly Dictionary<string,string> profileRevisions = new Dictionary<string,string>(StringComparer.Ordinal);
         WorkflowTemplateDto[] templates = Array.Empty<WorkflowTemplateDto>();
-        WorkflowTemplateDto? editing;
+        WorkflowTemplateDto? editing; private string? configRevision, proposalConfigRevision; private string[]? proposalAllowedProjects;
         WorkflowNodeDraft? editingNode;
         bool busy, syncing, dirty, closed;
         string performanceQuery = "";
@@ -58,6 +59,7 @@ namespace NexaSwarmer.Desktop
         void UpdateControls()
         {
             if(RunButton==null || ScheduleGrid==null || EnableScheduleButton==null || DisableScheduleButton==null || OccurrenceNodes==null || OccurrenceJobButton==null || PerformanceRuns==null || PerfJobButton==null)return;
+            if(PlannerButton!=null)PlannerButton.IsEnabled=!busy && !string.IsNullOrWhiteSpace(configRevision) && profileRevisions.Count>0;
             RunButton.IsEnabled = !busy && editing!=null && !dirty && NodeFieldsMatch();
             EnableScheduleButton.IsEnabled = !busy && ScheduleGrid.SelectedItem is ScheduleDto a && !a.Enabled;
             DisableScheduleButton.IsEnabled = !busy && ScheduleGrid.SelectedItem is ScheduleDto b && b.Enabled;
@@ -105,9 +107,8 @@ namespace NexaSwarmer.Desktop
         async Task LoadTemplates(string? chosen)
         {
             var config=await Call<ConfigSnapshot>("config",HttpMethod.Get);
-            profileRevisions.Clear();
-            foreach(var p in config.Config.Projects.Where(x=>x.AllowTrustedExecution))
-                profileRevisions[p.Id]=p.Revision();
+            configRevision=config.Revision; profileRevisions.Clear(); plannerTimeouts.Clear();
+            foreach(var p in config.Config.Projects.Where(x=>x.AllowTrustedExecution)){profileRevisions[p.Id]=p.Revision();plannerTimeouts[p.Id]=p.StageTimeoutSeconds;}
             ProjectPicker.ItemsSource=profileRevisions.Keys.OrderBy(x=>x,StringComparer.Ordinal).ToArray();
             await LoadTemplateChoices();
             syncing=true;
@@ -120,7 +121,7 @@ namespace NexaSwarmer.Desktop
             syncing=true;
             try
             {
-                editing=value;editingNode=null;TemplateName.Text=value?.Name??"";
+                editing=value;editingNode=null;proposalConfigRevision=null;proposalAllowedProjects=null;TemplateName.Text=value?.Name??"";
                 string provenance=value?.Provenance??"unclassified";
                 TemplateProvenance.SelectedItem=TemplateProvenance.Items.OfType<ComboBoxItem>().FirstOrDefault(x=>string.Equals(x.Tag?.ToString(),provenance,StringComparison.OrdinalIgnoreCase));
                 nodes.Clear();
@@ -131,7 +132,7 @@ namespace NexaSwarmer.Desktop
                 NodeGrid.SelectedItem=nodes.FirstOrDefault();
                 DisplayNode(NodeGrid.SelectedItem as WorkflowNodeDraft);
                 RevisionText.Text=value==null?"New draft":"Saved revision "+value.Revision+" / "+value.Id;
-                dirty=false;ValidationText.Text="";
+                dirty=false;ValidationText.Text="";UpdateDagPreview();
             }
             finally{syncing=false;}
             UpdateControls();
@@ -171,8 +172,42 @@ namespace NexaSwarmer.Desktop
         }
         void MarkDirty()
         {
-            dirty=true;ValidationText.Text="Unsaved edits";UpdateControls();
+            dirty=true;ValidationText.Text="Unsaved edits";UpdateDagPreview();UpdateControls();
         }
+        void UpdateDagPreview()
+        {
+            if(DagPreview==null)return;
+            var levels=OperationsProjection.Topology(nodes);
+            DagPreview.Text=levels.Length==0?"Dependency levels: invalid or empty; validate draft":"Potential readiness levels (not execution order): "+string.Join("  →  ",levels.Select((l,i)=>"L"+(i+1)+" ["+string.Join(", ",l)+"]"));
+        }
+        void OpenPlanner(object sender,RoutedEventArgs e)
+        {
+            if(!HasPlannerConfig())return;
+            var review=new PlannerWindow(request, configRevision!, profileRevisions.Keys.OrderBy(x=>x,StringComparer.Ordinal).ToArray(),plannerTimeouts){Owner=this};
+            if(review.ShowDialog()!=true || review.SelectedDraft==null)return;
+            if(!ConfirmDiscard())return;
+            LoadPlannerDraft(review.SelectedDraft,review.AllowedProjects);
+        }
+        void LoadPlannerDraft(ProposalDraftDto draft,string[] allowed)
+        {
+            var error=OperationsProjection.ValidateProposal(draft,configRevision!,allowed);
+            if(error!=null){Status.Text=error;return;}
+            syncing=true;TemplateList.SelectedItem=null;syncing=false;
+            ResetTemplate(null);
+            syncing=true;
+            try
+            {
+                TemplateName.Text=draft.Name;
+                foreach(var n in draft.Nodes)nodes.Add(new WorkflowNodeDraft{Id=n.Id,Goal=n.Goal,ProjectId=n.ProjectId,ProfileRevision=n.ProfileRevision,
+                    Dependencies=n.Dependencies.Select(x=>new WorkflowDependencyDraft{NodeId=x.NodeId,Kind=x.Kind}).ToList()});
+                proposalConfigRevision=draft.ExpectedConfigRevision;proposalAllowedProjects=allowed.ToArray();
+                RevisionText.Text="Planner draft — review, edit, validate and save explicitly";
+            }
+            finally{syncing=false;}
+            MarkDirty();Reselect(nodes.FirstOrDefault());
+            Status.Text="Draft imported for human review only. No workflow saved or queued.";
+        }
+        bool HasPlannerConfig()=>!busy && !string.IsNullOrWhiteSpace(configRevision) && profileRevisions.Count>0;
         void CommitNode()
         {
             if(editingNode==null || NodeFieldsMatch())return;
@@ -249,6 +284,7 @@ namespace NexaSwarmer.Desktop
             CommitNode();Reselect(editingNode);
             if(string.IsNullOrWhiteSpace(TemplateName.Text) || TemplateName.Text.Trim().Length>128) return "Template name is required.";
             if(TemplateProvenance.SelectedItem is not ComboBoxItem) return "Select a supported owner-declared provenance.";
+            if(proposalConfigRevision!=null && (proposalConfigRevision!=configRevision || proposalAllowedProjects==null || nodes.Any(n=>!proposalAllowedProjects.Contains(n.ProjectId,StringComparer.Ordinal))))return "Planner draft configuration or project allowlist changed. Regenerate before saving.";
             var error=OperationsProjection.Validate(nodes);
             if(error!=null)return error;
             if(nodes.Any(n=>!profileRevisions.ContainsKey(n.ProjectId)))return "Every node must use an enabled project.";
@@ -263,7 +299,7 @@ namespace NexaSwarmer.Desktop
             var error=ValidateDraft();if(error!=null){ValidationText.Text=error;return;}
             await Execute(async()=>
             {
-                var payload=new {templateId=editing?.Id,expectedRevision=editing?.Revision,name=TemplateName.Text.Trim(),provenance=SelectedTag(TemplateProvenance),
+                var payload=new {templateId=editing?.Id,expectedRevision=editing?.Revision,name=TemplateName.Text.Trim(),provenance=SelectedTag(TemplateProvenance), expectedConfigRevision=proposalConfigRevision,
                     nodes=nodes.Select(n=>new {n.Id,n.ProjectId,n.Goal,profileRevision=profileRevisions[n.ProjectId],dependencies=n.Dependencies}).ToArray()};
                 if(System.Text.Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(payload,JobStore.Json))>64000)
                     throw new InvalidOperationException("Template payload too large; reduce node goals.");
@@ -400,7 +436,8 @@ namespace NexaSwarmer.Desktop
         async Task LoadGroups()
         {
             var page=await Call<PerformancePageDto>("performance/summary?"+performanceQuery+"&offset="+groupOffset+"&limit="+PageSize,HttpMethod.Get);
-            PerformanceGroups.ItemsSource=page.Groups;groupTotal=page.Total;
+            var selected=PerformanceGroups.SelectedItem as PerformanceGroupDto;PerformanceGroups.ItemsSource=page.Groups;groupTotal=page.Total;
+            PerformanceGroups.SelectedItem=page.Groups.FirstOrDefault(g=>selected!=null && g.Role==selected.Role && g.ConfiguredModel==selected.ConfiguredModel && g.ProfileRevision==selected.ProfileRevision && g.Provenance==selected.Provenance)??page.Groups.FirstOrDefault();
             PerfSummary.Text="Groups "+(page.Total==0?0:page.Offset+1)+"-"+Math.Min(page.Offset+page.Groups.Length,page.Total)+" / "+page.Total+" | "+page.SampleCount+" / "+page.MatchedCount+" observed samples"+(page.Truncated?" | BOUNDED SAMPLE - incomplete coverage":"");
         }
         async Task LoadRuns()
@@ -413,6 +450,14 @@ namespace NexaSwarmer.Desktop
         async void NextGroups(object sender,RoutedEventArgs e){if(busy||groupOffset+PageSize>=groupTotal||performanceQuery.Length==0)return;groupOffset+=PageSize;await Execute(LoadGroups);}
         async void PrevRuns(object sender,RoutedEventArgs e){if(busy||runOffset==0||performanceQuery.Length==0)return;runOffset=Math.Max(0,runOffset-PageSize);await Execute(LoadRuns);}
         async void NextRuns(object sender,RoutedEventArgs e){if(busy||runOffset+PageSize>=runTotal||performanceQuery.Length==0)return;runOffset+=PageSize;await Execute(LoadRuns);}
+        void SelectPerformanceGroup(object sender,SelectionChangedEventArgs e)
+        {
+            if(PerformanceGroupDetail==null)return;
+            PerformanceGroupDetail.Text=PerformanceGroups.SelectedItem is PerformanceGroupDto group?
+                "Completed "+group.Passed+" pass / "+group.Failed+" fail | Interrupted / cancelled / unmeasured "+group.Other+
+                " | Prompt / output tokens "+group.Tokens+" ("+group.TokenCoverage+") | Wall duration "+group.Duration :
+                "Select a group for outcome counts, token coverage and wall duration.";
+        }
         void SelectPerformanceRun(object sender,SelectionChangedEventArgs e)=>UpdateControls();
         void OpenPerformanceJob(object sender,RoutedEventArgs e)
         {

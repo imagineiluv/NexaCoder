@@ -75,6 +75,26 @@ class OperationsFixture
         Assert(Find<TextBlock>(w,"PerfSummary").Text.Contains("BOUNDED SAMPLE"),"Truncated performance clearly disclosed");
         var group=(PerformanceGroupDto)Find<DataGrid>(w,"PerformanceGroups").Items[0];
         Assert(group.Outcome=="Not measured" && group.Duration=="Not measured","Missing outcome and duration not fabricated");
+        var planner=new PlannerWindow(transport,"abc",new[]{"p"});
+        planner.Width=780;planner.Height=600;planner.Measure(new Size(780,600));planner.Arrange(new Rect(0,0,780,600));planner.UpdateLayout();
+        Assert(!((Button)planner.FindName("ImportButton")).IsEnabled,"Planner cannot import before validated receipt");
+        planner.GetType().GetField("allowed",Private).SetValue(planner,new[]{"p"});
+        var draft=new ProposalDraftDto{Name="draft",ExpectedConfigRevision="abc",Nodes=new[]{new WorkflowNodeDraft{Id="draft-1",ProjectId="p",Goal="planned goal"}}};
+        var proposal=new WorkflowProposalDto{Id="44444444444444444444444444444444",State="ready",ExpectedConfigRevision="abc",Draft=draft};
+        planner.GetType().GetMethod("Apply",Private).Invoke(planner,new object[]{proposal});
+        Assert(((Button)planner.FindName("ImportButton")).IsEnabled,"Validated draft available for review");
+        draft.Nodes[0].ProjectId="outside";
+        planner.GetType().GetMethod("Apply",Private).Invoke(planner,new object[]{proposal});
+        Assert(!((Button)planner.FindName("ImportButton")).IsEnabled,"Unallowed project blocks import");
+        draft.Nodes[0].ProjectId="p";
+        planner.Close();
+        int preImport=calls.Count;
+        Invoke(w,"LoadPlannerDraft",draft,new[]{"p"});
+        Assert(calls.Count==preImport && !Find<Button>(w,"RunButton").IsEnabled,"Import does not save or run");
+        Assert(Find<TextBlock>(w,"DagPreview").Text.Contains("draft-1"),"Lightweight DAG preview");
+        Invoke(w,"SaveTemplate",null,new RoutedEventArgs());
+        Pump(()=>!(bool)w.GetType().GetField("busy",Private).GetValue(w));
+        Assert(savedBody.Contains("expectedConfigRevision = abc"),"Reviewed draft save pins expected configuration revision");
         Assert(!calls.Any(x=>x.StartsWith("POST templates/run"))&&!calls.Any(x=>x.Contains("/enabled")),"Fixture performed no run or activate request");
         w.Close();app.Shutdown();
     }

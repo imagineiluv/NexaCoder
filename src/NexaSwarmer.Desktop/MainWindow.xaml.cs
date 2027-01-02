@@ -22,21 +22,28 @@ namespace NexaSwarmer.Desktop
         readonly string root = Path.GetFullPath(Environment.GetEnvironmentVariable("NEXASWARMER_DATA_DIR") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NexaSwarmer"));
         readonly HttpClient client = new HttpClient(new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(5) };
         readonly DispatcherTimer timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
+        readonly DispatcherTimer filterTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(220) };
+        readonly Func<string,HttpMethod,object?,Task<string>>? mockTransport;
         bool busy;
         bool hasConnected;
         bool connectedNow;
         string lastJobRevision = ""; private Job[] snapshot = Array.Empty<Job>(); private string? selectedJobId; private bool updatingRows;
-        public MainWindow()
+        private int pageOffset,pageTotal; private Job? selectedDetail; private bool detailCurrent, refreshPending, operationsOpen, closed; private long boardGeneration;
+        public MainWindow() : this(null) { }
+        public MainWindow(Func<string,HttpMethod,object?,Task<string>>? mockTransport)
         {
+            this.mockTransport=mockTransport;
             InitializeComponent();
             ShowRoleCards(null);
             Projects.SelectionChanged += async (_, __) => { if (TeamView.Visibility == Visibility.Visible) await RefreshTeam(); };
-            timer.Tick += async (_, __) => await Reload();
+            timer.Tick += async (_, __) => { if (!operationsOpen && BoardView.Visibility==Visibility.Visible) await Reload(); };
+            filterTimer.Tick += async (_, __) => { filterTimer.Stop(); await Reload(); };
             Loaded += async (_, __) => { await Reload(); timer.Start(); };
-            Closed += (_, __) => { timer.Stop(); client.Dispose(); };
+            Closed += (_, __) => { closed=true; timer.Stop(); filterTimer.Stop(); client.Dispose(); };
         }
         async Task<T> Call<T>(string route, HttpMethod method, object? data = null, bool longOperation = false)
         {
+            if (mockTransport != null) return JsonSerializer.Deserialize<T>(await mockTransport(route,method,data),JobStore.Json)!;
             var cfg = JsonSerializer.Deserialize<ServerConfig>(File.ReadAllText(Path.Combine(root, "server.json")), JobStore.Json) ?? throw new IOException("설정 파일을 읽을 수 없습니다.");
             if (cfg.Port < 1024 || cfg.Port > 65535) throw new IOException("잘못된 포트.");
             using var req = new HttpRequestMessage(method, "http://127.0.0.1:" + cfg.Port + "/api/v1/" + route);
@@ -51,29 +58,109 @@ namespace NexaSwarmer.Desktop
             }
             var payload = await result.Content.ReadAsStringAsync(); return await Task.Run(() => JsonSerializer.Deserialize<T>(payload, JobStore.Json)!);
         }
+        public sealed class BoardCounts
+        {
+            public int Queued { get; set; }
+            public int Running { get; set; }
+            public int Cancelling { get; set; }
+            public int Approval { get; set; }
+            public int Interrupted { get; set; }
+            public int Failed { get; set; }
+            public int Approved { get; set; }
+            public int Cancelled { get; set; }
+        }
+        public sealed class BoardPage
+        {
+            public int Total { get; set; }
+            public int AllTotal { get; set; }
+            public int Offset { get; set; }
+            public int Limit { get; set; }
+            public bool Compact { get; set; }
+            public BoardCounts? Counts { get; set; }
+            public Job[] Jobs { get; set; } = Array.Empty<Job>();
+        }
+        string StatusFilterValue => (StatusFilter.SelectedItem as ComboBoxItem)?.Content?.ToString() ?? "All";
+        static bool SameSummary(Job a,Job b) => a.Id==b.Id && a.UpdatedUtc==b.UpdatedUtc && a.Stage==b.Stage &&
+            a.Lease==b.Lease && a.CandidateSha==b.CandidateSha && a.VerifiedSha==b.VerifiedSha;
+        Job? CurrentDetail()
+        {
+            return connectedNow && detailCurrent && selectedDetail!=null && Jobs.SelectedItem is Job row && SameSummary(selectedDetail,row) ? selectedDetail : null;
+        }
         async Task Reload()
         {
-            if (busy) return; busy = true;
+            if(closed || operationsOpen || BoardView.Visibility!=Visibility.Visible)return;
+            if(busy){refreshPending=true;return;}
+            busy=true;refreshPending=false;filterTimer.Stop();
+            long generation=boardGeneration;
+            string query=SearchJobs.Text, filter=StatusFilterValue;
+            int offset=pageOffset;
             try
             {
-                var currentProject = Projects.SelectedItem as string;
-                var projects = await Call<string[]>("projects", HttpMethod.Get);
+                var currentProject=Projects.SelectedItem as string;
+                var projects=await Call<string[]>("projects",HttpMethod.Get);
+                if(closed || operationsOpen || BoardView.Visibility!=Visibility.Visible || generation!=boardGeneration)return;
                 if (!(Projects.ItemsSource is string[] current) || !current.SequenceEqual(projects))
-                { Projects.ItemsSource = projects; Projects.SelectedItem = projects.Contains(currentProject) ? currentProject : projects.FirstOrDefault(); }
-                var rows = await Call<Job[]>("jobs", HttpMethod.Get);
-                snapshot = rows; ApplyFilter();
-                TotalCount.Text = rows.Length.ToString();
-                ActiveCount.Text = rows.Count(j => DashboardProjection.State(j) == "Running" || DashboardProjection.State(j) == "Cancelling").ToString();
-                QueuedCount.Text = rows.Count(j => DashboardProjection.State(j) == "Queued").ToString();
-                AttentionCount.Text = rows.Count(j => j.Stage == Stage.AwaitingApproval || j.Stage == Stage.Interrupted || j.Stage == Stage.Failed).ToString();
-                ApprovedCount.Text = rows.Count(j => j.Stage == Stage.Approved).ToString();
-                bool reconnected = !connectedNow; connectedNow = true; hasConnected = true; LastSync.Text = "Updated " + DateTime.Now.ToString("HH:mm:ss");
-                if (reconnected) Selected(Jobs, null!); await RefreshProgress();
-                Connection.Foreground = (Brush)new BrushConverter().ConvertFromString("#70D3B3")!;
-                Connection.Text = "● 연결됨"; Status.Text = "로컬 전용 • 프로젝트 " + projects.Length + "개 • 업무 " + rows.Length + "개";
+                {Projects.ItemsSource=projects; Projects.SelectedItem=projects.Contains(currentProject)?currentProject:projects.FirstOrDefault();}
+                var page=await Call<BoardPage>(DashboardProjection.PageQuery(offset,query,filter),HttpMethod.Get);
+                if(closed || operationsOpen || BoardView.Visibility!=Visibility.Visible || generation!=boardGeneration)return;
+                if(page==null || !page.Compact || page.Counts==null || page.Offset!=offset || page.Limit!=50 ||
+                    page.Total<0 || page.AllTotal<page.Total || page.Jobs==null || page.Jobs.Length>50 ||
+                    page.Jobs.Any(j=>j.History.Count!=0))throw new InvalidDataException("Compact page not supported.");
+                pageTotal=page.Total;
+                if(offset>0 && offset>=pageTotal)
+                {
+                    pageOffset=pageTotal==0?0:((pageTotal-1)/50)*50;
+                    boardGeneration++;refreshPending=true;return;
+                }
+                snapshot=page.Jobs;
+                connectedNow=true;hasConnected=true;
+                TotalCount.Text=page.AllTotal.ToString(CultureInfo.InvariantCulture);
+                var counts=page.Counts;
+                ActiveCount.Text=((long)counts.Running+counts.Cancelling).ToString(CultureInfo.InvariantCulture);
+                QueuedCount.Text=counts.Queued.ToString(CultureInfo.InvariantCulture);
+                AttentionCount.Text=((long)counts.Approval+counts.Interrupted+counts.Failed).ToString(CultureInfo.InvariantCulture);
+                ApprovedCount.Text=counts.Approved.ToString(CultureInfo.InvariantCulture);
+                ApplyFilter();
+                FilterCount.Text=(pageTotal==0?0:offset+1)+"-"+Math.Min(offset+snapshot.Length,pageTotal)+" / "+pageTotal+" matching jobs";
+                PageLabel.Text="Page "+(offset/50+1)+" / "+Math.Max(1,((long)pageTotal+49)/50);
+                PreviousJobs.IsEnabled=offset>0;NextJobs.IsEnabled=offset+50<pageTotal;
+                if(Jobs.SelectedItem is Job row)
+                {
+                    if(!detailCurrent || selectedDetail==null || !SameSummary(selectedDetail,row))
+                    {
+                        detailCurrent=false;selectedDetail=null;RenderSelected();
+                        var id=row.Id;
+                        var detail=await Call<Job>("jobs/"+Uri.EscapeDataString(id),HttpMethod.Get);
+                        if(closed || operationsOpen || BoardView.Visibility!=Visibility.Visible || generation!=boardGeneration || Jobs.SelectedItem is not Job selected || selected.Id!=id)return;
+                        if(detail==null || !SameSummary(detail,selected))
+                        { NextActionText.Text="Job changed during refresh. Await next snapshot before taking action."; return; }
+                        selectedDetail=detail;detailCurrent=true;RenderSelected();
+                    }
+                    await RefreshProgress();
+                }
+                else {detailCurrent=false;selectedDetail=null;RenderSelected();}
+                if(closed || operationsOpen || BoardView.Visibility!=Visibility.Visible || generation!=boardGeneration)return;
+                LastSync.Text="Updated "+DateTime.Now.ToString("HH:mm:ss");
+                Connection.Foreground=(Brush)new BrushConverter().ConvertFromString("#7FD88F")!;
+                Connection.Text="Server connected";
+                Status.Text="Local API | "+projects.Length+" projects | "+page.AllTotal+" total jobs";
             }
-            catch (Exception) { connectedNow = false; LiveProgress.Text = "Progress unavailable; snapshot is stale."; LastSync.Text = "STALE | " + LastSync.Text.Replace("STALE | ", ""); Connection.Text = hasConnected ? "○ 재연결 중" : "○ 연결 안 됨"; Connection.Foreground = (Brush)new BrushConverter().ConvertFromString("#EDB76A")!; Status.Text = "서버 시작 또는 프로젝트 설정을 확인하세요."; ApproveButton.IsEnabled = false; CancelButton.IsEnabled = false; ReleaseButton.IsEnabled = false; }
-            finally { busy = false; }
+            catch(Exception)
+            {
+                if(closed)return;
+                connectedNow=false;detailCurrent=false;
+                LiveProgress.Text="Progress unavailable; snapshot is stale.";
+                LastSync.Text="STALE | "+LastSync.Text.Replace("STALE | ","");
+                Connection.Text=hasConnected?"Disconnected / stale":"Server unavailable";
+                Connection.Foreground=(Brush)new BrushConverter().ConvertFromString("#F5A742")!;
+                Status.Text="Refresh to reconcile the compact page and selected job.";
+                RenderSelected();PreviousJobs.IsEnabled=false;NextJobs.IsEnabled=false;
+            }
+            finally
+            {
+                busy=false;
+                if(!closed && refreshPending && !operationsOpen){refreshPending=false;filterTimer.Start();}
+            }
         }
         public sealed class ProgressReport
         {
@@ -89,12 +176,12 @@ namespace NexaSwarmer.Desktop
         }
         async Task RefreshProgress()
         {
-            if (Jobs.SelectedItem is not Job j || j.Lease == null) return;
+            if (CurrentDetail() is not Job j || j.Lease == null) return;
             try
             {
                 var report = await Call<ProgressReport>("jobs/" + j.Id + "/progress", HttpMethod.Get);
                 if (report == null || report.ExecutionId != j.Lease || report.Stage != j.Stage ||
-                    Jobs.SelectedItem is not Job current || current.Id != j.Id || current.Lease != j.Lease ||
+                    CurrentDetail() is not Job current || current.Id != j.Id || current.Lease != j.Lease ||
                     report.UpdatedUtc == default || report.UpdatedUtc > DateTimeOffset.UtcNow.AddSeconds(5))
                     return;
                 var delay = DateTimeOffset.UtcNow - report.UpdatedUtc;
@@ -108,34 +195,40 @@ namespace NexaSwarmer.Desktop
             }
             catch (Exception)
             {
-                if (Jobs.SelectedItem is Job current && current.Id == j.Id && current.Lease == j.Lease)
+                if (CurrentDetail() is Job current && current.Id == j.Id && current.Lease == j.Lease)
                     LiveProgress.Text = "Active lease; live progress not reported.";
             }
+        }
+        void InvalidateBoard()
+        {
+            boardGeneration++;detailCurrent=false;selectedDetail=null;RenderSelected();
+            filterTimer.Stop();filterTimer.Start();
         }
         void FilterChanged(object sender, RoutedEventArgs e)
         {
             if (Jobs == null || SearchJobs == null || StatusFilter == null || FilterCount == null) return;
-            ApplyFilter();
+            pageOffset=0;InvalidateBoard();
         }
+        void PrevPage(object sender,RoutedEventArgs e){if(pageOffset==0)return;pageOffset=Math.Max(0,pageOffset-50);InvalidateBoard();}
+        void NextPage(object sender,RoutedEventArgs e){if(pageOffset+50>=pageTotal)return;pageOffset+=50;InvalidateBoard();}
         void ApplyFilter()
         {
-            string query = SearchJobs.Text;
-            string filter = (StatusFilter.SelectedItem as ComboBoxItem)?.Content?.ToString() ?? "All";
-            var revision = DashboardProjection.Revision(snapshot, query, filter);
-            if (revision == lastJobRevision) return;
-            var rows = snapshot.Where(j => DashboardProjection.Matches(j, query, filter)).ToArray();
-            var desired = selectedJobId;
-            updatingRows = true;
+            var revision=DashboardProjection.Revision(snapshot,SearchJobs.Text,StatusFilterValue)+"|"+pageOffset;
+            if(revision==lastJobRevision)return;
+            var desired=selectedJobId;
+            var previous=Jobs.SelectedItem as Job;
+            updatingRows=true;
             try
             {
-                Jobs.ItemsSource = rows;
-                Jobs.SelectedItem = rows.FirstOrDefault(j => j.Id == desired) ?? rows.FirstOrDefault();
-                if (desired == null && Jobs.SelectedItem is Job chosen) selectedJobId = chosen.Id;
-                FilterCount.Text = rows.Length + " / " + snapshot.Length + " jobs" + (rows.Length == 0 ? " - no matches" : "");
-                lastJobRevision = revision;
+                Jobs.ItemsSource=snapshot;
+                Jobs.SelectedItem=snapshot.FirstOrDefault(j=>j.Id==desired)??snapshot.FirstOrDefault(j=>j.Id==previous?.Id)??snapshot.FirstOrDefault();
+                if(desired==null && Jobs.SelectedItem is Job chosen)selectedJobId=chosen.Id;
+                lastJobRevision=revision;
             }
-            finally { updatingRows = false; }
+            finally{updatingRows=false;}
         }
+        void DetailSizeChanged(object sender,SizeChangedEventArgs e)
+        { if(SummaryScroll!=null)SummaryScroll.MaxHeight=Math.Max(90,e.NewSize.Height*0.43); }
         async void OnShortcut(object sender, KeyEventArgs e)
         {
             if (e.Key == Key.F5) { e.Handled = true; await Reload(); }
@@ -147,17 +240,17 @@ namespace NexaSwarmer.Desktop
         void OpenOperations(bool performance)
         {
             var panel = new OperationsWindow(async (route, method, data) => (await Call<JsonElement>(route, method, data)).GetRawText(), OpenObservedJob, performance) { Owner = this };
-            panel.ShowDialog();
+            operationsOpen=true;boardGeneration++;detailCurrent=false;RenderSelected();try{panel.ShowDialog();}finally{operationsOpen=false;filterTimer.Start();}
         }
         async void OpenObservedJob(string id)
         {
             SelectView(false);
-            selectedJobId = id; lastJobRevision = "";
+            selectedJobId = id; lastJobRevision = ""; pageOffset=0;
             StatusFilter.SelectedIndex = 0; SearchJobs.Text = id;
-            ApplyFilter();
+            InvalidateBoard();
             await Reload();
         }
-        void ShowBoard(object sender, RoutedEventArgs e) => SelectView(false);
+        async void ShowBoard(object sender, RoutedEventArgs e) { SelectView(false); await Reload(); }
         async void ShowTeam(object sender, RoutedEventArgs e) { SelectView(true); await RefreshTeam(); }
         void SelectView(bool team)
         {
@@ -243,10 +336,10 @@ namespace NexaSwarmer.Desktop
             {
                 var last = job?.History.LastOrDefault(h => h.Stage == stage);
                 string state = DashboardProjection.StepState(job, stage);
-                string shade = state == "Running" || state == "Repair running" ? "#245B87" :
-                    state == "Complete" ? "#245B52" :
-                    state == "Interrupted" || state == "Attention" || state == "Cancelled" ? "#773C42" :
-                    state == "Queued" || state == "Repair queued" || state == "Approval" || state == "Recheck" || state == "Cancelling" ? "#5A4831" : "#25364A";
+                string shade = state == "Running" || state == "Repair running" ? "#25466B" :
+                    state == "Complete" ? "#284633" :
+                    state == "Interrupted" || state == "Attention" || state == "Cancelled" ? "#68343D" :
+                    state == "Queued" || state == "Repair queued" || state == "Approval" || state == "Recheck" || state == "Cancelling" ? "#593E22" : "#303030";
                 return new StageCard { Label = labels[i], State = state, Shade = shade };
             }).ToArray();
         }
@@ -279,11 +372,20 @@ namespace NexaSwarmer.Desktop
             if (result.RoleModel == null) return result.ElapsedMilliseconds.HasValue ? "\n소요 " + (result.ElapsedMilliseconds.Value / 1000.0).ToString("0.0", CultureInfo.InvariantCulture) + "초" : "";
             return "\n모델 " + result.RoleModel + " · " + (result.Steps?.ToString() ?? "?") + " 단계 · 토큰 " + (result.PromptTokens.HasValue && result.CompletionTokens.HasValue ? result.PromptTokens + " / " + result.CompletionTokens : "미보고") + " · " + (result.ElapsedMilliseconds.HasValue ? (result.ElapsedMilliseconds.Value / 1000.0).ToString("0.0", CultureInfo.InvariantCulture) + "초" : "시간 미기록");
         }
+        static string Preview(string? text,int max) => string.IsNullOrEmpty(text)?"":text!.Length<=max?text:text.Substring(0,max)+" … [preview]";
         static string ShortSha(string? sha) => string.IsNullOrEmpty(sha) ? "—" : sha!.Substring(0, Math.Min(12, sha.Length));
-        void Selected(object sender, SelectionChangedEventArgs e)
+        void Selected(object sender,SelectionChangedEventArgs e)
         {
-            var j = Jobs.SelectedItem as Job;
-            if (!updatingRows && j != null) selectedJobId = j.Id;
+            if(updatingRows || NextActionText==null || QaEvidenceText==null)return;
+            if(Jobs.SelectedItem is Job row)selectedJobId=row.Id;
+            InvalidateBoard();
+        }
+        void RenderSelected()
+        { if(NextActionText==null || QaEvidenceText==null || History==null || Details==null || ApproveButton==null)return;
+            var current=CurrentDetail();
+            var j=current??Jobs.SelectedItem as Job;
+            NextActionText.Text=DashboardProjection.NextAction(j,current!=null);
+            QaEvidenceText.Text=DashboardProjection.QaSummary(current);
             SetStages(j); LiveProgress.Text = j?.Lease != null ? "Active lease; waiting for progress report." : "";
             SelectedSummary.Text = j?.Goal ?? "업무를 선택하세요.";
             JobState.Text = j == null ? "업무 미선택" : StageName(j.Stage);
@@ -304,21 +406,21 @@ namespace NexaSwarmer.Desktop
             CandidateText.ToolTip = j?.CandidateSha;
             VerifiedText.Text = ShortSha(j?.VerifiedSha);
             VerifiedText.ToolTip = j?.VerifiedSha;
-            History.ItemsSource = j?.History.Select(h => new HistoryCard
+            History.ItemsSource = current?.History.AsEnumerable().Reverse().Take(50).Select(h => new HistoryCard
             {
                 Headline = StageName(h.Stage) + " | " + DashboardProjection.HistoricalState(h),
                 Time = h.AtUtc.ToLocalTime().ToString("HH:mm:ss"),
-                Detail = h.Result.Detail + Usage(h.Result) + (h.Stage == Stage.Test ? "\n시험 " + h.Result.Tests + " · 실패 " + h.Result.FailedTests + " · 건너뜀 " + h.Result.SkippedTests : ""),
+                Detail = Preview(h.Result.Detail,2000) + Usage(h.Result) + (h.Stage == Stage.Test ? "\n시험 " + h.Result.Tests + " · 실패 " + h.Result.FailedTests + " · 건너뜀 " + h.Result.SkippedTests : ""),
                 DotColor = DashboardProjection.HistoricalState(h) == "Complete" ? "#70D3B3" : "#E4A16D"
-            }).Reverse().ToArray();
-            Details.Text = j == null ? "" : string.Join("\n\n", j.History.Select(h => h.AtUtc.ToLocalTime().ToString("MM-dd HH:mm:ss") + "  " + h.Stage + "  " + DashboardProjection.HistoricalState(h) + "\n" + h.Result.Detail +
+            }).ToArray();
+            Details.Text = current == null ? "" : string.Join("\n\n", current.History.AsEnumerable().Reverse().Take(50).Select(h => h.AtUtc.ToLocalTime().ToString("MM-dd HH:mm:ss") + "  " + h.Stage + "  " + DashboardProjection.HistoricalState(h) + "\n" + Preview(h.Result.Detail,3000) +
                 (h.Stage == Stage.Test ? "\n시험 " + h.Result.Tests + "개 / 실패 " + h.Result.FailedTests + " / 건너뜀 " + h.Result.SkippedTests : "")));
-            ReleaseButton.IsEnabled = connectedNow && DashboardProjection.ReleaseRequest(j) != null; ApproveButton.IsEnabled = connectedNow && j?.Stage == Stage.AwaitingApproval; CancelButton.IsEnabled = connectedNow && j != null && j.Stage != Stage.Approved && j.Stage != Stage.Failed && j.Stage != Stage.Cancelled; CancelButton.Content = j?.Stage == Stage.Interrupted ? "점검 후 폐기" : "취소 (현재 단계 종료 후)";
+            ReleaseButton.IsEnabled = DashboardProjection.ReleaseRequest(current) != null; ApproveButton.IsEnabled = DashboardProjection.CanApprove(current,current!=null); CancelButton.IsEnabled = current != null && current.Stage != Stage.Approved && current.Stage != Stage.Failed && current.Stage != Stage.Cancelled; CancelButton.Content = j?.Stage == Stage.Interrupted ? "점검 후 폐기" : "취소 (현재 단계 종료 후)";
         }
         async void CancelJob(object sender, RoutedEventArgs e) => await Action((Jobs.SelectedItem as Job)?.Stage == Stage.Interrupted ? "retire" : "cancel");
         async void PrepareReleaseJob(object sender, RoutedEventArgs e)
         {
-            if (!connectedNow || busy || Jobs.SelectedItem is not Job j) return;
+            if (busy || CurrentDetail() is not Job j) return;
             var request = DashboardProjection.ReleaseRequest(j);
             if (request == null) return;
             if (MessageBox.Show(this, "검증된 커밋 " + request.CandidateSha + "\n기준 " + request.TargetSha +
@@ -336,7 +438,7 @@ namespace NexaSwarmer.Desktop
         async void ApproveJob(object sender, RoutedEventArgs e) => await Action("approve");
         async Task Action(string action)
         {
-            if (!connectedNow || busy || Jobs.SelectedItem is not Job j) return;
+            if (busy || CurrentDetail() is not Job j || (action=="approve" && !DashboardProjection.CanApprove(j,true))) return;
             if (MessageBox.Show(action == "approve" ? "이 검증된 후보를 승인하시겠습니까? 원격 병합은 하지 않습니다." : action == "retire" ? "작업 Worker와 하위 프로세스가 모두 종료되었고 작업 폴더를 확인했습니까? 이 업무는 폐기하되 파일은 유지합니다." : "현재 실행 단계가 종료되면 후속 업무를 중지합니다.", "NexaSwarmer", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
             busy = true;
             try { await Call<Job>("jobs/" + j.Id + "/" + action, HttpMethod.Post, action == "retire" ? (object)new RetireJobRequest { Acknowledged = true } : new ApproveJobRequest { CandidateSha = j.CandidateSha ?? "" }); }

@@ -44,6 +44,7 @@
     <Compile Include="OwnedProcessTests.cs" />
     <Compile Include="DashboardProjectionTests.cs" />
     <Compile Include="OperationsProjectionTests.cs" />
+    <Compile Include="V4UiProjectionTests.cs" />
     <Compile Include="..\..\src\NexaSwarmer.Desktop\OperationsProjection.cs"><Link>OperationsProjection.cs</Link></Compile>
     <Compile Include="..\..\src\NexaSwarmer.Desktop\DashboardProjection.cs"><Link>DashboardProjection.cs</Link></Compile>
     <Compile Include="..\..\src\SharedAssemblyInfo.cs"><Link>Properties\SharedAssemblyInfo.cs</Link></Compile>
