@@ -38,6 +38,20 @@ namespace NexaSwarmer.Tests
             public ReleaseManifest Prepare(bool evidence=true,string? sha=null,string? target=null) => new ReleasePreparation(Path.Combine(Root,"audit")).Prepare(Job,Profile,new PrepareReleaseRequest{CandidateSha=sha??Candidate,TargetSha=target??Base},_=>evidence);
             public void Dispose(){foreach(var file in Directory.GetFiles(Root,"*",SearchOption.AllDirectories)) File.SetAttributes(file,FileAttributes.Normal); Directory.Delete(Root,true);}
         }
+        [Fact] public void IntegratedCandidateMustReallyBeAnAncestorOfSourceHead()
+        {
+            using var r=new Repo();
+            Assert.Throws<InvalidOperationException>(()=>ReleasePreparation.VerifyIntegratedBase(r.Profile,new[]{r.Candidate}));
+            Assert.Equal(r.Base,r.Git("rev-parse HEAD").Trim());
+            r.Git("checkout -q --detach "+r.Candidate); // fixture owner integration, verifier does not change HEAD
+            string? checkedHead=null;
+            Assert.Equal(r.Candidate,ReleasePreparation.VerifyIntegratedBase(r.Profile,new[]{r.Candidate},(sha,head)=>{Assert.Equal(r.Candidate,sha);checkedHead=head;}));
+            Assert.Equal(r.Candidate,checkedHead);
+            Assert.Equal(r.Candidate,r.Git("rev-parse HEAD").Trim());
+            File.WriteAllText(Path.Combine(r.Profile.Repository,".git","info","grafts"),"");
+            Assert.Throws<InvalidOperationException>(()=>ReleasePreparation.VerifyIntegratedBase(r.Profile,new[]{r.Candidate}));
+        }
+
         [Fact] public void ExactApprovedCandidateCreatesForwardAndReverseArtifactsWithoutMutation()
         {
             using var r=new Repo(); var before=r.Git("status --porcelain"); var manifest=r.Prepare();
@@ -61,3 +75,4 @@ namespace NexaSwarmer.Tests
         }
     }
 }
+

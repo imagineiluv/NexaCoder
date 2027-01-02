@@ -110,6 +110,26 @@ namespace NexaSwarmer.Core
                 if((Directory.Exists(p)||File.Exists(p)) && (File.GetAttributes(p)&FileAttributes.ReparsePoint)!=0)
                     throw new InvalidOperationException("Reparse path is not permitted for release preparation.");
         }
+        public static string VerifyIntegratedBase(ProjectProfile profile, IReadOnlyList<string> ancestorShas, Action<string,string>? beforeAncestry = null)
+        {
+            if (ancestorShas == null || ancestorShas.Count == 0 || ancestorShas.Count > 32 || ancestorShas.Any(s=>!JobStore.IsCommit(s)))
+                throw new ArgumentException("Verified ancestor commits required.");
+            string root=Path.GetFullPath(profile.Repository).TrimEnd(Path.DirectorySeparatorChar,Path.AltDirectorySeparatorChar);
+            CheckPath(root); CheckPath(Path.GetFullPath(profile.GitExecutable));
+            if (RepositoryLane.TryGetStandaloneKey(root)==null || File.Exists(Path.Combine(root,".git","info","grafts")))
+                throw new InvalidOperationException("Integrated dependency requires standalone nongrafted repository.");
+            string Text(params string[] args)=>Encoding.UTF8.GetString(Git(profile,root,65536,args)).Trim();
+            if (!string.Equals(Path.GetFullPath(Text("--no-replace-objects","rev-parse","--show-toplevel")).TrimEnd(Path.DirectorySeparatorChar,Path.AltDirectorySeparatorChar),root,StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Configured repository root mismatch.");
+            string head=Text("--no-replace-objects","rev-parse","HEAD^{commit}");
+            if(!JobStore.IsCommit(head))throw new InvalidOperationException("Source HEAD unavailable.");
+            foreach(var sha in ancestorShas.Distinct(StringComparer.Ordinal)) { beforeAncestry?.Invoke(sha,head); Git(profile,root,65536,"--no-replace-objects","merge-base","--is-ancestor",sha,head); }
+            if(Text("--no-replace-objects","rev-parse","HEAD^{commit}")!=head||File.Exists(Path.Combine(root,".git","info","grafts")))
+                throw new InvalidOperationException("Source changed during dependency verification.");
+            return head;
+        }
+
+
         static byte[] Git(ProjectProfile profile,string root,int bound,params string[] args)
         {
             var fixedArgs=new[]{"-c","core.hooksPath=NUL","-c","core.fsmonitor=false","-c","core.quotePath=false","-c","diff.external="};
@@ -144,3 +164,6 @@ namespace NexaSwarmer.Core
         }
     }
 }
+
+
+

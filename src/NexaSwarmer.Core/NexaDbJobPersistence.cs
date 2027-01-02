@@ -27,7 +27,7 @@ namespace NexaSwarmer.Core
             endpoint = new DatabaseEndpoint("nexaswarmer-jobs", DatabaseProviderKind.Sqlite, connection.ConnectionString);
         }
 
-        public IReadOnlyDictionary<string,string> Initialize(Func<IReadOnlyDictionary<string,string>> readLegacy, bool allowInitialImport)
+        public (IReadOnlyDictionary<string,string> Jobs, IReadOnlyList<WorkflowRecord> Workflows) Initialize(Func<IReadOnlyDictionary<string,string>> readLegacy, bool allowInitialImport)
         {
             return transactions.ExecuteInTransaction(endpoint, (connection, transaction) =>
             {
@@ -56,7 +56,7 @@ namespace NexaSwarmer.Core
                     Execute("INSERT INTO swarm_metadata(name,value) VALUES('schema','1')");
                     Execute("INSERT INTO swarm_metadata(name,value) VALUES('legacyDigest',@digest)", new QueryParameter("@digest", fingerprint));
                 }
-                else if (meta.Rows.Count != 1 || !Equals(meta.Rows[0]["value"], "1"))
+                else if (meta.Rows.Count != 1 || (!Equals(meta.Rows[0]["value"], "1") && !Equals(meta.Rows[0]["value"], "2")))
                     throw new InvalidDataException("Unsupported job database schema.");
                 var imported = Read("SELECT value FROM swarm_metadata WHERE name='legacyDigest'");
                 if (imported.Rows.Count != 1 || !Equals(imported.Rows[0]["value"], fingerprint))
@@ -64,7 +64,19 @@ namespace NexaSwarmer.Core
                 var result = new Dictionary<string,string>(StringComparer.Ordinal);
                 foreach (var row in Read("SELECT id,payload FROM swarm_jobs").Rows)
                     result.Add((string)row["id"]!, (string)row["payload"]!);
-                return result;
+                // Schema2 extension commits in the same migration transaction. On schema2
+                // reopen a missing table is corruption, never silently recreate it.
+                bool hasWorkflowTable = Read("SELECT name FROM sqlite_master WHERE type='table' AND name='swarm_workflows'").Rows.Count == 1;
+                if (meta.Rows.Count == 0 || Equals(meta.Rows[0]["value"], "1"))
+                {
+                    if (hasWorkflowTable) throw new InvalidDataException("Unexpected workflow table in schema1.");
+                    Execute("CREATE TABLE swarm_workflows (kind TEXT NOT NULL,id TEXT NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(kind,id))");
+                    Execute("UPDATE swarm_metadata SET value='2' WHERE name='schema'");
+                }
+                else if (!hasWorkflowTable) throw new InvalidDataException("Migrated workflow schema missing.");
+                var workflows = Read("SELECT kind,id,payload FROM swarm_workflows").Rows.Select(row =>
+                    new WorkflowRecord((string)row["kind"]!, (string)row["id"]!, (string)row["payload"]!)).ToArray();
+                return (Jobs: (IReadOnlyDictionary<string,string>)result, Workflows: (IReadOnlyList<WorkflowRecord>)workflows);
             });
         }
 
@@ -76,6 +88,31 @@ namespace NexaSwarmer.Core
                 manifest.Append(row.Key).Append(':').Append(Convert.ToBase64String(sha.ComputeHash(Encoding.UTF8.GetBytes(row.Value)))).Append('\n');
             return Convert.ToBase64String(sha.ComputeHash(Encoding.UTF8.GetBytes(manifest.ToString())));
         }
+
+        public void SaveWorkflowBatch(IReadOnlyList<WorkflowRecord> records, IReadOnlyDictionary<string,string> insertedJobs)
+        {
+            transactions.ExecuteInTransaction(endpoint, (connection, transaction) =>
+            {
+                foreach (var record in records)
+                {
+                    string sql = record.Update
+                        ? "UPDATE swarm_workflows SET payload=@payload WHERE kind=@kind AND id=@id"
+                        : "INSERT INTO swarm_workflows(kind,id,payload) VALUES(@kind,@id,@payload)";
+                    int rows = query.ExecuteNonQuery(connection, transaction, new QueryRequest(sql,
+                        new[] { new QueryParameter("@kind", record.Kind), new QueryParameter("@id", record.Key), new QueryParameter("@payload", record.Payload) }));
+                    if (rows != 1) throw new IOException("Workflow record count mismatch.");
+                }
+                foreach (var job in insertedJobs)
+                {
+                    int rows = query.ExecuteNonQuery(connection, transaction, new QueryRequest(
+                        "INSERT INTO swarm_jobs(id,payload) VALUES(@id,@payload)",
+                        new[] { new QueryParameter("@id", job.Key), new QueryParameter("@payload", job.Value) }));
+                    if (rows != 1) throw new IOException("Workflow job insert count mismatch.");
+                }
+                return true;
+            });
+        }
+
 
         public void Save(string id, string payload)
         {
@@ -90,4 +127,5 @@ namespace NexaSwarmer.Core
         }
     }
 }
+
 

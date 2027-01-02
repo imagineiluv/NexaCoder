@@ -38,6 +38,7 @@
     <Compile Include="ReleaseTests.cs" />
     <Compile Include="WorkflowTests.cs" />
     <Compile Include="DbStoreTests.cs" />
+    <Compile Include="WorkflowScheduleTests.cs" />
     <Compile Include="ProfileTests.cs" />
     <Compile Include="OwnedProcessTests.cs" />
     <Compile Include="DashboardProjectionTests.cs" />
@@ -46,5 +47,6 @@
   </ItemGroup>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
 </Project>
+
 
 

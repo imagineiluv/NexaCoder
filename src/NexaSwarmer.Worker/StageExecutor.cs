@@ -107,6 +107,20 @@ namespace NexaSwarmer.Worker
             var root = owned.Path;
             string sha = await Revision(root);
             if (!JobStore.IsCommit(owned.BaseCommit)) throw new IOException("Invalid baseline revision.");
+            if (job.RequiredBaseSha != null && owned.BaseCommit != job.RequiredBaseSha)
+                throw new InvalidOperationException("Integrated dependency source HEAD changed before owned checkout; no model or edit executed.");
+            if (job.RequiredAncestorShas == null || (job.RequiredAncestorShas.Count > 0 && job.RequiredBaseSha == null))
+                throw new InvalidOperationException("Integrated dependency evidence missing.");
+            if (job.RequiredAncestorShas.Count > 0)
+            {
+                if (File.Exists(Path.Combine(source,".git","info","grafts")) || RepositoryLane.TryGetStandaloneKey(source)==null)
+                    throw new InvalidOperationException("Integrated dependency repository identity changed.");
+                foreach (var ancestor in job.RequiredAncestorShas)
+                {
+                    if (!JobStore.IsCommit(ancestor)) throw new InvalidOperationException("Invalid ancestor evidence.");
+                    await Git(root,"--no-replace-objects","merge-base","--is-ancestor",ancestor,owned.BaseCommit);
+                }
+            }
             if (job.Stage != Stage.Plan && job.History.FirstOrDefault(h => h.Stage == Stage.Plan && h.Result.Success)?.Result.CandidateSha != owned.BaseCommit) throw new InvalidOperationException("Approved plan baseline changed.");
             var tracked = (await Git(root, "ls-tree", "-r", "--name-only", "-z", owned.BaseCommit)).Split(new[] { '\0' }, StringSplitOptions.RemoveEmptyEntries);
             profile.RequireTrackedTestScope(tracked);
@@ -254,3 +268,4 @@ namespace NexaSwarmer.Worker
         static string Limit(string? s, int n) => string.IsNullOrEmpty(s) ? "" : s!.Length <= n ? s : s.Substring(0, n) + "\n[Additional context omitted; inspect recorded history.]";
     }
 }
+

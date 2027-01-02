@@ -34,6 +34,10 @@ namespace NexaSwarmer.Core
     public sealed class Job
     {
         public int SchemaVersion { get; set; } = 1;
+        public string? WorkflowOccurrenceId { get; set; }
+        public string? WorkflowNodeId { get; set; }
+        public string? RequiredBaseSha { get; set; }
+        public List<string> RequiredAncestorShas { get; set; } = new List<string>();
         public string Id { get; set; } = "";
         public string ProjectId { get; set; } = "";
         public string Goal { get; set; } = "";
@@ -68,3 +72,4 @@ namespace NexaSwarmer.Core
         public string CandidateSha { get; set; } = "";
     }
 }
+

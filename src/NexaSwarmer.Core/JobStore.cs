@@ -9,7 +9,7 @@ using System.Text.RegularExpressions;
 namespace NexaSwarmer.Core
 {
     /// <summary>Single-owner durable coordinator. An interrupted lease is never automatically replayed.</summary>
-    public sealed class JobStore : IDisposable
+    public sealed partial class JobStore : IDisposable
     {
         public static readonly JsonSerializerOptions Json = new JsonSerializerOptions
         {
@@ -54,7 +54,8 @@ namespace NexaSwarmer.Core
                     }
                     return legacy;
                 }, allowInitialImport: !alreadyMigrated);
-                foreach (var row in persisted) jobs.Add(row.Key, ParseStoredJob(row.Key, row.Value));
+                foreach (var row in persisted.Jobs) jobs.Add(row.Key, ParseStoredJob(row.Key, row.Value));
+                LoadWorkflows(persisted.Workflows);
                 if (!File.Exists(receipt))
                 {
                     using var marker = new FileStream(receipt, FileMode.CreateNew, FileAccess.Write, FileShare.None);
@@ -135,7 +136,7 @@ namespace NexaSwarmer.Core
 
         public Job? ClaimNext() => ClaimNext(1, null);
 
-        public Job? ClaimNext(int maxParallel, Func<string,string?>? repositoryForProject)
+        public Job? ClaimNext(int maxParallel, Func<string,string?>? repositoryForProject, Func<Job,WorkflowAdmission>? workflowAdmission = null)
         {
             if (maxParallel < 1 || maxParallel > 4) throw new ArgumentOutOfRangeException(nameof(maxParallel));
             lock (gate)
@@ -145,12 +146,32 @@ namespace NexaSwarmer.Core
                 if (jobs.Values.Any(j => j.Stage == Stage.Interrupted)) return null;
                 var active = jobs.Values.Where(j => j.Lease != null).ToArray();
                 if (active.Length >= maxParallel) return null;
-                var job = jobs.Values.Where(j => j.Stage == Stage.Plan || j.Stage == Stage.QaPlan || j.Stage == Stage.Develop || j.Stage == Stage.Test || j.Stage == Stage.Review)
+                Job? next = null;
+                foreach (var candidate in jobs.Values.Where(j => j.Stage == Stage.Plan || j.Stage == Stage.QaPlan || j.Stage == Stage.Develop || j.Stage == Stage.Test || j.Stage == Stage.Review)
                     .Where(j => active.All(a => !string.Equals(a.ProjectId, j.ProjectId, StringComparison.OrdinalIgnoreCase) &&
                         NonoverlappingRepositories(repositoryForProject?.Invoke(a.ProjectId), repositoryForProject?.Invoke(j.ProjectId))))
-                    .OrderBy(j => j.CreatedUtc).ThenBy(j => j.Id, StringComparer.Ordinal).FirstOrDefault();
-                if (job == null) return null;
-                var next = Clone(job);
+                    .OrderBy(j => j.CreatedUtc).ThenBy(j => j.Id, StringComparer.Ordinal))
+                {
+                    if (candidate.WorkflowOccurrenceId != null)
+                    {
+                        if (!TryWorkflowPrerequisites(candidate, out var dependencies, out _)) continue;
+                        if (workflowAdmission == null) continue;
+                        var admission = workflowAdmission(Clone(candidate));
+                        if (!admission.Allowed) { admissionStatus[candidate.Id] = admission.Reason ?? "waitingIntegration"; continue; }
+                        admissionStatus.Remove(candidate.Id);
+                        next = Clone(candidate);
+                        var integrated = dependencies.Where(d => d.Kind == WorkflowDependencyKind.RequiresIntegratedCandidate).Select(d => d.Job.CandidateSha!).Distinct(StringComparer.Ordinal).ToList();
+                        if (candidate.Stage == Stage.Plan)
+                        {
+                            if (integrated.Count > 0 && !IsCommit(admission.RequiredBaseSha)) { next = null; continue; }
+                            next.RequiredBaseSha = admission.RequiredBaseSha;
+                            next.RequiredAncestorShas = integrated;
+                        }
+                    }
+                    else next = Clone(candidate);
+                    break;
+                }
+                if (next == null) return null;
                 next.Lease = Guid.NewGuid().ToString("N");
                 if (next.Stage == Stage.Develop) next.Attempts++;
                 Save(next); return Clone(next);
@@ -311,6 +332,8 @@ namespace NexaSwarmer.Core
         public Job[] Jobs { get; set; } = Array.Empty<Job>();
     }
 }
+
+
 
 
 

@@ -26,6 +26,8 @@
   <ItemGroup>
     <Compile Include="Contracts.cs" />
     <Compile Include="PerformanceProjection.cs" />
+    <Compile Include="WorkflowContracts.cs" />
+    <Compile Include="WorkflowStore.cs" />
     <Compile Include="JobStore.cs" />
     <Compile Include="RepositoryLane.cs" />
     <Compile Include="NexaDbJobPersistence.cs" />
@@ -39,5 +41,6 @@
   </ItemGroup>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
 </Project>
+
 
 
