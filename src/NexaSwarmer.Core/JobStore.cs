@@ -36,7 +36,9 @@ namespace NexaSwarmer.Core
             try
             {
                 string receipt = Path.Combine(root, "database.receipt");
-                if (File.Exists(receipt) && !File.Exists(Path.Combine(root,"jobs.db")))
+                bool alreadyMigrated = File.Exists(receipt);
+                string databasePath = Path.Combine(root, "jobs.db");
+                if (alreadyMigrated && (!File.Exists(databasePath) || new FileInfo(databasePath).Length == 0))
                     throw new InvalidDataException("Migrated job database missing; restore verified backup, never reimport legacy files.");
                 database = new NexaDbJobPersistence(root);
                 var persisted = database.Initialize(() =>
@@ -51,7 +53,7 @@ namespace NexaSwarmer.Core
                         legacy.Add(job.Id, payload);
                     }
                     return legacy;
-                });
+                }, allowInitialImport: !alreadyMigrated);
                 foreach (var row in persisted) jobs.Add(row.Key, ParseStoredJob(row.Key, row.Value));
                 if (!File.Exists(receipt))
                 {
@@ -168,7 +170,16 @@ namespace NexaSwarmer.Core
             lock (gate)
             {
                 var job = Lookup(id);
-                if (job.Stage == Stage.Cancelled || job.Lease == null || !string.Equals(job.Lease, lease, StringComparison.Ordinal)) throw new InvalidOperationException("Stale execution lease.");
+                if (job.Lease == null || !string.Equals(job.Lease, lease, StringComparison.Ordinal)) throw new InvalidOperationException("Stale execution lease.");
+                // Exit is independently verified by the caller. If cancellation won,
+                // atomically release this exact lease without publishing any late result.
+                if (job.Stage == Stage.Cancelled)
+                {
+                    var cancelled = Clone(job);
+                    cancelled.Lease = null;
+                    Save(cancelled);
+                    return Clone(cancelled);
+                }
                 var next = Clone(job);
                 next.History.Add(new StageEvent { Stage = job.Stage, ExecutionId = lease, AtUtc = DateTimeOffset.UtcNow, Result = result });
                 next.Lease = null;

@@ -90,20 +90,39 @@ namespace NexaSwarmer.Tests
         }
 
         [Fact]
-        public void CancelInvalidatesLeaseAndCannotBeUndoneByLateWorker()
+        public void CancelWinsCompletionAndDiscardsLateResultAtomically()
         {
             using var store = new JobStore(dir);
             var job = store.Create("p", "task");
             var claim = store.ClaimNext()!;
             store.Cancel(job.Id);
-            Assert.Throws<InvalidOperationException>(() => store.Finish(job.Id, claim.Lease!, new StageResult { Success = true }));
-            Assert.Equal(Stage.Cancelled, store.Get(job.Id).Stage);
             store.Create("p", "second task");
             Assert.Null(store.ClaimNext());
-            store.ReleaseCancelled(job.Id, claim.Lease!);
+            Assert.Throws<InvalidOperationException>(() => store.Finish(job.Id, "not-the-owned-lease", new StageResult { Success = true }));
+            var cancelled = store.Finish(job.Id, claim.Lease!, new StageResult { Success = true, Detail = "must not publish", CandidateSha = Sha });
+            Assert.Equal(Stage.Cancelled, cancelled.Stage);
+            Assert.Null(cancelled.Lease);
+            Assert.Null(cancelled.CandidateSha);
+            Assert.Empty(cancelled.History);
+            Assert.Throws<InvalidOperationException>(() => store.Finish(job.Id, claim.Lease!, new StageResult { Success = true }));
             Assert.NotNull(store.ClaimNext());
         }
 
+        [Fact]
+        public void CompletionWinsBeforeCancellationWithoutInterruptedState()
+        {
+            using var store = new JobStore(dir);
+            var job = store.Create("p", "task");
+            var claim = store.ClaimNext()!;
+            var completed = store.Finish(job.Id, claim.Lease!, new StageResult { Success = true, Detail = "plan" });
+            Assert.Equal(Stage.Develop, completed.Stage);
+            Assert.Null(completed.Lease);
+            Assert.Single(completed.History);
+            var cancelled = store.Cancel(job.Id);
+            Assert.Equal(Stage.Cancelled, cancelled.Stage);
+            Assert.Single(cancelled.History);
+            Assert.Throws<InvalidOperationException>(() => store.Finish(job.Id, claim.Lease!, new StageResult()));
+        }
         [Fact]
         public void FailedAttemptsAreBoundedAndMismatchedEvidenceNeverApproves()
         {

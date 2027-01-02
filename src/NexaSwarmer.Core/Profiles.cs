@@ -24,6 +24,8 @@ namespace NexaSwarmer.Core
                 throw new ArgumentException("Explicit HTTP(S) model endpoint and model are required; URL credentials are not allowed.");
             if (!string.IsNullOrEmpty(ApiKeyEnvironment) && !Regex.IsMatch(ApiKeyEnvironment, @"\A[A-Za-z_][A-Za-z0-9_]{0,127}\z", RegexOptions.CultureInvariant))
                 throw new ArgumentException("Use an environment variable name, never a literal credential.");
+            if (!string.IsNullOrEmpty(ApiKeyEnvironment) && OwnedProcess.IsReservedEnvironmentName(ApiKeyEnvironment!))
+                throw new ArgumentException("Credential reference conflicts with a runtime variable.");
             if (!string.IsNullOrEmpty(ApiKeyEnvironment) && uri.Scheme != "https" && !uri.IsLoopback)
                 throw new ArgumentException("A credential-bearing endpoint must use HTTPS or loopback.");
             return uri.AbsoluteUri.TrimEnd('/');

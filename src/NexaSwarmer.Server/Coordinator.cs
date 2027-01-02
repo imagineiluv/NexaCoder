@@ -237,9 +237,7 @@ namespace NexaSwarmer.Server
                         if (!TestEvidence.VerifyManifest(result, expected, TestEvidence.ResolveLanes(p, p.Repository), Baseline(claim)))
                             throw new IOException("QA evidence mismatch.");
                     }
-                    var current = store.Get(claim.Id);
-                    if (current.Stage == Stage.Cancelled) store.ReleaseCancelled(claim.Id, claim.Lease!);
-                    else store.Finish(claim.Id, claim.Lease!, result);
+                    store.Finish(claim.Id, claim.Lease!, result);
                 }
                 catch (Exception e)
                 {

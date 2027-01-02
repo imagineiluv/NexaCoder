@@ -72,6 +72,19 @@ namespace NexaSwarmer.Tests
             Assert.Throws<ArgumentException>(() => p.Validate());
         }
 
+        [Theory]
+        [InlineData("pAtH")]
+        [InlineData("NEXACODER_USER_DIR")]
+        [InlineData("MSBUILDDISABLENODEREUSE")]
+        public void RuntimeVariablesAreNotValidCredentialReferences(string key)
+        {
+            var p = Profile();
+            p.ApiKeyEnvironment = key;
+            Assert.Throws<ArgumentException>(() => p.ValidateDefinition());
+            p.ApiKeyEnvironment = "BASE_KEY";
+            p.RoleModels[Stage.Develop] = new RoleModel { Endpoint = p.ModelEndpoint, Model = "dev", ApiKeyEnvironment = key };
+            Assert.Throws<ArgumentException>(() => p.ValidateDefinition());
+        }
         [Fact]
         public void DifferentEndpointsCannotShareNamedCredential()
         {

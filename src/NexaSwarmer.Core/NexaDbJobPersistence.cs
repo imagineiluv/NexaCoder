@@ -27,7 +27,7 @@ namespace NexaSwarmer.Core
             endpoint = new DatabaseEndpoint("nexaswarmer-jobs", DatabaseProviderKind.Sqlite, connection.ConnectionString);
         }
 
-        public IReadOnlyDictionary<string,string> Initialize(Func<IReadOnlyDictionary<string,string>> readLegacy)
+        public IReadOnlyDictionary<string,string> Initialize(Func<IReadOnlyDictionary<string,string>> readLegacy, bool allowInitialImport)
         {
             return transactions.ExecuteInTransaction(endpoint, (connection, transaction) =>
             {
@@ -36,11 +36,19 @@ namespace NexaSwarmer.Core
                 // Migration marker and all imported rows commit together; never overwrite original JSON.
                 var legacy = readLegacy();
                 string fingerprint = LegacyFingerprint(legacy);
-                Execute("CREATE TABLE IF NOT EXISTS swarm_metadata (name TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)");
-                Execute("CREATE TABLE IF NOT EXISTS swarm_jobs (id TEXT PRIMARY KEY NOT NULL, payload TEXT NOT NULL)");
+                // An existing migration receipt means the store must already have
+                // both tables and schema metadata. Never recreate a lost table.
+                if (allowInitialImport)
+                {
+                    Execute("CREATE TABLE IF NOT EXISTS swarm_metadata (name TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)");
+                    Execute("CREATE TABLE IF NOT EXISTS swarm_jobs (id TEXT PRIMARY KEY NOT NULL, payload TEXT NOT NULL)");
+                }
+                else if (Read("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('swarm_metadata','swarm_jobs')").Rows.Count != 2)
+                    throw new InvalidDataException("Migrated job database schema missing; restore verified backup.");
                 var meta = Read("SELECT value FROM swarm_metadata WHERE name='schema'");
                 if (meta.Rows.Count == 0)
                 {
+                    if (!allowInitialImport) throw new InvalidDataException("Migrated job database schema marker missing; restore verified backup.");
                     if (Read("SELECT id FROM swarm_jobs LIMIT 1").Rows.Count != 0)
                         throw new InvalidDataException("Unversioned nonempty job database.");
                     foreach (var row in legacy)

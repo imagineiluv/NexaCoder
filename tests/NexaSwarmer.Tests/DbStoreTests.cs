@@ -43,6 +43,41 @@ namespace NexaSwarmer.Tests
         }
 
         [Fact]
+        public void EmptyMigratedDatabaseRefusesLegacyReplay()
+        {
+            Directory.CreateDirectory(root);
+            var path = Path.Combine(root, "legacy.job.json");
+            var legacy = JsonSerializer.Serialize(new Job { Id = "legacy", ProjectId = "p", Goal = "seed", Stage = Stage.Plan }, JobStore.Json);
+            File.WriteAllText(path, legacy);
+            using (var store = new JobStore(root))
+            {
+                store.Cancel("legacy");
+                store.Create("p", "created after migration");
+            }
+            var database = Path.Combine(root, "jobs.db");
+            File.WriteAllBytes(database, Array.Empty<byte>());
+            Assert.Throws<InvalidDataException>(() => { using var ignored = new JobStore(root); });
+            Assert.Equal(0, new FileInfo(database).Length);
+            Assert.Equal(legacy, File.ReadAllText(path));
+        }
+        [Theory]
+        [InlineData("DROP TABLE swarm_jobs")]
+        [InlineData("DELETE FROM swarm_metadata WHERE name='schema'")]
+        public void MissingMigratedSchemaRefusesRepair(string damage)
+        {
+            Directory.CreateDirectory(root);
+            using (var store = new JobStore(root)) store.Create("p", "must be restored");
+            var cs = new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder { DataSource = Path.Combine(root, "jobs.db"), Pooling = false };
+            using (var connection = new Microsoft.Data.Sqlite.SqliteConnection(cs.ConnectionString))
+            {
+                connection.Open();
+                using var command = connection.CreateCommand();
+                command.CommandText = damage;
+                command.ExecuteNonQuery();
+            }
+            Assert.Throws<InvalidDataException>(() => { using var ignored = new JobStore(root); });
+        }
+        [Fact]
         public void PageFiltersAndBoundsResults()
         {
             using var store = new JobStore(root);
