@@ -96,11 +96,22 @@ namespace NexaSwarmer.Server
             var job = store.Get(id);
             if (job.Stage != Stage.AwaitingApproval || job.VerifiedSha != candidateSha || job.CandidateSha != candidateSha)
                 throw new InvalidOperationException("Approval needs the exact verified candidate.");
-            var evidence = job.History.LastOrDefault(h => h.Stage == Stage.Test && h.Result.Success && h.Result.CandidateSha == candidateSha);
-            if (evidence == null || evidence.ExecutionId == null || !Guid.TryParseExact(evidence.ExecutionId, "N", out _) ||
-                !TestEvidence.VerifyRecorded(evidence.Result, Path.Combine(directory, "runs", job.Id, evidence.ExecutionId, "qa.trx")))
+            if (!VerifyJobEvidence(job))
                 throw new InvalidOperationException("QA evidence is missing, obsolete or changed; approval refused.");
             return store.Approve(id, candidateSha);
+        }
+        internal bool VerifyJobEvidence(Job job)
+        {
+            try
+            {
+                var profile = catalog.Read().Config.Projects.Single(p => p.Id == job.ProjectId);
+                if (profile.Revision() != job.ProfileRevision) return false;
+                var evidence = job.History.LastOrDefault(h => h.Stage == Stage.Test && h.Result.Success && h.Result.CandidateSha == job.CandidateSha);
+                return evidence != null && evidence.ExecutionId != null && Guid.TryParseExact(evidence.ExecutionId, "N", out _) &&
+                    TestEvidence.VerifyManifest(evidence.Result, Path.Combine(directory, "runs", job.Id, evidence.ExecutionId, "qa-evidence.json"),
+                        TestEvidence.ResolveLanes(profile, profile.Repository));
+            }
+            catch (Exception e) when (e is IOException || e is ArgumentException || e is InvalidOperationException || e is UnauthorizedAccessException) { return false; }
         }
         public Job RetireInterrupted(string id, bool acknowledged)
         {
@@ -180,8 +191,8 @@ namespace NexaSwarmer.Server
                     var result = JsonSerializer.Deserialize<StageResult>(File.ReadAllText(output), JobStore.Json) ?? throw new IOException("Missing stage result.");
                     if (claim.Stage == Stage.Test && result.Success)
                     {
-                        string expected = Path.Combine(run, "qa.trx");
-                        if (!TestEvidence.VerifyRecorded(result, expected))
+                        string expected = Path.Combine(run, "qa-evidence.json");
+                        if (!TestEvidence.VerifyManifest(result, expected, TestEvidence.ResolveLanes(p, p.Repository)))
                             throw new IOException("QA evidence mismatch.");
                     }
                     var current = store.Get(claim.Id);

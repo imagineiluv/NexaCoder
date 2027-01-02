@@ -63,6 +63,8 @@ namespace NexaSwarmer.Core
         public bool EnableQaPlan { get; set; } // legacy profiles retain previous workflow; editor enables new projects
         public string TestExecutable { get; set; } = "";
         public List<string> TestArguments { get; set; } = new List<string>();
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public List<TestLane>? TestLanes { get; set; }
         public bool AllowTrustedExecution { get; set; }
         public int StageTimeoutSeconds { get; set; } = 900;
 
@@ -176,6 +178,7 @@ namespace NexaSwarmer.Core
             if (TestArguments == null || TestArguments.Count > 64 || TestArguments.Any(s => s == null || s.Length > 2000 || s.IndexOf('\0') >= 0) ||
                 TestArguments.Sum(s => Regex.Matches(s, Regex.Escape("{trx}")).Count) != 1)
                 throw new ArgumentException("Exactly one {trx} placeholder is required for the fresh evidence file.");
+            if (TestLanes != null) TestEvidence.ValidateLanes(TestLanes);
             if (StageTimeoutSeconds < 5 || StageTimeoutSeconds > 86400) throw new ArgumentException("Stage timeout must be 5–86400 seconds.");
         }
 

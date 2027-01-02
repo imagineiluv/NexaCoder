@@ -14,6 +14,8 @@ namespace NexaSwarmer.Core
         public long? PromptTokens { get; set; }
         public long? CompletionTokens { get; set; }
         public long? ElapsedMilliseconds { get; set; }
+        public List<string> TestIdentities { get; set; } = new List<string>();
+        public List<string> FailureDetails { get; set; } = new List<string>();
         public int Tests { get; set; }
         public int FailedTests { get; set; }
         public int SkippedTests { get; set; }

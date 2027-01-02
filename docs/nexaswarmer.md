@@ -72,3 +72,13 @@ only lists models. Submit the printed goal. The expected result is a separate ta
 worktree with only Calc.cs changed, two passing tests, a recorded test result and
 candidate commit, and a reviewer outcome. The original demo remains intentionally
 failing. Approval does not merge or publish the code.
+
+### QA lane evidence (commercial-hardening)
+For a legacy single project the old four-line dotnet test command remains accepted if the .csproj has one literal unconditional TargetFramework. The worker adds an explicit -f argument. Ambiguous or multi-target projects must use an owner-defined testLanes manifest. Each lane uses a distinct project/targetFramework and exactly these arguments: test, project path, -f, targetFramework, --logger, trx;LogFileName={trx}. For example:
+
+    "testLanes": [
+      { "project": "Demo.Tests.csproj", "targetFramework": "net8.0",
+        "arguments": ["test","Demo.Tests.csproj","-f","net8.0","--logger","trx;LogFileName={trx}"] }
+    ]
+
+The QA worker creates a separate baseline clone at the pinned base revision, runs the same lanes on baseline and candidate, and stores separate baseline and candidate TRX files per lane and a hashed qa-evidence.json. Baseline failures are permitted only when actual unskipped result rows and counters are complete. Candidate results must be all passing, with the same exact lane-scoped identity set (test GUID, adapter, class, method and display name) and no duplicate executions. Missing/overwritten lanes, ambiguous rows, or adapter/ID changes fail closed. The server independently rereads the manifest, verifies every artifact and checks the current pinned profile before approval. Historical approvals made before this gate cannot be silently reused. Test failure feedback is limited to safe method identifiers and source line numbers; raw exception/output remains local. Build/test is still owner-trusted code, not an OS sandbox. Explicit lanes currently support the fixed dotnet VSTest invocation only; unsupported runners require separate work.

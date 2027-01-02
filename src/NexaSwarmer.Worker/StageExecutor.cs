@@ -115,20 +115,46 @@ namespace NexaSwarmer.Worker
             if (!await Clean(root)) throw new InvalidOperationException("Checkout is not clean.");
             if (job.Stage == Stage.Test)
             {
-                string trx = Path.Combine(request.RunDirectory, "qa.trx");
-                if (File.Exists(trx)) throw new InvalidOperationException("Test output already exists.");
-                var args = profile.TestArguments.Select(a => a.Replace("{trx}", trx)).ToArray();
-                await CheckCommandPolicy(root, "test", profile.TestExecutable, args);
-                await CheckCommandPolicy(root, "command", profile.TestExecutable, args);
-                var result = await ProcessRunner.RunAsync(profile.TestExecutable, root, args, profile.StageTimeoutSeconds, ct, profile.ApiKeyEnvironment);
-                File.WriteAllText(Path.Combine(request.RunDirectory, "qa-output.log"), result.Output + "\n" + result.Error);
-                if (!File.Exists(trx) || !PathUtil.IsSafePath(trx) || !await Clean(root) || await Revision(root) != sha)
-                    return new StageResult { Success = false, CandidateSha = sha, Detail = "Missing evidence or source changed during QA.", ExitCode = result.ExitCode };
-                using var stream = File.OpenRead(trx);
-                var evidence = TestEvidence.ReadTrx(stream, result.ExitCode); stream.Position = 0;
-                using var hash = SHA256.Create();
-                evidence.EvidenceSha256 = BitConverter.ToString(hash.ComputeHash(stream)).Replace("-", "").ToLowerInvariant();
-                evidence.EvidencePath = trx; evidence.CandidateSha = sha;
+                var lanes = TestEvidence.ResolveLanes(profile, root);
+                string baselineRoot = Path.Combine(request.RunDirectory, "qa-baseline-source");
+                if (Directory.Exists(baselineRoot)) throw new IOException("Baseline checkout already exists.");
+                await Git(root, "clone", "--no-hardlinks", "--no-checkout", "--", root, baselineRoot);
+                await Git(baselineRoot, "checkout", "--detach", owned.BaseCommit);
+                if (await Revision(baselineRoot) != owned.BaseCommit || !await Clean(baselineRoot))
+                    throw new InvalidOperationException("Independent baseline checkout is not clean.");
+                var baselineLanes = TestEvidence.ResolveLanes(profile, baselineRoot);
+                if (baselineLanes.Count != lanes.Count || baselineLanes.Where((l,i) => l.Project != lanes[i].Project || l.TargetFramework != lanes[i].TargetFramework || !l.Arguments.SequenceEqual(lanes[i].Arguments)).Any())
+                    throw new InvalidOperationException("Baseline QA lane definitions differ.");
+                var manifest = new QaManifest { BaselineSha = owned.BaseCommit, CandidateSha = sha };
+                for (int i = 0; i < lanes.Count; i++)
+                {
+                    var lane = lanes[i];
+                    async Task<int> ExecuteLane(string checkout, string label, string trx)
+                    {
+                        if (File.Exists(trx)) throw new InvalidOperationException("Test output already exists.");
+                        var args = lane.Arguments.Select(a => a.Replace("{trx}", trx)).ToArray();
+                        await CheckCommandPolicy(checkout, "test", profile.TestExecutable, args);
+                        await CheckCommandPolicy(checkout, "command", profile.TestExecutable, args);
+                        var run = await ProcessRunner.RunAsync(profile.TestExecutable, checkout, args, profile.StageTimeoutSeconds, ct, profile.ApiKeyEnvironment);
+                        File.WriteAllText(Path.Combine(request.RunDirectory, "qa-" + i + "-" + label + ".log"), run.Output + "\n" + run.Error);
+                        return run.ExitCode;
+                    }
+                    string b = Path.Combine(request.RunDirectory, "qa-" + i + "-baseline.trx");
+                    string c = Path.Combine(request.RunDirectory, "qa-" + i + "-candidate.trx");
+                    int baselineExit = await ExecuteLane(baselineRoot, "baseline", b);
+                    int candidateExit = await ExecuteLane(root, "candidate", c);
+                    if (!File.Exists(b) || !File.Exists(c) || !PathUtil.IsSafePath(b) || !PathUtil.IsSafePath(c) ||
+                        !await Clean(baselineRoot) || await Revision(baselineRoot) != owned.BaseCommit ||
+                        !await Clean(root) || await Revision(root) != sha)
+                        return new StageResult { Success = false, CandidateSha = sha, Detail = "Missing fresh lane evidence or checkout changed during QA: " + lane.Project + " / " + lane.TargetFramework, ExitCode = 1 };
+                    manifest.Lanes.Add(new QaLaneReceipt { Lane = lane, BaselineExit = baselineExit, CandidateExit = candidateExit,
+                        BaselineHash = TestEvidence.HashFile(b), CandidateHash = TestEvidence.HashFile(c) });
+                }
+                var evidence = TestEvidence.EvaluateManifest(manifest, lanes, request.RunDirectory);
+                string manifestPath = Path.Combine(request.RunDirectory, "qa-evidence.json");
+                File.WriteAllText(manifestPath, System.Text.Json.JsonSerializer.Serialize(manifest, JobStore.Json));
+                evidence.EvidencePath = manifestPath;
+                evidence.EvidenceSha256 = TestEvidence.HashFile(manifestPath);
                 return evidence;
             }
 
