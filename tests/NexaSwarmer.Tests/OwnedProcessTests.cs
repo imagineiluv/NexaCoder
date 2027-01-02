@@ -11,9 +11,22 @@ namespace NexaSwarmer.Tests
         [Fact]
         public void ChildEnvironmentDoesNotInheritUnknownSecrets()
         {
-            var source = OwnedProcess.RestrictedEnvironment();
-            Assert.False(source.ContainsKey("SWARM_TEST_UNRECOGNIZED_SECRET"));
-            Assert.True(source.ContainsKey("SystemRoot"));
+            const string secret = "SWARM_TEST_UNRECOGNIZED_SECRET";
+            var previous = Environment.GetEnvironmentVariable(secret);
+            try
+            {
+                Environment.SetEnvironmentVariable(secret, "synthetic-test-value");
+                var source = OwnedProcess.RestrictedEnvironment();
+                Assert.False(source.ContainsKey(secret));
+                Assert.True(source.ContainsKey("SystemRoot"));
+                Assert.True(OwnedProcess.IsReservedEnvironmentName("PaTh"));
+                Assert.False(OwnedProcess.RestrictedEnvironment(new[] {"PATH"}).ContainsKey("Path"));
+                var shell = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell", "v1.0", "powershell.exe");
+                using var owner = OwnedProcess.Start(shell, new[] {"-NoProfile", "-Command", "if (Test-Path Env:SWARM_TEST_UNRECOGNIZED_SECRET) { exit 19 } else { exit 0 }"}, Path.GetTempPath(), source, false);
+                Assert.True(owner.Process.WaitForExit(10000));
+                Assert.Equal(0, owner.Process.ExitCode);
+            }
+            finally { Environment.SetEnvironmentVariable(secret, previous); }
         }
 
         [Fact]
@@ -43,8 +56,8 @@ namespace NexaSwarmer.Tests
         {
             var root = Path.Combine(Path.GetTempPath(), "swarm-pre-resume-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(root);
-            var shell = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "cmd.exe");
-            Assert.Throws<IOException>(() => OwnedProcess.Start(shell, new[] { "/d", "/c", "echo unexpected>marker.txt" }, root, OwnedProcess.RestrictedEnvironment(), false, _ => throw new IOException("synthetic marker failure")));
+            var shell = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell", "v1.0", "powershell.exe");
+            Assert.Throws<IOException>(() => OwnedProcess.Start(shell, new[] { "-NoProfile", "-Command", "Set-Content marker.txt unexpected" }, root, OwnedProcess.RestrictedEnvironment(), false, _ => throw new IOException("synthetic marker failure")));
             Thread.Sleep(250);
             Assert.False(File.Exists(Path.Combine(root, "marker.txt")));
         }
