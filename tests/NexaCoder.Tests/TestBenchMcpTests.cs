@@ -334,6 +334,28 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public void QualityReviewPreservesRationaleAndExpiresOnScopeChanges()
+        {
+            using var pc=new TempRepo();
+            var finding=new QualityReport.Finding("wait","warning",new[]{"A","B"},"cycle");
+            QualityDecisions Scope(string text="draft",string spec="require",string library="child")=>
+                new QualityDecisions(pc.Path_("records"),pc.Path_("root.workflow"),text,"req.json",spec,"child.workflow",library);
+            Assert.Throws<ArgumentException>(()=>Scope().Record(finding,0,"  "));
+            Scope().Record(finding,0,"Test-only timeout");
+            Assert.True(Assert.Single(Scope().Read(finding)).Excepted);
+            Assert.Empty(Scope("changed").Read(finding));
+            Assert.Empty(Scope(spec:"changed").Read(finding));
+            Assert.Empty(Scope(library:"changed").Read(finding));
+            Assert.Empty(Scope().Read(finding with { Severity="error" }));
+            Assert.Throws<IOException>(()=>Scope().Record(finding,0,"stale"));
+            Scope().Record(finding,1,"Reopen");
+            var history=Scope().Read(finding);
+            Assert.Equal("Test-only timeout",history[0].Reason);
+            Assert.False(history[1].Excepted);
+            Assert.Equal("Reopen",history[1].Reason);
+        }
+
+        [Fact]
         public void WorkflowQualitySeparatesPersistingAndNewRulesWithoutClaimingPartialResultsAreFixed()
         {
             QualityReport Report(bool partial,params string[] rules)

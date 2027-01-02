@@ -84,6 +84,61 @@ namespace NexaCoder.Core.Mcp
         }
     }
 
+    public sealed class QualityDecisions
+    {
+        readonly string folder;
+        public string Revision { get; }
+        static string Digest(string value)=>Files.BackupStore.HashBytes(System.Text.Encoding.UTF8.GetBytes(value));
+
+        public QualityDecisions(string workflow,string text,string? specification,string? requirements,QualityLibrary? library)
+            : this(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"NexaCoder","QualityReviews"),
+                workflow,text,specification,requirements,library?.Summary,library?.Json) {}
+
+        internal QualityDecisions(string root,string workflow,string text,string? specification,string? requirements,string? paths,string? library)
+        {
+            Revision=Digest(JsonSerializer.Serialize(new[]{Path.GetFullPath(workflow),text,specification,requirements,paths,library}));
+            folder=Path.Combine(root,Revision);
+        }
+
+        public sealed record Decision(int Number,bool Excepted,string Reason,DateTimeOffset Time);
+        string Prefix(QualityReport.Finding item)=>Digest(item.Key);
+        public Decision[] Read(QualityReport.Finding item)
+        {
+            if (!Directory.Exists(folder)) return Array.Empty<Decision>();
+            var history=new List<Decision>();
+            var prefix=Prefix(item);
+            foreach(var file in Directory.EnumerateFiles(folder,prefix+"-*.json").OrderBy(p=>p,StringComparer.Ordinal))
+            {
+                if (new FileInfo(file).Length>16384) throw new InvalidDataException("예외 기록 크기를 확인하세요.");
+                var data=JsonNode.Parse(File.ReadAllText(file))!;
+                int number=history.Count+1;
+                if ((string?)data["scope"]!=Revision || (string?)data["finding"]!=prefix ||
+                    Path.GetFileName(file)!=prefix+"-"+number.ToString("D6")+".json" ||
+                    (bool)data["excepted"]! != (number%2==1))
+                    throw new InvalidDataException("예외 기록 순서와 적용 범위를 확인하세요.");
+                history.Add(new Decision(number,(bool)data["excepted"]!,(string)data["reason"]!,data["time"]!.GetValue<DateTimeOffset>()));
+            }
+            return history.ToArray();
+        }
+
+        public void Record(QualityReport.Finding item,int expected,string reason)
+        {
+            reason=reason.Trim();
+            if (reason.Length<1 || reason.Length>1000) throw new ArgumentException("근거를 1~1000자로 입력하세요.");
+            if (Read(item).Length!=expected) throw new IOException("기록이 바뀌었습니다. 다시 검토하세요.");
+            Directory.CreateDirectory(folder);
+            string prefix=Prefix(item);
+            string target=Path.Combine(folder,prefix+"-"+(expected+1).ToString("D6")+".json");
+            string temp=target+"."+Guid.NewGuid().ToString("N");
+            try
+            {
+                File.WriteAllText(temp,JsonSerializer.Serialize(new {scope=Revision,finding=prefix,excepted=expected%2==0,reason,time=DateTimeOffset.UtcNow}));
+                File.Move(temp,target);
+            }
+            finally { if(File.Exists(temp)) File.Delete(temp); }
+        }
+    }
+
     public sealed class QualityReport
     {
         public sealed record Finding(string Rule,string Severity,string[] Nodes,string Reason)
@@ -92,7 +147,8 @@ namespace NexaCoder.Core.Mcp
         }
         public sealed record Change(Finding Item,string State)
         {
-            public override string ToString() => $"{State} • {Item.Severity} • {Item.Rule} • {string.Join(" → ",Item.Nodes)} • {Item.Reason}";
+            public bool Excepted { get; set; }
+            public override string ToString() => (Excepted?"[예외 기록] ":"")+$"{State} • {Item.Severity} • {Item.Rule} • {string.Join(" → ",Item.Nodes)} • {Item.Reason}";
         }
         public string Limits { get; }
         public bool Truncated { get; }

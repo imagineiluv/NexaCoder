@@ -1089,6 +1089,7 @@ namespace NexaCoder.Desktop
             {
                 Add(bar,"PLC debugger",DebugPlc);
                 Add(bar,"PLC quality on/off",ToggleQuality);
+                Add(bar,"진단 예외 기록",ReviewDecision);
                 Add(bar,"Load interlocks",LoadInterlocks);
                 DockPanel.SetDock(issues,Dock.Bottom);
                 layout.Children.Add(issues);
@@ -1524,6 +1525,49 @@ namespace NexaCoder.Desktop
             if (requirementFile!=null && QualityReport.ReadRequirements(requirementFile)!=requirementText)
                 throw new IOException("Interlock file changed. Review and load it again.");
         }
+        QualityDecisions? decisions;
+        void ReviewDecision()
+        {
+            if (decisions==null || issues.SelectedItem is not QualityReport.Change change || change.State=="No longer reported")
+                throw new InvalidOperationException("PLC 품질 검사에서 현재 진단을 선택하세요.");
+            var scope=decisions;
+            void Verify()
+            {
+                VerifyRequirements();
+                library?.Verify();
+                if (scope!=decisions || qualityServer==null || QualityServer?.Invoke()!=qualityServer ||
+                    editor.Text!=initial || scope.Revision!=new QualityDecisions(path,graph.Text,requirementFile,requirementText,library).Revision)
+                    throw new InvalidOperationException("편집 내용을 적용하고 품질 검사를 다시 실행하세요.");
+            }
+            Verify();
+            var history=scope.Read(change.Item);
+            bool revoke=history.LastOrDefault()?.Excepted==true;
+            var body=new DockPanel { Margin=new Thickness(14) };
+            var dialog=new Window { Owner=this,Title="진단 예외 기록",Content=body,Width=690,Height=485,
+                MinWidth=420,MinHeight=350,WindowStartupLocation=WindowStartupLocation.CenterOwner };
+            var reason=new TextBox { AcceptsReturn=true,TextWrapping=TextWrapping.Wrap,Height=86,MaxLength=1000,
+                VerticalScrollBarVisibility=ScrollBarVisibility.Auto,ToolTip="검토한 사양, 시험 번호와 판단 근거를 입력하세요." };
+            var save=new Button { Content=revoke?"예외 해제 기록":"예외 사유 기록",IsEnabled=false,Padding=new Thickness(8,5,8,5) };
+            reason.TextChanged+=(_,__)=>save.IsEnabled=!string.IsNullOrWhiteSpace(reason.Text);
+            save.Click+=(_,__)=>dialog.DialogResult=true;
+            foreach (var element in new FrameworkElement[]{save,reason,new TextBlock { Text="근거 입력  ·  현재 사용자 PC에 저장되며 검사 결과와 시험 판정은 유지됩니다.",TextWrapping=TextWrapping.Wrap }})
+            {
+                DockPanel.SetDock(element,Dock.Bottom);
+                body.Children.Add(element);
+            }
+            body.Children.Add(new TextBox {IsReadOnly=true,TextWrapping=TextWrapping.Wrap,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,
+                Text=change+"\n\n적용 범위  ·  "+scope.Revision.Substring(0,12)+"\n"+path+
+                    "\n인터록 사양  ·  "+(requirementFile??"없음")+"\n하위 워크플로우  ·  "+(library?.Summary??"없음")+
+                    "\n파일 내용이나 검사 범위가 변경되면 예외가 적용되지 않습니다.\n\n"+
+                    string.Join("\n\n",history.Reverse().Select(h=>$"{h.Time.ToLocalTime():yyyy-MM-dd HH:mm:ss}  ·  {(h.Excepted?"예외":"해제")}\n{h.Reason}")) });
+            if (dialog.ShowDialog()!=true) return;
+            Verify();
+            scope.Record(change.Item,history.Length,reason.Text);
+            change.Excepted=!revoke;
+            issues.Items.Refresh();
+            status.Text=revoke?"예외 해제를 기록했습니다.":"현재 검사 범위에 예외 사유를 기록했습니다.";
+        }
+
         void ToggleQuality()
         {
             if (qualityServer != null)
@@ -1556,6 +1600,7 @@ namespace NexaCoder.Desktop
             inspection = cancel;
             var snapshot = graph;
             issues.Visibility = Visibility.Visible;
+            decisions=null;
             issues.ItemsSource = new[]{"Checking PLC graph…"};
             try
             {
@@ -1566,7 +1611,16 @@ namespace NexaCoder.Desktop
                 if (cancel.IsCancellationRequested || snapshot!=graph || QualityServer?.Invoke()!=server) return;
                 var changes = report.Compare(previousReport).ToArray();
                 previousReport = report;
-                issues.ItemsSource = new object[]{(report.Truncated ? "Partial result • " : "")+report.Limits}.Concat(changes).ToArray();
+                string warning="";
+                try
+                {
+                    var scope=new QualityDecisions(path,snapshot.Text,requirementFile,requirementText,library);
+                    foreach (var change in changes.Where(c=>c.State!="No longer reported"))
+                        change.Excepted=scope.Read(change.Item).LastOrDefault()?.Excepted==true;
+                    decisions=scope;
+                }
+                catch (Exception ex) { warning="예외 기록 확인 실패 · "+ex.Message+" · "; }
+                issues.ItemsSource = new object[]{warning+(report.Truncated ? "Partial result • " : "")+report.Limits}.Concat(changes).ToArray();
             }
             catch (Exception ex) { if (!cancel.IsCancellationRequested) issues.ItemsSource = new[]{ex.Message}; }
             finally { if (inspection==cancel) inspection=null; }
