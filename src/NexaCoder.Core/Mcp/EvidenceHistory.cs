@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Globalization;
 using System.Linq;
 using System.Text.Json.Nodes;
 using System.Threading;
@@ -266,7 +267,10 @@ namespace NexaCoder.Core.Mcp
     public sealed class EvidenceHistory
     {
         public const string Tool = "tb_evidence_report";
-        public sealed record Attempt(string Scenario,int Round,string Verdict,double? Seconds,int Steps,string? Group);
+        public sealed record Attempt(string Scenario,int Round,string Verdict,double? Seconds,int Steps,string? Group)
+        {
+            public DateTimeOffset? Started { get; init; }
+        }
         public sealed record Distribution(int Count, int Excluded, double? Mean, double? Median, double? P95, double? Maximum);
 
         // Nearest-rank P95. Failed, interrupted and untimed attempts are not successful cycle samples.
@@ -316,6 +320,17 @@ namespace NexaCoder.Core.Mcp
         public EvidenceHistory(JsonNode result)
         {
             InvalidDataException Invalid()=>new InvalidDataException("Incomplete or inconsistent TestBench history.");
+            double? Number(JsonNode? node)
+            {
+                if(node==null)return null;
+                if(node is not JsonValue value)throw Invalid();
+                if(value.TryGetValue<double>(out double d))return d;
+                if(value.TryGetValue<int>(out int i))return i;
+                if(value.TryGetValue<long>(out long l))return l;
+                if(value.TryGetValue<float>(out float f))return f;
+                if(value.TryGetValue<decimal>(out decimal m))return (double)m;
+                throw Invalid();
+            }
             string Id(JsonNode obj,string key) => (string?)obj[key] is string id && id.Length is >0 and <=96 &&
                 id.All(c=>char.IsLetterOrDigit(c) || c is '-' or '_' or '.') ? id : throw Invalid();
             if ((string?)result["schema"]!="nexa-evidence/1" || (bool?)result["containsRawPayload"]!=false ||
@@ -335,31 +350,58 @@ namespace NexaCoder.Core.Mcp
                 var scenario=Id(row,"scenario");
                 var verdict=Id(row,"verdict");
                 int round=(int?)row["round"]??-1, steps=(int?)row["steps"]??-1;
-                double? seconds=(double?)row["seconds"];
+                double? seconds=Number(row["seconds"]);
                 if (verdict is not ("Pass" or "Fail" or "Stopped" or "Incomplete" or "Unchecked" or "NotRun") ||
                     steps<0 || seconds<0 || (seconds.HasValue && (double.IsInfinity(seconds.Value) || double.IsNaN(seconds.Value)))) throw Invalid();
                 bool known=next.TryGetValue(scenario,out int expected);
-                if (verdict=="NotRun" ? known || round!=0 || steps!=0 || seconds!=null : round!=(known?expected:1)) throw Invalid();
+                if (verdict=="NotRun" ? known || round!=0 || steps!=0 || seconds!=null : round<1 || round!=(known?expected:1)) throw Invalid();
                 next[scenario]=round==0?-1:round+1;
-                trials.Add(new Attempt(scenario,round,verdict,seconds,steps,Label(row["group"])));
+                DateTimeOffset? started=null;
+                if(row["started"] is JsonNode startNode)
+                {
+                    if(startNode is not JsonValue start||!start.TryGetValue<string>(out var text)||!DateTimeOffset.TryParse(text,CultureInfo.InvariantCulture,DateTimeStyles.None,out var parsed)||verdict=="NotRun")throw Invalid();
+                    started=parsed;
+                }
+                trials.Add(new Attempt(scenario,round,verdict,seconds,steps,Label(row["group"])){Started=started});
             }
             int failed=trials.Count(t=>t.Verdict=="Fail"), retries=trials.Count(t=>t.Round>1);
             if (failed!=(int?)result["failedAttempts"] || retries!=(int?)result["retests"] || next.Count!=(int?)result["scenarioCount"]) throw Invalid();
-            string Coverage(string key)
+            bool partial=(bool)result["partial"]!;
+            string Coverage(string key,out double? percent)
             {
                 var item=result[key]??throw Invalid();
                 int? total=(int?)item["total"];
                 int done=(int?)item["executed"]??-1;
-                if (done<0 || total<done) throw Invalid();
-                return total is >0 && item["percent"]!=null ? $"{done}/{total} ({100d*done/total.Value:0.##}%)" : "unavailable";
+                percent=Number(item["percent"]);
+                if(done<0||total<0||total<done)throw Invalid();
+                if(percent.HasValue)
+                {
+                    if(!total.HasValue||total.Value==0||double.IsNaN(percent.Value)||double.IsInfinity(percent.Value)||
+                        percent.Value<0||percent.Value>100||Math.Abs(percent.Value-100d*done/total.Value)>0.000001)throw Invalid();
+                    return $"{done}/{total} ({percent.Value:0.##}%)";
+                }
+                return "unavailable";
             }
-            string Time(string key)=>((double?)result[key])?.ToString("0.###")+" s";
+            string nodeCoverage=Coverage("nodes",out var nodePercent),branchCoverage=Coverage("branches",out var branchPercent);
+            if(!partial&&(nodePercent!=100||result["branches"]?["total"]!=null&&branchPercent!=100||
+                trials.Any(t=>t.Verdict is "NotRun" or "Incomplete" or "Stopped" or "Unchecked")))throw Invalid();
+            double? mean=Number(result["averageSeconds"]),max=Number(result["maximumSeconds"]);
+            var measured=trials.Where(t=>t.Seconds.HasValue).Select(t=>t.Seconds!.Value).ToArray();
+            bool Finite(double n)=>n>=0&&!double.IsNaN(n)&&!double.IsInfinity(n);
+            bool Near(double a,double b)=>Math.Abs(a-b)<=Math.Max(1e-6,Math.Abs(b)*1e-9);
+            if(mean.HasValue!=max.HasValue||mean.HasValue&&(!Finite(mean.Value)||!Finite(max!.Value)||mean.Value>max.Value||
+                measured.Length==0||!Near(mean.Value,measured.Average())||!Near(max.Value,measured.Max())))throw Invalid();
+            string Time(double value)=>value.ToString("0.###",CultureInfo.InvariantCulture)+" s";
+            var failures=trials.Where(t=>t.Verdict=="Fail").ToArray();
+            var earliest=failures.All(t=>t.Started.HasValue)?failures.OrderBy(t=>t.Started).FirstOrDefault():null;
+            string firstFailure=earliest!=null?$"    •    Earliest failed trial (start) {earliest.Scenario} / round {earliest.Round}":
+                failures.Length>0?"    •    Failure chronology unavailable":"";
             Trials=trials;
             var revision=Label(result["profileVersion"]);
             Heading=Id(result,"profile")+(revision==null?"":"  v"+revision)+"  /  "+Id(result,"mode")+"   •   "+((bool)result["partial"]!?"Partial results":"All scenarios");
             Summary=$"Scenarios {next.Count}    •    Failed attempts {failed}    •    Retests {retries}    •    Not run {trials.Count(t=>t.Round==0)}\n"+
-                $"Steps {Coverage("nodes")}    •    Branches {Coverage("branches")}"+
-                (result["averageSeconds"]==null?"":$"    •    Overall mean {Time("averageSeconds")}    •    Max {Time("maximumSeconds")}");
+                $"Steps {nodeCoverage}    •    Branches {branchCoverage}"+
+                (mean.HasValue?$"    •    Overall mean {Time(mean.Value)}    •    Max {Time(max!.Value)}":"")+firstFailure;
         }
     }
 }

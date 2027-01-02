@@ -224,6 +224,31 @@ namespace NexaCoder.Tests
             Assert.Throws<InvalidDataException>(()=>new EvidenceHistory(data));
         }
         [Fact]
+        public void Evidence_review_rejects_contradictory_percent_complete_scope_and_time()
+        {
+            JsonObject Valid()=>new(){["schema"]="nexa-evidence/1",["profile"]="cell",["mode"]="local",["partial"]=true,["scenarioCount"]=1,
+                ["failedAttempts"]=0,["retests"]=0,["containsRawPayload"]=false,
+                ["nodes"]=new JsonObject{["total"]=4,["executed"]=3,["percent"]=75},
+                ["branches"]=new JsonObject{["executed"]=0},
+                ["trials"]=new JsonArray(new JsonObject{["scenario"]="A",["round"]=1,["verdict"]="Incomplete",["steps"]=3})};
+            Assert.Contains("3/4 (75%)",new EvidenceHistory(Valid()).Summary);
+            var mismatch=Valid();mismatch["nodes"]!["percent"]=100;
+            Assert.Throws<InvalidDataException>(()=>new EvidenceHistory(mismatch));
+            var unknown=Valid();unknown["branches"]!["percent"]=100;
+            Assert.Throws<InvalidDataException>(()=>new EvidenceHistory(unknown));
+            var complete=Valid();complete["partial"]=false;
+            Assert.Throws<InvalidDataException>(()=>new EvidenceHistory(complete));
+            var incorrectTime=Valid();incorrectTime["averageSeconds"]=1;incorrectTime["maximumSeconds"]=0.5;
+            Assert.Throws<InvalidDataException>(()=>new EvidenceHistory(incorrectTime));
+            var unmeasured=Valid();unmeasured["partial"]=false;unmeasured["nodes"]!["executed"]=4;unmeasured["nodes"]!["percent"]=100;
+            unmeasured["trials"]![0]!["verdict"]="Pass";unmeasured["branches"]!["total"]=4;
+            Assert.Throws<InvalidDataException>(()=>new EvidenceHistory(unmeasured));
+            var noRun=Valid();noRun["trials"]=new JsonArray(
+                new JsonObject{["scenario"]="A",["round"]=0,["verdict"]="NotRun",["steps"]=0},
+                new JsonObject{["scenario"]="A",["round"]=-1,["verdict"]="Pass",["steps"]=3});
+            Assert.Throws<InvalidDataException>(()=>new EvidenceHistory(noRun));
+        }
+        [Fact]
         public void Process_package_roundtrip_rebinds_and_excludes_local_state()
         {
             var template = new JsonObject { ["id"]="cognex", ["version"]="1.0.0", ["runner"]="testbench.label.tcp" };
