@@ -46,12 +46,27 @@ namespace NexaCoder.Core.Mcp
         }
     }
 
+    internal static class CycleSource
+    {
+        public static string Read(JsonNode item,bool aggregate=false)
+        {
+            if(item["source"]==null)return "unknown";
+            if(item["source"] is JsonValue v&&v.TryGetValue<string>(out var s)&&
+                (s is "unknown" or "synthetic" or "measured-loopback" || aggregate&&s=="mixed"))return s;
+            throw new InvalidDataException("Invalid cycle provenance.");
+        }
+        public static bool Comparable(string first,string second)
+            =>first==second&&(first is "synthetic" or "measured-loopback");
+        public static string Label(string source)=>source+" (declared; not field-equipment certification)";
+    }
+
     public sealed class CycleBreakdown
     {
         public const string Tool="tb_cycle_batch";
         public sealed record Entry(string Device,string Id,string Kind,int Count,double Mean,double Median,double P95,double Max);
         public sealed record Trial(string Verdict,long Elapsed);
         public string Heading { get; }
+        public string Source { get; }
         public Entry[] Entries { get; }
         public Trial[] Trials { get; }
 
@@ -70,6 +85,7 @@ namespace NexaCoder.Core.Mcp
         public CycleBreakdown(JsonNode report)
         {
             InvalidDataException Invalid()=>new InvalidDataException("Invalid TestBench batch statistics.");
+            Source=CycleSource.Read(report,true);
             string Id(JsonNode? row,string key)=>(string?)row?[key] is string s && s.Length is >0 and <=96 &&
                 s.All(c=>char.IsLetterOrDigit(c) || c is '-' or '_' or '.')?s:throw Invalid();
             if(report["rounds"] is not JsonArray rounds || rounds.Count>128 || report["nodes"] is not JsonArray nodes ||
@@ -80,6 +96,8 @@ namespace NexaCoder.Core.Mcp
                 timed>Trials.Count(t=>t.Verdict=="Pass" && t.Elapsed>0))throw Invalid();
             string status=(bool?)report["functionalPass"] switch {true=>"통과",false=>"실패",_=>"미확인"};
             Heading=$"{Id(report,"scenario")}   /   {Id(report,"version")}    •    기능 {status}    •    기록 {rounds.Count}/{planned}회    •    통계 포함 {timed}회";
+            Heading+="    /    "+CycleSource.Label(Source);
+            if(Source=="mixed"&&nodes.Count!=0)throw Invalid();
             Entries=nodes.Select(r=>{
                 double Ms(string key)=>(double?)r?[key] is double us && us>=0 && us<=9007199254740991d ? us/1000d:throw Invalid();
                 var e=new Entry(Id(r,"device"),Id(r,"id"),Id(r,"kind"),(int?)r?["count"]??0,
@@ -110,6 +128,7 @@ namespace NexaCoder.Core.Mcp
             InvalidDataException Invalid()=>new InvalidDataException("Inconsistent cycle comparison.");
             if (report["limitations"] is not JsonArray reasons) throw Invalid();
             bool comparable=reasons.Count==0;
+            string beforeSource=CycleSource.Read(report["baseline"]??throw Invalid(),true),afterSource=CycleSource.Read(report["candidate"]??throw Invalid(),true);
             string Summary(string side,out double? median)
             {
                 var item=report[side]??throw Invalid();
@@ -120,16 +139,18 @@ namespace NexaCoder.Core.Mcp
                     incomplete=Count("incomplete"),excluded=Count("excluded");
                 bool? pass=(bool?)item["functionalPass"];
                 median=(double?)item["medianUs"];
-                if (timed+failed+cancelled+incomplete+excluded!=count || (timed==0)!=(!median.HasValue) ||
+                if (timed+failed+cancelled+incomplete+excluded!=count || (timed==0||CycleSource.Read(item,true)=="mixed")!=(!median.HasValue) ||
                     median is <=0 or >9007199254740991d || comparable && (timed!=count || count<3 || pass!=true)) throw Invalid();
                 string result=pass==true?"통과":pass==false?"실패":"미확인";
                 string time=median.HasValue?$"{median/1000:0.###} ms":"자료 없음";
                 return $"{version}   •   기능 시험 {result}   •   중앙값 {time}\n유효 {timed}/{count}   실패 {failed}   취소 {cancelled}   미완료 {incomplete}   제외 {excluded}";
             }
-            string a=Summary("baseline",out var before),b=Summary("candidate",out var after);
+            string a=Summary("baseline",out var before)+"\n"+CycleSource.Label(beforeSource),b=Summary("candidate",out var after)+"\n"+CycleSource.Label(afterSource);
             double? change=(double?)report["changePercent"];
             if (comparable!=change.HasValue || comparable && ((int)report["baseline"]!["count"]! != (int)report["candidate"]!["count"]! ||
-                Math.Abs(change!.Value-(after!.Value-before!.Value)*100/before.Value)>0.001)) throw Invalid();
+                (!after.HasValue||!before.HasValue||Math.Abs(change!.Value-(after.Value-before.Value)*100/before.Value)>0.001))) throw Invalid();
+            bool sourceComparable=CycleSource.Comparable(beforeSource,afterSource);
+            if(!sourceComparable)return "Comparison withheld: provenance unknown, mixed or different.\n\n"+a+"\n\n"+b;
             var messages=reasons.Select(r=>(string?)r switch {
                 "conditions_mismatch"=>"실행 조건 불일치",
                 "candidate_functional_failure" or "baseline_functional_failure"=>"기능 시험 실패",
@@ -150,6 +171,7 @@ namespace NexaCoder.Core.Mcp
         public long Elapsed { get; }
         public string Verdict { get; }
         public bool Eligible { get; }
+        public string Source { get; }
 
         public static async Task<CycleTimeline> ReadAsync(McpServerConnection server,string file,CancellationToken token)
         {
@@ -174,9 +196,9 @@ namespace NexaCoder.Core.Mcp
                         "of objects like [{\"index\":0,\"factor\":\"Communication\"}]. Use unique critical row indices only. "+
                         "Choose the row kind for positive duration (Processing, Communication, Synchronization, Retry), "+
                         "Join for positive joinUs or Ready for positive readyDelayUs. Join is overlap, never add it to elapsed time. "+
-                        "Do not rank Pause or Warmup. Prefer larger measured intervals. Return [] if insufficient evidence. "+
+                        "Source is declared. Synthetic and measured-loopback evidence is not field-equipment evidence. Do not rank Pause or Warmup. Prefer larger measured intervals. Return [] if insufficient evidence. "+
                         "No changes, commands, parallelization or interlock bypass."),
-                    ChatMessage.User(System.Text.Json.JsonSerializer.Serialize(new {Elapsed,Verdict,evidence}))
+                    ChatMessage.User(System.Text.Json.JsonSerializer.Serialize(new {Elapsed,Verdict,Source,evidence}))
                 }
             },null,token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
@@ -216,6 +238,7 @@ namespace NexaCoder.Core.Mcp
             InvalidDataException Invalid()=>new InvalidDataException("Invalid TestBench timing evidence.");
             string Id(JsonNode item,string key) => (string?)item[key] is string s && s.Length is >0 and <=48 &&
                 s.All(c=>char.IsLetterOrDigit(c) || c is '-' or '_' or '.') ? s : throw Invalid();
+            Source=CycleSource.Read(data);
             Elapsed=(long?)data["elapsedUs"]??throw Invalid();
             Verdict=Id(data,"verdict");
             Eligible=(bool?)data["eligible"]??throw Invalid();

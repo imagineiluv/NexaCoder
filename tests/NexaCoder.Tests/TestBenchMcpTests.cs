@@ -146,7 +146,7 @@ namespace NexaCoder.Tests
         [Fact]
         public void CycleReviewChecksFunctionalStatusAndRecomputesDelta()
         {
-            JsonObject Stats(double time)=>new(){["version"]="v1",["functionalPass"]=true,["count"]=3,["timed"]=3,
+            JsonObject Stats(double time)=>new(){["source"]="synthetic",["version"]="v1",["functionalPass"]=true,["count"]=3,["timed"]=3,
                 ["failed"]=0,["incomplete"]=0,["excluded"]=0,["cancelled"]=0,["medianUs"]=time};
             var report=new JsonObject {["baseline"]=Stats(1000),["candidate"]=Stats(800),["changePercent"]=-20d,["limitations"]=new JsonArray()};
             Assert.Contains("-20%",CycleReview.Describe(report));

@@ -244,6 +244,7 @@ namespace NexaCoder.Desktop
             string Ms(long us)=>$"{us/1000d:0.###} ms";
             var title=new TextBlock { FontSize=19,FontWeight=FontWeights.SemiBold,TextWrapping=TextWrapping.Wrap,
                 Text=$"{report.Verdict}    •    {Ms(report.Elapsed)}    •    {report.Rows.Count} segments"+
+                    ("    /    "+report.Source+" (declared; not field-equipment certification)")+
                     (report.Eligible?"":"    •    Excluded from comparisons") };
             var detail=new TextBlock { Margin=new Thickness(0,12,0,16),TextWrapping=TextWrapping.Wrap,
                 Text="◆  Critical path     ░  Join wait     •  Other activity     /     All rows share the same clock" };
