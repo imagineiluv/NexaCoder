@@ -47,6 +47,7 @@
   <ItemGroup>
     <Compile Include="Excel\PdfSignalTable.cs" />
     <Compile Include="Excel\SignalTable.cs" />
+    <Compile Include="Excel\DocumentEvidence.cs" />
     <Compile Include="..\SharedAssemblyInfo.cs">
       <Link>Properties\SharedAssemblyInfo.cs</Link>
     </Compile>

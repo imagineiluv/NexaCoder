@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
@@ -55,6 +55,46 @@ namespace NexaCoder.Tests
 
         static Task<ToolResult> Read(TempRepo repo, object args) => new ReadTool().Run(repo.Context(), args);
 
+        [Fact]
+        public void GenericDocumentEvidencePreservesSparseCellsAndMarksUnverifiedValues()
+        {
+            using var repo=new TempRepo();
+            string path=Book(repo,"table.xlsx","",("Sheet1",Sheet("<row r=\"1\">"+Text("A1","Left")+Text("C1","Right")+"</row><row r=\"9\"><c r=\"C9\"><f>2+2</f><v>4</v></c><c r=\"D9\" t=\"e\"><v>#N/A</v></c></row>")),("Hidden*",Sheet("<row r=\"1\">"+Text("A1","private")+"</row>")));
+            using var input=File.OpenRead(path);
+            var evidence=NexaCoder.Tools.Excel.DocumentEvidence.Read("table.xlsx",input,default);
+            Assert.Equal("nexa-document-evidence/1",evidence.Schema);Assert.Equal("table.xlsx",evidence.Source);Assert.Equal(64,evidence.SourceSha256.Length);
+            Assert.Equal("Left",evidence.Fragments.Single(f=>f.Location=="Sheet1!A1").Text);
+            Assert.Equal("Right",evidence.Fragments.Single(f=>f.Location=="Sheet1!C1").Text);
+            Assert.DoesNotContain(evidence.Fragments,f=>f.Location=="Sheet1!B1");
+            var formula=evidence.Fragments.Single(f=>f.Location=="Sheet1!C9");Assert.Equal("formula-unverified",formula.Status);Assert.Equal("2+2",formula.Formula);Assert.Equal("4",formula.Text);
+            Assert.Equal("cell-error",evidence.Fragments.Single(f=>f.Location=="Sheet1!D9").Status);
+            Assert.Contains(evidence.Fragments,f=>f.Location=="Hidden"&&f.Status=="hidden-sheet");
+            Assert.DoesNotContain(evidence.Fragments,f=>f.Text=="private");Assert.False(evidence.Complete);
+        }
+        [Fact]
+        public void GenericDocumentEvidencePreservesReadablePdfPagesAndReportsUnreadablePages()
+        {
+            using var builder=new UglyToad.PdfPig.Writer.PdfDocumentBuilder();
+            var font=builder.AddStandard14Font(UglyToad.PdfPig.Fonts.Standard14Fonts.Standard14Font.Courier);
+            builder.AddPage(700,600).AddText("Name    123",10,new UglyToad.PdfPig.Core.PdfPoint(10,550),font);
+            builder.AddPage(700,600);
+            builder.AddPage(700,600).AddText("Next",10,new UglyToad.PdfPig.Core.PdfPoint(10,550),font);
+            using var input=new MemoryStream(builder.Build());
+            var evidence=NexaCoder.Tools.Excel.DocumentEvidence.Read("manual.pdf",input,default);
+            Assert.Contains(evidence.Fragments,f=>f.Location.StartsWith("p.1",StringComparison.Ordinal)&&f.Text.Contains("Name"));
+            Assert.Contains(evidence.Fragments,f=>f.Location=="p.2"&&f.Status=="no-readable-text");
+            Assert.Contains(evidence.Fragments,f=>f.Location.StartsWith("p.3",StringComparison.Ordinal)&&f.Text=="Next");
+            Assert.False(evidence.Complete);
+        }
+        [Fact]
+        public void GenericTextEvidenceRetainsLocationsAndRawSpacing()
+        {
+            using var input=new MemoryStream(Encoding.UTF8.GetBytes(" left\t\t right \n\nlast"));
+            var evidence=NexaCoder.Tools.Excel.DocumentEvidence.Read("spec.txt",input,default);
+            Assert.True(evidence.Complete);Assert.Collection(evidence.Fragments,
+                f=>{Assert.Equal("line 1",f.Location);Assert.Equal(" left\t\t right ",f.Text);},
+                f=>{Assert.Equal("line 3",f.Location);Assert.Equal("last",f.Text);});
+        }
         [Fact]
         public async Task AiSignalEvidenceRejectsFabricatedLocationsAndRequiresOriginalBytes()
         {
