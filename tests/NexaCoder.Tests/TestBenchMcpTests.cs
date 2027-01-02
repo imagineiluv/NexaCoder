@@ -16,6 +16,17 @@ namespace NexaCoder.Tests
     public class TestBenchMcpTests
     {
         [Fact]
+        public void LiveIntervalsPreserveMicrosecondsAndRejectReversedTimes()
+        {
+            var span=new JsonObject {["id"]="job1.zpl",["device"]="printer",["kind"]="Communication",["startUs"]=4L,["endUs"]=18L};
+            var e=new JsonObject {["completed"]=new JsonArray(span)};
+            Assert.Equal(new LabelCoverage.Interval("job1.zpl","printer","Communication",4,18),Assert.Single(LabelCoverage.ReadIntervals(e)));
+            span["endUs"]=3L;
+            Assert.Throws<InvalidDataException>(()=>LabelCoverage.ReadIntervals(e));
+            Assert.Empty(LabelCoverage.ReadIntervals(new JsonObject()));
+        }
+
+        [Fact]
         public void Timeline_rejects_false_success_and_invalid_intervals()
         {
             var row=new JsonObject {["id"]="A",["device"]="PLC",["kind"]="Processing",["startUs"]=0L,

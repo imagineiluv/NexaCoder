@@ -135,7 +135,25 @@ namespace NexaCoder.Core.Mcp
         public static async Task<LabelCoverage> PlanAsync(McpServerConnection server,string profile,CancellationToken token) =>
             new LabelCoverage(profile,await Call(server,"tb_label_plan",new JsonObject { ["json"] = profile },token));
 
-        public sealed record LineUpdate(int Sequence,string Job,string Product,string Device,string State,string? Value,string? Code128);
+        public sealed record LineUpdate(int Sequence,string Job,string Product,string Device,string State,string? Value,string? Code128)
+        {
+            public IReadOnlyList<Interval> Completed { get; init; }=Array.Empty<Interval>();
+        }
+
+        public sealed record Interval(string Id,string Device,string Kind,long Start,long End);
+
+        public static Interval[] ReadIntervals(JsonNode e)
+        {
+            if (e["completed"]==null) return Array.Empty<Interval>();
+            if (e["completed"] is not JsonArray items || items.Count>16) throw new InvalidDataException("Invalid timing batch.");
+            return items.Select(item=>{
+                string Name(string key) => (string?)item?[key] is string id && id.Length is >0 and <=48 &&
+                    id.All(c=>char.IsLetterOrDigit(c) || c is '-' or '_' or '.') ? id : throw new InvalidDataException("Invalid timing key.");
+                long start=(long?)item?["startUs"]??-1,end=(long?)item?["endUs"]??-1;
+                if (start<0 || end<start || end>9007199254740991L) throw new InvalidDataException("Invalid interval.");
+                return new Interval(Name("id"),Name("device"),Name("kind"),start,end);
+            }).ToArray();
+        }
         public async Task<string> RunLineAsync(McpServerConnection server,string id,Func<bool> approved,CancellationToken token,
             IProgress<LineUpdate>? progress=null,string? secondCode=null,string? readerTrigger=null,string? feedMode=null,
             Action<CycleTimeline>? onTiming=null)
@@ -151,7 +169,7 @@ namespace NexaCoder.Core.Mcp
                 if ((int)e["sequence"]! !=received.Count+1) return;
                 received.Add(e);
                 progress?.Report(new LineUpdate(received.Count,Field(e,"job"),Field(e,"product"),Field(e,"device"),
-                    Field(e,"state"),(string?)e["value"],(string?)e["code128"]));
+                    Field(e,"state"),(string?)e["value"],(string?)e["code128"]){ Completed=ReadIntervals(e) });
             }
             var args=new JsonObject { ["json"]=Profile,["caseId"]=id,["confirm"]=true };
             if (secondCode!=null) args["secondCode"]=secondCode;
@@ -230,6 +248,9 @@ namespace NexaCoder.Core.Mcp
             if (onTiming!=null && data["analysis"] is JsonObject analysis)
             {
                 var timing=new CycleTimeline(analysis);
+                if (events.Any(e=>e?["completed"]!=null) &&
+                    !events.SelectMany(e=>ReadIntervals(e!)).SequenceEqual(timing.Rows.Select(r=>new Interval(r.Id,r.Device,r.Kind,r.Start,r.End))))
+                    throw new InvalidDataException("Live segment times differ from the final report.");
                 if (timing.Verdict!=(misread?"Fail":"Pass"))
                     throw new InvalidDataException("Timing and label verdicts disagree.");
                 if (!approved()) throw new InvalidOperationException("Line simulation access changed.");

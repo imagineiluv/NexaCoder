@@ -1375,6 +1375,10 @@ namespace NexaCoder.Desktop
             var stop = new Button { Content = "Stop simulation", Visibility = Visibility.Collapsed };
             DockPanel.SetDock(stop,Dock.Top);
             panel.Children.Insert(3,stop);
+            var strip=new Grid { Height=18,Margin=new Thickness(4),Visibility=Visibility.Collapsed };
+            DockPanel.SetDock(strip,Dock.Top);
+            panel.Children.Insert(4,strip);
+            int liveGeneration=0;
             stop.Click += (_,__) => { cancel.Cancel(); dialog.Close(); };
             dialog.Closed += (_,__) => cancel.Cancel();
             suggest.Click += async (_,__) =>
@@ -1449,9 +1453,29 @@ namespace NexaCoder.Desktop
                                 log.Clear();
                                 latest=null;
                                 chart.IsEnabled=false;
+                                int generation=++liveGeneration;
+                                strip.Children.Clear();
+                                strip.ColumnDefinitions.Clear();
+                                strip.Visibility=Visibility.Collapsed;
+                                long lastEnd=0;
                                 var live=new Progress<LabelCoverage.LineUpdate>(u=>{
+                                    if (generation!=liveGeneration || cancel.IsCancellationRequested || !stop.IsVisible) return;
+                                    foreach (var span in u.Completed)
+                                    {
+                                        if (span.Start>lastEnd)
+                                            strip.ColumnDefinitions.Add(new ColumnDefinition { Width=new GridLength(span.Start-lastEnd,GridUnitType.Star) });
+                                        var bar=new Border { Margin=new Thickness(0,0,1,0),
+                                            ToolTip=$"{span.Id} • {span.Device} • {(span.End-span.Start)/1000d:0.###} ms" };
+                                        bar.SetResourceReference(BackgroundProperty,span.Kind=="Retry"?"PrimaryBrush":
+                                            span.Kind=="Communication"?"SuccessBrush":"TextBrush");
+                                        strip.ColumnDefinitions.Add(new ColumnDefinition { Width=new GridLength(Math.Max(1,span.End-span.Start),GridUnitType.Star),MinWidth=3 });
+                                        Grid.SetColumn(bar,strip.ColumnDefinitions.Count-1);
+                                        strip.Children.Add(bar);
+                                        strip.Visibility=Visibility.Visible;
+                                        lastEnd=span.End;
+                                    }
                                     if (!cancel.IsCancellationRequested && stop.IsVisible)
-                                        summary.Text=$"TestBench MCP • {u.Product} • {u.Device} • {u.State}";
+                                        summary.Text=$"TestBench MCP • {u.Product} • {u.Device} • {u.State} • {lastEnd/1000d:0.###} ms";
                                 });
                                 log.Text=await loaded.RunLineAsync(server,line,()=>LabelRunAllowed?.Invoke()==true && CurrentServer()==server,cancel.Token,live,feedMode:sensor.IsChecked==true?"sensor-retry":null,onTiming:t=>latest=t);
                                 cancel.Token.ThrowIfCancellationRequested();
@@ -1464,7 +1488,7 @@ namespace NexaCoder.Desktop
                                 summary.Text="TestBench MCP • "+line+" • "+log.Text.Split('\n').First(s=>s.StartsWith("OK ",StringComparison.Ordinal));
                             }
                             catch(Exception ex) { summary.Text=ex.Message; }
-                            finally { actions.IsEnabled=rows.IsEnabled=requirements.IsEnabled=true; stop.Visibility=Visibility.Collapsed; }
+                            finally { liveGeneration++; strip.Visibility=Visibility.Collapsed; actions.IsEnabled=rows.IsEnabled=requirements.IsEnabled=true; stop.Visibility=Visibility.Collapsed; }
                         };
                     }
                     suggest.IsEnabled = true;
