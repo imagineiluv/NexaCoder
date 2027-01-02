@@ -16,6 +16,32 @@ namespace NexaCoder.Tests
     public class TestBenchMcpTests
     {
         [Fact]
+        public void SignalLinksValidateExactAddressesActionsAndAssertionLines()
+        {
+            JsonObject Row(string sig,string address,string role,string value)=>new(){
+                ["source"]="spec.pdf",["location"]="page 3",["signal"]=sig,["address"]=address,["relation"]=role,["value"]=value};
+            var rows=new JsonArray(Row("REQ.START","M100","trigger","1"),Row("STATUS.READY","M200","reply","0"),
+                Row("REQ.START","M100","trigger","1"));
+            var profile=System.Text.Json.JsonSerializer.Serialize(new {
+                signals=new Dictionary<string,string>{{"REQ.START","M100"},{"STATUS.READY","M200"}},
+                scenarios=new[]{new {id="IMPORT-01",steps=new[]{new {sig="REQ.START",on=true,expect="REQ.START = 1"},
+                    new {sig="STATUS.READY",on=false,expect="STATUS.READY = 0"}}}}});
+            var graph=System.Text.Json.JsonSerializer.Serialize(new {
+                metadata=new {extensions=new Dictionary<string,object>{{"nexa.plcemu",new {trigger=new {
+                    tag="REQ",item="START",value="1",op="eq",on="write",source="client"}}}}},
+                graph=new {nodes=new[]{new {id="reply",typeId="plc.write",properties=new {writes="STATUS.READY = 0"}}}}});
+            string yaml="when: 'REQ.START = 1'\r\nthen: 'STATUS.READY = 0'\r\nclient:\n  - write: 'REQ.START = 1'\n  - wait: 'STATUS.READY = 0'";
+            var links=SignalDraft.Trace(rows,profile,graph,yaml);
+            Assert.Equal(3,links.Length);
+            Assert.Equal(links[0].Step,links[2].Step);
+            Assert.Equal("node:reply",links[1].WorkflowTarget);
+            Assert.Equal(5,links[1].ClientLine);
+            Assert.Throws<InvalidDataException>(()=>SignalDraft.Trace(rows,profile.Replace("M100","M1000"),graph,yaml));
+            Assert.Throws<InvalidDataException>(()=>SignalDraft.Trace(rows,profile,graph.Replace(" = 0"," = 1"),yaml));
+            Assert.Throws<InvalidDataException>(()=>SignalDraft.Trace(rows,profile,graph,yaml.Replace("wait","write")));
+        }
+
+        [Fact]
         public void SignalReviewLinksBothSourcesWithoutFlaggingAnotherDevice()
         {
             JsonObject Row(string source,string location,string device,string address)=>new(){

@@ -725,11 +725,16 @@ namespace NexaCoder.Desktop
                     DockPanel.SetDock(tools,Dock.Top);review.Children.Add(tools);
                     var details = new TextBox { Text = draft.Review, IsReadOnly = true, TextWrapping = TextWrapping.Wrap,
                         VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+                    var links=new CheckBox { Content="연결된 단계 · 노드 · 기대 시험 보기",Margin=new Thickness(12,0,0,0),
+                        VerticalAlignment=VerticalAlignment.Center,IsEnabled=export.IsEnabled };
+                    tools.Children.Add(links);
                     SignalSelection[] items=Array.Empty<SignalSelection>();
                     void Counts()=>count.Text=$"전체 {items.Length}  ·  포함 {items.Count(x=>x.Included)}  ·  원본 검토 {items.Count(x=>x.Row.Issues.Length>0)}";
                     void Changed()
                     {
                         export.IsEnabled=false;
+                        links.IsChecked=false;
+                        links.IsEnabled=false;
                         details.Text="선택이 변경되었습니다. 내보내기 전에 다시 검증하세요.";
                         Counts();
                     }
@@ -743,6 +748,20 @@ namespace NexaCoder.Desktop
                     review.Children.Add(details);
                     choices.SelectionChanged+=(_,__)=>evidence.Text=choices.SelectedItem is SignalSelection selected?
                         original.Sources[selected.Row.Index]+"  "+selected.ReviewStatus:"";
+                    void DisplayLinks()
+                    {
+                        if(!links.IsEnabled)return;
+                        if(links.IsChecked!=true)details.Text=draft.Review;
+                        else if(choices.SelectedItem is SignalSelection current && current.Included)
+                        {
+                            int index=items.Take(current.Row.Index).Count(x=>x.Included);
+                            details.Text=draft.LinkedPreview(index);
+                        }
+                        else details.Text="검증에 포함된 신호를 선택하세요.";
+                        details.ScrollToHome();
+                    }
+                    choices.SelectionChanged+=(_,__)=>DisplayLinks();
+                    links.Click+=(_,__)=>DisplayLinks();
                     void FilterRows()
                     {
                         var key=search.Text.Trim();
@@ -757,6 +776,8 @@ namespace NexaCoder.Desktop
                     FilterRows();
                     recheck.Click += async (_,__) =>
                     {
+                        links.IsChecked=false;
+                        links.IsEnabled=false;
                         export.IsEnabled = recheck.IsEnabled = choices.IsEnabled = false;
                         try
                         {
@@ -766,7 +787,7 @@ namespace NexaCoder.Desktop
                             if(keep.Length==0)throw new InvalidOperationException("검증할 신호를 선택하세요.");
                             draft = await original.SelectAsync(server,keep,cancel.Token);
                             details.Text = "검증 결과의 행 번호는 선택한 행 기준입니다.\n" + draft.Review;
-                            export.IsEnabled = draft.Valid && !cancel.IsCancellationRequested && _vm.ScenarioServer==server && _vm.GraphToolsAllowed("tb_spec_preview");
+                            links.IsEnabled = export.IsEnabled = draft.Valid && !cancel.IsCancellationRequested && _vm.ScenarioServer==server && _vm.GraphToolsAllowed("tb_spec_preview");
                         }
                         catch (Exception e) { details.Text = e.Message; }
                         finally { recheck.IsEnabled = choices.IsEnabled = true; }

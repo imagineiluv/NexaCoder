@@ -40,6 +40,63 @@ namespace NexaCoder.Core.Mcp
                     $"{Field("relation")} {Field("value")}".Trim(),Field("raw"),string.Join(", ",flags[i].Distinct()));
             }).ToArray();
         }
+        public sealed record Reference(int Row,string Source,string Location,string Signal,string Address,
+            string Scenario,int Step,string WorkflowTarget,int ExpectationLine,int ClientLine,string Assignment);
+        public IReadOnlyList<Reference> References { get; }=Array.Empty<Reference>();
+
+        internal static Reference[] Trace(JsonArray evidence,string scenarioJson,string workflowJson,string expectation)
+        {
+            var scenario=JsonNode.Parse(scenarioJson)!;
+            var workflow=JsonNode.Parse(workflowJson)!;
+            var lines=expectation.Replace("\r","").Split('\n');
+            InvalidDataException Invalid()=>new InvalidDataException("생성된 신호, 시나리오, 워크플로우와 기대 시험이 일치하지 않습니다.");
+            var plan=scenario["scenarios"]!.AsArray().Single()!;
+            var steps=plan["steps"]!.AsArray();
+            var trigger=workflow["metadata"]?["extensions"]?["nexa.plcemu"]?["trigger"];
+            var reply=workflow["graph"]!["nodes"]!.AsArray().Single()!;
+            return evidence.Select((row,index)=>{
+                string Field(string key)=>(string?)row?[key]??throw Invalid();
+                string signal=Field("signal"), address=Field("address"), value=Field("value");
+                bool input=Field("relation") switch {"trigger"=>true,"reply"=>false,_=>throw Invalid()};
+                string assignment=signal+" = "+value;
+                if (value is not ("0" or "1") || (string?)scenario["signals"]?[signal]!=address) throw Invalid();
+                var matches=steps.Select((s,i)=>(s,i)).Where(x=>(string?)x.s?["sig"]==signal).ToArray();
+                if(matches.Length!=1 || (bool?)matches[0].s?["on"]!=(value=="1") ||
+                    (string?)matches[0].s?["expect"]!=assignment)throw Invalid();
+                if(input)
+                {
+                    if((string?)trigger?["tag"]+"."+(string?)trigger?["item"]!=signal ||
+                        (string?)trigger?["value"]!=value || (string?)trigger?["op"]!="eq" ||
+                        (string?)trigger?["on"]!="write" || (string?)trigger?["source"]!="client")throw Invalid();
+                }
+                else if ((string?)reply["typeId"]!="plc.write" || (string?)reply["id"]!="reply" ||
+                    (string?)reply["properties"]?["writes"]!=assignment)throw Invalid();
+                int Find(string key)
+                {
+                    string target=key+": '"+assignment+"'";
+                    var found=lines.Select((line,i)=>(line,i)).Where(x=>x.line.Trim()==target).ToArray();
+                    return found.Length==1?found[0].i+1:throw Invalid();
+                }
+                return new Reference(index,Field("source"),Field("location"),signal,address,(string)plan["id"]!,
+                    matches[0].i+1,input?"metadata.extensions.nexa.plcemu.trigger":"node:reply",
+                    Find(input?"when":"then"),Find(input?"- write":"- wait"),assignment);
+            }).ToArray();
+        }
+
+        public string LinkedPreview(int row)
+        {
+            var link=References[row];
+            var plan=JsonNode.Parse(files["scenario.json"])!["scenarios"]![0]!["steps"]![link.Step-1];
+            var graph=JsonNode.Parse(files["workflows/reply.workflow"])!;
+            var target=link.WorkflowTarget=="node:reply"?graph["graph"]!["nodes"]![0]:
+                graph["metadata"]!["extensions"]!["nexa.plcemu"]!["trigger"];
+            var yaml=files["reply.expect.yaml"].Replace("\r","").Split('\n');
+            return $"{link.Source}  ·  {link.Location}  →  {link.Signal} ({link.Address})\n\n"+
+                $"scenario.json  ·  {link.Scenario}  ·  {link.Step}단계\n{plan}\n\n"+
+                $"workflows/reply.workflow  ·  {link.WorkflowTarget}\n{target}\n\n"+
+                $"reply.expect.yaml\n{link.ExpectationLine}  {yaml[link.ExpectationLine-1]}\n{link.ClientLine}  {yaml[link.ClientLine-1]}";
+        }
+
         public IReadOnlyList<string> Sources { get; }
         public string Review { get; }
         public bool Valid => files.Count != 0;
@@ -72,6 +129,9 @@ namespace NexaCoder.Core.Mcp
                 files.Add("workflows/reply.workflow",result["workflow"]!.GetValue<string>());
                 files.Add("reply.expect.yaml",result["expectation"]!.GetValue<string>());
                 files.Add("evidence.json",new JsonObject { ["schema"]="nexa-signals/1", ["rows"]=rows.DeepClone() }.ToString());
+                References=Trace(rows,files["scenario.json"],files["workflows/reply.workflow"],files["reply.expect.yaml"]);
+                files.Add("signal-links.json",JsonSerializer.Serialize(new {schema="nexa-signal-links/1",references=References},
+                    new JsonSerializerOptions {WriteIndented=true,PropertyNamingPolicy=JsonNamingPolicy.CamelCase}));
                 foreach (var pair in files) lines.Add(pair.Key+"\n"+pair.Value);
             }
             Review = string.Join("\n",lines);
