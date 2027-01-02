@@ -18,7 +18,10 @@ No remote/persistent agent changes, real model requests, actual job creation, or
 - Status polling and save revision checks must not bypass review or mutate queue.
 
 ## Tasks
-1. [ ] RED unit tests for strict graph parser and cancellation/sealed state; add contracts and registry, GREEN focused suite.
-2. [ ] Coordinator captures and revalidates allowlist/pins; implement no-tool structured planner call with transport caps and bounded timeout, typed API.
-3. [ ] Existing save checks expectedConfigRevision and accepts optional field; verify stale proposal and malformed response.
-4. [ ] Build native Framework 4.8 and run local synthetic server test, no actual model; verify result draft and cancellation/timeout behavior; integrate and run final gates under root coordination.
+1. [x] RED unit tests for strict graph parser and cancellation/sealed state; add contracts and registry, GREEN focused suite.
+2. [x] Coordinator captures and revalidates allowlist/pins; implement no-tool structured planner call with transport caps and bounded timeout, typed API.
+3. [x] Existing save checks expectedConfigRevision and accepts optional field; verify stale proposal and malformed response.
+4. [x] Build native Framework 4.8 and run local synthetic server test, no actual model; verify result draft and cancellation/timeout behavior.
+5. [ ] Integrate and run final gates under root coordination.
+
+Local verification: 11/11 focused native core tests, native Server build successful, 17/17 isolated HTTP synthetic smoke assertions. No real model, deployment or integrated V4 claim.

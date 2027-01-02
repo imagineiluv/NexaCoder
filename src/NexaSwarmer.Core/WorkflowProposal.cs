@@ -233,6 +233,7 @@ namespace NexaSwarmer.Core
                     if(draft==null||draft.ExpectedConfigRevision!=e.Value.ExpectedConfigRevision)
                         Seal(e,"failed","profileChanged");
                     else { e.Value.Draft=JsonSerializer.Deserialize<SaveWorkflowTemplateRequest>(JsonSerializer.Serialize(draft,JobStore.Json),JobStore.Json)!; e.Value.State="ready";e.Value.UpdatedUtc=DateTimeOffset.UtcNow; }
+                    if(active==e)active=null;
                 }
             }
             catch(Exception ex)
