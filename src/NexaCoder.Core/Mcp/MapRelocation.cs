@@ -12,7 +12,37 @@ namespace NexaCoder.Core.Mcp
 {
     public sealed class MapRelocation
     {
-        public sealed record Reference(string File,string Flow,string Node,string Kind,bool Exact);
+        public sealed record Reference(string File,string Flow,string Node,string Kind,bool Exact)
+        {
+            public string? Section { get; init; }
+            public int? Index { get; init; }
+            public string Group=>!Exact?"검토 후보":Kind=="expectation"?"기대 시험":
+                Kind.StartsWith("calls ",StringComparison.Ordinal)?"간접 호출":"직접 참조";
+            public string Location=>Section==null?Node:$"{Section}[{Index}] · {Node}";
+        }
+        readonly Dictionary<string,(string Path,string Hash)> sources=new(StringComparer.OrdinalIgnoreCase);
+
+        public string SourceOf(Reference hit)
+        {
+            if(!sources.TryGetValue(hit.File,out var source) || !PathUtil.IsSafePath(source.Path))
+                throw new IOException("분석한 원본 파일을 확인하세요.");
+            var bytes=SignalDraft.Read(source.Path);
+            if(BackupStore.HashBytes(bytes)!=source.Hash)throw new IOException("파일이 변경되었습니다. 다시 분석하세요.");
+            var text=TextFile.Decode(bytes).Text;
+            if(!source.Path.EndsWith(".workflow",StringComparison.OrdinalIgnoreCase))return text;
+            return NodeSource(text,hit.Node);
+        }
+
+        internal static string NodeSource(string text,string node)
+        {
+            var doc=JsonNode.Parse(text)!;
+            var candidates=(doc["graph"]??doc)["nodes"]!.AsArray().Where(n=>(string?)n?["id"]==node).ToList();
+            if(node=="trigger" && doc["metadata"]?["extensions"]?["nexa.plcemu"]?["trigger"] is JsonObject trigger)
+                candidates.Add(trigger);
+            if(candidates.Count!=1)throw new InvalidDataException("원본에서 노드를 하나로 특정할 수 없습니다.");
+            return candidates[0]!.ToString();
+        }
+
         public IReadOnlyList<Reference> References { get; }
         public string Summary { get; }
         public string RegressionSummary { get; }
@@ -24,6 +54,9 @@ namespace NexaCoder.Core.Mcp
             string Ids(string key) => string.Join(",",plan[key]!.AsArray().Select(n => n!.GetValue<int>().ToString(System.Globalization.CultureInfo.InvariantCulture)));
             string guards = Ids("guards");
             string context = $"Keep all run and client steps and never checks [{guards}].";
+            if (report["hits"] is JsonArray hits && hits.Any(h=>(bool?)h?["exact"]==false &&
+                ((string?)h?["kind"] is string k && (k.StartsWith("dynamic",StringComparison.Ordinal) || k=="unresolved call" || k.StartsWith("possible ",StringComparison.Ordinal)))))
+                return ("동적 참조 또는 미확인 호출이 있어 전체 시험을 권장합니다. "+context,null);
             if (plan["fullSuite"]!.GetValue<bool>())
                 return ("Run full suite • " + string.Join(", ",plan["reasons"]!.AsArray().Select(n => n!.ToString())) + "\n" + context,null);
             string ids = Ids("selected");
@@ -93,7 +126,7 @@ namespace NexaCoder.Core.Mcp
             edits.Prepare(path,bytes,TextFile.Encoded(draft,format));
             References = report["hits"]!.AsArray().Select(r => new Reference(r!["file"]!.GetValue<string>(),
                 r["flow"]!.GetValue<string>(),r["node"]!.GetValue<string>(),r["kind"]!.GetValue<string>(),
-                r["exact"]!.GetValue<bool>())).ToArray();
+                r["exact"]!.GetValue<bool>()){Section=(string?)r["section"],Index=(int?)r["index"]}).ToArray();
             Summary = $"{report["device"]} → {block}    {Field("before")} → {Field("after")}    {move["points"]} points\n" +
                 $"Items • {string.Join(", ",move["items"]!.AsArray().Select(n => n!.ToString()))}\n" +
                 "Only the selected MAP address changes. Review dynamic references and run the full suite for unselected files.";
@@ -109,7 +142,7 @@ namespace NexaCoder.Core.Mcp
             edits.Rename(root,map,config,block,name,report["patches"]!.AsArray());
             References = report["hits"]!.AsArray().Select(r => new Reference(r!["file"]!.GetValue<string>(),
                 r["flow"]!.GetValue<string>(),r["node"]!.GetValue<string>(),r["kind"]!.GetValue<string>(),
-                r["exact"]!.GetValue<bool>())).ToArray();
+                r["exact"]!.GetValue<bool>()){Section=(string?)r["section"],Index=(int?)r["index"]}).ToArray();
             var tests = References.Where(r => r.Kind == "expectation").Select(r => r.Flow).Distinct().ToArray();
             Summary = $"{report["device"]} • {block} → {name} • {Changes.Count} edits\n" +
                 "Affected expectations • " + (tests.Length == 0 ? "none identified" : string.Join(", ",tests)) +
@@ -147,10 +180,14 @@ namespace NexaCoder.Core.Mcp
             var response = await server.CallAsync(tool,args,token);
             token.ThrowIfCancellationRequested();
             if (response.IsError) throw new IOException(response.Text);
-            if (rename) return new MapRelocation(map,config,root,observed,JsonNode.Parse(response.Text)!,block,destination,
+            MapRelocation change;
+            if(rename)change=new MapRelocation(map,config,root,observed,JsonNode.Parse(response.Text)!,block,destination,
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"NexaCoder","GraphBackups",Guid.NewGuid().ToString("N")));
-            return new MapRelocation(map,observed,JsonNode.Parse(response.Text)!,block,Path.Combine(
+            else change=new MapRelocation(map,observed,JsonNode.Parse(response.Text)!,block,Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"NexaCoder","GraphBackups",Guid.NewGuid().ToString("N")));
+            foreach(var file in workflows.Concat(expect==null?Array.Empty<string>():new[]{expect}))
+                change.sources.Add(PathUtil.Relative(root,file),(file,observed[file]));
+            return change;
         }
     }
 }

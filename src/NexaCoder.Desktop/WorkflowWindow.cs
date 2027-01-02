@@ -665,7 +665,15 @@ namespace NexaCoder.Desktop
                 DockPanel.SetDock(control,Dock.Top);
                 panel.Children.Add(control);
             }
-            panel.Children.Add(tree);
+            var split=new Grid();
+            split.ColumnDefinitions.Add(new ColumnDefinition());
+            split.ColumnDefinitions.Add(new ColumnDefinition());
+            var sourceView=new TextBox {IsReadOnly=true,TextWrapping=TextWrapping.Wrap,
+                VerticalScrollBarVisibility=ScrollBarVisibility.Auto,VerticalContentAlignment=VerticalAlignment.Top,
+                Margin=new Thickness(8,0,0,0),Padding=new Thickness(10)};
+            Grid.SetColumn(sourceView,1);
+            split.Children.Add(tree);split.Children.Add(sourceView);
+            panel.Children.Add(split);
             var settings = new System.Xml.XmlReaderSettings { DtdProcessing = System.Xml.DtdProcessing.Prohibit,
                 XmlResolver = null, MaxCharactersInDocument = 4194304 };
             var blocks = new List<string>();
@@ -685,10 +693,20 @@ namespace NexaCoder.Desktop
             var apply = ButtonFor(actions,"Save MAP");
             var undo = ButtonFor(actions,"Undo save");
             MapRelocation? change = null;
+            tree.SelectedItemChanged+=(_,__)=>{
+                sourceView.Clear();
+                if(change==null || (tree.SelectedItem as TreeViewItem)?.Tag is not MapRelocation.Reference hit)return;
+                try
+                {
+                    sourceView.Text=$"{hit.Group}  ·  {hit.File}\n{hit.Flow} → {hit.Location}\n\n"+change.SourceOf(hit);
+                    sourceView.ScrollToHome();
+                }
+                catch(Exception ex){sourceView.Text=ex.Message;}
+            };
             void Reset()
             {
                 change = null;
-                tree.Items.Clear();
+                tree.Items.Clear();sourceView.Clear();
                 apply.IsEnabled = undo.IsEnabled = false;
                 info.Text = "Select the emulator settings and source files to inspect. Only the selected workflow and expectation files will be scanned.";
             }
@@ -916,6 +934,7 @@ namespace NexaCoder.Desktop
                     change = await MapRelocation.PreviewAsync(server,path,config,(string)block.SelectedItem,
                         destination.Text.Trim(),workflows,expect,cancel.Token,rename.IsChecked == true);
                     if (cancel.IsCancellationRequested) return;
+                    sourceView.Text="참조를 선택하면 원본 노드 또는 기대 시험 파일이 표시됩니다. 검토 후보는 직접 확인하세요.";
                     info.Text = change.Summary;
                     if (change.RegressionSummary.Length > 0)
                         tree.Items.Add(new TextBlock { Text = change.RegressionSummary, TextWrapping = TextWrapping.Wrap });
@@ -923,12 +942,17 @@ namespace NexaCoder.Desktop
                         tree.Items.Add(new TextBox { IsReadOnly = true, Text = "--expect-select " + change.AfterSaveSelection,
                             ToolTip = "After saving, append to NexaEmulator.Console --expect for the selected suite. Review all run and client actions first." });
                     foreach (var edit in change.Changes) tree.Items.Add(edit);
-                    foreach (var group in change.References.GroupBy(r => r.File))
+                    foreach(var category in change.References.GroupBy(r=>r.Group).OrderByDescending(g=>g.Key=="검토 후보"))
                     {
-                        var branch = new TreeViewItem { Header = group.Key, IsExpanded = true };
-                        foreach (var hit in group)
-                            branch.Items.Add($"{(hit.Exact ? "Reference" : "Review")} • {hit.Flow} → {hit.Node} • {hit.Kind}");
-                        tree.Items.Add(branch);
+                        var root=new TreeViewItem {Header=$"{category.Key}  ·  {category.Count()}건",IsExpanded=true};
+                        foreach(var group in category.GroupBy(r=>r.File))
+                        {
+                            var branch=new TreeViewItem {Header=group.Key,IsExpanded=true};
+                            foreach(var hit in group)
+                                branch.Items.Add(new TreeViewItem {Header=$"{hit.Flow} → {hit.Location}  ·  {hit.Kind}",Tag=hit});
+                            root.Items.Add(branch);
+                        }
+                        tree.Items.Add(root);
                     }
                     apply.IsEnabled = true;
                 }

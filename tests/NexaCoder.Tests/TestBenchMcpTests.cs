@@ -443,6 +443,20 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public void MapReviewSeparatesDynamicCallersAndMatchesExactNodeIds()
+        {
+            var report=new JsonObject {["hits"]=new JsonArray(new JsonObject {["kind"]="dynamic",["exact"]=false}),
+                ["regression"]=new JsonObject {["guards"]=new JsonArray(),["fullSuite"]=false,["selection"]="unsafe:1"}};
+            Assert.Null(MapRelocation.Regression(report).Selection);
+            var candidate=new MapRelocation.Reference("root.workflow","root","n","possible call sub",false);
+            Assert.Equal("검토 후보",candidate.Group);
+            Assert.Equal("간접 호출",(candidate with {Exact=true,Kind="calls sub"}).Group);
+            string graph=System.Text.Json.JsonSerializer.Serialize(new {nodes=new[]{new {id="n"},new {id="n2"}}});
+            Assert.DoesNotContain("n2",MapRelocation.NodeSource(graph,"n"));
+            Assert.Throws<InvalidDataException>(()=>MapRelocation.NodeSource(graph,"missing"));
+        }
+
+        [Fact]
         public void AddressPreviewChangesOnlyTheSelectedBindingAndRequiresTheSameRevision()
         {
             var json = "{'schema':'nexa-scenario/0.1','signals':{'Ready':'M100','Other':'M1000'},'scenarios':[{'id':'s','steps':[{'t':0,'from':'a','to':'b','sig':'Ready','text':'M100'}]}]}".Replace('\'','"');
