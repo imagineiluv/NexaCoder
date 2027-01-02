@@ -192,8 +192,8 @@ namespace NexaCoder.Core.Mcp
                 case "array": return value is JsonArray a&&a.Count<=1000&&a.All(x=>Valid((JsonObject)schema["items"]!,x));
                 case "string":return Text(value)!=null;
                 case "boolean":return Bool(value,out _);
-                case "integer":return value is JsonValue i&&i.TryGetValue<long>(out _);
-                case "number":return value is JsonValue n&&n.TryGetValue<double>(out double d)&&!double.IsNaN(d)&&!double.IsInfinity(d);
+                case "integer":return value.GetValueKind()==JsonValueKind.Number&&long.TryParse(value.ToJsonString(),System.Globalization.NumberStyles.AllowLeadingSign,System.Globalization.CultureInfo.InvariantCulture,out _);
+                case "number":return value.GetValueKind()==JsonValueKind.Number&&double.TryParse(value.ToJsonString(),System.Globalization.NumberStyles.Float,System.Globalization.CultureInfo.InvariantCulture,out double d)&&!double.IsNaN(d)&&!double.IsInfinity(d);
                 default:return false;
             }
         }

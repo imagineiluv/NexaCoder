@@ -43,6 +43,16 @@ namespace NexaCoder.Tests
             Assert.Throws<ArgumentException>(()=>McpAuthoringCatalog.Parse(new string(' ',16385),new[]{Tool()}));
             Assert.Throws<ArgumentException>(()=>McpAuthoringCatalog.Parse("{\"schema\":\"nexa-authoring/2\",\"schema\":\"nexa-authoring/2\",\"items\":[]}",new[]{Tool()}));
         }
+        [Fact] public void AcceptsIntegerJsonValuesWithoutStringCoercion()
+        {
+            var data=Catalog();var schema=Schema();schema["properties"]!["round"]=new JsonObject{["type"]="integer"};
+            data["items"]![0]!["capabilities"]![0]!["requestSchema"]=schema.DeepClone();
+            var catalog=McpAuthoringCatalog.Parse(data.ToJsonString(),new[]{new McpToolInfo("owner_check",null,"check",schema,true)});
+            var cap=Assert.Single(Assert.Single(catalog.Skills).Capabilities);
+            Assert.True(cap.Accepts(new JsonObject{["json"]="{}",["round"]=2}));
+            Assert.False(cap.Accepts(new JsonObject{["json"]="{}",["round"]="2"}));
+            Assert.False(cap.Accepts(new JsonObject{["json"]="{}",["round"]=2.5}));
+        }
         [Theory]
         [InlineData("../escape")]
         [InlineData("C:\\unsafe")]
