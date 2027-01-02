@@ -16,6 +16,24 @@ namespace NexaCoder.Tests
     public class TestBenchMcpTests
     {
         [Fact]
+        public void SignalReviewLinksBothSourcesWithoutFlaggingAnotherDevice()
+        {
+            JsonObject Row(string source,string location,string device,string address)=>new(){
+                ["source"]=source,["location"]=location,["device"]=device,["signal"]="Ready",["address"]=address,["raw"]="original "+address};
+            var rows=new JsonArray(Row("map.xlsx","Sheet1!A4","A","D100"),Row("other.xlsx","Sheet2!B3","B","D100"),
+                Row("spec.pdf","page 3","A","D200"));
+            var problem=new JsonObject {["field"]="address",["code"]="conflict",["indices"]=new JsonArray(0,2)};
+            var issues=new JsonArray(problem);
+            var review=SignalDraft.Describe(rows,issues);
+            Assert.Equal(new[]{0,2},review.Where(x=>x.Issues.Contains("conflict")).Select(x=>x.Index).ToArray());
+            Assert.Empty(review[1].Issues);
+            Assert.Equal("original D200",review[2].Raw);
+            Assert.Equal("page 3",review[2].Location);
+            problem["indices"]=new JsonArray(3);
+            Assert.Throws<InvalidDataException>(()=>SignalDraft.Describe(rows,issues));
+        }
+
+        [Fact]
         public void TrialTimingChecksRoundAndKeepsOverlappingMeasurements()
         {
             var row=new JsonObject {["kind"]="Wait",["step"]=1,["atUs"]=500000L,["usedUs"]=900000L,

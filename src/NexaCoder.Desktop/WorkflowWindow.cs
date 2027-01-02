@@ -16,6 +16,46 @@ namespace NexaCoder.Desktop
 {
     public partial class MainWindow
     {
+        internal sealed class SignalSelection
+        {
+            public SignalDraft.EvidenceRow Row { get; }
+            readonly Action changed;
+            bool included;
+            public bool Included
+            {
+                get=>included;
+                set { if(value==included)return; included=value; changed(); }
+            }
+            public string ReviewStatus=>Row.Issues.Replace("address · conflict","주소 충돌")
+                .Replace("port · conflict","포트 충돌").Replace("address · map-mismatch","MAP 주소 불일치")
+                .Replace(" · conflict"," 충돌").Replace("required-or-invalid","확인 필요");
+            public SignalSelection(SignalDraft.EvidenceRow row,bool initial,Action changed)
+                =>(Row,included,this.changed)=(row,initial,changed);
+        }
+
+        internal static DataGrid SignalGrid(SignalSelection[] items)
+        {
+            var grid=new DataGrid { ItemsSource=items,AutoGenerateColumns=false,CanUserAddRows=false,CanUserDeleteRows=false,
+                HeadersVisibility=DataGridHeadersVisibility.Column,FrozenColumnCount=0,MinHeight=125,
+                SelectionMode=DataGridSelectionMode.Single,CanUserReorderColumns=false };
+            var check=new FrameworkElementFactory(typeof(CheckBox));
+            check.SetValue(FrameworkElement.HorizontalAlignmentProperty,HorizontalAlignment.Center);
+            check.SetValue(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center);
+            check.SetBinding(System.Windows.Controls.Primitives.ToggleButton.IsCheckedProperty,
+                new System.Windows.Data.Binding("Included"){Mode=System.Windows.Data.BindingMode.TwoWay,
+                    UpdateSourceTrigger=System.Windows.Data.UpdateSourceTrigger.PropertyChanged});
+            grid.Columns.Add(new DataGridTemplateColumn { Header="포함",Width=54,
+                CellTemplate=new DataTemplate {VisualTree=check} });
+            void Column(string key,string title,int width)=>grid.Columns.Add(new DataGridTextColumn {
+                Header=title,Width=width,IsReadOnly=true,Binding=new System.Windows.Data.Binding(key=="ReviewStatus"?key:"Row."+key)});
+            Column("Index","#",44);Column("Device","장비",88);Column("Signal","신호",125);
+            grid.FrozenColumnCount=4;
+            Column("Address","주소",86);Column("ReviewStatus","검토 항목",140);Column("Source","출처",140);
+            Column("Location","셀 / 페이지",110);Column("Raw","원문",210);Column("Format","형식 · 단위",130);
+            Column("Connection","통신 · 포트",160);Column("Condition","조건",108);
+            return grid;
+        }
+
         async void OpenBatch(object sender,RoutedEventArgs args)
         {
             try
@@ -664,28 +704,57 @@ namespace NexaCoder.Desktop
                     info.Text = ai ? "Review AI interpretations and select confirmed rows before revalidation." : "Review the extracted rows.";
                     if (cancel.IsCancellationRequested) return;
                     var review = new DockPanel { Margin = new Thickness(12) };
-                    var window = new Window { Owner = dialog, Title = ai ? "AI candidates • select confirmed rows and revalidate" : "Signal evidence • review all sources before export",
+                    var window = new Window { Owner = dialog, Title = ai ? "AI 신호 후보 · 확인한 행 선택 후 재검증" : "신호 사양 검토 · 출처 및 충돌 확인",
                         Width = 870, Height = 620, Content = review, WindowStartupLocation = WindowStartupLocation.CenterOwner };
                     var original = draft;
-                    var export = ButtonFor(review,"Approve and export to a new folder…");
+                    var export = ButtonFor(review,"승인 후 새 폴더로 내보내기…");
                     DockPanel.SetDock(export,Dock.Bottom);
                     export.IsEnabled = !ai && draft.Valid;
-                    var recheck = ButtonFor(review,"Revalidate selected rows • excluded rows stay in the audit file");
+                    var recheck = ButtonFor(review,"선택한 신호 다시 검증  ·  제외한 행은 별도 기록으로 보관");
                     DockPanel.SetDock(recheck,Dock.Top);
-                    var choices = new StackPanel();
-                    var scroll = new ScrollViewer { Content = choices, MaxHeight = 175, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-                        HorizontalScrollBarVisibility = ScrollBarVisibility.Auto };
-                    DockPanel.SetDock(scroll,Dock.Top);
-                    review.Children.Add(scroll);
+                    window.Width=Math.Min(1260,SystemParameters.WorkArea.Width);
+                    window.Height=Math.Min(760,SystemParameters.WorkArea.Height);
+                    window.SetResourceReference(BackgroundProperty,"BgBrush");
+                    window.SetResourceReference(ForegroundProperty,"TextBrush");
+                    var tools=new WrapPanel { Margin=new Thickness(4,10,4,10) };
+                    var search=new TextBox { Width=230,ToolTip="장비, 신호, 주소, 출처 또는 원문 검색" };
+                    var only=new CheckBox { Content="검토 항목만",Margin=new Thickness(14,0,14,0),VerticalAlignment=VerticalAlignment.Center };
+                    var count=new TextBlock { VerticalAlignment=VerticalAlignment.Center };
+                    tools.Children.Add(new TextBlock {Text="검색  ",VerticalAlignment=VerticalAlignment.Center});
+                    tools.Children.Add(search);tools.Children.Add(only);tools.Children.Add(count);
+                    DockPanel.SetDock(tools,Dock.Top);review.Children.Add(tools);
                     var details = new TextBox { Text = draft.Review, IsReadOnly = true, TextWrapping = TextWrapping.Wrap,
                         VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
-                    review.Children.Add(details);
-                    foreach (var source in original.Sources)
+                    SignalSelection[] items=Array.Empty<SignalSelection>();
+                    void Counts()=>count.Text=$"전체 {items.Length}  ·  포함 {items.Count(x=>x.Included)}  ·  원본 검토 {items.Count(x=>x.Row.Issues.Length>0)}";
+                    void Changed()
                     {
-                        var check = new CheckBox { Content = source, IsChecked = !ai, Margin = new Thickness(3) };
-                        check.Click += (_,__) => { export.IsEnabled = false; details.Text = "Selection changed. Revalidate before export."; };
-                        choices.Children.Add(check);
+                        export.IsEnabled=false;
+                        details.Text="선택이 변경되었습니다. 내보내기 전에 다시 검증하세요.";
+                        Counts();
                     }
+                    items=original.Rows.Select(r=>new SignalSelection(r,!ai,Changed)).ToArray();
+                    var choices=SignalGrid(items);
+                    choices.MaxHeight=window.Height*.43;
+                    DockPanel.SetDock(choices,Dock.Top);review.Children.Add(choices);
+                    var evidence=new TextBox { IsReadOnly=true,TextWrapping=TextWrapping.Wrap,MaxHeight=88,
+                        VerticalScrollBarVisibility=ScrollBarVisibility.Auto,Margin=new Thickness(0,8,0,8) };
+                    DockPanel.SetDock(evidence,Dock.Top);review.Children.Add(evidence);
+                    review.Children.Add(details);
+                    choices.SelectionChanged+=(_,__)=>evidence.Text=choices.SelectedItem is SignalSelection selected?
+                        original.Sources[selected.Row.Index]+"  "+selected.ReviewStatus:"";
+                    void FilterRows()
+                    {
+                        var key=search.Text.Trim();
+                        choices.ItemsSource=items.Where(x=>(only.IsChecked!=true || x.Row.Issues.Length>0) &&
+                            original.Sources[x.Row.Index].IndexOf(key,StringComparison.OrdinalIgnoreCase)>=0)
+                            .OrderBy(x=>x.Row.Device).ThenBy(x=>x.Row.Signal).ThenBy(x=>x.Row.Index).ToArray();
+                        if(choices.Items.Count>0)choices.SelectedIndex=0;
+                        Counts();
+                    }
+                    search.TextChanged+=(_,__)=>FilterRows();
+                    only.Click+=(_,__)=>FilterRows();
+                    FilterRows();
                     recheck.Click += async (_,__) =>
                     {
                         export.IsEnabled = recheck.IsEnabled = choices.IsEnabled = false;
@@ -693,10 +762,11 @@ namespace NexaCoder.Desktop
                         {
                             if (!_vm.GraphToolsAllowed("tb_spec_preview") || _vm.ScenarioServer != server)
                                 throw new InvalidOperationException("Check TestBench permissions.");
-                            var keep = Enumerable.Range(0,choices.Children.Count).Where(i => ((CheckBox)choices.Children[i]).IsChecked == true).ToArray();
+                            var keep = items.Where(x=>x.Included).Select(x=>x.Row.Index).ToArray();
+                            if(keep.Length==0)throw new InvalidOperationException("검증할 신호를 선택하세요.");
                             draft = await original.SelectAsync(server,keep,cancel.Token);
-                            details.Text = "Checked subset • row numbers below refer to included rows only.\n" + draft.Review;
-                            export.IsEnabled = draft.Valid;
+                            details.Text = "검증 결과의 행 번호는 선택한 행 기준입니다.\n" + draft.Review;
+                            export.IsEnabled = draft.Valid && !cancel.IsCancellationRequested && _vm.ScenarioServer==server && _vm.GraphToolsAllowed("tb_spec_preview");
                         }
                         catch (Exception e) { details.Text = e.Message; }
                         finally { recheck.IsEnabled = choices.IsEnabled = true; }

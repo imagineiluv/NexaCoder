@@ -16,6 +16,30 @@ namespace NexaCoder.Core.Mcp
         readonly Dictionary<string,string> files = new();
         readonly string map;
         readonly JsonArray evidence;
+        public sealed record EvidenceRow(int Index,string Source,string Location,string Device,string Signal,
+            string Address,string Format,string Connection,string Condition,string Raw,string Issues);
+        public IReadOnlyList<EvidenceRow> Rows { get; }
+        public static EvidenceRow[] Describe(JsonArray rows,JsonArray issues)
+        {
+            var flags=rows.Select(_=>new List<string>()).ToArray();
+            foreach(var issue in issues)
+            {
+                if(issue?["indices"] is not JsonArray indices)throw new InvalidDataException("Invalid issue references.");
+                foreach(var index in indices)
+                {
+                    int i=(int?)index??-1;
+                    if(i<0 || i>=rows.Count)throw new InvalidDataException("Invalid evidence row.");
+                    flags[i].Add($"{issue["field"]} · {issue["code"]}");
+                }
+            }
+            return rows.Select((item,i)=>{
+                string Field(string key)=>item?[key]?.ToString()??"";
+                return new EvidenceRow(i,Field("source"),Field("location"),Field("device"),Field("signal"),Field("address"),
+                    $"{Field("type")} × {Field("width")} {Field("unit")}".Trim(),
+                    $"{Field("protocol")} {Field("role")} {Field("port")}".Trim(),
+                    $"{Field("relation")} {Field("value")}".Trim(),Field("raw"),string.Join(", ",flags[i].Distinct()));
+            }).ToArray();
+        }
         public IReadOnlyList<string> Sources { get; }
         public string Review { get; }
         public bool Valid => files.Count != 0;
@@ -36,6 +60,7 @@ namespace NexaCoder.Core.Mcp
             if ((string?)result["schema"] != "nexa-signals/1" || (bool?)result["saved"] != false ||
                 (bool?)result["executed"] != false || !JsonNode.DeepEquals(rows,result["rows"]))
                 throw new InvalidDataException("Invalid source evidence returned.");
+            Rows=Describe(rows,result["issues"]!.AsArray());
             var lines = rows.Select((n,i) => $"[{i}] {n!["source"]} • {n["location"]} • {n["raw"]}").ToList();
             foreach (var problem in result["issues"]!.AsArray())
                 lines.Add($"{problem!["field"]} • {problem["code"]} • rows {problem["indices"]}");
