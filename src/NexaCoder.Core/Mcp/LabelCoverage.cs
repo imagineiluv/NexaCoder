@@ -137,7 +137,8 @@ namespace NexaCoder.Core.Mcp
 
         public sealed record LineUpdate(int Sequence,string Job,string Product,string Device,string State,string? Value,string? Code128);
         public async Task<string> RunLineAsync(McpServerConnection server,string id,Func<bool> approved,CancellationToken token,
-            IProgress<LineUpdate>? progress=null,string? secondCode=null,string? readerTrigger=null,string? feedMode=null)
+            IProgress<LineUpdate>? progress=null,string? secondCode=null,string? readerTrigger=null,string? feedMode=null,
+            Action<CycleTimeline>? onTiming=null)
         {
             token.ThrowIfCancellationRequested();
             if (id is not ("line-normal" or "line-reconnect" or "line-misread") || !server.Options.Args.Contains("--allow-local-run") || !approved())
@@ -225,6 +226,15 @@ namespace NexaCoder.Core.Mcp
                 }
             }
             if (cursor!=events.Count) throw new InvalidDataException("Unexpected extra line events.");
+            token.ThrowIfCancellationRequested();
+            if (onTiming!=null && data["analysis"] is JsonObject analysis)
+            {
+                var timing=new CycleTimeline(analysis);
+                if (timing.Verdict!=(misread?"Fail":"Pass"))
+                    throw new InvalidDataException("Timing and label verdicts disagree.");
+                if (!approved()) throw new InvalidOperationException("Line simulation access changed.");
+                onTiming(timing);
+            }
             lines.Add($"OK {data["good"]} • NG {data["rejected"]} • Pending 0");
             return string.Join("\n",lines);
         }

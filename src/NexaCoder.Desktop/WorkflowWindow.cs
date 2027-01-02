@@ -34,10 +34,12 @@ namespace NexaCoder.Desktop
             catch (Exception e) { MessageBox.Show(this,e.Message,"Cycle analysis"); }
         }
 
-        void ShowTimeline(CycleTimeline report)
+        void ShowTimeline(CycleTimeline report) => RenderTimeline(this,report);
+
+        internal static void RenderTimeline(Window owner,CycleTimeline report)
         {
             var panel=new DockPanel { Margin=new Thickness(22) };
-            var window=new Window { Title="TestBench • Cycle timeline",Owner=this,Width=990,Height=550,
+            var window=new Window { Title="TestBench • Cycle timeline",Owner=owner,Width=990,Height=550,
                 MinWidth=620,MinHeight=360,WindowStartupLocation=WindowStartupLocation.CenterOwner,Content=panel };
             window.SetResourceReference(BackgroundProperty,"BgBrush");
             window.SetResourceReference(ForegroundProperty,"TextBrush");
@@ -1427,6 +1429,12 @@ namespace NexaCoder.Desktop
                     loaded.Restore(path);
                     var sensor=new CheckBox {Content="센서 재시도",VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(5)};
                     actions.Children.Add(sensor);
+                    CycleTimeline? latest=null;
+                    var chart=Add(actions,"소요 시간 보기",()=>{
+                        if (latest!=null && !cancel.IsCancellationRequested)
+                            MainWindow.RenderTimeline(dialog,latest);
+                    });
+                    chart.IsEnabled=false;
                     foreach (var line in new[]{"line-normal","line-reconnect","line-misread"})
                     {
                         var button=Add(actions,line=="line-normal"?"MCP • 정상 시험":line=="line-reconnect"?"MCP • 재접속 시험":"MCP • 오판독 시험",()=>{});
@@ -1439,12 +1447,21 @@ namespace NexaCoder.Desktop
                             try
                             {
                                 log.Clear();
+                                latest=null;
+                                chart.IsEnabled=false;
                                 var live=new Progress<LabelCoverage.LineUpdate>(u=>{
                                     if (!cancel.IsCancellationRequested && stop.IsVisible)
                                         summary.Text=$"TestBench MCP • {u.Product} • {u.Device} • {u.State}";
                                 });
-                                log.Text=await loaded.RunLineAsync(server,line,()=>LabelRunAllowed?.Invoke()==true && CurrentServer()==server,cancel.Token,live,feedMode:sensor.IsChecked==true?"sensor-retry":null);
-                                summary.Text="TestBench MCP • "+line+" • "+log.Text.Split('\n').Last();
+                                log.Text=await loaded.RunLineAsync(server,line,()=>LabelRunAllowed?.Invoke()==true && CurrentServer()==server,cancel.Token,live,feedMode:sensor.IsChecked==true?"sensor-retry":null,onTiming:t=>latest=t);
+                                cancel.Token.ThrowIfCancellationRequested();
+                                if (latest!=null)
+                                {
+                                    chart.IsEnabled=true;
+                                    log.Text+=$"\n{latest.Elapsed/1000d:0.###} ms • {latest.Rows.Count}개 구간 • "+
+                                        (latest.Eligible?"비교 가능":"비교 제외");
+                                }
+                                summary.Text="TestBench MCP • "+line+" • "+log.Text.Split('\n').First(s=>s.StartsWith("OK ",StringComparison.Ordinal));
                             }
                             catch(Exception ex) { summary.Text=ex.Message; }
                             finally { actions.IsEnabled=rows.IsEnabled=requirements.IsEnabled=true; stop.Visibility=Visibility.Collapsed; }
