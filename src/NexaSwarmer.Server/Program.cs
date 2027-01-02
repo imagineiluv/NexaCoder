@@ -18,8 +18,8 @@ namespace NexaSwarmer.Server
             {
                 using var store = new JobStore(Path.Combine(root, "jobs"));
                 string configPath = Path.Combine(root, "server.json");
-                if (!File.Exists(configPath)) File.WriteAllText(configPath, JsonSerializer.Serialize(new ServerConfig(), JobStore.Json));
-                var config = JsonSerializer.Deserialize<ServerConfig>(File.ReadAllText(configPath), JobStore.Json) ?? throw new InvalidDataException("Missing config.");
+                var catalog = new ProfileCatalog(configPath);
+                var config = catalog.Read().Config;
                 string tokenPath = Path.Combine(root, "local.token");
                 if (!File.Exists(tokenPath))
                 {
@@ -29,7 +29,7 @@ namespace NexaSwarmer.Server
                 }
                 string token = File.ReadAllText(tokenPath).Trim();
                 var worker = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "NexaSwarmer.Worker.exe");
-                var coordinator = new Coordinator(store, config, root, worker);
+                var coordinator = new Coordinator(store, catalog, root, worker);
                 using var api = new Api(config.Port, token, store, coordinator);
                 using var stop = new CancellationTokenSource();
                 Console.CancelKeyPress += (_, e) => { e.Cancel = true; stop.Cancel(); };

@@ -17,22 +17,30 @@ using NexaSwarmer.Core;
 
 namespace NexaSwarmer.Worker
 {
+    internal sealed class RoleRunResult
+    {
+        public AgentRunResult Answer { get; set; } = null!;
+        public long? PromptTokens { get; set; }
+        public long? CompletionTokens { get; set; }
+    }
+
     internal static class AgentRunner
     {
         // Each invocation runs in a fresh worker process. Never spin up Coder UI or reuse another agent session.
-        public static async Task<AgentRunResult> RunAsync(ProjectProfile profile, string worktree, string state, string prompt, bool edit, CancellationToken ct)
+        public static async Task<RoleRunResult> RunAsync(ProjectProfile profile, Stage stage, string? secret, string worktree, string state, string prompt, bool edit, CancellationToken ct)
         {
             var config = NexaConfig.Load(worktree);
             if (config.RequireOsIsolation || (edit && !CompanyPolicy.Current.AllowsAutoApprove))
                 throw new InvalidOperationException("Current owner policy does not allow non-interactive execution.");
             config.Llm.ExtraBody = null;
-            var endpoint = new Uri(profile.ModelEndpoint);
+            var model = profile.ModelFor(stage);
+            var endpoint = new Uri(model.Endpoint);
             if (CompanyPolicy.Current.RefuseLlm(endpoint) != null || CompanyPolicy.Current.RefuseRoot(worktree) != null)
                 throw new InvalidOperationException("Company policy rejected model or root.");
             config.Llm.BaseUrl = endpoint.AbsoluteUri;
-            config.Llm.Model = profile.Model;
-            config.Llm.ApiKey = string.IsNullOrWhiteSpace(profile.ApiKeyEnvironment) ? null : Environment.GetEnvironmentVariable(profile.ApiKeyEnvironment);
-            if (!string.IsNullOrWhiteSpace(profile.ApiKeyEnvironment) && string.IsNullOrEmpty(config.Llm.ApiKey))
+            config.Llm.Model = model.Model;
+            config.Llm.ApiKey = string.IsNullOrEmpty(model.ApiKeyEnvironment) ? null : secret;
+            if (!string.IsNullOrEmpty(model.ApiKeyEnvironment) && string.IsNullOrEmpty(config.Llm.ApiKey))
                 throw new InvalidOperationException("Configured model secret is unavailable.");
             config.Agent.MaxSteps = 40; config.Agent.RequestTimeoutSeconds = profile.StageTimeoutSeconds;
             config.Agent.FreshStarts = 0; config.Agent.Architect = "off"; config.Agent.Pipeline = "off";
@@ -57,7 +65,9 @@ namespace NexaSwarmer.Worker
             var session = new AgentSession { Mode = edit ? AgentMode.Build : AgentMode.Plan };
             var agent = new CodingAgent(llm, tools, context, new SystemPromptBuilder(worktree, config,
                 "NexaSwarmer independent role. Use relative text paths only. No commands, network, MCP, arbitrary process or external paths. Never claim tests passed; controller verifies them."), session);
-            return await agent.RunAsync(prompt, NullAgentObserver.Instance, ct).ConfigureAwait(false);
+            var answer = await agent.RunAsync(prompt, NullAgentObserver.Instance, ct).ConfigureAwait(false);
+            bool measured = session.LastUsage != null || session.TotalPromptTokens > 0 || session.TotalCompletionTokens > 0;
+            return new RoleRunResult { Answer = answer, PromptTokens = measured ? session.TotalPromptTokens : (long?)null, CompletionTokens = measured ? session.TotalCompletionTokens : (long?)null };
         }
 
         internal static bool SafeFile(string relative, string root)

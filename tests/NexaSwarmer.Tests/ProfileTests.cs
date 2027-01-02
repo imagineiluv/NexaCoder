@@ -1,0 +1,131 @@
+using System;
+using System.IO;
+using System.Linq;
+using NexaSwarmer.Core;
+using Xunit;
+
+namespace NexaSwarmer.Tests
+{
+    public sealed class ProfileTests : IDisposable
+    {
+        readonly string root = Path.Combine(Path.GetTempPath(), "swarm-profile-" + Guid.NewGuid().ToString("N"));
+        public ProfileTests() => Directory.CreateDirectory(root);
+        ProjectProfile Profile()
+        {
+            var executable = Path.Combine(root, "tool.exe");
+            File.WriteAllText(executable, "");
+            return new ProjectProfile { Id = "demo", Repository = root, GitExecutable = executable,
+                TestExecutable = executable, TestArguments = { "{trx}" }, ModelEndpoint = "https://one.example/v1",
+                Model = "base", ApiKeyEnvironment = "BASE_KEY", AllowTrustedExecution = true };
+        }
+
+        [Fact]
+        public void OverridesNeverInheritCredentialEvenWhenEndpointMatches()
+        {
+            var p = Profile();
+            p.RoleModels[Stage.Develop] = new RoleModel { Endpoint = "https://two.example/v1", Model = "dev" };
+            p.RoleModels[Stage.Review] = new RoleModel { Endpoint = p.ModelEndpoint, Model = "review" };
+            p.RoleModels[Stage.QaPlan] = new RoleModel { Endpoint = p.ModelEndpoint, Model = "qa", ApiKeyEnvironment = "QA_KEY" };
+            p.Validate();
+            Assert.Equal("BASE_KEY", p.ModelFor(Stage.Plan).ApiKeyEnvironment);
+            Assert.Null(p.ModelFor(Stage.Develop).ApiKeyEnvironment);
+            Assert.Null(p.ModelFor(Stage.Review).ApiKeyEnvironment);
+            Assert.Equal("QA_KEY", p.ModelFor(Stage.QaPlan).ApiKeyEnvironment);
+            Assert.Equal(new[] { "BASE_KEY", "QA_KEY" }, p.SecretReferences().OrderBy(x => x));
+            Assert.Throws<ArgumentException>(() => p.ModelFor(Stage.Test));
+        }
+
+        [Theory]
+        [InlineData("file:///tmp/a", "dev", null)]
+        [InlineData("https://me:secret@two.example/v1", "dev", null)]
+        [InlineData("https://two.example/v1", "", null)]
+        [InlineData("https://two.example/v1", "dev", "literal secret")]
+        public void InvalidRoleOverrideRejected(string endpoint, string model, string? keyRef)
+        {
+            var p = Profile(); p.RoleModels[Stage.Develop] = new RoleModel { Endpoint = endpoint, Model = model, ApiKeyEnvironment = keyRef };
+            Assert.Throws<ArgumentException>(() => p.Validate());
+        }
+
+        [Fact]
+        public void DifferentEndpointsCannotShareNamedCredential()
+        {
+            var p = Profile(); p.RoleModels[Stage.Develop] = new RoleModel { Endpoint = "https://two.example/v1", Model = "dev", ApiKeyEnvironment = "BASE_KEY" };
+            Assert.Throws<ArgumentException>(() => p.Validate());
+        }
+
+        [Fact]
+        public void CatalogAtomicSnapshotAndStaleWriteRejected()
+        {
+            string path = Path.Combine(root, "server.json");
+            var catalog = new ProfileCatalog(path);
+            var a = catalog.Read();
+            a.Config.Projects.Add(Profile());
+            var saved = catalog.Save(a.Revision, a.Config);
+            Assert.NotEqual(a.Revision, saved.Revision);
+            Assert.Single(new ProfileCatalog(path).Read().Config.Projects);
+            Assert.Throws<InvalidOperationException>(() => catalog.Save(a.Revision, a.Config));
+            saved.Config.Projects[0].Model = "unsaved";
+            Assert.Equal("base", catalog.Read().Config.Projects[0].Model);
+            var invalid = catalog.Read(); invalid.Config.Port++;
+            Assert.Throws<ArgumentException>(() => catalog.Save(invalid.Revision, invalid.Config));
+            Assert.Equal(saved.Revision, new ProfileCatalog(path).Read().Revision);
+        }
+
+        [Fact]
+        public void CatalogRefusesExternalEditInsteadOfOverwritingIt()
+        {
+            string path = Path.Combine(root, "server.json");
+            var catalog = new ProfileCatalog(path); var snapshot = catalog.Read();
+            File.WriteAllText(path, "{\"port\":18766,\"projects\":[]}");
+            Assert.Throws<InvalidOperationException>(() => catalog.Save(snapshot.Revision, snapshot.Config));
+            Assert.Contains("18766", File.ReadAllText(path));
+        }
+
+        [Fact]
+        public void QaPlanningIsIndependentAndDoesNotQualifyEvidence()
+        {
+            using var store = new JobStore(Path.Combine(root, "jobs"));
+            var j = store.Create("demo", "task", "profile-revision", true);
+            var plan = store.ClaimNext()!;
+            store.Finish(plan.Id, plan.Lease!, new StageResult { Success = true });
+            var qa = store.ClaimNext()!;
+            Assert.Equal(Stage.QaPlan, qa.Stage);
+            Assert.Throws<InvalidOperationException>(() => store.Approve(j.Id, "0123456789012345678901234567890123456789"));
+            store.Finish(qa.Id, qa.Lease!, new StageResult { Success = true, Detail = "QA plan", Tests = 100, ExitCode = 0 });
+            Assert.Equal(Stage.Develop, store.Get(j.Id).Stage);
+            Assert.Null(store.Get(j.Id).VerifiedSha);
+        }
+
+        [Fact]
+        public void CatalogNeverPublishesRejectedActiveProjectChange()
+        {
+            string path = Path.Combine(root, "server.json");
+            var catalog = new ProfileCatalog(path);
+            var snapshot = catalog.Read(); snapshot.Config.Projects.Add(Profile());
+            var first = catalog.Save(snapshot.Revision, snapshot.Config);
+            var changed = catalog.Read(); changed.Config.Projects[0].Model = "changed";
+            Assert.Throws<InvalidOperationException>(() => catalog.Save(changed.Revision, changed.Config,
+                (_, __) => throw new InvalidOperationException("Pending job uses project.")));
+            Assert.Equal(first.Revision, catalog.Read().Revision);
+            Assert.Equal("base", new ProfileCatalog(path).Read().Config.Projects[0].Model);
+        }
+
+        [Fact]
+        public void DisabledProfileMayBeSavedButCannotRun()
+        {
+            var p = Profile(); p.AllowTrustedExecution = false;
+            p.ValidateDefinition();
+            Assert.Throws<ArgumentException>(() => p.Validate());
+        }
+
+        [Fact]
+        public void CatalogRejectsCrossProjectCredentialMixing()
+        {
+            var a = Profile(); var b = Profile(); b.Id = "second"; b.ModelEndpoint = "https://different.example/v1";
+            var cfg = new ServerConfig { Projects = { a, b } };
+            Assert.Throws<ArgumentException>(() => cfg.Validate());
+        }
+
+        public void Dispose() { try { Directory.Delete(root, true); } catch { } }
+    }
+}

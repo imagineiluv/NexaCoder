@@ -51,6 +51,8 @@ namespace NexaSwarmer.Server
                 var method = c.Request.HttpMethod;
                 if (method == "GET" && path == "/api/v1/health") { await Reply(c, 200, new { version = 1, scope = "local", running = true }); return; }
                 if (method == "GET" && path == "/api/v1/projects") { await Reply(c, 200, coordinator.Projects); return; }
+                if (method == "GET" && path == "/api/v1/config") { await Reply(c, 200, coordinator.Config()); return; }
+                if (method == "PUT" && path == "/api/v1/config") { await Reply(c, 200, coordinator.UpdateConfig(await Body<ConfigSnapshot>(c))); return; }
                 if (method == "GET" && path == "/api/v1/jobs") { await Reply(c, 200, store.List()); return; }
                 if (method == "POST" && path == "/api/v1/jobs") { await Reply(c, 201, coordinator.Create(await Body<CreateJobRequest>(c))); return; }
                 var segments = path.Split('/');
@@ -64,7 +66,7 @@ namespace NexaSwarmer.Server
                         await Reply(c, 200, store.Cancel(id)); return;
                     }
                     if (segments[5] == "retire") { var body = await Body<RetireJobRequest>(c); await Reply(c, 200, coordinator.RetireInterrupted(id, body.Acknowledged)); return; }
-                    if (segments[5] == "approve") { var body = await Body<ApproveJobRequest>(c); await Reply(c, 200, store.Approve(id, body.CandidateSha)); return; }
+                    if (segments[5] == "approve") { var body = await Body<ApproveJobRequest>(c); await Reply(c, 200, coordinator.Approve(id, body.CandidateSha)); return; }
                 }
                 await Reply(c, 404, new { error = "Endpoint not found." });
             }

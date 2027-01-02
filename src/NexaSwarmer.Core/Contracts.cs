@@ -2,13 +2,18 @@ using System;
 using System.Collections.Generic;
 namespace NexaSwarmer.Core
 {
-    public enum Stage { Plan, Develop, Test, Review, AwaitingApproval, Approved, Failed, Interrupted, Cancelled }
+    public enum Stage { Plan, Develop, Test, Review, AwaitingApproval, Approved, Failed, Interrupted, Cancelled, QaPlan }
     public sealed class StageResult
     {
         public bool Success { get; set; }
         public string? CandidateSha { get; set; }
         public string Detail { get; set; } = "";
         public int? ExitCode { get; set; }
+        public string? RoleModel { get; set; }
+        public int? Steps { get; set; }
+        public long? PromptTokens { get; set; }
+        public long? CompletionTokens { get; set; }
+        public long? ElapsedMilliseconds { get; set; }
         public int Tests { get; set; }
         public int FailedTests { get; set; }
         public int SkippedTests { get; set; }
@@ -18,6 +23,7 @@ namespace NexaSwarmer.Core
     public sealed class StageEvent
     {
         public Stage Stage { get; set; }
+        public string? ExecutionId { get; set; }
         public DateTimeOffset AtUtc { get; set; }
         public StageResult Result { get; set; } = new StageResult();
     }
@@ -28,6 +34,7 @@ namespace NexaSwarmer.Core
         public string ProjectId { get; set; } = "";
         public string Goal { get; set; } = "";
         public string? ProfileRevision { get; set; }
+        public bool RequiresQaPlan { get; set; }
         public Stage Stage { get; set; }
         public Stage? InterruptedStage { get; set; }
         public string? Lease { get; set; }

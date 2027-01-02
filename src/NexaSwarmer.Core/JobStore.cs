@@ -67,14 +67,14 @@ namespace NexaSwarmer.Core
             if (!jobs.TryGetValue(id, out var job)) throw new KeyNotFoundException("Job not found.");
             return job;
         }
-        public Job Create(string projectId, string goal, string? profileRevision = null)
+        public Job Create(string projectId, string goal, string? profileRevision = null, bool requiresQaPlan = false)
         {
             ValidateId(projectId);
             if (string.IsNullOrWhiteSpace(goal) || goal.Length > 16000) throw new ArgumentException("Goal is required (maximum 16000 chars).");
             lock (gate)
             {
                 CheckAlive();
-                var job = new Job { Id = Guid.NewGuid().ToString("N"), ProjectId = projectId, Goal = goal.Trim(), ProfileRevision = profileRevision, Stage = Stage.Plan, CreatedUtc = DateTimeOffset.UtcNow };
+                var job = new Job { Id = Guid.NewGuid().ToString("N"), ProjectId = projectId, Goal = goal.Trim(), ProfileRevision = profileRevision, RequiresQaPlan = requiresQaPlan, Stage = Stage.Plan, CreatedUtc = DateTimeOffset.UtcNow };
                 Save(job); return Clone(job);
             }
         }
@@ -87,7 +87,7 @@ namespace NexaSwarmer.Core
                 CheckAlive();
                 // First release is deliberately single-lane, including across projects.
                 if (jobs.Values.Any(j => j.Lease != null || j.Stage == Stage.Interrupted)) return null;
-                var job = jobs.Values.Where(j => j.Stage == Stage.Plan || j.Stage == Stage.Develop || j.Stage == Stage.Test || j.Stage == Stage.Review)
+                var job = jobs.Values.Where(j => j.Stage == Stage.Plan || j.Stage == Stage.QaPlan || j.Stage == Stage.Develop || j.Stage == Stage.Test || j.Stage == Stage.Review)
                     .OrderBy(j => j.CreatedUtc).FirstOrDefault();
                 if (job == null) return null;
                 var next = Clone(job);
@@ -105,11 +105,14 @@ namespace NexaSwarmer.Core
                 var job = Lookup(id);
                 if (job.Stage == Stage.Cancelled || job.Lease == null || !string.Equals(job.Lease, lease, StringComparison.Ordinal)) throw new InvalidOperationException("Stale execution lease.");
                 var next = Clone(job);
-                next.History.Add(new StageEvent { Stage = job.Stage, AtUtc = DateTimeOffset.UtcNow, Result = result });
+                next.History.Add(new StageEvent { Stage = job.Stage, ExecutionId = lease, AtUtc = DateTimeOffset.UtcNow, Result = result });
                 next.Lease = null;
                 switch (job.Stage)
                 {
                     case Stage.Plan:
+                        next.Stage = result.Success ? (job.RequiresQaPlan ? Stage.QaPlan : Stage.Develop) : Stage.Failed;
+                        break;
+                    case Stage.QaPlan:
                         next.Stage = result.Success ? Stage.Develop : Stage.Failed;
                         break;
                     case Stage.Develop:
@@ -120,7 +123,8 @@ namespace NexaSwarmer.Core
                         break;
                     case Stage.Test:
                         if (result.Success && IsCommit(job.CandidateSha) && job.CandidateSha == result.CandidateSha &&
-                            result.ExitCode == 0 && result.Tests > 0 && result.FailedTests == 0 && result.SkippedTests == 0)
+                            result.ExitCode == 0 && result.Tests > 0 && result.FailedTests == 0 && result.SkippedTests == 0 &&
+                            !string.IsNullOrWhiteSpace(result.EvidencePath) && TestEvidence.IsDigest(result.EvidenceSha256))
                         { next.VerifiedSha = result.CandidateSha; next.Stage = Stage.Review; }
                         else Repair(next);
                         break;

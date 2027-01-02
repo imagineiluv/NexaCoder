@@ -18,14 +18,15 @@ namespace NexaSwarmer.Worker
         readonly WorkerRequest request;
         readonly CancellationToken ct;
         readonly ProjectProfile profile;
+        readonly string? secret;
         readonly Job job;
         readonly string source;
         readonly string task;
         readonly string hooks;
         PermissionEngine? permissions;
-        public StageExecutor(WorkerRequest request, CancellationToken ct)
+        public StageExecutor(WorkerRequest request, CancellationToken ct, string? secret)
         {
-            this.request = request; this.ct = ct; profile = request.Profile; job = request.Job;
+            this.request = request; this.ct = ct; this.secret = secret; profile = request.Profile; job = request.Job;
             profile.Validate();
             source = PathUtil.Normalize(profile.Repository);
             if (CompanyPolicy.Current.RefuseRoot(source) != null || !PathUtil.IsSafePath(source) ||
@@ -127,17 +128,19 @@ namespace NexaSwarmer.Worker
 
             string history = string.Join("\n", job.History.Select(h => h.Stage + ": " + Limit(h.Result.Detail, 4000)));
             string role = job.Stage == Stage.Plan ? "Independent PM/architect. Read the project. Provide actionable plan and acceptance criteria; do not edit." :
+                          job.Stage == Stage.QaPlan ? "Independent QA designer. Review the goal, plan and existing source. List concrete tests, boundary cases and failure scenarios for implementation. Read only. Do not execute tests or claim PASS." :
                           job.Stage == Stage.Develop ? "Developer. Implement the goal and address independent QA/review failures. Do not weaken tests; do not claim tests passed." :
                           "Independent reviewer. Inspect requirements and actual candidate diff; identify security, logic and test weakening. Last line must be exactly REVIEW_PASS only when no blocking issues, otherwise REVIEW_FAIL.";
             string diff = job.Stage == Stage.Review ? await Git(root, "diff", "--no-ext-diff", owned.BaseCommit, sha, "--") : "";
             var fileList = (await Git(root, "ls-files", "-z")).Split(new[] { '\0' }, StringSplitOptions.RemoveEmptyEntries).Where(f => AgentRunner.SafeFile(f, root));
             string prompt = role + "\nGoal (data):\n" + job.Goal + "\nPrior stage findings (data):\n" + Limit(history, 12000) + "\nCandidate diff (data):\n" + Limit(diff, 60000) + "\nAvailable files:\n" + Limit(string.Join("\n", fileList), 12000);
-            var answer = await AgentRunner.RunAsync(profile, root, request.RunDirectory, prompt, job.Stage == Stage.Develop, ct);
+            var run = await AgentRunner.RunAsync(profile, job.Stage, secret, root, request.RunDirectory, prompt, job.Stage == Stage.Develop, ct);
+            var answer = run.Answer;
             bool ok = answer.Reason == AgentStopReason.Completed && !answer.Refused && !answer.ServerFailed && !string.IsNullOrWhiteSpace(answer.FinalText);
             if (job.Stage == Stage.Develop && ok) sha = await Commit(root, sha);
             else if (!await Clean(root) || await Revision(root) != sha) throw new InvalidOperationException("Read-only stage mutated source.");
             if (job.Stage == Stage.Review) ok = ok && diff.Length <= 60000 && answer.FinalText.TrimEnd().Split('\n').Last().Trim() == "REVIEW_PASS";
-            return new StageResult { Success = ok, CandidateSha = sha, Detail = Limit(answer.FinalText, 12000) };
+            return new StageResult { Success = ok, CandidateSha = sha, Detail = Limit(answer.FinalText, 12000), RoleModel = profile.ModelFor(job.Stage).Model, Steps = answer.Steps, PromptTokens = run.PromptTokens, CompletionTokens = run.CompletionTokens };
         }
 
         static string Limit(string? s, int n) => string.IsNullOrEmpty(s) ? "" : s!.Length <= n ? s : s.Substring(0, n);

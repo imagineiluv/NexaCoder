@@ -14,21 +14,49 @@ namespace NexaSwarmer.Server
     internal sealed class Coordinator
     {
         readonly JobStore store;
-        readonly Dictionary<string, ProjectProfile> profiles;
+        readonly ProfileCatalog catalog;
+        readonly object configurationGate = new object();
         readonly string directory;
         readonly string worker;
-        public Coordinator(JobStore store, ServerConfig config, string directory, string worker)
+        public Coordinator(JobStore store, ProfileCatalog catalog, string directory, string worker)
         {
-            this.store = store; this.directory = directory; this.worker = worker;
-            profiles = config.Projects.ToDictionary(p => p.Id, StringComparer.Ordinal);
-            foreach (var p in profiles.Values) p.Validate();
+            this.store = store; this.catalog = catalog; this.directory = directory; this.worker = worker;
         }
         // Only identifiers are returned over API, never secrets or local repository paths.
-        public string[] Projects => profiles.Keys.OrderBy(k => k, StringComparer.Ordinal).ToArray();
+        public string[] Projects => catalog.Read().Config.Projects.Where(p => p.AllowTrustedExecution).Select(p => p.Id).OrderBy(k => k, StringComparer.Ordinal).ToArray();
+        public ConfigSnapshot Config() => catalog.Read();
+        public ConfigSnapshot UpdateConfig(ConfigSnapshot snapshot)
+        {
+            lock (configurationGate) return catalog.Save(snapshot.Revision, snapshot.Config, (before, after) =>
+            {
+                foreach (var job in store.List().Where(j => j.Lease != null || (j.Stage != Stage.Approved && j.Stage != Stage.Cancelled && j.Stage != Stage.Failed)))
+                {
+                    var old = before.Projects.FirstOrDefault(p => p.Id == job.ProjectId);
+                    var next = after.Projects.FirstOrDefault(p => p.Id == job.ProjectId);
+                    if ((old != null || next != null) && (old == null || next == null || old.Revision() != next.Revision()))
+                        throw new InvalidOperationException("A pending job uses this configuration; finish or cancel it first.");
+                }
+            });
+        }
         public Job Create(CreateJobRequest request)
         {
-            if (!profiles.TryGetValue(request.ProjectId, out var profile)) throw new ArgumentException("Unknown owner-configured project.");
-            return store.Create(profile.Id, request.Goal, Revision(profile));
+            lock (configurationGate)
+            {
+                var profile = catalog.Read().Config.Projects.FirstOrDefault(p => p.Id == request.ProjectId && p.AllowTrustedExecution) ?? throw new ArgumentException("Unknown or disabled owner-configured project.");
+                profile.Validate();
+                return store.Create(profile.Id, request.Goal, profile.Revision(), profile.EnableQaPlan);
+            }
+        }
+        public Job Approve(string id, string candidateSha)
+        {
+            var job = store.Get(id);
+            if (job.Stage != Stage.AwaitingApproval || job.VerifiedSha != candidateSha || job.CandidateSha != candidateSha)
+                throw new InvalidOperationException("Approval needs the exact verified candidate.");
+            var evidence = job.History.LastOrDefault(h => h.Stage == Stage.Test && h.Result.Success && h.Result.CandidateSha == candidateSha);
+            if (evidence == null || evidence.ExecutionId == null || !Guid.TryParseExact(evidence.ExecutionId, "N", out _) ||
+                !TestEvidence.VerifyRecorded(evidence.Result, Path.Combine(directory, "runs", job.Id, evidence.ExecutionId, "qa.trx")))
+                throw new InvalidOperationException("QA evidence is missing, obsolete or changed; approval refused.");
+            return store.Approve(id, candidateSha);
         }
         public Job RetireInterrupted(string id, bool acknowledged)
         {
@@ -53,11 +81,6 @@ namespace NexaSwarmer.Server
             // A dead marker alone does not prove subprocesses exited. The explicit operator acknowledgment is required.
             return store.RetireInterrupted(id, acknowledged);
         }
-        static string Revision(ProjectProfile profile)
-        {
-            using var sha = SHA256.Create();
-            return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(profile, JobStore.Json)))).Replace("-", "").ToLowerInvariant();
-        }
         static string Quote(string value)
         {
             var b = new StringBuilder("\""); int n = 0;
@@ -72,15 +95,28 @@ namespace NexaSwarmer.Server
                 if (claim == null) { await Task.Delay(500, stop); continue; }
                 try
                 {
-                    if (!profiles.TryGetValue(claim.ProjectId, out var p) || claim.ProfileRevision != Revision(p))
+                    var config = catalog.Read().Config;
+                    var p = config.Projects.FirstOrDefault(x => x.Id == claim.ProjectId && x.AllowTrustedExecution);
+                    if (p == null || claim.ProfileRevision != p.Revision())
                         throw new InvalidOperationException("Project profile changed; review required.");
                     var run = Path.Combine(directory, "runs", claim.Id, claim.Lease!);
                     if (Directory.Exists(run)) throw new IOException("Run already exists.");
                     Directory.CreateDirectory(run);
                     var input = Path.Combine(run, "request.json"); var output = Path.Combine(run, "result.json");
                     File.WriteAllText(input, JsonSerializer.Serialize(new WorkerRequest { Job = claim, Profile = p, RunDirectory = run }, JobStore.Json));
-                    using var process = Process.Start(new ProcessStartInfo(worker, Quote(input) + " " + Quote(output))
-                    { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = run }) ?? throw new IOException("Worker did not start.");
+                    var start = new ProcessStartInfo(worker, Quote(input) + " " + Quote(output))
+                    { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = run };
+                    // All configured references are removed from inherited child environment; only the selected role receives its named key.
+                    var selectedKey = ProjectProfile.IsModelRole(claim.Stage) ? p.ModelFor(claim.Stage).ApiKeyEnvironment : null;
+                    foreach (var name in config.Projects.SelectMany(x => x.SecretReferences()).Concat(new[] { "NEXACODER_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GLM_API_KEY", "ZHIPUAI_API_KEY" }).Distinct(StringComparer.OrdinalIgnoreCase))
+                        start.EnvironmentVariables.Remove(name);
+                    if (!string.IsNullOrEmpty(selectedKey))
+                    {
+                        var value = Environment.GetEnvironmentVariable(selectedKey);
+                        if (string.IsNullOrEmpty(value)) throw new InvalidOperationException("Selected role credential is unavailable.");
+                        start.EnvironmentVariables[selectedKey!] = value;
+                    }
+                    using var process = Process.Start(start) ?? throw new IOException("Worker did not start.");
                     File.WriteAllText(Path.Combine(run, "worker.pid"), process.Id + "|" + process.StartTime.ToUniversalTime().ToString("o"));
                     // An active stage is not killed/replayed by a simple UI cancel. It finishes or parks as uncertain.
                     while (!process.HasExited)
@@ -93,12 +129,7 @@ namespace NexaSwarmer.Server
                     if (claim.Stage == Stage.Test && result.Success)
                     {
                         string expected = Path.Combine(run, "qa.trx");
-                        if (!string.Equals(result.EvidencePath, expected, StringComparison.OrdinalIgnoreCase) || !File.Exists(expected))
-                            throw new IOException("QA evidence path mismatch.");
-                        using var stream = File.OpenRead(expected); using var hash = SHA256.Create();
-                        string digest = BitConverter.ToString(hash.ComputeHash(stream)).Replace("-", "").ToLowerInvariant(); stream.Position = 0;
-                        var checkedResult = TestEvidence.ReadTrx(stream, result.ExitCode ?? -1);
-                        if (digest != result.EvidenceSha256 || !checkedResult.Success || checkedResult.Tests != result.Tests)
+                        if (!TestEvidence.VerifyRecorded(result, expected))
                             throw new IOException("QA evidence mismatch.");
                     }
                     var current = store.Get(claim.Id);

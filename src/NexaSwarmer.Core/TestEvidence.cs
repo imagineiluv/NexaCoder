@@ -1,12 +1,40 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
+using System.Text.RegularExpressions;
 using System.Xml;
 using System.Xml.Linq;
 namespace NexaSwarmer.Core
 {
     public static class TestEvidence
     {
+        public static bool IsDigest(string? digest) => digest != null && Regex.IsMatch(digest, @"\A[a-f0-9]{64}\z", RegexOptions.CultureInvariant);
+
+        public static bool VerifyRecorded(StageResult recorded, string expectedPath)
+        {
+            if (!recorded.Success || recorded.ExitCode != 0 || !IsDigest(recorded.EvidenceSha256) ||
+                string.IsNullOrWhiteSpace(recorded.EvidencePath)) return false;
+            try
+            {
+                var expected = Path.GetFullPath(expectedPath);
+                var comparison = Path.DirectorySeparatorChar == '\\' ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+                if (!string.Equals(Path.GetFullPath(recorded.EvidencePath!), expected, comparison)) return false;
+                // Refuse symlinks/junctions in the complete evidence path, including its containing directories.
+                for (string? path = expected; !string.IsNullOrEmpty(path); path = Path.GetDirectoryName(path))
+                    if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) return false;
+                using var stream = File.OpenRead(expected);
+                if (stream.Length <= 0 || stream.Length > 64L * 1024 * 1024) return false;
+                using var sha = SHA256.Create();
+                var digest = BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "").ToLowerInvariant();
+                if (!StringComparer.Ordinal.Equals(digest, recorded.EvidenceSha256)) return false;
+                stream.Position = 0;
+                var result = ReadTrx(stream, recorded.ExitCode.Value);
+                return result.Success && result.Tests == recorded.Tests && result.FailedTests == recorded.FailedTests && result.SkippedTests == recorded.SkippedTests;
+            }
+            catch (Exception e) when (e is IOException || e is ArgumentException || e is UnauthorizedAccessException || e is NotSupportedException) { return false; }
+        }
+
         // Trusted runner supplies exit code and fresh artifact from outside the checkout.
         public static StageResult ReadTrx(Stream input, int exitCode)
         {

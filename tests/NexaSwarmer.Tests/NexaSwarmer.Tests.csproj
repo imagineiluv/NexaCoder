@@ -33,6 +33,7 @@
   <ItemGroup>
     <Compile Include="EvidenceTests.cs" />
     <Compile Include="WorkflowTests.cs" />
+    <Compile Include="ProfileTests.cs" />
     <Compile Include="..\..\src\SharedAssemblyInfo.cs"><Link>Properties\SharedAssemblyInfo.cs</Link></Compile>
   </ItemGroup>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />

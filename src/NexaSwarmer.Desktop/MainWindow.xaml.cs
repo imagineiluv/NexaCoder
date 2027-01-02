@@ -28,14 +28,8 @@ namespace NexaSwarmer.Desktop
         public MainWindow()
         {
             InitializeComponent();
-            TeamRoles.ItemsSource = new[]
-            {
-                new { Badge = "PM", Name = "PM / Architect", Detail = "요구사항을 분석하고 구현 계획과 수용 기준을 작성합니다.", Mode = "독립 모델 세션 · 읽기 전용" },
-                new { Badge = "DEV", Name = "Developer", Detail = "소스 작업은 독립 Git Worktree에서 수행하고 결과를 로컬 커밋으로 남깁니다.", Mode = "독립 모델 세션 · 제한된 편집" },
-                new { Badge = "QA", Name = "QA Tester", Detail = "소스 변경 없이 승인된 시험 명령을 실행하고 TRX, 결과 해시, 정확한 커밋을 기록합니다.", Mode = "결정론적 시험 Worker" },
-                new { Badge = "REV", Name = "Reviewer", Detail = "독립 모델로 변경 내역과 품질·보안·검증 약화 여부를 확인합니다.", Mode = "독립 모델 세션 · 읽기 전용" },
-                new { Badge = "REL", Name = "Release Approval", Detail = "검증된 후보를 담당자가 승인합니다. 이 미리보기는 원격 병합하지 않습니다.", Mode = "사람 승인 · 원격 변경 없음" }
-            };
+            ShowRoleCards(null);
+            Projects.SelectionChanged += async (_, __) => { if (TeamView.Visibility == Visibility.Visible) await RefreshTeam(); };
             timer.Tick += async (_, __) => await Reload();
             Loaded += async (_, __) => { await Reload(); timer.Start(); };
             Closed += (_, __) => { timer.Stop(); client.Dispose(); };
@@ -48,7 +42,11 @@ namespace NexaSwarmer.Desktop
             req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", File.ReadAllText(Path.Combine(root, "local.token")).Trim());
             if (data != null) req.Content = new StringContent(JsonSerializer.Serialize(data, JobStore.Json), Encoding.UTF8, "application/json");
             using var result = await client.SendAsync(req);
-            if (!result.IsSuccessStatusCode) throw new InvalidOperationException("서버 응답: " + result.StatusCode);
+            if (!result.IsSuccessStatusCode)
+            {
+                if (result.StatusCode == System.Net.HttpStatusCode.Conflict && route == "config") throw new InvalidOperationException("다른 설정 변경 또는 진행 중 업무가 있습니다. 업무 완료/취소 후 설정을 다시 여세요.");
+                throw new InvalidOperationException("서버 응답: " + result.StatusCode);
+            }
             return JsonSerializer.Deserialize<T>(await result.Content.ReadAsStringAsync(), JobStore.Json)!;
         }
         async Task Reload()
@@ -80,7 +78,7 @@ namespace NexaSwarmer.Desktop
             finally { busy = false; }
         }
         void ShowBoard(object sender, RoutedEventArgs e) => SelectView(false);
-        void ShowTeam(object sender, RoutedEventArgs e) => SelectView(true);
+        async void ShowTeam(object sender, RoutedEventArgs e) { SelectView(true); await RefreshTeam(); }
         void SelectView(bool team)
         {
             BoardView.Visibility = team ? Visibility.Collapsed : Visibility.Visible;
@@ -100,16 +98,53 @@ namespace NexaSwarmer.Desktop
             try { Process.Start(new ProcessStartInfo(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "NexaSwarmer.Server.exe")) { UseShellExecute = false, CreateNoWindow = true }); Status.Text = "서버 시작 요청됨."; }
             catch (Exception ex) { MessageBox.Show(ex.Message, "서버 시작 실패"); }
         }
-        void OpenSettings(object sender, RoutedEventArgs e)
+        async void OpenSettings(object sender, RoutedEventArgs e)
+        {
+            if (busy) { Status.Text = "서버 조회 중입니다. 잠시 후 다시 선택하세요."; return; }
+            busy = true;
+            try
+            {
+                if (!connectedNow)
+                {
+                    MessageBox.Show(this, "로컬 서버를 먼저 시작한 후 프로젝트 설정을 여세요.", "프로젝트 설정");
+                    return;
+                }
+                var snapshot = await Call<ConfigSnapshot>("config", HttpMethod.Get);
+                var dialog = new SettingsWindow(snapshot, next => Call<ConfigSnapshot>("config", HttpMethod.Put, next)) { Owner = this };
+                if (dialog.ShowDialog() == true) Status.Text = "설정이 저장되었습니다.";
+            }
+            catch (Exception ex) { MessageBox.Show(this, ex.Message, "설정 열기 실패"); }
+            finally { busy = false; await Reload(); if (TeamView.Visibility == Visibility.Visible) await RefreshTeam(); }
+        }
+        async Task RefreshTeam()
         {
             try
             {
-                Directory.CreateDirectory(root); var p = Path.Combine(root, "server.json");
-                if (!File.Exists(p)) File.WriteAllText(p, JsonSerializer.Serialize(new ServerConfig(), JobStore.Json));
-                Process.Start(new ProcessStartInfo(p) { UseShellExecute = true });
-                Status.Text = "설정 변경 후 서버 재시작이 필요합니다.";
+                var project = Projects.SelectedItem as string;
+                var snapshot = await Call<ConfigSnapshot>("config", HttpMethod.Get);
+                if ((Projects.SelectedItem as string) == project)
+                    ShowRoleCards(snapshot.Config.Projects.FirstOrDefault(p => p.Id == project));
             }
-            catch (Exception ex) { MessageBox.Show(ex.Message, "설정 열기 실패"); }
+            catch { ShowRoleCards(null); }
+        }
+        void ShowRoleCards(ProjectProfile? profile)
+        {
+            TeamTitle.Text = profile == null ? "소프트웨어 개발팀 · 프로젝트 미선택" : "소프트웨어 개발팀 · " + profile.Id;
+            string Model(Stage stage, string mode)
+            {
+                if (profile == null) return mode + " · 프로젝트 미선택";
+                if (stage == Stage.QaPlan && !profile.EnableQaPlan) return "미사용 · 프로젝트 설정에서 활성화";
+                return mode + " · " + profile.ModelFor(stage).Model + (profile.RoleModels.ContainsKey(stage) ? " (독립 연결)" : " (기본 모델)");
+            }
+            TeamRoles.ItemsSource = new[]
+            {
+                new { Badge = "PM", Name = "PM / Architect", Detail = "요구사항을 분석하고 구현 계획과 수용 기준을 작성합니다.", Mode = Model(Stage.Plan, "읽기 전용") },
+                new { Badge = "QAD", Name = "QA Designer", Detail = "구현 전 독립적으로 시험 항목, 경계 조건과 실패 시나리오를 설계합니다. 실제 시험 증거와는 구별됩니다.", Mode = Model(Stage.QaPlan, "읽기 전용") },
+                new { Badge = "DEV", Name = "Developer", Detail = "소스 작업은 독립 Git Worktree에서 수행하고 결과를 로컬 커밋으로 남깁니다.", Mode = Model(Stage.Develop, "제한된 편집") },
+                new { Badge = "QA", Name = "QA Tester", Detail = "소스 변경 없이 승인된 시험 명령을 실행하고 TRX, 결과 해시, 정확한 커밋을 기록합니다.", Mode = "결정론적 시험 Worker" },
+                new { Badge = "REV", Name = "Reviewer", Detail = "독립 모델로 변경 내역과 품질·보안·검증 약화 여부를 확인합니다.", Mode = Model(Stage.Review, "읽기 전용") },
+                new { Badge = "REL", Name = "Release Approval", Detail = "검증된 후보를 담당자가 승인합니다. 이 미리보기는 원격 병합하지 않습니다.", Mode = "사람 승인 · 원격 변경 없음" }
+            };
         }
         async void CreateJob(object sender, RoutedEventArgs e)
         {
@@ -122,8 +157,8 @@ namespace NexaSwarmer.Desktop
         public sealed class StageCard { public string Label { get; set; } = ""; public string State { get; set; } = ""; public string Shade { get; set; } = ""; }
         void SetStages(Job? job)
         {
-            var stages = new[] { Stage.Plan, Stage.Develop, Stage.Test, Stage.Review, Stage.AwaitingApproval };
-            var labels = new[] { "01  계획", "02  개발", "03  QA", "04  리뷰", "05  승인" };
+            var stages = job?.RequiresQaPlan == true ? new[] { Stage.Plan, Stage.QaPlan, Stage.Develop, Stage.Test, Stage.Review, Stage.AwaitingApproval } : new[] { Stage.Plan, Stage.Develop, Stage.Test, Stage.Review, Stage.AwaitingApproval };
+            var labels = stages.Select((stage, i) => (i + 1).ToString("00") + "  " + (stage == Stage.AwaitingApproval ? "승인" : stage == Stage.Test ? "QA" : StageName(stage))).ToArray();
             Stages.ItemsSource = stages.Select((stage, i) =>
             {
                 var last = job?.History.LastOrDefault(h => h.Stage == stage);
@@ -149,6 +184,7 @@ namespace NexaSwarmer.Desktop
             switch (stage)
             {
                 case Stage.Plan: return "계획";
+                case Stage.QaPlan: return "QA 설계";
                 case Stage.Develop: return "개발";
                 case Stage.Test: return "QA 검증";
                 case Stage.Review: return "리뷰";
@@ -159,6 +195,11 @@ namespace NexaSwarmer.Desktop
                 case Stage.Cancelled: return "취소";
                 default: return stage.ToString();
             }
+        }
+        static string Usage(StageResult result)
+        {
+            if (result.RoleModel == null) return result.ElapsedMilliseconds.HasValue ? "\n소요 " + (result.ElapsedMilliseconds.Value / 1000.0).ToString("0.0", CultureInfo.InvariantCulture) + "초" : "";
+            return "\n모델 " + result.RoleModel + " · " + (result.Steps?.ToString() ?? "?") + " 단계 · 토큰 " + (result.PromptTokens.HasValue && result.CompletionTokens.HasValue ? result.PromptTokens + " / " + result.CompletionTokens : "미보고") + " · " + (result.ElapsedMilliseconds.HasValue ? (result.ElapsedMilliseconds.Value / 1000.0).ToString("0.0", CultureInfo.InvariantCulture) + "초" : "시간 미기록");
         }
         static string ShortSha(string? sha) => string.IsNullOrEmpty(sha) ? "—" : sha!.Substring(0, Math.Min(12, sha.Length));
         void Selected(object sender, SelectionChangedEventArgs e)
@@ -175,7 +216,7 @@ namespace NexaSwarmer.Desktop
             {
                 Headline = StageName(h.Stage) + (h.Result.Success ? "  ·  통과" : "  ·  점검 필요"),
                 Time = h.AtUtc.ToLocalTime().ToString("HH:mm:ss"),
-                Detail = h.Result.Detail + (h.Stage == Stage.Test ? "\n시험 " + h.Result.Tests + " · 실패 " + h.Result.FailedTests + " · 건너뜀 " + h.Result.SkippedTests : ""),
+                Detail = h.Result.Detail + Usage(h.Result) + (h.Stage == Stage.Test ? "\n시험 " + h.Result.Tests + " · 실패 " + h.Result.FailedTests + " · 건너뜀 " + h.Result.SkippedTests : ""),
                 DotColor = h.Result.Success ? "#70D3B3" : "#E4A16D"
             }).Reverse().ToArray();
             Details.Text = j == null ? "" : string.Join("\n\n", j.History.Select(h => h.AtUtc.ToLocalTime().ToString("MM-dd HH:mm:ss") + "  " + h.Stage + "  " + (h.Result.Success ? "PASS" : "FAIL") + "\n" + h.Result.Detail +

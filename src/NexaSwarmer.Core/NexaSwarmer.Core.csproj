@@ -25,6 +25,7 @@
     <Compile Include="Contracts.cs" />
     <Compile Include="JobStore.cs" />
     <Compile Include="Profiles.cs" />
+    <Compile Include="ProfileCatalog.cs" />
     <Compile Include="TestEvidence.cs" />
     <Compile Include="..\SharedAssemblyInfo.cs"><Link>Properties\SharedAssemblyInfo.cs</Link></Compile>
   </ItemGroup>

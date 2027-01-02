@@ -27,7 +27,7 @@ namespace NexaSwarmer.Tests
             store.Finish(dev.Id, dev.Lease!, new StageResult { Success = true, CandidateSha = Sha });
             var qa = store.ClaimNext()!;
             Assert.Equal(Stage.Test, qa.Stage);
-            store.Finish(qa.Id, qa.Lease!, new StageResult { Success = true, CandidateSha = Sha, Tests = 4, FailedTests = 0, ExitCode = 0 });
+            store.Finish(qa.Id, qa.Lease!, new StageResult { Success = true, CandidateSha = Sha, Tests = 4, FailedTests = 0, ExitCode = 0, EvidencePath = "qa.trx", EvidenceSha256 = new string('a', 64) });
             var review = store.ClaimNext()!;
             Assert.Equal(Stage.Review, review.Stage);
             store.Finish(review.Id, review.Lease!, new StageResult { Success = true, CandidateSha = Sha, Detail = "independent review" });
@@ -36,6 +36,20 @@ namespace NexaSwarmer.Tests
             Assert.Throws<InvalidOperationException>(() => store.Approve(job.Id, OtherSha));
             store.Approve(job.Id, Sha);
             Assert.Equal(Stage.Approved, store.Get(job.Id).Stage);
+        }
+        [Fact]
+        public void MissingEvidenceCannotQualifyEvenWhenCountersPass()
+        {
+            using var store = new JobStore(dir);
+            var j = store.Create("p", "goal");
+            var plan = store.ClaimNext()!;
+            store.Finish(j.Id, plan.Lease!, new StageResult { Success = true });
+            var dev = store.ClaimNext()!;
+            store.Finish(j.Id, dev.Lease!, new StageResult { Success = true, CandidateSha = Sha });
+            var test = store.ClaimNext()!;
+            store.Finish(j.Id, test.Lease!, new StageResult { Success = true, CandidateSha = Sha, Tests = 4, ExitCode = 0 });
+            Assert.Null(store.Get(j.Id).VerifiedSha);
+            Assert.Equal(Stage.Develop, store.Get(j.Id).Stage);
         }
         [Fact]
         public void EmptyOrMismatchedTestsNeverAdvance()
