@@ -7,7 +7,7 @@
     </DockPanel>
     <Border Grid.Row="1" Background="#1A293B" Padding="12" CornerRadius="6" Margin="0,0,0,12">
       <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="200"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-        <StackPanel><TextBlock Text="프로젝트" Margin="0,0,0,5"/><ComboBox x:Name="Projects" Height="32" Foreground="#172333"><ComboBox.Resources><Style TargetType="TextBlock"><Setter Property="Foreground" Value="#172333"/></Style></ComboBox.Resources></ComboBox></StackPanel>
+        <StackPanel><TextBlock Text="프로젝트" Margin="0,0,0,5"/><ComboBox x:Name="Projects" Height="32" Foreground="#172333"><ComboBox.ItemTemplate><DataTemplate><TextBlock Text="{Binding}" Foreground="#172333"/></DataTemplate></ComboBox.ItemTemplate></ComboBox></StackPanel>
         <StackPanel Grid.Column="1" Margin="14,0"><TextBlock Text="개발 목표" Margin="0,0,0,5"/><TextBox x:Name="Goal" Height="32" MaxLength="16000"/></StackPanel>
         <Button Grid.Column="2" Content="업무 생성" Click="CreateJob" VerticalAlignment="Bottom" Background="#176EBD"/>
       </Grid>
