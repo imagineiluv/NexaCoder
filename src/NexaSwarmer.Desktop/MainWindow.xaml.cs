@@ -1,5 +1,7 @@
 using System;
 using System.Diagnostics;
+using System.Globalization;
+using System.Windows.Data;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
@@ -9,6 +11,7 @@ using System.Text.Json;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media;
 using System.Windows.Threading;
 using NexaSwarmer.Core;
 namespace NexaSwarmer.Desktop
@@ -19,9 +22,20 @@ namespace NexaSwarmer.Desktop
         readonly HttpClient client = new HttpClient(new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(5) };
         readonly DispatcherTimer timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
         bool busy;
+        bool hasConnected;
+        bool connectedNow;
+        string lastJobRevision = "";
         public MainWindow()
         {
             InitializeComponent();
+            TeamRoles.ItemsSource = new[]
+            {
+                new { Badge = "PM", Name = "PM / Architect", Detail = "요구사항을 분석하고 구현 계획과 수용 기준을 작성합니다.", Mode = "독립 모델 세션 · 읽기 전용" },
+                new { Badge = "DEV", Name = "Developer", Detail = "소스 작업은 독립 Git Worktree에서 수행하고 결과를 로컬 커밋으로 남깁니다.", Mode = "독립 모델 세션 · 제한된 편집" },
+                new { Badge = "QA", Name = "QA Tester", Detail = "소스 변경 없이 승인된 시험 명령을 실행하고 TRX, 결과 해시, 정확한 커밋을 기록합니다.", Mode = "결정론적 시험 Worker" },
+                new { Badge = "REV", Name = "Reviewer", Detail = "독립 모델로 변경 내역과 품질·보안·검증 약화 여부를 확인합니다.", Mode = "독립 모델 세션 · 읽기 전용" },
+                new { Badge = "REL", Name = "Release Approval", Detail = "검증된 후보를 담당자가 승인합니다. 이 미리보기는 원격 병합하지 않습니다.", Mode = "사람 승인 · 원격 변경 없음" }
+            };
             timer.Tick += async (_, __) => await Reload();
             Loaded += async (_, __) => { await Reload(); timer.Start(); };
             Closed += (_, __) => { timer.Stop(); client.Dispose(); };
@@ -44,13 +58,41 @@ namespace NexaSwarmer.Desktop
             {
                 var selected = (Jobs.SelectedItem as Job)?.Id; var currentProject = Projects.SelectedItem as string;
                 var projects = await Call<string[]>("projects", HttpMethod.Get);
-                Projects.ItemsSource = projects; Projects.SelectedItem = projects.Contains(currentProject) ? currentProject : projects.FirstOrDefault();
+                if (!(Projects.ItemsSource is string[] current) || !current.SequenceEqual(projects))
+                { Projects.ItemsSource = projects; Projects.SelectedItem = projects.Contains(currentProject) ? currentProject : projects.FirstOrDefault(); }
                 var rows = await Call<Job[]>("jobs", HttpMethod.Get);
-                Jobs.ItemsSource = rows; Jobs.SelectedItem = rows.FirstOrDefault(j => j.Id == selected) ?? rows.FirstOrDefault();
+                string revision = string.Join("|", rows.Select(j => j.Id + ":" + j.UpdatedUtc.ToString("o")));
+                if (revision != lastJobRevision)
+                {
+                    Jobs.ItemsSource = rows; Jobs.SelectedItem = rows.FirstOrDefault(j => j.Id == selected) ?? rows.FirstOrDefault();
+                    lastJobRevision = revision;
+                }
+                TotalCount.Text = rows.Length.ToString();
+                ActiveCount.Text = rows.Count(j => j.Lease != null && j.Stage != Stage.Cancelled).ToString();
+                AttentionCount.Text = rows.Count(j => j.Stage == Stage.AwaitingApproval || j.Stage == Stage.Interrupted || j.Stage == Stage.Failed).ToString();
+                ApprovedCount.Text = rows.Count(j => j.Stage == Stage.Approved).ToString();
+                bool reconnected = !connectedNow; connectedNow = true; hasConnected = true;
+                if (reconnected) Selected(Jobs, null!);
+                Connection.Foreground = (Brush)new BrushConverter().ConvertFromString("#70D3B3")!;
                 Connection.Text = "● 연결됨"; Status.Text = "로컬 전용 • 프로젝트 " + projects.Length + "개 • 업무 " + rows.Length + "개";
             }
-            catch (Exception) { Connection.Text = "○ 연결 안 됨"; Status.Text = "서버 시작 또는 프로젝트 설정을 확인하세요."; ApproveButton.IsEnabled = false; CancelButton.IsEnabled = false; }
+            catch (Exception) { connectedNow = false; Connection.Text = hasConnected ? "○ 재연결 중" : "○ 연결 안 됨"; Connection.Foreground = (Brush)new BrushConverter().ConvertFromString("#EDB76A")!; Status.Text = "서버 시작 또는 프로젝트 설정을 확인하세요."; ApproveButton.IsEnabled = false; CancelButton.IsEnabled = false; }
             finally { busy = false; }
+        }
+        void ShowBoard(object sender, RoutedEventArgs e) => SelectView(false);
+        void ShowTeam(object sender, RoutedEventArgs e) => SelectView(true);
+        void SelectView(bool team)
+        {
+            BoardView.Visibility = team ? Visibility.Collapsed : Visibility.Visible;
+            TeamView.Visibility = team ? Visibility.Visible : Visibility.Collapsed;
+            TitleText.Text = team ? "개발팀 관리" : "개발 운영 센터";
+            SubtitleText.Text = team ? "기본 개발팀의 역할과 실행 범위를 확인합니다." : "개발 목표부터 독립 검증과 승인까지 한곳에서 관리합니다.";
+            var on = (Brush)new BrushConverter().ConvertFromString("#243E42")!;
+            var edge = (Brush)new BrushConverter().ConvertFromString("#34645E")!;
+            BoardNav.Background = team ? Brushes.Transparent : on;
+            BoardNav.BorderBrush = team ? Brushes.Transparent : edge;
+            TeamNav.Background = team ? on : Brushes.Transparent;
+            TeamNav.BorderBrush = team ? edge : Brushes.Transparent;
         }
         async void Refresh(object sender, RoutedEventArgs e) => await Reload();
         void StartServer(object sender, RoutedEventArgs e)
@@ -95,14 +137,50 @@ namespace NexaSwarmer.Desktop
                 return new StageCard { Label = labels[i], State = state, Shade = shade };
             }).ToArray();
         }
+        public sealed class HistoryCard
+        {
+            public string Headline { get; set; } = "";
+            public string Time { get; set; } = "";
+            public string Detail { get; set; } = "";
+            public string DotColor { get; set; } = "";
+        }
+        static string StageName(Stage stage)
+        {
+            switch (stage)
+            {
+                case Stage.Plan: return "계획";
+                case Stage.Develop: return "개발";
+                case Stage.Test: return "QA 검증";
+                case Stage.Review: return "리뷰";
+                case Stage.AwaitingApproval: return "승인 대기";
+                case Stage.Approved: return "검증 · 승인 완료";
+                case Stage.Interrupted: return "실행 중단 · 결과 미확정";
+                case Stage.Failed: return "검증 실패";
+                case Stage.Cancelled: return "취소";
+                default: return stage.ToString();
+            }
+        }
+        static string ShortSha(string? sha) => string.IsNullOrEmpty(sha) ? "—" : sha!.Substring(0, Math.Min(12, sha.Length));
         void Selected(object sender, SelectionChangedEventArgs e)
         {
             var j = Jobs.SelectedItem as Job;
             SetStages(j);
-            SelectedSummary.Text = j == null ? "업무를 선택하세요." : j.Stage + "  |  " + j.Goal + "\n후보: " + (j.CandidateSha ?? "없음") + "\n검증: " + (j.VerifiedSha ?? "미검증");
+            SelectedSummary.Text = j?.Goal ?? "업무를 선택하세요.";
+            JobState.Text = j == null ? "업무 미선택" : StageName(j.Stage);
+            CandidateText.Text = ShortSha(j?.CandidateSha);
+            CandidateText.ToolTip = j?.CandidateSha;
+            VerifiedText.Text = ShortSha(j?.VerifiedSha);
+            VerifiedText.ToolTip = j?.VerifiedSha;
+            History.ItemsSource = j?.History.Select(h => new HistoryCard
+            {
+                Headline = StageName(h.Stage) + (h.Result.Success ? "  ·  통과" : "  ·  점검 필요"),
+                Time = h.AtUtc.ToLocalTime().ToString("HH:mm:ss"),
+                Detail = h.Result.Detail + (h.Stage == Stage.Test ? "\n시험 " + h.Result.Tests + " · 실패 " + h.Result.FailedTests + " · 건너뜀 " + h.Result.SkippedTests : ""),
+                DotColor = h.Result.Success ? "#70D3B3" : "#E4A16D"
+            }).Reverse().ToArray();
             Details.Text = j == null ? "" : string.Join("\n\n", j.History.Select(h => h.AtUtc.ToLocalTime().ToString("MM-dd HH:mm:ss") + "  " + h.Stage + "  " + (h.Result.Success ? "PASS" : "FAIL") + "\n" + h.Result.Detail +
                 (h.Stage == Stage.Test ? "\n시험 " + h.Result.Tests + "개 / 실패 " + h.Result.FailedTests + " / 건너뜀 " + h.Result.SkippedTests : "")));
-            ApproveButton.IsEnabled = j?.Stage == Stage.AwaitingApproval; CancelButton.IsEnabled = j != null && j.Stage != Stage.Approved && j.Stage != Stage.Failed && j.Stage != Stage.Cancelled; CancelButton.Content = j?.Stage == Stage.Interrupted ? "점검 후 폐기" : "취소 (현재 단계 종료 후)";
+            ApproveButton.IsEnabled = connectedNow && j?.Stage == Stage.AwaitingApproval; CancelButton.IsEnabled = connectedNow && j != null && j.Stage != Stage.Approved && j.Stage != Stage.Failed && j.Stage != Stage.Cancelled; CancelButton.Content = j?.Stage == Stage.Interrupted ? "점검 후 폐기" : "취소 (현재 단계 종료 후)";
         }
         async void CancelJob(object sender, RoutedEventArgs e) => await Action((Jobs.SelectedItem as Job)?.Stage == Stage.Interrupted ? "retire" : "cancel");
         async void ApproveJob(object sender, RoutedEventArgs e) => await Action("approve");
@@ -115,5 +193,11 @@ namespace NexaSwarmer.Desktop
             catch (Exception ex) { MessageBox.Show(ex.Message); }
             finally { busy = false; await Reload(); }
         }
+    }
+    public sealed class LocalDateConverter : IValueConverter
+    {
+        public object Convert(object value, Type targetType, object parameter, CultureInfo culture) =>
+            value is DateTimeOffset date ? date.ToLocalTime().ToString("MM-dd HH:mm", culture) : "";
+        public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) => Binding.DoNothing;
     }
 }
