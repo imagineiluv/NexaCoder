@@ -18,7 +18,7 @@ namespace NexaCoder.Desktop
             public readonly Dictionary<string,Node> Nodes=new();
             public readonly Dictionary<string,Wire> Edges=new();
             static string Key(string s)=>s.Replace("~","~0").Replace("/","~1");
-            public Map(string text)
+            public Map(string text,HashSet<string> groups)
             {
                 var root=JsonNode.Parse(text)!;
                 if ((string?)root["schema"]=="nexa-scenario/0.1")
@@ -34,8 +34,10 @@ namespace NexaCoder.Desktop
                             string key=prefix+"/"+i;
                             string title=$"{id}  •  #{i+1}";
                             string body=(step["label"]??step["msg"]??step["text"]??step["sig"])?.ToString()??"";
-                            Nodes.Add(key,new(key,title,body,prefix+"/steps",step.ToJsonString()));
-                            if (i>0) Edges.Add(key,new(key,prefix+"/"+(i-1),key,"",prefix+"/steps",""));
+                            string stepPath=prefix+"/steps";
+                            if (!groups.Contains(stepPath)) stepPath+="/"+i;
+                            Nodes.Add(key,new(key,title,body,stepPath,step.ToJsonString()));
+                            if (i>0) Edges.Add(key,new(key,prefix+"/"+(i-1),key,"",stepPath,""));
                         }
                     }
                     foreach (var item in root["links"]?.AsArray()??new JsonArray())
@@ -96,8 +98,10 @@ namespace NexaCoder.Desktop
         {
             HorizontalScrollBarVisibility=VerticalScrollBarVisibility=ScrollBarVisibility.Auto;
             Content=surface;
-            var old=new Map(baseline);
-            var now=new Map(current);
+            var groups=new HashSet<string>(changes.Where(c=>(string?)c!["category"]=="ordered-array")
+                .Select(c=>(string)c!["path"]!),StringComparer.Ordinal);
+            var old=new Map(baseline,groups);
+            var now=new Map(current,groups);
             var ids=old.Nodes.Keys.Union(now.Nodes.Keys).ToArray();
             if (ids.Length>1024 || old.Edges.Count+now.Edges.Count>2048)
                 throw new InvalidOperationException("Graph view supports up to 1024 nodes. Use JSON for larger files.");
@@ -185,6 +189,7 @@ namespace NexaCoder.Desktop
                     Width=246,Height=70,CornerRadius=new CornerRadius(5),Padding=new Thickness(7,3,7,3),Child=stack,ToolTip=changed?detail+"\n"+n.Json:n.Json};
                 Place(tile,14,42+88*rows[id]);
                 Bind(tile,layout && !changed?editorPath:n.Path);
+                if (n.Path.Contains("/steps/")) targets[n.Path]=tile;
                 if (layout || changes.Any(c=>(string?)c!["category"]=="editor" && ((string)c["path"]!).StartsWith(editorPath+"/",StringComparison.Ordinal))) targets[editorPath]=tile;
                 if (changed && n.Path.EndsWith("/steps",StringComparison.Ordinal) && !changedSteps.Contains(n.Path)) { targets[n.Path]=tile; changedSteps.Add(n.Path); }
             }

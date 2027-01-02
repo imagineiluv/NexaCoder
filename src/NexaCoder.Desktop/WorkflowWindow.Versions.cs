@@ -184,8 +184,13 @@ namespace NexaCoder.Desktop
                 foreach (var entry in delta)
                 {
                     if (hide.IsChecked==true && (string?)entry!["category"]=="layout") continue;
-                    changes.Items.Add(new ListBoxItem {Tag=(int)entry!["index"]!,
-                        Content=$"{entry["kind"]}   •   {entry["category"]}   {entry["path"]}"});
+                    string pointer=(string)entry!["path"]!;
+                    string caption=$"{entry["kind"]}   •   {entry["category"]}   {pointer}";
+                    if ((string?)entry["category"]=="step" && int.TryParse(pointer.Split('/').Last(),out int index))
+                        caption=$"Δ  {entry["element"]}   •   #{index+1} 단계 변경";
+                    else if ((string?)entry["category"]=="ordered-array" && pointer.EndsWith("/steps",StringComparison.Ordinal))
+                        caption=$"↕  {entry["element"]}   •   단계 묶음 복원 (순서 또는 식별 정보 확인 필요)";
+                    changes.Items.Add(new ListBoxItem {Tag=(int)entry["index"]!,Content=caption,ToolTip=pointer});
                 }
             }
             ActionButton("비교",async ()=>{
