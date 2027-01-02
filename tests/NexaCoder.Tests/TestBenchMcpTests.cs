@@ -16,6 +16,21 @@ namespace NexaCoder.Tests
     public class TestBenchMcpTests
     {
         [Fact]
+        public void Timeline_rejects_false_success_and_invalid_intervals()
+        {
+            var row=new JsonObject {["id"]="A",["device"]="PLC",["kind"]="Processing",["startUs"]=0L,
+                ["endUs"]=5L,["durationUs"]=5L,["joinWaitUs"]=0L,["readyDelayUs"]=0L,["onCriticalPath"]=true};
+            var data=new JsonObject {["elapsedUs"]=5L,["verdict"]="Timeout",["eligible"]=false,["timeline"]=new JsonArray(row)};
+            Assert.False(new CycleTimeline(data).Eligible);
+            data["eligible"]=true;
+            Assert.Throws<InvalidDataException>(()=>new CycleTimeline(data));
+            data["verdict"]="Pass";
+            Assert.Equal(5L,new CycleTimeline(data).Rows.Single().End);
+            row["joinWaitUs"]=1L;
+            Assert.Throws<InvalidDataException>(()=>new CycleTimeline(data));
+        }
+
+        [Fact]
         public void Cycle_distribution_uses_nearest_rank_and_excludes_fast_failures()
         {
             EvidenceHistory.Attempt Trial(string verdict, double? seconds) => new("A",1,verdict,seconds,1,null);

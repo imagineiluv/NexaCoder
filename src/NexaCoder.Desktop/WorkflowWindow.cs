@@ -16,6 +16,72 @@ namespace NexaCoder.Desktop
 {
     public partial class MainWindow
     {
+        async void OpenTimeline(object sender,RoutedEventArgs args)
+        {
+            try
+            {
+                var server=_vm.ScenarioServer??throw new IOException("Connect the local TestBench server.");
+                bool Allowed()=>server==_vm.ScenarioServer && _vm.GraphToolsAllowed(CycleTimeline.Tool);
+                if (!Allowed()) throw new IOException("TestBench evidence access is denied.");
+                var file=new Microsoft.Win32.OpenFileDialog { Title="Choose a TestBench cycle trace",Filter="TestBench record|*.json",
+                    InitialDirectory=EvidenceHistory.Project(server,CycleTimeline.Tool) };
+                if (file.ShowDialog(this)!=true || !Allowed()) return;
+                using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                var report=await CycleTimeline.ReadAsync(server,file.FileName,timeout.Token);
+                if (!Allowed()) throw new IOException("TestBench connection or permissions changed.");
+                ShowTimeline(report);
+            }
+            catch (Exception e) { MessageBox.Show(this,e.Message,"Cycle analysis"); }
+        }
+
+        void ShowTimeline(CycleTimeline report)
+        {
+            var panel=new DockPanel { Margin=new Thickness(22) };
+            var window=new Window { Title="TestBench • Cycle timeline",Owner=this,Width=990,Height=550,
+                MinWidth=620,MinHeight=360,WindowStartupLocation=WindowStartupLocation.CenterOwner,Content=panel };
+            window.SetResourceReference(BackgroundProperty,"BgBrush");
+            window.SetResourceReference(ForegroundProperty,"TextBrush");
+            string Ms(long us)=>$"{us/1000d:0.###} ms";
+            var title=new TextBlock { FontSize=19,FontWeight=FontWeights.SemiBold,TextWrapping=TextWrapping.Wrap,
+                Text=$"{report.Verdict}    •    {Ms(report.Elapsed)}    •    {report.Rows.Count} segments"+
+                    (report.Eligible?"":"    •    Excluded from comparisons") };
+            var detail=new TextBlock { Margin=new Thickness(0,12,0,16),TextWrapping=TextWrapping.Wrap,
+                Text="◆  Critical path     ░  Join wait     •  Other activity     /     All rows share the same clock" };
+            foreach (var part in new[]{title,detail}) { DockPanel.SetDock(part,Dock.Top); panel.Children.Add(part); }
+            var list=new StackPanel { MinWidth=830 };
+            panel.Children.Add(new ScrollViewer { Content=list,HorizontalScrollBarVisibility=ScrollBarVisibility.Auto,
+                VerticalScrollBarVisibility=ScrollBarVisibility.Auto });
+            foreach (var r in report.Rows)
+            {
+                var line=new DockPanel { Margin=new Thickness(0,3,0,3),Height=63,Focusable=true,
+                    ToolTip=$"{r.Id}  •  {Ms(r.Start)} → {Ms(r.End)}  •  Ready delay {Ms(r.Delay)}" };
+                var label=new TextBlock { Width=230,VerticalAlignment=VerticalAlignment.Center,LineHeight=21,
+                    Text=(r.Critical?"◆ ":"• ")+r.Device+" / "+r.Kind+"\n  "+r.Id,TextTrimming=TextTrimming.CharacterEllipsis };
+                var value=new TextBlock { Width=160,TextAlignment=TextAlignment.Right,VerticalAlignment=VerticalAlignment.Center,
+                    Text=Ms(r.End-r.Start)+(r.Join>0?"\nJoin "+Ms(r.Join):"") };
+                DockPanel.SetDock(value,Dock.Right);
+                line.Children.Add(label); line.Children.Add(value);
+                var track=new Grid { Height=22,Background=new SolidColorBrush(Color.FromArgb(28,128,144,164)) };
+                void Bar(long start,long duration,bool wait)
+                {
+                    var bar=new Border { HorizontalAlignment=HorizontalAlignment.Left,CornerRadius=new CornerRadius(3),
+                        Opacity=wait?0.32:1,Height=wait?10:22 };
+                    bar.SetResourceReference(BackgroundProperty,wait?"TextBrush":r.Critical?"PrimaryBrush":"SuccessBrush");
+                    track.SizeChanged+=(_,__)=>{
+                        double scale=track.ActualWidth/Math.Max(1,report.Elapsed);
+                        double width=Math.Min(track.ActualWidth,Math.Max(2,duration*scale));
+                        bar.Width=width;
+                        bar.Margin=new Thickness(Math.Min(start*scale,track.ActualWidth-width),0,0,0);
+                    };
+                    track.Children.Add(bar);
+                }
+                if (r.Join>0) Bar(r.Start-r.Delay-r.Join,r.Join,true);
+                Bar(r.Start,r.End-r.Start,false);
+                line.Children.Add(track); list.Children.Add(line);
+            }
+            window.ShowDialog();
+        }
+
         async void OpenEvidenceHistory(object sender,RoutedEventArgs args)
         {
             try

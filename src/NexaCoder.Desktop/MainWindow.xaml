@@ -1161,6 +1161,7 @@
                     </Button>
                     <Button Style="{StaticResource Link}" HorizontalAlignment="Left" Margin="0,6,0,0" Foreground="{DynamicResource PrimaryBrush}" Click="OpenTemplates" Content="Process templates…" />
                     <Button Style="{StaticResource Link}" HorizontalAlignment="Left" Margin="0,6,0,0" Foreground="{DynamicResource PrimaryBrush}" Click="OpenEvidenceHistory" Content="TestBench results…" />
+                    <Button Style="{StaticResource Link}" HorizontalAlignment="Left" Margin="0,6,0,0" Foreground="{DynamicResource PrimaryBrush}" Click="OpenTimeline" Content="Cycle timeline…" />
                     <Button Style="{StaticResource Link}" HorizontalAlignment="Left" Margin="0,6,0,0" Foreground="{DynamicResource PrimaryBrush}" Click="OpenWorkflow" Content="Open workflow, scenario or PLC MAP…" />
                 </StackPanel>
             </ScrollViewer>

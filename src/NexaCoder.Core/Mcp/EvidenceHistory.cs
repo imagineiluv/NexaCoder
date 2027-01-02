@@ -9,6 +9,55 @@ using NexaCoder.Core.Files;
 
 namespace NexaCoder.Core.Mcp
 {
+    public sealed class CycleTimeline
+    {
+        public const string Tool = "tb_cycle_analysis";
+        public sealed record Segment(string Id,string Device,string Kind,long Start,long End,long Join,long Delay,bool Critical);
+        public IReadOnlyList<Segment> Rows { get; }
+        public long Elapsed { get; }
+        public string Verdict { get; }
+        public bool Eligible { get; }
+
+        public static async Task<CycleTimeline> ReadAsync(McpServerConnection server,string file,CancellationToken token)
+        {
+            var root=EvidenceHistory.Project(server,Tool);
+            if (!PathUtil.IsUnder(root,file)) throw new IOException("Choose a trace inside the TestBench project.");
+            var response=await server.CallAsync(Tool,new JsonObject{["path"]=PathUtil.Relative(root,file)},token);
+            token.ThrowIfCancellationRequested();
+            if (response.IsError) throw new IOException(response.Text);
+            if (root!=EvidenceHistory.Project(server,Tool)) throw new IOException("TestBench project changed.");
+            return new CycleTimeline(JsonNode.Parse(response.Text)!);
+        }
+
+        public CycleTimeline(JsonNode data)
+        {
+            InvalidDataException Invalid()=>new InvalidDataException("Invalid TestBench timing evidence.");
+            string Id(JsonNode item,string key) => (string?)item[key] is string s && s.Length is >0 and <=48 &&
+                s.All(c=>char.IsLetterOrDigit(c) || c is '-' or '_' or '.') ? s : throw Invalid();
+            Elapsed=(long?)data["elapsedUs"]??throw Invalid();
+            Verdict=Id(data,"verdict");
+            Eligible=(bool?)data["eligible"]??throw Invalid();
+            if (Elapsed is <0 or >9007199254740991L || data["timeline"] is not JsonArray items ||
+                items.Count is <1 or >128 || Verdict is not ("Pass" or "Fail" or "Timeout" or "Cancelled" or "Incomplete")) throw Invalid();
+            var rows=new List<Segment>();
+            foreach (var node in items)
+            {
+                var item=node??throw Invalid();
+                long Time(string key)=>(long?)item[key]??throw Invalid();
+                var row=new Segment(Id(item,"id"),Id(item,"device"),Id(item,"kind"),Time("startUs"),Time("endUs"),
+                    Time("joinWaitUs"),Time("readyDelayUs"),(bool?)item["onCriticalPath"]??throw Invalid());
+                if (row.Start<0 || row.End<row.Start || row.End>Elapsed || row.Join<0 || row.Delay<0 ||
+                    row.Delay>row.Start || row.Join>row.Start-row.Delay || Time("durationUs")!=row.End-row.Start ||
+                    row.Kind is not ("Processing" or "Communication" or "Synchronization" or "Retry" or "Pause" or "Warmup") ||
+                    rows.Any(r=>r.Id==row.Id)) throw Invalid();
+                rows.Add(row);
+            }
+            if (!rows.Any(r=>r.Critical && r.End==Elapsed) ||
+                Eligible!=(Verdict=="Pass" && !rows.Any(r=>r.Kind is "Pause" or "Warmup"))) throw Invalid();
+            Rows=rows.AsReadOnly();
+        }
+    }
+
     public sealed class EvidenceHistory
     {
         public const string Tool = "tb_evidence_report";
@@ -39,11 +88,11 @@ namespace NexaCoder.Core.Mcp
         public string Heading { get; }
         public string Summary { get; }
         public IReadOnlyList<Attempt> Trials { get; }
-        public static string Project(McpServerConnection server)
+        public static string Project(McpServerConnection server,string tool=Tool)
         {
             int i=server.Options.Args.IndexOf("--root");
             if (server.Options.BuiltIn==null || server.Name!=BuiltInMcpRegistry.TestBench || server.Options.Url!=null ||
-                i<0 || i+1>=server.Options.Args.Count || !server.IsConnected || !server.Tools.Any(t=>t.ReadOnlyHint && t.Name==Tool))
+                i<0 || i+1>=server.Options.Args.Count || !server.IsConnected || !server.Tools.Any(t=>t.ReadOnlyHint && t.Name==tool))
                 throw new InvalidOperationException("Connect the local TestBench server with report support.");
             return server.Options.Args[i+1];
         }
