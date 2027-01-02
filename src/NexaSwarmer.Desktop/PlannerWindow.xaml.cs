@@ -88,18 +88,26 @@ namespace NexaSwarmer.Desktop
         async void Generate(object sender,RoutedEventArgs e)
         {
             if(busy || Active(current) || uncertainSubmission)return;
-            if(PlannerProject.SelectedItem is not string planner || string.IsNullOrWhiteSpace(DraftName.Text) || string.IsNullOrWhiteSpace(DraftGoal.Text) ||
+            string name=DraftName.Text.Trim(),goal=DraftGoal.Text.Trim();
+            if(string.IsNullOrWhiteSpace(name)||name.Length>128||DraftName.Text.Any(char.IsControl))
+            {ProposalStatus.Text="Enter a name of 1-128 characters without control characters.";DraftName.Focus();return;}
+            if(string.IsNullOrWhiteSpace(goal)||DraftGoal.Text.Length>8000||DraftGoal.Text.Any(c=>char.IsControl(c)&&c!='\r'&&c!='\n'&&c!='\t'))
+            {ProposalStatus.Text="Enter a goal of 1-8,000 characters without forbidden control characters.";DraftGoal.Focus();return;}
+            if(PlannerProject.SelectedItem is not string planner ||
                 !int.TryParse(TimeoutSeconds.Text,NumberStyles.None,CultureInfo.InvariantCulture,out int timeout) || timeout<5 || timeout>MaxTimeout(planner))
-            {ProposalStatus.Text="Enter name, goal, planner project and timeout within the selected project limit.";return;}
+            {ProposalStatus.Text="Select a planner project and a timeout within the selected project limit.";TimeoutSeconds.Focus();return;}
             var allow=(AllowedList.ItemsSource as ProjectChoice[]??Array.Empty<ProjectChoice>()).Where(x=>x.Allowed).Select(x=>x.Id).ToArray();
-            if(allow.Length==0){ProposalStatus.Text="Explicitly check at least one allowed project.";return;}
+            if(allow.Length<1||allow.Length>32){ProposalStatus.Text="Explicitly check 1-32 allowed projects.";AllowedList.Focus();return;}
+            var submission=new WorkflowProposalRequest{Name=name,Goal=goal,PlannerProjectId=planner,AllowedProjectIds=allow.ToList(),ExpectedConfigRevision=configRevision,TimeoutSeconds=timeout};
+            try{submission.Validate();}
+            catch(ArgumentException){ProposalStatus.Text="Project IDs or configuration revision are invalid. Reopen Operations and refresh settings before requesting a draft.";return;}
             if(MessageBox.Show(this,"Request a review-only AI proposal with the selected project's configured model? Only the goal and bounded allowed project selection will be submitted (no workflow execution).",
                 "Generate AI draft",MessageBoxButton.YesNo,MessageBoxImage.Question)!=MessageBoxResult.Yes)return;
             allowed=allow;current=null;busy=true;uncertainSubmission=false;DraftNodes.ItemsSource=null;TopologyText.Text="No validated DAG.";
             ProposalStatus.Text="Submitting planner request...";UpdateButtons();
             try
             {
-                var value=await Call<WorkflowProposalDto>("workflows/proposals",HttpMethod.Post,new{name=DraftName.Text.Trim(),goal=DraftGoal.Text.Trim(),plannerProjectId=planner,allowedProjectIds=allow,expectedConfigRevision=configRevision,timeoutSeconds=timeout});
+                var value=await Call<WorkflowProposalDto>("workflows/proposals",HttpMethod.Post,submission);
                 if(!closed)Apply(value);
             }
             catch(Exception)
