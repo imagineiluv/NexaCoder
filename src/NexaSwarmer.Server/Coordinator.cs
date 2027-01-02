@@ -101,6 +101,7 @@ namespace NexaSwarmer.Server
                 throw new InvalidOperationException("QA evidence is missing, obsolete or changed; approval refused.");
             return store.Approve(id, candidateSha);
         }
+        static string? Baseline(Job job) => job.History.FirstOrDefault(h => h.Stage == Stage.Plan && h.Result.Success)?.Result.CandidateSha;
         internal bool VerifyJobEvidence(Job job)
         {
             try
@@ -110,7 +111,7 @@ namespace NexaSwarmer.Server
                 var evidence = job.History.LastOrDefault(h => h.Stage == Stage.Test && h.Result.Success && h.Result.CandidateSha == job.CandidateSha);
                 return evidence != null && evidence.ExecutionId != null && Guid.TryParseExact(evidence.ExecutionId, "N", out _) &&
                     TestEvidence.VerifyManifest(evidence.Result, Path.Combine(directory, "runs", job.Id, evidence.ExecutionId, "qa-evidence.json"),
-                        TestEvidence.ResolveLanes(profile, profile.Repository));
+                        TestEvidence.ResolveLanes(profile, profile.Repository), Baseline(job));
             }
             catch (Exception e) when (e is IOException || e is ArgumentException || e is InvalidOperationException || e is UnauthorizedAccessException) { return false; }
         }
@@ -208,7 +209,7 @@ namespace NexaSwarmer.Server
                     if (claim.Stage == Stage.Test && result.Success)
                     {
                         string expected = Path.Combine(run, "qa-evidence.json");
-                        if (!TestEvidence.VerifyManifest(result, expected, TestEvidence.ResolveLanes(p, p.Repository)))
+                        if (!TestEvidence.VerifyManifest(result, expected, TestEvidence.ResolveLanes(p, p.Repository), Baseline(claim)))
                             throw new IOException("QA evidence mismatch.");
                     }
                     var current = store.Get(claim.Id);

@@ -64,6 +64,11 @@ namespace NexaSwarmer.Tests
                     m.Lanes.Add(new QaLaneReceipt{Lane=lanes[i], BaselineExit=1,CandidateExit=0,BaselineHash=TestEvidence.HashFile(b),CandidateHash=TestEvidence.HashFile(c)});
                     Assert.Equal(i==1,TestEvidence.EvaluateManifest(m,lanes,directory).Success);
                 }
+                string mp=Path.Combine(directory,"qa-evidence.json");
+                File.WriteAllText(mp,System.Text.Json.JsonSerializer.Serialize(m,JobStore.Json));
+                var recorded=TestEvidence.EvaluateManifest(m,lanes,directory); recorded.EvidencePath=mp; recorded.EvidenceSha256=TestEvidence.HashFile(mp);
+                Assert.True(TestEvidence.VerifyManifest(recorded,mp,lanes,m.BaselineSha));
+                Assert.False(TestEvidence.VerifyManifest(recorded,mp,lanes,new string('c',40)));
                 var changed=Path.Combine(directory,"qa-1-candidate.trx");
                 File.WriteAllText(changed,Trx("Passed").Replace("11111111-1111-1111-1111-111111111111","33333333-3333-3333-3333-333333333333"));
                 m.Lanes[1].CandidateHash=TestEvidence.HashFile(changed);

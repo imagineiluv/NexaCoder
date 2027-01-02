@@ -107,6 +107,7 @@ namespace NexaSwarmer.Worker
             var root = owned.Path;
             string sha = await Revision(root);
             if (!JobStore.IsCommit(owned.BaseCommit)) throw new IOException("Invalid baseline revision.");
+            if (job.Stage != Stage.Plan && job.History.FirstOrDefault(h => h.Stage == Stage.Plan && h.Result.Success)?.Result.CandidateSha != owned.BaseCommit) throw new InvalidOperationException("Approved plan baseline changed.");
             var tracked = (await Git(root, "ls-tree", "-r", "--name-only", "-z", owned.BaseCommit)).Split(new[] { '\0' }, StringSplitOptions.RemoveEmptyEntries);
             profile.RequireTrackedTestScope(tracked);
             await CheckProtectedDiff(root, owned.BaseCommit, sha);

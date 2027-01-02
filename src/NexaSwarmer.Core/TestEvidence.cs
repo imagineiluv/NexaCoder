@@ -141,14 +141,14 @@ namespace NexaSwarmer.Core
             }
             catch (Exception e) when (e is IOException || e is ArgumentException || e is InvalidOperationException || e is UnauthorizedAccessException || e is NullReferenceException) { return result; }
         }
-        public static bool VerifyManifest(StageResult recorded, string expectedPath, IReadOnlyList<TestLane> lanes)
+        public static bool VerifyManifest(StageResult recorded, string expectedPath, IReadOnlyList<TestLane> lanes, string? expectedBaseline)
         {
             if (!recorded.Success || recorded.ExitCode != 0 || recorded.EvidencePath != expectedPath || !IsDigest(recorded.EvidenceSha256)) return false;
             try
             {
                 if (HashFile(expectedPath) != recorded.EvidenceSha256 || new FileInfo(expectedPath).Length > 1024 * 1024) return false;
                 var manifest = JsonSerializer.Deserialize<QaManifest>(File.ReadAllText(expectedPath), JobStore.Json);
-                if (manifest == null || manifest.CandidateSha != recorded.CandidateSha) return false;
+                if (manifest == null || !JobStore.IsCommit(expectedBaseline) || manifest.BaselineSha != expectedBaseline || manifest.CandidateSha != recorded.CandidateSha) return false;
                 var result = EvaluateManifest(manifest, lanes, Path.GetDirectoryName(expectedPath)!);
                 return result.Success && result.Tests == recorded.Tests && result.FailedTests == recorded.FailedTests && result.SkippedTests == recorded.SkippedTests;
             }
