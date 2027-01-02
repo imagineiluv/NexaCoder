@@ -122,7 +122,9 @@ namespace NexaSwarmer.Tests
             {
                 var t=store.SaveTemplate(Draft(Node("a"),Node("b","a")));
                 var request=new RunWorkflowTemplateRequest{TemplateId=t.Id,Revision=t.Revision,RequestId=requestId,Confirmed=true};
+                Assert.Empty(store.ListPage(0,compact:true).Jobs);
                 var first=store.RunTemplate(request);
+                Assert.Equal(2,store.ListPage(0,compact:true).AllTotal);
                 Assert.Equal(first.Id,store.RunTemplate(request).Id);
                 Assert.Equal(2,store.List().Count);
                 id=first.Id;

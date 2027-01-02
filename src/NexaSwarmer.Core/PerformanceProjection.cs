@@ -47,6 +47,7 @@ namespace NexaSwarmer.Core
         public long? ElapsedMilliseconds { get; set; }
         public bool? FirstQaPassed { get; set; }
         public bool? FinalQaPassed { get; set; }
+        internal PerformanceRun Copy() => (PerformanceRun)MemberwiseClone();
     }
     public sealed class PerformanceGroup
     {
@@ -171,7 +172,7 @@ namespace NexaSwarmer.Core
                 c=StringComparer.Ordinal.Compare(a.Row.ExecutionId,b.Row.ExecutionId); return c!=0?c:a.Ordinal.CompareTo(b.Ordinal);
             }
         }
-        static (PerformanceRun[] Rows,int Matched,DateTimeOffset From,DateTimeOffset To) Sample(IEnumerable<Job> jobs,PerformanceQuery q)
+        internal static (PerformanceRun[] Rows,int Matched,DateTimeOffset From,DateTimeOffset To) Sample(IEnumerable<Job> jobs,PerformanceQuery q)
         {
             var bounds=q.Bounds();
             var sample=new SortedSet<(PerformanceRun Row,long Ordinal)>(new NewestFirst());
@@ -192,16 +193,18 @@ namespace NexaSwarmer.Core
         }
         static void Fill(PerformancePage page, PerformanceQuery q, (PerformanceRun[] Rows,int Matched,DateTimeOffset From,DateTimeOffset To) s,int total)
         { page.FromUtc=s.From;page.ToUtc=s.To;page.SampleCount=s.Rows.Length;page.MatchedCount=s.Matched;page.Truncated=s.Matched>s.Rows.Length;page.Total=total;page.Offset=q.Offset;page.Limit=q.Limit; }
-        public static PerformanceRunsPage Runs(IEnumerable<Job> jobs,PerformanceQuery q)
+
+        public static PerformanceRunsPage Runs(IEnumerable<Job> jobs,PerformanceQuery q) => Runs(Sample(jobs,q),q);
+        internal static PerformanceRunsPage Runs((PerformanceRun[] Rows,int Matched,DateTimeOffset From,DateTimeOffset To) s,PerformanceQuery q)
         {
-            var s=Sample(jobs,q);var page=new PerformanceRunsPage{Rows=s.Rows.Skip(q.Offset).Take(q.Limit).ToArray()};
+            var page=new PerformanceRunsPage{Rows=s.Rows.Skip(q.Offset).Take(q.Limit).Select(r=>r.Copy()).ToArray()};
             Fill(page,q,s,s.Rows.Length);return page;
         }
         static long? SumKnown(IEnumerable<long?> values)
         { var measured=values.Where(v=>v.HasValue).Select(v=>v!.Value).ToArray();return measured.Length==0?(long?)null:measured.Sum(); }
-        public static PerformanceSummaryPage Summary(IEnumerable<Job> jobs,PerformanceQuery q)
+        public static PerformanceSummaryPage Summary(IEnumerable<Job> jobs,PerformanceQuery q) => Summary(Sample(jobs,q),q);
+        internal static PerformanceSummaryPage Summary((PerformanceRun[] Rows,int Matched,DateTimeOffset From,DateTimeOffset To) s,PerformanceQuery q)
         {
-            var s=Sample(jobs,q);
             var groups=s.Rows.GroupBy(x=>(x.Role,x.ConfiguredModel,x.ProfileRevision,x.Provenance))
                 .OrderBy(x=>x.Key.Role).ThenBy(x=>x.Key.ConfiguredModel,StringComparer.Ordinal).ThenBy(x=>x.Key.ProfileRevision,StringComparer.Ordinal).ThenBy(x=>x.Key.Provenance)
                 .Select(x=>{

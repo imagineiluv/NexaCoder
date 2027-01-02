@@ -92,6 +92,94 @@ namespace NexaSwarmer.Tests
         }
 
         [Fact]
+        public void CachedReadsNeverReturnMutableRowsOrStaleGeneration()
+        {
+            string root=Path.Combine(Path.GetTempPath(),"swarm-cache-"+Guid.NewGuid().ToString("N"));
+            try {
+                var q=new PerformanceQuery{FromUtc=Now.AddDays(-1),ToUtc=Now.AddHours(1),Role=Stage.Plan};
+                using(var store=new JobStore(root)){
+                    store.Create("p","first");
+                    var lease=store.ClaimNext()!;
+                    store.Finish(lease.Id,lease.Lease!,new StageResult{Success=true,RoleModel="first"});
+                    var first=Assert.Single(store.PerformanceRuns(q).Rows);
+                    first.ConfiguredModel="mutated";
+                    Assert.Equal("first",Assert.Single(store.PerformanceRuns(q).Rows).ConfiguredModel);
+                    Assert.Equal(1,Assert.Single(store.PerformanceSummary(q).Groups).Passed);
+                    store.Create("other","second");
+                    var next=store.ClaimNext()!;
+                    if(next.Id==lease.Id){
+                        store.Finish(next.Id,next.Lease!,new StageResult{Success=false});
+                        next=store.ClaimNext()!;
+                    }
+                    store.Finish(next.Id,next.Lease!,new StageResult{Success=false,RoleModel="second"});
+                    Assert.Equal(2,store.PerformanceRuns(q).MatchedCount);
+                    q.ProjectId="other";
+                    Assert.Equal("second",Assert.Single(store.PerformanceRuns(q).Rows).ConfiguredModel);
+                    q.ProjectId=null; q.Limit=1; q.Offset=1;
+                    Assert.Single(store.PerformanceRuns(q).Rows);
+                }
+                using(var store=new JobStore(root)){
+                    q.Offset=0; q.Limit=100;
+                    Assert.Equal(2,store.PerformanceRuns(q).MatchedCount);
+                }
+            } finally { if(Directory.Exists(root)) Directory.Delete(root,true); }
+        }
+
+        // Explicit opt-in. Both baseline and candidate execute this identical harness.
+        [Fact]
+        public void SyntheticLargeHistoryBenchmark()
+        {
+            var report=Environment.GetEnvironmentVariable("NEXASWARMER_HISTORY_BENCHMARK");
+            if(string.IsNullOrWhiteSpace(report)) return;
+            var records=new List<object>();
+            foreach(int count in new[]{1000,10000})
+            {
+                string root=Path.Combine(Path.GetTempPath(),"swarm-bench-"+Guid.NewGuid().ToString("N"));
+                try {
+                    using(var seed=new JobStore(root)){}
+                    using(var conn=new Microsoft.Data.Sqlite.SqliteConnection(new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder{DataSource=Path.Combine(root,"jobs.db"),Pooling=false}.ConnectionString)){
+                        conn.Open(); using var txn=conn.BeginTransaction(); using var cmd=conn.CreateCommand();
+                        cmd.Transaction=txn; cmd.CommandText="INSERT INTO swarm_jobs(id,payload) VALUES(@id,@p)";
+                        var id=cmd.Parameters.Add("@id",Microsoft.Data.Sqlite.SqliteType.Text);
+                        var payload=cmd.Parameters.Add("@p",Microsoft.Data.Sqlite.SqliteType.Text);
+                        for(int i=0;i<count;i++){
+                            var j=Job(Event(Stage.Plan,true),Event(Stage.Develop,true,B),Event(Stage.Test,true,B),Event(Stage.Review,true,B));
+                            j.ProjectId="p"+(i%10); j.Goal="synthetic requirement "+i+" "+new string('x',512);
+                            j.CreatedUtc=Now.AddMinutes(-i-1);
+                            foreach(var e in j.History){e.AtUtc=j.CreatedUtc;e.Result.Detail=new string('x',2048);}
+                            id.Value=j.Id;payload.Value=System.Text.Json.JsonSerializer.Serialize(j,JobStore.Json);cmd.ExecuteNonQuery();
+                        }
+                        txn.Commit();
+                    }
+                    var sw=System.Diagnostics.Stopwatch.StartNew();
+                    using var store=new JobStore(root); var startup=sw.Elapsed.TotalMilliseconds;
+                    var q=Query();q.Limit=50;q.FromUtc=Now.AddDays(-30);q.ToUtc=Now.AddMinutes(5);
+                    // warm JIT with a distinct filter, then measure cold/repeated user-facing query pair.
+                    var warm=Query();warm.ProjectId="p1";store.PerformanceRuns(warm);
+                    double Measure(Action a){var watch=System.Diagnostics.Stopwatch.StartNew();a();return watch.Elapsed.TotalMilliseconds;}
+                    var cold=Measure(()=>Assert.Equal(count*4,store.PerformanceSummary(q).MatchedCount));
+                    var repeated=new List<double>();var pages=new List<double>();
+                    for(int k=0;k<8;k++){
+                        q.Offset=k*50;
+                        repeated.Add(Measure(()=>Assert.Equal(count*4,store.PerformanceRuns(q).MatchedCount)));
+                        pages.Add(Measure(()=>Assert.Equal(count/10,store.ListPage(k*10,50,"p1",search:"synthetic").Total)));
+                    }
+                    var writers=new List<double>();var readers=new List<double>();
+                    for(int k=0;k<4;k++){
+                        q.ProjectId="p"+k; q.Offset=0;
+                        using var started=new System.Threading.ManualResetEventSlim();
+                        var reader=System.Threading.Tasks.Task.Run(()=>{started.Set();return Measure(()=>store.PerformanceSummary(q));});
+                        started.Wait();
+                        writers.Add(Measure(()=>store.Create("pending","write during read")));
+                        readers.Add(reader.GetAwaiter().GetResult());
+                    }
+                    records.Add(new{count,startup,cold,repeated,pages,writers,readers});
+                } finally {if(Directory.Exists(root))Directory.Delete(root,true);}
+            }
+            File.WriteAllText(report,System.Text.Json.JsonSerializer.Serialize(records,JobStore.Json));
+        }
+
+        [Fact]
         public void BoundsPagingAndDoesNotExposeLegacyModelOrTokenFieldsForInterrupted()
         {
             var e=Event(Stage.Develop,false,A); e.Outcome=RunOutcome.Interrupted;

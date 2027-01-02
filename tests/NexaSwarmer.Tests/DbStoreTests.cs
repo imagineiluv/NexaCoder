@@ -16,6 +16,9 @@ namespace NexaSwarmer.Tests
             Directory.CreateDirectory(root);
             using (var store = new JobStore(root))
             {
+                var query=new PerformanceQuery{FromUtc=DateTimeOffset.UtcNow.AddDays(-1),ToUtc=DateTimeOffset.UtcNow.AddDays(1)};
+                Assert.Empty(store.PerformanceRuns(query).Rows);
+                Assert.Empty(store.ListPage(0).Jobs);
                 var cs = new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder { DataSource = Path.Combine(root, "jobs.db"), Pooling = false };
                 using (var connection = new Microsoft.Data.Sqlite.SqliteConnection(cs.ConnectionString))
                 {
@@ -26,6 +29,8 @@ namespace NexaSwarmer.Tests
                 }
                 Assert.ThrowsAny<Exception>(() => store.Create("p", "must not exist"));
                 Assert.Throws<InvalidOperationException>(() => store.List());
+                Assert.Throws<InvalidOperationException>(() => store.PerformanceRuns(query));
+                Assert.Throws<InvalidOperationException>(() => store.ListPage(0));
             }
             using var reopened = new JobStore(root);
             Assert.Empty(reopened.List());

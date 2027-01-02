@@ -117,7 +117,7 @@ namespace NexaSwarmer.Core
         long readGeneration;
         void InvalidateReads()
         {
-            readSnapshot = null;
+            readSnapshot = null; performanceCache = null;
             unchecked { readGeneration++; }
         }
         Job[] CaptureJobs()
@@ -153,7 +153,7 @@ namespace NexaSwarmer.Core
             RequiresQaPlan=j.RequiresQaPlan,Stage=j.Stage,InterruptedStage=j.InterruptedStage,Lease=j.Lease,
             CandidateSha=j.CandidateSha,VerifiedSha=j.VerifiedSha,Attempts=j.Attempts,CreatedUtc=j.CreatedUtc,UpdatedUtc=j.UpdatedUtc,
             WorkflowOccurrenceId=j.WorkflowOccurrenceId,WorkflowNodeId=j.WorkflowNodeId,RequiredBaseSha=j.RequiredBaseSha,
-            RequiredAncestorShas=j.RequiredAncestorShas.ToList()
+            RequiredAncestorShas=j.RequiredAncestorShas?.ToList() ?? new List<string>()
         };
         public JobPage ListPage(int offset, int limit = 50, string? projectId = null, Stage? stage = null, string? search = null,
             string? status = null, string? boardSearch = null, bool compact = false)
@@ -361,10 +361,53 @@ namespace NexaSwarmer.Core
             job.History.Add(new StageEvent { ExecutionId=job.Lease,Stage=job.Stage,AtUtc=DateTimeOffset.UtcNow,
                 Outcome=outcome,Result=new StageResult { Detail=detail } });
         }
+        // One bounded (5,000 row) sample for the exact filter and committed generation.
+        // No caching of returned mutable DTOs, no time rounding, and no old generation reuse.
+        sealed class PerformanceCache
+        {
+            internal readonly (DateTimeOffset From,DateTimeOffset To,string? Project,Stage? Role,string? Model,RunProvenance? Provenance) Key;
+            internal readonly (PerformanceRun[] Rows,int Matched,DateTimeOffset From,DateTimeOffset To) Sample;
+            internal PerformanceCache((DateTimeOffset,DateTimeOffset,string?,Stage?,string?,RunProvenance?) key,
+                (PerformanceRun[],int,DateTimeOffset,DateTimeOffset) sample) { Key=key; Sample=sample; }
+        }
+        PerformanceCache? performanceCache;
+        static PerformanceQuery CaptureQuery(PerformanceQuery source)
+        {
+            var query=new PerformanceQuery { FromUtc=source.FromUtc,ToUtc=source.ToUtc,ProjectId=source.ProjectId,
+                Role=source.Role,Model=source.Model,Provenance=source.Provenance,Offset=source.Offset,Limit=source.Limit };
+            var bounds=query.Bounds();query.FromUtc=bounds.From;query.ToUtc=bounds.To;
+            return query;
+        }
+        (PerformanceRun[] Rows,int Matched,DateTimeOffset From,DateTimeOffset To) GetSample(PerformanceQuery q)
+        {
+            var key=(q.FromUtc!.Value,q.ToUtc!.Value,q.ProjectId,q.Role,q.Model,q.Provenance);
+            Job[] snapshot; long generation;
+            lock(gate)
+            {
+                CheckAlive();
+                if(performanceCache!=null && performanceCache.Key.Equals(key)) return performanceCache.Sample;
+                snapshot=readSnapshot??(readSnapshot=jobs.Values.ToArray()); generation=readGeneration;
+            }
+            var sample=PerformanceProjection.Sample(snapshot,q);
+            // The current request is linearized at capture. A newer committed state
+            // prevents publication; it does not invalidate this already-started read.
+            lock(gate)
+            {
+                if(!disposed && !faulted && readGeneration==generation)
+                    performanceCache=new PerformanceCache(key,sample);
+            }
+            return sample;
+        }
         public PerformanceRunsPage PerformanceRuns(PerformanceQuery query)
-        { lock(gate) { CheckAlive(); return PerformanceProjection.Runs(jobs.Values,query); } }
+        {
+            var captured=CaptureQuery(query);
+            return PerformanceProjection.Runs(GetSample(captured),captured);
+        }
         public PerformanceSummaryPage PerformanceSummary(PerformanceQuery query)
-        { lock(gate) { CheckAlive(); return PerformanceProjection.Summary(jobs.Values,query); } }
+        {
+            var captured=CaptureQuery(query);
+            return PerformanceProjection.Summary(GetSample(captured),captured);
+        }
 
         void Save(Job next)
         {
