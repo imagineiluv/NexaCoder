@@ -35,14 +35,14 @@ namespace NexaSwarmer.Desktop
             Loaded += async (_, __) => { await Reload(); timer.Start(); };
             Closed += (_, __) => { timer.Stop(); client.Dispose(); };
         }
-        async Task<T> Call<T>(string route, HttpMethod method, object? data = null)
+        async Task<T> Call<T>(string route, HttpMethod method, object? data = null, bool longOperation = false)
         {
             var cfg = JsonSerializer.Deserialize<ServerConfig>(File.ReadAllText(Path.Combine(root, "server.json")), JobStore.Json) ?? throw new IOException("설정 파일을 읽을 수 없습니다.");
             if (cfg.Port < 1024 || cfg.Port > 65535) throw new IOException("잘못된 포트.");
             using var req = new HttpRequestMessage(method, "http://127.0.0.1:" + cfg.Port + "/api/v1/" + route);
             req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", File.ReadAllText(Path.Combine(root, "local.token")).Trim());
             if (data != null) req.Content = new StringContent(JsonSerializer.Serialize(data, JobStore.Json), Encoding.UTF8, "application/json");
-            using var result = await client.SendAsync(req);
+            using var longer = longOperation ? new HttpClient(new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(90) } : null; using var result = await (longer ?? client).SendAsync(req);
             if (!result.IsSuccessStatusCode)
             {
                 if (result.StatusCode == System.Net.HttpStatusCode.Conflict && route == "config") throw new InvalidOperationException("다른 설정 변경 또는 진행 중 업무가 있습니다. 업무 완료/취소 후 설정을 다시 여세요.");
@@ -72,7 +72,7 @@ namespace NexaSwarmer.Desktop
                 Connection.Foreground = (Brush)new BrushConverter().ConvertFromString("#70D3B3")!;
                 Connection.Text = "● 연결됨"; Status.Text = "로컬 전용 • 프로젝트 " + projects.Length + "개 • 업무 " + rows.Length + "개";
             }
-            catch (Exception) { connectedNow = false; LiveProgress.Text = "Progress unavailable; snapshot is stale."; LastSync.Text = "STALE | " + LastSync.Text.Replace("STALE | ", ""); Connection.Text = hasConnected ? "○ 재연결 중" : "○ 연결 안 됨"; Connection.Foreground = (Brush)new BrushConverter().ConvertFromString("#EDB76A")!; Status.Text = "서버 시작 또는 프로젝트 설정을 확인하세요."; ApproveButton.IsEnabled = false; CancelButton.IsEnabled = false; }
+            catch (Exception) { connectedNow = false; LiveProgress.Text = "Progress unavailable; snapshot is stale."; LastSync.Text = "STALE | " + LastSync.Text.Replace("STALE | ", ""); Connection.Text = hasConnected ? "○ 재연결 중" : "○ 연결 안 됨"; Connection.Foreground = (Brush)new BrushConverter().ConvertFromString("#EDB76A")!; Status.Text = "서버 시작 또는 프로젝트 설정을 확인하세요."; ApproveButton.IsEnabled = false; CancelButton.IsEnabled = false; ReleaseButton.IsEnabled = false; }
             finally { busy = false; }
         }
         public sealed class ProgressReport
@@ -298,9 +298,26 @@ namespace NexaSwarmer.Desktop
             }).Reverse().ToArray();
             Details.Text = j == null ? "" : string.Join("\n\n", j.History.Select(h => h.AtUtc.ToLocalTime().ToString("MM-dd HH:mm:ss") + "  " + h.Stage + "  " + (h.Result.Success ? "PASS" : "FAIL") + "\n" + h.Result.Detail +
                 (h.Stage == Stage.Test ? "\n시험 " + h.Result.Tests + "개 / 실패 " + h.Result.FailedTests + " / 건너뜀 " + h.Result.SkippedTests : "")));
-            ApproveButton.IsEnabled = connectedNow && j?.Stage == Stage.AwaitingApproval; CancelButton.IsEnabled = connectedNow && j != null && j.Stage != Stage.Approved && j.Stage != Stage.Failed && j.Stage != Stage.Cancelled; CancelButton.Content = j?.Stage == Stage.Interrupted ? "점검 후 폐기" : "취소 (현재 단계 종료 후)";
+            ReleaseButton.IsEnabled = connectedNow && DashboardProjection.ReleaseRequest(j) != null; ApproveButton.IsEnabled = connectedNow && j?.Stage == Stage.AwaitingApproval; CancelButton.IsEnabled = connectedNow && j != null && j.Stage != Stage.Approved && j.Stage != Stage.Failed && j.Stage != Stage.Cancelled; CancelButton.Content = j?.Stage == Stage.Interrupted ? "점검 후 폐기" : "취소 (현재 단계 종료 후)";
         }
         async void CancelJob(object sender, RoutedEventArgs e) => await Action((Jobs.SelectedItem as Job)?.Stage == Stage.Interrupted ? "retire" : "cancel");
+        async void PrepareReleaseJob(object sender, RoutedEventArgs e)
+        {
+            if (!connectedNow || busy || Jobs.SelectedItem is not Job j) return;
+            var request = DashboardProjection.ReleaseRequest(j);
+            if (request == null) return;
+            if (MessageBox.Show(this, "검증된 커밋 " + request.CandidateSha + "\n기준 " + request.TargetSha +
+                "\n로컬 릴리즈 및 롤백 자료만 생성합니다. 병합·푸시하지 않습니다.", "릴리즈 준비", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
+            busy = true; ReleaseButton.IsEnabled = false;
+            try
+            {
+                var result = await Call<ReleaseManifest>("jobs/" + j.Id + "/prepare-release", HttpMethod.Post, request, true);
+                MessageBox.Show(this, "자료 생성 완료 · " + result.ChangedFiles.Length + "개 파일\n" + result.ManifestPath +
+                    "\nSHA-256: " + result.PatchSha256, "릴리즈 준비 완료");
+            }
+            catch (Exception ex) { MessageBox.Show(this, ex.Message + "\n기준 커밋·검증 증거·로컬 작업 상태를 확인하세요.", "릴리즈 준비 실패"); }
+            finally { busy = false; await Reload(); }
+        }
         async void ApproveJob(object sender, RoutedEventArgs e) => await Action("approve");
         async Task Action(string action)
         {

@@ -14,6 +14,12 @@ namespace NexaSwarmer.Desktop
             public string Text { get; }
             public Metric(string text) { Text = text; }
         }
+        public static PrepareReleaseRequest? ReleaseRequest(Job? job)
+        {
+            if (job == null || job.Stage != Stage.Approved || job.Lease != null || !JobStore.IsCommit(job.CandidateSha) || job.CandidateSha != job.VerifiedSha) return null;
+            var baseline = job.History.FirstOrDefault(h => h.Stage == Stage.Plan && h.Result.Success)?.Result.CandidateSha;
+            return JobStore.IsCommit(baseline) && baseline != job.CandidateSha ? new PrepareReleaseRequest { CandidateSha = job.CandidateSha!, TargetSha = baseline! } : null;
+        }
         public static string State(Job job)
         {
             if (job.Stage == Stage.Cancelled && job.Lease != null) return "Cancelling";

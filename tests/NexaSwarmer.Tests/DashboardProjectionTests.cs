@@ -8,6 +8,16 @@ namespace NexaSwarmer.Tests
     public class DashboardProjectionTests
     {
         [Fact]
+        public void ReleaseButtonNeedsApprovedExactCandidateAndBaseline()
+        {
+            var j = new Job { Stage=Stage.Approved, CandidateSha=new string('a',40), VerifiedSha=new string('a',40) };
+            Assert.Null(DashboardProjection.ReleaseRequest(j));
+            j.History.Add(new StageEvent { Stage=Stage.Plan, Result=new StageResult { Success=true, CandidateSha=new string('b',40) } });
+            Assert.Equal(new string('b',40), DashboardProjection.ReleaseRequest(j)!.TargetSha);
+            j.Lease="stale"; Assert.Null(DashboardProjection.ReleaseRequest(j));
+            j.Lease=null; j.VerifiedSha=new string('c',40); Assert.Null(DashboardProjection.ReleaseRequest(j));
+        }
+        [Fact]
         public void ActiveAndQueuedAreDistinct()
         {
             var j = new Job { Stage = Stage.Develop };
