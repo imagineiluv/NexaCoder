@@ -47,6 +47,7 @@ namespace NexaSwarmer.Server
             {
                 var profile = catalog.Read().Config.Projects.FirstOrDefault(p => p.Id == request.ProjectId && p.AllowTrustedExecution) ?? throw new ArgumentException("Unknown or disabled owner-configured project.");
                 profile.Validate();
+                profile.ValidateTestProtection();
                 if (profile.MissingCredentialRoles(Environment.GetEnvironmentVariable).Length != 0)
                     throw new ArgumentException("Configured role credential missing.");
                 return store.Create(profile.Id, request.Goal, profile.Revision(), profile.EnableQaPlan);
@@ -162,8 +163,16 @@ namespace NexaSwarmer.Server
                     using var process = Process.Start(start) ?? throw new IOException("Worker did not start.");
                     File.WriteAllText(Path.Combine(run, "worker.pid"), process.Id + "|" + process.StartTime.ToUniversalTime().ToString("o"));
                     // An active stage is not killed/replayed by a simple UI cancel. It finishes or parks as uncertain.
+                    var deadline = Stopwatch.StartNew();
                     while (!process.HasExited)
                     {
+                        if (deadline.Elapsed.TotalSeconds > p.StageTimeoutSeconds + 15)
+                        {
+                            // Only the owned worker is stopped; descendants are not assumed dead. Park the whole queue.
+                            try { process.Kill(); } catch (InvalidOperationException) { }
+                            process.WaitForExit(3000);
+                            throw new OperationCanceledException("Worker exceeded hard deadline; inspect descendants before retirement.");
+                        }
                         // A graceful shutdown waits for the owned worker, maintaining the lease.
                         await Task.Delay(250);
                     }

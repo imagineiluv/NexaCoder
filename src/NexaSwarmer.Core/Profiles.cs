@@ -71,6 +71,59 @@ namespace NexaSwarmer.Core
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public Dictionary<Stage, RoleGuidance>? RoleGuidance { get; set; }
 
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public List<string>? ProtectedTestPaths { get; set; }
+
+        static string CanonicalScope(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path) || path.Length > 240 ||
+                path.Any(c => char.IsControl(c) || ":*?~<>|".IndexOf(c) >= 0) ||
+                path.Replace('\\', '/').Split('/').Any(p => p.Length == 0 || p == "." || p == ".." ||
+                    p.EndsWith(".", StringComparison.Ordinal) || p.EndsWith(" ", StringComparison.Ordinal)))
+                throw new ArgumentException("Use relative test file or directory paths without wildcards.");
+            return path.Replace('\\', '/');
+        }
+        static bool Within(string canonical, string scope) =>
+            canonical.Equals(scope, StringComparison.OrdinalIgnoreCase) || canonical.StartsWith(scope + "/", StringComparison.OrdinalIgnoreCase);
+        public void ValidateTestProtection()
+        {
+            if (ProtectedTestPaths == null || ProtectedTestPaths.Count == 0)
+                throw new ArgumentException("Configure at least one independent test file or directory before submitting a job.");
+            ValidateProtectionDefinition();
+        }
+        void ValidateProtectionDefinition()
+        {
+            if (ProtectedTestPaths == null) return;
+            if (ProtectedTestPaths.Count > 64 || ProtectedTestPaths.Select(CanonicalScope).Distinct(StringComparer.OrdinalIgnoreCase).Count() != ProtectedTestPaths.Count)
+                throw new ArgumentException("Maximum 64 unique protected test paths.");
+        }
+        public bool IsProtectedTestPath(string path)
+        {
+            var canonical = CanonicalScope(path);
+            if (ProtectedTestPaths != null && ProtectedTestPaths.Any(p => Within(canonical, CanonicalScope(p)))) return true;
+            var parts = canonical.Split('/');
+            var name = parts.Last();
+            var stem = Path.GetFileNameWithoutExtension(name);
+            var extension = Path.GetExtension(name);
+            // Protect build/test configuration in addition to owner-selected test scope.
+            return parts.Any(x => new[] { "test", "tests", "testing", "spec", "specs", "__tests__", "bin", "obj" }.Contains(x, StringComparer.OrdinalIgnoreCase)) ||
+                stem.EndsWith("Tests", StringComparison.OrdinalIgnoreCase) || stem.EndsWith("Test", StringComparison.OrdinalIgnoreCase) ||
+                new[] { ".csproj", ".fsproj", ".vbproj", ".sln", ".slnx", ".props", ".targets", ".runsettings", ".testsettings", ".config" }.Contains(extension, StringComparer.OrdinalIgnoreCase) ||
+                new[] { "global.json", "packages.lock.json", "package.json", "package-lock.json", "pom.xml", "build.gradle", "settings.gradle", "pytest.ini", "conftest.py", "Makefile", "CMakeLists.txt" }.Contains(name, StringComparer.OrdinalIgnoreCase);
+        }
+        public void RequireTrackedTestScope(IEnumerable<string> trackedPaths)
+        {
+            ValidateTestProtection();
+            var paths = trackedPaths.Select(CanonicalScope).ToArray();
+            if (ProtectedTestPaths!.Any(p => !paths.Any(path => Within(path, CanonicalScope(p)))))
+                throw new InvalidOperationException("Each protected test path must match a tracked baseline file or directory.");
+        }
+        public void RequireUnchangedTestScope(IEnumerable<string> changedPaths)
+        {
+            ValidateTestProtection();
+            if (changedPaths.Any(IsProtectedTestPath)) throw new InvalidOperationException("Protected test or build configuration changed; verification refused.");
+        }
+
         public RoleGuidance GuidanceFor(Stage role)
         {
             if (!IsModelRole(role)) throw new ArgumentException("Invalid model role.");
@@ -118,6 +171,7 @@ namespace NexaSwarmer.Core
                 (r.Value.DisplayName != null && (r.Value.DisplayName.Length > 100 || string.IsNullOrWhiteSpace(r.Value.DisplayName) || r.Value.DisplayName.Any(char.IsControl))) ||
                 (r.Value.Guidance != null && (r.Value.Guidance.Length > 2000 || r.Value.Guidance.Any(c => char.IsControl(c) && c != '\r' && c != '\n' && c != '\t')))))
                 throw new ArgumentException("Invalid role guidance; only existing model roles are configurable.");
+            ValidateProtectionDefinition();
             ValidateCredentialBindings(Connections());
             if (TestArguments == null || TestArguments.Count > 64 || TestArguments.Any(s => s == null || s.Length > 2000 || s.IndexOf('\0') >= 0) ||
                 TestArguments.Sum(s => Regex.Matches(s, Regex.Escape("{trx}")).Count) != 1)

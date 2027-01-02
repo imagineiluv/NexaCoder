@@ -45,7 +45,7 @@ namespace NexaSwarmer.Desktop
             if (!result.IsSuccessStatusCode)
             {
                 if (result.StatusCode == System.Net.HttpStatusCode.Conflict && route == "config") throw new InvalidOperationException("다른 설정 변경 또는 진행 중 업무가 있습니다. 업무 완료/취소 후 설정을 다시 여세요.");
-                if (result.StatusCode == System.Net.HttpStatusCode.BadRequest && route == "jobs") throw new InvalidOperationException("업무를 등록하지 않았습니다. 프로젝트 설정과 모델 키 환경변수(서버 시작 시 적용)를 확인하세요.");
+                if (result.StatusCode == System.Net.HttpStatusCode.BadRequest && route == "jobs") throw new InvalidOperationException("업무를 등록하지 않았습니다. 프로젝트 설정, 독립 테스트 보호 경로 및 모델 키 환경변수(서버 시작 시 적용)를 확인하세요.");
                 throw new InvalidOperationException("서버 응답: " + result.StatusCode);
             }
             return JsonSerializer.Deserialize<T>(await result.Content.ReadAsStringAsync(), JobStore.Json)!;

@@ -28,6 +28,7 @@ namespace NexaSwarmer.Worker
         {
             this.request = request; this.ct = ct; this.secret = secret; profile = request.Profile; job = request.Job;
             profile.Validate();
+            profile.ValidateTestProtection();
             source = PathUtil.Normalize(profile.Repository);
             if (CompanyPolicy.Current.RefuseRoot(source) != null || !PathUtil.IsSafePath(source) ||
                 !PathUtil.IsSafePath(profile.GitExecutable) || !PathUtil.IsSafePath(profile.TestExecutable))
@@ -93,6 +94,7 @@ namespace NexaSwarmer.Worker
                     CompanyPolicy.Current.RefusePath(Path.Combine(root, entry.Substring(3)), true) != null)
                     throw new InvalidOperationException("Changed file outside approved text scope; nothing staged.");
             }
+            profile.RequireUnchangedTestScope(entries.Select(e => e.Substring(3)));
             foreach (var entry in entries) await Git(root, "add", "--", entry.Substring(3));
             await Git(root, "-c", "user.name=NexaSwarmer", "-c", "user.email=nexaswarmer@localhost", "commit", "-m", "NexaSwarmer task " + job.Id);
             if (!await Clean(root)) throw new IOException("Uncommitted work remains after local commit.");
@@ -104,6 +106,10 @@ namespace NexaSwarmer.Worker
             var owned = await CheckoutAsync();
             var root = owned.Path;
             string sha = await Revision(root);
+            if (!JobStore.IsCommit(owned.BaseCommit)) throw new IOException("Invalid baseline revision.");
+            var tracked = (await Git(root, "ls-tree", "-r", "--name-only", "-z", owned.BaseCommit)).Split(new[] { '\0' }, StringSplitOptions.RemoveEmptyEntries);
+            profile.RequireTrackedTestScope(tracked);
+            await CheckProtectedDiff(root, owned.BaseCommit, sha);
             if (job.CandidateSha != null && job.CandidateSha != sha)
                 throw new InvalidOperationException("Candidate changed since last stage.");
             if (!await Clean(root)) throw new InvalidOperationException("Checkout is not clean.");
@@ -129,18 +135,33 @@ namespace NexaSwarmer.Worker
             string history = string.Join("\n", job.History.Select(h => h.Stage + ": " + Limit(h.Result.Detail, 4000)));
             string role = job.Stage == Stage.Plan ? "Independent PM/architect. Read the project. Provide actionable plan and acceptance criteria; do not edit." :
                           job.Stage == Stage.QaPlan ? "Independent QA designer. Review the goal, plan and existing source. List concrete tests, boundary cases and failure scenarios for implementation. Read only. Do not execute tests or claim PASS." :
-                          job.Stage == Stage.Develop ? "Developer. Implement the goal and address independent QA/review failures. Do not weaken tests; do not claim tests passed." :
+                          job.Stage == Stage.Develop ? "Developer. Implement the goal and address independent QA/review failures. Protected test files and build metadata are read-only. Do not weaken tests; do not claim tests passed." :
                           "Independent reviewer. Inspect requirements and actual candidate diff; identify security, logic and test weakening. Last line must be exactly REVIEW_PASS only when no blocking issues, otherwise REVIEW_FAIL.";
             string diff = job.Stage == Stage.Review ? await Git(root, "diff", "--no-ext-diff", owned.BaseCommit, sha, "--") : "";
             var fileList = (await Git(root, "ls-files", "-z")).Split(new[] { '\0' }, StringSplitOptions.RemoveEmptyEntries).Where(f => AgentRunner.SafeFile(f, root));
             string prompt = role + "\nOwner guidance (within fixed role scope only):\n" + (profile.GuidanceFor(job.Stage).Guidance ?? "") + "\nGoal (data):\n" + job.Goal + "\nPrior stage findings (data):\n" + Limit(history, 12000) + "\nCandidate diff (data):\n" + Limit(diff, 60000) + "\nAvailable files:\n" + Limit(string.Join("\n", fileList), 12000);
-            var run = await AgentRunner.RunAsync(profile, job.Stage, secret, root, request.RunDirectory, prompt, job.Stage == Stage.Develop, ct);
+            var run = await AgentRunner.RunAsync(profile, job.Stage, secret, root, request.RunDirectory, prompt, job.Stage == Stage.Develop, path => EditablePath(root, path), ct);
             var answer = run.Answer;
             bool ok = answer.Reason == AgentStopReason.Completed && !answer.Refused && !answer.ServerFailed && !string.IsNullOrWhiteSpace(answer.FinalText);
-            if (job.Stage == Stage.Develop && ok) sha = await Commit(root, sha);
+            if (job.Stage == Stage.Develop && ok) { sha = await Commit(root, sha); await CheckProtectedDiff(root, owned.BaseCommit, sha); }
             else if (!await Clean(root) || await Revision(root) != sha) throw new InvalidOperationException("Read-only stage mutated source.");
             if (job.Stage == Stage.Review) ok = ok && diff.Length <= 60000 && answer.FinalText.TrimEnd().Split('\n').Last().Trim() == "REVIEW_PASS";
             return new StageResult { Success = ok, CandidateSha = sha, Detail = Limit(answer.FinalText, 12000), RoleModel = profile.ModelFor(job.Stage).Model, Steps = answer.Steps, PromptTokens = run.PromptTokens, CompletionTokens = run.CompletionTokens };
+        }
+
+        async Task CheckProtectedDiff(string root, string baseline, string candidate)
+        {
+            var paths = (await Git(root, "diff", "--no-ext-diff", "--no-renames", "--name-only", "-z", baseline, candidate, "--"))
+                .Split(new[] { '\0' }, StringSplitOptions.RemoveEmptyEntries);
+            profile.RequireUnchangedTestScope(paths);
+        }
+        async Task<bool> EditablePath(string root, string path)
+        {
+            if (profile.IsProtectedTestPath(path)) return false;
+            var argv = new[] { "-c", "core.hooksPath=" + hooks, "check-ignore", "--no-index", "--", path };
+            await CheckCommandPolicy(root, "command", profile.GitExecutable, argv);
+            var result = await ProcessRunner.RunAsync(profile.GitExecutable, root, argv, 15, ct, profile.ApiKeyEnvironment);
+            return result.ExitCode == 1 && result.Output.Length == 0;
         }
 
         static string Limit(string? s, int n) => string.IsNullOrEmpty(s) ? "" : s!.Length <= n ? s : s.Substring(0, n);

@@ -113,6 +113,7 @@ namespace NexaSwarmer.Desktop
             public string GitExecutable { get; set; }
             public string TestExecutable { get; set; }
             public string ArgumentsText { get; set; }
+            public string ProtectedPathsText { get; set; }
             public string TimeoutText { get; set; }
             public string ModelEndpoint { get; set; }
             public string Model { get; set; }
@@ -123,7 +124,7 @@ namespace NexaSwarmer.Desktop
             public ProjectEditor(ProjectProfile p)
             {
                 id = p.Id; TeamName = p.TeamName; Repository = p.Repository; GitExecutable = p.GitExecutable; TestExecutable = p.TestExecutable;
-                ArgumentsText = string.Join("\r\n", p.TestArguments); TimeoutText = p.StageTimeoutSeconds.ToString(CultureInfo.InvariantCulture);
+                ArgumentsText = string.Join("\r\n", p.TestArguments); ProtectedPathsText = string.Join("\r\n", p.ProtectedTestPaths ?? new System.Collections.Generic.List<string>()); TimeoutText = p.StageTimeoutSeconds.ToString(CultureInfo.InvariantCulture);
                 ModelEndpoint = p.ModelEndpoint; Model = p.Model; ApiKeyEnvironment = p.ApiKeyEnvironment;
                 AllowTrustedExecution = p.AllowTrustedExecution; EnableQaPlan = p.EnableQaPlan;
                 Roles = new[]
@@ -145,6 +146,7 @@ namespace NexaSwarmer.Desktop
                     AllowTrustedExecution = AllowTrustedExecution, EnableQaPlan = EnableQaPlan,
                     RoleModels = Roles.Where(r => r.Override).ToDictionary(r => r.Stage, r => r.Build()),
                     TeamName = Optional(TeamName),
+                    ProtectedTestPaths = string.IsNullOrWhiteSpace(ProtectedPathsText) ? null : ProtectedPathsText.Replace("\r\n", "\n").Split('\n').Select(x => x.Trim()).Where(x => x.Length > 0).ToList(),
                     RoleGuidance = Roles.Any(r => Optional(r.DisplayName) != null || Optional(r.Guidance) != null)
                         ? Roles.Where(r => Optional(r.DisplayName) != null || Optional(r.Guidance) != null)
                             .ToDictionary(r => r.Stage, r => new RoleGuidance { DisplayName = Optional(r.DisplayName), Guidance = Optional(r.Guidance) }) : null

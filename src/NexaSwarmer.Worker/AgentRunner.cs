@@ -27,7 +27,7 @@ namespace NexaSwarmer.Worker
     internal static class AgentRunner
     {
         // Each invocation runs in a fresh worker process. Never spin up Coder UI or reuse another agent session.
-        public static async Task<RoleRunResult> RunAsync(ProjectProfile profile, Stage stage, string? secret, string worktree, string state, string prompt, bool edit, CancellationToken ct)
+        public static async Task<RoleRunResult> RunAsync(ProjectProfile profile, Stage stage, string? secret, string worktree, string state, string prompt, bool edit, Func<string, Task<bool>> editable, CancellationToken ct)
         {
             var config = NexaConfig.Load(worktree);
             if (config.RequireOsIsolation || (edit && !CompanyPolicy.Current.AllowsAutoApprove))
@@ -57,8 +57,8 @@ namespace NexaSwarmer.Worker
             var perms = new PermissionEngine(rules, null, false, config.DefaultPermissions, config.RequireOsIsolation, config.OwnerConfigPaths) { Root = worktree };
             var context = new ToolContext { Root = worktree, Config = config, Permissions = perms, Backups = new BackupStore(Path.Combine(state, "backups")),
                 Tracker = new FileTracker(), Walker = new FileWalker(worktree) };
-            var tools = new ToolRegistry().Add(new BoundTool(new ReadTool(), worktree));
-            if (edit) tools.Add(new BoundTool(new EditTool(), worktree)).Add(new BoundTool(new WriteTool(), worktree));
+            var tools = new ToolRegistry().Add(new BoundTool(new ReadTool(), worktree, editable));
+            if (edit) tools.Add(new BoundTool(new EditTool(), worktree, editable)).Add(new BoundTool(new WriteTool(), worktree, editable));
             // Disable implicit mention paths from untrusted prompt data and remote redirects.
             prompt = prompt.Replace("@", "＠"); // do not resolve implicit file attachments from task data
             using var llm = new OpenAiChatClient(config.Llm, new HttpClientHandler { AllowAutoRedirect = false, UseProxy = false }, forbidRedirects: true);
@@ -91,20 +91,21 @@ namespace NexaSwarmer.Worker
         }
         sealed class BoundTool : ITool
         {
-            readonly ITool inner; readonly string root;
-            public BoundTool(ITool inner, string root) { this.inner = inner; this.root = root; }
+            readonly ITool inner; readonly string root; readonly Func<string, Task<bool>> editable;
+            public BoundTool(ITool inner, string root, Func<string, Task<bool>> editable) { this.inner = inner; this.root = root; this.editable = editable; }
             public string Name => inner.Name;
             public string Description => inner.Description + " Only workspace-relative text files.";
             public JsonObject Parameters => Name == "read" ? Schema.Object(("path", Schema.String("Relative file path"), true), ("offset", Schema.Integer("First line"), false), ("limit", Schema.Integer("Number of lines"), false)) : inner.Parameters;
             public bool IsReadOnly => inner.IsReadOnly;
             public string Summarize(ToolArgs args) => Name;
-            public Task<ToolResult> ExecuteAsync(ToolArgs args, ToolContext context, CancellationToken ct)
+            public async Task<ToolResult> ExecuteAsync(ToolArgs args, ToolContext context, CancellationToken ct)
             {
                 string path = args.GetString("path") ?? "";
                 if (!SafeFile(path, root) || (!IsReadOnly && CompanyPolicy.Current.RefusePath(Path.Combine(root, path), true) != null) ||
                     (Name == "read" && args.Raw.Any(p => p.Key != "path" && p.Key != "offset" && p.Key != "limit")))
-                    return Task.FromResult(ToolResult.Error("Swarm workspace boundary denied this operation."));
-                return inner.ExecuteAsync(args, context, ct);
+                    return ToolResult.Error("Swarm workspace boundary denied this operation.");
+                if (!IsReadOnly && !await editable(path).ConfigureAwait(false)) return ToolResult.Error("Protected test/build path or ignored file; edit denied.");
+                return await inner.ExecuteAsync(args, context, ct).ConfigureAwait(false);
             }
         }
     }

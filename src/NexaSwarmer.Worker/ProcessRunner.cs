@@ -43,6 +43,7 @@ namespace NexaSwarmer.Worker
                 process.StartInfo.EnvironmentVariables.Remove(n);
             process.StartInfo.EnvironmentVariables["GIT_TERMINAL_PROMPT"] = "0";
             if (!string.IsNullOrEmpty(removeEnvironment)) process.StartInfo.EnvironmentVariables.Remove(removeEnvironment);
+            ct.ThrowIfCancellationRequested();
             if (!process.Start()) throw new IOException("Failed to start trusted executable.");
             var stdout = DrainAsync(process.StandardOutput);
             var stderr = DrainAsync(process.StandardError);
@@ -52,6 +53,7 @@ namespace NexaSwarmer.Worker
                 if (ct.IsCancellationRequested || deadline.Elapsed.TotalSeconds > seconds)
                 {
                     try { process.Kill(); } catch (InvalidOperationException) { }
+                    process.WaitForExit(3000);
                     throw new OperationCanceledException("Process stopped or timed out; review child process state before rerun.");
                 }
                 await Task.Delay(100).ConfigureAwait(false);

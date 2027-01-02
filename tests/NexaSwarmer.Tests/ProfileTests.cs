@@ -166,6 +166,57 @@ namespace NexaSwarmer.Tests
             Assert.Null(p.GuidanceFor(Stage.Review).DisplayName);
         }
 
+        [Fact]
+        public void AdmissionRequiresExplicitProtectedTestScope()
+        {
+            var p = Profile();
+            p.Validate(); // old profile is readable, not launchable without owner scope
+            Assert.Throws<ArgumentException>(() => p.ValidateTestProtection());
+            p.ProtectedTestPaths = new System.Collections.Generic.List<string> { "qa/Check.cs" };
+            p.ValidateTestProtection();
+            Assert.Throws<InvalidOperationException>(() => p.RequireTrackedTestScope(new[] { "src/Calc.cs" }));
+            p.RequireTrackedTestScope(new[] { "qa/Check.cs", "src/Calc.cs" });
+        }
+
+        [Theory]
+        [InlineData("qa/Check.cs", true)]
+        [InlineData("QA\\CHECK.CS", true)]
+        [InlineData("qa2/Check.cs", false)]
+        [InlineData("src/Calc.csproj", true)]
+        [InlineData("Directory.Build.props", true)]
+        [InlineData("src/Tests/Check.cs", true)]
+        [InlineData("src/CalcTests.cs", true)]
+        [InlineData("src/Calc.cs", false)]
+        public void TestProtectionIncludesOwnerScopeAndBuildMetadata(string file, bool expected)
+        {
+            var p = Profile();
+            p.ProtectedTestPaths = new System.Collections.Generic.List<string> { "qa" };
+            Assert.Equal(expected, p.IsProtectedTestPath(file));
+        }
+
+        [Theory]
+        [InlineData("../qa")]
+        [InlineData("C:/qa")]
+        [InlineData("qa/*")]
+        [InlineData("qa/")]
+        [InlineData("qa/.")]
+        [InlineData("qa/.. ")]
+        public void InvalidProtectionPathRejected(string scope)
+        {
+            var p = Profile();
+            p.ProtectedTestPaths = new System.Collections.Generic.List<string> { scope };
+            Assert.Throws<ArgumentException>(() => p.ValidateDefinition());
+        }
+
+        [Fact]
+        public void BaselineRejectsAnyProtectedPathChangeIncludingRenamedFrom()
+        {
+            var p = Profile();
+            p.ProtectedTestPaths = new System.Collections.Generic.List<string> { "Check.cs" };
+            Assert.Throws<InvalidOperationException>(() => p.RequireUnchangedTestScope(new[] { "src/Calc.cs", "Check.cs", "CheckOld.cs" }));
+            p.RequireUnchangedTestScope(new[] { "src/Calc.cs" });
+        }
+
         public void Dispose() { try { Directory.Delete(root, true); } catch { } }
     }
 }
