@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using System.Text.Json.Nodes;
@@ -11,6 +12,34 @@ namespace NexaCoder.Core.Mcp
 {
     public sealed record SignalChange(WorkflowGraph Draft,string Summary,string[] Tests)
     {
+        public sealed record Use(string Mode,string Scenario,int? Index,string Reason,string Kind,string Source)
+        {
+            public string Category=>Reason switch {
+                "interlock"=>"인터록", "possible-reset"=>"리셋 후보", "initial-state"=>"초기 상태",
+                "wave"=>"파형", "sig"=>"직접 참조", "see.on" or "see.off" or "see.read"=>"기대 상태",
+                _=>"검토 필요"
+            };
+        }
+        public IReadOnlyList<Use> Uses { get; init; }=Array.Empty<Use>();
+
+        static Use[] Resolve(WorkflowGraph graph,JsonArray references)
+        {
+            var source=JsonNode.Parse(graph.Text)!;
+            var scenarios=source["scenarios"]!.AsArray().ToDictionary(s=>(string)s!["id"]!,StringComparer.Ordinal);
+            return references.Select(item=>{
+                var reference=item!.AsObject();
+                string scenario=(string)reference["scenario"]!;
+                int? index=(int?)reference["index"];
+                if(!scenarios.TryGetValue(scenario,out var plan) || plan?["steps"] is not JsonArray steps ||
+                    index<0 || index>=steps.Count)
+                    throw new InvalidDataException("Impact reference outside this scenario.");
+                string reason=(string)reference["reason"]!;
+                string text=index.HasValue?steps[index.Value]!.ToString():
+                    (reason=="initial-state"?source["signalsOn"]:plan["wave"])?.ToString()??scenario;
+                return new Use((string)reference["mode"]!,scenario,index,reason,(string?)reference["kind"]??"",text);
+            }).ToArray();
+        }
+
         internal static SignalChange Preview(WorkflowGraph graph,string tag,JsonNode report)
         {
             if (!graph.Sequence || report["scope"]?.GetValue<string>() != "profile" ||
@@ -43,7 +72,8 @@ namespace NexaCoder.Core.Mcp
                 }
             }
             if (groups.Count == 0) text.AppendLine("No direct tests found. Review all scenarios.");
-            return new SignalChange(draft,text.ToString(),groups.Select(g => g.Key.Scenario).Distinct().ToArray());
+            return new SignalChange(draft,text.ToString(),groups.Select(g => g.Key.Scenario).Distinct().ToArray())
+                { Uses=Resolve(graph,impact["references"]!.AsArray()) };
         }
 
         public static async Task<SignalChange> AnalyzeAsync(McpServerConnection server,WorkflowGraph graph,string tag,string address,CancellationToken token)

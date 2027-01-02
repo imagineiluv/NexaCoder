@@ -16,6 +16,73 @@ namespace NexaCoder.Desktop
 {
     public partial class MainWindow
     {
+        internal static bool ReviewSignalImpact(Window owner,string summary,IReadOnlyList<SignalDraft.MergePreview.Impact> impacts)
+        {
+            var panel=new DockPanel {Margin=new Thickness(18)};
+            var dialog=new Window {Owner=owner,Title="신호 변경 영향 검토",Content=panel,Width=950,Height=610,
+                MinWidth=640,MinHeight=420,WindowStartupLocation=WindowStartupLocation.CenterOwner};
+            dialog.SetResourceReference(BackgroundProperty,"BgBrush");
+            dialog.SetResourceReference(ForegroundProperty,"TextBrush");
+            var controls=new StackPanel {Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,14,0,0)};
+            var cancel=new Button {Content="취소",IsCancel=true,Padding=new Thickness(18,6,18,6)};
+            var save=new Button {Content="전체 검증 후 사본 저장…",Padding=new Thickness(18,6,18,6),Margin=new Thickness(10,0,0,0)};
+            save.Click+=(_,__)=>dialog.DialogResult=true;
+            controls.Children.Add(cancel);controls.Children.Add(save);
+            DockPanel.SetDock(controls,Dock.Bottom);panel.Children.Add(controls);
+            int count=impacts.SelectMany(i=>i.Uses).Select(u=>(u.Mode,u.Scenario)).Distinct().Count();
+            var title=new TextBlock {Text=$"주소 변경 {impacts.Count}건   ·   영향 시험 {count}개",FontSize=18,FontWeight=FontWeights.SemiBold};
+            var note=new TextBlock {Text="현재 프로필의 참조만 표시합니다. 외부 MAP과 동적 참조는 별도 확인이 필요합니다.\n모든 모드와 시나리오를 검증하며 장비 명령이나 시험을 실행하지 않습니다.",
+                Margin=new Thickness(0,10,0,14),TextWrapping=TextWrapping.Wrap};
+            foreach(var part in new[]{title,note}){DockPanel.SetDock(part,Dock.Top);panel.Children.Add(part);}
+            var grid=new Grid();
+            grid.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(2,GridUnitType.Star)});
+            grid.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(3,GridUnitType.Star)});
+            var tree=new TreeView {Margin=new Thickness(0,0,10,0),Padding=new Thickness(8),FontSize=14};
+            tree.SetResourceReference(BackgroundProperty,"PanelBrush");
+            tree.SetResourceReference(BorderBrushProperty,"BorderBrush");
+            tree.SetResourceReference(ForegroundProperty,"TextBrush");
+            var style=new Style(typeof(TreeViewItem));
+            style.Setters.Add(new Setter(Control.ForegroundProperty,new DynamicResourceExtension("TextBrush")));
+            style.Setters.Add(new Setter(Control.PaddingProperty,new Thickness(6,7,6,7)));
+            tree.Resources[typeof(TreeViewItem)]=style;
+            tree.Resources[SystemColors.InactiveSelectionHighlightBrushKey]=owner.FindResource("HoverBrush");
+            tree.Resources[SystemColors.InactiveSelectionHighlightTextBrushKey]=owner.FindResource("TextBrush");
+            string Describe(SignalChange.Use use)
+            {
+                if(!use.Index.HasValue)return use.Source;
+                var step=JsonNode.Parse(use.Source)!;
+                string Field(string key)=>step[key]?.ToString()??"—";
+                string route=step["at"]!=null?Field("at"):Field("from")+" → "+Field("to");
+                return $"참조 유형   {use.Category}  ({use.Reason})\n"+
+                    $"송수신     {route}\n기대값     {Field("expect")}\n설명       {Field("text")}\n\n"+
+                    "원본 단계\n"+use.Source;
+            }
+            var text=new TextBox {Text=summary,IsReadOnly=true,TextWrapping=TextWrapping.Wrap,Padding=new Thickness(12),
+                VerticalContentAlignment=VerticalAlignment.Top,
+                VerticalScrollBarVisibility=ScrollBarVisibility.Auto};
+            Grid.SetColumn(text,1);grid.Children.Add(tree);grid.Children.Add(text);panel.Children.Add(grid);
+            tree.Items.Add(new TreeViewItem {Header="전체 변경 내역",Tag=summary});
+            foreach(var impact in impacts)
+            {
+                var group=new TreeViewItem {Header=$"{impact.Signal}   {impact.Before} → {impact.After}",IsExpanded=true,Tag=summary};
+                tree.Items.Add(group);
+                if(impact.Uses.Count==0)group.Items.Add(new TreeViewItem {Header="직접 참조 없음 · 전체 시험 검토",Tag=summary});
+                foreach(var trial in impact.Uses.GroupBy(u=>(u.Mode,u.Scenario)))
+                {
+                    var branch=new TreeViewItem {Header=$"{trial.Key.Mode} / {trial.Key.Scenario}",IsExpanded=true,Tag=summary};
+                    group.Items.Add(branch);
+                    foreach(var use in trial)
+                    {
+                        string step=use.Index.HasValue?$"{use.Index.Value+1}단계":"시나리오";
+                        branch.Items.Add(new TreeViewItem {Header=$"{step}  ·  {use.Category}  {use.Kind}",
+                            Tag=$"{group.Header}\n{branch.Header}  ·  {step}\n\n{Describe(use)}"});
+                    }
+                }
+            }
+            tree.SelectedItemChanged+=(_,__)=>{text.Text=(tree.SelectedItem as TreeViewItem)?.Tag as string??summary;text.ScrollToHome();};
+            return dialog.ShowDialog()==true;
+        }
+
         internal sealed class SignalSelection
         {
             public SignalDraft.EvidenceRow Row { get; }
@@ -715,6 +782,7 @@ namespace NexaCoder.Desktop
                     compare.IsEnabled=export.IsEnabled;
                     compare.Click+=async (_,__)=>{
                         bool Allowed()=>!cancel.IsCancellationRequested && window.IsVisible && _vm.ScenarioServer==server &&
+                            _vm.GraphToolsAllowed("tb_signal_impact") &&
                             _vm.GraphToolsAllowed("tb_validate_all") && _vm.GraphToolsAllowed("tb_spec_preview");
                         try
                         {
@@ -727,8 +795,11 @@ namespace NexaCoder.Desktop
                                 MessageBox.Show(window,preview.Summary,"신호 비교");
                                 return;
                             }
-                            if(MessageBox.Show(window,preview.Summary+"\n\n변경된 프로필을 검증한 뒤 사본으로 저장할까요?",
-                                "신호 변경 미리보기",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
+                            review.IsEnabled=false;
+                            using var timeout=CancellationTokenSource.CreateLinkedTokenSource(cancel.Token);
+                            timeout.CancelAfter(TimeSpan.FromSeconds(60));
+                            var impacts=await preview.InspectAsync(server,Allowed,timeout.Token);
+                            if(!Allowed() || !ReviewSignalImpact(window,preview.Summary,impacts))return;
                             var save=new Microsoft.Win32.SaveFileDialog {Title="새 시나리오 파일로 저장",Filter="TestBench 시나리오|*.json",
                                 DefaultExt=".json",FileName=Path.GetFileNameWithoutExtension(picker.FileName)+"-reviewed.json"};
                             if(save.ShowDialog(window)!=true)return;

@@ -455,6 +455,12 @@ namespace NexaCoder.Tests
             Assert.Equal("M1000",preview.Draft.AddressOf("Other"));
             Assert.Equal(graph.Nodes[0].Json,preview.Draft.Nodes[0].Json);
             Assert.Equal("s",Assert.Single(preview.Tests));
+            var use=Assert.Single(preview.Uses);
+            Assert.Equal("직접 참조",use.Category);
+            Assert.Contains("Ready",use.Source);
+            report["impact"]!["references"]![0]!["index"]=7;
+            Assert.Throws<InvalidDataException>(()=>SignalChange.Preview(graph,"Ready",report));
+            report["impact"]!["references"]![0]!["index"]=0;
             Assert.Throws<InvalidDataException>(() => SignalChange.Preview(preview.Draft,"Ready",report));
             report["impact"]!["conflicts"] = new JsonArray("Alias");
             Assert.Throws<InvalidDataException>(() => SignalChange.Preview(graph,"Ready",report));

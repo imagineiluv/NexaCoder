@@ -253,9 +253,33 @@ namespace NexaCoder.Core.Mcp
                 (Changes,Problem,candidate)=Compare(profile,incoming);
             }
 
+            public sealed record Impact(string Signal,string Before,string After,IReadOnlyList<SignalChange.Use> Uses);
+            McpServerConnection? reviewedServer;
+            public async Task<IReadOnlyList<Impact>> InspectAsync(McpServerConnection server,Func<bool> allowed,CancellationToken token)
+            {
+                reviewedServer=null;
+                if(!CanSave || !allowed())throw new InvalidOperationException("신호 영향 분석 권한을 확인하세요.");
+                draft.VerifySources();
+                if(!Read(path).SequenceEqual(snapshot))throw new IOException("프로필이 변경되었습니다. 다시 비교하세요.");
+                var graph=new WorkflowGraph(System.Text.Encoding.UTF8.GetString(snapshot).TrimStart('\uFEFF'));
+                var impacts=new List<Impact>();
+                foreach(var change in Changes.Where(c=>c.Before!=null && c.Before!=c.After))
+                {
+                    token.ThrowIfCancellationRequested();
+                    if(!allowed())throw new InvalidOperationException("TestBench 연결 또는 권한이 변경되었습니다.");
+                    var report=await SignalChange.AnalyzeAsync(server,graph,change.Signal,change.After,token);
+                    if(!string.Equals(report.Draft.AddressOf(change.Signal),change.After,StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidDataException("분석된 주소가 선택한 주소와 다릅니다.");
+                    impacts.Add(new Impact(change.Signal,change.Before!,change.After,report.Uses));
+                }
+                if(!allowed() || !Read(path).SequenceEqual(snapshot))throw new IOException("프로필 또는 연결이 변경되었습니다.");
+                reviewedServer=server;
+                return impacts;
+            }
+
             public async Task SaveAsync(McpServerConnection server,string destination,Func<bool> allowed,CancellationToken token)
             {
-                if(!CanSave || !allowed() || File.Exists(destination) || Directory.Exists(destination))
+                if(reviewedServer!=server || !CanSave || !allowed() || File.Exists(destination) || Directory.Exists(destination))
                     throw new IOException("검증 권한과 새 파일명을 확인하세요.");
                 var report=await ScenarioValidation.CheckAsync(server,candidate!,token);
                 if(report.DeviceConflictCount>0)throw new InvalidDataException(report.DeviceIssues);
