@@ -176,6 +176,18 @@ namespace NexaCoder.Core.Mcp
             if (!Truncated) foreach (var item in old.Values) yield return new Change(item,"No longer reported");
         }
 
+        public (bool Allowed,string Summary) ReviewProposal(QualityReport baseline)
+        {
+            var delta=Compare(baseline).ToArray();
+            bool complete=!Truncated && !baseline.Truncated;
+            bool error=delta.Any(c=>c.State=="New" && string.Equals(c.Item.Severity,"error",StringComparison.OrdinalIgnoreCase));
+            var title=!complete?"검사 결과가 일부만 반환되어 적용할 수 없습니다.":
+                error?"새 오류가 있어 적용할 수 없습니다.":"정적 검사 비교 완료";
+            return (complete && !error,title+"\n"+baseline.findings.Length+" → "+findings.Length+
+                "  ·  새 진단 "+delta.Count(c=>c.State=="New")+"  ·  더 이상 보고되지 않음 "+delta.Count(c=>c.State=="No longer reported")+
+                "\n"+Limits+"\n"+string.Join("\n",delta.OrderBy(c=>c.State=="Existing"?1:0)));
+        }
+
         public static string ReadRequirements(string path)
         {
             if (!Files.PathUtil.IsSafePath(path) || new FileInfo(path).Length>32768)

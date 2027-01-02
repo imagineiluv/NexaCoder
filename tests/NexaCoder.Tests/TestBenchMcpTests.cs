@@ -362,11 +362,19 @@ namespace NexaCoder.Tests
             {
                 var findings = new JsonArray();
                 foreach (var rule in rules)
-                    findings.Add(new JsonObject { ["rule"]=rule,["severity"]="review",["nodes"]=new JsonArray("a","b"),["reason"]="check" });
+                    findings.Add(new JsonObject { ["rule"]=rule,["severity"]=rule=="PLC.EDGE"?"error":"review",["nodes"]=new JsonArray("a","b"),["reason"]="check" });
                 return new QualityReport(new JsonObject { ["runner"]="plc",["executed"]=false,["saved"]=false,
                     ["findings"]=findings,["limits"]="static",["truncated"]=partial });
             }
             var before = Report(false,"PLC.TIMEOUT","PLC.WRITE_RACE");
+            Assert.False(Report(true).ReviewProposal(before).Allowed);
+            Assert.False(before.ReviewProposal(Report(true)).Allowed);
+            Assert.Contains("PLC.TIMEOUT",Report(false).ReviewProposal(before).Summary);
+            Assert.True(before.ReviewProposal(before).Allowed);
+            var broken=Report(false,"PLC.EDGE");
+            Assert.False(broken.ReviewProposal(before).Allowed);
+            Assert.True(broken.ReviewProposal(broken).Allowed);
+            Assert.True(Report(false,"PLC.JOIN").ReviewProposal(before).Allowed);
             var diff = Report(false,"PLC.WRITE_RACE","PLC.JOIN").Compare(before).ToArray();
             Assert.Equal(new[]{"Existing","New","No longer reported"},diff.Select(c=>c.State));
             Assert.Equal("PLC.TIMEOUT",diff.Last().Item.Rule);
