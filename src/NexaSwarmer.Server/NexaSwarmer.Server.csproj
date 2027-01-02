@@ -35,6 +35,7 @@
   <ItemGroup>
     <Compile Include="Api.cs" />
     <Compile Include="Coordinator.cs" />
+    <Compile Include="WorkflowProposalCoordinator.cs" />
     <Compile Include="Program.cs" />
     <Compile Include="..\SharedAssemblyInfo.cs"><Link>Properties\SharedAssemblyInfo.cs</Link></Compile>
   </ItemGroup>

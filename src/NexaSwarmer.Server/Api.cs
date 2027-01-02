@@ -79,10 +79,15 @@ namespace NexaSwarmer.Server
 
                 if (method == "GET" && path == "/api/v1/jobs") { await Reply(c, 200, store.List()); return; }
                 if (method == "POST" && path == "/api/v1/jobs") { await Reply(c, 201, coordinator.Create(await Body<CreateJobRequest>(c))); return; }
+                if (path=="/api/v1/workflows/proposals" && method=="POST")
+                {
+                    var body=await WorkflowBody<WorkflowProposalRequest>(c,new[]{"name","goal","plannerProjectId","allowedProjectIds","expectedConfigRevision"},"timeoutSeconds");
+                    await Reply(c,202,coordinator.GenerateProposal(body));return;
+                }
                 if (path == "/api/v1/templates" && method == "GET") { await Reply(c, 200, coordinator.Templates()); return; }
                 if (path == "/api/v1/templates" && method == "POST")
                 {
-                    var body = await WorkflowBody<SaveWorkflowTemplateRequest>(c, new[] { "name", "nodes" }, "templateId", "expectedRevision", "provenance");
+                    var body = await WorkflowBody<SaveWorkflowTemplateRequest>(c, new[] { "name", "nodes" }, "templateId", "expectedRevision", "provenance", "expectedConfigRevision");
                     if (body.TemplateId == null ? body.ExpectedRevision.HasValue : !CanonicalId(body.TemplateId) || !body.ExpectedRevision.HasValue || body.ExpectedRevision.Value < 1)
                         throw new ArgumentException("Template revision is required for update.");
                     await Reply(c, 201, coordinator.SaveTemplate(body)); return;
@@ -105,6 +110,12 @@ namespace NexaSwarmer.Server
                 if (path == "/api/v1/occurrences" && method == "GET") { await Reply(c, 200, coordinator.Occurrences()); return; }
 
                 var segments = path.Split('/');
+                if (segments.Length>=6&&segments[1]=="api"&&segments[2]=="v1"&&segments[3]=="workflows"&&segments[4]=="proposals")
+                {
+                    if(!CanonicalId(segments[5]))throw new ArgumentException("Invalid proposal id.");
+                    if(segments.Length==6&&method=="GET"){await Reply(c,200,coordinator.Proposal(segments[5]));return;}
+                    if(segments.Length==7&&segments[6]=="cancel"&&method=="POST"){await Reply(c,200,coordinator.CancelProposal(segments[5]));return;}
+                }
                 if (method == "POST" && segments.Length == 6 && segments[1] == "api" && segments[2] == "v1" && segments[3] == "schedules" && segments[5] == "enabled")
                 {
                     if (!CanonicalId(segments[4])) throw new ArgumentException("Invalid schedule identifier.");

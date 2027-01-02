@@ -30,6 +30,8 @@ namespace NexaSwarmer.Core
     }
     public sealed class SaveWorkflowTemplateRequest
     {
+        [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public string? ExpectedConfigRevision { get; set; }
         public string? TemplateId { get; set; }
         public int? ExpectedRevision { get; set; }
         public string Name { get; set; } = "";

@@ -34,6 +34,7 @@
   <ItemGroup>
     <Compile Include="EvidenceTests.cs" />
     <Compile Include="PerformanceTests.cs" />
+    <Compile Include="WorkflowProposalTests.cs" />
     <Compile Include="StageProgressTests.cs" />
     <Compile Include="ReleaseTests.cs" />
     <Compile Include="WorkflowTests.cs" />

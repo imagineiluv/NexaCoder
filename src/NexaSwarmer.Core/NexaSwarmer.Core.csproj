@@ -27,6 +27,7 @@
     <Compile Include="Contracts.cs" />
     <Compile Include="PerformanceProjection.cs" />
     <Compile Include="WorkflowContracts.cs" />
+    <Compile Include="WorkflowProposal.cs" />
     <Compile Include="WorkflowStore.cs" />
     <Compile Include="JobStore.cs" />
     <Compile Include="RepositoryLane.cs" />

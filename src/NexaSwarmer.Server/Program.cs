@@ -29,7 +29,7 @@ namespace NexaSwarmer.Server
                 }
                 string token = File.ReadAllText(tokenPath).Trim();
                 var worker = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "NexaSwarmer.Worker.exe");
-                var coordinator = new Coordinator(store, catalog, root, worker);
+                using var coordinator = new Coordinator(store, catalog, root, worker);
                 using var api = new Api(config.Port, token, store, coordinator);
                 using var stop = new CancellationTokenSource();
                 Console.CancelKeyPress += (_, e) => { e.Cancel = true; stop.Cancel(); };
