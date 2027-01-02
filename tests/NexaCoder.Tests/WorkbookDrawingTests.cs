@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
@@ -14,6 +14,8 @@ using Xunit;
 
 namespace NexaCoder.Tests
 {
+    // The loopback redirect test uses a real socket with a bounded read deadline.
+    [Collection("Protocol timing isolation")]
     public class WorkbookDrawingTests
     {
         const string Office = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
