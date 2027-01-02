@@ -110,32 +110,26 @@ namespace NexaSwarmer.Core
                 if((Directory.Exists(p)||File.Exists(p)) && (File.GetAttributes(p)&FileAttributes.ReparsePoint)!=0)
                     throw new InvalidOperationException("Reparse path is not permitted for release preparation.");
         }
-        static string Quote(string value)
-        {
-            var b=new StringBuilder("\""); int n=0;
-            foreach(char c in value){if(c=='\\'){n++;continue;}b.Append('\\',c=='"'?n*2+1:n).Append(c);n=0;}
-            return b.Append('\\',n*2).Append('"').ToString();
-        }
         static byte[] Git(ProjectProfile profile,string root,int bound,params string[] args)
         {
             var fixedArgs=new[]{"-c","core.hooksPath=NUL","-c","core.fsmonitor=false","-c","core.quotePath=false","-c","diff.external="};
-            using var p=new Process{StartInfo=new ProcessStartInfo(profile.GitExecutable,string.Join(" ",fixedArgs.Concat(args).Select(Quote)))
-                {WorkingDirectory=root,UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true}};
-            p.StartInfo.EnvironmentVariables.Clear();
+            var environment=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
             foreach(string name in new[]{"SystemRoot","WINDIR","PATH","TEMP","TMP","COMSPEC","SystemDrive","ProgramFiles","ProgramFiles(x86)"})
             {
                 var value=Environment.GetEnvironmentVariable(name);
-                if(!string.IsNullOrWhiteSpace(value))p.StartInfo.EnvironmentVariables[name]=value;
+                if(!string.IsNullOrWhiteSpace(value))environment[name]=value;
             }
-            p.StartInfo.EnvironmentVariables["GIT_CONFIG_NOSYSTEM"]="1";
-            p.StartInfo.EnvironmentVariables["GIT_CONFIG_GLOBAL"]="NUL";
-            p.StartInfo.EnvironmentVariables["GIT_ALLOW_PROTOCOL"]="";
-            p.StartInfo.EnvironmentVariables["GIT_OPTIONAL_LOCKS"]="0";
-            p.StartInfo.EnvironmentVariables["GIT_TERMINAL_PROMPT"]="0";
-            p.StartInfo.EnvironmentVariables["GIT_NO_LAZY_FETCH"]="1";
-            if(!p.Start())throw new IOException("Git could not start.");
-            var stdout=Drain(p.StandardOutput.BaseStream,bound); var stderr=Drain(p.StandardError.BaseStream,65536);
-            if(!p.WaitForExit(15000)){try{p.Kill();}catch(InvalidOperationException){}throw new IOException("Git preflight timed out.");}
+            environment["GIT_CONFIG_NOSYSTEM"]="1";
+            environment["GIT_CONFIG_GLOBAL"]="NUL";
+            environment["GIT_ALLOW_PROTOCOL"]="";
+            environment["GIT_OPTIONAL_LOCKS"]="0";
+            environment["GIT_TERMINAL_PROMPT"]="0";
+            environment["GIT_NO_LAZY_FETCH"]="1";
+            using var owner=OwnedProcess.Start(profile.GitExecutable,fixedArgs.Concat(args).ToArray(),root,environment,true);
+            var p=owner.Process;
+            var stdout=Drain(owner.StandardOutput!.BaseStream,bound); var stderr=Drain(owner.StandardError!.BaseStream,65536);
+            if(!p.WaitForExit(15000)){owner.StopAndWait(TimeSpan.FromSeconds(3));throw new IOException("Git preflight timed out.");}
+            owner.StopAndWait(TimeSpan.FromSeconds(3));
             if(!Task.WaitAll(new Task[]{stdout,stderr},3000)||p.ExitCode!=0)
                 throw new InvalidOperationException("Git preflight failed; no release receipt produced.");
             return stdout.Result;
