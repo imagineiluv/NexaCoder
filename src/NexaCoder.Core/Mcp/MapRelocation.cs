@@ -45,11 +45,14 @@ namespace NexaCoder.Core.Mcp
 
         public IReadOnlyList<Reference> References { get; }
         public string Summary { get; }
+        public string[] MissingWorkflows { get; private set; } = Array.Empty<string>();
+        public bool IncompleteScope { get; private set; }
         public string RegressionSummary { get; }
         public string? AfterSaveSelection { get; }
 
         internal static (string Summary,string? Selection) Regression(JsonNode report)
         {
+            if ((bool?)report["workflowScope"]?["complete"] == false) return ("장비 워크플로우 확인 필요 · 전체 시험 권장",null);
             if (report["regression"] is not JsonObject plan) return ("",null);
             string Ids(string key) => string.Join(",",plan[key]!.AsArray().Select(n => n!.GetValue<int>().ToString(System.Globalization.CultureInfo.InvariantCulture)));
             string guards = Ids("guards");
@@ -187,6 +190,23 @@ namespace NexaCoder.Core.Mcp
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"NexaCoder","GraphBackups",Guid.NewGuid().ToString("N")));
             foreach(var file in workflows.Concat(expect==null?Array.Empty<string>():new[]{expect}))
                 change.sources.Add(PathUtil.Relative(root,file),(file,observed[file]));
+            if (JsonNode.Parse(response.Text)?["workflowScope"] is JsonObject scope && (bool?)scope["complete"] == false)
+            {
+                change.IncompleteScope = true;
+                var missing = scope["missing"]!.AsArray();
+                if (missing.Count + workflows.Length > 128) throw new IOException("Workflow limit exceeded.");
+                change.MissingWorkflows = missing.Select(item =>
+                {
+                    var relative = item!.GetValue<string>();
+                    if (Path.IsPathRooted(relative) || relative.Contains(":") ||
+                        !relative.EndsWith(".workflow",StringComparison.OrdinalIgnoreCase) ||
+                        relative.Split('/','\\').Any(part => part.Length==0 || part.StartsWith(".")))
+                        throw new IOException("Invalid workflow path.");
+                    var file = Path.GetFullPath(Path.Combine(root,relative));
+                    if (!PathUtil.IsUnder(root,file)) throw new IOException("Workflow outside project.");
+                    return file;
+                }).ToArray();
+            }
             return change;
         }
     }

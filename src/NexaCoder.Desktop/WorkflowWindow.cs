@@ -690,6 +690,7 @@ namespace NexaCoder.Desktop
                 return button;
             }
             var preview = ButtonFor(actions,"Preview impact");
+            var include = ButtonFor(actions,"누락 파일 추가 및 재검사");
             var apply = ButtonFor(actions,"Save MAP");
             var undo = ButtonFor(actions,"Undo save");
             MapRelocation? change = null;
@@ -706,13 +707,14 @@ namespace NexaCoder.Desktop
             void Reset()
             {
                 change = null;
+                include.Visibility = Visibility.Collapsed;
                 tree.Items.Clear();sourceView.Clear();
                 apply.IsEnabled = undo.IsEnabled = false;
                 info.Text = "Select the emulator settings and source files to inspect. Only the selected workflow and expectation files will be scanned.";
             }
             string? config = null, expect = null;
             string[] workflows = Array.Empty<string>();
-            void Pick(string label,string filter,bool multiple,Action<string[]> assign)
+            Button Pick(string label,string filter,bool multiple,Action<string[]> assign)
             {
                 var button = ButtonFor(inputs,label);
                 button.Click += (_,__) =>
@@ -725,11 +727,23 @@ namespace NexaCoder.Desktop
                     button.Content = label + " • " + (multiple ? picker.FileNames.Length.ToString() : Path.GetFileName(picker.FileName));
                     button.ToolTip = string.Join("\n",picker.FileNames);
                 };
+                return button;
             }
             Pick("Emulator settings","Settings|*.yaml;*.yml",false,f => config = f[0]);
-            Pick("Workflows to inspect","Workflows|*.workflow",true,f => workflows = f);
+            var workflowButton = Pick("Workflows to inspect","Workflows|*.workflow",true,f => workflows = f);
             Pick("Expectation suite","Expectations|*.yaml;*.yml",false,f => expect = f[0]);
             var fields = new WrapPanel();
+            include.Click += (_,__) =>
+            {
+                if (change == null || !preview.IsEnabled) return;
+                var files = change.MissingWorkflows;
+                if (MessageBox.Show(dialog,string.Join("\n",files)+"\n\n이 파일들을 검사에 포함할까요?",
+                    "워크플로우 추가",MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
+                workflows = workflows.Concat(files).ToArray();
+                workflowButton.Content = "워크플로우 • " + workflows.Length;
+                workflowButton.ToolTip = string.Join("\n",workflows);
+                preview.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            };
             inputs.Children.Add(rename);
             inputs.Children.Add(fields);
             var block = new ComboBox { ItemsSource = blocks, SelectedIndex = 0, MinWidth = 240, MaxWidth = 500 };
@@ -936,6 +950,14 @@ namespace NexaCoder.Desktop
                     if (cancel.IsCancellationRequested) return;
                     sourceView.Text="참조를 선택하면 원본 노드 또는 기대 시험 파일이 표시됩니다. 검토 후보는 직접 확인하세요.";
                     info.Text = change.Summary;
+                    if (change.IncompleteScope)
+                    {
+                        var missing = change.MissingWorkflows;
+                        info.Text = (missing.Length == 0 ? "장비 폴더와 접근 권한을 확인하세요." :
+                            $"누락 {missing.Length}개 · " + string.Join(", ",missing.Take(3).Select(f=>Path.GetFileName(f)))) + "\n" + info.Text;
+                        include.Visibility = missing.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+                        include.ToolTip = string.Join("\n",missing);
+                    }
                     if (change.RegressionSummary.Length > 0)
                         tree.Items.Add(new TextBlock { Text = change.RegressionSummary, TextWrapping = TextWrapping.Wrap });
                     if (change.AfterSaveSelection != null)
@@ -954,7 +976,7 @@ namespace NexaCoder.Desktop
                         }
                         tree.Items.Add(root);
                     }
-                    apply.IsEnabled = true;
+                    apply.IsEnabled = !change.IncompleteScope || rename.IsChecked != true;
                 }
                 catch (Exception e) { info.Text = e.Message; }
                 finally { inputs.IsEnabled = preview.IsEnabled = true; }
