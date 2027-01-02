@@ -100,10 +100,10 @@ namespace NexaCoder.Desktop
             bool Active()=>dialog.IsVisible && source==graph && !running && CompareServer?.Invoke()==server;
             static string Pretty(string json)=>JsonNode.Parse(json)!.ToJsonString(new JsonSerializerOptions {
                 WriteIndented=true,Encoder=System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
-            async Task<JsonObject> Call(JsonArray? selected)
+            async Task<JsonObject> Call(JsonArray? selected,string? candidateText=null)
             {
                 if (!Active()) throw new InvalidOperationException("Reconnect and compare again.");
-                var args=new JsonObject {["baseline"]=baseline,["current"]=current};
+                var args=new JsonObject {["baseline"]=candidateText==null?baseline:current,["current"]=candidateText??current};
                 if (selected!=null) args["restore"]=selected;
                 var response=await server.CallAsync("tb_workflow_compare",args,cancel.Token);
                 if (response.IsError) throw new IOException(response.Text);
@@ -118,10 +118,10 @@ namespace NexaCoder.Desktop
                 tools.Children.Add(button);
                 button.Click+=async (_,__)=>
                 {
-                    tools.IsEnabled=changes.IsEnabled=false;
+                    host.IsEnabled=tools.IsEnabled=changes.IsEnabled=false;
                     try { await action(); }
                     catch(Exception ex) { info.Text=ex.Message; }
-                    finally { tools.IsEnabled=changes.IsEnabled=true; }
+                    finally { host.IsEnabled=tools.IsEnabled=changes.IsEnabled=true; }
                 };
                 return button;
             }
@@ -145,13 +145,13 @@ namespace NexaCoder.Desktop
                 }
                 info.Text="Git • "+(GitInfo.Branch(Path.GetDirectoryName(path)!)??"")+" • "+(choices.Count-2)+" versions";
             });
-            var view=new ComboBox {ItemsSource=new[]{"JSON","그래프 좌우 비교","그래프 겹쳐 보기"},SelectedIndex=0,Width=195};
+            var view=new ComboBox {ItemsSource=new[]{"JSON","그래프 좌우 비교","그래프 겹쳐 보기"},SelectedIndex=1,Width=195};
             var graphs=new List<VersionGraph>();
             void RenderGraphs()
             {
                 graphs.Clear();
                 host.Children.Clear();
-                if (view.SelectedIndex==0 || delta==null || reviewed!=null) { host.Children.Add(panes);return; }
+                if (view.SelectedIndex==0 || delta==null) { host.Children.Add(panes);return; }
                 try
                 {
                     void SelectPath(string prefix)
@@ -169,7 +169,8 @@ namespace NexaCoder.Desktop
                     var grid=new System.Windows.Controls.Primitives.UniformGrid {Columns=view.SelectedIndex==1?2:1};
                     foreach (var side in view.SelectedIndex==1?new[]{0,1}:new[]{2})
                     {
-                        var diagram=new VersionGraph(baseline,current,side,hide.IsChecked==true,delta,SelectPath);
+                        var diagram=new VersionGraph(reviewed==null?baseline:current,reviewed?.Text??current,
+                            side,hide.IsChecked==true,delta,SelectPath,reviewed!=null);
                         graphs.Add(diagram);grid.Children.Add(diagram);
                     }
                     host.Children.Add(grid);
@@ -199,9 +200,13 @@ namespace NexaCoder.Desktop
                 info.Text=$"{delta.Count} changes • "+(compatible?"":"Schema mismatch • restore blocked\n")+
                     ((bool)data["all"]!?"전체 관련 시험 확인":data["affected"]!.ToJsonString())+"\n"+(string?)data["limits"];
             });
+            JsonArray? originalChanges=null;
+            int[] previousSelection=Array.Empty<int>();
+            string previousInfo="";
+            var normalTools=tools.Children.Cast<UIElement>().Where(control=>control!=hide).ToList();
+            var reviewTools=new List<UIElement>();
             async Task Preview(bool full)
             {
-                reviewed=null;
                 if (delta==null || !compatible || b.SelectedIndex!=1) throw new InvalidOperationException("Compare against the current draft on the right first.");
                 var indices=full?Enumerable.Range(0,delta.Count):changes.SelectedItems.Cast<ListBoxItem>().Select(row=>(int)row.Tag);
                 var selection=new JsonArray();
@@ -213,35 +218,58 @@ namespace NexaCoder.Desktop
                 if (candidate.Errors.Count!=0 || candidate.Sequence!=source.Sequence ||
                     !candidate.Scenarios.SequenceEqual(source.Scenarios) || !candidate.Modes.SequenceEqual(source.Modes))
                     throw new InvalidOperationException("Check structure, scenario list and modes before applying.");
+                var actual=await Call(null,candidate.Text);
+                if ((bool?)actual["compatible"]!=true || actual["changes"] is not JsonArray restored || restored.Count==0)
+                    throw new InvalidDataException("복원 후보의 변경 내용을 확인할 수 없습니다.");
+                if (source.Text!=current) throw new InvalidOperationException("편집본이 변경되었습니다. 다시 비교하세요.");
+                previousSelection=changes.SelectedItems.Cast<ListBoxItem>().Select(row=>(int)row.Tag).ToArray();
+                previousInfo=info.Text;
+                originalChanges=delta;
                 left.Text=Pretty(current);right.Text=Pretty(candidate.Text);
-                info.Text=$"복원 미리보기 • {selection.Count} / {delta.Count} • 현재 편집본 → 복원 후보\n적용 시 선택한 변경이 교체됩니다. 파일 저장과 Git 변경은 수행하지 않습니다.";
+                info.Text=$"{(full?"전체":"선택")} 복원 미리보기 • {selection.Count} / {delta.Count} • 현재 편집본 → 복원 후보\n적용 시 선택한 변경이 교체됩니다. 파일 저장과 Git 변경은 수행하지 않습니다.";
                 reviewed=candidate;
-                view.SelectedIndex=0; RenderGraphs();
+                delta=restored;
+                SetReviewMode(true);
+                ListChanges(); RenderGraphs();
             }
-            ActionButton("선택 복원 미리보기",()=>Preview(false));
-            ActionButton("전체 복원 미리보기",()=>Preview(true));
-            ActionButton("초안에 적용",()=>{
-                if (!Active() || reviewed==null) throw new InvalidOperationException("Review a restore candidate first.");
+            normalTools.Add(ActionButton("선택 복원 미리보기",()=>Preview(false)));
+            normalTools.Add(ActionButton("전체 복원 미리보기",()=>Preview(true)));
+            var apply=ActionButton("초안에 적용",()=>{
+                if (!Active() || reviewed==null || source.Text!=current || editor.Text!=initial) throw new InvalidOperationException("Review a restore candidate first.");
                 undo.Push(source.Text);redo.Clear();
                 graph=reviewed;
                 breakpoints.Clear();conditions.Clear();dataPoints.Clear();
                 dialog.Close();Draw();
                 return Task.CompletedTask;
             });
-            void ResetPreview()
+            var back=ActionButton("비교로 돌아가기",()=>{
+                reviewed=null;
+                delta=originalChanges;
+                originalChanges=null;
+                left.Text=Pretty(baseline);right.Text=Pretty(current);
+                info.Text=previousInfo;
+                SetReviewMode(false);
+                ListChanges();RenderGraphs();
+                foreach (var row in changes.Items.Cast<ListBoxItem>())
+                    row.IsSelected=previousSelection.Contains((int)row.Tag);
+                return Task.CompletedTask;
+            });
+            reviewTools.Add(apply);
+            reviewTools.Add(back);
+            void SetReviewMode(bool active)
             {
-                if (reviewed==null) return;
-                reviewed=null;left.Text=Pretty(baseline);right.Text=Pretty(current);info.Text="다시 미리보기 하세요.";
+                foreach (var control in normalTools) control.Visibility=active?Visibility.Collapsed:Visibility.Visible;
+                foreach (var control in reviewTools) control.Visibility=active?Visibility.Visible:Visibility.Collapsed;
             }
+            SetReviewMode(false);
             tools.Children.Add(view);
-            view.SelectionChanged+=(_,__)=>{if (view.SelectedIndex!=0) ResetPreview();RenderGraphs();};
+            view.SelectionChanged+=(_,__)=>RenderGraphs();
             changes.SelectionChanged+=(_,e)=>{
-                ResetPreview();
                 if (e.AddedItems.Count==0 || delta==null) return;
                 var path=(string)delta[(int)((ListBoxItem)e.AddedItems[0]).Tag]!["path"]!;
                 foreach (var diagram in graphs) diagram.FocusChange(path);
             };
-            hide.Click+=(_,__)=>{ ResetPreview();ListChanges();RenderGraphs(); };
+            hide.Click+=(_,__)=>{ ListChanges();RenderGraphs(); };
             foreach (var box in new[]{a,b}) box.SelectionChanged+=(_,__)=>{
                 reviewed=null;delta=null;changes.Items.Clear();left.Clear();right.Clear();info.Clear();RenderGraphs();
             };

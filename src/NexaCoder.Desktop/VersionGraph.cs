@@ -92,7 +92,7 @@ namespace NexaCoder.Desktop
             target.BringIntoView();
         }
 
-        public VersionGraph(string baseline,string current,int view,bool hideLayout,JsonArray changes,Action<string> select)
+        public VersionGraph(string baseline,string current,int view,bool hideLayout,JsonArray changes,Action<string> select,bool restore=false)
         {
             HorizontalScrollBarVisibility=VerticalScrollBarVisibility=ScrollBarVisibility.Auto;
             Content=surface;
@@ -114,7 +114,9 @@ namespace NexaCoder.Desktop
             }
             TextBlock Label(string text,Brush color)=>new() { Text=text,Foreground=color,FontWeight=FontWeights.SemiBold,
                 TextTrimming=TextTrimming.CharacterEllipsis,MaxWidth=244 };
-            Place(Label(view==0?"기준":view==1?"비교 대상":"겹쳐 보기",Brushes.Black),14,10);
+            var heading=restore ? (view==0?"편집본":view==1?"복원 후보":"복원 비교") :
+                (view==0?"기준":view==1?"비교 대상":"겹쳐 보기");
+            Place(Label(heading,Brushes.Black),14,10);
             Place(Label("+ 추가  − 삭제  Δ 변경  ↕ 순서  ◇ 좌표",Brushes.DarkSlateGray),100,10);
 
             var lanes=new List<int>();
