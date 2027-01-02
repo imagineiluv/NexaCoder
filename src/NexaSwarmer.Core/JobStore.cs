@@ -156,9 +156,24 @@ namespace NexaSwarmer.Core
             lock (gate)
             {
                 var job = Lookup(id);
-                if (job.Stage == Stage.Approved || job.Stage == Stage.Failed || job.Stage == Stage.Cancelled)
+                if (job.Stage == Stage.Approved || job.Stage == Stage.Failed || job.Stage == Stage.Cancelled || job.Stage == Stage.Interrupted)
                     throw new InvalidOperationException("Job is already terminal.");
                 var next = Clone(job); next.Stage = Stage.Cancelled; next.VerifiedSha = null; Save(next); return Clone(next);
+            }
+        }
+        public Job RetireInterrupted(string id, bool acknowledged)
+        {
+            lock (gate)
+            {
+                var job = Lookup(id);
+                if (job.Stage != Stage.Interrupted || !acknowledged)
+                    throw new InvalidOperationException("Owner must verify interruption and confirm retirement.");
+                var next = Clone(job);
+                next.Stage = Stage.Cancelled;
+                next.Lease = null;
+                next.VerifiedSha = null;
+                next.History.Add(new StageEvent { Stage = Stage.Interrupted, AtUtc = DateTimeOffset.UtcNow, Result = new StageResult { Detail = "Owner verified no child execution remains and retired the interrupted job; worktree preserved." } });
+                Save(next); return Clone(next);
             }
         }
         public void ReleaseCancelled(string id, string lease)

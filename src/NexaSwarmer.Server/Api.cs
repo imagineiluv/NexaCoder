@@ -63,6 +63,7 @@ namespace NexaSwarmer.Server
                         if (store.Get(id).Stage == Stage.Interrupted) throw new InvalidOperationException("Inspect interrupted worker and any child processes before recovery.");
                         await Reply(c, 200, store.Cancel(id)); return;
                     }
+                    if (segments[5] == "retire") { var body = await Body<RetireJobRequest>(c); await Reply(c, 200, coordinator.RetireInterrupted(id, body.Acknowledged)); return; }
                     if (segments[5] == "approve") { var body = await Body<ApproveJobRequest>(c); await Reply(c, 200, store.Approve(id, body.CandidateSha)); return; }
                 }
                 await Reply(c, 404, new { error = "Endpoint not found." });

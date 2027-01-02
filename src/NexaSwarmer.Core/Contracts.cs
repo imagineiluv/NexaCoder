@@ -43,6 +43,10 @@ namespace NexaSwarmer.Core
         public string ProjectId { get; set; } = "";
         public string Goal { get; set; } = "";
     }
+    public sealed class RetireJobRequest
+    {
+        public bool Acknowledged { get; set; }
+    }
     public sealed class ApproveJobRequest
     {
         public string CandidateSha { get; set; } = "";

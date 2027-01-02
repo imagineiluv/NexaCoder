@@ -22,6 +22,7 @@ namespace NexaSwarmer.Worker
         readonly string source;
         readonly string task;
         readonly string hooks;
+        PermissionEngine? permissions;
         public StageExecutor(WorkerRequest request, CancellationToken ct)
         {
             this.request = request; this.ct = ct; profile = request.Profile; job = request.Job;
@@ -52,8 +53,9 @@ namespace NexaSwarmer.Worker
             if (cfg.RequireOsIsolation || !CompanyPolicy.Current.AllowsAutoApprove) throw new InvalidOperationException("Current policy requires interaction or OS isolation.");
             // Preserve all configured denies; permit only the coordinator's fixed checkout actions.
             var defaults = new Dictionary<string, PermissionEffect> { ["read"] = PermissionEffect.Allow,
-                ["external_read"] = PermissionEffect.Allow, ["edit"] = PermissionEffect.Allow, ["command"] = PermissionEffect.Allow };
+                ["external_read"] = PermissionEffect.Allow, ["edit"] = PermissionEffect.Allow, ["command"] = PermissionEffect.Allow, ["test"] = PermissionEffect.Allow };
             var perms = new PermissionEngine(cfg.Permissions, new OwnerWorktreeApproval(), false, defaults, cfg.RequireOsIsolation, cfg.OwnerConfigPaths) { Root = source };
+            permissions = perms;
             var owned = job.Stage == Stage.Plan
                 ? await OwnedWorktreeCoordinator.CreateAsync(source, task, perms, ct)
                 : await OwnedWorktreeCoordinator.StatusAsync(source, task, perms, ct);
@@ -62,9 +64,17 @@ namespace NexaSwarmer.Worker
             return owned;
         }
 
+        async Task CheckCommandPolicy(string root, string action, string executable, string[] args)
+        {
+            if (permissions == null) throw new InvalidOperationException("Missing execution authority.");
+            var line = ProcessRunner.Quote(executable) + " " + string.Join(" ", args.Select(ProcessRunner.Quote));
+            var allowed = await permissions.RequestAsync(new PermissionRequest(action, line, "Run owner-configured command", null) { Scope = root }, ct);
+            if (!allowed.Allowed) throw new InvalidOperationException("Owner policy refused command.");
+        }
         async Task<string> Git(string root, params string[] args)
         {
             var argv = new[] { "-c", "core.hooksPath=" + hooks, "-c", "commit.gpgsign=false", "-c", "core.quotepath=false" }.Concat(args).ToArray();
+            await CheckCommandPolicy(root, "command", profile.GitExecutable, argv);
             var result = await ProcessRunner.RunAsync(profile.GitExecutable, root, argv, 60, ct, profile.ApiKeyEnvironment);
             if (result.ExitCode != 0) throw new IOException("Git command failed: " + args[0]);
             return result.Output;
@@ -101,6 +111,8 @@ namespace NexaSwarmer.Worker
                 string trx = Path.Combine(request.RunDirectory, "qa.trx");
                 if (File.Exists(trx)) throw new InvalidOperationException("Test output already exists.");
                 var args = profile.TestArguments.Select(a => a.Replace("{trx}", trx)).ToArray();
+                await CheckCommandPolicy(root, "test", profile.TestExecutable, args);
+                await CheckCommandPolicy(root, "command", profile.TestExecutable, args);
                 var result = await ProcessRunner.RunAsync(profile.TestExecutable, root, args, profile.StageTimeoutSeconds, ct, profile.ApiKeyEnvironment);
                 File.WriteAllText(Path.Combine(request.RunDirectory, "qa-output.log"), result.Output + "\n" + result.Error);
                 if (!File.Exists(trx) || !PathUtil.IsSafePath(trx) || !await Clean(root) || await Revision(root) != sha)

@@ -12,7 +12,7 @@ namespace NexaSwarmer.Server
         public static async Task<int> Main(string[] args)
         {
             if (args.Length != 0) return 2;
-            string root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NexaSwarmer");
+            string root = Path.GetFullPath(Environment.GetEnvironmentVariable("NEXASWARMER_DATA_DIR") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NexaSwarmer"));
             Directory.CreateDirectory(root);
             try
             {

@@ -7,7 +7,7 @@
     </DockPanel>
     <Border Grid.Row="1" Background="#1A293B" Padding="12" CornerRadius="6" Margin="0,0,0,12">
       <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="200"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-        <StackPanel><TextBlock Text="프로젝트" Margin="0,0,0,5"/><ComboBox x:Name="Projects" Height="32"/></StackPanel>
+        <StackPanel><TextBlock Text="프로젝트" Margin="0,0,0,5"/><ComboBox x:Name="Projects" Height="32" Foreground="#172333"><ComboBox.Resources><Style TargetType="TextBlock"><Setter Property="Foreground" Value="#172333"/></Style></ComboBox.Resources></ComboBox></StackPanel>
         <StackPanel Grid.Column="1" Margin="14,0"><TextBlock Text="개발 목표" Margin="0,0,0,5"/><TextBox x:Name="Goal" Height="32" MaxLength="16000"/></StackPanel>
         <Button Grid.Column="2" Content="업무 생성" Click="CreateJob" VerticalAlignment="Bottom" Background="#176EBD"/>
       </Grid>
@@ -16,12 +16,12 @@
       <Grid.ColumnDefinitions><ColumnDefinition Width="2*"/><ColumnDefinition Width="6"/><ColumnDefinition Width="3*"/></Grid.ColumnDefinitions>
       <DockPanel Grid.Column="0"><TextBlock DockPanel.Dock="Top" Text="업무 목록" FontSize="16" FontWeight="SemiBold" Margin="0,0,0,8"/>
         <DataGrid x:Name="Jobs" AutoGenerateColumns="False" IsReadOnly="True" SelectionMode="Single" SelectionChanged="Selected" Background="#192535" Foreground="#E6EDF3" RowBackground="#192535" AlternatingRowBackground="#203044" GridLinesVisibility="None" HeadersVisibility="Column">
-          <DataGrid.Columns><DataGridTextColumn Header="프로젝트" Binding="{Binding ProjectId}" Width="90"/><DataGridTextColumn Header="목표" Binding="{Binding Goal}" Width="*"/><DataGridTextColumn Header="상태" Binding="{Binding Stage}" Width="115"/></DataGrid.Columns>
+          <DataGrid.ColumnHeaderStyle><Style TargetType="DataGridColumnHeader"><Setter Property="Background" Value="#2A405B"/><Setter Property="Foreground" Value="#EDF6FF"/><Setter Property="Padding" Value="8,8"/><Setter Property="BorderBrush" Value="#364B62"/><Setter Property="BorderThickness" Value="0,0,1,1"/></Style></DataGrid.ColumnHeaderStyle><DataGrid.CellStyle><Style TargetType="DataGridCell"><Setter Property="Padding" Value="7,8"/><Setter Property="Foreground" Value="#E6EDF3"/><Setter Property="Background" Value="#192535"/><Setter Property="BorderThickness" Value="0"/><Style.Triggers><Trigger Property="IsSelected" Value="True"><Setter Property="Background" Value="#275A84"/><Setter Property="Foreground" Value="White"/></Trigger></Style.Triggers></Style></DataGrid.CellStyle><DataGrid.Columns><DataGridTextColumn Header="프로젝트" Binding="{Binding ProjectId}" Width="90"/><DataGridTextColumn Header="목표" Binding="{Binding Goal}" Width="*"/><DataGridTextColumn Header="상태" Binding="{Binding Stage}" Width="115"/></DataGrid.Columns>
         </DataGrid>
       </DockPanel>
       <GridSplitter Grid.Column="1" Width="6" HorizontalAlignment="Stretch" Background="#283B50"/>
       <Border Grid.Column="2" Padding="12" Background="#1A293B" CornerRadius="6">
-        <DockPanel><StackPanel DockPanel.Dock="Top"><TextBlock Text="실행 상세 · 품질 검증" FontSize="17" FontWeight="SemiBold"/><TextBlock x:Name="SelectedSummary" Text="업무를 선택하세요." TextWrapping="Wrap" Margin="0,8"/></StackPanel>
+        <DockPanel><StackPanel DockPanel.Dock="Top"><TextBlock Text="실행 상세 · 품질 검증" FontSize="17" FontWeight="SemiBold"/><TextBlock x:Name="SelectedSummary" Text="업무를 선택하세요." TextWrapping="Wrap" Margin="0,8"/><ItemsControl x:Name="Stages" Margin="0,4,0,12"><ItemsControl.ItemsPanel><ItemsPanelTemplate><UniformGrid Columns="5"/></ItemsPanelTemplate></ItemsControl.ItemsPanel><ItemsControl.ItemTemplate><DataTemplate><Border Background="{Binding Shade}" CornerRadius="5" Padding="8" Margin="2"><StackPanel><TextBlock Text="{Binding Label}" FontWeight="SemiBold"/><TextBlock Text="{Binding State}" Foreground="#D4E7FA" FontSize="11" Margin="0,5,0,0"/></StackPanel></Border></DataTemplate></ItemsControl.ItemTemplate></ItemsControl></StackPanel>
           <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right"><Button x:Name="CancelButton" Content="취소 (현재 단계 종료 후)" Click="CancelJob" IsEnabled="False"/><Button x:Name="ApproveButton" Content="검증된 후보 승인" Click="ApproveJob" IsEnabled="False" Background="#18805F"/></StackPanel>
           <TextBox x:Name="Details" IsReadOnly="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" AcceptsReturn="True" BorderThickness="0"/>
         </DockPanel>

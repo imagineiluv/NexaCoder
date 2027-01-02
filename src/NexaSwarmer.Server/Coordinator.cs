@@ -30,6 +30,29 @@ namespace NexaSwarmer.Server
             if (!profiles.TryGetValue(request.ProjectId, out var profile)) throw new ArgumentException("Unknown owner-configured project.");
             return store.Create(profile.Id, request.Goal, Revision(profile));
         }
+        public Job RetireInterrupted(string id, bool acknowledged)
+        {
+            if (!acknowledged || store.Get(id).Stage != Stage.Interrupted) throw new InvalidOperationException("Retirement requires explicit inspection.");
+            string runs = Path.Combine(directory, "runs", id);
+            if (Directory.Exists(runs))
+            {
+                foreach (var marker in Directory.EnumerateFiles(runs, "worker.pid", SearchOption.AllDirectories))
+                {
+                    var fields = File.ReadAllText(marker).Split('|');
+                    if (fields.Length != 2 || !int.TryParse(fields[0], out var pid) || !DateTime.TryParse(fields[1], null, System.Globalization.DateTimeStyles.RoundtripKind, out var started))
+                        throw new InvalidOperationException("Unverifiable worker marker.");
+                    try
+                    {
+                        using var workerProcess = Process.GetProcessById(pid);
+                        if (!workerProcess.HasExited && workerProcess.StartTime.ToUniversalTime() == started.ToUniversalTime())
+                            throw new InvalidOperationException("Owned worker still running.");
+                    }
+                    catch (ArgumentException) { /* recorded PID no longer exists */ }
+                }
+            }
+            // A dead marker alone does not prove subprocesses exited. The explicit operator acknowledgment is required.
+            return store.RetireInterrupted(id, acknowledged);
+        }
         static string Revision(ProjectProfile profile)
         {
             using var sha = SHA256.Create();

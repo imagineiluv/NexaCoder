@@ -70,7 +70,7 @@ namespace NexaSwarmer.Tests
                 Assert.Equal(Stage.Interrupted, store.Get(id).Stage);
                 Assert.Null(store.ClaimNext());
                 Assert.Throws<InvalidOperationException>(() => store.Finish(id, lease, new StageResult { Success = true }));
-                store.Cancel(id);
+                store.RetireInterrupted(id, true);
                 Assert.Equal(Stage.Cancelled, store.Get(id).Stage);
             }
         }
@@ -88,6 +88,39 @@ namespace NexaSwarmer.Tests
             Assert.Null(store.ClaimNext());
             store.ReleaseCancelled(job.Id, claim.Lease!);
             Assert.NotNull(store.ClaimNext());
+        }
+
+        [Fact]
+        public void FailedAttemptsAreBoundedAndMismatchedEvidenceNeverApproves()
+        {
+            using var store = new JobStore(dir);
+            var j = store.Create("p", "task");
+            var p = store.ClaimNext()!;
+            store.Finish(p.Id, p.Lease!, new StageResult { Success = true });
+            for (int n = 0; n < 3; n++)
+            {
+                var d = store.ClaimNext()!;
+                Assert.Equal(Stage.Develop, d.Stage);
+                store.Finish(d.Id, d.Lease!, new StageResult { Success = true, CandidateSha = Sha });
+                var q = store.ClaimNext()!;
+                store.Finish(q.Id, q.Lease!, new StageResult { Success = true, CandidateSha = Sha, Tests = 2, FailedTests = 0, SkippedTests = 1, ExitCode = 0 });
+            }
+            Assert.Equal(Stage.Failed, store.Get(j.Id).Stage);
+            Assert.Throws<InvalidOperationException>(() => store.Approve(j.Id, Sha));
+            Assert.Null(store.ClaimNext());
+        }
+
+        [Fact]
+        public void OwnerMustAcknowledgeInterruptedExecutionBeforeRetiring()
+        {
+            using var store = new JobStore(dir);
+            var j = store.Create("p", "task");
+            var claim = store.ClaimNext()!;
+            store.Interrupt(j.Id, claim.Lease!, "Uncertain exit.");
+            Assert.Throws<InvalidOperationException>(() => store.RetireInterrupted(j.Id, false));
+            Assert.Equal(Stage.Interrupted, store.Get(j.Id).Stage);
+            store.RetireInterrupted(j.Id, true);
+            Assert.Equal(Stage.Cancelled, store.Get(j.Id).Stage);
         }
 
         [Fact]
