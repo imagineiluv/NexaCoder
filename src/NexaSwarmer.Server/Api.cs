@@ -74,7 +74,9 @@ namespace NexaSwarmer.Server
                         if (!Enum.TryParse<Stage>(q["stage"], true, out var parsed)) throw new ArgumentException("Invalid stage.");
                         stage = parsed;
                     }
-                    await Reply(c, 200, store.ListPage(offset, limit, q["projectId"], stage, q["search"])); return;
+                    bool compact=false;
+                    if(q["compact"]!=null && !bool.TryParse(q["compact"],out compact)) throw new ArgumentException("Invalid compact mode.");
+                    await Reply(c, 200, store.ListPage(offset, limit, q["projectId"], stage, q["search"],q["status"],q["boardSearch"],compact)); return;
                 }
 
                 if (method == "GET" && path == "/api/v1/jobs") { await Reply(c, 200, store.List()); return; }

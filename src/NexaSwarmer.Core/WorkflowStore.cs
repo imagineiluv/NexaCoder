@@ -228,6 +228,7 @@ namespace NexaSwarmer.Core
             if(next!=null) records.Add(Record("schedule",next.Id,next,true));
             CommitWorkflow(records,created);
             occurrences.Add(o.Id,Copy(o)); foreach(var job in created) jobs.Add(job.Id,Clone(job));
+            if(created.Count>0) InvalidateReads();
             if(next!=null) schedules[next.Id]=Copy(next);
         }
         void CommitWorkflow(IReadOnlyList<WorkflowRecord> records,IReadOnlyList<Job> created)

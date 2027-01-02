@@ -111,28 +111,81 @@ namespace NexaSwarmer.Core
                 Save(job); return Clone(job);
             }
         }
-        public Job Get(string id) { lock (gate) return Clone(Lookup(id)); }
-        public IReadOnlyList<Job> List() { lock (gate) { CheckAlive(); return jobs.Values.OrderByDescending(j => j.CreatedUtc).Select(Clone).ToArray(); } }
-        public JobPage ListPage(int offset, int limit = 50, string? projectId = null, Stage? stage = null, string? search = null)
+        // Published jobs are owned by the store and replaced, never edited in place.
+        // Readers linearize at snapshot capture; expensive work runs outside the writer gate.
+        Job[]? readSnapshot;
+        long readGeneration;
+        void InvalidateReads()
+        {
+            readSnapshot = null;
+            unchecked { readGeneration++; }
+        }
+        Job[] CaptureJobs()
+        {
+            lock (gate) { CheckAlive(); return readSnapshot ?? (readSnapshot = jobs.Values.ToArray()); }
+        }
+        public Job Get(string id)
+        {
+            Job current; lock (gate) current = Lookup(id);
+            return Clone(current);
+        }
+        public IReadOnlyList<Job> List() => CaptureJobs().OrderByDescending(j => j.CreatedUtc).Select(Clone).ToArray();
+
+        static string BoardStatus(Job j)
+        {
+            if (j.Stage == Stage.Cancelled && j.Lease != null) return "cancelling";
+            if (j.Stage == Stage.AwaitingApproval) return "approval";
+            if (j.Stage == Stage.Interrupted) return "interrupted";
+            if (j.Stage == Stage.Approved) return "approved";
+            if (j.Stage == Stage.Cancelled) return "cancelled";
+            if (j.Stage == Stage.Failed) return "failed";
+            return j.Lease != null ? "running" : "queued";
+        }
+        static bool MatchesBoard(Job j, string state, string[] terms)
+        {
+            if (terms.Length == 0) return true;
+            var fields = new[]{j.Id,j.ProjectId,j.Goal,j.CandidateSha,j.VerifiedSha,state,j.Stage.ToString()};
+            return terms.All(t=>fields.Any(f=>f!=null && f.IndexOf(t,StringComparison.OrdinalIgnoreCase)>=0));
+        }
+        static Job CompactJob(Job j) => new Job {
+            SchemaVersion=j.SchemaVersion,Id=j.Id,ProjectId=j.ProjectId,Goal=j.Goal,ProfileRevision=j.ProfileRevision,
+            Provenance=j.Provenance,ConfiguredModels=j.ConfiguredModels?.ToDictionary(x=>x.Key,x=>x.Value),
+            RequiresQaPlan=j.RequiresQaPlan,Stage=j.Stage,InterruptedStage=j.InterruptedStage,Lease=j.Lease,
+            CandidateSha=j.CandidateSha,VerifiedSha=j.VerifiedSha,Attempts=j.Attempts,CreatedUtc=j.CreatedUtc,UpdatedUtc=j.UpdatedUtc,
+            WorkflowOccurrenceId=j.WorkflowOccurrenceId,WorkflowNodeId=j.WorkflowNodeId,RequiredBaseSha=j.RequiredBaseSha,
+            RequiredAncestorShas=j.RequiredAncestorShas.ToList()
+        };
+        public JobPage ListPage(int offset, int limit = 50, string? projectId = null, Stage? stage = null, string? search = null,
+            string? status = null, string? boardSearch = null, bool compact = false)
         {
             if (offset < 0 || limit < 1 || limit > 100) throw new ArgumentOutOfRangeException(nameof(limit));
             if (projectId != null) ValidateId(projectId);
             if (stage.HasValue && !Enum.IsDefined(typeof(Stage), stage.Value)) throw new ArgumentException("Invalid stage.");
-            if (search != null && search.Length > 256) throw new ArgumentException("Search too long.");
-            lock (gate)
+            if (search != null && search.Length > 256 || boardSearch != null && boardSearch.Length > 256) throw new ArgumentException("Search too long.");
+            status=status?.ToLowerInvariant();
+            if(status!=null && status!="all" && status!="queued" && status!="running" && status!="cancelling" &&
+                status!="approval" && status!="approved" && status!="failed" && status!="interrupted" && status!="cancelled")
+                throw new ArgumentException("Invalid board status.");
+            var terms=(boardSearch??"").Split(new[]{' ','\t','\r','\n'},StringSplitOptions.RemoveEmptyEntries);
+            var snapshot=CaptureJobs();
+            var counts=new JobStatusCounts();
+            var matches=new List<Job>();
+            foreach(var j in snapshot)
             {
-                CheckAlive();
-                var matches = jobs.Values.Where(j =>
+                var state=BoardStatus(j);
+                counts.Add(state);
+                if ((status==null || status=="all" || state==status) &&
                     (projectId == null || string.Equals(projectId, j.ProjectId, StringComparison.OrdinalIgnoreCase)) &&
                     (!stage.HasValue || stage.Value == j.Stage) &&
                     (string.IsNullOrEmpty(search) || j.Id.IndexOf(search!, StringComparison.OrdinalIgnoreCase) >= 0 ||
                     j.Goal.IndexOf(search!, StringComparison.OrdinalIgnoreCase) >= 0 ||
-                    j.ProjectId.IndexOf(search!, StringComparison.OrdinalIgnoreCase) >= 0))
-                    .OrderByDescending(j => j.CreatedUtc).ThenBy(j => j.Id, StringComparer.Ordinal).ToArray();
-                return new JobPage { Total = matches.Length, Offset = offset, Limit = limit, Jobs = matches.Skip(offset).Take(limit).Select(Clone).ToArray() };
+                    j.ProjectId.IndexOf(search!, StringComparison.OrdinalIgnoreCase) >= 0) &&
+                    MatchesBoard(j,state,terms)) matches.Add(j);
             }
+            return new JobPage { Total=matches.Count,AllTotal=snapshot.Length,Counts=counts,Compact=compact,Offset=offset,Limit=limit,
+                Jobs=matches.OrderByDescending(j=>j.CreatedUtc).ThenBy(j=>j.Id,StringComparer.Ordinal).Skip(offset).Take(limit)
+                    .Select(j=>compact?CompactJob(j):Clone(j)).ToArray() };
         }
-
 
         public Job? ClaimNext() => ClaimNext(1, null);
 
@@ -319,17 +372,45 @@ namespace NexaSwarmer.Core
             // Publish in-memory state only after NexaDB's transaction commits.
             string payload = JsonSerializer.Serialize(next, Json);
             try { database.Save(next.Id, payload); } catch { faulted = true; throw; }
-            jobs[next.Id] = Clone(next);
+            jobs[next.Id] = Clone(next); InvalidateReads();
         }
 
         public void Dispose() { lock (gate) { if (!disposed) { disposed = true; owner.Dispose(); } } }
     }
     public sealed class JobPage
     {
+        public int AllTotal { get; set; }
+        public JobStatusCounts Counts { get; set; } = new JobStatusCounts();
+        public bool Compact { get; set; }
         public int Total { get; set; }
         public int Offset { get; set; }
         public int Limit { get; set; }
         public Job[] Jobs { get; set; } = Array.Empty<Job>();
+    }
+    public sealed class JobStatusCounts
+    {
+        public int Queued {get;set;}
+        public int Running {get;set;}
+        public int Cancelling {get;set;}
+        public int Approval {get;set;}
+        public int Approved {get;set;}
+        public int Failed {get;set;}
+        public int Interrupted {get;set;}
+        public int Cancelled {get;set;}
+        internal void Add(string status)
+        {
+            switch(status){
+                case "queued":Queued++;break;
+                case "running":Running++;break;
+                case "cancelling":Cancelling++;break;
+                case "approval":Approval++;break;
+                case "approved":Approved++;break;
+                case "failed":Failed++;break;
+                case "interrupted":Interrupted++;break;
+                case "cancelled":Cancelled++;break;
+                default:throw new InvalidOperationException("Invalid board state.");
+            }
+        }
     }
 }
 
