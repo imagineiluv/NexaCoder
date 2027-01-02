@@ -16,6 +16,21 @@ namespace NexaCoder.Tests
     public class TestBenchMcpTests
     {
         [Fact]
+        public void DeviceTimingRejectsImpossibleCountsAndPercentiles()
+        {
+            var node=new JsonObject {["device"]="pc",["id"]="A",["kind"]="Processing",["count"]=1,
+                ["meanUs"]=1000d,["medianUs"]=1000d,["p95Us"]=1000d,["maxUs"]=1000d};
+            var data=new JsonObject {["scenario"]="test",["version"]="v1",["timed"]=1,["repetitions"]=1,
+                ["rounds"]=new JsonArray(new JsonObject{["verdict"]="Pass",["elapsedUs"]=1000L}),["nodes"]=new JsonArray(node)};
+            Assert.Equal(1d,Assert.Single(new CycleBreakdown(data).Entries).Mean);
+            node["count"]=2;
+            Assert.Throws<InvalidDataException>(()=>new CycleBreakdown(data));
+            node["count"]=1;
+            node["p95Us"]=1200d;
+            Assert.Throws<InvalidDataException>(()=>new CycleBreakdown(data));
+        }
+
+        [Fact]
         public async Task CycleAdviceIsBoundToMeasuredEventsAndNeverEchoesModelText()
         {
             var row=new JsonObject {["id"]="private-job",["device"]="private-device",["kind"]="Communication",

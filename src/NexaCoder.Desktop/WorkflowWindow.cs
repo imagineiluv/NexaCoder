@@ -16,6 +16,73 @@ namespace NexaCoder.Desktop
 {
     public partial class MainWindow
     {
+        async void OpenBatch(object sender,RoutedEventArgs args)
+        {
+            try
+            {
+                var server=_vm.ScenarioServer??throw new IOException("Connect the local TestBench server.");
+                bool Allowed()=>server==_vm.ScenarioServer && _vm.GraphToolsAllowed(CycleBreakdown.Tool);
+                if(!Allowed()) throw new IOException("Batch access denied.");
+                var picker=new Microsoft.Win32.OpenFileDialog {Title="반복 시험 기록 선택",Filter="TestBench batch|*.json",
+                    InitialDirectory=EvidenceHistory.Project(server,CycleBreakdown.Tool)};
+                if(picker.ShowDialog(this)!=true || !Allowed())return;
+                using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                var report=new CycleBreakdown(await CycleBreakdown.ReadAsync(server,picker.FileName,null,timeout.Token));
+                if(Allowed()) ShowBatch(report,server,picker.FileName,Allowed);
+            }
+            catch(Exception ex){MessageBox.Show(this,ex.Message,"반복 시험 분석");}
+        }
+
+        void ShowBatch(CycleBreakdown report,McpServerConnection server,string file,Func<bool> allowed)
+        {
+            var panel=new DockPanel { Margin=new Thickness(20) };
+            var window=new Window { Owner=this,Title="장비별 소요 시간  ·  ms",Width=1040,Height=560,MinWidth=600,MinHeight=360,
+                WindowStartupLocation=WindowStartupLocation.CenterOwner,Content=panel };
+            window.SetResourceReference(BackgroundProperty,"BgBrush");
+            window.SetResourceReference(ForegroundProperty,"TextBrush");
+            var header=new TextBlock { Text=report.Heading,TextWrapping=TextWrapping.Wrap,FontSize=17 };
+            var filters=new WrapPanel { Margin=new Thickness(0,16,0,16) };
+            var devices=new ComboBox { Width=180,ItemsSource=new[]{"모든 장비"}.Concat(report.Entries.Select(e=>e.Device).Distinct()).ToArray(),SelectedIndex=0 };
+            var trials=new ComboBox { Width=265,Margin=new Thickness(12,0,12,0),
+                ItemsSource=report.Trials.Select((r,i)=>$"{i+1}회  ·  {r.Verdict}  ·  {r.Elapsed/1000d:0.###} ms").ToArray(),SelectedIndex=0 };
+            var open=new Button { Content="회차 타임라인",Padding=new Thickness(12,4,12,4),IsEnabled=report.Trials.Length>0 };
+            filters.Children.Add(devices); filters.Children.Add(trials); filters.Children.Add(open);
+            var note=new TextBlock { Text=report.Entries.Length==0?"통계에 포함할 측정값이 없습니다.":
+                "성공 회차의 작업별 분포   ·   P95 내림차순   ·   시간 단위 ms",Margin=new Thickness(0,0,0,12) };
+            foreach(var part in new FrameworkElement[]{header,filters,note}){DockPanel.SetDock(part,Dock.Top);panel.Children.Add(part);}
+            var grid=new DataGrid { AutoGenerateColumns=false,IsReadOnly=true,CanUserAddRows=false,RowHeight=34,
+                HeadersVisibility=DataGridHeadersVisibility.Column,ItemsSource=report.Entries };
+            void Column(string title,string key,int width,bool time=false)
+            {
+                var binding=new System.Windows.Data.Binding(key);
+                if(time)binding.StringFormat="0.###";
+                grid.Columns.Add(new DataGridTextColumn { Header=title,Binding=binding,Width=width });
+            }
+            Column("장비","Device",150);Column("작업","Id",170);Column("유형","Kind",150);Column("표본","Count",70);
+            Column("평균","Mean",100,true);Column("중앙값","Median",100,true);Column("P95","P95",100,true);Column("최대","Max",100,true);
+            panel.Children.Add(grid);
+            devices.SelectionChanged+=(_,__)=>grid.ItemsSource=report.Entries.Where(e=>devices.SelectedIndex==0 || e.Device==(string)devices.SelectedItem).ToArray();
+            using var lifetime=new CancellationTokenSource();
+            window.Closed+=(_,__)=>lifetime.Cancel();
+            open.Click+=async (_,__)=>{
+                if(!allowed() || trials.SelectedIndex<0)return;
+                int index=trials.SelectedIndex;
+                open.IsEnabled=trials.IsEnabled=false;
+                try
+                {
+                    using var timer=CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+                    timer.CancelAfter(TimeSpan.FromSeconds(30));
+                    var trace=new CycleTimeline(await CycleBreakdown.ReadAsync(server,file,index+1,timer.Token));
+                    var trial=report.Trials[index];
+                    if(trace.Elapsed!=trial.Elapsed || trace.Verdict!=trial.Verdict)throw new IOException("기록이 변경되었습니다. 파일을 다시 여세요.");
+                    if(allowed() && window.IsVisible)RenderTimeline(window,trace,()=>_vm.Settings?.Llm);
+                }
+                catch(Exception ex){if(window.IsVisible)MessageBox.Show(window,ex.Message);}
+                finally{open.IsEnabled=trials.IsEnabled=true;}
+            };
+            window.ShowDialog();
+        }
+
         async void CompareCycles(object sender,RoutedEventArgs args)
         {
             try

@@ -10,6 +10,50 @@ using NexaCoder.Core.Llm;
 
 namespace NexaCoder.Core.Mcp
 {
+    public sealed class CycleBreakdown
+    {
+        public const string Tool="tb_cycle_batch";
+        public sealed record Entry(string Device,string Id,string Kind,int Count,double Mean,double Median,double P95,double Max);
+        public sealed record Trial(string Verdict,long Elapsed);
+        public string Heading { get; }
+        public Entry[] Entries { get; }
+        public Trial[] Trials { get; }
+
+        public static async Task<JsonNode> ReadAsync(McpServerConnection server,string file,int? round,CancellationToken token)
+        {
+            string root=EvidenceHistory.Project(server,Tool);
+            if (!PathUtil.IsUnder(root,file)) throw new IOException("Choose a batch in the connected project.");
+            var args=new JsonObject {["path"]=PathUtil.Relative(root,file)};
+            if(round.HasValue) args["round"]=round.Value;
+            var result=await server.CallAsync(Tool,args,token);
+            token.ThrowIfCancellationRequested();
+            if(result.IsError || root!=EvidenceHistory.Project(server,Tool)) throw new IOException("Check the batch file and TestBench connection.");
+            return JsonNode.Parse(result.Text)??throw new InvalidDataException();
+        }
+
+        public CycleBreakdown(JsonNode report)
+        {
+            InvalidDataException Invalid()=>new InvalidDataException("Invalid TestBench batch statistics.");
+            string Id(JsonNode? row,string key)=>(string?)row?[key] is string s && s.Length is >0 and <=96 &&
+                s.All(c=>char.IsLetterOrDigit(c) || c is '-' or '_' or '.')?s:throw Invalid();
+            if(report["rounds"] is not JsonArray rounds || rounds.Count>128 || report["nodes"] is not JsonArray nodes ||
+                (int?)report["timed"] is not int timed || timed<0 || timed>rounds.Count ||
+                (int?)report["repetitions"] is not int planned || planned is <1 or >128) throw Invalid();
+            Trials=rounds.Select(r=>new Trial(Id(r,"verdict"),(long?)r?["elapsedUs"]??-1)).ToArray();
+            if(Trials.Any(t=>t.Elapsed<0 || t.Verdict is not ("Pass" or "Fail" or "Cancelled" or "Incomplete" or "Timeout")) ||
+                timed>Trials.Count(t=>t.Verdict=="Pass" && t.Elapsed>0))throw Invalid();
+            string status=(bool?)report["functionalPass"] switch {true=>"통과",false=>"실패",_=>"미확인"};
+            Heading=$"{Id(report,"scenario")}   /   {Id(report,"version")}    •    기능 {status}    •    기록 {rounds.Count}/{planned}회    •    통계 포함 {timed}회";
+            Entries=nodes.Select(r=>{
+                double Ms(string key)=>(double?)r?[key] is double us && us>=0 && us<=9007199254740991d ? us/1000d:throw Invalid();
+                var e=new Entry(Id(r,"device"),Id(r,"id"),Id(r,"kind"),(int?)r?["count"]??0,
+                    Ms("meanUs"),Ms("medianUs"),Ms("p95Us"),Ms("maxUs"));
+                if(e.Count<1 || e.Count>timed || e.Mean>e.Max || e.Median>e.P95 || e.P95>e.Max)throw Invalid();
+                return e;
+            }).ToArray();
+        }
+    }
+
     public static class CycleReview
     {
         public const string Tool="tb_cycle_compare";
