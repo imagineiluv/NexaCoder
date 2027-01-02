@@ -1094,10 +1094,10 @@ namespace NexaCoder.Tests
         {
             string exe=Environment.GetEnvironmentVariable("NEXA_TESTBENCH_VERIFIED_EXE")!;using var repo=new TempRepo();
             const string map="<PLCDriver><BlockMap><Block Name=\"REQ\" DeviceCode=\"M\" HeadDevice=\"100\" Points=\"1\"><Item Name=\"START\" Offset=\"0\" Points=\"1\" Representation=\"BIT\"/></Block><Block Name=\"STATUS\" DeviceCode=\"M\" HeadDevice=\"200\" Points=\"1\"><Item Name=\"READY\" Offset=\"0\" Points=\"1\" Representation=\"BIT\"/></Block></BlockMap></PLCDriver>";
-            repo.Write("map.xml",map);string source=repo.Write("spec.txt","PLC1 REQ.START M100 1 BIT bool mc3e listen 5001 trigger 1\nPLC1 STATUS.READY M200 1 BIT bool mc3e listen 5001 reply 1");
+            repo.Write("map.xml",map);string source=repo.Write("spec.tsv","PLC1\tREQ.START\tM100\t1\tBIT\tbool\tmc3e\tlisten\t5001\ttrigger\t1\nPLC1\tSTATUS.READY\tM200\t1\tBIT\tbool\tmc3e\tlisten\t5001\treply\t1");
             var config=TestBenchConfig(exe,repo.Root,false,false);using var manager=new McpManager(config,repo.Root);await manager.PrepareAsync("TestBench HCM",_=>{},CancellationToken.None);
             var context=repo.Context(autoApprove:false,prompt:new FixedApproval(ApprovalAnswer.Yes));
-            var raw=await new NexaCoder.Tools.ReadTool().Run(context,new{path="spec.txt",view="document-evidence"});Assert.False(raw.IsError,raw.Output);
+            var raw=await new NexaCoder.Tools.ReadTool().Run(context,new{path="spec.tsv",view="document-evidence"});Assert.False(raw.IsError,raw.Output);
             string digest=(string)JsonNode.Parse(raw.Output)!["sourceSha256"]!;
             var discover=await new NexaCoder.Tools.AuthoringDiscoverTool(manager).Run(context,new{artifactKind="document-evidence",format="nexa-document-evidence/1"});
             Assert.False(discover.IsError,discover.Output);Assert.Contains("reviewDocument",discover.Output);
@@ -1111,11 +1111,11 @@ namespace NexaCoder.Tests
             var proposal=new JsonObject{["schema"]="nexa-grounded-signals/1",["rows"]=new JsonArray(Row("REQ.START","M100","trigger","f-000001"),Row("STATUS.READY","M200","reply","f-000002"))};
             var arguments=new JsonObject{["json"]=proposal.ToJsonString(),["map"]="map.xml"};
             var request=new JsonObject{["server"]="testbench",["skillId"]="grounded-specification",["capability"]="reviewDocument",["artifactKind"]="document-evidence",["format"]="nexa-document-evidence/1",
-                ["sources"]=new JsonArray(new JsonObject{["path"]="spec.txt",["sourceRevision"]=digest}),["arguments"]=arguments};
+                ["sources"]=new JsonArray(new JsonObject{["path"]="spec.tsv",["sourceRevision"]=digest}),["arguments"]=arguments};
             var tool=new NexaCoder.Tools.AuthoringPreviewTool(manager);var result=await tool.Run(context,request);
             Assert.False(result.IsError,result.Output);var receipt=JsonNode.Parse(result.Output)!;Assert.True((bool)receipt["workflowValid"]!);Assert.False((bool)receipt["saved"]!);Assert.False((bool)receipt["executed"]!);
             arguments["evidence"]="[]";Assert.True((await tool.Run(context,request)).IsError);arguments.Remove("evidence");
-            var denied=repo.Context(autoApprove:true,rules:new[]{new PermissionRule("read","spec.txt",PermissionEffect.Deny)});Assert.True((await tool.Run(denied,request)).IsError);
+            var denied=repo.Context(autoApprove:true,rules:new[]{new PermissionRule("read","spec.tsv",PermissionEffect.Deny)});Assert.True((await tool.Run(denied,request)).IsError);
             File.AppendAllText(source,"\nchanged");Assert.True((await tool.Run(context,request)).IsError);
             Assert.Equal(map,repo.Read("map.xml"));Assert.Equal(2,Directory.GetFiles(repo.Root).Length);
         }

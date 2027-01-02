@@ -115,11 +115,13 @@ namespace NexaCoder.Tests
             Assert.Contains(evidence.Fragments,f=>f.Location.StartsWith("p.3",StringComparison.Ordinal)&&f.Text=="Next");
             Assert.False(evidence.Complete);
         }
-        [Fact]
-        public void GenericTextEvidenceRetainsLocationsAndRawSpacing()
+        [Theory]
+        [InlineData("spec.txt")]
+        [InlineData("spec.tsv")]
+        public void GenericTextEvidenceRetainsLocationsAndRawSpacing(string name)
         {
             using var input=new MemoryStream(Encoding.UTF8.GetBytes(" left\t\t right \n\nlast"));
-            var evidence=NexaCoder.Tools.Excel.DocumentEvidence.Read("spec.txt",input,default);
+            var evidence=NexaCoder.Tools.Excel.DocumentEvidence.Read(name,input,default);
             Assert.True(evidence.Complete);Assert.Collection(evidence.Fragments,
                 f=>{Assert.Equal("line 1",f.Location);Assert.Equal(" left\t\t right ",f.Text);},
                 f=>{Assert.Equal("line 3",f.Location);Assert.Equal("last",f.Text);});

@@ -49,7 +49,7 @@ namespace NexaCoder.Tools
             ("limit", Schema.Integer("Maximum lines or logical rows to read."), false),
             ("symbol", Schema.String("C# type or member to read instead of a line range."), false),
             ("sheet", Schema.String("Excel: sheet or range, e.g. \"Sheet1\" or \"Sheet1!C5:H40\" (default: the first sheet). SQLite: table (default: list the tables)."), false),
-            ("view", Schema.String("Excel: diagram. XLSX/PDF/TXT/MD: document-evidence (generic sparse provenance); TSV/TXT: table, raw, scenario, validate_scenario."), false),
+            ("view", Schema.String("Excel: diagram. XLSX/PDF/TXT/TSV/MD: document-evidence (generic sparse provenance); TSV/TXT: table, raw, scenario, validate_scenario."), false),
             ("headerRow", Schema.Integer("Scenario: row with EQP/PLC, HCM and TC headings."), false),
             ("sourceRevision", Schema.String("Document evidence or TSV/TXT: exact sourceRevision from previous page; refuse changed files."), false),
             ("profileJson", Schema.String("validate_scenario: complete candidate JSON."), false),

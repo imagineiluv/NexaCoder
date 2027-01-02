@@ -45,7 +45,7 @@ namespace NexaCoder.Tools.Excel
             }
             switch(Path.GetExtension(name).ToLowerInvariant())
             {
-                case ".txt": case ".md":
+                case ".txt": case ".md": case ".tsv":
                     using(var reader=new StreamReader(snapshot,new UTF8Encoding(false,true),true))
                     {
                         int line=0;while(!limit&&reader.ReadLine() is string text)
@@ -92,7 +92,7 @@ namespace NexaCoder.Tools.Excel
                         }
                     }
                     break;
-                default:throw new InvalidDataException("Select .xlsx, .pdf, .txt or .md.");
+                default:throw new InvalidDataException("Select .xlsx, .pdf, .txt, .tsv or .md.");
             }
             if(fragments.Count==0)Add("document",name,"","no-readable-text");
             return new DocumentEvidenceResult(Schema,name,hash,Array.AsReadOnly(fragments.ToArray()),complete);
