@@ -185,6 +185,7 @@
     <Compile Include="Mcp\McpClient.cs" />
     <Compile Include="Mcp\McpContextPreview.cs" />
     <Compile Include="Mcp\McpTools.cs" />
+    <Compile Include="Mcp\AuthoringCatalog.cs" />
     <Compile Include="Mcp\McpTransports.cs" />
     <Compile Include="Mcp\SimulatorServers.cs" />
     <Compile Include="Mcp\BuiltInMcpRegistry.cs" />

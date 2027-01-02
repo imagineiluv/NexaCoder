@@ -165,6 +165,7 @@
     <Compile Include="GeneralSettingsTests.cs" />
     <Compile Include="GeneralSettingsWindowTests.cs" />
     <Compile Include="TestBenchMcpTests.cs" />
+    <Compile Include="AuthoringCatalogTests.cs" />
     <Compile Include="ExcelTests.cs" />
     <Compile Include="EmptyEditTests.cs" />
     <Compile Include="FreshStartTests.cs" />

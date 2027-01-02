@@ -46,12 +46,14 @@ namespace NexaCoder.Core.Mcp
         McpClient? _client;
         IReadOnlyList<McpToolInfo> _tools = Array.Empty<McpToolInfo>();
         bool _disposed;
+        readonly Func<string,bool>? _mayInspectCatalog;
 
-        public McpServerConnection(string name, McpServerOptions options, string root, Func<McpServerConnection, IMcpTransport>? transportFactory = null)
+        public McpServerConnection(string name, McpServerOptions options, string root, Func<McpServerConnection, IMcpTransport>? transportFactory = null,Func<string,bool>? mayInspectCatalog=null)
         {
             Name = name;
             Options = options;
             _root = root;
+            _mayInspectCatalog=mayInspectCatalog;
             _transportFactory = transportFactory ?? (c => c.CreateTransport());
             _onDemand = options.BuiltIn is not null && string.Equals(options.Offer, "onRequest", StringComparison.OrdinalIgnoreCase);
             _state = !options.Enabled ? McpServerState.Disabled
@@ -109,41 +111,110 @@ namespace NexaCoder.Core.Mcp
         public string AuthoringStatus => IsConnected ? _authoring : "";
         string _authoring = "";
 
-        // Only the built-in local TestBench has a fixed, read-only discovery contract.
-        // A remote tool's readOnlyHint alone must never trigger an automatic invocation.
-        async Task<string> InspectAuthoringAsync(McpClient client, IReadOnlyList<McpToolInfo> tools, TimeSpan timeout, CancellationToken token)
+        public McpAuthoringCatalog? AuthoringCatalog => IsConnected ? Volatile.Read(ref _catalog) : null;
+        McpAuthoringCatalog? _catalog;
+        int _catalogGeneration;
+        readonly object _catalogGate=new();
+        int InvalidateCatalog()
         {
-            if (Options.BuiltIn == null) return "";
+            lock(_catalogGate)
+            {
+                int generation=Interlocked.Increment(ref _catalogGeneration);
+                Volatile.Write(ref _catalog,null);
+                _authoring="";
+                return generation;
+            }
+        }
+
+        // Catalog discovery remains restricted to the exact owner-enabled local built-in server.
+        // A third-party readOnlyHint alone never triggers a call.
+        async Task<(string Status,McpAuthoringCatalog? Catalog)> InspectAuthoringAsync(McpClient client, IReadOnlyList<McpToolInfo> tools, TimeSpan timeout, CancellationToken token)
+        {
+            if (Options.BuiltIn == null) return ("",null);
             bool Has(string name) => tools.Any(t => t.Name == name && t.ReadOnlyHint);
-            if (Has("emu_nodes") && Has("emu_check")) return "Workflow · emu_nodes → emu_check";
-            if (Has("sim_guide") && Has("sim_check")) return "SECS scenario · sim_guide → sim_check";
-            if (Name != BuiltInMcpRegistry.TestBench || !Has("authoring_catalog") || Options.Url != null) return "";
-            const string unavailable = "Scenario guide unavailable";
+            if (!Has("authoring_catalog") || Options.Url != null)
+            {
+                if (Has("emu_nodes") && Has("emu_check")) return ("Workflow · emu_nodes → emu_check",null);
+                if (Has("sim_guide") && Has("sim_check")) return ("SECS scenario · sim_guide → sim_check",null);
+                return ("",null);
+            }
+            const string unavailable="Scenario guide unavailable";
+            if(_mayInspectCatalog?.Invoke("authoring_catalog")==false)return (unavailable,null);
             try
             {
-                var answer = await client.CallToolAsync("authoring_catalog", new JsonObject(), timeout, token).ConfigureAwait(false);
-                if (answer.IsError || answer.Text.Length > 16384) return unavailable;
-                var root = JsonNode.Parse(answer.Text) as JsonObject;
-                if (root?["version"]?.ToJsonString() != "1" || root["skills"] is not JsonArray skills) return unavailable;
-                if (skills.Count == 0) return "No authoring skills";
-                foreach (var item in skills.OfType<JsonObject>())
+                var answer=await client.CallToolAsync("authoring_catalog",new JsonObject(),timeout,token).ConfigureAwait(false);
+                if(answer.IsError||answer.Text.Length>16384)return (unavailable,null);
+                var root=AuthoringValidation.Object(answer.Text,16384);
+                McpAuthoringCatalog? catalog=null;
+                string v2Failure="";
+                if(root.ContainsKey("schema"))
                 {
-                    if (McpClient.Str(item["skillId"]) != "testbench-scenario" ||
-                        McpClient.Str(item["artifactKind"]) != "scenario" ||
-                        McpClient.Str(item["format"]) != "nexa-scenario/0.1" ||
-                        McpClient.Str(item["guideTool"]) != "tb_authoring_guide" ||
-                        McpClient.Str(item["checkTool"]) != "tb_validate_draft" ||
-                        !Has("tb_authoring_guide") || !Has("tb_validate_draft")) continue;
-                    var version = McpClient.Str(item["version"]);
-                    if (version is null || !Regex.IsMatch(version, @"\A[0-9]{1,4}(\.[0-9]{1,4}){1,3}\z")) return unavailable;
-                    return $"TestBench scenario v{version} · tb_authoring_guide → tb_validate_draft";
+                    try {catalog=McpAuthoringCatalog.Parse(answer.Text,tools);}
+                    catch(ArgumentException){v2Failure=" (v2 catalog unavailable; legacy discovery only)";}
                 }
-                return unavailable;
+                // Preserve v1 UI and agent hint during the additive contract transition. No silent downgrade of a malformed v2 contract.
+                if(Name!=BuiltInMcpRegistry.TestBench||root["version"]?.ToJsonString()!="1"||root["skills"] is not JsonArray skills)
+                    return (catalog==null?unavailable:$"{catalog.Skills.Count} authoring skills",catalog);
+                if(skills.Count==0)return ("No authoring skills",catalog);
+                foreach(var item in skills.OfType<JsonObject>())
+                {
+                    if(McpClient.Str(item["skillId"])!="testbench-scenario" ||
+                        McpClient.Str(item["artifactKind"])!="scenario" ||
+                        McpClient.Str(item["format"])!="nexa-scenario/0.1" ||
+                        McpClient.Str(item["guideTool"])!="tb_authoring_guide" ||
+                        McpClient.Str(item["checkTool"])!="tb_validate_draft" ||
+                        !Has("tb_authoring_guide")||!Has("tb_validate_draft"))continue;
+                    var version=McpClient.Str(item["version"]);
+                    if(version==null||!Regex.IsMatch(version,@"\A[0-9]{1,4}(\.[0-9]{1,4}){1,3}\z"))return (unavailable,null);
+                    return ($"TestBench scenario v{version} · tb_authoring_guide → tb_validate_draft"+v2Failure,catalog);
+                }
+                return (catalog==null?unavailable:$"{catalog.Skills.Count} authoring skills",catalog);
             }
-            catch (Exception ex) when (ex is JsonException or McpException or InvalidOperationException or ArgumentException or IOException)
+            catch(Exception ex) when(ex is JsonException or McpException or InvalidOperationException or ArgumentException or IOException)
+            {return (unavailable,null);}
+        }
+
+        // Explicit generic authoring broker, read-only foundation. Never reconnect or reissue a bound capability.
+        // Existing domain tool execution remains unchanged until the owner API provides full revision-safe mutation receipts.
+        public async Task<ToolResult> InvokeAuthoringAsync(McpAuthoringCapability capability,JsonObject arguments,ToolContext context,CancellationToken cancellationToken,McpArtifactRef? artifact=null)
+        {
+            var catalog=AuthoringCatalog;var client=_client;int generation=Volatile.Read(ref _catalogGeneration);
+            bool Current()
             {
-                return unavailable;
+                if(catalog==null||client==null||!ReferenceEquals(catalog,AuthoringCatalog)||!ReferenceEquals(client,_client)||
+                    generation!=Volatile.Read(ref _catalogGeneration)||!Options.Enabled||Options.BuiltIn==null||Options.Url!=null||
+                    State!=McpServerState.Connected||!client.IsConnected)return false;
+                return catalog.Skills.Any(s=>s.Capabilities.Any(c=>ReferenceEquals(c,capability))) &&
+                       Tools.Count(t=>capability.Matches(t))==1;
             }
+            if(!Current()||!string.Equals(PathUtil.Normalize(_root),PathUtil.Normalize(context.Root),StringComparison.OrdinalIgnoreCase) ||
+                context.Permissions.Evaluate(PermissionEngine.McpStartAction,Name)==PermissionEffect.Deny)
+                return ToolResult.Error("Authoring capability is unavailable or stale; refresh the owner connection.");
+            var args=(JsonObject)arguments.DeepClone();
+            if(!capability.Accepts(args))return ToolResult.Error("Invalid authoring arguments.");
+            if(capability.RequiresExactRevision)
+            {
+                // A declaration does not establish revision binding. The request must carry the matching exact digest.
+                if(artifact==null||!catalog!.Skills.Any(s=>s.Capabilities.Any(c=>ReferenceEquals(c,capability))&&s.ArtifactKind==artifact.ArtifactKind&&s.Formats.Contains(artifact.Format))||
+                    McpClient.Str(args["sourceRevision"])!=artifact.Revision)
+                    return ToolResult.Error("An exact artifact source revision is required by this capability.");
+            }
+            var preview=args.ToJsonString(new JsonSerializerOptions{WriteIndented=true});
+            if(capability.RequiresFreshConfirmation&&preview.Length>2000)return ToolResult.Error("Complete authoring approval preview exceeds the limit.");
+            if(preview.Length>2000)preview=preview.Substring(0,2000)+"\n...";
+            var permission=await context.Permissions.RequestAsync(new PermissionRequest(PermissionEngine.McpAction,
+                Name+"/"+capability.Tool,$"Call {capability.Tool} of MCP server {Name}",preview){EveryTime=capability.RequiresFreshConfirmation},cancellationToken).ConfigureAwait(false);
+            if(!permission.Allowed)return ToolResult.Error(permission.Reason??"Not allowed.");
+            if(!Current()||context.Permissions.Evaluate(PermissionEngine.McpAction,Name+"/"+capability.Tool)==PermissionEffect.Deny)
+                return ToolResult.Error("Authoring capability changed while approval was pending; refresh before calling.");
+            try
+            {
+                var result=await client!.CallToolAsync(capability.Tool,args,TimeSpan.FromSeconds(Math.Max(1,Options.TimeoutSeconds)),cancellationToken).ConfigureAwait(false);
+                if(!Current())return ToolResult.Error("Authoring response belongs to an expired connection or tool catalog.");
+                if(result.IsError)return ToolResult.Error(result.Text);
+                return capability.AcceptsReceipt(result.Text)?ToolResult.Ok(result.Text):ToolResult.Error("Invalid authoring receipt; no result verified.");
+            }
+            catch(McpException e){return ToolResult.Error($"MCP server {Name}: {e.Message}");}
         }
 
         public string? ServerInfo => _client?.ServerName is { } n ? n + (_client.ServerVersion is { } v ? " " + v : "") : null;
@@ -188,6 +259,7 @@ namespace NexaCoder.Core.Mcp
             try
             {
                 if (_disposed) return false;
+                InvalidateCatalog();
                 _client?.Dispose();
                 _client = null;
                 State = McpServerState.Starting;
@@ -199,7 +271,9 @@ namespace NexaCoder.Core.Mcp
                     await client.InitializeAsync(ClientVersion, timeout, cancellationToken).ConfigureAwait(false);
                     var tools = !client.ShouldListTools
                         ? Array.Empty<McpToolInfo>() : Filter(await client.ListToolsAsync(timeout, cancellationToken).ConfigureAwait(false));
-                    _authoring = await InspectAuthoringAsync(client, tools, timeout, cancellationToken).ConfigureAwait(false);
+                    var inspection = await InspectAuthoringAsync(client, tools, timeout, cancellationToken).ConfigureAwait(false);
+                    _authoring = inspection.Status;
+                    Volatile.Write(ref _catalog,inspection.Catalog);
                     if (client.ShouldListTools) client.ToolsChanged += () => _ = RefreshToolsAsync(client);
                     _client = client;
                     Volatile.Write(ref _tools, tools);
@@ -238,6 +312,7 @@ namespace NexaCoder.Core.Mcp
             await _connectLock.WaitAsync().ConfigureAwait(false);
             try
             {
+                InvalidateCatalog();
                 var client = _client;
                 _client = null;
                 Volatile.Write(ref _tools, Array.Empty<McpToolInfo>());
@@ -256,14 +331,19 @@ namespace NexaCoder.Core.Mcp
 
         async Task RefreshToolsAsync(McpClient client)
         {
-            if (!client.ShouldListTools) return;
+            if (!client.ShouldListTools || !ReferenceEquals(client,_client)) return;
+            int generation=InvalidateCatalog();
             try
             {
                 var tools = Filter(await client.ListToolsAsync(TimeSpan.FromSeconds(Math.Max(1, Options.StartupTimeoutSeconds)), CancellationToken.None).ConfigureAwait(false));
                 var status = await InspectAuthoringAsync(client, tools, TimeSpan.FromSeconds(Math.Max(1, Options.StartupTimeoutSeconds)), CancellationToken.None).ConfigureAwait(false);
-                if (!ReferenceEquals(client, _client)) return;
-                _authoring = status;
-                Volatile.Write(ref _tools, tools);
+                lock(_catalogGate)
+                {
+                    if (!ReferenceEquals(client, _client) || generation!=Volatile.Read(ref _catalogGeneration)) return;
+                    _authoring = status.Status;
+                    Volatile.Write(ref _tools, tools);
+                    Volatile.Write(ref _catalog,status.Catalog);
+                }
                 ToolsChanged?.Invoke();
             }
             catch (Exception ex) when (ex is McpException or IOException or InvalidOperationException or OperationCanceledException or System.Net.Http.HttpRequestException)
@@ -294,6 +374,7 @@ namespace NexaCoder.Core.Mcp
         public void Dispose()
         {
             _disposed = true;
+            InvalidateCatalog();
             _client?.Dispose();
             _client = null;
         }
@@ -479,7 +560,9 @@ namespace NexaCoder.Core.Mcp
             _root = root;
             _servers = config.McpServers
                 .OrderBy(p => p.Key, StringComparer.OrdinalIgnoreCase)
-                .Select(p => new McpServerConnection(p.Key, p.Value, root, transportFactory))
+                .Select(p => new McpServerConnection(p.Key, p.Value, root, transportFactory,tool=>
+                    new PermissionEngine(_config.Permissions,null,_config.AutoApprove,_config.DefaultPermissions,_config.RequireOsIsolation,_config.OwnerConfigPaths)
+                        .Evaluate(PermissionEngine.McpAction,p.Key+"/"+tool)!=PermissionEffect.Deny))
                 .ToList();
             foreach (var server in _servers)
             {
@@ -494,6 +577,21 @@ namespace NexaCoder.Core.Mcp
         public McpServerConnection? Find(string name) => _servers.FirstOrDefault(s => s.Name.Equals(name.Trim(), StringComparison.OrdinalIgnoreCase));
 
         public IReadOnlyList<McpServerConnection> Servers => _servers;
+        /// <summary>Returns all matching live skills; callers must resolve ambiguity rather than selecting the first server.</summary>
+        public IReadOnlyList<(McpServerConnection Server,McpAuthoringSkill Skill)> FindAuthoringSkills(string artifactKind,string format,string? serverName=null)
+        {
+            AuthoringValidation.Id(artifactKind);AuthoringValidation.Format(format);
+            var matches=new List<(McpServerConnection,McpAuthoringSkill)>();
+            foreach(var server in _servers)
+            {
+                if(serverName!=null&&!server.Name.Equals(serverName,StringComparison.OrdinalIgnoreCase))continue;
+                var catalog=server.AuthoringCatalog;
+                if(catalog==null)continue;
+                matches.AddRange(catalog.Skills.Where(s=>s.ArtifactKind==artifactKind&&s.Formats.Contains(format)).Select(s=>(server,s)));
+            }
+            return matches.AsReadOnly();
+        }
+
 
         public IReadOnlyList<ITool> Tools => Volatile.Read(ref _tools);
 

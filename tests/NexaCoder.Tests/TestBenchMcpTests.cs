@@ -874,6 +874,89 @@ namespace NexaCoder.Tests
             Assert.Empty(server.AuthoringStatus);
         }
 
+
+        [Fact]
+        public async Task AuthoringV2BoundBrokerRequiresCurrentConnectionPermissionAndValidReceipt()
+        {
+            using var pc=new TempRepo();using var repo=new TempRepo();using var other=new TempRepo();
+            var config=TestBenchConfig(Install(pc),repo.Root,false,false);
+            bool invalidReceipt=false;
+            var tool=FakeMcpTransport.Tool("tb_validate_draft",readOnly:true);
+            string catalog=new JsonObject{["schema"]="nexa-authoring/2",["items"]=new JsonArray(new JsonObject{
+                ["skillId"]="generic",["version"]="1.0",["artifactKind"]="scenario",["formats"]=new JsonArray("nexa-scenario/0.1"),
+                ["capabilities"]=new JsonArray(new JsonObject{["key"]="checkDraft",["tool"]="tb_validate_draft",["operation"]="check",
+                    ["requestSchema"]=tool["inputSchema"]!.DeepClone(),["receiptSchema"]=new JsonObject{["type"]="object"},
+                    ["requiresExactRevision"]=false,["requiresFreshConfirmation"]=true})})}.ToJsonString();
+            var transport=new FakeMcpTransport((method,parameters)=>{
+                if(method=="tools/list")return new JsonObject{["tools"]=new JsonArray(FakeMcpTransport.Tool("authoring_catalog",readOnly:true),tool.DeepClone())};
+                if(method!="tools/call")return FakeMcpTransport.DefaultHandler(method,parameters);
+                string response=McpClient.Str(parameters!["name"])=="authoring_catalog"?catalog:(invalidReceipt?"[]":"{\"valid\":true}");
+                return new JsonObject{["content"]=new JsonArray(new JsonObject{["type"]="text",["text"]=response})};
+            });
+            using var manager=new McpManager(config,repo.Root,_=>transport);
+            await manager.PrepareAsync("TestBench HCM",_=>{},CancellationToken.None);
+            var match=Assert.Single(manager.FindAuthoringSkills("scenario","nexa-scenario/0.1"));
+            Assert.Empty(manager.FindAuthoringSkills("scenario","native/1"));
+            Assert.Empty(manager.FindAuthoringSkills("scenario","nexa-scenario/0.1","other"));
+            var cap=Assert.Single(match.Skill.Capabilities);
+            var args=new JsonObject{["text"]="fixture"};
+            int baseline=Calls(transport);
+            var allowed=new[]{new PermissionRule(PermissionEngine.McpAction,"testbench/*",PermissionEffect.Allow)};
+            Assert.True((await match.Server.InvokeAuthoringAsync(cap,args,repo.Context(autoApprove:true,rules:allowed),CancellationToken.None)).IsError);
+            Assert.True((await match.Server.InvokeAuthoringAsync(cap,args,other.Context(autoApprove:true),CancellationToken.None)).IsError);
+            Assert.Equal(baseline,Calls(transport));
+            var deny=new FixedApproval(ApprovalAnswer.No);
+            Assert.True((await match.Server.InvokeAuthoringAsync(cap,args,repo.Context(prompt:deny),CancellationToken.None)).IsError);
+            Assert.Equal(baseline,Calls(transport));
+            var approve=new FixedApproval(ApprovalAnswer.Yes);
+            Assert.False((await match.Server.InvokeAuthoringAsync(cap,args,repo.Context(prompt:approve),CancellationToken.None)).IsError);
+            Assert.Equal(baseline+1,Calls(transport));
+            invalidReceipt=true;
+            Assert.True((await match.Server.InvokeAuthoringAsync(cap,args,repo.Context(prompt:approve),CancellationToken.None)).IsError);
+            Assert.Equal(baseline+2,Calls(transport));
+            await match.Server.StopAsync();Assert.Empty(manager.FindAuthoringSkills("scenario","nexa-scenario/0.1"));
+            Assert.True((await match.Server.InvokeAuthoringAsync(cap,args,repo.Context(prompt:approve),CancellationToken.None)).IsError);
+            Assert.Equal(baseline+2,Calls(transport));
+        }
+
+
+
+        [Fact]
+        public async Task AuthoringV2DisambiguatesSameSkillByServerAndDoesNotInspectDeniedCatalog()
+        {
+            using var pc=new TempRepo();using var repo=new TempRepo();
+            var config=TestBenchConfig(Install(pc),repo.Root,false,false);
+            // Synthetic owner-installed server identities. Repository JSON cannot set BuiltIn.
+            config.McpServers["other"]=config.McpServers["testbench"];
+            config.McpServers["blocked"]=config.McpServers["testbench"];
+            config.Permissions.Add(new PermissionRule(PermissionEngine.McpAction,"blocked/authoring_catalog",PermissionEffect.Deny));
+            FakeMcpTransport Fixture()
+            {
+                var tool=FakeMcpTransport.Tool("tb_validate_draft",readOnly:true);
+                string catalog=new JsonObject{["schema"]="nexa-authoring/2",["items"]=new JsonArray(new JsonObject{
+                    ["skillId"]="same-skill",["version"]="1.0",["artifactKind"]="scenario",["formats"]=new JsonArray("nexa-scenario/0.1"),
+                    ["capabilities"]=new JsonArray(new JsonObject{["key"]="checkDraft",["tool"]="tb_validate_draft",["operation"]="check",
+                        ["requestSchema"]=tool["inputSchema"]!.DeepClone(),["receiptSchema"]=new JsonObject{["type"]="object"},
+                        ["requiresExactRevision"]=false,["requiresFreshConfirmation"]=false})})}.ToJsonString();
+                return new FakeMcpTransport((m,p)=>{
+                    if(m=="tools/list")return new JsonObject{["tools"]=new JsonArray(FakeMcpTransport.Tool("authoring_catalog",readOnly:true),tool.DeepClone())};
+                    if(m!="tools/call")return FakeMcpTransport.DefaultHandler(m,p);
+                    return new JsonObject{["content"]=new JsonArray(new JsonObject{["type"]="text",["text"]=catalog})};
+                });
+            }
+            var transports=new Dictionary<string,FakeMcpTransport>();
+            using var manager=new McpManager(config,repo.Root,s=>transports[s.Name]=Fixture());
+            await manager.PrepareAsync("TestBench HCM",_=>{},CancellationToken.None);
+            var matches=manager.FindAuthoringSkills("scenario","nexa-scenario/0.1");
+            Assert.Equal(2,matches.Count);
+            Assert.Single(manager.FindAuthoringSkills("scenario","nexa-scenario/0.1","other"));
+            Assert.Equal(0,Calls(transports["blocked"]));
+            var a=matches[0];var b=matches[1];
+            Assert.True((await b.Server.InvokeAuthoringAsync(Assert.Single(a.Skill.Capabilities),new JsonObject(),repo.Context(autoApprove:true),CancellationToken.None)).IsError);
+            Assert.Equal(1,Calls(transports[b.Server.Name]));
+        }
+
+
         static FakeMcpTransport RetestServer() => new((method, parameters) => method == "tools/list"
             ? new JsonObject
             {
