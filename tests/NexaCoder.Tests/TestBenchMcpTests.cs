@@ -878,6 +878,87 @@ namespace NexaCoder.Tests
         }
 
 
+        [Theory]
+        [InlineData(false,true)]
+        [InlineData(true,true)]
+        [InlineData(false,false)]
+        public async Task OwnerReadOnlyReviewAndCoverageAreDiscoveredButExecutionDeferred(bool allowRun,bool readOnly)
+        {
+            using var pc=new TempRepo();using var repo=new TempRepo();
+            var config=TestBenchConfig(Install(pc),repo.Root,allowRun,false);
+            var spec=FakeMcpTransport.Tool("tb_spec_review",readOnly:readOnly);
+            var coverage=FakeMcpTransport.Tool("tb_coverage_plan",readOnly:readOnly);
+            string catalog=new JsonObject{["schema"]="nexa-authoring/2",["items"]=new JsonArray(new JsonObject{
+                ["skillId"]="spec-review",["version"]="1.0",["artifactKind"]="specification",["formats"]=new JsonArray("nexa-signals/1"),
+                ["capabilities"]=new JsonArray(new JsonObject{["key"]="reviewSpecification",["tool"]="tb_spec_review",["operation"]="preview",
+                    ["requestSchema"]=spec["inputSchema"]!.DeepClone(),["receiptSchema"]=new JsonObject{["type"]="object"},
+                    ["requiresExactRevision"]=false,["requiresFreshConfirmation"]=false})})}.ToJsonString();
+            var transport=new FakeMcpTransport((method,args)=>{
+                if(method=="tools/list")return new JsonObject{["tools"]=new JsonArray(FakeMcpTransport.Tool("authoring_catalog",readOnly:true),
+                    spec.DeepClone(),coverage.DeepClone(),FakeMcpTransport.Tool("tb_coverage_run",readOnly:true),FakeMcpTransport.Tool("tb_coverage_retest",readOnly:true),
+                    FakeMcpTransport.Tool("tb_spec_create",readOnly:true))};
+                if(method=="tools/call")return new JsonObject{["content"]=new JsonArray(new JsonObject{["type"]="text",["text"]=catalog})};
+                return FakeMcpTransport.DefaultHandler(method,args);
+            });
+            using var manager=new McpManager(config,repo.Root,_=>transport);
+            await manager.PrepareAsync("TestBench HCM",_=>{},CancellationToken.None);
+            var server=manager.Find("testbench")!;
+            Assert.Equal(readOnly,server.Tools.Any(x=>x.Name=="tb_spec_review"));
+            Assert.Equal(readOnly,server.Tools.Any(x=>x.Name=="tb_coverage_plan"));
+            Assert.Equal(readOnly,manager.FindAuthoringSkills("specification","nexa-signals/1").Count==1);
+            var plan=new ToolRegistry().AddProvider(manager).ForMode(AgentMode.Plan);
+            Assert.Equal(readOnly,plan.Any(x=>x.Name=="testbench_tb_spec_review"));
+            Assert.Equal(readOnly,plan.Any(x=>x.Name=="testbench_tb_coverage_plan"));
+            Assert.DoesNotContain(server.Tools,x=>x.Name is "tb_coverage_run" or "tb_coverage_retest" or "tb_spec_create");
+            Assert.DoesNotContain(plan,x=>x.Name is "testbench_tb_coverage_run" or "testbench_tb_coverage_retest" or "testbench_tb_spec_create");
+            Assert.Equal(1,Calls(transport)); // Catalog only; no runtime requests.
+        }
+
+        // Explicit opt-in to a separately built, owner-approved executable; ordinary test runs report a skip.
+        public sealed class LocalOwnerCatalogFactAttribute:FactAttribute
+        {
+            public LocalOwnerCatalogFactAttribute()
+            {
+                if(string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("NEXA_TESTBENCH_VERIFIED_EXE")))
+                    Skip="Set NEXA_TESTBENCH_VERIFIED_EXE to the verified owner console for isolated read-only stdio integration.";
+            }
+        }
+
+        [LocalOwnerCatalogFact]
+        public async Task OwnerCatalogActualStdioReviewUsesTypedReceiptAndNeverExecutes()
+        {
+            string exe=Environment.GetEnvironmentVariable("NEXA_TESTBENCH_VERIFIED_EXE")!;
+            Assert.True(File.Exists(exe));using var repo=new TempRepo();
+            const string map="<PLCDriver><BlockMap><Block Name=\"REQ\" DeviceCode=\"M\" HeadDevice=\"100\" Points=\"1\"><Item Name=\"START\" Offset=\"0\" Points=\"1\" Representation=\"BIT\"/></Block><Block Name=\"STATUS\" DeviceCode=\"M\" HeadDevice=\"200\" Points=\"1\"><Item Name=\"READY\" Offset=\"0\" Points=\"1\" Representation=\"BIT\"/></Block></BlockMap></PLCDriver>";
+            repo.Write("spec-map.xml",map);
+            var config=TestBenchConfig(exe,repo.Root,false,false);
+            using var manager=new McpManager(config,repo.Root);
+            await manager.PrepareAsync("TestBench HCM",_=>{},CancellationToken.None);
+            var server=manager.Find("testbench")!;Assert.True(server.IsConnected,server.Problem);
+            Assert.Contains(server.Tools,x=>x.Name=="tb_coverage_plan"&&x.ReadOnlyHint);
+            Assert.DoesNotContain(server.Tools,x=>x.Name is "tb_coverage_run" or "tb_coverage_retest" or "tb_spec_create" or "tb_run_start");
+            var match=Assert.Single(manager.FindAuthoringSkills("specification","nexa-signals/1"));
+            var review=Assert.Single(match.Skill.Capabilities.Where(x=>x.Tool=="tb_spec_review"));
+            JsonObject Row(string signal,string address,string relation,string source,string location)=>new(){
+                ["device"]="PLC1",["signal"]=signal,["address"]=address,["width"]="1",["type"]="bit",["unit"]="bool",
+                ["protocol"]="MC3E",["role"]="listen",["port"]="5001",["relation"]=relation,["value"]="1",
+                ["source"]=source,["location"]=location,["raw"]=signal+" "+address};
+            var rows=new JsonArray(Row("REQ.START","m0100","trigger","signals.xlsx","Sheet1!A2:K2"),
+                Row("STATUS.READY","M200","reply","signals.xlsx","Sheet1!A3:K3"),Row("REQ.START","M101","trigger","manual.pdf","p.3 row 1"));
+            var doc=new JsonObject{["schema"]="nexa-signals/1",["rows"]=rows};
+            var args=new JsonObject{["json"]=doc.ToJsonString(),["map"]="spec-map.xml"};
+            var context=repo.Context(autoApprove:false,prompt:new FixedApproval(ApprovalAnswer.Yes));
+            var first=await server.InvokeAuthoringAsync(review,args,context,CancellationToken.None);
+            Assert.False(first.IsError,first.Output);var result=JsonNode.Parse(first.Output)!;
+            Assert.Equal("nexa-signal-review/1",(string?)result["schema"]);Assert.False((bool)result["workflowValid"]!);
+            args["selectedRows"]=new JsonArray(0,1);args["expectedRevision"]=result["revision"]!.DeepClone();
+            var selected=await server.InvokeAuthoringAsync(review,args,context,CancellationToken.None);
+            Assert.False(selected.IsError,selected.Output);result=JsonNode.Parse(selected.Output)!;
+            Assert.True((bool)result["workflowValid"]!);Assert.False((bool)result["saved"]!);Assert.False((bool)result["executed"]!);
+            Assert.Equal(map,repo.Read("spec-map.xml"));Assert.Single(Directory.GetFiles(repo.Root));
+            await server.StopAsync();Assert.Empty(manager.FindAuthoringSkills("specification","nexa-signals/1"));
+        }
+
         [Fact]
         public async Task AuthoringV2BoundBrokerRequiresCurrentConnectionPermissionAndValidReceipt()
         {

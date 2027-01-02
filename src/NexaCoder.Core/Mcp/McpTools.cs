@@ -326,8 +326,13 @@ namespace NexaCoder.Core.Mcp
             }
         }
 
-        IReadOnlyList<McpToolInfo> Filter(List<McpToolInfo> tools) =>
-            Options.Tools.Count == 0 ? tools : tools.Where(t => Options.Tools.Contains(t.Name, StringComparer.OrdinalIgnoreCase)).ToList();
+        IReadOnlyList<McpToolInfo> Filter(List<McpToolInfo> tools)
+        {
+            bool testBench=Options.BuiltIn!=null && Name.Equals(BuiltInMcpRegistry.TestBench,StringComparison.OrdinalIgnoreCase);
+            return tools.Where(t=>(Options.Tools.Count==0 || Options.Tools.Contains(t.Name,StringComparer.OrdinalIgnoreCase)) &&
+                // Newly authorized review/plan tools are inspection-only regardless of server version.
+                (!testBench || !new[]{"tb_spec_review","tb_coverage_plan"}.Contains(t.Name,StringComparer.OrdinalIgnoreCase) || t.ReadOnlyHint)).ToList();
+        }
 
         async Task RefreshToolsAsync(McpClient client)
         {
