@@ -29,7 +29,7 @@ class OperationsFixture
     }
     static void Await(Task task) {Pump(()=>task.IsCompleted);task.GetAwaiter().GetResult();}
     const string tid="11111111111111111111111111111111", jid="22222222222222222222222222222222", sid="33333333333333333333333333333333";
-    const string template="{\"id\":\""+tid+"\",\"revision\":1,\"name\":\"fixture\",\"nodes\":[{\"id\":\"node-1\",\"projectId\":\"p\",\"goal\":\"goal\",\"dependencies\":[]}]}";
+    const string template="{\"id\":\""+tid+"\",\"revision\":1,\"name\":\"fixture\",\"provenance\":\"synthetic\",\"nodes\":[{\"id\":\"node-1\",\"projectId\":\"p\",\"goal\":\"goal\",\"dependencies\":[]}]}";
     const string schedule="{\"id\":\""+sid+"\",\"version\":1,\"templateId\":\""+tid+"\",\"templateRevision\":1,\"startUtc\":\"2027-01-02T10:00:00Z\",\"maxOccurrences\":2,\"intervalMinutes\":30,\"graceMinutes\":5,\"nextSequence\":0,\"enabled\":false}";
     [STAThread] static void Main()
     {
@@ -53,7 +53,7 @@ class OperationsFixture
         Assert(calls.Count==0,"Hidden window construction issues no API request");
         Assert(Find<TabControl>(w,"Tabs").Items.Count==4,"Four operation views");
         Await((Task)Invoke(w,"LoadTemplates",new object[]{null}));
-        Find<TextBox>(w,"TemplateName").Text="fixture";
+        Find<TextBox>(w,"TemplateName").Text="fixture";Find<ComboBox>(w,"TemplateProvenance").SelectedIndex=2;
         Invoke(w,"AddNode",null,new RoutedEventArgs());Find<TextBox>(w,"NodeGoal").Text="goal";
         Assert(!Find<Button>(w,"RunButton").IsEnabled,"Unsaved template cannot run");
         Invoke(w,"ValidateTemplate",null,new RoutedEventArgs());
@@ -61,6 +61,7 @@ class OperationsFixture
         Invoke(w,"SaveTemplate",null,new RoutedEventArgs());
         Pump(()=>!(bool)w.GetType().GetField("busy",Private).GetValue(w));
         Assert(saved && savedBody.Contains("fixture") && Find<Button>(w,"RunButton").IsEnabled,"Save typed revision and enable run");
+        Assert(savedBody.Contains("provenance = synthetic") && ((ComboBoxItem)Find<ComboBox>(w,"TemplateProvenance").SelectedItem).Tag.ToString()=="synthetic","Provenance persisted and restored");
         Find<TextBox>(w,"ScheduleStart").Text="2027-01-02 19:00 +09:00";Find<TextBox>(w,"ScheduleInterval").Text="30";Find<TextBox>(w,"ScheduleCount").Text="2";
         Assert(Find<TextBlock>(w,"SchedulePreview").Text.Contains("2027-01-02 10:00 UTC") && Find<TextBlock>(w,"SchedulePreview").Text.Contains("10:30 UTC"),"Schedule UTC finite preview");
         Invoke(w,"CreateSchedule",null,new RoutedEventArgs());

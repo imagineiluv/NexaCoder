@@ -26,9 +26,10 @@ namespace NexaSwarmer.Desktop
         public string Id { get; set; } = "";
         public int Revision { get; set; }
         public string Name { get; set; } = "";
+        public string Provenance { get; set; } = "unclassified";
         public DateTimeOffset CreatedUtc { get; set; }
         public WorkflowNodeDraft[] Nodes { get; set; } = Array.Empty<WorkflowNodeDraft>();
-        public string Label => Name + " / v" + Revision;
+        public string Label => Name + " / v" + Revision + " / " + Provenance;
     }
     public sealed class OccurrenceDto
     {

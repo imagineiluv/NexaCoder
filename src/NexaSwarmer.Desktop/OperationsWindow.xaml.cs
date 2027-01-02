@@ -121,6 +121,8 @@ namespace NexaSwarmer.Desktop
             try
             {
                 editing=value;editingNode=null;TemplateName.Text=value?.Name??"";
+                string provenance=value?.Provenance??"unclassified";
+                TemplateProvenance.SelectedItem=TemplateProvenance.Items.OfType<ComboBoxItem>().FirstOrDefault(x=>string.Equals(x.Tag?.ToString(),provenance,StringComparison.OrdinalIgnoreCase));
                 nodes.Clear();
                 if(value!=null)
                     foreach(var n in value.Nodes)
@@ -154,6 +156,10 @@ namespace NexaSwarmer.Desktop
         {
             if(syncing || editingNode==null || NodeId==null || ProjectPicker==null || NodeGoal==null)return;
             UpdateControls();
+        }
+        void ProvenanceChanged(object sender,SelectionChangedEventArgs e)
+        {
+            if(syncing || NodeGrid==null)return;dirty=true;UpdateControls();
         }
         void NameChanged(object sender,TextChangedEventArgs e)
         {
@@ -242,6 +248,7 @@ namespace NexaSwarmer.Desktop
         {
             CommitNode();Reselect(editingNode);
             if(string.IsNullOrWhiteSpace(TemplateName.Text) || TemplateName.Text.Trim().Length>128) return "Template name is required.";
+            if(TemplateProvenance.SelectedItem is not ComboBoxItem) return "Select a supported owner-declared provenance.";
             var error=OperationsProjection.Validate(nodes);
             if(error!=null)return error;
             if(nodes.Any(n=>!profileRevisions.ContainsKey(n.ProjectId)))return "Every node must use an enabled project.";
@@ -256,7 +263,7 @@ namespace NexaSwarmer.Desktop
             var error=ValidateDraft();if(error!=null){ValidationText.Text=error;return;}
             await Execute(async()=>
             {
-                var payload=new {templateId=editing?.Id,expectedRevision=editing?.Revision,name=TemplateName.Text.Trim(),
+                var payload=new {templateId=editing?.Id,expectedRevision=editing?.Revision,name=TemplateName.Text.Trim(),provenance=SelectedTag(TemplateProvenance),
                     nodes=nodes.Select(n=>new {n.Id,n.ProjectId,n.Goal,profileRevision=profileRevisions[n.ProjectId],dependencies=n.Dependencies}).ToArray()};
                 if(System.Text.Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(payload,JobStore.Json))>64000)
                     throw new InvalidOperationException("Template payload too large; reduce node goals.");
