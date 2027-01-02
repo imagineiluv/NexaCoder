@@ -58,9 +58,9 @@ namespace NexaCoder.Desktop
             catch (Exception e) { MessageBox.Show(this,e.Message,"Cycle analysis"); }
         }
 
-        void ShowTimeline(CycleTimeline report) => RenderTimeline(this,report);
+        void ShowTimeline(CycleTimeline report) => RenderTimeline(this,report,()=>_vm.Settings?.Llm);
 
-        internal static void RenderTimeline(Window owner,CycleTimeline report)
+        internal static void RenderTimeline(Window owner,CycleTimeline report,Func<LlmOptions?>? model)
         {
             var panel=new DockPanel { Margin=new Thickness(22) };
             var window=new Window { Title="TestBench • Cycle timeline",Owner=owner,Width=990,Height=550,
@@ -73,7 +73,34 @@ namespace NexaCoder.Desktop
                     (report.Eligible?"":"    •    Excluded from comparisons") };
             var detail=new TextBlock { Margin=new Thickness(0,12,0,16),TextWrapping=TextWrapping.Wrap,
                 Text="◆  Critical path     ░  Join wait     •  Other activity     /     All rows share the same clock" };
-            foreach (var part in new[]{title,detail}) { DockPanel.SetDock(part,Dock.Top); panel.Children.Add(part); }
+            var review=new Button { Content="AI 병목 분석",Padding=new Thickness(14,6,14,6),
+                Margin=new Thickness(10,0,0,0),VerticalAlignment=VerticalAlignment.Top };
+            var heading=new DockPanel();
+            DockPanel.SetDock(review,Dock.Right);
+            heading.Children.Add(review); heading.Children.Add(title);
+            using var lifetime=new CancellationTokenSource();
+            window.Closed+=(_,__)=>lifetime.Cancel();
+            review.Click+=async (_,__)=>
+            {
+                try
+                {
+                    var options=model?.Invoke()??throw new InvalidOperationException("먼저 AI 모델을 설정하세요.");
+                    if(MessageBox.Show(window,$"{options.Model} ({options.BaseUrl})에 판정, 경과 시간, 구간 번호·유형·시간 및 경로 여부를 전송할까요?\n장비명, 작업 ID와 통신 원문은 제외됩니다.",
+                        "병목 분석 요청",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
+                    review.IsEnabled=false; review.Content="분석 중…";
+                    using var timeout=CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+                    timeout.CancelAfter(TimeSpan.FromSeconds(60));
+                    using var client=new OpenAiChatClient(options,null,true);
+                    string result=await report.ReviewAsync(client,timeout.Token);
+                    if(window.IsVisible)MessageBox.Show(window,result,"AI 병목 후보");
+                }
+                catch(Exception ex)
+                {
+                    if(window.IsVisible)MessageBox.Show(window,ex is OperationCanceledException?"분석이 취소되었거나 제한 시간을 초과했습니다.":ex.Message,"AI 병목 분석");
+                }
+                finally { review.IsEnabled=true; review.Content="AI 병목 분석"; }
+            };
+            foreach (var part in new FrameworkElement[]{heading,detail}) { DockPanel.SetDock(part,Dock.Top); panel.Children.Add(part); }
             var list=new StackPanel { MinWidth=830 };
             panel.Children.Add(new ScrollViewer { Content=list,HorizontalScrollBarVisibility=ScrollBarVisibility.Auto,
                 VerticalScrollBarVisibility=ScrollBarVisibility.Auto });
@@ -1460,7 +1487,7 @@ namespace NexaCoder.Desktop
                     CycleTimeline? latest=null;
                     var chart=Add(actions,"소요 시간 보기",()=>{
                         if (latest!=null && !cancel.IsCancellationRequested)
-                            MainWindow.RenderTimeline(dialog,latest);
+                            MainWindow.RenderTimeline(dialog,latest,Model);
                     });
                     chart.IsEnabled=false;
                     foreach (var line in new[]{"line-normal","line-reconnect","line-misread"})

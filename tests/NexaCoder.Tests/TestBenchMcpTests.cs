@@ -16,6 +16,24 @@ namespace NexaCoder.Tests
     public class TestBenchMcpTests
     {
         [Fact]
+        public async Task CycleAdviceIsBoundToMeasuredEventsAndNeverEchoesModelText()
+        {
+            var row=new JsonObject {["id"]="private-job",["device"]="private-device",["kind"]="Communication",
+                ["startUs"]=1200L,["endUs"]=5200L,["durationUs"]=4000L,["joinWaitUs"]=1000L,["readyDelayUs"]=0L,["onCriticalPath"]=true};
+            var report=new CycleTimeline(new JsonObject {["elapsedUs"]=5200L,["verdict"]="Pass",["eligible"]=true,["timeline"]=new JsonArray(row)});
+            ScriptedLlm Answer(string json)=>new ScriptedLlm().ThenAnswer(json.Replace((char)39,(char)34));
+            var llm=Answer("[{'index':0,'factor':'Communication'}]");
+            var result=await report.ReviewAsync(llm,default);
+            Assert.Contains("private-job",result);
+            Assert.Contains("4 ms",result);
+            Assert.DoesNotContain("private-",System.Text.Json.JsonSerializer.Serialize(llm.Requests.Single().Messages));
+            Assert.Contains("1 ms",await report.ReviewAsync(Answer("[{'index':0,'factor':'Join'}]"),default));
+            foreach(string bad in new[]{"[{'index':1,'factor':'Join'}]","[{'index':0,'factor':'Retry'}]",
+                "[{'index':0,'factor':'Ready'}]","[{'index':0,'factor':'Join','action':'remove interlock'}]"})
+                await Assert.ThrowsAsync<InvalidDataException>(()=>report.ReviewAsync(Answer(bad),default));
+        }
+
+        [Fact]
         public void CycleReviewChecksFunctionalStatusAndRecomputesDelta()
         {
             JsonObject Stats(double time)=>new(){["version"]="v1",["functionalPass"]=true,["count"]=3,["timed"]=3,

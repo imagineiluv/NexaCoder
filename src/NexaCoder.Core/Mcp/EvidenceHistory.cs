@@ -6,6 +6,7 @@ using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using NexaCoder.Core.Files;
+using NexaCoder.Core.Llm;
 
 namespace NexaCoder.Core.Mcp
 {
@@ -79,6 +80,55 @@ namespace NexaCoder.Core.Mcp
             if (response.IsError) throw new IOException(response.Text);
             if (root!=EvidenceHistory.Project(server,Tool)) throw new IOException("TestBench project changed.");
             return new CycleTimeline(JsonNode.Parse(response.Text)!);
+        }
+
+        public async Task<string> ReviewAsync(ILlmClient client,CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            var evidence=Rows.Select((r,i)=>new { index=i, kind=r.Kind, critical=r.Critical,
+                startUs=r.Start,durationUs=r.End-r.Start,joinUs=r.Join,readyDelayUs=r.Delay }).ToArray();
+            var answer=await client.CompleteAsync(new ChatRequest
+            {
+                Messages=new[]{
+                    ChatMessage.System("Rank up to three likely contributors to observed completion time. Return only a JSON array "+
+                        "of objects like [{\"index\":0,\"factor\":\"Communication\"}]. Use unique critical row indices only. "+
+                        "Choose the row kind for positive duration (Processing, Communication, Synchronization, Retry), "+
+                        "Join for positive joinUs or Ready for positive readyDelayUs. Join is overlap, never add it to elapsed time. "+
+                        "Do not rank Pause or Warmup. Prefer larger measured intervals. Return [] if insufficient evidence. "+
+                        "No changes, commands, parallelization or interlock bypass."),
+                    ChatMessage.User(System.Text.Json.JsonSerializer.Serialize(new {Elapsed,Verdict,evidence}))
+                }
+            },null,token).ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
+            InvalidDataException Invalid()=>new InvalidDataException("측정 기록과 일치하지 않는 AI 응답입니다.");
+            if (answer.Content.Length>4096 || JsonNode.Parse(answer.Content) is not JsonArray items || items.Count>3)
+                throw Invalid();
+            var seen=new HashSet<int>();
+            var notes=new List<string>();
+            foreach(var item in items)
+            {
+                if(item is not JsonObject obj || obj.Count!=2 || obj["index"] is not JsonValue value ||
+                    !value.TryGetValue<int>(out int index) || index<0 || index>=Rows.Count || !seen.Add(index) ||
+                    obj["factor"] is not JsonValue name || !name.TryGetValue<string>(out var factor)) throw Invalid();
+                var r=Rows[index];
+                if(!r.Critical || r.Kind is "Pause" or "Warmup") throw Invalid();
+                long duration=factor switch { "Join"=>r.Join, "Ready"=>r.Delay, _ when factor==r.Kind=>r.End-r.Start, _=>0 };
+                if(duration<=0) throw Invalid();
+                var check=factor switch
+                {
+                    "Communication"=>"요청과 응답 시각을 대조해 전송 지연과 장비 응답 대기를 구분하세요.",
+                    "Retry"=>"직전 실패 이벤트와 재시도 간격을 확인하고 정상 회차와 비교하세요.",
+                    "Processing"=>"같은 입력으로 처리 구간을 반복 측정해 편차를 확인하세요.",
+                    "Synchronization"=>"선행 작업 완료와 동기화 해제 시각을 대조하세요.",
+                    "Join"=>"선행 작업의 완료 편차입니다. 가장 늦은 작업을 확인하세요. 전체 시간에 중복 합산하지 않습니다.",
+                    "Ready"=>"실행 가능 시점 이후의 공백입니다. 대기열과 스케줄러 기록을 확인하세요.",
+                    _=>throw Invalid()
+                };
+                notes.Add($"실측  {r.Device} / {r.Id} · {factor} · {duration/1000d:0.###} ms\n확인 사항  {check}");
+            }
+            return notes.Count==0?"병목 후보를 판단할 근거가 부족합니다.":
+                "AI가 선정한 후보입니다. 원인과 단축 효과는 추가 검증이 필요합니다."+
+                (Eligible?"":"\n이 회차는 성능 비교에서 제외됩니다.")+"\n\n"+string.Join("\n\n",notes);
         }
 
         public CycleTimeline(JsonNode data)
