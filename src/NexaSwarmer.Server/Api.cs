@@ -54,6 +54,21 @@ namespace NexaSwarmer.Server
                 if (method == "GET" && path == "/api/v1/config") { await Reply(c, 200, coordinator.Config()); return; }
                 if (method == "PUT" && path == "/api/v1/config") { await Reply(c, 200, coordinator.UpdateConfig(await Body<ConfigSnapshot>(c))); return; }
                 if (method == "POST" && path == "/api/v1/model-probe") { await Reply(c, 200, await coordinator.ProbeModel(await Body<ModelProbeRequest>(c))); return; }
+                if (method == "GET" && path == "/api/v1/jobs/page")
+                {
+                    var q = c.Request.QueryString;
+                    int offset = 0, limit = 50;
+                    if ((q["offset"] != null && !int.TryParse(q["offset"], out offset)) ||
+                        (q["limit"] != null && !int.TryParse(q["limit"], out limit))) throw new ArgumentException("Invalid page.");
+                    Stage? stage = null;
+                    if (q["stage"] != null)
+                    {
+                        if (!Enum.TryParse<Stage>(q["stage"], true, out var parsed)) throw new ArgumentException("Invalid stage.");
+                        stage = parsed;
+                    }
+                    await Reply(c, 200, store.ListPage(offset, limit, q["projectId"], stage, q["search"])); return;
+                }
+
                 if (method == "GET" && path == "/api/v1/jobs") { await Reply(c, 200, store.List()); return; }
                 if (method == "POST" && path == "/api/v1/jobs") { await Reply(c, 201, coordinator.Create(await Body<CreateJobRequest>(c))); return; }
                 var segments = path.Split('/');
@@ -104,3 +119,4 @@ namespace NexaSwarmer.Server
         public void Dispose() { listener.Close(); }
     }
 }
+

@@ -15,15 +15,19 @@
   <ItemGroup>
     <Reference Include="System" />
     <Reference Include="System.Core" />
+    <Reference Include="System.Data" />
     <Reference Include="System.Xml" />
     <Reference Include="System.Xml.Linq" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="System.Text.Json" Version="10.0.16" />
+    <PackageReference Include="NexaDB.Aggregate" Version="[0.1.0-local.20261215]" />
   </ItemGroup>
   <ItemGroup>
     <Compile Include="Contracts.cs" />
     <Compile Include="JobStore.cs" />
+    <Compile Include="RepositoryLane.cs" />
+    <Compile Include="NexaDbJobPersistence.cs" />
     <Compile Include="Profiles.cs" />
     <Compile Include="ProfileCatalog.cs" />
     <Compile Include="TestEvidence.cs" />
@@ -34,3 +38,5 @@
   </ItemGroup>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
 </Project>
+
+

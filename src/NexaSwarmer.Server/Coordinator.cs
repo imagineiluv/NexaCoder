@@ -162,10 +162,35 @@ namespace NexaSwarmer.Server
         }
         public async Task LoopAsync(CancellationToken stop)
         {
-            while (!stop.IsCancellationRequested)
+            var running = new List<Task>();
+            try
             {
-                var claim = store.ClaimNext();
-                if (claim == null) { await Task.Delay(500, stop); continue; }
+                while (!stop.IsCancellationRequested)
+                {
+                    foreach (var completed in running.Where(t => t.IsCompleted).ToArray())
+                    { await completed; running.Remove(completed); }
+                    Job? claim;
+                    lock (configurationGate)
+                    {
+                        var config = catalog.Read().Config;
+                        string? Key(string id)
+                        {
+                            var profile = config.Projects.FirstOrDefault(p => p.Id == id);
+                            return profile == null ? null : RepositoryLane.TryGetStandaloneKey(profile.Repository);
+                        }
+                        claim = store.ClaimNext(config.MaxParallelJobs, Key);
+                    }
+                    if (claim != null) running.Add(ExecuteClaimAsync(claim));
+                    else await Task.Delay(250, stop);
+                }
+            }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+            finally { await Task.WhenAll(running); }
+        }
+
+        async Task ExecuteClaimAsync(Job claim)
+        {
+
                 try
                 {
                     var config = catalog.Read().Config;
@@ -221,7 +246,8 @@ namespace NexaSwarmer.Server
                     // Unexpected worker termination or timeout may leave a child alive. Stop scheduling pending operator inspection.
                     store.Interrupt(claim.Id, claim.Lease!, "Execution parked: " + e.GetType().Name);
                 }
-            }
+
         }
     }
 }
+

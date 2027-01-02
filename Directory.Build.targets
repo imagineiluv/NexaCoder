@@ -9,4 +9,9 @@
                                Condition="'%(ReferenceCopyLocalPaths.DestinationSubDirectory)' != '' and $([System.String]::Copy('%(ReferenceCopyLocalPaths.Filename)').EndsWith('.resources'))" />
     </ItemGroup>
   </Target>
+  <Target Name="CopySwarmerSQLite" AfterTargets="Build" Condition="$([System.String]::Copy('$(MSBuildProjectName)').StartsWith('NexaSwarmer.'))">
+    <Error Condition="!Exists('$(PkgSQLite)\runtimes\win-$(SwarmerNativeArch)\native\e_sqlite3.dll')" Text="Missing pinned SQLite native DLL for $(SwarmerNativeArch)." />
+    <Copy SourceFiles="$(PkgSQLite)\runtimes\win-$(SwarmerNativeArch)\native\e_sqlite3.dll" DestinationFolder="$(TargetDir)" SkipUnchangedFiles="true" />
+  </Target>
 </Project>
+

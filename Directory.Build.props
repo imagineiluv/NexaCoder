@@ -30,4 +30,19 @@
   <ItemGroup Condition="'$(Vs2019Compiler)' == 'true'">
     <PackageReference Include="Microsoft.Net.Compilers.Toolset" Version="3.11.0" PrivateAssets="all" />
   </ItemGroup>
+  <!-- Native SQLite 3 package chooses a platform-specific DLL. Swarm defaults to x64;
+       explicit x86 builds select x86. Other NexaCoder projects remain AnyCPU. -->
+  <PropertyGroup Condition="$([System.String]::Copy('$(MSBuildProjectName)').StartsWith('NexaSwarmer.'))">
+    <SwarmerNativeArch Condition="'$(Platform)' == 'x86' Or '$(PlatformTarget)' == 'x86'">x86</SwarmerNativeArch>
+    <SwarmerNativeArch Condition="'$(SwarmerNativeArch)' == ''">x64</SwarmerNativeArch>
+    <PlatformTarget>$(SwarmerNativeArch)</PlatformTarget>
+    <RestoreAdditionalProjectSources Condition="Exists('$(MSBuildThisFileDirectory)dist\nexadb-feed')">$(RestoreAdditionalProjectSources);$(MSBuildThisFileDirectory)dist\nexadb-feed</RestoreAdditionalProjectSources>
+  </PropertyGroup>
+  <ItemGroup Condition="$([System.String]::Copy('$(MSBuildProjectName)').StartsWith('NexaSwarmer.'))">
+    <PackageReference Include="SQLite" Version="[3.53.4]" ExcludeAssets="build;buildTransitive" GeneratePathProperty="true" />
+    <PackageReference Include="SQLitePCLRaw.core" Version="[3.0.5]" />
+  </ItemGroup>
 </Project>
+
+
+

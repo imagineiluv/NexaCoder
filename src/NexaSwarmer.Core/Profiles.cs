@@ -270,9 +270,11 @@ namespace NexaSwarmer.Core
     public sealed class ServerConfig
     {
         public int Port { get; set; } = 18765;
+        public int MaxParallelJobs { get; set; } = 1;
         public List<ProjectProfile> Projects { get; set; } = new List<ProjectProfile>();
         public void Validate()
         {
+            if (MaxParallelJobs < 1 || MaxParallelJobs > 4) throw new ArgumentException("Parallel job limit must be 1–4.");
             if (Port < 1024 || Port > 65535) throw new ArgumentException("Invalid local port.");
             if (Projects == null || Projects.Count > 32 || Projects.Any(p => p == null)) throw new ArgumentException("Maximum 32 configured projects.");
             foreach (var p in Projects) p.ValidateDefinition();
@@ -287,3 +289,4 @@ namespace NexaSwarmer.Core
         public ServerConfig Config { get; set; } = new ServerConfig();
     }
 }
+

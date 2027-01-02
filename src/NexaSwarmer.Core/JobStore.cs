@@ -23,8 +23,10 @@ namespace NexaSwarmer.Core
         readonly object gate = new object();
         readonly string root;
         readonly FileStream owner;
+        readonly NexaDbJobPersistence database;
         readonly Dictionary<string, Job> jobs = new Dictionary<string, Job>(StringComparer.Ordinal);
         bool disposed;
+        bool faulted;
 
         public JobStore(string directory)
         {
@@ -33,13 +35,28 @@ namespace NexaSwarmer.Core
             owner = new FileStream(Path.Combine(root, "store.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
             try
             {
-                foreach (var file in Directory.EnumerateFiles(root, "*.job.json"))
+                string receipt = Path.Combine(root, "database.receipt");
+                if (File.Exists(receipt) && !File.Exists(Path.Combine(root,"jobs.db")))
+                    throw new InvalidDataException("Migrated job database missing; restore verified backup, never reimport legacy files.");
+                database = new NexaDbJobPersistence(root);
+                var persisted = database.Initialize(() =>
                 {
-                    var job = JsonSerializer.Deserialize<Job>(File.ReadAllText(file), Json) ?? throw new InvalidDataException("Null job.");
-                    ValidateId(job.Id);
-                    if (job.SchemaVersion != 1 || !string.Equals(Path.GetFileName(file), job.Id + ".job.json", StringComparison.Ordinal) ||
-                        !Enum.IsDefined(typeof(Stage), job.Stage)) throw new InvalidDataException("Invalid job schema or identity.");
-                    jobs.Add(job.Id, job);
+                    var legacy = new Dictionary<string,string>(StringComparer.Ordinal);
+                    foreach (var file in Directory.EnumerateFiles(root, "*.job.json"))
+                    {
+                        var payload = File.ReadAllText(file);
+                        var job = ParseStoredJob(Path.GetFileNameWithoutExtension(file).Replace(".job", ""), payload);
+                        if (!string.Equals(Path.GetFileName(file), job.Id + ".job.json", StringComparison.Ordinal))
+                            throw new InvalidDataException("Invalid legacy job identity.");
+                        legacy.Add(job.Id, payload);
+                    }
+                    return legacy;
+                });
+                foreach (var row in persisted) jobs.Add(row.Key, ParseStoredJob(row.Key, row.Value));
+                if (!File.Exists(receipt))
+                {
+                    using var marker = new FileStream(receipt, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                    marker.WriteByte(1); marker.Flush(true);
                 }
                 foreach (var job in jobs.Values.Where(j => j.Lease != null).ToArray())
                 {
@@ -54,13 +71,23 @@ namespace NexaSwarmer.Core
             catch { owner.Dispose(); throw; }
         }
 
+        static Job ParseStoredJob(string id, string payload)
+        {
+            var job = JsonSerializer.Deserialize<Job>(payload, Json) ?? throw new InvalidDataException("Null job.");
+            ValidateId(job.Id);
+            if (job.SchemaVersion != 1 || !string.Equals(id, job.Id, StringComparison.Ordinal) ||
+                !Enum.IsDefined(typeof(Stage), job.Stage) || job.History == null)
+                throw new InvalidDataException("Invalid job schema or identity.");
+            return job;
+        }
+
         public static bool IsCommit(string? value) => value != null && Commit.IsMatch(value);
         static void ValidateId(string id)
         {
             if (id == null || !Identifier.IsMatch(id)) throw new ArgumentException("Invalid identifier.");
         }
         static Job Clone(Job j) => JsonSerializer.Deserialize<Job>(JsonSerializer.Serialize(j, Json), Json)!;
-        void CheckAlive() { if (disposed) throw new ObjectDisposedException(nameof(JobStore)); }
+        void CheckAlive() { if (disposed) throw new ObjectDisposedException(nameof(JobStore)); if (faulted) throw new InvalidOperationException("Persistence uncertain; restart and inspect job state."); }
         Job Lookup(string id)
         {
             CheckAlive(); ValidateId(id);
@@ -80,15 +107,43 @@ namespace NexaSwarmer.Core
         }
         public Job Get(string id) { lock (gate) return Clone(Lookup(id)); }
         public IReadOnlyList<Job> List() { lock (gate) { CheckAlive(); return jobs.Values.OrderByDescending(j => j.CreatedUtc).Select(Clone).ToArray(); } }
-        public Job? ClaimNext()
+        public JobPage ListPage(int offset, int limit = 50, string? projectId = null, Stage? stage = null, string? search = null)
         {
+            if (offset < 0 || limit < 1 || limit > 100) throw new ArgumentOutOfRangeException(nameof(limit));
+            if (projectId != null) ValidateId(projectId);
+            if (stage.HasValue && !Enum.IsDefined(typeof(Stage), stage.Value)) throw new ArgumentException("Invalid stage.");
+            if (search != null && search.Length > 256) throw new ArgumentException("Search too long.");
             lock (gate)
             {
                 CheckAlive();
-                // First release is deliberately single-lane, including across projects.
-                if (jobs.Values.Any(j => j.Lease != null || j.Stage == Stage.Interrupted)) return null;
+                var matches = jobs.Values.Where(j =>
+                    (projectId == null || string.Equals(projectId, j.ProjectId, StringComparison.OrdinalIgnoreCase)) &&
+                    (!stage.HasValue || stage.Value == j.Stage) &&
+                    (string.IsNullOrEmpty(search) || j.Id.IndexOf(search!, StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    j.Goal.IndexOf(search!, StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    j.ProjectId.IndexOf(search!, StringComparison.OrdinalIgnoreCase) >= 0))
+                    .OrderByDescending(j => j.CreatedUtc).ThenBy(j => j.Id, StringComparer.Ordinal).ToArray();
+                return new JobPage { Total = matches.Length, Offset = offset, Limit = limit, Jobs = matches.Skip(offset).Take(limit).Select(Clone).ToArray() };
+            }
+        }
+
+
+        public Job? ClaimNext() => ClaimNext(1, null);
+
+        public Job? ClaimNext(int maxParallel, Func<string,string?>? repositoryForProject)
+        {
+            if (maxParallel < 1 || maxParallel > 4) throw new ArgumentOutOfRangeException(nameof(maxParallel));
+            lock (gate)
+            {
+                CheckAlive();
+                // A potentially surviving descendant parks all lanes until explicit retirement.
+                if (jobs.Values.Any(j => j.Stage == Stage.Interrupted)) return null;
+                var active = jobs.Values.Where(j => j.Lease != null).ToArray();
+                if (active.Length >= maxParallel) return null;
                 var job = jobs.Values.Where(j => j.Stage == Stage.Plan || j.Stage == Stage.QaPlan || j.Stage == Stage.Develop || j.Stage == Stage.Test || j.Stage == Stage.Review)
-                    .OrderBy(j => j.CreatedUtc).FirstOrDefault();
+                    .Where(j => active.All(a => !string.Equals(a.ProjectId, j.ProjectId, StringComparison.OrdinalIgnoreCase) &&
+                        NonoverlappingRepositories(repositoryForProject?.Invoke(a.ProjectId), repositoryForProject?.Invoke(j.ProjectId))))
+                    .OrderBy(j => j.CreatedUtc).ThenBy(j => j.Id, StringComparer.Ordinal).FirstOrDefault();
                 if (job == null) return null;
                 var next = Clone(job);
                 next.Lease = Guid.NewGuid().ToString("N");
@@ -96,6 +151,16 @@ namespace NexaSwarmer.Core
                 Save(next); return Clone(next);
             }
         }
+
+        static bool NonoverlappingRepositories(string? left, string? right)
+        {
+            // Unverified aliases, missing paths and nested checkouts cannot share a lane.
+            if (string.IsNullOrWhiteSpace(left) || string.IsNullOrWhiteSpace(right)) return false;
+            var a = left!.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            var b = right!.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            return !a.StartsWith(b, StringComparison.OrdinalIgnoreCase) && !b.StartsWith(a, StringComparison.OrdinalIgnoreCase);
+        }
+
 
         public Job Finish(string id, string lease, StageResult result)
         {
@@ -204,18 +269,22 @@ namespace NexaSwarmer.Core
         void Save(Job next)
         {
             next.UpdatedUtc = DateTimeOffset.UtcNow;
-            string path = Path.Combine(root, next.Id + ".job.json");
-            string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            // Serialize before changing memory, flush to disk, then atomically publish.
-            using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-            {
-                JsonSerializer.Serialize(stream, next, Json); stream.Flush(true);
-            }
-            if (File.Exists(path)) File.Replace(temp, path, null);
-            else File.Move(temp, path);
+            // Publish in-memory state only after NexaDB's transaction commits.
+            string payload = JsonSerializer.Serialize(next, Json);
+            try { database.Save(next.Id, payload); } catch { faulted = true; throw; }
             jobs[next.Id] = Clone(next);
         }
 
         public void Dispose() { lock (gate) { if (!disposed) { disposed = true; owner.Dispose(); } } }
     }
+    public sealed class JobPage
+    {
+        public int Total { get; set; }
+        public int Offset { get; set; }
+        public int Limit { get; set; }
+        public Job[] Jobs { get; set; } = Array.Empty<Job>();
+    }
 }
+
+
+
