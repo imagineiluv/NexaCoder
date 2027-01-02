@@ -148,6 +148,7 @@ namespace NexaCoder.Core.Mcp
         public sealed record Change(Finding Item,string State)
         {
             public bool Excepted { get; set; }
+            public bool IsCurrent => State is not ("No longer reported" or "Not assessed (partial)");
             public override string ToString() => (Excepted?"[예외 기록] ":"")+$"{State} • {Item.Severity} • {Item.Rule} • {string.Join(" → ",Item.Nodes)} • {Item.Reason}";
         }
         public string Limits { get; }
@@ -173,7 +174,7 @@ namespace NexaCoder.Core.Mcp
             foreach (var finding in findings)
                 yield return new Change(finding,old.Remove(finding.Key) ? "Existing" :
                     previous==null || previous.Truncated ? "Found" : "New");
-            if (!Truncated) foreach (var item in old.Values) yield return new Change(item,"No longer reported");
+            foreach (var item in old.Values) yield return new Change(item,Truncated?"Not assessed (partial)":"No longer reported");
         }
 
         public (bool Allowed,string Summary) ReviewProposal(QualityReport baseline)

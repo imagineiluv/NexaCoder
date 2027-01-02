@@ -1529,7 +1529,7 @@ namespace NexaCoder.Desktop
         QualityDecisions? decisions;
         void ReviewFinding()
         {
-            if (issues.SelectedItem is not QualityReport.Change change || change.State=="No longer reported" ||
+            if (issues.SelectedItem is not QualityReport.Change change || !change.IsCurrent ||
                 qualityServer==null || QualityServer?.Invoke()!=qualityServer)
                 throw new InvalidOperationException("현재 PLC 진단을 선택하세요.");
             var nodes=graph.Nodes.Select((node,i)=>(node.Id,i)).Where(n=>change.Item.Nodes.Contains(n.Id)).Select(n=>n.i).ToArray();
@@ -1542,7 +1542,7 @@ namespace NexaCoder.Desktop
 
         void ReviewDecision()
         {
-            if (decisions==null || issues.SelectedItem is not QualityReport.Change change || change.State=="No longer reported")
+            if (decisions==null || issues.SelectedItem is not QualityReport.Change change || !change.IsCurrent)
                 throw new InvalidOperationException("PLC 품질 검사에서 현재 진단을 선택하세요.");
             var scope=decisions;
             void Verify()
@@ -1624,12 +1624,13 @@ namespace NexaCoder.Desktop
                 VerifyRequirements();
                 if (cancel.IsCancellationRequested || snapshot!=graph || QualityServer?.Invoke()!=server) return;
                 var changes = report.Compare(previousReport).ToArray();
-                previousReport = report;
+                // A partial report cannot replace the last complete comparison baseline.
+                if (!report.Truncated || previousReport==null) previousReport = report;
                 string warning="";
                 try
                 {
                     var scope=new QualityDecisions(path,snapshot.Text,requirementFile,requirementText,library);
-                    foreach (var change in changes.Where(c=>c.State!="No longer reported"))
+                    foreach (var change in changes.Where(c=>c.IsCurrent))
                         change.Excepted=scope.Read(change.Item).LastOrDefault()?.Excepted==true;
                     decisions=scope;
                 }
@@ -1642,7 +1643,7 @@ namespace NexaCoder.Desktop
 
         void OpenIssueSource()
         {
-            if (library==null || issues.SelectedItem is not QualityReport.Change change || change.State=="No longer reported") return;
+            if (library==null || issues.SelectedItem is not QualityReport.Change change || !change.IsCurrent) return;
             string? nested=change.Item.Nodes.LastOrDefault(n=>n.Contains("/"));
             if (nested==null) return;
             try
@@ -1680,7 +1681,7 @@ namespace NexaCoder.Desktop
         void HighlightIssue()
         {
             foreach (var button in vertices) button.ClearValue(Control.BackgroundProperty);
-            if (issues.SelectedItem is not QualityReport.Change change || change.State=="No longer reported") return;
+            if (issues.SelectedItem is not QualityReport.Change change || !change.IsCurrent) return;
             int first=-1;
             for (int i=0;i<vertices.Count;i++)
                 if (change.Item.Nodes.Contains(graph.Nodes[i].Id))

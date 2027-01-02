@@ -413,7 +413,10 @@ namespace NexaCoder.Tests
             var diff = Report(false,"PLC.WRITE_RACE","PLC.JOIN").Compare(before).ToArray();
             Assert.Equal(new[]{"Existing","New","No longer reported"},diff.Select(c=>c.State));
             Assert.Equal("PLC.TIMEOUT",diff.Last().Item.Rule);
-            Assert.Empty(Report(true).Compare(before));
+            var unresolved=Report(true).Compare(before).ToArray();
+            Assert.Equal(2,unresolved.Length);
+            Assert.All(unresolved,c=>Assert.Equal("Not assessed (partial)",c.State));
+            Assert.All(unresolved,c=>Assert.False(c.IsCurrent));
             Assert.Equal("Found",Assert.Single(Report(false,"PLC.JOIN").Compare(Report(true))).State);
         }
 
