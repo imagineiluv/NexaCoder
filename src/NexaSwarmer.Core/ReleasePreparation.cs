@@ -145,14 +145,29 @@ namespace NexaSwarmer.Core
             environment["GIT_OPTIONAL_LOCKS"]="0";
             environment["GIT_TERMINAL_PROMPT"]="0";
             environment["GIT_NO_LAZY_FETCH"]="1";
-            using var owner=OwnedProcess.Start(profile.GitExecutable,fixedArgs.Concat(args).ToArray(),root,environment,true);
-            var p=owner.Process;
-            var stdout=Drain(owner.StandardOutput!.BaseStream,bound); var stderr=Drain(owner.StandardError!.BaseStream,65536);
-            if(!p.WaitForExit(15000)){owner.StopAndWait(TimeSpan.FromSeconds(3));throw new IOException("Git preflight timed out.");}
-            owner.StopAndWait(TimeSpan.FromSeconds(3));
-            if(!Task.WaitAll(new Task[]{stdout,stderr},3000)||p.ExitCode!=0)
-                throw new InvalidOperationException("Git preflight failed; no release receipt produced.");
-            return stdout.Result;
+            try
+            {
+                using var owner=OwnedProcess.Start(profile.GitExecutable,fixedArgs.Concat(args).ToArray(),root,environment,true);
+                var p=owner.Process;
+                var stdout=Drain(owner.StandardOutput!.BaseStream,bound); var stderr=Drain(owner.StandardError!.BaseStream,65536);
+                if(!p.WaitForExit(15000)){owner.StopAndWait(TimeSpan.FromSeconds(3));throw new IOException("Git preflight timed out.");}
+                owner.StopAndWait(TimeSpan.FromSeconds(3));
+                if(!Task.WaitAll(new Task[]{stdout,stderr},3000)||p.ExitCode!=0)
+                    throw new InvalidOperationException("Git preflight failed; no release receipt produced.");
+                return stdout.Result;
+            }
+            catch(System.ComponentModel.Win32Exception e)
+            {
+                // A missing/invalid executable or unsupported atomic job assignment
+                // is an unavailable integration proof, not a scheduler failure.
+                throw new IOException("Git process could not be safely launched or stopped.",e);
+            }
+            catch(AggregateException e) when(e.Flatten().InnerExceptions.All(x=>x is IOException || x is System.ComponentModel.Win32Exception || x is OperationCanceledException))
+            {
+                // Task.WaitAll wraps bounded stream failures. Keep the same
+                // recoverable I/O contract as the launcher and do not expose output.
+                throw new IOException("Git output could not be safely collected within its limits.",e);
+            }
         }
         static async Task<byte[]> Drain(Stream input,int limit)
         {

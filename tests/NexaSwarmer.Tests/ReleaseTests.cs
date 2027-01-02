@@ -52,6 +52,31 @@ namespace NexaSwarmer.Tests
             Assert.Throws<InvalidOperationException>(()=>ReleasePreparation.VerifyIntegratedBase(r.Profile,new[]{r.Candidate}));
         }
 
+        [Fact] public void IntegratedVerificationNormalizesInvalidExecutableFailure()
+        {
+            using var r = new Repo();
+            var bad = Path.Combine(r.Root, "not-git.exe");
+            File.WriteAllText(bad, "invalid executable fixture");
+            r.Profile.GitExecutable = bad;
+            Assert.Throws<IOException>(() => ReleasePreparation.VerifyIntegratedBase(r.Profile, new[] { r.Base }));
+            Assert.Equal(r.Base, r.Git("rev-parse HEAD").Trim());
+        }
+
+        [Fact] public void IntegratedVerificationNormalizesBoundedOutputFailure()
+        {
+            using var r = new Repo();
+            var noisy = Path.Combine(r.Root, "noisy-git.exe");
+            using (var compiler = new Microsoft.CSharp.CSharpCodeProvider())
+            {
+                var result = compiler.CompileAssemblyFromSource(new System.CodeDom.Compiler.CompilerParameters
+                { GenerateExecutable = true, OutputAssembly = noisy, GenerateInMemory = false },
+                "using System; public static class Fixture { public static void Main() { Console.Error.Write(new string('x', 70000)); } }");
+                Assert.False(result.Errors.HasErrors, "Synthetic executable compilation failed.");
+            }
+            r.Profile.GitExecutable = noisy;
+            Assert.Throws<IOException>(() => ReleasePreparation.VerifyIntegratedBase(r.Profile, new[] { r.Base }));
+            Assert.Equal(r.Base, r.Git("rev-parse HEAD").Trim());
+        }
         [Fact] public void ExactApprovedCandidateCreatesForwardAndReverseArtifactsWithoutMutation()
         {
             using var r=new Repo(); var before=r.Git("status --porcelain"); var manifest=r.Prepare();
