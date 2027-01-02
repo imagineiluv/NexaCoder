@@ -1,0 +1,99 @@
+using System;
+using System.IO;
+using System.Net;
+using System.Text;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using NexaSwarmer.Core;
+
+namespace NexaSwarmer.Server
+{
+    internal sealed class Api : IDisposable
+    {
+        readonly HttpListener listener = new HttpListener();
+        readonly JobStore store;
+        readonly Coordinator coordinator;
+        readonly string token;
+        public Api(int port, string token, JobStore store, Coordinator coordinator)
+        {
+            if (port < 1024 || port > 65535 || token.Length < 40) throw new ArgumentException("Invalid loopback port or token.");
+            this.token = "Bearer " + token; this.store = store; this.coordinator = coordinator;
+            listener.Prefixes.Add("http://127.0.0.1:" + port + "/");
+        }
+        public void Start() => listener.Start();
+        public async Task LoopAsync(CancellationToken stop)
+        {
+            using var reg = stop.Register(() => listener.Stop());
+            while (!stop.IsCancellationRequested)
+            {
+                HttpListenerContext context;
+                try { context = await listener.GetContextAsync(); }
+                catch (HttpListenerException) when (stop.IsCancellationRequested) { break; }
+                catch (ObjectDisposedException) when (stop.IsCancellationRequested) { break; }
+                await Handle(context);
+            }
+        }
+        static bool Equal(string? a, string b)
+        {
+            if (a == null || a.Length != b.Length) return false;
+            int d = 0; for (int i = 0; i < a.Length; i++) d |= a[i] ^ b[i]; return d == 0;
+        }
+        async Task Handle(HttpListenerContext c)
+        {
+            try
+            {
+                if (!IPAddress.IsLoopback(c.Request.RemoteEndPoint.Address) || !Equal(c.Request.Headers["Authorization"], token))
+                { await Reply(c, 401, new { error = "Unauthorized." }); return; }
+                if (c.Request.Headers["Origin"] != null)
+                { await Reply(c, 403, new { error = "Browser origin is disabled in local preview." }); return; }
+                var path = c.Request.Url!.AbsolutePath;
+                var method = c.Request.HttpMethod;
+                if (method == "GET" && path == "/api/v1/health") { await Reply(c, 200, new { version = 1, scope = "local", running = true }); return; }
+                if (method == "GET" && path == "/api/v1/projects") { await Reply(c, 200, coordinator.Projects); return; }
+                if (method == "GET" && path == "/api/v1/jobs") { await Reply(c, 200, store.List()); return; }
+                if (method == "POST" && path == "/api/v1/jobs") { await Reply(c, 201, coordinator.Create(await Body<CreateJobRequest>(c))); return; }
+                var segments = path.Split('/');
+                if (segments.Length == 6 && segments[1] == "api" && segments[2] == "v1" && segments[3] == "jobs" && method == "POST")
+                {
+                    string id = segments[4];
+                    if (segments[5] == "cancel")
+                    {
+                        // Interrupted execution is not re-enabled by an HTTP button: operator must inspect.
+                        if (store.Get(id).Stage == Stage.Interrupted) throw new InvalidOperationException("Inspect interrupted worker and any child processes before recovery.");
+                        await Reply(c, 200, store.Cancel(id)); return;
+                    }
+                    if (segments[5] == "approve") { var body = await Body<ApproveJobRequest>(c); await Reply(c, 200, store.Approve(id, body.CandidateSha)); return; }
+                }
+                await Reply(c, 404, new { error = "Endpoint not found." });
+            }
+            catch (Exception e) when (e is ArgumentException || e is JsonException || e is IOException)
+            { await SafeReply(c, 400, "Invalid request or local state."); }
+            catch (System.Collections.Generic.KeyNotFoundException) { await SafeReply(c, 404, "Job not found."); }
+            catch (InvalidOperationException) { await SafeReply(c, 409, "Operation not allowed in this state."); }
+            catch (Exception) { await SafeReply(c, 500, "Server error; inspect local service."); }
+            finally { try { c.Response.Close(); } catch (ObjectDisposedException) { } }
+        }
+        static async Task<T> Body<T>(HttpListenerContext c) where T : class
+        {
+            if (c.Request.ContentLength64 < 0 || c.Request.ContentLength64 > 65536 || !(c.Request.ContentType ?? "").StartsWith("application/json", StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException("Bounded JSON body required.");
+            using var body = new MemoryStream();
+            var buf = new byte[4096]; int n;
+            while ((n = await c.Request.InputStream.ReadAsync(buf, 0, buf.Length)) > 0)
+            { if (body.Length + n > 65536) throw new IOException("Body too large."); body.Write(buf, 0, n); }
+            body.Position = 0;
+            return JsonSerializer.Deserialize<T>(body, JobStore.Json) ?? throw new ArgumentException("JSON body required.");
+        }
+        static async Task Reply(HttpListenerContext c, int status, object data)
+        {
+            var bytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(data, JobStore.Json));
+            c.Response.StatusCode = status; c.Response.ContentType = "application/json; charset=utf-8"; c.Response.ContentLength64 = bytes.Length;
+            c.Response.Headers["Cache-Control"] = "no-store";
+            await c.Response.OutputStream.WriteAsync(bytes, 0, bytes.Length);
+        }
+        static async Task SafeReply(HttpListenerContext c, int code, string message)
+        { try { await Reply(c, code, new { error = message }); } catch (Exception) { } }
+        public void Dispose() { listener.Close(); }
+    }
+}

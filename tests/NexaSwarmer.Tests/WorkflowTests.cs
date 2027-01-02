@@ -1,0 +1,102 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Threading.Tasks;
+using NexaSwarmer.Core;
+using Xunit;
+
+namespace NexaSwarmer.Tests
+{
+    public sealed class WorkflowTests : IDisposable
+    {
+        readonly string dir = Path.Combine(Path.GetTempPath(), "swarm-tests-" + Guid.NewGuid().ToString("N"));
+        const string Sha = "0123456789012345678901234567890123456789";
+        const string OtherSha = "1123456789012345678901234567890123456789";
+        public void Dispose() { if (Directory.Exists(dir)) Directory.Delete(dir, true); }
+
+        [Fact]
+        public void WorkflowRequiresIndependentVerifiedEvidenceAndApproval()
+        {
+            using var store = new JobStore(dir);
+            var job = store.Create("project1", "implement task");
+            var plan = store.ClaimNext()!;
+            Assert.Equal(Stage.Plan, plan.Stage);
+            store.Finish(plan.Id, plan.Lease!, new StageResult { Success = true, Detail = "plan" });
+            var dev = store.ClaimNext()!;
+            Assert.Equal(Stage.Develop, dev.Stage);
+            store.Finish(dev.Id, dev.Lease!, new StageResult { Success = true, CandidateSha = Sha });
+            var qa = store.ClaimNext()!;
+            Assert.Equal(Stage.Test, qa.Stage);
+            store.Finish(qa.Id, qa.Lease!, new StageResult { Success = true, CandidateSha = Sha, Tests = 4, FailedTests = 0, ExitCode = 0 });
+            var review = store.ClaimNext()!;
+            Assert.Equal(Stage.Review, review.Stage);
+            store.Finish(review.Id, review.Lease!, new StageResult { Success = true, CandidateSha = Sha, Detail = "independent review" });
+            Assert.Equal(Stage.AwaitingApproval, store.Get(job.Id).Stage);
+            Assert.Null(store.ClaimNext());
+            Assert.Throws<InvalidOperationException>(() => store.Approve(job.Id, OtherSha));
+            store.Approve(job.Id, Sha);
+            Assert.Equal(Stage.Approved, store.Get(job.Id).Stage);
+        }
+        [Fact]
+        public void EmptyOrMismatchedTestsNeverAdvance()
+        {
+            using var store = new JobStore(dir);
+            var job = store.Create("project1", "task");
+            var p = store.ClaimNext()!;
+            store.Finish(p.Id, p.Lease!, new StageResult { Success = true });
+            var d = store.ClaimNext()!;
+            store.Finish(d.Id, d.Lease!, new StageResult { Success = true, CandidateSha = Sha });
+            var t = store.ClaimNext()!;
+            store.Finish(t.Id, t.Lease!, new StageResult { Success = true, CandidateSha = OtherSha, Tests = 0, ExitCode = 0 });
+            Assert.Equal(Stage.Develop, store.Get(job.Id).Stage);
+            Assert.Null(store.Get(job.Id).VerifiedSha);
+        }
+
+        [Fact]
+        public void DurableLeaseOnlyOneClaimAndStaleCompletionRejected()
+        {
+            string id, lease;
+            using (var store = new JobStore(dir))
+            {
+                id = store.Create("project1", "task").Id;
+                var all = Enumerable.Range(0, 20).Select(_ => Task.Run(() => store.ClaimNext())).ToArray();
+                Task.WaitAll(all);
+                var claimed = Assert.Single(all.Select(t => t.Result).Where(j => j != null))!;
+                lease = claimed.Lease!;
+                Assert.Throws<IOException>(() => new JobStore(dir));
+            }
+            using (var store = new JobStore(dir))
+            {
+                Assert.Equal(Stage.Interrupted, store.Get(id).Stage);
+                Assert.Null(store.ClaimNext());
+                Assert.Throws<InvalidOperationException>(() => store.Finish(id, lease, new StageResult { Success = true }));
+                store.Cancel(id);
+                Assert.Equal(Stage.Cancelled, store.Get(id).Stage);
+            }
+        }
+
+        [Fact]
+        public void CancelInvalidatesLeaseAndCannotBeUndoneByLateWorker()
+        {
+            using var store = new JobStore(dir);
+            var job = store.Create("p", "task");
+            var claim = store.ClaimNext()!;
+            store.Cancel(job.Id);
+            Assert.Throws<InvalidOperationException>(() => store.Finish(job.Id, claim.Lease!, new StageResult { Success = true }));
+            Assert.Equal(Stage.Cancelled, store.Get(job.Id).Stage);
+            store.Create("p", "second task");
+            Assert.Null(store.ClaimNext());
+            store.ReleaseCancelled(job.Id, claim.Lease!);
+            Assert.NotNull(store.ClaimNext());
+        }
+
+        [Fact]
+        public void InputIsBoundedAndIdsCannotBePathTraversal()
+        {
+            using var store = new JobStore(dir);
+            Assert.Throws<ArgumentException>(() => store.Create("../other", "task"));
+            Assert.Throws<ArgumentException>(() => store.Create("p", " "));
+            Assert.Throws<ArgumentException>(() => store.Get("../hello"));
+        }
+    }
+}
