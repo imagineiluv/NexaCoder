@@ -9,6 +9,58 @@ using NexaCoder.Core.Files;
 
 namespace NexaCoder.Core.Mcp
 {
+    public static class CycleReview
+    {
+        public const string Tool="tb_cycle_compare";
+        public static async Task<string> ReadAsync(McpServerConnection server,string baseline,string candidate,CancellationToken token)
+        {
+            string root=EvidenceHistory.Project(server,Tool);
+            if (!PathUtil.IsUnder(root,baseline) || !PathUtil.IsUnder(root,candidate))
+                throw new IOException("Select records from the connected TestBench project.");
+            var args=new JsonObject {["baseline"]=PathUtil.Relative(root,baseline),["candidate"]=PathUtil.Relative(root,candidate)};
+            var response=await server.CallAsync(Tool,args,token);
+            token.ThrowIfCancellationRequested();
+            if (response.IsError || root!=EvidenceHistory.Project(server,Tool)) throw new IOException("Check the batch files and TestBench connection.");
+            return Describe(JsonNode.Parse(response.Text)!);
+        }
+
+        public static string Describe(JsonNode report)
+        {
+            InvalidDataException Invalid()=>new InvalidDataException("Inconsistent cycle comparison.");
+            if (report["limitations"] is not JsonArray reasons) throw Invalid();
+            bool comparable=reasons.Count==0;
+            string Summary(string side,out double? median)
+            {
+                var item=report[side]??throw Invalid();
+                string version=(string?)item["version"]??throw Invalid();
+                if (version.Length is <1 or >96 || !version.All(c=>char.IsLetterOrDigit(c) || c is '-' or '_' or '.')) throw Invalid();
+                int Count(string key)=>(int?)item[key] is int n && n>=0 && n<=128?n:throw Invalid();
+                int count=Count("count"),timed=Count("timed"),failed=Count("failed"),cancelled=Count("cancelled"),
+                    incomplete=Count("incomplete"),excluded=Count("excluded");
+                bool? pass=(bool?)item["functionalPass"];
+                median=(double?)item["medianUs"];
+                if (timed+failed+cancelled+incomplete+excluded!=count || (timed==0)!=(!median.HasValue) ||
+                    median is <=0 or >9007199254740991d || comparable && (timed!=count || count<3 || pass!=true)) throw Invalid();
+                string result=pass==true?"통과":pass==false?"실패":"미확인";
+                string time=median.HasValue?$"{median/1000:0.###} ms":"자료 없음";
+                return $"{version}   •   기능 시험 {result}   •   중앙값 {time}\n유효 {timed}/{count}   실패 {failed}   취소 {cancelled}   미완료 {incomplete}   제외 {excluded}";
+            }
+            string a=Summary("baseline",out var before),b=Summary("candidate",out var after);
+            double? change=(double?)report["changePercent"];
+            if (comparable!=change.HasValue || comparable && ((int)report["baseline"]!["count"]! != (int)report["candidate"]!["count"]! ||
+                Math.Abs(change!.Value-(after!.Value-before!.Value)*100/before.Value)>0.001)) throw Invalid();
+            var messages=reasons.Select(r=>(string?)r switch {
+                "conditions_mismatch"=>"실행 조건 불일치",
+                "candidate_functional_failure" or "baseline_functional_failure"=>"기능 시험 실패",
+                "candidate_functional_unknown" or "baseline_functional_unknown"=>"기능 시험 미확인",
+                "candidate_trial_failure" or "baseline_trial_failure"=>"실패 또는 시간 초과 발생",
+                _=>"유효 반복 측정 부족"
+            }).Distinct();
+            string title=comparable?$"중앙값 변화율 {change:+0.##;-0.##;0}% (음수는 시간 단축)":"비교 보류 · "+string.Join(", ",messages);
+            return title+"\n\n기준  "+a+"\n\n후보  "+b;
+        }
+    }
+
     public sealed class CycleTimeline
     {
         public const string Tool = "tb_cycle_analysis";

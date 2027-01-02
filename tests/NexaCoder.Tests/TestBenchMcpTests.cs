@@ -16,6 +16,23 @@ namespace NexaCoder.Tests
     public class TestBenchMcpTests
     {
         [Fact]
+        public void CycleReviewChecksFunctionalStatusAndRecomputesDelta()
+        {
+            JsonObject Stats(double time)=>new(){["version"]="v1",["functionalPass"]=true,["count"]=3,["timed"]=3,
+                ["failed"]=0,["incomplete"]=0,["excluded"]=0,["cancelled"]=0,["medianUs"]=time};
+            var report=new JsonObject {["baseline"]=Stats(1000),["candidate"]=Stats(800),["changePercent"]=-20d,["limitations"]=new JsonArray()};
+            Assert.Contains("-20%",CycleReview.Describe(report));
+            report["changePercent"]=-30d;
+            Assert.Throws<InvalidDataException>(()=>CycleReview.Describe(report));
+            report["changePercent"]=-20d;
+            report["candidate"]!["functionalPass"]=false;
+            Assert.Throws<InvalidDataException>(()=>CycleReview.Describe(report));
+            report["limitations"]=new JsonArray("candidate_functional_failure");
+            report["changePercent"]=null;
+            Assert.Contains("비교 보류",CycleReview.Describe(report));
+        }
+
+        [Fact]
         public void LiveIntervalsPreserveMicrosecondsAndRejectReversedTimes()
         {
             var span=new JsonObject {["id"]="job1.zpl",["device"]="printer",["kind"]="Communication",["startUs"]=4L,["endUs"]=18L};

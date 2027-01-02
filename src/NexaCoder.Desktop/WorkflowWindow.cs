@@ -16,6 +16,30 @@ namespace NexaCoder.Desktop
 {
     public partial class MainWindow
     {
+        async void CompareCycles(object sender,RoutedEventArgs args)
+        {
+            try
+            {
+                var server=_vm.ScenarioServer??throw new IOException("Connect the local TestBench server.");
+                bool Allowed()=>server==_vm.ScenarioServer && _vm.GraphToolsAllowed(CycleReview.Tool);
+                if (!Allowed()) throw new IOException("Cycle comparison access denied.");
+                string? Pick(string title)
+                {
+                    var file=new Microsoft.Win32.OpenFileDialog {Title=title,Filter="TestBench cycle batch|*.json",
+                        InitialDirectory=EvidenceHistory.Project(server,CycleReview.Tool)};
+                    return file.ShowDialog(this)==true && Allowed()?file.FileName:null;
+                }
+                var baseline=Pick("기준 버전의 반복 시험 기록 선택");
+                if (baseline==null) return;
+                var candidate=Pick("후보 버전의 반복 시험 기록 선택");
+                if (candidate==null) return;
+                using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                var summary=await CycleReview.ReadAsync(server,baseline,candidate,timeout.Token);
+                if (Allowed()) MessageBox.Show(this,summary,"공정 소요 시간 비교");
+            }
+            catch (Exception ex) { MessageBox.Show(this,ex.Message,"공정 소요 시간 비교"); }
+        }
+
         async void OpenTimeline(object sender,RoutedEventArgs args)
         {
             try
