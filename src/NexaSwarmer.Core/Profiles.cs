@@ -32,6 +32,46 @@ namespace NexaSwarmer.Core
         internal RoleModel Copy() => new RoleModel { Endpoint = Endpoint, Model = Model, ApiKeyEnvironment = ApiKeyEnvironment };
     }
 
+    public sealed class RoleTuning
+    {
+        public int? ContextWindow { get; set; }
+        public int? MaxOutputTokens { get; set; }
+        public int? MaxSteps { get; set; }
+        public int? TotalTokenBudget { get; set; }
+        public string? ReasoningEffort { get; set; }
+        internal void Validate()
+        {
+            if (ContextWindow.HasValue && (ContextWindow < 2048 || ContextWindow > 131072) ||
+                MaxOutputTokens.HasValue && (MaxOutputTokens < 128 || MaxOutputTokens > 32768) ||
+                MaxSteps.HasValue && (MaxSteps < 1 || MaxSteps > 100) ||
+                TotalTokenBudget.HasValue && (TotalTokenBudget < 2048 || TotalTokenBudget > 4000000) ||
+                ReasoningEffort != null && !new[] { "none", "low", "medium", "high" }.Contains(ReasoningEffort))
+                throw new ArgumentException("Invalid model tuning bounds.");
+        }
+    }
+
+    public static class ReviewChunks
+    {
+        // Lossless bounded slices; never discard trailing text or split Unicode surrogate pairs.
+        public static IReadOnlyList<string> Split(string text, int limit)
+        {
+            if (text == null || limit < 2) throw new ArgumentException("Invalid review slice.");
+            var result = new List<string>();
+            for (int pos = 0; pos < text.Length;)
+            {
+                int size = Math.Min(limit, text.Length - pos);
+                if (pos + size < text.Length)
+                {
+                    int newline = text.LastIndexOf('\n', pos + size - 1, size);
+                    if (newline >= pos + size / 2) size = newline - pos + 1;
+                    if (char.IsHighSurrogate(text[pos + size - 1])) size--;
+                }
+                result.Add(text.Substring(pos, size)); pos += size;
+            }
+            return result;
+        }
+    }
+
     public sealed class RoleGuidance
     {
         public string? DisplayName { get; set; }
@@ -60,6 +100,30 @@ namespace NexaSwarmer.Core
         public string? ApiKeyEnvironment { get; set; }
         // Override means a complete explicit connection, never a partial credential inheritance.
         public Dictionary<Stage, RoleModel> RoleModels { get; set; } = new Dictionary<Stage, RoleModel>();
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public RoleTuning? ModelTuning { get; set; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public Dictionary<Stage, RoleTuning>? RoleTunings { get; set; }
+
+        public RoleTuning TuningFor(Stage stage)
+        {
+            var model = ModelFor(stage).Model.ToLowerInvariant();
+            bool muse = model.Contains("muse-glimmer");
+            bool glm = Regex.IsMatch(model, @"(?:^|[/_-])glm[-_ ]?5[._-]2(?:$|[/_-])", RegexOptions.CultureInvariant);
+            RoleTuning? role = RoleTunings != null && RoleTunings.TryGetValue(stage, out var found) ? found : null;
+            role?.Validate(); ModelTuning?.Validate();
+            var tuning = new RoleTuning {
+                ContextWindow = role?.ContextWindow ?? ModelTuning?.ContextWindow ?? (muse ? 4096 : glm ? 8192 : 32768),
+                MaxOutputTokens = role?.MaxOutputTokens ?? ModelTuning?.MaxOutputTokens ?? (muse ? 1024 : glm ? 2048 : 4096),
+                MaxSteps = role?.MaxSteps ?? ModelTuning?.MaxSteps ?? (muse ? 24 : 40),
+                TotalTokenBudget = role?.TotalTokenBudget ?? ModelTuning?.TotalTokenBudget ?? (muse ? 128000 : glm ? 256000 : 512000),
+                ReasoningEffort = role?.ReasoningEffort ?? ModelTuning?.ReasoningEffort ?? "none"
+            };
+            if (tuning.MaxOutputTokens > tuning.ContextWindow / 2 || tuning.TotalTokenBudget < tuning.ContextWindow)
+                throw new ArgumentException("Output limit must fit half the context; stage budget must cover at least one context.");
+            return tuning;
+        }
+
         public bool EnableQaPlan { get; set; } // legacy profiles retain previous workflow; editor enables new projects
         public string TestExecutable { get; set; } = "";
         public List<string> TestArguments { get; set; } = new List<string>();
@@ -175,6 +239,8 @@ namespace NexaSwarmer.Core
                 throw new ArgumentException("Invalid role guidance; only existing model roles are configurable.");
             ValidateProtectionDefinition();
             ValidateCredentialBindings(Connections());
+            if (RoleTunings != null && RoleTunings.Any(r => !IsModelRole(r.Key) || r.Value == null)) throw new ArgumentException("Invalid tuning role.");
+            foreach (var stage in new[] { Stage.Plan, Stage.QaPlan, Stage.Develop, Stage.Review }) TuningFor(stage);
             if (TestArguments == null || TestArguments.Count > 64 || TestArguments.Any(s => s == null || s.Length > 2000 || s.IndexOf('\0') >= 0) ||
                 TestArguments.Sum(s => Regex.Matches(s, Regex.Escape("{trx}")).Count) != 1)
                 throw new ArgumentException("Exactly one {trx} placeholder is required for the fresh evidence file.");

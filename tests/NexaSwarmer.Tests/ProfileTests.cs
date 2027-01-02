@@ -20,6 +20,30 @@ namespace NexaSwarmer.Tests
         }
 
         [Fact]
+        public void RoleTuningRecognizesMuseAndGlmAndHonorsExplicitOverrides()
+        {
+            var p = Profile();
+            p.Model = "Muse-Glimmer-1.5-30B-oQ2e";
+            p.RoleModels[Stage.Review] = new RoleModel { Endpoint = p.ModelEndpoint, Model = "glm-5.2" };
+            p.RoleTunings = new System.Collections.Generic.Dictionary<Stage, RoleTuning> { [Stage.Develop] = new RoleTuning { MaxSteps = 12 } };
+            Assert.Equal(4096, p.TuningFor(Stage.Plan).ContextWindow);
+            Assert.Equal(12, p.TuningFor(Stage.Develop).MaxSteps);
+            Assert.Equal(8192, p.TuningFor(Stage.Review).ContextWindow);
+            p.RoleTunings[Stage.Develop].MaxOutputTokens = 8192;
+            Assert.Throws<ArgumentException>(() => p.ValidateDefinition());
+        }
+
+        [Fact]
+        public void ReviewChunkingDoesNotLoseAnyDiffText()
+        {
+            var source = new string('a', 14001) + "\nchanged\n" + new string('b', 20001);
+            var parts = ReviewChunks.Split(source, 6000);
+            Assert.All(parts, chunk => Assert.InRange(chunk.Length, 1, 6000));
+            Assert.Equal(source, string.Concat(parts));
+            Assert.Throws<ArgumentException>(() => ReviewChunks.Split(source, 0));
+        }
+
+        [Fact]
         public void OverridesNeverInheritCredentialEvenWhenEndpointMatches()
         {
             var p = Profile();

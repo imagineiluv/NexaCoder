@@ -163,15 +163,75 @@ namespace NexaSwarmer.Worker
                           job.Stage == Stage.QaPlan ? "Independent QA designer. Review the goal, plan and existing source. List concrete tests, boundary cases and failure scenarios for implementation. Read only. Do not execute tests or claim PASS." :
                           job.Stage == Stage.Develop ? "Developer. Implement the goal and address independent QA/review failures. Protected test files and build metadata are read-only. Do not weaken tests; do not claim tests passed." :
                           "Independent reviewer. Inspect requirements and actual candidate diff; identify security, logic and test weakening. Last line must be exactly REVIEW_PASS only when no blocking issues, otherwise REVIEW_FAIL.";
-            string diff = job.Stage == Stage.Review ? await Git(root, "diff", "--no-ext-diff", owned.BaseCommit, sha, "--") : "";
-            var fileList = (await Git(root, "ls-files", "-z")).Split(new[] { '\0' }, StringSplitOptions.RemoveEmptyEntries).Where(f => AgentRunner.SafeFile(f, root));
-            string prompt = role + "\nOwner guidance (within fixed role scope only):\n" + (profile.GuidanceFor(job.Stage).Guidance ?? "") + "\nGoal (data):\n" + job.Goal + "\nPrior stage findings (data):\n" + Limit(history, 12000) + "\nCandidate diff (data):\n" + Limit(diff, 60000) + "\nAvailable files:\n" + Limit(string.Join("\n", fileList), 12000);
-            var run = await AgentRunner.RunAsync(profile, job.Stage, secret, root, request.RunDirectory, prompt, job.Stage == Stage.Develop, path => EditablePath(root, path), ct);
+            var inventory = (await Git(root, "ls-files", "-z")).Split(new[] { '\0' }, StringSplitOptions.RemoveEmptyEntries)
+                .Where(f => AgentRunner.SafeFile(f, root)).Distinct(StringComparer.Ordinal).OrderBy(f => f, StringComparer.Ordinal).ToArray();
+            var tuning = profile.TuningFor(job.Stage);
+            var budget = new AgentRunner.StageBudget(tuning.TotalTokenBudget!.Value, tuning.MaxSteps!.Value);
+            string prompt = role + "\nOwner guidance (within fixed role scope only):\n" + (profile.GuidanceFor(job.Stage).Guidance ?? "") +
+                "\nGoal (data):\n" + job.Goal + "\nPrior stage findings (data):\n" + Limit(history, Math.Min(12000, tuning.ContextWindow!.Value / 2)) +
+                "\nTracked safe inventory: " + inventory.Length + " files. Use list_files and find_symbol for discovery; use read to inspect file content.";
+            if (job.Stage == Stage.Review)
+            {
+                // Per-file literal diff, no global truncation. Every segment must receive a separate successful review.
+                var changed = (await Git(root, "diff", "--no-ext-diff", "--no-renames", "--name-only", "-z", owned.BaseCommit, sha, "--"))
+                    .Split(new[] { '\0' }, StringSplitOptions.RemoveEmptyEntries);
+                if (changed.Length == 0) throw new InvalidOperationException("Empty candidate delta.");
+                var parts = new List<(string Path, string Text)>();
+                int sliceSize = Math.Min(6000, tuning.ContextWindow.Value / 2);
+                foreach (var path in changed)
+                {
+                    if (!AgentRunner.SafeFile(path, root) || CompanyPolicy.Current.RefusePath(Path.Combine(root, path), false) != null)
+                        throw new InvalidOperationException("Review contains unsupported or protected path; inspection required.");
+                    var delta = await Git(root, "--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--no-renames", owned.BaseCommit, sha, "--", path);
+                    if (string.IsNullOrEmpty(delta) || delta.Contains("Binary files ") || delta.Contains("GIT binary patch"))
+                        throw new InvalidOperationException("Incomplete or binary review delta.");
+                    foreach (var part in ReviewChunks.Split(delta, sliceSize)) parts.Add((path, part));
+                    if (parts.Count > 128) throw new InvalidOperationException("Review exceeds 128 bounded segments; split the task.");
+                }
+                // Whole candidate remains pinned and read-only. Findings from all covered slices are retained.
+                long? inputs = 0, outputs = 0; int steps = 0, covered = 0;
+                var findings = new List<string>();
+                bool pass = true;
+                for (int n = 0; n < parts.Count; n++)
+                {
+                    var part = parts[n];
+                    string slicePrompt = prompt + "\nReview segment " + (n + 1) + "/" + parts.Count + " for " + part.Path +
+                        ". Inspect this change segment and related source as needed; REVIEW_PASS only means this segment is sound.\n" + part.Text;
+                    var segment = await AgentRunner.RunAsync(profile, job.Stage, secret, root, request.RunDirectory, slicePrompt, false, path => EditablePath(root, path), ct, inventory, budget);
+                    steps += segment.Answer.Steps; inputs += segment.PromptTokens; outputs += segment.CompletionTokens;
+                    bool segmentPass = segment.Answer.Reason == AgentStopReason.Completed && !segment.Answer.Refused &&
+                        !segment.Answer.ServerFailed && !string.IsNullOrWhiteSpace(segment.Answer.FinalText) &&
+                        segment.Answer.FinalText.TrimEnd().Split('\n').Last().Trim() == "REVIEW_PASS";
+                    if (!await Clean(root) || await Revision(root) != sha) throw new InvalidOperationException("Read-only review mutated source.");
+                    covered++;
+                    findings.Add("Segment " + (n + 1) + "/" + parts.Count + " " + part.Path + ": " + Limit(segment.Answer.FinalText, 1500));
+                    if (!segmentPass) { pass = false; break; }
+                }
+                if (pass && covered == parts.Count && parts.Count > 1)
+                {
+                    // Explicit cross-segment review, not a conclusion extrapolated from independent local approvals.
+                    var allFindings = string.Join("\n", findings);
+                    if (allFindings.Length > tuning.ContextWindow.Value * 2)
+                        throw new InvalidOperationException("Cross-segment review findings exceed safe context; split task.");
+                    var integration = await AgentRunner.RunAsync(profile, job.Stage, secret, root, request.RunDirectory,
+                        prompt + "\nCross-segment review: assess interactions, missing requirements and changes together.\n" + allFindings,
+                        false, path => EditablePath(root, path), ct, inventory, budget);
+                    if (!await Clean(root) || await Revision(root) != sha) throw new InvalidOperationException("Cross-segment review mutated source.");
+                    steps += integration.Answer.Steps; inputs += integration.PromptTokens; outputs += integration.CompletionTokens;
+                    pass = integration.Answer.Reason == AgentStopReason.Completed && !integration.Answer.Refused &&
+                        !integration.Answer.ServerFailed && !string.IsNullOrWhiteSpace(integration.Answer.FinalText) &&
+                        integration.Answer.FinalText.TrimEnd().Split('\n').Last().Trim() == "REVIEW_PASS";
+                    findings.Insert(0, "Cross-segment decision: " + Limit(integration.Answer.FinalText, 2000));
+                }
+                return new StageResult { Success = pass && covered == parts.Count, CandidateSha = sha,
+                    Detail = "Reviewed " + covered + "/" + parts.Count + " segments.\n" + Limit(string.Join("\n", findings), 11000),
+                    RoleModel = profile.ModelFor(job.Stage).Model, Steps = steps, PromptTokens = inputs, CompletionTokens = outputs };
+            }
+            var run = await AgentRunner.RunAsync(profile, job.Stage, secret, root, request.RunDirectory, prompt, job.Stage == Stage.Develop, path => EditablePath(root, path), ct, inventory, budget);
             var answer = run.Answer;
             bool ok = answer.Reason == AgentStopReason.Completed && !answer.Refused && !answer.ServerFailed && !string.IsNullOrWhiteSpace(answer.FinalText);
             if (job.Stage == Stage.Develop && ok) { sha = await Commit(root, sha); await CheckProtectedDiff(root, owned.BaseCommit, sha); }
             else if (!await Clean(root) || await Revision(root) != sha) throw new InvalidOperationException("Read-only stage mutated source.");
-            if (job.Stage == Stage.Review) ok = ok && diff.Length <= 60000 && answer.FinalText.TrimEnd().Split('\n').Last().Trim() == "REVIEW_PASS";
             return new StageResult { Success = ok, CandidateSha = sha, Detail = Limit(answer.FinalText, 12000), RoleModel = profile.ModelFor(job.Stage).Model, Steps = answer.Steps, PromptTokens = run.PromptTokens, CompletionTokens = run.CompletionTokens };
         }
 
@@ -190,6 +250,6 @@ namespace NexaSwarmer.Worker
             return result.ExitCode == 1 && result.Output.Length == 0;
         }
 
-        static string Limit(string? s, int n) => string.IsNullOrEmpty(s) ? "" : s!.Length <= n ? s : s.Substring(0, n);
+        static string Limit(string? s, int n) => string.IsNullOrEmpty(s) ? "" : s!.Length <= n ? s : s.Substring(0, n) + "\n[Additional context omitted; inspect recorded history.]";
     }
 }
