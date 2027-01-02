@@ -18,6 +18,49 @@ namespace NexaCoder.Core.Mcp
         {
             public override string ToString()=>Key+"  ·  "+Value.Replace("\r"," ").Replace("\n"," ");
         }
+        public sealed record Observation(string Key,string Scope,string Value,string? Previous,int Pause,DateTimeOffset Received)
+        {
+            public bool Changed=>Previous!=null && Previous!=Value;
+            public string Marker=>Changed?"Δ":Previous==null?"신규":"";
+            public string Time=>Received.ToLocalTime().ToString("HH:mm:ss.fff");
+        }
+
+        internal sealed class WatchHistory
+        {
+            string? session;
+            readonly Dictionary<int,(int Run,Dictionary<string,Observation> Values)> frames=new();
+            readonly Dictionary<string,Observation> tags=new(StringComparer.OrdinalIgnoreCase);
+            public Observation[] Observe(string id,string device,int pause,JsonNode location,Signal[] signals,DateTimeOffset now)
+            {
+                if (session!=id)
+                {
+                    frames.Clear();
+                    tags.Clear();
+                    session=id;
+                }
+                int depth=(int?)location["depth"]??0,run=(int?)location["run"]??0;
+                foreach (var key in frames.Keys.Where(k=>k>depth).ToArray()) frames.Remove(key);
+                if (!frames.TryGetValue(depth,out var frame) || frame.Run!=run)
+                    frames[depth]=frame=(run,new Dictionary<string,Observation>(StringComparer.OrdinalIgnoreCase));
+                string workflow=(string?)location["workflow"]??"";
+                var result=new List<Observation>();
+                foreach (var signal in signals)
+                {
+                    bool variable=signal.Key.StartsWith("$",StringComparison.Ordinal);
+                    var memory=variable?frame.Values:tags;
+                    memory.TryGetValue(signal.Key,out var prior);
+                    string? previous=prior!=null && prior.Pause==pause && prior.Value==signal.Value ?
+                        prior.Previous : prior?.Value;
+                    string scope=variable?workflow+" #"+run:"PLC · "+(string.IsNullOrWhiteSpace(device)?"기본 장치":device);
+                    var sample=new Observation(signal.Key,scope,signal.Value,previous,pause,now);
+                    memory[signal.Key]=sample;
+                    result.Add(sample);
+                }
+                return result.ToArray();
+            }
+        }
+        readonly WatchHistory history=new();
+        public Observation[] Observations { get; private set; }=Array.Empty<Observation>();
         public Signal[] Signals { get; private set; }=Array.Empty<Signal>();
         internal static Signal[] PausedSignals(string state,JsonNode? location)
         {
@@ -204,6 +247,8 @@ namespace NexaCoder.Core.Mcp
             ErrorPath=data["firstError"]?["recent"]?.AsArray().Select(v=>v!.GetValue<string>()).ToArray() ?? Array.Empty<string>();
             var at=data["location"];
             Signals=PausedSignals(State,at);
+            Observations=State=="paused" && at!=null ? history.Observe(next,lastDevice,pause,at,Signals,DateTimeOffset.Now) :
+                Array.Empty<Observation>();
             CurrentDepth=(int?)at?["depth"] ?? 0;
             var child=data["child"];
             DisplayWorkflow=(string?)child?["workflow"] ?? workflow;

@@ -334,6 +334,27 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public void PlcWatchHistoryTracksEditsWithoutMixingSessionsOrChildVariables()
+        {
+            var history=new PlcDebugger.WatchHistory();
+            var now=DateTimeOffset.UtcNow;
+            PlcDebugger.Observation[] Read(int pause,int depth,int run,string value,string id="a")=>
+                history.Observe(id,"Device",pause,new JsonObject {["workflow"]="test",["depth"]=depth,["run"]=run},
+                    new[]{new PlcDebugger.Signal("$count",value),new PlcDebugger.Signal("Line.Ready",value)},now);
+            Assert.Null(Read(1,0,10,"0")[0].Previous);
+            Assert.True(Read(1,0,10,"1")[0].Changed);
+            Assert.Equal("0",Read(1,0,10,"1")[0].Previous);
+            var child=Read(2,1,11,"2");
+            Assert.Null(child[0].Previous);
+            Assert.Equal("1",child[1].Previous);
+            Assert.Null(Read(3,1,12,"3")[0].Previous);
+            var root=Read(4,0,10,"1");
+            Assert.False(root[0].Changed);
+            Assert.Equal("3",root[1].Previous);
+            Assert.All(Read(1,0,10,"0","b"),o=>Assert.Null(o.Previous));
+        }
+
+        [Fact]
         public void PlcSelectorsUseOnlyLiteralSignalsAndCurrentPause()
         {
             var node="{ 'properties':{ 'tag':'Line','item':'Ready' }}".Replace((char)39,'"');

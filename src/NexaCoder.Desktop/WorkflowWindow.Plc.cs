@@ -22,7 +22,7 @@ namespace NexaCoder.Desktop
             var server=PlcServer?.Invoke() ?? throw new InvalidOperationException("Connect one permitted local NexaEmulator.Console MCP server.");
             var debug=new PlcDebugger(server,path,saved,tracker.RecordedHash(path));
             var panel=new DockPanel { Margin=new Thickness(12) };
-            var dialog=new Window { Owner=this,Title="Isolated PLC debugger",Width=1050,Height=760,Content=panel,
+            var dialog=new Window { Owner=this,Title="Isolated PLC debugger",Width=Math.Min(1280,SystemParameters.WorkArea.Width),Height=Math.Min(880,SystemParameters.WorkArea.Height),Content=panel,
                 WindowStartupLocation=WindowStartupLocation.CenterOwner };
             var heading=new TextBlock { Text="Manual run • no listeners or automatic triggers • 5 minute limit\n"+
                 server.Name+" • "+server.Options.Command+" • "+string.Join(" ",server.Options.Args),TextWrapping=TextWrapping.Wrap };
@@ -33,7 +33,7 @@ namespace NexaCoder.Desktop
             var watches=new TextBox {Margin=new Thickness(4),ToolTip="Set before starting. Comma-separated Block.Item names."};
             var output=new TextBox { IsReadOnly=true,TextWrapping=TextWrapping.Wrap,VerticalScrollBarVisibility=ScrollBarVisibility.Auto };
             var watchRow=new DockPanel();
-            var known=new ComboBox {Width=200,Margin=new Thickness(3),ItemsSource=PlcDebugger.WatchChoices(graph.Nodes.Select(n=>n.Json)),
+            var known=new ComboBox {Width=250,Margin=new Thickness(3),ItemsSource=PlcDebugger.WatchChoices(graph.Nodes.Select(n=>n.Json)),
                 ToolTip="워크플로우에 직접 지정된 블록과 항목",IsTextSearchEnabled=true};
             var addWatch=new Button {Content="감시 추가",Padding=new Thickness(8,3,8,3),IsEnabled=false};
             string[] WatchList()=>watches.Text.Split(new[]{',','\r','\n'},StringSplitOptions.RemoveEmptyEntries)
@@ -60,9 +60,45 @@ namespace NexaCoder.Desktop
             var map = new Canvas { Width=228+12*graph.Edges.Count, Height=72*graph.Nodes.Count+20 };
             var viewport = new ScrollViewer { Content=map, HorizontalScrollBarVisibility=ScrollBarVisibility.Auto,
                 VerticalScrollBarVisibility=ScrollBarVisibility.Auto, Width=430 };
+            panel.SizeChanged+=(_,__)=>viewport.Width=Math.Max(160,Math.Min(430,panel.ActualWidth-650));
             DockPanel.SetDock(viewport,Dock.Left);
             panel.Children.Add(viewport);
-            panel.Children.Add(output);
+            var details=new Grid();
+            details.RowDefinitions.Add(new RowDefinition {Height=new GridLength(3,GridUnitType.Star)});
+            details.RowDefinitions.Add(new RowDefinition {Height=new GridLength(2,GridUnitType.Star)});
+            var watchesPanel=new DockPanel();
+            var filters=new DockPanel();
+            var search=new TextBox {Margin=new Thickness(4),ToolTip="변수명, 태그명 또는 범위 검색"};
+            var changed=new CheckBox {Foreground=dialog.Foreground,Content="변경만",VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(4)};
+            filters.Children.Add(new TextBlock {Text="감시 검색",VerticalAlignment=VerticalAlignment.Center});
+            filters.Children.Add(changed);
+            filters.Children.Add(search);
+            DockPanel.SetDock(filters,Dock.Top);
+            watchesPanel.Children.Add(filters);
+            var values=new DataGrid {IsReadOnly=true,AutoGenerateColumns=false,CanUserAddRows=false,SelectionMode=DataGridSelectionMode.Single,
+                ToolTip="일시정지 응답 기준 · 행을 두 번 클릭하면 모의 값 변경 대상으로 선택합니다."};
+            foreach (var field in new[]{("상태","Marker"),("변수 / 태그","Key"),("현재값","Value"),("이전값","Previous"),("범위","Scope"),("수신 시각","Time")})
+                values.Columns.Add(new DataGridTextColumn {Header=field.Item1,Binding=new System.Windows.Data.Binding(field.Item2),MaxWidth=240});
+            var emphasis=new DataTrigger {Binding=new System.Windows.Data.Binding("Changed"),Value=true};
+            emphasis.Setters.Add(new Setter(Control.FontWeightProperty,FontWeights.Bold));
+            emphasis.Setters.Add(new Setter(Control.BorderBrushProperty,Brushes.DarkOrange));
+            emphasis.Setters.Add(new Setter(Control.BorderThicknessProperty,new Thickness(4,0,0,0)));
+            values.RowStyle=new Style(typeof(DataGridRow),values.TryFindResource(typeof(DataGridRow)) as Style);
+            values.RowStyle.Triggers.Add(emphasis);
+            void RefreshValues()
+            {
+                string q=search.Text.Trim();
+                values.ItemsSource=debug.Observations.Where(v=>(changed.IsChecked!=true || v.Changed) &&
+                    (v.Key.IndexOf(q,StringComparison.OrdinalIgnoreCase)>=0 || v.Scope.IndexOf(q,StringComparison.OrdinalIgnoreCase)>=0))
+                    .OrderByDescending(v=>v.Changed).ToArray();
+            }
+            search.TextChanged+=(_,__)=>RefreshValues();
+            changed.Click+=(_,__)=>RefreshValues();
+            watchesPanel.Children.Add(values);
+            details.Children.Add(watchesPanel);
+            Grid.SetRow(output,1);
+            details.Children.Add(output);
+            panel.Children.Add(details);
             int rendered = -1;
             string lastState = "";
             var timer=new DispatcherTimer {Interval=TimeSpan.FromMilliseconds(180)};
@@ -123,6 +159,11 @@ namespace NexaCoder.Desktop
             var edit=new WrapPanel {IsEnabled=false};
             var target=new ComboBox {Width=240,Margin=new Thickness(3),IsTextSearchEnabled=true,
                 ToolTip="일시정지 시 확인된 변수 또는 감시 태그와 현재 값"};
+            values.MouseDoubleClick+=(_,e)=>{
+                if (!busy && debug.State=="paused" && values.SelectedItem is PlcDebugger.Observation row &&
+                    ItemsControl.ContainerFromElement(values,e.OriginalSource as DependencyObject) is DataGridRow)
+                    target.SelectedItem=debug.Signals.FirstOrDefault(s=>s.Key==row.Key);
+            };
             var replacement=new TextBox {Width=100,MaxLength=256,Margin=new Thickness(3)};
             string PointId(string line)=>line.Split(new[]{" if "},2,StringSplitOptions.None)[0].Trim();
             void PaintMap()
@@ -215,6 +256,7 @@ namespace NexaCoder.Desktop
                     device.IsEnabled=watchRow.IsEnabled=!debug.Active;
                     target.SelectedIndex=-1;
                     target.ItemsSource=debug.Signals;
+                    RefreshValues();
                     replacement.Clear();
                     frames.Children.Clear();
                     foreach (var frame in debug.Stack)
@@ -287,7 +329,7 @@ namespace NexaCoder.Desktop
                 setValue.IsEnabled=replacement.IsEnabled=target.SelectedItem is PlcDebugger.Signal;
             };
             replacement.IsEnabled=false;
-            var confirmMove=new CheckBox {Content="Keep current values (no rollback)",Margin=new Thickness(5),
+            var confirmMove=new CheckBox {Foreground=dialog.Foreground,Content="현재 값 유지 (실행 위치만 변경)",Margin=new Thickness(5),
                 ToolTip="Moving may skip or repeat writes. Confirm each move in the current paused workflow."};
             bar.Children.Add(confirmMove);
             Bind("Move Ctrl+Shift+F10",Key.F10,ModifierKeys.Control|ModifierKeys.Shift,()=>{
