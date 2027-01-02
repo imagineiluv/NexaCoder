@@ -130,6 +130,20 @@ namespace NexaCoder.Tests
         }
 
         [Fact]
+        public async Task VersionSummaryCitesOnlyVisibleChangesAndOmitsPayloads()
+        {
+            var before="{ 'scenarios':[{'id':'a/b','steps':[{'text':'private','label':'stable'}]}]}".Replace((char)39,'"');
+            var changes=JsonNode.Parse("[{'index':0,'path':'/hidden'},{'index':1,'path':'/scenarios/@a~1b/steps/0','category':'step'}]".Replace((char)39,'"'))!.AsArray();
+            var review=new NexaCoder.Core.Files.VersionSummary(before,before.Replace("private","secret"),changes,new[]{1});
+            Assert.Contains("text",review.Preview);
+            foreach (var value in new[]{"private","secret","stable","hidden"}) Assert.DoesNotContain(value,review.Preview);
+            var answer="[{ 'index':1,'summary':'단계 텍스트 확인' }]".Replace((char)39,'"');
+            var model=new ScriptedLlm().ThenAnswer(answer).ThenAnswer(answer.Replace("1","0")).ThenAnswer(answer.Replace("1","5"));
+            Assert.Equal(1,Assert.Single(await review.ReviewAsync(model,CancellationToken.None)).Index);
+            for (int n=0;n<2;n++) await Assert.ThrowsAsync<InvalidDataException>(()=>review.ReviewAsync(model,CancellationToken.None));
+        }
+
+        [Fact]
         public void CycleReviewChecksFunctionalStatusAndRecomputesDelta()
         {
             JsonObject Stats(double time)=>new(){["version"]="v1",["functionalPass"]=true,["count"]=3,["timed"]=3,

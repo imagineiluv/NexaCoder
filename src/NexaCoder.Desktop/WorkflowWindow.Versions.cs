@@ -12,6 +12,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using NexaCoder.Core.Files;
+using NexaCoder.Core.Llm;
 using NexaCoder.Core.Mcp;
 using NexaCoder.Desktop.Services;
 
@@ -177,8 +178,24 @@ namespace NexaCoder.Desktop
                 }
                 catch(Exception ex) { info.Text=ex.Message;host.Children.Add(panes); }
             }
+            var summaries=new ComboBox { Width=340,Visibility=Visibility.Collapsed,ToolTip="AI 요약을 선택하면 근거 위치로 이동합니다." };
+            tools.Children.Add(summaries);
+            void ClearSummary()
+            {
+                summaries.Items.Clear();
+                summaries.Visibility=Visibility.Collapsed;
+            }
+            summaries.SelectionChanged+=(_,__)=>{
+                if (summaries.SelectedItem is not ComboBoxItem choice || choice.Tag is not ListBoxItem row) return;
+                changes.ScrollIntoView(row);
+                row.Focus();
+                if (view.SelectedIndex==0) view.SelectedIndex=1;
+                foreach (var diagram in graphs) diagram.FocusChange((string)row.ToolTip);
+                info.Text=choice.Content+"\n근거  ·  "+row.Content+"\n"+row.ToolTip;
+            };
             void ListChanges()
             {
+                ClearSummary();
                 changes.Items.Clear();
                 if (delta==null) return;
                 foreach (var entry in delta)
@@ -194,7 +211,7 @@ namespace NexaCoder.Desktop
                 }
             }
             ActionButton("비교",async ()=>{
-                delta=null; reviewed=null; changes.Items.Clear(); RenderGraphs();
+                delta=null; reviewed=null; ClearSummary();changes.Items.Clear(); RenderGraphs();
                 baseline=await choices[a.SelectedIndex]();
                 current=await choices[b.SelectedIndex]();
                 left.Text=Pretty(baseline);right.Text=Pretty(current);
@@ -208,7 +225,7 @@ namespace NexaCoder.Desktop
             JsonArray? originalChanges=null;
             int[] previousSelection=Array.Empty<int>();
             string previousInfo="";
-            var normalTools=tools.Children.Cast<UIElement>().Where(control=>control!=hide).ToList();
+            var normalTools=tools.Children.Cast<UIElement>().Where(control=>control!=hide && control!=summaries).ToList();
             var reviewTools=new List<UIElement>();
             async Task Preview(bool full)
             {
@@ -267,6 +284,36 @@ namespace NexaCoder.Desktop
                 foreach (var control in reviewTools) control.Visibility=active?Visibility.Visible:Visibility.Collapsed;
             }
             SetReviewMode(false);
+            ActionButton("AI 변경 요약",async ()=>{
+                if (delta==null || changes.Items.Count==0) throw new InvalidOperationException("먼저 버전을 비교하세요.");
+                var options=Model?.Invoke()??throw new InvalidOperationException("먼저 AI 모델을 설정하세요.");
+                var rows=changes.Items.Cast<ListBoxItem>().ToDictionary(r=>(int)r.Tag);
+                var request=new VersionSummary(reviewed==null?baseline:current,reviewed?.Text??current,delta,rows.Keys);
+                var body=new DockPanel {Margin=new Thickness(12)};
+                var consent=new Window {Owner=dialog,Content=body,Title="AI 변경 요약 전송 확인",Width=680,Height=510,
+                    WindowStartupLocation=WindowStartupLocation.CenterOwner};
+                var send=new Button {Content="표시된 변경 정보 전송",Padding=new Thickness(10,6,10,6)};
+                send.Click+=(_,__)=>consent.DialogResult=true;
+                var notice=new TextBlock {Text=$"{options.Model}  ·  {options.BaseUrl}\n경로에 포함된 장비명과 식별자를 확인하세요. AI 제안은 검증 결과가 아닙니다.",
+                    Margin=new Thickness(5),TextWrapping=TextWrapping.Wrap};
+                DockPanel.SetDock(send,Dock.Bottom);body.Children.Add(send);
+                DockPanel.SetDock(notice,Dock.Top);body.Children.Add(notice);
+                body.Children.Add(new TextBox {Text=request.Preview,IsReadOnly=true,TextWrapping=TextWrapping.Wrap,
+                    VerticalScrollBarVisibility=ScrollBarVisibility.Auto});
+                if (consent.ShowDialog()!=true || !Active()) return;
+                ClearSummary();
+                info.Text="AI 변경 요약 중…";
+                using var client=new OpenAiChatClient(options,null,true);
+                var results=await request.ReviewAsync(client,cancel.Token);
+                if (!Active()) return;
+                foreach(var item in results)
+                {
+                    var row=rows[item.Index];
+                    summaries.Items.Add(new ComboBoxItem { Content=item.Summary,Tag=row,ToolTip=row.Content });
+                }
+                summaries.Visibility=Visibility.Visible;
+                summaries.SelectedIndex=0;
+            });
             tools.Children.Add(view);
             view.SelectionChanged+=(_,__)=>RenderGraphs();
             changes.SelectionChanged+=(_,e)=>{
@@ -276,7 +323,7 @@ namespace NexaCoder.Desktop
             };
             hide.Click+=(_,__)=>{ ListChanges();RenderGraphs(); };
             foreach (var box in new[]{a,b}) box.SelectionChanged+=(_,__)=>{
-                reviewed=null;delta=null;changes.Items.Clear();left.Clear();right.Clear();info.Clear();RenderGraphs();
+                reviewed=null;delta=null;ClearSummary();changes.Items.Clear();left.Clear();right.Clear();info.Clear();RenderGraphs();
             };
             info.Text="좌우 버전을 선택하고 비교하세요. 비교할 문서는 로컬 TestBench MCP에 전송됩니다.";
             dialog.ShowDialog();

@@ -53,6 +53,7 @@
     <Compile Include="Mcp\ScenarioExecution.cs" />
     <Compile Include="Mcp\ScenarioValidation.cs" />
     <Compile Include="Files\GraphRevision.cs" />
+    <Compile Include="Files\VersionSummary.cs" />
     <Compile Include="Files\WorkflowGraph.cs" />
     <Compile Include="..\SharedAssemblyInfo.cs">
       <Link>Properties\SharedAssemblyInfo.cs</Link>
