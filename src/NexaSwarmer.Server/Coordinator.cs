@@ -160,34 +160,33 @@ namespace NexaSwarmer.Server
                     Directory.CreateDirectory(run);
                     var input = Path.Combine(run, "request.json"); var output = Path.Combine(run, "result.json");
                     File.WriteAllText(input, JsonSerializer.Serialize(new WorkerRequest { Job = claim, Profile = p, RunDirectory = run }, JobStore.Json));
-                    var start = new ProcessStartInfo(worker, Quote(input) + " " + Quote(output))
-                    { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = run };
-                    // All configured references are removed from inherited child environment; only the selected role receives its named key.
+                    // The only model credential supplied is the selected role's value. The
+                    // worker removes it before launching any Git/test process.
                     var selectedKey = ProjectProfile.IsModelRole(claim.Stage) ? p.ModelFor(claim.Stage).ApiKeyEnvironment : null;
-                    foreach (var name in config.Projects.SelectMany(x => x.SecretReferences()).Concat(new[] { "NEXACODER_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GLM_API_KEY", "ZHIPUAI_API_KEY" }).Distinct(StringComparer.OrdinalIgnoreCase))
-                        start.EnvironmentVariables.Remove(name);
+                    var environment = OwnedProcess.RestrictedEnvironment(config.Projects.SelectMany(x => x.SecretReferences()));
                     if (!string.IsNullOrEmpty(selectedKey))
                     {
+                        if (OwnedProcess.IsReservedEnvironmentName(selectedKey!)) throw new InvalidOperationException("Credential reference conflicts with a runtime variable.");
                         var value = Environment.GetEnvironmentVariable(selectedKey);
                         if (string.IsNullOrEmpty(value)) throw new InvalidOperationException("Selected role credential is unavailable.");
-                        start.EnvironmentVariables[selectedKey!] = value;
+                        environment[selectedKey!] = value;
                     }
-                    using var process = Process.Start(start) ?? throw new IOException("Worker did not start.");
-                    File.WriteAllText(Path.Combine(run, "worker.pid"), process.Id + "|" + process.StartTime.ToUniversalTime().ToString("o"));
+                    using var owner = OwnedProcess.Start(worker, new[] { input, output }, run, environment, false, process =>
+                        File.WriteAllText(Path.Combine(run, "worker.pid"), process.Id + "|" + process.StartTime.ToUniversalTime().ToString("o")));
+                    var process = owner.Process;
                     // An active stage is not killed/replayed by a simple UI cancel. It finishes or parks as uncertain.
                     var deadline = Stopwatch.StartNew();
                     while (!process.HasExited)
                     {
                         if (deadline.Elapsed.TotalSeconds > p.StageTimeoutSeconds + 15)
                         {
-                            // Only the owned worker is stopped; descendants are not assumed dead. Park the whole queue.
-                            try { process.Kill(); } catch (InvalidOperationException) { }
-                            process.WaitForExit(3000);
-                            throw new OperationCanceledException("Worker exceeded hard deadline; inspect descendants before retirement.");
+                            owner.StopAndWait(TimeSpan.FromSeconds(3));
+                            throw new OperationCanceledException("Worker exceeded hard deadline; owned process tree stopped. Inspect worktree before retirement.");
                         }
                         // A graceful shutdown waits for the owned worker, maintaining the lease.
                         await Task.Delay(250);
                     }
+                    owner.StopAndWait(TimeSpan.FromSeconds(3));
                     if (process.ExitCode != 0 || !File.Exists(output)) throw new IOException("Worker exit/result not verified; inspect execution before retry.");
                     var result = JsonSerializer.Deserialize<StageResult>(File.ReadAllText(output), JobStore.Json) ?? throw new IOException("Missing stage result.");
                     if (claim.Stage == Stage.Test && result.Success)
